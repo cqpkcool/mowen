@@ -1,0 +1,254 @@
+package handler
+
+import (
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+
+	"github.com/mowen/mowen-go/src/internal/common"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
+	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
+	"github.com/mowen/mowen-go/src/internal/web/services"
+)
+
+// FileHandler worker 文件 dock 路由：列表、读取、写入、新建、删除、在资源管理器打开。
+// 路径解析复用工具层的越权校验（ToolContext），越权在 HTTP 层映射为 400。
+// 对应 Java com.mowen.chatroom.web.handler.FileHandler。
+type FileHandler struct {
+	owner *WorkerHandler
+}
+
+func NewFileHandler(owner *WorkerHandler) *FileHandler { return &FileHandler{owner: owner} }
+
+func (h *FileHandler) register(r *services.Router) {
+	for _, p := range PREFIXES {
+		r.Get(p+"/:id/files", h.filesList)
+		r.Post(p+"/:id/files", h.filesCreate)
+		r.Get(p+"/:id/files/read", h.filesRead)
+		r.Post(p+"/:id/files/write", h.filesWrite)
+		r.Post(p+"/:id/files/delete", h.filesDelete)
+		r.Post(p+"/:id/files/open", h.filesOpen)
+	}
+}
+
+// fileCtxFor 构造 worker 工作目录沙箱（workingDir 空时退回全局 workspace）。
+func (h *FileHandler) fileCtxFor(w *daosvc.Worker) *tsvc.ToolContext {
+	base := common.ResolveWorkingDir(w.WorkingDir, h.owner.config.Workspace())
+	return tsvc.Of(base)
+}
+
+// filesList 列目录。
+func (h *FileHandler) filesList(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	ctx := h.fileCtxFor(w)
+	raw := firstNonBlank(c.Q("path"), ".")
+	abs, err := ctx.Resolve(raw)
+	if err != nil {
+		panic(common.ErrBadRequest(err.Error()))
+	}
+	info, statErr := os.Stat(abs)
+	if statErr != nil || !info.IsDir() {
+		panic(common.ErrNotFound("目录不存在: " + ctx.Rel(abs)))
+	}
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		rethrow(err, "读取目录失败")
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		di, dj := entries[i].IsDir(), entries[j].IsDir()
+		if di != dj {
+			return dj // 目录在前
+		}
+		return strings.ToLower(entries[i].Name()) < strings.ToLower(entries[j].Name())
+	})
+	arr := jsonx.NewArray()
+	for _, e := range entries {
+		fi, _ := e.Info()
+		o := jsonx.NewObject()
+		o.Put("name", e.Name())
+		o.Put("path", ctx.Rel(filepath.Join(abs, e.Name())))
+		o.Put("isDir", e.IsDir())
+		o.Put("is_dir", e.IsDir())
+		if fi != nil && !e.IsDir() {
+			o.Put("size", fi.Size())
+			o.Put("modifiedAt", fi.ModTime().UnixMilli())
+		}
+		arr.Add(o)
+	}
+	data := jsonx.NewObject()
+	data.Put("path", ctx.Rel(abs))
+	data.Put("workingDir", ctx.WorkingDir())
+	data.Put("entries", arr)
+	c.Ok(data)
+	return nil
+}
+
+func (h *FileHandler) filesRead(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	ctx := h.fileCtxFor(w)
+	abs, err := ctx.Resolve(c.Require("path", "path"))
+	if err != nil {
+		panic(common.ErrBadRequest(err.Error()))
+	}
+	info, statErr := os.Stat(abs)
+	if statErr != nil || info.IsDir() {
+		panic(common.ErrNotFound("文件不存在: " + ctx.Rel(abs)))
+	}
+	// 体积护栏：早期实现无条件 os.ReadFile 整文件，一个数 GB 的日志会把进程内存吃满，
+	// 再整包序列化进 JSON 响应。超限改为只回前段并明确标注截断。
+	if info.Size() > maxFileReadBytes {
+		f, oerr := os.Open(abs)
+		if oerr != nil {
+			rethrow(oerr, "读取文件失败")
+		}
+		defer f.Close()
+		buf := make([]byte, maxFileReadBytes)
+		n, _ := io.ReadFull(f, buf)
+		data := jsonx.NewObject()
+		data.Put("path", ctx.Rel(abs))
+		data.Put("content", string(buf[:n]))
+		data.Put("size", n)
+		data.Put("totalSize", info.Size())
+		data.Put("truncated", true)
+		data.Put("note", "文件过大，仅返回前 "+itoa(maxFileReadBytes)+" 字节（共 "+itoa(int(info.Size()))+" 字节）")
+		c.Ok(data)
+		return nil
+	}
+	content, rerr := os.ReadFile(abs)
+	if rerr != nil {
+		rethrow(rerr, "读取文件失败")
+	}
+	data := jsonx.NewObject()
+	data.Put("path", ctx.Rel(abs))
+	data.Put("content", string(content))
+	data.Put("size", len(content))
+	data.Put("totalSize", info.Size())
+	data.Put("truncated", false)
+	c.Ok(data)
+	return nil
+}
+
+// maxFileReadBytes 单文件读取上限（8MB）。
+const maxFileReadBytes = 8 << 20
+
+func (h *FileHandler) filesWrite(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	ctx := h.fileCtxFor(w)
+	abs, err := ctx.ResolveForWrite(c.Require("path", "path"))
+	if err != nil {
+		panic(common.ErrBadRequest(err.Error()))
+	}
+	if werr := os.WriteFile(abs, []byte(c.Str("content")), 0o644); werr != nil {
+		rethrow(werr, "写入文件失败")
+	}
+	data := jsonx.NewObject()
+	data.Put("path", ctx.Rel(abs))
+	info, _ := os.Stat(abs)
+	if info != nil {
+		data.Put("size", info.Size())
+	}
+	c.Ok(data)
+	return nil
+}
+
+func (h *FileHandler) filesCreate(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	ctx := h.fileCtxFor(w)
+	raw := c.Require("path", "path")
+	isDir := c.Body().Bool("isDir") || c.Body().Bool("is_dir")
+	abs, err := ctx.ResolveForWrite(raw)
+	if err != nil {
+		panic(common.ErrBadRequest(err.Error()))
+	}
+	if isDir {
+		if merr := os.MkdirAll(abs, 0o755); merr != nil {
+			rethrow(merr, "创建目录失败")
+		}
+	} else if !existsPath(abs) {
+		if werr := os.WriteFile(abs, []byte(c.Str("content")), 0o644); werr != nil {
+			rethrow(werr, "创建文件失败")
+		}
+	}
+	data := jsonx.NewObject()
+	data.Put("path", ctx.Rel(abs))
+	data.Put("isDir", isDir)
+	c.Ok(data)
+	return nil
+}
+
+func (h *FileHandler) filesDelete(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	ctx := h.fileCtxFor(w)
+	raw := c.Require("path", "path")
+	abs, err := ctx.Resolve(raw)
+	if err != nil {
+		panic(common.ErrBadRequest(err.Error()))
+	}
+	// 安全护栏：禁止删除 worker 工作目录根（相对 "." 或解析后等于 workingDir）。
+	// 否则 os.RemoveAll 会整体清空工作目录；在共享 workspace 下会误删其它 worker 的数据。
+	if abs == ctx.WorkingDir() {
+		panic(common.ErrBadRequest("不能删除工作目录根: " + ctx.Rel(abs)))
+	}
+	if !existsPath(abs) {
+		panic(common.ErrNotFound("路径不存在: " + ctx.Rel(abs)))
+	}
+	if info, _ := os.Stat(abs); info != nil && info.IsDir() {
+		if rerr := os.RemoveAll(abs); rerr != nil {
+			log.ErrorErr("删除目录失败 "+ctx.Rel(abs), rerr)
+			rethrow(rerr, "删除目录失败")
+		}
+	} else if rerr := os.Remove(abs); rerr != nil {
+		log.ErrorErr("删除文件失败 "+ctx.Rel(abs), rerr)
+		rethrow(rerr, "删除文件失败")
+	}
+	c.OkEmpty()
+	return nil
+}
+
+func (h *FileHandler) filesOpen(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	ctx := h.fileCtxFor(w)
+	raw := firstNonBlank(c.Str("path"), ".")
+	abs, err := ctx.Resolve(raw)
+	if err != nil {
+		panic(common.ErrBadRequest(err.Error()))
+	}
+	target := abs
+	if info, _ := os.Stat(abs); info != nil && !info.IsDir() {
+		target = filepath.Dir(abs)
+	}
+	if oerr := openInExplorer(target); oerr != nil {
+		panic(common.ErrInternal("无法打开资源管理器: "+oerr.Error(), oerr))
+	}
+	c.OkEmpty()
+	return nil
+}
+
+// existsPath 路径是否存在。
+func existsPath(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// openInExplorer 在系统资源管理器中打开目录（尽力而为，失败返回 error）。
+func openInExplorer(dir string) error {
+	var cmd string
+	var args []string
+	switch {
+	case strings.Contains(strings.ToLower(os.Getenv("OS")), "windows"):
+		cmd = "explorer.exe"
+		args = []string{dir}
+	case runtime.GOOS == "darwin":
+		cmd = "open"
+		args = []string{dir}
+	default:
+		cmd = "xdg-open"
+		args = []string{dir}
+	}
+	return exec.Command(cmd, args...).Start()
+}

@@ -1,0 +1,271 @@
+package handler
+
+import (
+	cfg "github.com/mowen/mowen-go/src/internal/config"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
+	"github.com/mowen/mowen-go/src/internal/web/services"
+)
+
+// WorkerCrudHandler worker（单聊）增删改查路由。
+// 对应 Java com.mowen.chatroom.web.handler.WorkerCrudHandler。
+type WorkerCrudHandler struct {
+	owner *WorkerHandler
+}
+
+func NewWorkerCrudHandler(owner *WorkerHandler) *WorkerCrudHandler {
+	return &WorkerCrudHandler{owner: owner}
+}
+
+func (h *WorkerCrudHandler) register(r *services.Router) {
+	for _, p := range PREFIXES {
+		r.Post(p, h.create)
+		r.Get(p, h.list)
+		r.Get(p+"/:id", h.detail)
+		r.Put(p+"/:id", h.update)
+		r.Delete(p+"/:id", h.remove)
+		r.Post(p+"/:id/toggle", h.toggle)
+	}
+}
+
+func (h *WorkerCrudHandler) create(c *services.Ctx) error {
+	b := c.Body()
+	w := &daosvc.Worker{}
+	w.Name = c.Require("name", "name")
+	w.Role = firstNonBlank(c.Str("role"), "assistant")
+	w.SystemPrompt = c.Str("systemPrompt", "system_prompt")
+	w.Mode = firstNonBlank(c.Str("mode"), h.owner.config.DefaultMode())
+	// 工作目录未显式提供时，默认 ./workspace/<worker名拼音大写字母>，并自动创建。
+	if has(b, "workingDir", "working_dir") {
+		w.WorkingDir = c.Str("workingDir", "working_dir")
+	} else {
+		w.WorkingDir = WorkerDefaultWorkingDir(w.Name)
+	}
+	w.ConfigDir = c.Str("configDir", "config_dir")
+	// 模型配置：以默认配置（global_default_model 全量快照）为基座，叠加请求显式字段，
+	// 作为该 worker 的「独立副本」存储（无 inherit 字段）。请求未提供时即等于默认配置；
+	// apiKey 前端无法回传明文，缺失/空串时保留基座值，避免独立化后丢密钥。
+	modelBase := h.resolveModelConfigBase(w)
+	modelIn := jsonx.ParseObject(jsonField(b, "modelConfig", "model_config"))
+	if modelIn == nil {
+		modelIn = jsonx.NewObject()
+	}
+	w.ModelConfig = jsonx.ToString(mergeModelConfig(modelBase, modelIn))
+	w.MemoryConfig = jsonField(b, "memoryConfig", "memory_config")
+	w.Config = jsonField(b, "config", "worker_config")
+	w.UserMemory = c.Str("userMemory", "user_memory")
+	w.ClientConfig = c.Str("clientConfig", "client_config")
+	enabled := b.Get("enabled")
+	w.Enabled = enabled == nil || toBool(enabled)
+	// 自动创建工作目录（默认 ./workspace/<拼音> 或显式指定），不存在则建。
+	ensureWorkerWorkingDir(h.owner, w.WorkingDir)
+	if _, err := h.owner.workers.Create(w); err != nil {
+		rethrow(err, "创建 worker 失败")
+	}
+	log.Info("创建 worker " + w.ID + " / " + w.Name)
+	o := w.ToJSON()
+	o.Put("visionEnabled", h.effectiveVision(w))
+	o.Put("busy", false)
+	c.Ok(o)
+	return nil
+}
+
+func (h *WorkerCrudHandler) list(c *services.Ctx) error {
+	list, err := h.owner.workers.List()
+	if err != nil {
+		rethrow(err, "列出 worker 失败")
+	}
+	arr := jsonx.NewArray()
+	for _, w := range list {
+		o := w.ToJSON()
+		o.Put("visionEnabled", h.effectiveVision(w))
+		o.Put("busy", len(h.owner.dispatcher.RunningItems(w.ID)) > 0)
+		arr.Add(o)
+	}
+	c.Ok(arr)
+	return nil
+}
+
+func (h *WorkerCrudHandler) detail(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	o := w.ToJSON()
+	o.Put("visionEnabled", h.effectiveVision(w))
+	o.Put("busy", len(h.owner.dispatcher.RunningItems(w.ID)) > 0)
+	c.Ok(o)
+	return nil
+}
+
+func (h *WorkerCrudHandler) update(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	b := c.Body()
+	if b.Has("name") {
+		w.Name = firstNonBlank(c.Str("name"), w.Name)
+	}
+	if has(b, "role") {
+		w.Role = c.Str("role")
+	}
+	if has(b, "systemPrompt", "system_prompt") {
+		w.SystemPrompt = c.Str("systemPrompt", "system_prompt")
+	}
+	if has(b, "mode") {
+		w.Mode = c.Str("mode")
+	}
+	if has(b, "workingDir", "working_dir") {
+		w.WorkingDir = c.Str("workingDir", "working_dir")
+		ensureWorkerWorkingDir(h.owner, w.WorkingDir)
+	}
+	if has(b, "configDir", "config_dir") {
+		w.ConfigDir = c.Str("configDir", "config_dir")
+	}
+	if has(b, "modelConfig", "model_config") {
+		// 以 worker 当前配置（或默认配置，若该 worker 尚未独立化）为基座，叠加请求显式字段。
+		modelBase := h.resolveModelConfigBase(w)
+		modelIn := jsonx.ParseObject(jsonField(b, "modelConfig", "model_config"))
+		if modelIn == nil {
+			modelIn = jsonx.NewObject()
+		}
+		w.ModelConfig = jsonx.ToString(mergeModelConfig(modelBase, modelIn))
+	}
+	if has(b, "memoryConfig", "memory_config") {
+		w.MemoryConfig = jsonField(b, "memoryConfig", "memory_config")
+	}
+	if has(b, "config", "worker_config") {
+		w.Config = jsonField(b, "config", "worker_config")
+	}
+	if has(b, "userMemory", "user_memory") {
+		w.UserMemory = c.Str("userMemory", "user_memory")
+	}
+	if has(b, "clientConfig", "client_config") {
+		w.ClientConfig = c.Str("clientConfig", "client_config")
+	}
+	if b.Get("enabled") != nil {
+		w.Enabled = toBool(b.Get("enabled"))
+	}
+	if _, err := h.owner.workers.Update(w); err != nil {
+		rethrow(err, "更新 worker 失败")
+	}
+	o := w.ToJSON()
+	o.Put("visionEnabled", h.effectiveVision(w))
+	o.Put("busy", len(h.owner.dispatcher.RunningItems(w.ID)) > 0)
+	c.Ok(o)
+	return nil
+}
+
+func (h *WorkerCrudHandler) remove(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	wid := w.ID
+	// 1) 停止该 worker 下所有会话的运行中任务
+	sessions, err := h.owner.sessions.ListByWorker(wid)
+	if err != nil {
+		rethrow(err, "列出会话失败")
+	}
+	for _, s := range sessions {
+		h.owner.dispatcher.StopSession(wid, s.ID)
+		h.owner.memory.Clear(s.ID)
+		if e := h.owner.sessions.Delete(s.ID); e != nil {
+			log.Warn("软删会话失败 " + s.ID + ": " + e.Error())
+		}
+	}
+	// 2) 物理删除该 worker 全部任务记录
+	h.owner.tasks.DeleteByWorker(wid)
+	// 3) worker 级取消信号
+	h.owner.cancels.Cancel(wid)
+	// 4) 删除 worker 行
+	if err := h.owner.workers.Delete(wid); err != nil {
+		rethrow(err, "删除 worker 失败")
+	}
+	log.Info("删除 worker " + wid + "（已停止任务、清理会话/记忆/tasks）")
+	c.OkEmpty()
+	return nil
+}
+
+func (h *WorkerCrudHandler) toggle(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	on, err := h.owner.workers.Toggle(w.ID)
+	if err != nil {
+		rethrow(err, "切换 worker 状态失败")
+	}
+	o := jsonx.NewObject()
+	o.Put("enabled", on)
+	c.Ok(o)
+	return nil
+}
+
+// ---------------------------------------------------------- 公共小工具
+
+func has(b jsonx.Object, keys ...string) bool {
+	for _, k := range keys {
+		if b.Has(k) {
+			return true
+		}
+	}
+	return false
+}
+
+func jsonField(b jsonx.Object, keys ...string) string {
+	for _, k := range keys {
+		v := b.Get(k)
+		if v == nil {
+			continue
+		}
+		if s, ok := v.(string); ok {
+			if s == "" {
+				return "{}"
+			}
+			return s
+		}
+		return jsonx.ToString(v)
+	}
+	return "{}"
+}
+
+func toBool(v any) bool {
+	if b, ok := jsonx.TryBool(v); ok {
+		return b
+	}
+	return true
+}
+
+// effectiveVision 该 worker 生效模型是否支持视觉（图片输入）。
+func (h *WorkerCrudHandler) effectiveVision(w *daosvc.Worker) bool {
+	return h.owner.workerModelConfig(w).ImageURLEnabled
+}
+
+// resolveModelConfigBase 计算 worker 模型配置基座：
+//   - 尚未独立化（model_config 为空 / 显式 inherit:true）的 worker → 以默认配置全量快照为基座
+//     （含真实 apiKey），保证创建/迁移时拿到完整独立副本，而非空壳或继承壳。
+//   - 已独立的 worker → 以其自身存储为准。
+func (h *WorkerCrudHandler) resolveModelConfigBase(w *daosvc.Worker) jsonx.Object {
+	o := w.ModelConfigJSON()
+	if o.IsEmpty() || o.Bool("inherit") {
+		if g, err := h.owner.modelConfigs.GetGlobalDefault(); err == nil && g != nil {
+			return g.ToModelConfig().ToJSON()
+		}
+		return cfg.DefaultModelConfig().ToJSON()
+	}
+	return o
+}
+
+// mergeModelConfig 将 override 叠加到 base 上；apiKey 在 override 未显式提供有效值时保留 base
+// （前端无法回传明文 key，编辑时「留空不修改」即应保留原值，否则独立化后密钥会丢失）。
+func mergeModelConfig(base, override jsonx.Object) jsonx.Object {
+	if len(override) == 0 {
+		return base.Copy()
+	}
+	out := base.Copy()
+	out.PutAll(override)
+	av := override.Get("apiKey")
+	if av == nil {
+		// 未提供 apiKey → 保留 base 的明文
+		if ev := base.Get("apiKey"); ev != nil {
+			out.Put("apiKey", ev)
+		}
+	} else if s, ok := av.(string); ok && s == "" {
+		// 显式空串（「留空不修改」）→ 保留 base 的明文
+		if ev := base.Get("apiKey"); ev != nil {
+			out.Put("apiKey", ev)
+		}
+	}
+	// 否则使用 override 提供的 apiKey
+	return out
+}

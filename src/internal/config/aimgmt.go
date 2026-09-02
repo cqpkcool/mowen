@@ -1,0 +1,644 @@
+package config
+
+import (
+	"embed"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/mowen/mowen-go/src/internal/common"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
+)
+
+//go:embed resources/ai-default-specs.properties
+var resourceFS embed.FS
+
+// Version 展示用版本号（与打包版本保持一致，手动维护）。
+const Version = "0.1.0"
+
+const userFileName = "config.properties"
+
+var log = common.LogOf("AiManagementConfig")
+
+// defaultSpecText 内置默认配置原文（含注释），用于首启 seed 生成 config.properties。
+var defaultSpecText string
+
+// defaults 默认值的唯一权威来源：嵌入资源 ai-default-specs.properties。
+// 内置加载、首启 seed、前端 schema 全部由此派生，避免默认值在多处重复维护导致漂移。
+var defaults = func() props {
+	p := newProps()
+	b, err := resourceFS.ReadFile("resources/ai-default-specs.properties")
+	if err != nil {
+		log.Warn("内置默认配置资源 ai-default-specs.properties 未找到")
+		return p
+	}
+	defaultSpecText = string(b)
+	p.load(defaultSpecText)
+	return p
+}()
+
+// defaultOf 取某 key 的内置默认值；未定义返回空串。
+func defaultOf(key string) string { return defaults.get(key) }
+
+// ------------------------------------------------------------ 系统属性（等价 Java -D）
+
+var (
+	sysPropsMu sync.RWMutex
+	sysProps   = map[string]string{}
+)
+
+// SetSysProp 设置系统属性（由 CLI 参数解析写入，等价 Java System.setProperty）。
+func SetSysProp(k, v string) {
+	sysPropsMu.Lock()
+	defer sysPropsMu.Unlock()
+	sysProps[k] = v
+}
+
+// SysProp 读取系统属性。
+func SysProp(k string) string {
+	sysPropsMu.RLock()
+	defer sysPropsMu.RUnlock()
+	return sysProps[k]
+}
+
+// ------------------------------------------------------------ 实现
+
+// aiManagementConfig 配置层实现：基于 properties 的配置读写。
+//
+// 加载顺序（后者覆盖前者）：
+//  1. ai-default-specs.properties 内置默认（嵌入二进制）
+//  2. <rootDir>/config.properties（本机数据目录，首次启动自动生成）
+//  3. 环境变量 / 系统属性（MOWEN_PORT 等）
+type aiManagementConfig struct {
+	rootDir  string
+	userFile string
+
+	mu    sync.RWMutex
+	props props
+}
+
+// NewAiManagementConfig 构造配置实现并完成加载。
+func NewAiManagementConfig(rootDir string) ConfigService {
+	root := common.AbsNorm(rootDir)
+	c := &aiManagementConfig{
+		rootDir:  root,
+		userFile: filepath.Join(root, userFileName),
+		props:    newProps(),
+	}
+	c.loadDefaults()
+	c.ensureDirs()
+	c.seedUserFileIfAbsent()
+	c.loadUserFile()
+	c.applyEnvOverrides()
+	log.Info("配置就绪 rootDir=" + c.rootDir)
+	return c
+}
+
+func (c *aiManagementConfig) loadDefaults() {
+	c.props.putAll(defaults)
+}
+
+func (c *aiManagementConfig) ensureDirs() {
+	for _, p := range []string{c.rootDir, c.McpDir(), c.SkillsDir(), c.Workspace()} {
+		if err := common.EnsureDir(p); err != nil {
+			log.Warn("创建目录失败 " + p + ": " + err.Error())
+		}
+	}
+}
+
+// seedUserFileIfAbsent 首次启动在数据目录生成 config.properties。
+// 内容由内置默认配置原样派生（含注释），已存在则原样保留，绝不覆盖用户改动。
+func (c *aiManagementConfig) seedUserFileIfAbsent() {
+	if common.Exists(c.userFile) {
+		return
+	}
+	var sb strings.Builder
+	sb.WriteString("# mowen-worker 本机配置（数据目录，勿提交到仓库）\n")
+	sb.WriteString("# 由内置默认配置生成；修改后重启服务生效。\n")
+	sb.WriteString("# 模型相关配置已迁移至数据库 model_configs 表，请在前端「模型设置」中维护。\n\n")
+	sb.WriteString(defaultSpecText)
+	if err := os.WriteFile(c.userFile, []byte(sb.String()), 0o644); err != nil {
+		log.Warn("生成配置模板失败: " + err.Error())
+		return
+	}
+	log.Info("已生成本机配置模板: " + c.userFile)
+}
+
+func (c *aiManagementConfig) loadUserFile() {
+	b, err := os.ReadFile(c.userFile)
+	if err != nil {
+		return
+	}
+	p := newProps()
+	p.load(string(b))
+	c.props.putAll(p)
+}
+
+func (c *aiManagementConfig) applyEnvOverrides() {
+	c.put("ai.server.port", pick("MOWEN_PORT", "ai.server.port"))
+	c.put("ai.debug.log", pick("MOWEN_DEBUG_LOG", "ai.debug.log"))
+	c.put("ai.log.sampling", pick("MOWEN_LOG_SAMPLING", "ai.log.sampling"))
+}
+
+// pick 环境变量优先，其次系统属性；均空返回空串。
+func pick(env, sysProp string) string {
+	if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+		return v
+	}
+	return strings.TrimSpace(SysProp(sysProp))
+}
+
+func (c *aiManagementConfig) put(key, value string) {
+	if strings.TrimSpace(value) != "" {
+		c.props.set(key, strings.TrimSpace(value))
+	}
+}
+
+// ------------------------------------------------------------ 取值助手（加读锁）
+
+func (c *aiManagementConfig) str(key, def string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.props.str(key, def)
+}
+
+func (c *aiManagementConfig) num(key string, def int) int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.props.num(key, def)
+}
+
+func (c *aiManagementConfig) numLong(key string, def int64) int64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.props.numLong(key, def)
+}
+
+func (c *aiManagementConfig) numFloat(key string, def float64) float64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.props.float(key, def)
+}
+
+func (c *aiManagementConfig) boolean(key string, def bool) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.props.boolean(key, def)
+}
+
+// ------------------------------------------------------------ ConfigService 实现
+
+func (c *aiManagementConfig) RootDir() string { return c.rootDir }
+
+func (c *aiManagementConfig) DBPath() string { return filepath.Join(c.rootDir, "worker.db") }
+
+func (c *aiManagementConfig) McpDir() string { return filepath.Join(c.rootDir, "mcp") }
+
+func (c *aiManagementConfig) SkillsDir() string { return filepath.Join(c.rootDir, "skills") }
+
+func (c *aiManagementConfig) Workspace() string { return filepath.Join(c.rootDir, "workspace") }
+
+func (c *aiManagementConfig) Host() string {
+	return c.str("ai.server.host", defaultOf("ai.server.host"))
+}
+
+func (c *aiManagementConfig) Port() int {
+	if sys := strings.TrimSpace(SysProp("ai.server.port")); sys != "" {
+		if n, err := strconv.Atoi(sys); err == nil {
+			return n
+		}
+	}
+	return c.num("ai.server.port", parseInt(defaultOf("ai.server.port")))
+}
+
+func (c *aiManagementConfig) MaxLoopRounds() int {
+	return c.num("ai.agent.maxLoopRounds", parseInt(defaultOf("ai.agent.maxLoopRounds")))
+}
+
+func (c *aiManagementConfig) ModelRetryCount() int {
+	return c.num("ai.agent.modelRetryCount", 3) // 默认重试 3 次
+}
+
+func (c *aiManagementConfig) LoopThreshold() int {
+	return c.num("ai.agent.loopThreshold", parseInt(defaultOf("ai.agent.loopThreshold")))
+}
+
+func (c *aiManagementConfig) StagnationThreshold() int {
+	return c.num("ai.agent.stagnationThreshold", parseInt(defaultOf("ai.agent.stagnationThreshold")))
+}
+
+func (c *aiManagementConfig) ToolOutputLimit() int {
+	return c.num("ai.agent.toolOutputLimit", parseInt(defaultOf("ai.agent.toolOutputLimit")))
+}
+
+func (c *aiManagementConfig) EventOutputLimit() int {
+	return c.num("ai.agent.eventOutputLimit", parseInt(defaultOf("ai.agent.eventOutputLimit")))
+}
+
+func (c *aiManagementConfig) AttachTextCap() int {
+	return c.num("ai.agent.attachTextCap", parseInt(defaultOf("ai.agent.attachTextCap")))
+}
+
+// 停滞提前反馈：写死默认开启，不再暴露为用户可配置项
+func (c *aiManagementConfig) StagnationFeedback() bool {
+	return true
+}
+
+// 停滞提前反馈触发点：写死默认 3，不再暴露为用户可配置项
+func (c *aiManagementConfig) StagnationFeedbackAt() int {
+	v := 3
+	// 防御：反馈点必须 < 停滞硬阈值，否则退化为硬阈值前一步，避免永不触发
+	t := c.StagnationThreshold()
+	if v >= t {
+		v = max(1, t-1)
+	}
+	return v
+}
+
+func (c *aiManagementConfig) DefaultMode() string {
+	return c.str("ai.agent.defaultMode", defaultOf("ai.agent.defaultMode"))
+}
+
+// ReviewerTimeoutMs 评审级独立超时（毫秒）：非流式评审调用 client.Chat 的总耗时上限，默认 120s。
+// 与 worker 的 model.timeoutMs 解耦——评审员端点挂起（内网网关偶发 blink）时按此上限放弃评审，
+// 走「评审调用失败」红线分支（Decision=error），绝不给 worker 回灌任何内容（R-6）。
+func (c *aiManagementConfig) ReviewerTimeoutMs() int {
+	return c.num("reviewer.timeoutMs", 120000)
+}
+
+// ReviewerMaxLoopRounds 评审员内部 agent loop 最大轮数，默认 8。
+// 不复用 worker 的 ai.agent.maxLoopRounds（默认 300），否则模型不吐 VERDICT 时会空转到 300 轮（R-5/③）。
+func (c *aiManagementConfig) ReviewerMaxLoopRounds() int {
+	return c.num("reviewer.maxLoopRounds", 8)
+}
+
+// ReviewAsync 评审调度是否异步剥离 drain（P1-4）。默认 false（同步，与历史行为一致）；
+// true 时评审链交给独立评审池、drain 立即释放 worker 调度槽，评审池持有 producing 窗口跑完评审链（渲染等价）。
+func (c *aiManagementConfig) ReviewAsync() bool {
+	return c.boolean("review.async", false)
+}
+
+// ResumeMaxWaitMs 续连的最长等待上限（秒）。
+func (c *aiManagementConfig) ResumeMaxWaitMs() int {
+	return c.num("ai.agent.resumeMaxWaitMs", parseInt(defaultOf("ai.agent.resumeMaxWaitMs")))
+}
+
+// ResumePollMs 续连等待循环的轮询间隔（秒，可小数；消费侧 ×1000 得毫秒）。
+func (c *aiManagementConfig) ResumePollMs() float64 {
+	return c.numFloat("ai.agent.resumePollMs", parseFloat(defaultOf("ai.agent.resumePollMs")))
+}
+
+func (c *aiManagementConfig) QueueMaxPerSession() int {
+	return c.num("ai.queue.maxPerSession", parseInt(defaultOf("ai.queue.maxPerSession")))
+}
+
+// QueueEvictIdleMs 入站队列空闲回收阈值（秒）。
+func (c *aiManagementConfig) QueueEvictIdleMs() int64 {
+	return c.numLong("ai.queue.evictIdleMs", parseLong(defaultOf("ai.queue.evictIdleMs")))
+}
+
+// SseIdleMs 消费端 SSE 在「无任务」时的最大保活时长（秒）。
+func (c *aiManagementConfig) SseIdleMs() int64 {
+	return c.numLong("ai.sse.idleMs", parseLong(defaultOf("ai.sse.idleMs")))
+}
+
+func (c *aiManagementConfig) ContextCharBudget() int {
+	return c.num("ai.context.charBudget", parseInt(defaultOf("ai.context.charBudget")))
+}
+
+// ContextTokenBudget 上下文 token 预算（对齐 grok-build/hermes 的 token 预算语义）。
+// 未显式配置 ai.context.tokenBudget 时，默认取字符预算的 1/4（≈ chars/4 tokens 启发式）。
+func (c *aiManagementConfig) ContextTokenBudget() int {
+	return c.num("ai.context.tokenBudget", c.ContextCharBudget()/4)
+}
+
+func (c *aiManagementConfig) ContextMaxTokens() int {
+	return c.num("ai.context.maxTokens", parseInt(defaultOf("ai.context.maxTokens")))
+}
+
+func (c *aiManagementConfig) ContextHeadProtect() int {
+	return c.num("ai.context.headProtect", parseInt(defaultOf("ai.context.headProtect")))
+}
+
+func (c *aiManagementConfig) ContextTailRatio() int {
+	return c.num("ai.context.tailRatio", parseInt(defaultOf("ai.context.tailRatio")))
+}
+
+func (c *aiManagementConfig) ContextToolResultMaxChars() int {
+	return c.num("ai.context.toolResultMaxChars", parseInt(defaultOf("ai.context.toolResultMaxChars")))
+}
+
+func (c *aiManagementConfig) ToolReadFileMaxLines() int {
+	return c.num("ai.tool.readFile.maxLines", parseInt(defaultOf("ai.tool.readFile.maxLines")))
+}
+
+func (c *aiManagementConfig) ToolReadFileMaxLineLen() int {
+	return c.num("ai.tool.readFile.maxLineLen", parseInt(defaultOf("ai.tool.readFile.maxLineLen")))
+}
+
+func (c *aiManagementConfig) SkillMaxNameLen() int {
+	return c.num("ai.skill.maxNameLen", parseInt(defaultOf("ai.skill.maxNameLen")))
+}
+
+func (c *aiManagementConfig) SkillMaxDescLen() int {
+	return c.num("ai.skill.maxDescLen", parseInt(defaultOf("ai.skill.maxDescLen")))
+}
+
+func (c *aiManagementConfig) DebugLogEnabled() bool {
+	return c.boolean("ai.debug.log", parseBool(defaultOf("ai.debug.log")))
+}
+
+func (c *aiManagementConfig) SamplingLogEnabled() bool {
+	return c.boolean("ai.log.sampling", parseBool(defaultOf("ai.log.sampling")))
+}
+
+// WorkerDefaults 全局 worker 默认配置（记忆 + 能力开关），作为每个 worker 的基座。
+func (c *aiManagementConfig) WorkerDefaults() jsonx.Object {
+	c.mu.RLock()
+	raw := c.props.get("ai.worker.defaults")
+	c.mu.RUnlock()
+	return normalizeWorkerDefaults(raw)
+}
+
+// normalizeWorkerDefaults 解析并补齐 worker 默认配置结构（不涉及锁，便于持锁场景复用）。
+func normalizeWorkerDefaults(raw string) jsonx.Object {
+	o := jsonx.ParseObject(raw)
+	if o == nil {
+		o = jsonx.NewObject()
+	}
+	// 补齐缺失键，保证前端拿到的结构稳定
+	for _, k := range []string{"userMemory", "clientConfig", "nonEmployeeInfo"} {
+		if !o.Has(k) {
+			o.Put(k, "")
+		}
+	}
+	for _, key := range []string{"tools", "skills", "mcp"} {
+		cap := o.Obj(key)
+		if cap == nil {
+			cap = jsonx.NewObject()
+		}
+		if !cap.Has("enabled") {
+			cap.Put("enabled", true)
+		}
+		if !cap.Has("disabled") {
+			cap.Put("disabled", jsonx.NewArray())
+		}
+		o.Put(key, cap)
+	}
+	return o
+}
+
+// ------------------------------------------------------------ 可编辑字段元信息
+
+// field 可编辑字段元信息：prop=properties 键，name=前端 getter 键，typ=int/long/float/bool/enum。
+// min/max 表示「展示/存储单位」下的取值范围（与前端 input.min/max 对齐），单位见 unit。
+// 默认值来自 ai-default-specs.properties，不在此重复。
+//
+// 约定：配置在磁盘与运行期均以「展示单位」存放（例如秒），需要毫秒时由消费侧 ×1000 换算。
+type field struct {
+	prop, name, typ  string
+	min, max         float64
+	group, label     string
+	unit             string
+	opts             []string
+}
+
+var fields = []field{
+	{"ai.queue.maxPerSession", "queueMaxPerSession", "int", 1, 10000, "调度与连接", "单会话入站队列上限", "条", nil},
+	{"ai.queue.evictIdleMs", "queueEvictIdleMs", "long", 1, 3600, "调度与连接", "空闲回收阈值", "秒", nil},
+	{"ai.sse.idleMs", "sseIdleMs", "long", 1, 600, "调度与连接", "SSE 空闲保活时长", "秒", nil},
+	{"ai.agent.loopThreshold", "loopThreshold", "int", 2, 100, "护栏与安全", "重复调用打转阈值", "次", nil},
+	{"ai.agent.stagnationThreshold", "stagnationThreshold", "int", 2, 100, "护栏与安全", "停滞检测阈值", "次", nil},
+	{"ai.agent.toolOutputLimit", "toolOutputLimit", "int", 200, 500000, "护栏与安全", "工具结果回喂上限", "字符", nil},
+	{"ai.agent.eventOutputLimit", "eventOutputLimit", "int", 200, 100000, "护栏与安全", "事件输出回传上限", "字符", nil},
+	{"ai.agent.attachTextCap", "attachTextCap", "int", 2000, 1000000, "护栏与安全", "附件文本注入上限", "字符", nil},
+	{"ai.agent.defaultMode", "defaultMode", "enum", 0, 0, "对话模式", "默认工作模式", "", []string{"assistant", "ask", "plan", "agent"}},
+	{"ai.agent.modelRetryCount", "modelRetryCount", "int", 0, 10, "对话模式", "模型调用失败重试次数", "次", nil},
+	{"ai.agent.maxLoopRounds", "maxLoopRounds", "int", 1, 200, "对话模式", "最大工具循环轮数", "轮", nil},
+	{"ai.agent.resumeMaxWaitMs", "resumeMaxWaitMs", "int", 10, 7200, "对话模式", "连续等待上限", "秒", nil},
+	{"ai.agent.resumePollMs", "resumePollMs", "float", 0, 5, "对话模式", "连续轮询间隔", "秒", nil},
+	{"ai.context.charBudget", "contextCharBudget", "int", 2000, 500000, "上下文与工具", "上下文字符预算", "字符", nil},
+	{"ai.context.maxTokens", "contextMaxTokens", "int", 4000, 1000000, "上下文与工具", "上下文 Token 上限", "tokens", nil},
+	{"ai.context.headProtect", "contextHeadProtect", "int", 0, 50, "上下文与工具", "头部保护条数", "条", nil},
+	{"ai.context.tailRatio", "contextTailRatio", "int", 0, 60, "上下文与工具", "尾部窗口占比", "%", nil},
+	{"ai.context.toolResultMaxChars", "contextToolResultMaxChars", "int", 0, 50000, "上下文与工具", "工具结果折叠阈值", "字符", nil},
+	{"ai.tool.readFile.maxLines", "toolReadFileMaxLines", "int", 1, 100000, "上下文与工具", "read_file 行数上限", "行", nil},
+	{"ai.tool.readFile.maxLineLen", "toolReadFileMaxLineLen", "int", 1, 20000, "上下文与工具", "read_file 单行上限", "字符", nil},
+	{"ai.skill.maxNameLen", "skillMaxNameLen", "int", 8, 256, "上下文与工具", "skill 名称最大长度", "字符", nil},
+	{"ai.skill.maxDescLen", "skillMaxDescLen", "int", 32, 8192, "上下文与工具", "skill 描述最大长度", "字符", nil},
+}
+
+// AllConfig 完整配置快照：{ values, schema }。
+// values 与 schema 中的数值均以「展示单位」（如秒）透出，浏览器侧零感知换算；
+// 需要毫秒时由后端消费侧 ×1000 换算。
+func (c *aiManagementConfig) AllConfig() jsonx.Object {
+	v := jsonx.NewObject()
+	v.Put("host", c.Host())
+	v.Put("port", c.Port())
+	v.Put("rootDir", c.rootDir)
+	v.Put("dbPath", c.DBPath())
+	v.Put("workspace", c.Workspace())
+	v.Put("mcpDir", c.McpDir())
+	v.Put("skillsDir", c.SkillsDir())
+	v.Put("version", Version)
+	v.Put("workerDefaults", c.WorkerDefaults())
+	for _, f := range fields {
+		v.Put(f.name, c.current(f))
+	}
+
+	schema := jsonx.NewArray()
+	for _, f := range fields {
+		s := jsonx.NewObject()
+		s.Put("name", f.name)
+		s.Put("prop", f.prop)
+		s.Put("type", f.typ)
+		s.Put("min", f.min)
+		s.Put("max", f.max)
+		// def 按字段类型解析为数值/布尔，与 values 的类型对齐（前端据此渲染默认值/占位符）。
+		switch f.typ {
+		case "int":
+			s.Put("def", parseInt(defaultOf(f.prop)))
+		case "long":
+			s.Put("def", parseLong(defaultOf(f.prop)))
+		case "float":
+			s.Put("def", parseFloat(defaultOf(f.prop)))
+		case "bool":
+			s.Put("def", parseBool(defaultOf(f.prop)))
+		default:
+			s.Put("def", defaultOf(f.prop))
+		}
+		s.Put("group", f.group)
+		s.Put("label", f.label)
+		s.Put("unit", f.unit)
+		if len(f.opts) > 0 {
+			s.Put("options", jsonx.StrArray(f.opts))
+		}
+		schema.Add(s)
+	}
+	o := jsonx.NewObject()
+	o.Put("values", v)
+	o.Put("schema", schema)
+	return o
+}
+
+func (c *aiManagementConfig) current(f field) any {
+	def := defaultOf(f.prop)
+	switch f.typ {
+	case "int":
+		return c.num(f.prop, parseInt(def))
+	case "long":
+		return c.numLong(f.prop, parseLong(def))
+	case "float":
+		return c.numFloat(f.prop, parseFloat(def))
+	case "bool":
+		return c.boolean(f.prop, parseBool(def))
+	default:
+		return c.str(f.prop, def)
+	}
+}
+
+// UpdateConfig 全量更新可编辑运行期参数：越界自动夹取，写回 config.properties 并热更新。
+//
+// 输入按「展示单位」（如秒）透传，直接落盘（磁盘即展示单位）；clamp 边界与 AllConfig 的 min/max 一致。
+// 消费侧需毫秒时自行 ×1000 换算。
+func (c *aiManagementConfig) UpdateConfig(patch jsonx.Object) {
+	if patch == nil {
+		return
+	}
+	c.mu.Lock()
+	for _, f := range fields {
+		if !patch.Has(f.name) {
+			continue
+		}
+		switch f.typ {
+		case "enum":
+			val := strings.TrimSpace(patch.Str(f.name))
+			for _, o := range f.opts {
+				if o == val {
+					c.props.set(f.prop, val)
+					break
+				}
+			}
+		case "int":
+			storage := clamp(patch.Long(f.name), int64(f.min), int64(f.max))
+			c.props.set(f.prop, strconv.FormatInt(storage, 10))
+		case "long":
+			storage := clamp(patch.Long(f.name), int64(f.min), int64(f.max))
+			c.props.set(f.prop, strconv.FormatInt(storage, 10))
+		case "float":
+			v := clampFloat(patch.Float(f.name), f.min, f.max)
+			c.props.set(f.prop, strconv.FormatFloat(v, 'f', -1, 64))
+		case "bool":
+			c.props.set(f.prop, strconv.FormatBool(patch.Bool(f.name)))
+		default: // str
+			c.props.set(f.prop, strings.TrimSpace(patch.Str(f.name)))
+		}
+	}
+	// 全局 worker 默认配置（记忆 + 能力开关）：整体覆盖式保存
+	if patch.Has("workerDefaults") {
+		if wd := patch.Obj("workerDefaults"); wd != nil {
+			merged := normalizeWorkerDefaults(c.props.get("ai.worker.defaults"))
+			for k, val := range wd {
+				merged.Put(k, val)
+			}
+			c.props.set("ai.worker.defaults", merged.JSON())
+		}
+	}
+	// 一致性校正：提前反馈触发点必须 < 停滞硬阈值，否则退化为硬阈值前一步
+	t := c.props.num("ai.agent.stagnationThreshold", parseInt(defaultOf("ai.agent.stagnationThreshold")))
+	fa := c.props.num("ai.agent.stagnationFeedbackAt", parseInt(defaultOf("ai.agent.stagnationFeedbackAt")))
+	if fa >= t {
+		fa = max(1, t-1)
+		c.props.set("ai.agent.stagnationFeedbackAt", strconv.Itoa(fa))
+	}
+	body := c.renderUserFile()
+	// B7：写盘纳入锁内，避免两个并发 UpdateConfig 交叉落盘导致磁盘配置丢失（后落盘者覆盖先改动的 body）
+	if err := os.WriteFile(c.userFile, []byte(body), 0o644); err != nil {
+		c.mu.Unlock()
+		log.Warn("持久化基础信息失败: " + err.Error())
+		return
+	}
+	c.mu.Unlock()
+	log.Info("运行参数已全量更新并持久化")
+}
+
+// renderUserFile 渲染当前合并后的 props 为 config.properties 文本（调用方须持有锁）。
+func (c *aiManagementConfig) renderUserFile() string {
+	var sb strings.Builder
+	sb.WriteString("# mowen-worker 本机配置（数据目录，勿提交到仓库）\n")
+	sb.WriteString("# 由「基础信息维护」界面写入；host / port 需重启服务生效，其余运行期参数即时生效。\n")
+	sb.WriteString("# 模型相关配置已迁移至数据库 model_configs 表。\n\n")
+	keys := []string{
+		"ai.server.host", "ai.server.port",
+		"ai.agent.maxLoopRounds", "ai.agent.defaultMode",
+		"ai.agent.loopThreshold", "ai.agent.stagnationThreshold",
+		"ai.agent.toolOutputLimit", "ai.agent.eventOutputLimit", "ai.agent.attachTextCap",
+		"ai.agent.stagnationFeedback", "ai.agent.stagnationFeedbackAt",
+		"ai.agent.resumeMaxWaitMs", "ai.agent.resumePollMs",
+		"ai.queue.maxPerSession", "ai.queue.evictIdleMs",
+		"ai.sse.idleMs", "ai.context.charBudget", "ai.context.maxTokens",
+		"ai.context.headProtect", "ai.context.tailRatio", "ai.context.toolResultMaxChars",
+		"ai.tool.readFile.maxLines", "ai.tool.readFile.maxLineLen",
+		"ai.skill.maxNameLen", "ai.skill.maxDescLen",
+		"ai.debug.log", "ai.log.sampling",
+		"ai.worker.defaults",
+	}
+	for _, k := range keys {
+		if v, ok := c.props[k]; ok {
+			sb.WriteString(k + "=" + v + "\n")
+		}
+	}
+	return sb.String()
+}
+
+func clamp(n, lo, hi int64) int64 {
+	if n < lo {
+		return lo
+	}
+	if n > hi {
+		return hi
+	}
+	return n
+}
+
+// clampFloat 与 clamp 等价，作用于浮点（用于秒为单位的亚秒级字段，如 resumePollMs）。
+func clampFloat(n, lo, hi float64) float64 {
+	if n < lo {
+		return lo
+	}
+	if n > hi {
+		return hi
+	}
+	return n
+}
+
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// ResolveRootDir 解析 --rootDir 命令行参数，缺省 ./.mowen。
+func ResolveRootDir(args []string) string {
+	dir := ""
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--rootDir" && i+1 < len(args) {
+			dir = args[i+1]
+			break
+		}
+		if strings.HasPrefix(args[i], "--rootDir=") {
+			dir = strings.TrimPrefix(args[i], "--rootDir=")
+			break
+		}
+	}
+	if strings.TrimSpace(dir) == "" {
+		dir = SysProp("ai.rootDir")
+	}
+	if strings.TrimSpace(dir) == "" {
+		dir = ".mowen"
+	}
+	return common.AbsNorm(dir)
+}

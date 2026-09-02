@@ -1,0 +1,631 @@
+package handler
+
+import (
+	"regexp"
+	"strings"
+
+	"github.com/mowen/mowen-go/src/internal/common"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
+	"github.com/mowen/mowen-go/src/internal/web/services"
+	"unicode/utf8"
+)
+
+// WorkerQueryHandler worker 数据查询路由（非聊天）：消息、历史、清空、调用追踪、待办、上下文用量。
+// 对应 Java com.mowen.chatroom.web.handler.WorkerQueryHandler。
+type WorkerQueryHandler struct {
+	owner *WorkerHandler
+}
+
+// artifactRe 从 tool 结果中提取「已创建/已覆盖写入/已修改 <rel>」的产物相对路径（高频复用，提升为包级常量）。
+var artifactRe = regexp.MustCompile(`(?:已创建|已覆盖写入|已修改)\s+([^，。\n]+)`)
+
+func NewWorkerQueryHandler(owner *WorkerHandler) *WorkerQueryHandler {
+	return &WorkerQueryHandler{owner: owner}
+}
+
+func (h *WorkerQueryHandler) register(r *services.Router) {
+	for _, p := range PREFIXES {
+		r.Get(p+"/:id/messages", h.messages)
+		r.Get(p+"/:id/pending-tasks", h.pending)
+		r.Delete(p+"/:id/pending-tasks/:taskId", h.deletePending)
+		r.Get(p+"/:id/running-tasks", h.running)
+		r.Get(p+"/:id/session-tasks", h.sessionTasks)
+		r.Delete(p+"/:id/session-tasks/:taskId", h.deleteSessionTask)
+		r.Get(p+"/:id/session-tasks/:taskId/artifacts", h.taskArtifacts)
+		r.Get(p+"/:id/chat-history", h.history)
+		r.Post(p+"/:id/clear-context", h.clear)
+		r.Get(p+"/:id/round-traces", h.roundTraces)
+		r.Get(p+"/:id/todo-list", h.todos)
+		r.Get(p+"/:id/context-usage", h.contextUsage)
+		r.Post(p+"/:id/compress-context", h.compressContext)
+	}
+}
+
+func (h *WorkerQueryHandler) messages(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	list, err := h.owner.conversations.ListByWorker(w.ID, c.QInt("limit", 500))
+	if err != nil {
+		rethrow(err, "列出消息失败")
+	}
+	arr := jsonx.NewArray()
+	for _, m := range list {
+		arr.Add(m.ToJSON())
+	}
+	c.Ok(arr)
+	return nil
+}
+
+func (h *WorkerQueryHandler) pending(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	arr := jsonx.NewArray()
+	for _, p := range h.owner.dispatcher.PendingItems(w.ID) {
+		arr.Add(p.ToJSON())
+	}
+	c.Ok(arr)
+	return nil
+}
+
+func (h *WorkerQueryHandler) deletePending(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	taskId := c.Param("taskId")
+	if isBlank(taskId) {
+		c.Fail(400, common.CodeBadRequest, "缺少 taskId")
+		return nil
+	}
+	// 【安全】先在本 worker 的待处理队列里定位，确认归属后再取消；
+	// 早期实现直接 MarkCancelled(taskId)，可越权取消任意 worker 的排队任务。
+	h.owner.mustOwnedPendingTask(w, taskId)
+	h.owner.tasks.MarkCancelled(taskId)
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventSessionTasks, WorkerID: w.ID})
+	log.Info("删除排队任务 id=" + taskId + " worker=" + w.ID)
+	c.OkEmpty()
+	return nil
+}
+
+func (h *WorkerQueryHandler) running(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	arr := jsonx.NewArray()
+	for _, p := range h.owner.dispatcher.RunningItems(w.ID) {
+		arr.Add(p.ToJSON())
+	}
+	c.Ok(arr)
+	return nil
+}
+
+func (h *WorkerQueryHandler) sessionTasks(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	sid := c.Str("sessionId", "session_id")
+	if isBlank(sid) {
+		c.Fail(400, common.CodeBadRequest, "缺少 sessionId")
+		return nil
+	}
+	arr := jsonx.NewArray()
+	for _, t := range h.owner.tasks.ListBySession(w.ID, sid) {
+		obj := t.ToJSON()
+		// 若该任务正被工作室评审，把评审周期状态透传给前端，任务列表可显示「审核中/修订中」而非「已完成」。
+		if h.owner.cycles != nil {
+			cycle, err := h.owner.cycles.FindByTask(t.ID)
+			if err == nil && cycle != nil {
+				obj.Put("reviewCycleStatus", cycle.Status)
+				obj.Put("reviewCycleRound", cycle.Round)
+			}
+		}
+		arr.Add(obj)
+	}
+	c.Ok(arr)
+	return nil
+}
+
+// deleteSessionTask 删除单条会话任务及其关联的 messages/chat_log 数据。
+// 如果任务正在运行，先停止再删除。
+func (h *WorkerQueryHandler) deleteSessionTask(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	taskId := c.Param("taskId")
+	if isBlank(taskId) {
+		c.Fail(400, common.CodeBadRequest, "缺少 taskId")
+		return nil
+	}
+	// 查询任务状态
+	taskList := h.owner.tasks.ListBySession(w.ID, c.Str("sessionId", "session_id"))
+	var target *daosvc.TaskRow
+	for _, t := range taskList {
+		if t.ID == taskId {
+			target = t
+			break
+		}
+	}
+	// 运行中任务：先发停止信号
+	if target != nil && target.Status == "running" {
+		h.owner.cancels.Cancel(target.SessionID)
+		h.owner.dispatcher.StopSession(w.ID, target.SessionID)
+		h.owner.tasks.MarkStoppedByID(taskId)
+		log.Info("已停止运行中任务 id=" + taskId + " worker=" + w.ID)
+	}
+	tDel, mDel, cDel := h.owner.tasks.DeleteByID(taskId)
+	sid := c.Str("sessionId", "session_id")
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventSessionTasks, WorkerID: w.ID, SessionID: sid})
+	log.Info("删除会话任务 id=" + taskId + " worker=" + w.ID +
+		" task=" + itoa(tDel) + " msg=" + itoa(mDel) + " chatlog=" + itoa(cDel))
+	result := jsonx.NewObject()
+	result.Put("deleted", true)
+	result.Put("task", tDel)
+	result.Put("messages", mDel)
+	result.Put("chatLog", cDel)
+	c.Ok(result)
+	return nil
+}
+
+// taskArtifacts 返回某任务产生的文件产物清单（从 chat_log tool 结果解析）。
+// 与 reviewer.parseTaskArtifacts 使用同一正则逻辑：提取 write_file / search_replace 的文件路径。
+func (h *WorkerQueryHandler) taskArtifacts(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	taskId := c.Param("taskId")
+	if isBlank(taskId) {
+		c.Fail(400, common.CodeBadRequest, "缺少 taskId")
+		return nil
+	}
+	sid := c.Str("sessionId", "session_id")
+	if isBlank(sid) {
+		c.Fail(400, common.CodeBadRequest, "缺少 sessionId")
+		return nil
+	}
+	// 归属校验：taskId 必须属于该 worker + session
+	taskList := h.owner.tasks.ListBySession(w.ID, sid)
+	var target *daosvc.TaskRow
+	for _, t := range taskList {
+		if t.ID == taskId {
+			target = t
+			break
+		}
+	}
+	if target == nil {
+		c.Fail(404, common.CodeNotFound, "任务不存在")
+		return nil
+	}
+	artifacts := parseTaskArtifactsFromLog(h.owner.conversations, sid, taskId)
+	arr := jsonx.NewArray()
+	for _, f := range artifacts {
+		arr.Add(f)
+	}
+	result := jsonx.NewObject()
+	result.Put("taskId", taskId)
+	result.Put("artifacts", arr)
+	result.Put("count", len(artifacts))
+	c.Ok(result)
+	return nil
+}
+
+// parseTaskArtifactsFromLog 从 chat_log 的 tool 结果中提取产物文件相对路径（共享工具函数）。
+// 正则匹配 write_file 返回的「已创建/已覆盖写入 <rel>」和 search_replace 的「已修改 <rel>」。
+func parseTaskArtifactsFromLog(convDao daosvc.IConversationDao, sessionID, taskID string) []string {
+	seen := make(map[string]bool)
+	out := make([]string, 0)
+	if convDao == nil || sessionID == "" || taskID == "" {
+		return out
+	}
+	rows, err := convDao.ListChatLogByTask(sessionID, taskID)
+	if err != nil {
+		return out
+	}
+	for _, m := range rows {
+		if m == nil || m.Role != "tool" {
+			continue
+		}
+		for _, fm := range artifactRe.FindAllStringSubmatch(m.Content, -1) {
+			rel := strings.TrimSpace(fm[1])
+			if rel == "" || seen[rel] {
+				continue
+			}
+			seen[rel] = true
+			out = append(out, rel)
+		}
+	}
+	return out
+}
+
+func (h *WorkerQueryHandler) history(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	sid := c.QOr("sessionId", c.Q("session_id"))
+	if isBlank(sid) {
+		sid = h.owner.defaultSessionId(w)
+	}
+	// 展示分页：limit<=0 表示返回全部（与旧行为一致）；offset>=0 跳过前 N 条。
+	limit := c.QInt("limit", 0)
+	offset := c.QInt("offset", 0)
+	var data interface{}
+	if isBlank(sid) {
+		// sessionId 仍为空时：回退到按 worker 查全部消息（跨会话历史）
+		data = h.owner.historyJsonByWorker(w.ID)
+	} else {
+		data = h.owner.historyJson(sid, limit, offset)
+	}
+	c.Ok(data)
+	return nil
+}
+
+func (h *WorkerQueryHandler) clear(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	sid := c.Str("sessionId", "session_id")
+	if isBlank(sid) {
+		sid = h.owner.defaultSessionId(w)
+	}
+	// 【安全】sid 来自请求体，必须先校验归属：
+	// 早期实现直接用它清记忆 + 删任务，传他人的 sessionId 即可清空对方对话。
+	h.owner.mustOwnedSession(c, w, sid)
+	h.owner.cancels.Cancel(sid)
+	h.owner.tasks.CancelPending(w.ID, sid)
+	h.owner.memory.Clear(sid)
+	h.owner.tasks.DeleteBySession(w.ID, sid)
+	// 联动清理该会话关联的审批历史（reviewer_runs / reviewer_decisions），
+	// 避免会话已清空后时间线仍残留本轮评审记录。
+	if h.owner.reviewerRuns != nil {
+		runs, _ := h.owner.reviewerRuns.ListByWorker(w.ID)
+		var runIDs []string
+		for _, r := range runs {
+			if r.SessionID == sid {
+				runIDs = append(runIDs, r.ID)
+			}
+		}
+		if len(runIDs) > 0 && h.owner.reviewerDecisions != nil {
+			_ = h.owner.reviewerDecisions.DeleteByRunIDs(runIDs)
+		}
+		_ = h.owner.reviewerRuns.ClearBySession(w.ID, sid)
+	}
+	log.Info("清空会话 " + sid)
+	c.OkEmpty()
+	return nil
+}
+
+// roundTraces 回看某会话（可选 traceId / taskId）的逐轮调用追踪，正序便于前端按轮渲染。
+func (h *WorkerQueryHandler) roundTraces(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	sid := c.QOr("sessionId", c.Q("session_id"))
+	if isBlank(sid) {
+		sid = h.owner.defaultSessionId(w)
+	}
+	traceID := c.QOr("traceId", c.Q("trace_id"))
+	taskID := c.QOr("taskId", c.Q("task_id"))
+	list, err := h.owner.conversations.ListRoundTraces(sid, traceID, taskID, c.QInt("limit", 200))
+	if err != nil {
+		rethrow(err, "列出逐轮追踪失败")
+	}
+	arr := jsonx.NewArray()
+	for _, t := range list {
+		arr.Add(t.ToJSON())
+	}
+	c.Ok(arr)
+	return nil
+}
+
+func (h *WorkerQueryHandler) todos(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	sid := c.QOr("sessionId", c.Q("session_id"))
+	if isBlank(sid) {
+		sid = h.owner.defaultSessionId(w)
+	}
+	list, err := h.owner.conversations.ListTodos(sid)
+	if err != nil {
+		rethrow(err, "列出待办失败")
+	}
+	arr := jsonx.NewArray()
+	for _, t := range list {
+		arr.Add(t.ToJSON())
+	}
+	c.Ok(arr)
+	return nil
+}
+
+// ------------------------------------------------------------ 上下文用量
+
+func (h *WorkerQueryHandler) contextUsage(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	// 使用 RuneCountInString 计算字符数（非字节），中英文统一按「字符」计量
+	sysChars := utf8.RuneCountInString(w.SystemPrompt)
+	list, _ := h.owner.conversations.ListByWorker(w.ID, 500)
+	msgChars := 0
+	var lastMsgContent string
+	for _, m := range list {
+		content := m.Content
+		if content == "" {
+			continue
+		}
+		msgChars += utf8.RuneCountInString(content)
+		lastMsgContent = content // 保留最后一条用于 preview
+		if len(m.ToolCalls) > 0 {
+			msgChars += utf8.RuneCountInString(m.ToolCalls) * 2
+		}
+	}
+	skillChars := utf8.RuneCountInString(w.UserMemory)
+	totalChars := maxInt(sysChars+msgChars+skillChars, 1)
+	maxTokens := h.owner.config.ContextMaxTokens()
+	charToToken := 2.5
+	usedTokens := int(float64(totalChars) / charToToken)
+	toolChars := int(float64(msgChars) * 0.3)
+	msgCharsNet := maxInt(msgChars-toolChars, 0)
+	// 各分类占比统一与「容量上限」比：分母 = maxTokens × charToToken（字符口径，与 totalChars 同单位）。
+	// 这样每项显示的是「占用 maxTokens 容量的百分比」，而非「在已用内容中的占比」。
+	maxChars := int(float64(maxTokens) * charToToken)
+	if maxChars <= 0 {
+		maxChars = totalChars // 兜底：容量上限异常时退回已用字符，避免除零
+	}
+
+	result := jsonx.NewObject()
+	result.Put("totalTokens", maxTokens)
+	result.Put("usedTokens", usedTokens)
+	result.Put("maxTokens", maxTokens)
+	result.Put("sentTokens", usedTokens)       // 已存储 = 实际会发送（压缩后等量）
+	result.Put("totalChars", totalChars)
+	result.Put("charBudget", h.owner.config.ContextCharBudget())
+	result.Put("autoCompressed", false)         // TODO: 对接自动压缩策略后改为动态值
+
+	// 构造各分类的文本预览（截断至 300 字符）
+	sysPreview := truncatePreview(w.SystemPrompt, 300)
+	msgPreview := truncatePreview(lastMsgContent, 300)
+	skillPreview := truncatePreview(w.UserMemory, 300)
+
+	cats := jsonx.NewArray()
+	cats.Add(categoryWithPreview("system", "系统提示词", "#4FC3F7", sysChars, maxChars, sysChars, sysPreview,
+		"DB 表 `workers.system_prompt` 列（worker 级配置，新建时继承自 role preset 或全局默认；可在「员工运行参数 → 系统提示词」修改）"))
+	cats.Add(category("tools", "工具及子智能体", "#FFB74D", toolChars, maxChars, toolChars,
+		"估算值：对话消息 × 30%（工具规格随每次 chatStream 动态组装，无独立持久化字段）"))
+	cats.Add(categoryWithPreview("messages", "对话消息", "#BA68C8", msgCharsNet, maxChars, msgCharsNet, msgPreview,
+		"DB 表 `messages.content` 列（每条对话消息落库 content；含 `tool_calls` 的行按 2× 计重）"))
+	cats.Add(category("connectors", "连接器及MCP", "#4DD0E1", 0, maxChars, 0,
+		"估算值：当前未统计（连接器配置在 workers.model_config 子树，每次 chat 按启用状态组装）"))
+	cats.Add(categoryWithPreview("skills", "技能", "#7986CB", skillChars, maxChars, skillChars, skillPreview,
+		"DB 表 `workers.user_memory` 列（worker 级长期记忆 / skills 内容，运行时编辑落库）"))
+	result.Put("categories", cats)
+	c.Ok(result)
+	return nil
+}
+
+func category(name, label, color string, chars, total int, pctChars int, source string) jsonx.Object {
+	o := jsonx.NewObject()
+	o.Put("name", name)
+	o.Put("label", label)
+	o.Put("color", color)
+	pct := 0.0
+	if total > 0 {
+		pct = float64(pctChars) * 100.0 / float64(total)
+	}
+	o.Put("pct", pct)
+	o.Put("chars", chars)
+	if source != "" {
+		o.Put("source", source)
+	}
+	return o
+}
+
+// categoryWithPreview 带文本预览的分类构造器（textPreview 用于压缩对比弹窗展示原始内容）
+func categoryWithPreview(name, label, color string, chars, total int, pctChars int, textPreview string, source string) jsonx.Object {
+	o := category(name, label, color, chars, total, pctChars, source)
+	if textPreview != "" {
+		o.Put("textPreview", textPreview)
+	}
+	return o
+}
+
+// truncatePreview 安全截取字符串至 maxRunes 个字符，超出则加 "…" 后缀
+func truncatePreview(s string, maxRunes int) string {
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes]) + "…"
+}
+
+func (h *WorkerQueryHandler) compressContext(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	b := c.Body()
+	categoryName := b.Str("category")
+	if isBlank(categoryName) {
+		c.Fail(400, common.CodeBadRequest, "缺少 category 参数")
+		return nil
+	}
+	apply := b.Bool("apply")
+	before := h.snapshotCategoryStats(w, categoryName)
+	if !apply {
+		after := h.simulateProjectedAfter(w, categoryName, before)
+		result := jsonx.NewObject()
+		result.Put("category", categoryName)
+		result.Put("applied", false)
+		result.Put("detail", "预览：以下为压缩后的预估结果，点击「保存」将正式应用，点击「取消」放弃。")
+		result.Put("before", before)
+		result.Put("after", after)
+		c.Ok(result)
+		return nil
+	}
+
+	sid := h.owner.defaultSessionId(w)
+	deleted := 0
+	detail := ""
+	switch categoryName {
+	case "messages":
+		total := h.owner.conversations.CountBySession(sid)
+		toDelete := maxInt(total/2, 1)
+		deleted = h.owner.conversations.DeleteOldestMessages(sid, toDelete)
+		detail = "删除了 " + itoa(deleted) + " 条旧消息（原 " + itoa(total) + " 条）"
+	case "system":
+		sysRunes := utf8.RuneCountInString(w.SystemPrompt)
+		if w.SystemPrompt != "" && sysRunes > 100 {
+			newLen := sysRunes / 2
+			w.SystemPrompt = string([]rune(w.SystemPrompt)[:newLen]) + "\n\n…[已压缩]"
+			if _, err := h.owner.workers.Update(w); err != nil {
+				rethrow(err, "更新系统提示词失败")
+			}
+			detail = "系统提示词截断至 " + itoa(newLen) + " 字符"
+		} else {
+			detail = "系统提示词过短，无需压缩"
+		}
+	case "skills":
+		if w.UserMemory != "" {
+			w.UserMemory = ""
+			if _, err := h.owner.workers.Update(w); err != nil {
+				rethrow(err, "清空技能记忆失败")
+			}
+			detail = "已清空技能/记忆内容"
+		} else {
+			detail = "无技能内容可清空"
+		}
+	case "tools", "connectors":
+		if categoryName == "tools" {
+			detail = "工具及子智能体为估算值，无法直接压缩"
+		} else {
+			detail = "连接器及MCP 无存储内容"
+		}
+	default:
+		c.Fail(400, common.CodeBadRequest, "未知分类: "+categoryName)
+		return nil
+	}
+
+	wAfter, err := h.owner.workers.FindByID(w.ID)
+	if err != nil || wAfter == nil {
+		wAfter = w
+	}
+	after := h.snapshotCategoryStats(wAfter, categoryName)
+	result := jsonx.NewObject()
+	result.Put("category", categoryName)
+	result.Put("deleted", deleted)
+	result.Put("applied", true)
+	result.Put("detail", detail)
+	result.Put("before", before)
+	result.Put("after", after)
+	c.Ok(result)
+	return nil
+}
+
+func (h *WorkerQueryHandler) snapshotCategoryStats(w *daosvc.Worker, categoryName string) jsonx.Object {
+	// 统一使用 RuneCountInString（与 contextUsage 一致）
+	sysChars := utf8.RuneCountInString(w.SystemPrompt)
+	list, _ := h.owner.conversations.ListByWorker(w.ID, 500)
+	msgChars := 0
+	var lastMsgContent string
+	for _, m := range list {
+		if m.Content == "" {
+			continue
+		}
+		msgChars += utf8.RuneCountInString(m.Content)
+		lastMsgContent = m.Content
+		if len(m.ToolCalls) > 0 {
+			msgChars += utf8.RuneCountInString(m.ToolCalls) * 2
+		}
+	}
+	skillChars := utf8.RuneCountInString(w.UserMemory)
+	toolChars := int(float64(msgChars) * 0.3)
+	msgCharsNet := maxInt(msgChars-toolChars, 0)
+	totalChars := maxInt(sysChars+msgChars+skillChars, 1)
+	charToToken := 2.5
+
+	snap := jsonx.NewObject()
+	snap.Put("totalChars", totalChars)
+	snap.Put("usedTokens", int(float64(totalChars)/charToToken))
+
+	catChars := 0
+	var catPreview string
+	switch categoryName {
+	case "system":
+		catChars = sysChars
+		catPreview = truncatePreview(w.SystemPrompt, 300)
+	case "messages":
+		catChars = msgCharsNet
+		catPreview = truncatePreview(lastMsgContent, 300)
+	case "skills":
+		catChars = skillChars
+		catPreview = truncatePreview(w.UserMemory, 300)
+	case "tools":
+		catChars = toolChars
+	}
+	catPct := 0.0
+	if totalChars > 0 {
+		catPct = float64(catChars) * 100.0 / float64(totalChars)
+	}
+	snap.Put("catChars", catChars)
+	snap.Put("catPct", catPct)
+	if catPreview != "" {
+		snap.Put("textPreview", catPreview)
+	}
+	if categoryName == "messages" {
+		sid := h.owner.defaultSessionId(w)
+		snap.Put("messageCount", h.owner.conversations.CountBySession(sid))
+	}
+	return snap
+}
+
+func (h *WorkerQueryHandler) simulateProjectedAfter(w *daosvc.Worker, categoryName string, before jsonx.Object) jsonx.Object {
+	after := jsonx.NewObject()
+	var catChars int
+	var afterPreview string
+	switch categoryName {
+	case "system":
+		sysRunes := utf8.RuneCountInString(w.SystemPrompt)
+		if sysRunes > 100 {
+			catChars = sysRunes / 2
+			// 【缺陷修复】sysRunes 是**字符数**，却直接当**字节下标**切片：
+			// 中文提示词会切在字符中间产生乱码，且与同文件 compressContext 的 []rune 实现不一致
+			// （预览与实际压缩结果不符）。改为按 rune 切片。
+			afterPreview = truncatePreview(string([]rune(w.SystemPrompt)[:sysRunes/2]), 300) + "…[已压缩]"
+		} else {
+			catChars = sysRunes
+			afterPreview = truncatePreview(w.SystemPrompt, 300)
+		}
+	case "skills":
+		catChars = 0
+		afterPreview = "" // 技能压缩后清空
+	case "messages":
+		list, _ := h.owner.conversations.ListByWorker(w.ID, 500)
+		total := len(list)
+		drop := maxInt(total/2, 1)
+		if total == 0 {
+			catChars = 0
+			after.Put("messageCount", 0)
+		} else {
+			kept := 0
+			var keptContent string
+			for i := drop; i < total; i++ {
+				if list[i].Content != "" {
+					kept++
+					keptContent = list[i].Content // 保留最后一条用于 preview
+				}
+			}
+			catChars = listNetChars(list[drop:])
+			after.Put("messageCount", kept)
+			afterPreview = truncatePreview(keptContent, 300)
+		}
+	case "tools", "connectors":
+		catChars = before.Int("catChars")
+	}
+	beforeCat := before.Int("catChars")
+	delta := beforeCat - catChars
+	totalChars := maxInt(before.Int("totalChars")-delta, 1)
+	catPct := 0.0
+	if totalChars > 0 {
+		catPct = float64(catChars) * 100.0 / float64(totalChars)
+	}
+	after.Put("catChars", catChars)
+	after.Put("catPct", catPct)
+	after.Put("totalChars", totalChars)
+	after.Put("usedTokens", int(float64(totalChars)/2.5))
+	if afterPreview != "" {
+		after.Put("textPreview", afterPreview)
+	}
+	return after
+}
+
+func listNetChars(msgs []*daosvc.MessageRow) int {
+	total := 0
+	for _, m := range msgs {
+		if m.Content == "" {
+			continue
+		}
+		total += utf8.RuneCountInString(m.Content)
+		if len(m.ToolCalls) > 0 {
+			total += utf8.RuneCountInString(m.ToolCalls) * 2
+		}
+	}
+	toolChars := int(float64(total) * 0.3)
+	return maxInt(total-toolChars, 0)
+}

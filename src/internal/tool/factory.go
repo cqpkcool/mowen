@@ -1,0 +1,57 @@
+// Package tool 是工具模块的唯一出口：构建内置工具注册表。
+package tool
+
+import (
+	"os"
+	"runtime"
+
+	"github.com/mowen/mowen-go/src/internal/config"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/tool/browserexec"
+	"github.com/mowen/mowen-go/src/internal/tool/impl"
+	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
+)
+
+// IsWindows 当前是否运行在 Windows 平台。
+func IsWindows() bool { return runtime.GOOS == "windows" }
+
+// RunTerminalCmdTool 按当前运行平台选择 run_terminal_cmd 的实现（两个完全独立的 Tool）。
+func RunTerminalCmdTool() tsvc.Tool {
+	if IsWindows() {
+		return impl.NewWindowsRunTerminalCmdTool()
+	}
+	return impl.NewLinuxRunTerminalCmdTool()
+}
+
+// CreateDefault 内置工具全集（仅文件类，无外部依赖，供冒烟 / 无 DAO 场景使用）。
+func CreateDefault() tsvc.ToolRegistry { return Create(nil, nil, nil) }
+
+// Create 内置工具全集。
+//
+// 仅在提供了 config 与 workers 时注册 create_worker（依赖 DAO 创建 worker，
+// 无 DAO 的场景如纯文件冒烟不暴露它）。
+// 浏览器自动化仅当 backend 非 off 且 CLI 可用时注册。
+func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfigs daosvc.IModelConfigDao) tsvc.ToolRegistry {
+	reg := impl.NewDefaultToolRegistry()
+	reg.Register(impl.NewReadFileTool(config))
+	reg.Register(impl.NewWriteFileTool())
+	reg.Register(impl.NewListDirTool())
+	reg.Register(impl.NewGrepTool())
+	reg.Register(impl.NewSearchReplaceTool())
+	reg.Register(RunTerminalCmdTool())
+	reg.Register(impl.NewGetTaskOutputTool())
+	reg.Register(impl.NewKillTaskTool())
+	reg.Register(impl.NewListTasksTool())
+	reg.Register(impl.NewTodoWriteTool())
+	if config != nil && workers != nil {
+		reg.Register(impl.NewCreateWorkerTool(config, workers, modelConfigs))
+	}
+	if bet := browserexec.NewBrowserExecTool(); bet.IsAvailable() {
+		reg.Register(bet)
+	}
+	// 仅 e2e 护栏验证（配合 MOWEN_MOCK_LOOP 环境变量）注册测试工具，正常路径不暴露
+	if os.Getenv("MOWEN_MOCK_LOOP") != "" {
+		reg.Register(impl.NewMockEchoTool())
+	}
+	return reg
+}

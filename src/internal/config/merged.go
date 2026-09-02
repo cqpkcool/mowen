@@ -1,0 +1,225 @@
+package config
+
+import "github.com/mowen/mowen-go/src/internal/jsonx"
+
+// mergedConfig 合并配置：以全局 ConfigService 为基底，叠加某 worker 的局部覆盖（workers.config）。
+//
+// 只读字段（路径 / 端口 / 版本）始终取自基底；可编辑运行期参数若覆盖中存在则优先，
+// 否则回落全局默认。用于「员工运行参数」在运行时真正生效（入站队列上限、SSE 保活、上下文预算等）。
+//
+// 注意：override 的键是「前端 getter 名」（如 queueMaxPerSession），不是 properties 键。
+type mergedConfig struct {
+	base     ConfigService
+	override jsonx.Object
+}
+
+// NewMergedConfig 以 base 为基底叠加 worker 局部覆盖。override 为 nil 时等价于 base。
+func NewMergedConfig(base ConfigService, override jsonx.Object) ConfigService {
+	if override == nil {
+		override = jsonx.NewObject()
+	}
+	return &mergedConfig{base: base, override: override}
+}
+
+func (m *mergedConfig) oi(name string, d int) int {
+	v := m.override.Get(name)
+	if v == nil {
+		return d
+	}
+	n, ok := jsonx.TryInt(v)
+	if !ok {
+		return d
+	}
+	return n
+}
+
+func (m *mergedConfig) ol(name string, d int64) int64 {
+	v := m.override.Get(name)
+	if v == nil {
+		return d
+	}
+	n, ok := jsonx.TryLong(v)
+	if !ok {
+		return d
+	}
+	return n
+}
+
+func (m *mergedConfig) os(name, d string) string {
+	v := m.override.Get(name)
+	if v == nil {
+		return d
+	}
+	return jsonx.ToString(v)
+}
+
+func (m *mergedConfig) ob(name string, d bool) bool {
+	v := m.override.Get(name)
+	if v == nil {
+		return d
+	}
+	b, ok := jsonx.TryBool(v)
+	if !ok {
+		return d
+	}
+	return b
+}
+
+// of 浮点取值助手（用于秒为单位的亚秒级字段，如 resumePollMs）。
+func (m *mergedConfig) of(name string, d float64) float64 {
+	v := m.override.Get(name)
+	if v == nil {
+		return d
+	}
+	n, ok := jsonx.TryFloat(v)
+	if !ok {
+		return d
+	}
+	return n
+}
+
+// ------------------------------------------------------------ 只读字段（始终取基底）
+
+func (m *mergedConfig) RootDir() string   { return m.base.RootDir() }
+func (m *mergedConfig) DBPath() string    { return m.base.DBPath() }
+func (m *mergedConfig) McpDir() string    { return m.base.McpDir() }
+func (m *mergedConfig) SkillsDir() string { return m.base.SkillsDir() }
+func (m *mergedConfig) Workspace() string { return m.base.Workspace() }
+func (m *mergedConfig) Host() string      { return m.base.Host() }
+func (m *mergedConfig) Port() int         { return m.base.Port() }
+
+func (m *mergedConfig) DebugLogEnabled() bool    { return m.base.DebugLogEnabled() }
+func (m *mergedConfig) SamplingLogEnabled() bool { return m.base.SamplingLogEnabled() }
+
+// ------------------------------------------------------------ 可编辑运行期参数（覆盖优先）
+
+func (m *mergedConfig) MaxLoopRounds() int {
+	return m.oi("maxLoopRounds", m.base.MaxLoopRounds())
+}
+
+func (m *mergedConfig) ModelRetryCount() int {
+	return m.oi("modelRetryCount", m.base.ModelRetryCount())
+}
+
+func (m *mergedConfig) LoopThreshold() int {
+	return m.oi("loopThreshold", m.base.LoopThreshold())
+}
+
+func (m *mergedConfig) StagnationThreshold() int {
+	return m.oi("stagnationThreshold", m.base.StagnationThreshold())
+}
+
+func (m *mergedConfig) ToolOutputLimit() int {
+	return m.oi("toolOutputLimit", m.base.ToolOutputLimit())
+}
+
+func (m *mergedConfig) EventOutputLimit() int {
+	return m.oi("eventOutputLimit", m.base.EventOutputLimit())
+}
+
+func (m *mergedConfig) AttachTextCap() int {
+	return m.oi("attachTextCap", m.base.AttachTextCap())
+}
+
+func (m *mergedConfig) StagnationFeedback() bool {
+	return m.ob("stagnationFeedback", m.base.StagnationFeedback())
+}
+
+func (m *mergedConfig) StagnationFeedbackAt() int {
+	v := m.oi("stagnationFeedbackAt", m.base.StagnationFeedbackAt())
+	t := m.StagnationThreshold()
+	if v < 1 {
+		v = 1
+	}
+	if v >= t {
+		v = max(1, t-1)
+	}
+	return v
+}
+
+func (m *mergedConfig) DefaultMode() string {
+	return m.os("defaultMode", m.base.DefaultMode())
+}
+
+// ReviewerTimeoutMs 评审级独立超时（毫秒），默认 120s。直接复用 base 实现（评审配置不随员工覆盖）。
+func (m *mergedConfig) ReviewerTimeoutMs() int {
+	return m.base.ReviewerTimeoutMs()
+}
+
+// ReviewerMaxLoopRounds 评审员内部 agent loop 最大轮数，默认 8。直接复用 base 实现。
+func (m *mergedConfig) ReviewerMaxLoopRounds() int {
+	return m.base.ReviewerMaxLoopRounds()
+}
+
+// ReviewAsync 评审调度是否异步剥离 drain（P1-4）。直接复用 base 实现（全局开关，不随员工覆盖）。
+func (m *mergedConfig) ReviewAsync() bool {
+	return m.base.ReviewAsync()
+}
+
+func (m *mergedConfig) ResumeMaxWaitMs() int {
+	return m.oi("resumeMaxWaitMs", m.base.ResumeMaxWaitMs())
+}
+
+func (m *mergedConfig) ResumePollMs() float64 {
+	return m.of("resumePollMs", m.base.ResumePollMs())
+}
+
+func (m *mergedConfig) QueueMaxPerSession() int {
+	return m.oi("queueMaxPerSession", m.base.QueueMaxPerSession())
+}
+
+func (m *mergedConfig) QueueEvictIdleMs() int64 {
+	return m.ol("queueEvictIdleMs", m.base.QueueEvictIdleMs())
+}
+
+func (m *mergedConfig) SseIdleMs() int64 {
+	return m.ol("sseIdleMs", m.base.SseIdleMs())
+}
+
+func (m *mergedConfig) ContextCharBudget() int {
+	return m.oi("contextCharBudget", m.base.ContextCharBudget())
+}
+
+func (m *mergedConfig) ContextTokenBudget() int {
+	return m.oi("contextTokenBudget", m.base.ContextTokenBudget())
+}
+
+func (m *mergedConfig) ContextMaxTokens() int {
+	return m.oi("contextMaxTokens", m.base.ContextMaxTokens())
+}
+
+func (m *mergedConfig) ContextHeadProtect() int {
+	return m.oi("contextHeadProtect", m.base.ContextHeadProtect())
+}
+
+func (m *mergedConfig) ContextTailRatio() int {
+	return m.oi("contextTailRatio", m.base.ContextTailRatio())
+}
+
+func (m *mergedConfig) ContextToolResultMaxChars() int {
+	return m.oi("contextToolResultMaxChars", m.base.ContextToolResultMaxChars())
+}
+
+func (m *mergedConfig) ToolReadFileMaxLines() int {
+	return m.oi("toolReadFileMaxLines", m.base.ToolReadFileMaxLines())
+}
+
+func (m *mergedConfig) ToolReadFileMaxLineLen() int {
+	return m.oi("toolReadFileMaxLineLen", m.base.ToolReadFileMaxLineLen())
+}
+
+func (m *mergedConfig) SkillMaxNameLen() int {
+	return m.oi("skillMaxNameLen", m.base.SkillMaxNameLen())
+}
+
+func (m *mergedConfig) SkillMaxDescLen() int {
+	return m.oi("skillMaxDescLen", m.base.SkillMaxDescLen())
+}
+
+// ------------------------------------------------------------ 快照 / 全局默认（员工级不编辑，回落基底）
+
+func (m *mergedConfig) AllConfig() jsonx.Object { return m.base.AllConfig() }
+
+func (m *mergedConfig) UpdateConfig(patch jsonx.Object) { m.base.UpdateConfig(patch) }
+
+func (m *mergedConfig) WorkerDefaults() jsonx.Object { return m.base.WorkerDefaults() }

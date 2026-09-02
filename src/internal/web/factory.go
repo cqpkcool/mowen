@@ -1,0 +1,287 @@
+package web
+
+import (
+	"time"
+
+	agentsvc 	"github.com/mowen/mowen-go/src/internal/agent/services"
+	"github.com/mowen/mowen-go/src/internal/chat"
+	"github.com/mowen/mowen-go/src/internal/common"
+	cfg "github.com/mowen/mowen-go/src/internal/config"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	debugspi "github.com/mowen/mowen-go/src/internal/debug/spi"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
+	mcp "github.com/mowen/mowen-go/src/internal/mcp"
+	msvc "github.com/mowen/mowen-go/src/internal/memory/services"
+	skillspi "github.com/mowen/mowen-go/src/internal/skill/spi"
+	reviewimpl "github.com/mowen/mowen-go/src/internal/review/impl"
+	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
+	revsvc "github.com/mowen/mowen-go/src/internal/reviewer/services"
+	reflectdao "github.com/mowen/mowen-go/src/internal/reflect/dao"
+	reflectsvc "github.com/mowen/mowen-go/src/internal/reflect/services"
+	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
+	"github.com/mowen/mowen-go/src/internal/web/handler"
+	"github.com/mowen/mowen-go/src/internal/web/impl"
+	"github.com/mowen/mowen-go/src/internal/web/services"
+)
+
+// nowMs 当前毫秒时间戳（对应 Java System.currentTimeMillis()）。
+func nowMs() int64 { return time.Now().UnixMilli() }
+
+// log web 装配日志（Java 侧用 Log.out() 直接 println）。
+var log = common.LogOf("WebFactory")
+
+// Extensions web 层可选扩展的参数聚合体，对应 Java com.mowen.chatroom.web.WebExtensions。
+//
+// 把 tool / mcp / skill / debug 四个注册表打成一包传给 Create，避免参数列表继续膨胀。
+// 本类型只做参数传递，不负责创建与启动 —— 那是 cmd/server（唯一装配点）的职责。
+// 任一成员允许为 nil：为空时对应的路由不注册，请求落到静态资源兜底并返回 404。
+type Extensions struct {
+	// Tools 全局工具注册表：mcp / skill 重载时需要往里替换分组。
+	Tools tsvc.ToolRegistry
+	// Mcp MCP 服务器注册表。
+	Mcp mcp.Registry
+	// Skills 技能注册表。
+	Skills skillspi.SkillRegistry
+	// Debug 调试探针扩展。
+	Debug debugspi.DebugExtension
+}
+
+// NoExtensions 空扩展（不注册任何扩展路由），对应 Java WebExtensions.none()。
+func NoExtensions() Extensions { return Extensions{} }
+
+// OfExtensions 构造扩展聚合体，对应 Java WebExtensions.of(...)。
+func OfExtensions(tools tsvc.ToolRegistry, m mcp.Registry, skills skillspi.SkillRegistry,
+	dbg debugspi.DebugExtension) Extensions {
+	return Extensions{Tools: tools, Mcp: m, Skills: skills, Debug: dbg}
+}
+
+// Deps web 层装配所需的全部依赖，对应 Java WebFactory.create 的长参数列表。
+//
+// Go 侧收敛成结构体传参：Java 的 create 已有 11 个形参，继续平铺会难以维护，
+// 且结构体字段名在调用点自带文档效果（哪个 DAO 传给了哪个位置一目了然）。
+type Deps struct {
+	// Config 配置服务，提供主机、端口、根目录等配置信息。
+	Config cfg.ConfigService
+	// ModelConfigs 模型配置 DAO（/api/ai/config/models 系列路由）。
+	ModelConfigs daosvc.IModelConfigDao
+	// Workers worker DAO。
+	Workers daosvc.IWorkersDao
+	// Sessions worker 会话 DAO。
+	Sessions daosvc.IWorkerSessionDao
+	// Conversations 对话记录 DAO。
+	Conversations daosvc.IConversationDao
+	// Memory 记忆层（历史读写与上下文裁剪）。
+	Memory msvc.MemoryStore
+	// Agent Agent 服务，执行一次完整对话。
+	Agent agentsvc.Agent
+	// RolePresets 角色预设 DAO，可为 nil（为空时 /api/ai/role-presets 不挂载）。
+	RolePresets daosvc.IRolePresetDao
+	// Tasks 任务 DAO，队列与续跑依赖它。
+	Tasks daosvc.ITaskDao
+	// Cycles 评审周期 DAO。
+	Cycles daosvc.IReviewCycleDao
+	// Verdicts 评审裁决 DAO。
+	Verdicts daosvc.IReviewVerdictDao
+	// Artifacts 评审产物（员工最后一轮输出快照）DAO。
+	Artifacts daosvc.IReviewArtifactDao
+	// Reviewers 评审员本体 DAO（深抽：独立包 src/internal/reviewer，委员会面板用）。
+	Reviewers revdao.ReviewerDao
+	// ReviewerRuns 评审跑次 DAO（委员会「历史」面板用）。
+	ReviewerRuns revdao.ReviewerRunDao
+	// ReviewerMessages 评审独立对话流 DAO（委员会「历史」明细用）。
+	ReviewerMessages revdao.ReviewerMessageDao
+	// ReviewerDecisions 评审决策 DAO（委员会「历史」明细用）。
+	ReviewerDecisions revdao.ReviewerDecisionDao
+	// ReviewerRunService 评审调度服务（worker 完成 task 后串行调度各评审员）。
+	ReviewerRunService revsvc.ReviewerRunService
+	// 反思模块（员工维度，图挂员工下 X-5）。以下为独立数据层（深抽：src/internal/reflect）。
+	// 任一 DAO 或引擎为 nil 时，反思路由不挂载（降级不阻断启动）。
+	ReflectGraphs      reflectdao.GraphDao
+	ReflectNodes       reflectdao.NodeDao
+	ReflectEdges       reflectdao.EdgeDao
+	ReflectRuns        reflectdao.RunDao
+	ReflectNodeRuns    reflectdao.NodeRunDao
+	ReflectReflections reflectdao.ReflectionDao
+	ReflectEngine      *reflectsvc.Engine
+	// Bus 输出总线（chat.SessionOutputBus）：由 cmd/server 在装配点创建并同时注入 ReviewerRunService 与
+	// WorkerHandler，确保评审过程 review_round 事件与 worker 内容流共用同一总线，SSE 消费端能实时收到。
+	// 为 nil 时退化为内部新建（兼容测试 / 老路径）。
+	Bus *chat.SessionOutputBus
+	// EventBus web 层事件总线：把评审员/跑次/任务/后台任务等数据变更通知转成事件，
+	// 由 StatusStreamHandler 消费后通过 SSE 即时推送给浏览器，替代前端定时轮询。
+	// 为 nil 时退化为内部新建（兼容测试 / 老路径）。
+	EventBus *common.WebEventBus
+	// Ext 可选扩展（tool / mcp / skill / debug 注册表）。
+	Ext Extensions
+	// Port HTTP 服务端口；0 表示随机端口（冒烟测试用）。
+	Port int
+}
+
+// Create 装配 HTTP 路由并返回 WebServer（尚未启动），对应 Java WebFactory.create。
+//
+// 装配步骤与 Java 完全一致：
+//  1. 创建路由器（Router）与 WorkerHandler（内部自建 cancels / bus / dispatcher）
+//  2. 注册各功能 Handler：Worker 管理、AI 配置、系统信息、文件系统、上传、角色预设
+//  3. 注册可选扩展路由：/api/mcp/*、/api/skills/*、/api/tools、/api/debug/*
+//  4. 注册健康检查接口 GET /api/health
+//  5. 配置静态资源 fallback（支持前端 SPA 路由）
+//  6. 创建 net/http 服务实例，onStop 钩子接 WorkerHandler.Shutdown
+//
+// 第二个返回值是 WorkerHandler：调用方需要它来触发重启续跑（ResumeAll）。
+func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
+	// 创建路由器，负责请求路由分发
+	router := services.NewRouter()
+
+	// WorkerHandler: worker 相关 API 的入口与协调器（同时是 chat.ChatEngineOwner 实现）
+	// cancels / bus / dispatcher 由它内部自建并持有，故不像 Java 那样从外部传入 CancelRegistry
+	// 总线：优先用装配点注入的同一实例（保证评审事件与内容流共用），否则内部新建（兼容测试）。
+	bus := d.Bus
+	if bus == nil {
+		bus = &chat.SessionOutputBus{}
+	}
+	events := d.EventBus
+	if events == nil {
+		events = common.NewWebEventBus()
+	}
+	workerHandler := handler.NewWorkerHandler(bus, d.Config, d.ModelConfigs, d.Workers, d.Sessions,
+		d.Conversations, d.Memory, d.Agent, d.Tasks, d.Cycles, d.ReviewerRuns, d.ReviewerDecisions, d.Reviewers, events)
+	workerHandler.Register(router)
+
+	// 反思编排引擎注入 WorkerHandler：聊天按员工默认图自动挂载运行（R-61/R-65）。
+	if d.ReflectEngine != nil {
+		workerHandler.SetReflectEngine(d.ReflectEngine)
+	}
+
+	// ConfigHandler: AI 配置相关 API（Provider 列表、模型配置 CRUD、连通性探测）
+	handler.NewConfigHandler(d.ModelConfigs).Register(router)
+	// TestRequestHandler: 调试代理（评审跑次「▶ 测试本次请求」弹窗用，服务端代发 HTTP 请求）
+	handler.NewTestRequestHandler().Register(router)
+	// BasicInfoHandler: 系统基础信息（运行参数维护）API
+	handler.NewBasicInfoHandler(d.Config).Register(router)
+	// FsHandler: 文件系统浏览 API（盘符、目录、工作区）
+	handler.NewFsHandler(d.Config).Register(router)
+	// UploadHandler: 图片上传 + 回看（/api/ai/uploads、/uploads/:file）
+	handler.NewUploadHandler(d.Config).Register(router)
+	// RolePresetHandler: 角色预设 CRUD API
+	if d.RolePresets != nil {
+		handler.NewRolePresetHandler(d.RolePresets).Register(router)
+	}
+
+	// ReviewHandler: 评审委员会 API（CRUD + 委员会监控 + 手动触发）。
+	// 评审编排层复用 WorkerHandler 的 dispatcher（生产-消费调度器）作为评审流水线的承载。
+	reviewService := reviewimpl.NewReviewService(reviewimpl.Deps{
+		Agent:      d.Agent,
+		Dispatcher: workerHandler.Dispatcher(),
+		Memory:     d.Memory,
+		Config:     d.Config,
+		Cycles:     d.Cycles,
+		Verdicts:   d.Verdicts,
+		Artifacts:  d.Artifacts,
+		Tasks:      d.Tasks,
+		Workers:    d.Workers,
+		// 评审调度服务（深抽：独立包 src/internal/reviewer）：worker 完成 task 后由其串行调度评审员。
+		ReviewerRun: d.ReviewerRunService,
+		ReviewerDao: d.Reviewers,
+		// 评审跑次与决策明细 DAO（委员会「历史」tab 一键清空用）。
+		ReviewerRuns:      d.ReviewerRuns,
+		ReviewerDecisions: d.ReviewerDecisions,
+		// 评审阶段级事件（review_start / review_done(revising)）经总线下发到员工会话，
+		// 使「正在审查」气泡在评审真正开始时即出现（与 worker handler 共用同一总线实例）。
+		Bus: bus,
+		// EventBus：评审员/跑次数据变更事件总线，StatusStreamHandler 消费后经 SSE 推给浏览器，
+		// 替代前端对 /reviewers、/reviewer-runs 的定时轮询。
+		EventBus: events,
+	})
+	// 嵌 agent loop 的串行评审：桥接引擎「任务完成」钩子到 reviewService.ReviewAfterTask。
+	// ReviewAfterTask 在 worker drain 收尾时由 ChatSessionManager.postDrain 同步调用，
+	// 作为一段同步串行步骤嵌在 worker agent loop 内（取代旧版独立异步 goroutine / 补审队列）。
+	// 评审员按 order_no 串行上场，每人独占一整个闭环阶段（A 整轮 → B 整轮 → C 整轮），
+	// FAIL 时通过 ContinueTask 把反馈作为修订子任务发回员工、由 postDrain 自动续跑当前 loop。
+	workerHandler.Dispatcher().SetTaskDoneCallback(reviewService.ReviewAfterTask)
+	handler.NewReviewHandler(reviewService, workerHandler, d.Reviewers, d.ReviewerRuns, d.ReviewerDecisions, d.ReviewerMessages).Register(router)
+
+	// ReflectionHandler: 员工反思模块 API（图/节点/连线 CRUD + 运行触发与详情）。
+	// 图挂在员工下（X-5）；编排引擎复用 worker 的 agent loop（X-1）。
+	if d.ReflectEngine != nil && d.ReflectGraphs != nil && d.ReflectNodes != nil &&
+		d.ReflectEdges != nil && d.ReflectRuns != nil && d.ReflectNodeRuns != nil && d.ReflectReflections != nil {
+		handler.NewReflectionHandler(d.ReflectEngine, workerHandler,
+			d.ReflectGraphs, d.ReflectNodes, d.ReflectEdges, d.ReflectRuns, d.ReflectNodeRuns, d.ReflectReflections).Register(router)
+	}
+
+	// 可选扩展路由：mcp / skill / tools / debug（注册表由 cmd/server 装配后传入，未装配则跳过）
+	registerExtensions(router, d.Config, d.Ext)
+
+	// 健康检查接口：GET /api/health，返回服务状态、worker 数量、根目录与当前时间戳
+	router.Get("/api/health", func(c *services.Ctx) error {
+		count := 0
+		if list, err := d.Workers.List(); err == nil {
+			count = len(list)
+		}
+		c.Ok(jsonx.NewObject().
+			Put("status", "ok").
+			Put("workers", count).
+			Put("rootDir", d.Config.RootDir()).
+			Put("time", nowMs()))
+		return nil
+	})
+
+	// 静态资源兜底：未命中任何 API 时回退到嵌入的前端 SPA（支持前端路由）。
+	router.Fallback(handler.NewStaticHandler(staticFS).Handle)
+
+	// 创建 HTTP 服务实例；onStop 钩子关闭 WorkerHandler 的任务线程池
+	srv := impl.New(d.Config.Host(), d.Port, router, workerHandler.Shutdown)
+	return srv, workerHandler
+}
+
+// Start 装配 + 重启续跑 + 启动监听（非阻塞），对应 Java 的 create(...) 后接 server.start()。
+//
+// 返回后 WebServer.BaseURL() 已可用；调用方负责阻塞驻留与 Stop。
+func Start(d Deps) (services.WebServer, *handler.WorkerHandler, error) {
+	srv, wh := Create(d)
+	// 重启续跑：把上次进程遗留的 pending / running 任务重新排入队列
+	wh.ResumeAll()
+	if err := srv.Start(); err != nil {
+		wh.Shutdown()
+		return nil, nil, err
+	}
+	return srv, wh, nil
+}
+
+// registerExtensions 注册可选扩展路由：/api/mcp/*、/api/skills/*、/api/tools、/api/debug/*。
+//
+// 四者互相独立：任一注册表未装配（nil）时只跳过它自己，不影响其余路由。
+// mcp / skill 的重载接口需要往全局 ToolRegistry 里替换工具分组，
+// 因此 tools 为空时这两组路由也不挂载（否则 reload 必然空指针）。
+func registerExtensions(router *services.Router, config cfg.ConfigService, ext Extensions) {
+	tools := ext.Tools
+
+	if tools != nil && ext.Mcp != nil {
+		handler.NewMcpHandler(config, tools, ext.Mcp).Register(router)
+		log.Infof("已挂载 /api/mcp/*    （服务器 %d/%d 台，工具 %d 个）",
+			ext.Mcp.ConnectedCount(), ext.Mcp.ServerCount(), ext.Mcp.ToolCount())
+	}
+	if tools != nil && ext.Skills != nil {
+		handler.NewSkillHandler(config, tools, ext.Skills).Register(router)
+		log.Infof("已挂载 /api/skills/* （技能 %d 个）", ext.Skills.Count())
+	}
+	if tools != nil {
+		// 全局工具清单（function 工具）：供 worker 配置弹窗的「工具」面板展示与逐项开关
+		router.Get("/api/tools", func(c *services.Ctx) error {
+			arr := jsonx.NewArray()
+			for _, t := range tools.List() {
+				arr.Add(jsonx.NewObject().
+					Put("name", t.Name()).
+					Put("group", t.Group()).
+					Put("description", t.Description()).
+					Put("readOnly", t.ReadOnly()))
+			}
+			c.Ok(jsonx.NewObject().Put("count", arr.Size()).Put("tools", arr))
+			return nil
+		})
+		log.Infof("已挂载 /api/tools     （工具 %d 个）", len(tools.List()))
+	}
+	if ext.Debug != nil {
+		handler.NewDebugHandler(ext.Debug).Register(router)
+		log.Infof("已挂载 /api/debug/*  （探针 %d 个）", ext.Debug.Count())
+	}
+}

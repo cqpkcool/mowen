@@ -1,0 +1,469 @@
+package handler
+
+import (
+	"runtime"
+	"strings"
+
+	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
+	cfg "github.com/mowen/mowen-go/src/internal/config"
+	"github.com/mowen/mowen-go/src/internal/chat"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/client/model"
+	"github.com/mowen/mowen-go/src/internal/common"
+	msvc "github.com/mowen/mowen-go/src/internal/memory/services"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
+	"github.com/mowen/mowen-go/src/internal/web/services"
+	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
+	reflectsvc "github.com/mowen/mowen-go/src/internal/reflect/services"
+)
+
+// PREFIXES worker 路由前缀（历史别名 /api/ai/employees 已废弃移除）。
+var PREFIXES = []string{"/api/ai/workers"}
+
+// MAX_TASKS_PER_WORKER 单 worker 在内存保留的最近任务数（内部安全上限，非配置项）。
+const MAX_TASKS_PER_WORKER = 50
+
+// WorkerHandler worker（单聊）HTTP 层入口与协调器，同时是 chat.ChatEngineOwner 的实现（桥接）。
+// 对应 Java com.mowen.chatroom.web.handler.WorkerHandler。
+type WorkerHandler struct {
+	config       cfg.ConfigService
+	modelConfigs daosvc.IModelConfigDao
+	workers      daosvc.IWorkersDao
+	sessions     daosvc.IWorkerSessionDao
+	conversations daosvc.IConversationDao
+	memory       msvc.MemoryStore
+	agent        agentsvc.Agent
+	cancels      *chat.CancelRegistry
+	tasks        daosvc.ITaskDao
+	cycles            daosvc.IReviewCycleDao
+	reviewerRuns      revdao.ReviewerRunDao
+	reviewerDecisions revdao.ReviewerDecisionDao
+	reviewerDao       revdao.ReviewerDao
+
+	bus        *chat.SessionOutputBus
+	dispatcher *chat.ChatSessionManager
+	events     *common.WebEventBus
+
+	// reflectEngine 反思编排引擎（接聊天自动挂载用，R-61）。为 nil 时聊天走普通对话。
+	reflectEngine *reflectsvc.Engine
+}
+
+var _ chat.ChatEngineOwner = (*WorkerHandler)(nil)
+
+// NewWorkerHandler 构造并装配生产-消费引擎（bus / cancels / dispatcher）。
+// bus 由 cmd/server 装配点创建并注入（与 ReviewerRunService 共用同一实例），为 nil 时内部新建（兼容测试）。
+func NewWorkerHandler(bus *chat.SessionOutputBus,
+	config cfg.ConfigService,
+	modelConfigs daosvc.IModelConfigDao,
+	workers daosvc.IWorkersDao,
+	sessions daosvc.IWorkerSessionDao,
+	conversations daosvc.IConversationDao,
+	memory msvc.MemoryStore,
+	agent agentsvc.Agent,
+	tasks daosvc.ITaskDao,
+	cycles daosvc.IReviewCycleDao,
+	reviewerRuns revdao.ReviewerRunDao,
+	reviewerDecisions revdao.ReviewerDecisionDao,
+	reviewerDao revdao.ReviewerDao,
+	events *common.WebEventBus) *WorkerHandler {
+	if bus == nil {
+		bus = &chat.SessionOutputBus{}
+	}
+	h := &WorkerHandler{
+		config:            config,
+		modelConfigs:      modelConfigs,
+		workers:           workers,
+		sessions:          sessions,
+		conversations:     conversations,
+		memory:            memory,
+		agent:             agent,
+		tasks:             tasks,
+		cycles:            cycles,
+		reviewerRuns:      reviewerRuns,
+		reviewerDecisions: reviewerDecisions,
+		reviewerDao:       reviewerDao,
+		events:            events,
+	}
+	h.bus = bus
+	h.cancels = chat.NewCancelRegistry()
+	h.dispatcher = chat.NewChatSessionManager(h, h.bus, maxInt(4, runtime.NumCPU()))
+	h.dispatcher.SetEventBus(events)
+	return h
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// Bus 暴露出站总线（供 ChatHandler 订阅）。
+func (h *WorkerHandler) Bus() *chat.SessionOutputBus { return h.bus }
+
+// Dispatcher 暴露调度器（供 TaskHandler / 子 handler 调用）。
+func (h *WorkerHandler) Dispatcher() *chat.ChatSessionManager { return h.dispatcher }
+
+// EventBus 暴露 web 事件总线（供子 handler 发布事件）。
+func (h *WorkerHandler) EventBus() *common.WebEventBus { return h.events }
+
+// SetReflectEngine 注入反思编排引擎（接聊天自动挂载用，R-61）。nil 表示不挂载反思图。
+func (h *WorkerHandler) SetReflectEngine(e *reflectsvc.Engine) { h.reflectEngine = e }
+
+// ReflectEngine 取反思编排引擎；nil 表示未装配。
+func (h *WorkerHandler) ReflectEngine() *reflectsvc.Engine { return h.reflectEngine }
+
+// ReviewerDao 暴露评审员 DAO（供 StatusStreamHandler 组装 SSE 数据推送）。
+func (h *WorkerHandler) ReviewerDao() revdao.ReviewerDao { return h.reviewerDao }
+
+// PublishEvent 发布一条 web 事件。事件总线未注入、或 owner 为 nil（单测隔离场景）时静默跳过。
+func (h *WorkerHandler) PublishEvent(ev common.WebEvent) {
+	if h == nil || h.events == nil {
+		return
+	}
+	h.events.Publish(ev)
+}
+
+// ResumeAll 重启续跑未完成任务。
+func (h *WorkerHandler) ResumeAll() { h.dispatcher.ResumeAll() }
+
+// Shutdown 关闭任务线程池并清空内存态（由 WebServer.Stop 钩子调用）。
+func (h *WorkerHandler) Shutdown() {
+	h.dispatcher.Shutdown()
+	h.bus.ClearAll()
+	log.Info("WorkerHandler 已关闭任务线程池")
+}
+
+// Register 编排注册各子 handler。
+// 注意：状态流路由（字面段 status-stream）必须注册在 GET /:id 通配之前，
+// 否则 /api/ai/workers/status-stream 会被 :id 捕获为 workerId 而 404。
+func (h *WorkerHandler) Register(r *services.Router) {
+	NewStatusStreamHandler(h).register(r)
+	NewWorkerCrudHandler(h).register(r)
+	NewChatHandler(h).register(r)
+	NewWorkerQueryHandler(h).register(r)
+	NewTaskHandler(h).register(r)
+	NewSessionHandler(h).register(r)
+	NewFileHandler(h).register(r)
+	NewBackgroundTaskHandler(h).register(r)
+}
+
+// ------------------------------------------------------------ ChatEngineOwner
+
+func (h *WorkerHandler) AppendUserMessage(sessionID, text string, images []model.ImageRef, attachments []jsonx.Object) string {
+	return h.memory.AppendUser(sessionID, text, images, attachments)
+}
+
+func (h *WorkerHandler) SetMessageSource(id, source, sourceName string) {
+	h.conversations.SetMessageSource(id, source, sourceName)
+}
+
+func (h *WorkerHandler) Agent() agentsvc.Agent { return h.agent }
+
+func (h *WorkerHandler) Cancels() *chat.CancelRegistry { return h.cancels }
+
+// SetReviewAsync 注入评审调度是否异步剥离 drain（P1-4）。由 main 在 web.Create 后按 config.ReviewAsync() 调用，
+// 转发到 dispatcher（ChatSessionManager），决定评审链在 drain 内同步跑还是交给独立评审池。
+func (h *WorkerHandler) SetReviewAsync(on bool) {
+	if h.dispatcher != nil {
+		h.dispatcher.SetReviewAsync(on)
+	}
+}
+
+func (h *WorkerHandler) Tasks() daosvc.ITaskDao { return h.tasks }
+
+func (h *WorkerHandler) Conversations() daosvc.IConversationDao { return h.conversations }
+
+func (h *WorkerHandler) Config() cfg.ConfigService { return h.config }
+
+// EffectiveConfig 解析某 worker 生效配置：全局默认叠加该 worker 的局部覆盖（workers.config）。
+// 覆盖层只读字段（路径 / 端口）始终取全局；可编辑运行期参数（队列上限 / 上下文预算 / 循环轮数 / 默认模式等）优先取 worker 覆盖。
+// 某 worker 的覆盖只影响自身配置视图，不会改写全局，也不会泄漏到其它 worker。
+func (h *WorkerHandler) EffectiveConfig(workerID string) cfg.ConfigService {
+	if w, err := h.workers.FindByID(workerID); err == nil && w != nil {
+		return h.workerConfig(w)
+	}
+	return h.config
+}
+
+// workerConfig 构造某 worker 的生效配置视图（全局默认 + 该 worker 局部覆盖）。
+func (h *WorkerHandler) workerConfig(w *daosvc.Worker) cfg.ConfigService {
+	return cfg.NewMergedConfig(h.config, w.ConfigJSON())
+}
+
+func (h *WorkerHandler) Memory() msvc.MemoryStore { return h.memory }
+
+// RequestFromTask 由持久化任务记录重建一次对话请求。返回 nil 表示无法重建。
+func (h *WorkerHandler) RequestFromTask(task *daosvc.TaskRow) *agentsvc.AgentRequest {
+	w, err := h.workers.FindByID(task.WorkerID)
+	if err != nil || w == nil {
+		return nil
+	}
+	s, err := h.sessions.FindByID(task.SessionID)
+	if err != nil || s == nil {
+		return nil
+	}
+	modelCfg := h.workerModelConfig(w)
+	req := &agentsvc.AgentRequest{
+		Worker:   w,
+		Session:  s,
+		UserText: task.UserText,
+		Images:   parseImagesJSON(task.ImagesJS),
+		Model:    modelCfg,
+		Mode:     firstNonBlank(task.Mode, firstNonBlank(s.Mode, w.Mode, h.workerConfig(w).DefaultMode())),
+		Stream:   true,
+	}
+	return req
+}
+
+func (h *WorkerHandler) defaultModel() cfg.ModelConfig {
+	row, err := h.modelConfigs.GetGlobalDefault()
+	if err != nil || row == nil {
+		return cfg.ModelConfig{}
+	}
+	return row.ToModelConfig()
+}
+
+// workerModelConfig 返回某 worker 的生效模型配置。
+//
+// 新创建的 worker 持有「默认配置全量快照」的独立副本（model_config 无 inherit 字段），
+// 以其自身存储为准。历史数据若仍含 inherit 字段或为空，则回退并合并默认配置，保持兼容
+// （独立化迁移前的行为不变）。
+func (h *WorkerHandler) workerModelConfig(w *daosvc.Worker) cfg.ModelConfig {
+	o := w.ModelConfigJSON()
+	if o.Has("inherit") || o.IsEmpty() {
+		// 历史数据：保留「合并默认配置」语义（含真实 apiKey）。
+		return h.defaultModel().Merge(o)
+	}
+	// 独立配置：以自身全量快照为唯一来源（空串回退内置缺省）。
+	return cfg.DefaultModelConfig().Merge(o)
+}
+
+// MergeModelConfig 返回某 worker 的生效模型配置（供工作室评审构造评审委员请求复用员工模型合并逻辑）。
+func (h *WorkerHandler) MergeModelConfig(w *daosvc.Worker) cfg.ModelConfig {
+	return h.workerModelConfig(w)
+}
+
+// ------------------------------------------------------------ 公共助手
+
+func (h *WorkerHandler) mustWorker(c *services.Ctx) *daosvc.Worker {
+	id := c.Param("id")
+	w, err := h.workers.FindByID(id)
+	if err != nil {
+		rethrow(err, "查询 worker 失败")
+	}
+	if w == nil {
+		panic(common.ErrNotFound("worker 不存在: " + id))
+	}
+	return w
+}
+
+func (h *WorkerHandler) mustSession(sid string) *daosvc.WorkerSession {
+	s, err := h.sessions.FindByID(sid)
+	if err != nil {
+		rethrow(err, "查询会话失败")
+	}
+	if s == nil {
+		panic(common.ErrNotFound("会话不存在: " + sid))
+	}
+	return s
+}
+
+// mustOwnedSession 取出会话并校验其归属当前 worker。
+//
+// 【安全】早期多处只用 mustSession（甚至丢弃 mustWorker 的返回值），
+// 从不校验 session.WorkerID 与路径里的 workerId 是否一致，
+// 导致用 A 的 workerId 就能重命名/删除/清空 B 的会话。凡涉及会话的读写都必须走这里。
+func (h *WorkerHandler) mustOwnedSession(c *services.Ctx, w *daosvc.Worker, sid string) *daosvc.WorkerSession {
+	s := h.mustSession(sid)
+	if w != nil && s.WorkerID != w.ID {
+		panic(common.ErrForbidden("会话不属于该 worker: " + sid))
+	}
+	return s
+}
+
+// mustOwnedPendingTask 在**当前 worker 的**待处理队列里定位任务。
+//
+// 【安全】早期实现把路径参数 taskId 直接交给 tasks.MarkCancelled(taskId)，
+// 完全不校验归属，可取消任意 worker 的排队任务。这里改为「先取本 worker 的队列再匹配」，
+// 天然的归属校验（ITaskDao 未提供按 id 查询，ListPending 已带 workerID 过滤）。
+func (h *WorkerHandler) mustOwnedPendingTask(w *daosvc.Worker, taskID string) *daosvc.TaskRow {
+	if taskID == "" {
+		panic(common.ErrBadRequest("缺少 taskId"))
+	}
+	for _, t := range h.tasks.ListPending(w.ID) {
+		if t.ID == taskID {
+			return t
+		}
+	}
+	panic(common.ErrNotFound("待处理任务不存在: " + taskID))
+}
+
+func (h *WorkerHandler) defaultSessionId(w *daosvc.Worker) string {
+	if isBlank(w.DefaultSessionID) {
+		return common.DefaultSession(w.ID)
+	}
+	return w.DefaultSessionID
+}
+
+// resolveSession 会话解析：未指定用默认会话（惰性创建）；指定但不存在 / 已软删则 404。
+func (h *WorkerHandler) resolveSession(w *daosvc.Worker, sessionID, mode string) *daosvc.WorkerSession {
+	m := firstNonBlank(mode, firstNonBlank(w.Mode, h.workerConfig(w).DefaultMode()))
+	if isBlank(sessionID) {
+		def := h.defaultSessionId(w)
+		s, _ := h.sessions.FindByID(def)
+		if s == nil || s.Deleted() {
+			def = common.DefaultSession(w.ID)
+			s, _ = h.sessions.FindByID(def)
+			if s == nil || s.Deleted() {
+				// 空会话必须用确定性默认会话 id 创建，保证消费端与生产端解析到同一会话。
+				s2, err := h.sessions.Ensure(def, w.ID, "新会话", m)
+				if err != nil {
+					rethrow(err, "创建默认会话失败")
+				}
+				s = s2
+			}
+		}
+		if def != w.DefaultSessionID {
+			if err := h.workers.UpdateDefaultSession(w.ID, def); err == nil {
+				w.DefaultSessionID = def
+			}
+		}
+		return s
+	}
+	s, _ := h.sessions.FindByID(sessionID)
+	if s == nil {
+		panic(common.ErrNotFound("会话不存在: " + sessionID))
+	}
+	if s.Deleted() {
+		panic(common.ErrNotFound("会话已删除: " + sessionID))
+	}
+	return s
+}
+
+// sessionIdOf 仅解析并返回会话 id（不在续连场景下误建消息）。
+func (h *WorkerHandler) sessionIdOf(c *services.Ctx, w *daosvc.Worker) string {
+	sid := c.Str("sessionId", "session_id")
+	if !isBlank(sid) {
+		s, _ := h.sessions.FindByID(sid)
+		if s == nil {
+			panic(common.ErrNotFound("会话不存在: " + sid))
+		}
+		if s.Deleted() {
+			panic(common.ErrNotFound("会话已删除: " + sid))
+		}
+		return sid
+	}
+	def := h.defaultSessionId(w)
+	s, _ := h.sessions.FindByID(def)
+	if s == nil || s.Deleted() {
+		def = common.DefaultSession(w.ID)
+		if _, err := h.sessions.Ensure(def, w.ID, "新会话",
+			firstNonBlank(c.Str("mode"), w.Mode, h.workerConfig(w).DefaultMode())); err != nil {
+			rethrow(err, "创建默认会话失败")
+		}
+	}
+	return def
+}
+
+// buildRequest 从请求体构建一次对话请求（惰性解析会话、合并模型配置、校验视觉能力）。
+func (h *WorkerHandler) buildRequest(c *services.Ctx, w *daosvc.Worker, stream bool) *agentsvc.AgentRequest {
+	text := c.Str("message", "content", "text", "task")
+	if isBlank(text) {
+		panic(common.ErrEmptyMessage())
+	}
+	s := h.resolveSession(w, c.Str("sessionId", "session_id"), c.Str("mode"))
+	modelCfg := h.workerModelConfig(w)
+	if !strings.EqualFold(modelCfg.Provider, "mock") && !modelCfg.Usable() {
+		panic(common.ErrModelNotConfigured("模型未配置：请先在设置中填写 baseUrl 与 model"))
+	}
+
+	images := parseImages(c.Arr("images"))
+	if len(images) > 0 && !modelCfg.ImageURLEnabled {
+		panic(common.ErrBadRequest("当前模型未开启「视觉 / 图片」能力，无法上传或发送图片。请在模型配置中开启「视觉」后重试。"))
+	}
+
+	attachments := parseAttachments(c.Arr("attachments"))
+	if len(attachments) > 0 && !modelCfg.ImageURLEnabled {
+		hasImage := false
+		for _, a := range attachments {
+			if a.Str("kind") == "image" {
+				hasImage = true
+				break
+			}
+		}
+		if hasImage {
+			panic(common.ErrBadRequest("当前模型未开启「视觉 / 图片」能力，无法发送图片附件。请在模型配置中开启「视觉」后重试。"))
+		}
+	}
+
+	req := &agentsvc.AgentRequest{
+		Worker:      w,
+		Session:     s,
+		UserText:    text,
+		Images:      images,
+		Attachments: attachments,
+		Model:       modelCfg,
+		Mode:        firstNonBlank(c.Str("mode"), firstNonBlank(s.Mode, w.Mode)),
+		Stream:      stream,
+		RequestURL:  c.Path,
+		HTTPMethod:  c.Method,
+		ReceivedRaw: clip(c.RawBody(), 8000),
+	}
+	return req
+}
+
+// historyJson 会话历史（前端 renderHistory / 热重连 history 帧共用）的 JSON 数组。
+//
+// 走「messages 表行」直接序列化（而非 memory.LoadChatLog → model.ChatMessage）：
+// model.ChatMessage 是送给模型的消息结构，没有 source / sourceName 字段，
+// 经它中转会把「我发的 / 评审员 XXX 发的」角色标识全部丢掉——刷新页面后评审员反馈气泡
+// 退化成一条看不出来源的普通用户消息（需求 8.6：刷新后仍必须能区分角色）。
+func (h *WorkerHandler) historyJson(sid string, limit, offset int) jsonx.Array {
+	arr := jsonx.NewArray()
+	if rows, err := h.conversations.ListHistory(sid, limit, offset); err == nil {
+		for _, r := range rows {
+			arr.Add(r.ToJSON())
+		}
+		return arr
+	}
+	// 兜底：会话表不可用时退回 memory 视图，保证历史不空（此时无角色标识，但内容不丢）。
+	for _, m := range h.memory.LoadChatLog(sid) {
+		arr.Add(m.ToJSON())
+	}
+	return arr
+}
+
+// historyJsonByWorker 当 sessionId 为空时，回退到按 worker 查全部会话消息（跨会话历史）。
+// 解决「切换 worker 后 sessionId 为空导致聊天区空白」的问题。
+func (h *WorkerHandler) historyJsonByWorker(workerID string) jsonx.Array {
+	arr := jsonx.NewArray()
+	if rows, err := h.conversations.ListByWorker(workerID, 500); err == nil {
+		for _, r := range rows {
+			arr.Add(r.ToJSON())
+		}
+	}
+	return arr
+}
+
+// historyForReconnect 热重连历史帧：含历史轮次 + 本轮 user，截断本轮 user 之后的 assistant/tool。
+func (h *WorkerHandler) historyForReconnect(sid string) jsonx.Array {
+	all := h.historyJson(sid, 0, 0)
+	if all.Size() == 0 {
+		return all
+	}
+	lastUser := -1
+	for i := 0; i < all.Size(); i++ {
+		if all.Obj(i).Str("role") == "user" {
+			lastUser = i
+		}
+	}
+	if lastUser >= 0 {
+		out := jsonx.NewArray()
+		for i := 0; i <= lastUser; i++ {
+			out.Add(all.Obj(i))
+		}
+		return out
+	}
+	return all
+}

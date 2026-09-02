@@ -1,0 +1,1027 @@
+package services
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
+	"github.com/mowen/mowen-go/src/internal/common"
+	cfg "github.com/mowen/mowen-go/src/internal/config"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	msvc "github.com/mowen/mowen-go/src/internal/memory/services"
+	"github.com/mowen/mowen-go/src/internal/reflect/dao"
+)
+
+// Params 反思模块可调参数（对齐需求附录 A 的 P-*，仅此一处集中定义数值）。
+type Params struct {
+	MaxReviewsDefault int    // P-1=3
+	PassScoreDefault  int    // P-2=80
+	IssueLimit        int    // P-3=3
+	ExhaustAction     string // P-7=continue
+	ParseRetry        int    // P-18=1
+	CallLimit         int    // P-19 总模型调用次数上限
+	TimeLimitMs       int64  // P-19 总时长上限（毫秒）
+	RunRetention      int    // P-9=20
+	SmartModel        string // P-8 智能判断模型（空=沿用员工模型）
+}
+
+// DefaultParams 见需求附录 A 默认值的「建议起点」。
+func DefaultParams() Params {
+	return Params{
+		MaxReviewsDefault: 3,
+		PassScoreDefault:  80,
+		IssueLimit:        3,
+		ExhaustAction:     "continue",
+		ParseRetry:        1,
+		CallLimit:         60,
+		TimeLimitMs:       20 * 60 * 1000,
+		RunRetention:      20,
+		SmartModel:        "",
+	}
+}
+
+// Deps 编排引擎依赖。全部为既有模块，不新建执行体（X-1）。
+type Deps struct {
+	Agent       agentsvc.Agent
+	Memory      msvc.MemoryStore
+	Sessions    daosvc.IWorkerSessionDao
+	Workers     daosvc.IWorkersDao
+	Config      cfg.ConfigService
+	Graphs      dao.GraphDao
+	Nodes       dao.NodeDao
+	Edges       dao.EdgeDao
+	Runs        dao.RunDao
+	NodeRuns    dao.NodeRunDao
+	Reflections dao.ReflectionDao
+}
+
+// Engine 反思编排引擎。复用 worker 的 agent loop（agentsvc.Agent.Run），
+// 仅按节点切换 Worker 配置 + 同一 Session 累积上下文（R-2/X-1）。
+type Engine struct {
+	deps   Deps
+	params Params
+	mu     sync.Mutex
+	cancel map[string]chan struct{}
+	// dynamicSkips 运行中途人工指定跳过（R-80）：runID -> (nodeID -> reason)。
+	// 仅在节点尚未开始执行时由 SkipNode 写入；executeNode 到达该节点时按 R-53 直通。
+	// 由 mu 保护；runGraph 收尾时清理对应 runID 的条目。
+	dynamicSkips map[string]map[string]string
+}
+
+// NewEngine 构造。
+func NewEngine(deps Deps, params Params) *Engine {
+	return &Engine{deps: deps, params: params, cancel: map[string]chan struct{}{}, dynamicSkips: map[string]map[string]string{}}
+}
+
+// ExecuteOptions 一次图运行的输入。
+type ExecuteOptions struct {
+	WorkerID string
+	GraphID  string
+	Task     string
+	// Mode 覆盖图自身模式（智能模式判断失败降级为严格时由调用方传入 strict）。
+	Mode string
+}
+
+// runPlan 一次图运行的预计算产物（beginRun 算出，runGraph 消费）。
+type runPlan struct {
+	graph    *dao.Graph
+	host     *daosvc.Worker
+	nodes    []*dao.Node
+	edges    []*dao.Edge
+	mode     string
+	skipSet  map[string]string
+	cancelCh chan struct{}
+}
+
+// Execute 同步执行一次图运行（测试 / 直接调用）。返回最终运行记录。
+func (e *Engine) Execute(opts ExecuteOptions) (*dao.Run, error) {
+	run, plan, err := e.beginRun(opts)
+	if err != nil {
+		return run, err
+	}
+	e.runGraph(run, plan)
+	return run, nil
+}
+
+// Submit 异步提交一次图运行：立即返回已落库的 run（status=running），编排在 goroutine 内完成。
+// HTTP 触发应走此路径，避免阻塞请求线程；前端通过轮询 /runs 或 SSE 事件观察进度。
+func (e *Engine) Submit(opts ExecuteOptions) (*dao.Run, error) {
+	run, plan, err := e.beginRun(opts)
+	if err != nil {
+		return run, err
+	}
+	go e.runGraph(run, plan)
+	return run, nil
+}
+
+// PreviewSmart 仅做智能模式的开工前裁剪预览（R-55），不真正运行。
+// 返回会被跳过的节点 id→原因，以及是否整图跳过；降级严格时返回空跳过（无跳过）。
+func (e *Engine) PreviewSmart(opts ExecuteOptions) (map[string]string, bool, error) {
+	graph, err := e.deps.Graphs.FindByID(opts.GraphID)
+	if err != nil {
+		return nil, false, err
+	}
+	if graph == nil {
+		return nil, false, common.ErrNotFound("反思图不存在: " + opts.GraphID)
+	}
+	if graph.Mode != dao.GraphModeSmart {
+		return nil, false, common.ErrBadRequest("仅智能模式支持裁剪预览")
+	}
+	host, err := e.deps.Workers.FindByID(graph.WorkerID)
+	if err != nil {
+		return nil, false, err
+	}
+	if host == nil {
+		return nil, false, common.ErrNotFound("宿主员工不存在: " + graph.WorkerID)
+	}
+	nodes, err := e.deps.Nodes.ListByGraph(graph.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	skip, skipAll, degraded := e.smartDecision(&dao.Run{WorkerID: graph.WorkerID, GraphID: graph.ID, Task: opts.Task, Mode: graph.Mode}, graph, host, nodes, opts.Task)
+	if degraded {
+		return map[string]string{}, false, nil
+	}
+	return skip, skipAll, nil
+}
+
+// beginRun 预校验 + 建运行记录 + 智能裁剪决策，返回 (run, plan, err)。
+// err != nil 时 run 可能非 nil（如校验未过已落库 rejected 记录），调用方据此返回。
+func (e *Engine) beginRun(opts ExecuteOptions) (*dao.Run, *runPlan, error) {
+	graph, err := e.deps.Graphs.FindByID(opts.GraphID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if graph == nil {
+		return nil, nil, common.ErrNotFound("反思图不存在: " + opts.GraphID)
+	}
+	nodes, err := e.deps.Nodes.ListByGraph(graph.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	edges, err := e.deps.Edges.ListByGraph(graph.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	mode := opts.Mode
+	if mode == "" {
+		mode = graph.Mode
+	}
+	if mode == dao.GraphModeClosed {
+		return nil, nil, common.ErrBadRequest("图处于关闭模式，不能运行")
+	}
+
+	// E1：运行前校验。
+	violations := ValidateForRun(graph, nodes, edges)
+	if len(violations) > 0 {
+		run := &dao.Run{WorkerID: graph.WorkerID, GraphID: graph.ID, Task: opts.Task, Mode: mode, Status: dao.GraphStatusRejected}
+		msgs := make([]string, 0, len(violations))
+		for _, v := range violations {
+			msgs = append(msgs, v.Code+": "+v.Message)
+		}
+		run.ErrorMsg = strings.Join(msgs, "；")
+		run.StartedAt, run.EndedAt, run.CreatedAt = nowMs(), nowMs(), nowMs()
+		if _, e2 := e.deps.Runs.Create(run); e2 != nil {
+			return nil, nil, e2
+		}
+		e.updateGraphStatus(graph, dao.GraphStatusRejected, run.Status)
+		return run, nil, common.ErrBadRequest("图校验未通过：" + run.ErrorMsg)
+	}
+
+	host, err := e.deps.Workers.FindByID(graph.WorkerID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if host == nil {
+		return nil, nil, common.ErrNotFound("宿主员工不存在: " + graph.WorkerID)
+	}
+
+	// 建运行记录，置图运行中（R-6 只读）。
+	run := &dao.Run{WorkerID: graph.WorkerID, GraphID: graph.ID, Task: opts.Task, Mode: mode, Status: dao.GraphStatusRunning}
+	run.StartedAt, run.CreatedAt = nowMs(), nowMs()
+	if _, err = e.deps.Runs.Create(run); err != nil {
+		return nil, nil, err
+	}
+	e.updateGraphStatus(graph, dao.GraphStatusRunning, "")
+
+	cancelCh := make(chan struct{})
+	e.mu.Lock()
+	e.cancel[run.ID] = cancelCh
+	e.mu.Unlock()
+
+	// 智能模式：开工前裁剪（R-51/R-52/R-54）。失败降级为严格（E4）。
+	skipSet := map[string]string{}
+	skipAll := false
+	if mode == dao.GraphModeSmart {
+		skipSet, skipAll, _ = e.smartDecision(run, graph, host, nodes, opts.Task)
+	}
+	if skipAll {
+		run.Status = dao.GraphStatusSkipped
+		run.EndedAt = nowMs()
+		e.deps.Runs.Update(run)
+		e.updateGraphStatus(graph, dao.GraphStatusSkipped, run.Status)
+		e.prune(graph.WorkerID)
+		e.mu.Lock()
+		delete(e.cancel, run.ID)
+		e.mu.Unlock()
+		return run, nil, nil
+	}
+
+	plan := &runPlan{graph: graph, host: host, nodes: nodes, edges: edges, mode: mode, skipSet: skipSet, cancelCh: cancelCh}
+	return run, plan, nil
+}
+
+// runGraph 编排图执行主体（同步）。由 Execute 直接调，或 Submit 在 goroutine 内调。
+// 结束时清理 cancel 注册并收尾。
+func (e *Engine) runGraph(run *dao.Run, plan *runPlan) {
+	defer func() {
+		e.mu.Lock()
+		delete(e.cancel, run.ID)
+		delete(e.dynamicSkips, run.ID)
+		e.mu.Unlock()
+	}()
+
+	graph := plan.graph
+	host := plan.host
+	nodes := plan.nodes
+	edges := plan.edges
+	skipSet := plan.skipSet
+	cancelCh := plan.cancelCh
+
+	model := buildModel(graph, nodes, edges)
+	calls := 0
+	startTime := time.Now()
+	abort := ""
+	lastEndOutput := ""
+	branchCounter := 0
+
+	// 多开始节点：各自独立会话（R-43）。
+	type task struct {
+		nodeID        string
+		sessionID     string
+		branchIndex   int
+		firstInBranch bool
+	}
+	var stack []task
+	starts := startNodes(model)
+	for _, sn := range starts {
+		sid := e.newSession(graph.WorkerID)
+		stack = append(stack, task{nodeID: sn.ID, sessionID: sid, branchIndex: branchCounter, firstInBranch: true})
+		branchCounter++
+	}
+
+	for len(stack) > 0 {
+		t := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+
+		if r := e.mustAbort(cancelCh, &calls, startTime); r != "" {
+			abort = r
+			break
+		}
+		node := model.nodeByID[t.nodeID]
+		if node == nil {
+			continue
+		}
+		nr, finish := e.executeNode(run, graph, host, node, t.sessionID, t.branchIndex, t.firstInBranch, model, &calls, startTime, cancelCh, skipSet, &abort)
+		if abort != "" {
+			break
+		}
+		if node.Type == dao.NodeTypeEnd && finish != "error" && nr != nil && nr.Output != "" {
+			// 结束节点输出（R-32：串行下最后完成的结束节点胜出）。
+			lastEndOutput = nr.Output
+		}
+		if finish == "exhausted" && node.ExhaustAction == "stop" {
+			abort = dao.GraphStatusExhausted
+			break
+		}
+		// 推进下游（按连线序号串行；分叉各起副本，R-41）。
+		outs := model.outEdges[node.ID]
+		for i, ed := range outs {
+			childSession := t.sessionID
+			childBranch := t.branchIndex
+			if i > 0 {
+				childSession = e.cloneSession(t.sessionID, graph.WorkerID)
+				childBranch = branchCounter
+				branchCounter++
+			}
+			stack = append(stack, task{nodeID: ed.ToNode, sessionID: childSession, branchIndex: childBranch, firstInBranch: false})
+		}
+	}
+
+	e.finalizeRun(run, graph, abort, lastEndOutput)
+}
+
+// executeNode 跑单个节点：干活 →（反思 → 改 → 再审视）→ 通过/带病交付/跳过/出错。
+// 返回刚落库的 NodeRun 与 finish 状态串；若需中止整图（出错/超限/取消）则写 *abort 并返回。
+func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker,
+	node *dao.Node, sessionID string, branchIndex int, firstInBranch bool, model *graphModel,
+	calls *int, startTime time.Time, cancelCh chan struct{}, skipSet map[string]string, abort *string) (*dao.NodeRun, string) {
+
+	// 智能模式跳过（仅中间节点，R-51；开始/结束不可跳过）。
+	if reason, ok := skipSet[node.ID]; ok && node.Type != dao.NodeTypeStart && node.Type != dao.NodeTypeEnd {
+		nr := &dao.NodeRun{RunID: run.ID, NodeID: node.ID, NodeType: node.Type, SessionID: sessionID,
+			BranchIndex: branchIndex, Status: dao.NodeRunSkipped, SkipReason: reason, MarkerSkip: true}
+			nr.StartedAt, nr.EndedAt = nowMs(), nowMs()
+		e.deps.NodeRuns.Create(nr)
+		return nil, "skipped"
+	}
+
+	// 运行中途人工指定跳过（R-80）：节点尚未开始执行、且非开始/结束节点时，
+	// 引擎到达该节点按 R-53 直通——不执行、直接标"已跳过 + 动态指定原因"。
+	// 仅人工触发、不自动重判、不改已发聊天回复、不引入第二执行体（X-1）。
+	if reason, ok := e.dynamicSkipOf(run.ID, node.ID); ok && node.Type != dao.NodeTypeStart && node.Type != dao.NodeTypeEnd {
+		nr := &dao.NodeRun{RunID: run.ID, NodeID: node.ID, NodeType: node.Type, SessionID: sessionID,
+			BranchIndex: branchIndex, Status: dao.NodeRunSkipped, SkipReason: reason, MarkerSkip: true}
+		nr.StartedAt, nr.EndedAt = nowMs(), nowMs()
+		e.deps.NodeRuns.Create(nr)
+		return nil, "skipped"
+	}
+
+	// 选定本节点基 worker（借用配置则取被借用员工，R-15/R-11）。
+	base := host
+	crossDir := false
+	if node.BorrowWorkerID != "" {
+		if bw, err := e.deps.Workers.FindByID(node.BorrowWorkerID); err == nil && bw != nil {
+			base = bw
+			if bw.WorkingDir != host.WorkingDir {
+				crossDir = true // R-16/R-38/A-40
+			}
+		}
+	}
+
+	nr := &dao.NodeRun{RunID: run.ID, NodeID: node.ID, NodeType: node.Type, SessionID: sessionID,
+		BranchIndex: branchIndex, Status: dao.NodeRunWorking}
+	nr.StartedAt = nowMs()
+	if crossDir {
+		nr.MarkerCrossdir = true
+	}
+	e.deps.NodeRuns.Create(nr)
+
+	workCopy, workModel := e.phaseWorker(base, node, false)
+	workMode := node.WorkMode
+	if workMode == "" {
+		workMode = base.Mode
+	}
+	if workMode == "" {
+		workMode = "assistant"
+	}
+
+	// 干活阶段（R-20 第 1 步）。
+	userText := run.Task
+	if !firstInBranch {
+		if node.TaskDesc != "" {
+			userText = node.TaskDesc
+		} else {
+			userText = "继续上一阶段的工作，沿用上文上下文。"
+		}
+	}
+	res := e.runPhase(sessionID, workCopy, workModel, workMode, userText, cancelCh, calls, startTime, abort)
+	if *abort != "" {
+		nr.Status = dao.NodeRunError
+		nr.ErrorMsg = "干活阶段中止：" + *abort
+		nr.EndedAt = nowMs()
+		e.deps.NodeRuns.Update(nr)
+		return nr, "error"
+	}
+	if !res.Success {
+		nr.Status = dao.NodeRunError
+		nr.ErrorMsg = "干活阶段失败（E2）：" + res.Error
+		nr.EndedAt = nowMs()
+		e.deps.NodeRuns.Update(nr)
+		*abort = dao.GraphStatusError
+		return nr, "error"
+	}
+	nr.Output = res.Content
+	e.deps.NodeRuns.Update(nr)
+
+	// 不反思：干完即通过（R-20 末尾、R-36 E3 不适用）。
+	if !node.EnableReflect {
+		nr.Status = dao.NodeRunPassed
+		nr.EndedAt = nowMs()
+		e.deps.NodeRuns.Update(nr)
+		return nr, "passed"
+	}
+
+	// 未换眼光标记（R-38）：反思角色/角度/模型三项全空。
+	if node.ReflectRole == "" && node.ReflectPrompt == "" && len(node.ReflectModel()) == 0 {
+		nr.MarkerNovision = true
+		e.deps.NodeRuns.Update(nr)
+	}
+
+	reflectCopy, reflectModel := e.phaseWorker(base, node, true)
+	nr.ReflectRole = node.ReflectRole
+	nr.ReflectModel = modelName(reflectModel)
+	maxReviews := node.MaxReviews
+	if maxReviews <= 0 {
+		maxReviews = e.params.MaxReviewsDefault
+	}
+	passScore := node.PassScore
+	if passScore <= 0 {
+		passScore = e.params.PassScoreDefault
+	}
+
+	// 反思循环（R-20 第 2~4 步，R-22 次数语义）。
+	for round := 1; round <= maxReviews; round++ {
+		if r := e.mustAbort(cancelCh, calls, startTime); r != "" {
+			*abort = r
+			nr.Status = dao.NodeRunError
+			nr.ErrorMsg = "反思阶段中止：" + r
+			nr.EndedAt = nowMs()
+			e.deps.NodeRuns.Update(nr)
+			return nr, "error"
+		}
+		nr.Round = round
+		nr.Status = dao.NodeRunReflecting
+		e.deps.NodeRuns.Update(nr)
+
+		reflectText := reflectionPrompt(e.params.IssueLimit, passScore, maxReviews)
+		rres := e.runPhase(sessionID, reflectCopy, reflectModel, workMode, reflectText, cancelCh, calls, startTime, abort)
+		if *abort != "" {
+			nr.Status = dao.NodeRunError
+			nr.ErrorMsg = "反思阶段中止：" + *abort
+			nr.EndedAt = nowMs()
+			e.deps.NodeRuns.Update(nr)
+			return nr, "error"
+		}
+		if !rres.Success {
+			nr.Status = dao.NodeRunError
+			nr.ErrorMsg = "反思阶段失败（E2）：" + rres.Error
+			nr.EndedAt = nowMs()
+			e.deps.NodeRuns.Update(nr)
+			*abort = dao.GraphStatusError
+			return nr, "error"
+		}
+
+		judgment := ParseJudgment(rres.Content, e.params.IssueLimit)
+		// R-27：解析失败先重试。
+		if !judgment.OK {
+			retried := false
+			for i := 0; i < e.params.ParseRetry; i++ {
+				if r := e.mustAbort(cancelCh, calls, startTime); r != "" {
+					*abort = r
+					nr.Status = dao.NodeRunError
+					nr.EndedAt = nowMs()
+					e.deps.NodeRuns.Update(nr)
+					return nr, "error"
+				}
+				rr := e.runPhase(sessionID, reflectCopy, reflectModel, workMode, reflectText, cancelCh, calls, startTime, abort)
+				if *abort != "" {
+					nr.Status = dao.NodeRunError
+					nr.EndedAt = nowMs()
+					e.deps.NodeRuns.Update(nr)
+					return nr, "error"
+				}
+				if !rr.Success {
+					nr.Status = dao.NodeRunError
+					nr.ErrorMsg = "反思阶段失败（E2）：" + rr.Error
+					nr.EndedAt = nowMs()
+					e.deps.NodeRuns.Update(nr)
+					*abort = dao.GraphStatusError
+					return nr, "error"
+				}
+				j2 := ParseJudgment(rr.Content, e.params.IssueLimit)
+				e.persistReflection(run, nr, node, round, reflectCopy, reflectModel, j2, rr.Content)
+				if j2.OK {
+					judgment = j2
+					retried = true
+					break
+				}
+			}
+			if !retried {
+				// 重试仍失败 → E2：整图停止，如实上报（R-27/X-3）。
+				nr.Status = dao.NodeRunError
+				nr.ErrorMsg = "反思输出无法解析（E2）"
+				nr.EndedAt = nowMs()
+				e.deps.NodeRuns.Update(nr)
+				*abort = dao.GraphStatusError
+				return nr, "error"
+			}
+		} else {
+			e.persistReflection(run, nr, node, round, reflectCopy, reflectModel, judgment, rres.Content)
+		}
+
+		finalPass := judgment.Resolve() // R-25 冲突裁决
+		if finalPass {
+			nr.Status = dao.NodeRunPassed // R-23 一次过就走
+			nr.EndedAt = nowMs()
+			e.deps.NodeRuns.Update(nr)
+			return nr, "passed"
+		}
+		// 不通过：本节点内直接动手改（同一 loop，R-20 第 3 步）。
+		if round < maxReviews {
+			nr.Status = dao.NodeRunFixing
+			e.deps.NodeRuns.Update(nr)
+			fixText := fixPrompt(judgment.Issues)
+			fres := e.runPhase(sessionID, workCopy, workModel, workMode, fixText, cancelCh, calls, startTime, abort)
+			if *abort != "" {
+				nr.Status = dao.NodeRunError
+				nr.ErrorMsg = "修改阶段中止：" + *abort
+				nr.EndedAt = nowMs()
+				e.deps.NodeRuns.Update(nr)
+				return nr, "error"
+			}
+			if !fres.Success {
+				nr.Status = dao.NodeRunError
+				nr.ErrorMsg = "修改阶段失败（E2）：" + fres.Error
+				nr.EndedAt = nowMs()
+				e.deps.NodeRuns.Update(nr)
+				*abort = dao.GraphStatusError
+				return nr, "error"
+			}
+			// 进入下一轮审视。
+		} else {
+			// 用尽 → 带病交付（X-2：接着往下走，不算失败）。
+			nr.MarkerBad = true
+			nr.Status = dao.NodeRunExhausted
+			nr.EndedAt = nowMs()
+			e.deps.NodeRuns.Update(nr)
+			return nr, "exhausted"
+		}
+	}
+	nr.Status = dao.NodeRunPassed
+	nr.EndedAt = nowMs()
+	e.deps.NodeRuns.Update(nr)
+	return nr, "passed"
+}
+
+// runPhase 调一次 agent（复用 worker loop），计入调用次数与取消/上限检查。
+func (e *Engine) runPhase(sessionID string, w *daosvc.Worker, model cfg.ModelConfig, mode, userText string,
+	cancelCh chan struct{}, calls *int, startTime time.Time, abort *string) *agentsvc.ChatResult {
+	if r := e.mustAbort(cancelCh, calls, startTime); r != "" {
+		*abort = r
+		return &agentsvc.ChatResult{Success: false, Error: r}
+	}
+	sess := e.ensureSession(sessionID, w.ID)
+	req := &agentsvc.AgentRequest{
+		Worker:    w,
+		Session:   sess,
+		Model:     model,
+		Mode:      mode,
+		UserText:  userText,
+		Stream:    false,
+		UserPersisted: false,
+	}
+	*calls++
+	listener := newCancelListener(cancelCh)
+	res := e.deps.Agent.Run(req, listener)
+	if res == nil {
+		return &agentsvc.ChatResult{Success: false, Error: "agent 返回空结果"}
+	}
+	if res.ExitCondition == agentsvc.EXIT_CANCELLED {
+		*abort = dao.GraphStatusAborted
+	}
+	return res
+}
+
+// phaseWorker 按阶段构造 worker 副本与生效模型配置（R-12/R-13：只换 worker 既有配置项）。
+// reflect=true 用反思专属配置（角色/系统提示词/模型），否则用干活阶段覆盖。
+func (e *Engine) phaseWorker(base *daosvc.Worker, node *dao.Node, reflect bool) (*daosvc.Worker, cfg.ModelConfig) {
+	w := *base
+	baseModel := cfg.DefaultModelConfig().Merge(base.ModelConfigJSON())
+	if reflect {
+		if node.ReflectRole != "" {
+			w.Role = node.ReflectRole
+		}
+		if node.ReflectPrompt != "" {
+			w.SystemPrompt = node.ReflectPrompt
+		}
+		m := baseModel.Merge(node.ReflectModel())
+		w.ModelConfig = m.ToJSON().String()
+		return &w, m
+	}
+	if node.WorkRole != "" {
+		w.Role = node.WorkRole
+	}
+	if node.WorkSystemPrompt != "" {
+		w.SystemPrompt = node.WorkSystemPrompt
+	}
+	if node.WorkMode != "" {
+		w.Mode = node.WorkMode
+	}
+	if node.WorkUserMemory != "" {
+		w.UserMemory = node.WorkUserMemory
+	}
+	if node.WorkClientConfig != "" {
+		w.ClientConfig = node.WorkClientConfig
+	}
+	if node.WorkMemoryConfigJSON != "" && node.WorkMemoryConfigJSON != "{}" {
+		w.MemoryConfig = node.WorkMemoryConfigJSON
+	}
+	if node.WorkConfigJSON != "" && node.WorkConfigJSON != "{}" {
+		w.Config = node.WorkConfigJSON
+	}
+	m := baseModel.Merge(node.WorkModel())
+	w.ModelConfig = m.ToJSON().String()
+	return &w, m
+}
+
+// persistReflection 落库单轮反思记录（R-70 留痕）。
+func (e *Engine) persistReflection(run *dao.Run, nr *dao.NodeRun, node *dao.Node, round int,
+	w *daosvc.Worker, model cfg.ModelConfig, j Judgment, content string) {
+	rf := &dao.Reflection{
+		RunID:      run.ID,
+		NodeRunID:  nr.ID,
+		NodeID:     node.ID,
+		SessionID:  nr.SessionID,
+		Round:      round,
+		Role:       node.ReflectRole,
+		Model:      modelName(model),
+		Pass:       j.Resolve(),
+		Score:      j.Score,
+		Issues:     j.Issues,
+		Content:    content,
+		CreatedAt:  nowMs(),
+	}
+	e.deps.Reflections.Create(rf)
+}
+
+// smartDecision 智能模式开工前裁剪（R-51/R-52/R-54）。失败/解析异常 → 降级严格（无跳过，E4）。
+func (e *Engine) smartDecision(run *dao.Run, graph *dao.Graph, host *daosvc.Worker, nodes []*dao.Node, task string) (map[string]string, bool, bool) {
+	skip := map[string]string{}
+	// 构造节点清单给模型判断。
+	type nodeBrief struct {
+		ID       string `json:"id"`
+		Type     string `json:"type"`
+		TaskDesc string `json:"taskDesc"`
+	}
+	briefs := make([]nodeBrief, 0, len(nodes))
+	for _, n := range nodes {
+		briefs = append(briefs, nodeBrief{ID: n.ID, Type: n.Type, TaskDesc: n.TaskDesc})
+	}
+	b, _ := json.Marshal(briefs)
+	mc := cfg.DefaultModelConfig().Merge(host.ModelConfigJSON())
+	if e.params.SmartModel != "" {
+		mc = mc.Merge(jsonStrObject("model", e.params.SmartModel))
+	}
+	prompt := "你是一个调度判断器。根据下方任务与反思图节点清单，决定哪些「中间节点」可以跳过（不切那一档配置）。\n" +
+		"规则：开始节点与结束节点不可跳过；只对不相关的「中间节点」跳过；太简单的任务（问候/闲聊/一句话问答）可整图跳过。\n" +
+		"严格只输出一行 JSON，不要解释：{\"skipAll\":bool,\"skip\":[\"节点id\",...],\"reasons\":{\"节点id\":\"跳过原因\"}}\n\n" +
+		"任务：\n" + task + "\n\n节点清单：\n" + string(b)
+	w := *host
+	w.SystemPrompt = "你是反思调度判断器，只输出 JSON。"
+	sess := e.newSession(graph.WorkerID)
+	res := e.runPhaseDirect(sess, &w, mc, "assistant", prompt)
+	if res == nil || !res.Success {
+		return skip, false, true // 降级严格（E4）
+	}
+	var dec struct {
+		SkipAll bool              `json:"skipAll"`
+		Skip     []string          `json:"skip"`
+		Reasons  map[string]string `json:"reasons"`
+	}
+	if err := json.Unmarshal([]byte(res.Content), &dec); err != nil {
+		return skip, false, true // 解析失败 → 降级严格（E4）
+	}
+	for _, id := range dec.Skip {
+		reason := dec.Reasons[id]
+		if reason == "" {
+			reason = "智能判断：与本次任务不相关"
+		}
+		skip[id] = reason
+	}
+	return skip, dec.SkipAll, false
+}
+
+// runPhaseDirect 直接发起一次 agent（不经过 executeNode 的复杂流程），用于智能判断。
+func (e *Engine) runPhaseDirect(sessionID string, w *daosvc.Worker, model cfg.ModelConfig, mode, userText string) *agentsvc.ChatResult {
+	sess := e.ensureSession(sessionID, w.ID)
+	req := &agentsvc.AgentRequest{Worker: w, Session: sess, Model: model, Mode: mode, UserText: userText, Stream: false}
+	return e.deps.Agent.Run(req, agentsvc.NOOP)
+}
+
+// ----------------------------------------------------------- 会话 / 取消 / 收尾
+
+func (e *Engine) newSession(workerID string) string {
+	id := common.IDOf("rs")
+	e.ensureSession(id, workerID)
+	return id
+}
+
+func (e *Engine) ensureSession(sessionID, workerID string) *daosvc.WorkerSession {
+	e.deps.Sessions.Ensure(sessionID, workerID, "反思运行会话", "assistant")
+	s, _ := e.deps.Sessions.FindByID(sessionID)
+	return s
+}
+
+func (e *Engine) cloneSession(from, workerID string) string {
+	id := e.newSession(workerID)
+	if err := e.deps.Runs.CloneMessages(from, id); err != nil {
+		common.LogOf("ReflectEngine").Warnf("分支会话拷贝失败 from=%s to=%s: %v", from, id, err)
+	}
+	return id
+}
+
+func (e *Engine) mustAbort(cancelCh chan struct{}, calls *int, startTime time.Time) string {
+	select {
+	case <-cancelCh:
+		return dao.GraphStatusAborted
+	default:
+	}
+	if *calls >= e.params.CallLimit || time.Since(startTime) >= time.Duration(e.params.TimeLimitMs)*time.Millisecond {
+		return dao.GraphStatusLimit
+	}
+	return ""
+}
+
+// Cancel 中止正在运行的图（R-35/R-65）。
+func (e *Engine) Cancel(runID string) {
+	e.mu.Lock()
+	ch, ok := e.cancel[runID]
+	e.mu.Unlock()
+	if ok {
+		select {
+		case <-ch:
+		default:
+			close(ch)
+		}
+	}
+}
+
+// SkipNode 运行中途人工指定跳过某节点（R-80）。
+//
+// 约束（对应 A-54 / P-26）：
+//   - 运行必须处于进行中（status=running），运行已结束（含已完成/出错/中止/整图跳过）则拒绝；
+//   - 节点必须属于该 run 的图（node.GraphID == run.GraphID）；
+//   - 开始 / 结束节点不可跳过；
+//   - 节点尚未开工（无 NodeRun 记录）才可跳，已开工（含正在执行）则拒绝；
+//   - 全程仅人工触发、不自动重判、不引入第二执行体（X-1）、不改已发聊天回复。
+//
+// 通过校验后：写 DB（dynamic_skips JSON 单字段，幂等覆盖）+ 写内存（供 executeNode 到达时消费）。
+func (e *Engine) SkipNode(runID, nodeID, reason string) error {
+	run, err := e.deps.Runs.FindByID(runID)
+	if err != nil {
+		return err
+	}
+	if run == nil {
+		return common.ErrNotFound("运行不存在: " + runID)
+	}
+	// 结构性校验优先（无论运行状态，非法 / 开始 / 结束节点都不该跳）→ 400。
+	node, err := e.deps.Nodes.FindByID(nodeID)
+	if err != nil {
+		return err
+	}
+	if node == nil || node.GraphID != run.GraphID {
+		return common.ErrBadRequest("节点不存在或不属于该运行的图")
+	}
+	if node.Type == dao.NodeTypeStart || node.Type == dao.NodeTypeEnd {
+		return common.ErrBadRequest("开始 / 结束节点不可跳过")
+	}
+	// 状态校验：仅运行途中可指定（已完成 / 出错 / 中止 / 整图跳过 → 409）。
+	if run.Status != dao.GraphStatusRunning {
+		return common.ErrConflict("运行不在进行中，无法指定跳过（当前状态：" + run.Status + "）")
+	}
+	// 已开工（含正在执行）不可跳 → 409。
+	if started, _ := e.deps.NodeRuns.FindByRunNode(runID, nodeID); started != nil {
+		return common.ErrConflict("该节点已开始执行，无法跳过")
+	}
+	if reason == "" {
+		reason = "运行途中人工指定跳过"
+	}
+	if err := e.deps.Runs.AddDynamicSkip(runID, nodeID, reason); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	if e.dynamicSkips[runID] == nil {
+		e.dynamicSkips[runID] = map[string]string{}
+	}
+	e.dynamicSkips[runID][nodeID] = reason
+	e.mu.Unlock()
+	return nil
+}
+
+// dynamicSkipOf 读取某运行下某节点的动态跳过原因（R-80）；由 mu 保护。
+func (e *Engine) dynamicSkipOf(runID, nodeID string) (string, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if m, ok := e.dynamicSkips[runID]; ok {
+		if r, ok2 := m[nodeID]; ok2 {
+			return r, true
+		}
+	}
+	return "", false
+}
+
+// DefaultGraphForChat 取员工当前可用于聊天的默认图（R-61）：必须 is_default=1、enabled、
+// 且模式非 closed。无则返回 nil —— 调用方据此走普通对话。
+func (e *Engine) DefaultGraphForChat(workerID string) (*dao.Graph, error) {
+	g, err := e.deps.Graphs.FindDefault(workerID)
+	if err != nil {
+		return nil, err
+	}
+	if g == nil || !g.Enabled || g.Mode == dao.GraphModeClosed {
+		return nil, nil
+	}
+	return g, nil
+}
+
+// ExecuteForChat 聊天自动挂载运行（R-61）：在外部 cancelCh 控制下同步跑默认图，返回 run。
+// 返回 (run, mounted=true, nil) 表示已挂载并跑完；返回 (nil, false, nil) 表示无默认图或图不可用
+// （E1 校验拒绝 / 智能模式整图跳过），调用方应退化为普通对话。
+func (e *Engine) ExecuteForChat(workerID, task string, cancelCh chan struct{}) (*dao.Run, bool, error) {
+	g, err := e.DefaultGraphForChat(workerID)
+	if err != nil {
+		return nil, false, err
+	}
+	if g == nil {
+		return nil, false, nil
+	}
+	run, plan, berr := e.beginRun(ExecuteOptions{WorkerID: workerID, GraphID: g.ID, Task: task})
+	if berr != nil {
+		if run != nil {
+			// E1 校验拒绝：图不可运行，退化为「未挂载」，调用方走普通对话。
+			return nil, false, nil
+		}
+		return nil, false, berr
+	}
+	if plan == nil {
+		// 智能模式整图跳过（skipAll）：按 R-51 退化为普通对话。
+		return nil, false, nil
+	}
+	// 接管取消信道：聊天停止时由调用方关闭 cancelCh（R-65）。
+	plan.cancelCh = cancelCh
+	e.runGraph(run, plan)
+	return run, true, nil
+}
+
+// RunSummary 运行产出摘要（R-62/R-66）：供聊天回复折叠展示与兜底文案使用。
+type RunSummary struct {
+	RunID    string            `json:"runId"`
+	Status   string            `json:"status"`
+	Markers  map[string]bool   `json:"markers"`
+	Passed   int               `json:"passed"`
+	Skipped  int               `json:"skipped"`
+	Exhausted int              `json:"exhausted"`
+	Errored  int               `json:"errored"`
+	Summary  string            `json:"summary"`
+}
+
+// Summarize 汇总一次运行的节点统计与五类标记，生成聊天摘要文本（R-62）。
+func (e *Engine) Summarize(runID string) (*RunSummary, error) {
+	run, err := e.deps.Runs.FindByID(runID)
+	if err != nil {
+		return nil, err
+	}
+	if run == nil {
+		return nil, common.ErrNotFound("运行不存在: " + runID)
+	}
+	s := &RunSummary{RunID: run.ID, Status: run.Status, Markers: map[string]bool{
+		"bad": run.MarkerBad, "skip": run.MarkerSkip, "novision": run.MarkerNovision,
+		"crossdir": run.MarkerCrossdir, "limit": run.MarkerLimit,
+	}}
+	if nrs, e2 := e.deps.NodeRuns.ListByRun(runID); e2 == nil {
+		for _, nr := range nrs {
+			switch nr.Status {
+			case dao.NodeRunPassed:
+				s.Passed++
+			case dao.NodeRunSkipped:
+				s.Skipped++
+			case dao.NodeRunExhausted:
+				s.Exhausted++
+			case dao.NodeRunError:
+				s.Errored++
+			}
+		}
+	}
+	s.Summary = buildSummaryText(run, s)
+	return s, nil
+}
+
+// buildSummaryText 生成聊天摘要 / 兜底文案（R-62/R-66）。
+func buildSummaryText(run *dao.Run, s *RunSummary) string {
+	if run.Status == dao.GraphStatusDone {
+		t := "本次反思"
+		if s.Passed > 0 {
+			t += sprintf(" %d 站打磨", s.Passed)
+		}
+		if s.Skipped > 0 {
+			t += sprintf("、跳过 %d 站", s.Skipped)
+		}
+		if s.Exhausted > 0 {
+			t += sprintf("、%d 站反思用尽", s.Exhausted)
+		}
+		if run.MarkerNovision {
+			t += "、存在未换眼光"
+		}
+		if run.MarkerCrossdir {
+			t += "、存在跨目录借用"
+		}
+		return t + "。"
+	}
+	// 未正常收尾（R-66）：如实说明在哪一步、因何停止。
+	switch run.Status {
+	case dao.GraphStatusExhausted:
+		return sprintf("反思图在某一站因反思次数用尽且配置为整图停止，已终止（%s）。", run.ErrorMsg)
+	case dao.GraphStatusLimit:
+		return "反思图因运行超限（调用次数/时长）提前收尾，产物可能不完整。"
+	case dao.GraphStatusAborted:
+		return "反思图已被叫停，产物可能不完整。"
+	case dao.GraphStatusError:
+		return sprintf("反思图运行出错停止：%s", run.ErrorMsg)
+	case dao.GraphStatusSkipped:
+		return "智能模式判定本次无需反思，已按普通对话处理。"
+	default:
+		return "反思图运行结束（状态：" + run.Status + "）。"
+	}
+}
+
+func sprintf(format string, args ...interface{}) string {
+	return fmt.Sprintf(format, args...)
+}
+
+func (e *Engine) updateGraphStatus(graph *dao.Graph, status, lastRun string) {
+	graph.Status = status
+	if lastRun != "" {
+		graph.LastRunStatus = lastRun
+	}
+	graph.UpdatedAt = nowMs()
+	e.deps.Graphs.Update(graph)
+}
+
+// finalizeRun 收尾：写最终状态、聚合五类标记、更新图状态、淘汰旧记录（R-70/P-9）。
+func (e *Engine) finalizeRun(run *dao.Run, graph *dao.Graph, abort string, lastEndOutput string) {
+	switch abort {
+	case dao.GraphStatusError:
+		run.Status = dao.GraphStatusError
+	case dao.GraphStatusAborted:
+		run.Status = dao.GraphStatusAborted
+	case dao.GraphStatusLimit:
+		run.Status = dao.GraphStatusLimit
+		run.MarkerLimit = true
+	case dao.GraphStatusExhausted:
+		run.Status = dao.GraphStatusExhausted
+		run.MarkerBad = true
+	default:
+		run.Status = dao.GraphStatusDone
+	}
+	run.EndedAt = nowMs()
+	run.LastOutput = lastEndOutput
+	// 聚合节点级标记到运行级（R-38）。
+	if nrs, err := e.deps.NodeRuns.ListByRun(run.ID); err == nil {
+		for _, nr := range nrs {
+			if nr.MarkerBad {
+				run.MarkerBad = true
+			}
+			if nr.MarkerSkip {
+				run.MarkerSkip = true
+			}
+			if nr.MarkerNovision {
+				run.MarkerNovision = true
+			}
+			if nr.MarkerCrossdir {
+				run.MarkerCrossdir = true
+			}
+		}
+	}
+	// 合并运行途中被单字段接口更新的列（feedback / chosen_branch / dynamic_skips），
+	// 避免整行 Update 用内存里滞后的空值覆盖掉运行途中已落库的内容。
+	if cur, e2 := e.deps.Runs.FindByID(run.ID); e2 == nil && cur != nil {
+		run.Feedback = cur.Feedback
+		run.ChosenBranch = cur.ChosenBranch
+		run.DynamicSkips = cur.DynamicSkips
+	}
+	e.deps.Runs.Update(run)
+	e.updateGraphStatus(graph, dao.GraphStatusIdle, run.Status)
+	e.prune(graph.WorkerID)
+}
+
+func (e *Engine) prune(workerID string) {
+	if _, err := e.deps.Runs.Prune(workerID, e.params.RunRetention); err != nil {
+		common.LogOf("ReflectEngine").Warnf("反思运行记录淘汰失败 worker=%s: %v", workerID, err)
+	}
+}
+
+// ----------------------------------------------------------- 助手
+
+func modelName(m cfg.ModelConfig) string { return m.Model }
+
+func jsonStrObject(k, v string) map[string]interface{} {
+	return map[string]interface{}{k: v}
+}
+
+func reflectionPrompt(issueLimit, passScore, maxReviews int) string {
+	return "你正在对一个智能体刚完成的产出做审视（反思）。请以你当前的身份与标准，检查上面的产出是否存在问题。\n" +
+		"严格按以下三段式输出：\n" +
+		"1. 结论：第一行明确写「通过」或「不通过」。\n" +
+		"2. 具体问题：若有问题，列出最多 " + itoa(issueLimit) + " 条（每条一行，以「- 」开头），每条说明「问题在哪 + 为什么是问题」；若没有问题则不要列。\n" +
+		"3. 参考分数：给出 0-100 的参考分数（如「分数：85」），仅作展示，不作门控。\n" +
+		"注意：只审视、不修改。参考通过分数线为 " + itoa(passScore) + "（分数不作判定依据）。最多审视 " + itoa(maxReviews) + " 轮。"
+}
+
+func fixPrompt(issues []string) string {
+	var sb strings.Builder
+	sb.WriteString("以下是上一轮审视发现的问题：\n")
+	for _, i := range issues {
+		sb.WriteString("- " + i + "\n")
+	}
+	sb.WriteString("\n请在当前上下文里直接动手修改（可调工具、改文件），把这些问题改掉。改完即可，不需要重新解释全貌。")
+	return sb.String()
+}
+
+func itoa(n int) string {
+	return strconv.Itoa(n)
+}

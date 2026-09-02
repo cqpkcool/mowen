@@ -1,0 +1,611 @@
+package impl
+
+import (
+	"database/sql"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/mowen/mowen-go/src/internal/common"
+	"github.com/mowen/mowen-go/src/internal/dao/services"
+)
+
+// taskLog 任务表日志（项目统一走 common.LogOf，不用标准 log）。
+var taskLog = common.LogOf("TaskStore")
+
+const taskCols = "id,worker_id,session_id,user_text,images_json,mode,status,seq,created_at,started_at,finished_at,user_msg_id,parent_task_id,root_task_id,source,source_name"
+
+// sourceNameUser 用户（真实使用者）提交时的角色名（需求 8.2：source=user 记「我」）。
+const sourceNameUser = "我"
+
+// deleteBatchSize 批量删除时单条 SQL 携带的 id 数量上限（SQLite 默认变量数 999，留足余量）。
+const deleteBatchSize = 200
+
+// TaskStore 任务表持久化实现（SQLite 单写者，复用 DataStore 的串行锁）。
+type TaskStore struct {
+	ds *DataStore
+}
+
+var _ services.ITaskDao = (*TaskStore)(nil)
+
+// NewTaskStore 构造。
+func NewTaskStore(ds *DataStore) *TaskStore { return &TaskStore{ds: ds} }
+
+// Insert 提交即持久化一条待处理任务（status=pending），返回任务 id。
+// 默认 source='user'、角色名「我」、parent_task_id=''（根任务，root_task_id=自身 id）。
+func (d *TaskStore) Insert(workerID, sessionID, userText, imagesJSON, mode string) string {
+	return d.insertTask(workerID, sessionID, userText, imagesJSON, mode, "", "user", sourceNameUser)
+}
+
+// InsertChild 评审闭环专用：新建一条「修订子任务」（status=pending），parentTaskID 指向父任务、
+// source 一般为 'reviewer'、sourceName 为发起者角色名。绝不覆写原任务行（需求第八节）。
+func (d *TaskStore) InsertChild(workerID, sessionID, userText, imagesJSON, mode, parentTaskID, source, sourceName string) string {
+	if parentTaskID == "" {
+		// 防御：无父任务不应走子任务路径，退化为普通根任务插入。
+		taskLog.Warn("InsertChild 调用但 parentTaskID 为空，退化为根任务插入")
+		return d.Insert(workerID, sessionID, userText, imagesJSON, mode)
+	}
+	src := source
+	if src == "" {
+		src = "reviewer"
+	}
+	name := sourceName
+	if name == "" {
+		name = "评审委员会"
+	}
+	return d.insertTask(workerID, sessionID, userText, imagesJSON, mode, parentTaskID, src, name)
+}
+
+// insertTask 底层插入：在「同一次 ds.Exec」内算 seq、解析 root 并插入，保证并发顺序正确。
+//
+// root_task_id 计算规则（需求 8.2/8.7）：
+//   - 无父任务（用户原始提交）→ root = 自身 id，本任务即链头；
+//   - 有父任务 → root = 父任务的 root_task_id；父任务缺失或其 root 为空（历史数据）时回退为父任务 id。
+//
+// 「读父 root → 算 seq → INSERT」三步必须落在同一次 ds.Exec 内：ds.mu 只保单个 Exec 原子，
+// 拆成多次 Exec 会让并发提交算出相同 seq，任务执行顺序错乱（历史 bug，见 seq 注释）。
+func (d *TaskStore) insertTask(workerID, sessionID, userText, imagesJSON, mode, parentTaskID, source, sourceName string) string {
+	id := common.IDOf("task")
+	now := time.Now().UnixMilli()
+	img := imagesJSON
+	if img == "" {
+		img = "[]"
+	}
+	m := mode
+	if m == "" {
+		m = "agent"
+	}
+	src := source
+	if src == "" {
+		src = "user"
+	}
+	name := sourceName
+	if name == "" && src == "user" {
+		name = sourceNameUser
+	}
+	parent := parentTaskID
+	seq := 0
+	root := ""
+	if err := d.ds.Exec(func(db *sql.DB) error {
+		if err := db.QueryRow(
+			"SELECT COALESCE(MAX(seq),0) FROM tasks WHERE worker_id=? AND session_id=?",
+			workerID, sessionID).Scan(&seq); err != nil {
+			return fmt.Errorf("读取任务最大 seq 失败: %w", err)
+		}
+		seq++
+		root = id
+		if parent != "" {
+			var parentRoot string
+			// 父任务可能已被删除（ErrNoRows）或为历史数据（root 空串）：两种都退化为「父任务自身即根」。
+			if err := db.QueryRow(
+				"SELECT root_task_id FROM tasks WHERE id=?", parent).Scan(&parentRoot); err == nil && parentRoot != "" {
+				root = parentRoot
+			} else {
+				root = parent
+			}
+		}
+		if _, e := db.Exec(
+			"INSERT INTO tasks("+taskCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			id, workerID, sessionID, orEmpty(userText), img, m, services.TaskPending,
+			seq, now, int64(0), int64(0), "", parent, root, src, name); e != nil {
+			return e
+		}
+		return nil
+	}); err != nil {
+		taskLog.Error("任务落库失败 worker=" + workerID + " session=" + sessionID + ": " + err.Error())
+		return ""
+	}
+	return id
+}
+
+func (d *TaskStore) queryMaxSeq(workerID, sessionID string) int {
+	var n int
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		return db.QueryRow(
+			"SELECT COALESCE(MAX(seq),0) FROM tasks WHERE worker_id=? AND session_id=?",
+			workerID, sessionID).Scan(&n)
+	})
+	return n
+}
+
+// ClaimOldest 原子取出某会话最早一条 pending 任务并置为 running；无则返回 nil。
+func (d *TaskStore) ClaimOldest(workerID, sessionID string) *services.TaskRow {
+	var result *services.TaskRow
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		var id string
+		row := db.QueryRow(
+			"SELECT id FROM tasks WHERE worker_id=? AND session_id=? AND status='pending' "+
+				"ORDER BY seq ASC, created_at ASC, id ASC LIMIT 1", workerID, sessionID)
+		if err := row.Scan(&id); err != nil {
+			if err == sql.ErrNoRows {
+				return nil
+			}
+			return err
+		}
+		now := time.Now().UnixMilli()
+		if _, e := db.Exec(
+			"UPDATE tasks SET status='running', started_at=? WHERE id=? AND status='pending'", now, id); e != nil {
+			return e
+		}
+		t, e := selectTaskByID(db, id)
+		if e != nil {
+			return e
+		}
+		result = t
+		return nil
+	})
+	return result
+}
+
+// MarkDone 置任务为完成。
+func (d *TaskStore) MarkDone(id string) { d.setStatus(id, services.TaskDone) }
+
+// MarkCancelled 置任务为已取消。
+func (d *TaskStore) MarkCancelled(id string) { d.setStatus(id, services.TaskCancelled) }
+
+// Reopen 已被移除：工作室评审闭环不再「覆写原任务行续跑」，改为 InsertChild 新建修订子任务（parent_task_id + source='reviewer'），
+// 保证用户原始任务（根任务）永不被评审反馈覆盖（需求第八节）。
+
+func (d *TaskStore) setStatus(id, status string) {
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		_, e := db.Exec("UPDATE tasks SET status=?, finished_at=? WHERE id=?",
+			status, time.Now().UnixMilli(), id)
+		return e
+	})
+}
+
+// MarkUserPersisted 记录本任务已落库的用户消息 id（runOne 落库后置位）。
+func (d *TaskStore) MarkUserPersisted(id, msgID string) {
+	v := msgID
+	if v == "" {
+		v = ""
+	}
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		_, e := db.Exec("UPDATE tasks SET user_msg_id=? WHERE id=?", v, id)
+		return e
+	})
+}
+
+// UserMsgID 读取本任务已落库的用户消息 id（空串=尚未落库）。
+func (d *TaskStore) UserMsgID(id string) string {
+	var v string
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		return db.QueryRow("SELECT user_msg_id FROM tasks WHERE id=?", id).Scan(&v)
+	})
+	if v == "" {
+		return ""
+	}
+	return v
+}
+
+// CancelPending 取消某会话所有 pending（停止按钮清队列）。
+func (d *TaskStore) CancelPending(workerID, sessionID string) {
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		_, e := db.Exec(
+			"UPDATE tasks SET status='cancelled', finished_at=? "+
+				"WHERE worker_id=? AND session_id=? AND status='pending'",
+			time.Now().UnixMilli(), workerID, sessionID)
+		return e
+	})
+}
+
+// MarkStoppedBySession 把该会话「未完成且非异常结束」的任务置为 stopped。
+func (d *TaskStore) MarkStoppedBySession(workerID, sessionID string) {
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		_, e := db.Exec(
+			"UPDATE tasks SET status='stopped', finished_at=? "+
+				"WHERE worker_id=? AND session_id=? AND status NOT IN ('done','cancelled')",
+			time.Now().UnixMilli(), workerID, sessionID)
+		return e
+	})
+}
+
+// MarkStoppedByID 单条任务置为 stopped（运行循环取消时精确置位）。
+func (d *TaskStore) MarkStoppedByID(id string) {
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		_, e := db.Exec(
+			"UPDATE tasks SET status='stopped', finished_at=? "+
+				"WHERE id=? AND status NOT IN ('done','cancelled')",
+			time.Now().UnixMilli(), id)
+		return e
+	})
+}
+
+// DeleteBySession 物理删除某会话的全部任务记录（不论状态）。
+func (d *TaskStore) DeleteBySession(workerID, sessionID string) {
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		_, e := db.Exec("DELETE FROM tasks WHERE worker_id=? AND session_id=?", workerID, sessionID)
+		return e
+	})
+}
+
+// DeleteByWorker 物理删除某 worker 的全部任务记录（不论状态）。
+func (d *TaskStore) DeleteByWorker(workerID string) {
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		_, e := db.Exec("DELETE FROM tasks WHERE worker_id=?", workerID)
+		return e
+	})
+}
+
+// DeleteByID 物理删除单条任务及其关联数据（messages + chat_log）。
+// 返回 (taskDeleted, messagesDeleted, chatLogDeleted)。
+func (d *TaskStore) DeleteByID(id string) (int, int, int) {
+	var tDel, mDel, cDel int
+	// delExec 统一记账：删除失败必须可见（原实现 `if res, e := ...; e == nil` 把失败与「无匹配行」混为一谈）
+	delExec := func(db *sql.DB, sqlText string, args ...any) int {
+		res, err := db.Exec(sqlText, args...)
+		if err != nil {
+			taskLog.Error("DeleteByID 删除失败 task=" + id + " sql=" + sqlText + " err=" + err.Error())
+			return 0
+		}
+		n, _ := res.RowsAffected()
+		return int(n)
+	}
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		// 1. 查出任务的 status、user_msg_id 和 session_id
+		var status, userMsgID, sessionID string
+		row := db.QueryRow("SELECT status, user_msg_id, session_id FROM tasks WHERE id=?", id)
+		if err := row.Scan(&status, &userMsgID, &sessionID); err != nil {
+			if err != sql.ErrNoRows {
+				taskLog.Error("DeleteByID 查询任务失败 id=" + id + " err=" + err.Error())
+			}
+			return nil // 任务不存在（或查询失败），静默返回
+		}
+
+		// 2. 【顺序要求】先读出 user 消息的 seq，必须在任何删除之前。
+		//    早期实现把这一步放在「按 task_id 删除」之后，而那时 user 消息本身已被删掉，
+		//    Scan 恒为 ErrNoRows → msgSeq=0 → 第 4 步的旧数据兼容清理**永远不生效**（死代码）。
+		var msgSeq int
+		if sessionID != "" && userMsgID != "" {
+			srow := db.QueryRow("SELECT seq FROM messages WHERE id=? AND session_id=?", userMsgID, sessionID)
+			if err := srow.Scan(&msgSeq); err != nil && err != sql.ErrNoRows {
+				taskLog.Error("DeleteByID 查询 user_msg_id 的 seq 失败: " + err.Error())
+			}
+		}
+
+		// 3. 删除任务记录
+		tDel += delExec(db, "DELETE FROM tasks WHERE id=?", id)
+
+		// 4. 用 task_id 精确删除关联的 messages 和 chat_log（主路径）
+		//    通过 conversationDao.DeleteByTaskID 统一处理
+		// （注意：TaskStore 没有直接引用 ConversationDao，这里用原生 SQL）
+		mDel += delExec(db, "DELETE FROM messages WHERE task_id=?", id)
+		cDel += delExec(db, "DELETE FROM chat_log WHERE task_id=?", id)
+
+		// 5. 兼容旧数据（task_id 为空的行）：按 session_id + seq 区间清理
+		//    以第 2 步拿到的 seq 为起点，删到下一个 user 消息为止
+		if sessionID != "" && userMsgID != "" {
+			// 5a. 删除用户消息本身（user_msg_id 指向的行）
+			mDel += delExec(db, "DELETE FROM messages WHERE id=?", userMsgID)
+			// 5b. 删除该用户消息对应的 chat_log（按 session+seq 定位，id 前缀与 messages 不同）
+			if msgSeq > 0 {
+				cDel += delExec(db,
+					"DELETE FROM chat_log WHERE session_id=? AND seq=? AND (task_id='' OR task_id IS NULL)",
+					sessionID, msgSeq)
+			}
+
+			if msgSeq > 0 {
+				// 【关键】先把待清理区间一次性缓冲进内存，rows 关闭后再发起删除。
+				// 早期实现是 `defer rows.Close()` + 循环内 db.Exec：连接池 SetMaxOpenConns(1)，
+				// rows 未归还连接前内层 Exec 永远取不到连接 → 整个 DB 层永久挂死（且此时已持 ds.mu）。
+				maxSeq, replyIDs, e := collectLegacyReplies(db, sessionID, msgSeq)
+				if e != nil {
+					taskLog.Error("DeleteByID 扫描旧数据回复行失败 task=" + id + " err=" + e.Error())
+				}
+				// 批量删除（分批避免 SQL 变量数超限），替代原先逐条 Exec 的 N 次往返
+				for i := 0; i < len(replyIDs); i += deleteBatchSize {
+					end := i + deleteBatchSize
+					if end > len(replyIDs) {
+						end = len(replyIDs)
+					}
+					if n, e2 := deleteIDsIn(db, "messages", replyIDs[i:end]); e2 != nil {
+						taskLog.Error("DeleteByID 删除旧回复消息失败: " + e2.Error())
+					} else {
+						mDel += n
+					}
+				}
+				// 清理同区间内 task_id 为空的 chat_log（回复行）
+				if maxSeq > msgSeq {
+					if res, e2 := db.Exec(
+						"DELETE FROM chat_log WHERE session_id=? AND seq>? AND seq<=? AND (task_id='' OR task_id IS NULL)",
+						sessionID, msgSeq, maxSeq); e2 != nil {
+						taskLog.Error("DeleteByID 删除旧 chat_log 失败: " + e2.Error())
+					} else if n, _ := res.RowsAffected(); n > 0 {
+						cDel += int(n)
+					}
+				}
+			}
+		}
+		return nil
+	})
+	return tDel, mDel, cDel
+}
+
+// PendingCount 该会话当前 pending 数（排队上限判断）。
+func (d *TaskStore) PendingCount(workerID, sessionID string) int {
+	var n int
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		return db.QueryRow(
+			"SELECT COUNT(*) FROM tasks WHERE worker_id=? AND session_id=? AND status='pending'",
+			workerID, sessionID).Scan(&n)
+	})
+	return n
+}
+
+// FindDuplicatePending 查找同会话下相同 userText 的 pending 任务 id（去重用）；无重复返回空串。
+func (d *TaskStore) FindDuplicatePending(workerID, sessionID, userText string) string {
+	text := userText
+	var id string
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		row := db.QueryRow(
+			"SELECT id FROM tasks WHERE worker_id=? AND session_id=? AND status='pending' AND user_text=? "+
+				"ORDER BY created_at DESC LIMIT 1", workerID, sessionID, text)
+		return row.Scan(&id)
+	})
+	return id
+}
+
+func (d *TaskStore) queryTasks(query string, args ...any) []*services.TaskRow {
+	var out []*services.TaskRow
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		rows, e := db.Query(query, args...)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			t, e2 := mapTask(rows)
+			if e2 != nil {
+				return e2
+			}
+			out = append(out, t)
+		}
+		return rows.Err()
+	})
+	return out
+}
+
+// ListPending 该 worker 下所有 pending 任务（前端待处理队列展示），按序。
+func (d *TaskStore) ListPending(workerID string) []*services.TaskRow {
+	return d.queryTasks(
+		"SELECT "+taskCols+" FROM tasks WHERE worker_id=? AND status='pending' "+
+			"ORDER BY seq ASC, created_at ASC, id ASC", workerID)
+}
+
+// ListRunning 该 worker 下所有正在运行（status='running'）的任务，按序。
+func (d *TaskStore) ListRunning(workerID string) []*services.TaskRow {
+	return d.queryTasks(
+		"SELECT "+taskCols+" FROM tasks WHERE worker_id=? AND status='running' "+
+			"ORDER BY seq ASC, created_at ASC, id ASC", workerID)
+}
+
+// FindByID 按 id 查找任务，不存在返回 nil（数据库异常返回 error）。
+func (d *TaskStore) FindByID(id string) (*services.TaskRow, error) {
+	var result *services.TaskRow
+	var err error
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		result, err = selectTaskByID(db, id)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// ListBySession 某会话全部任务（按 seq 升序，含所有状态）。
+func (d *TaskStore) ListBySession(workerID, sessionID string) []*services.TaskRow {
+	return d.queryTasks(
+		"SELECT "+taskCols+" FROM tasks WHERE worker_id=? AND session_id=? "+
+			"ORDER BY seq ASC, created_at ASC, id ASC", workerID, sessionID)
+}
+
+// ListInterrupted 重启恢复：返回所有 status IN (pending, running) 的任务。
+func (d *TaskStore) ListInterrupted() []*services.TaskRow {
+	return d.queryTasks(
+		"SELECT "+taskCols+" FROM tasks WHERE status='pending' OR status='running' "+
+			"ORDER BY worker_id, session_id, seq ASC, created_at ASC, id ASC")
+}
+
+// ResetRunningToPending 重启恢复：把残留 running 重置为 pending。
+func (d *TaskStore) ResetRunningToPending() {
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		_, e := db.Exec("UPDATE tasks SET status='pending', started_at=0 WHERE status='running'")
+		return e
+	})
+}
+
+// selectTaskByID 在已有连接上按 id 取任务行。
+func selectTaskByID(db *sql.DB, id string) (*services.TaskRow, error) {
+	rows, e := db.Query("SELECT "+taskCols+" FROM tasks WHERE id=?", id)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, rows.Err()
+	}
+	return mapTask(rows)
+}
+
+// collectLegacyReplies 扫描「task_id 为空」的旧数据回复行，返回 (最大 seq, 待删 id 列表, error)。
+//
+// 契约（重要）：必须在 rows 完全关闭后才允许在同一连接上发起新查询/写入。
+// 本连接池 SetMaxOpenConns(1)，任何「rows 未关即内层 Exec」都会永久挂死整个 DB 层。
+func collectLegacyReplies(db *sql.DB, sessionID string, msgSeq int) (int, []string, error) {
+	rows, err := db.Query(
+		"SELECT id, role, seq FROM messages "+
+			"WHERE session_id=? AND seq > ? AND (task_id='' OR task_id IS NULL) "+
+			"ORDER BY seq ASC", sessionID, msgSeq)
+	if err != nil {
+		return 0, nil, err
+	}
+	var ids []string
+	maxSeq := 0
+	for rows.Next() {
+		var rid, role string
+		var rseq int
+		if e2 := rows.Scan(&rid, &role, &rseq); e2 != nil {
+			break
+		}
+		if role == "user" {
+			break // 遇到下一条用户消息即停（属于下一个任务）
+		}
+		ids = append(ids, rid)
+		if rseq > maxSeq {
+			maxSeq = rseq
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return 0, nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	return maxSeq, ids, nil
+}
+
+// deleteIDsIn 按主键批量删除，返回影响行数。table 仅限内部常量传入。
+func deleteIDsIn(db *sql.DB, table string, ids []string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	// 表名走白名单，杜绝任何外部输入拼接进 SQL
+	switch table {
+	case "messages", "chat_log", "todos":
+	default:
+		return 0, common.ErrBadRequest("非法表名: " + table)
+	}
+	ph := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		ph[i] = "?"
+		args[i] = id
+	}
+	res, err := db.Exec("DELETE FROM "+table+" WHERE id IN ("+strings.Join(ph, ",")+")", args...)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// mapTask tasks 行 → 实体。
+func mapTask(rows *sql.Rows) (*services.TaskRow, error) {
+	m, err := scanRow(rows)
+	if err != nil {
+		return nil, err
+	}
+	t := &services.TaskRow{}
+	t.ID = str(m, "id")
+	t.WorkerID = str(m, "worker_id")
+	t.SessionID = str(m, "session_id")
+	t.UserText = str(m, "user_text")
+	t.ImagesJS = str(m, "images_json")
+	t.Mode = str(m, "mode")
+	t.Status = str(m, "status")
+	t.Seq = intv(m, "seq")
+	t.CreatedAt = int64v(m, "created_at")
+	t.StartedAt = int64v(m, "started_at")
+	t.FinishedAt = int64v(m, "finished_at")
+	t.UserMsgID = str(m, "user_msg_id")
+	t.ParentTaskID = str(m, "parent_task_id")
+	t.RootTaskID = str(m, "root_task_id")
+	t.Source = str(m, "source")
+	t.SourceName = str(m, "source_name")
+	// 历史数据兜底：root_task_id 为空（v18 迁移前建的行）时按「自身即根」处理，
+	// 保证上游「查整条链」逻辑对这些任务依然成立。
+	if t.RootTaskID == "" {
+		t.RootTaskID = t.ID
+	}
+	return t, nil
+}
+
+// ParentTaskID 读取某任务的父任务 id（空串=根任务）。
+func (d *TaskStore) ParentTaskID(id string) string {
+	var v string
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		return db.QueryRow("SELECT parent_task_id FROM tasks WHERE id=?", id).Scan(&v)
+	})
+	return v
+}
+
+// RootTaskID 读取某任务所在链的根任务 id（空串=任务不存在）。
+// 空值兜底为 taskID 自身，与 mapTask 的行为保持一致。
+func (d *TaskStore) RootTaskID(id string) string {
+	var v string
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		return db.QueryRow("SELECT root_task_id FROM tasks WHERE id=?", id).Scan(&v)
+	})
+	if v == "" {
+		return id
+	}
+	return v
+}
+
+// ListChain 按根任务 id 一次取出整条链的任务 id（按 seq 升序，含根任务与所有子任务）。
+//
+// 依赖 tasks.root_task_id 冗余列（需求 8.7）：一次查询拿全链，取代 ChainFromRoot 的层层回溯。
+// 查询不到任何行时返回空切片（调用方应判空后回退到 ChainFromRoot）。
+func (d *TaskStore) ListChain(rootTaskID string) []string {
+	if rootTaskID == "" {
+		return nil
+	}
+	out := make([]string, 0, 8)
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		rows, e := db.Query(
+			"SELECT id FROM tasks WHERE root_task_id=? ORDER BY seq ASC, created_at ASC, id ASC",
+			rootTaskID)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if e2 := rows.Scan(&id); e2 != nil {
+				return e2
+			}
+			out = append(out, id)
+		}
+		return rows.Err()
+	})
+	return out
+}
+
+// ChainFromRoot 从当前任务向上回溯到根任务，返回 [根任务 … 当前任务] 的完整链（含两端）。
+// 带深度上限防御（避免异常数据形成环导致死循环）。
+func (d *TaskStore) ChainFromRoot(taskID string) []string {
+	chain := []string{taskID}
+	cur := taskID
+	seen := map[string]bool{taskID: true}
+	for i := 0; i < 64; i++ {
+		parent := d.ParentTaskID(cur)
+		if parent == "" || seen[parent] {
+			break
+		}
+		seen[parent] = true
+		chain = append([]string{parent}, chain...) // 插到链首，保持 根→当前 顺序
+		cur = parent
+	}
+	return chain
+}

@@ -1,0 +1,27 @@
+# ---------- Build artifacts ----------
+bin/
+build_tmp/
+*.exe
+
+# ---------- IDE ----------
+.idea/
+
+# ---------- Runtime / generated memory / scratch ----------
+.workbuddy/
+tmp/
+workspace/
+
+# ---------- Local data & unrelated subprojects ----------
+racing-game/
+*.rar
+server.exe
+mowen-go-test.exe
+verify-no-trigger.js
+
+# ---------- Test artifacts ----------
+*.png
+*.log
+
+# ---------- OS ----------
+.DS_Store
+Thumbs.db
