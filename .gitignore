@@ -10,6 +10,7 @@ build_tmp/
 .workbuddy/
 tmp/
 workspace/
+.mowen/
 
 # ---------- Local data & unrelated subprojects ----------
 racing-game/
