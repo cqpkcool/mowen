@@ -4231,6 +4231,18 @@ input[type="number"] { -moz-appearance: textfield; }
 .rf-form-sep { font-size: 12px; color: var(--text-dim); font-weight: 600; margin: 8px 0 4px; border-top: 1px solid var(--border); padding-top: 6px; }
 .rf-mtitle { font-weight: 600; color: var(--text-strong); }
 .rf-modal .modal-body .form-group { margin-bottom: 8px; }
+/* 反思弹窗（智能生成/运行等）：更亮的边框 + footer分隔线 + 舒适内边距 */
+.rf-modal:not(.rf-canvas-modal) .modal-box {
+  border: 1px solid #4A4D52;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .35);
+}
+.rf-modal:not(.rf-canvas-modal) .modal-body {
+  padding: 14px 18px;
+}
+.rf-modal:not(.rf-canvas-modal) .modal-foot {
+  border-top: 1px solid #3A3C40;
+  padding: 14px 18px;
+}
 /* 节点编辑弹窗：左分类右表单（复用 worker 编辑器 wm-two-col/wm-cats/wm-pane 体系），替代旧 <details> 折叠分区 */
 .rf-node-modal .modal-box { width: min(980px, 94vw); height: min(84vh, 820px); }
 .rf-node-modal .modal-body.wm-two-col { max-height: none; overflow: hidden; }
