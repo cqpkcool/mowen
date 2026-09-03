@@ -4260,25 +4260,29 @@ input[type="number"] { -moz-appearance: textfield; }
   border: 0; border-radius: 0; box-shadow: none;
 }
 .rf-canvas-modal .modal-body { padding: 0; gap: 0; max-height: none; overflow: hidden; }
+/* 底部 modal-foot 已移除（操作收进标题栏），隐藏兜底 */
+.rf-canvas-modal .modal-foot { display: none; }
+/* 标题栏信息栏开关（× 左侧图标按钮）：默认点亮，side-hidden 时隐藏右侧信息栏 */
+.rf-canvas-modal .rf-side-toggle { color: var(--accent); }
+.rf-canvas-modal .rf-side-toggle:hover { color: var(--text-strong); }
+.rf-canvas-modal.side-hidden .rf-cv-side { display: none; }
 .rf-cv-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); flex-wrap: wrap; background: var(--panel-1); }
 .rf-cv-toolbar .spacer { flex: 1; }
 .rf-cv-toolbar .rf-cv-zoom { color: var(--text-dim); font-size: 12px; min-width: 46px; text-align: center; }
 .rf-cv-toolbar .rf-sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; display: inline-block; }
 .rf-cv-body { display: flex; flex: 1; min-height: 0; }
-.rf-cv-palette { width: 132px; flex: none; border-right: 1px solid var(--border); background: var(--panel-1); padding: 10px 8px; overflow: auto; user-select: none; }
-.rf-cv-palette-title { font-size: 12px; font-weight: 600; color: var(--text-strong); margin-bottom: 2px; }
-.rf-cv-palette-sub { font-size: 11px; color: var(--text-dim); margin-bottom: 10px; }
-.rf-cv-pal-item { display: flex; align-items: center; justify-content: center; height: 38px; margin-bottom: 8px; border-radius: 8px; border: 1px dashed var(--border-strong); background: var(--panel-2); cursor: grab; transition: border-color .12s, background .12s, transform .12s; }
+/* 节点工具栏=纯图标栏：大图标方形按钮竖排（无文字标签），对齐截图3布局 */
+.rf-cv-palette { width: 64px; flex: none; border-right: 1px solid var(--border); background: var(--panel-1); padding: 12px 8px; overflow: auto; user-select: none; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.rf-cv-pal-item { display: flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--panel-2); cursor: grab; transition: border-color .12s, background .12s, transform .12s; }
 .rf-cv-pal-item:hover { border-color: var(--accent); background: var(--panel-3); }
 .rf-cv-pal-item:active { cursor: grabbing; transform: scale(.97); }
+.rf-cv-pal-item .rf-pal-ico { width: 24px; height: 24px; }
+.rf-cv-pal-item.rf-start { color: #9AD17F; }
+.rf-cv-pal-item.rf-middle { color: #E7C479; }
+.rf-cv-pal-item.rf-end { color: #8FBDEF; }
 .rf-cv-viewport.rf-dropping { outline: 2px dashed var(--accent); outline-offset: -4px; }
-/* 网格对齐节点吸附 20px（RF_CV_GRID）：细线 20px，每 100px 一条粗线；平移/缩放时由 applyTransform 同步 backgroundPosition/Size */
-.rf-cv-viewport { position: relative; flex: 1; overflow: hidden; background:
-  linear-gradient(rgba(255,255,255,.11) 1px, transparent 1px) 0 0 / 100px 100px,
-  linear-gradient(90deg, rgba(255,255,255,.11) 1px, transparent 1px) 0 0 / 100px 100px,
-  linear-gradient(rgba(255,255,255,.05) 1px, transparent 1px) 0 0 / 20px 20px,
-  linear-gradient(90deg, rgba(255,255,255,.05) 1px, transparent 1px) 0 0 / 20px 20px,
-  var(--editor-bg); cursor: grab; }
+/* 画布无网格（用户要求去掉大网格）：纯色背景，由 applyTransform 不再同步 backgroundPosition/Size */
+.rf-cv-viewport { position: relative; flex: 1; overflow: hidden; background: var(--editor-bg); cursor: grab; }
 .rf-cv-viewport.rf-panning { cursor: grabbing; }
 .rf-cv-viewport.rf-edging { cursor: crosshair; }
 .rf-cv-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
@@ -4305,6 +4309,5 @@ input[type="number"] { -moz-appearance: textfield; }
 .rf-cv-side { width: 250px; border-left: 1px solid var(--border); padding: 10px; overflow: auto; background: var(--panel-1); font-size: 12px; }
 .rf-cv-side h4 { margin: 0 0 6px; font-size: 12px; color: var(--text-dim); }
 .rf-cv-side .rf-ndesc { display: block; }
-.rf-cv-formview { flex: 1; padding: 10px; overflow: auto; }
 .rf-cv-readonly { padding: 6px 10px; font-size: 12px; color: #E7C479; background: rgba(220,170,60,.12); }
 

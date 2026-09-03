@@ -733,6 +733,25 @@
     var m = rfMakeModal('反思图画布：' + g.name, '', '');
     m.overlay.classList.add('rf-canvas-modal');
 
+    // 标题栏右侧（× 左边）加「显示/隐藏信息栏」图标按钮（原 modal-foot 已移除，操作收进标题栏）
+    var head = m.overlay.querySelector('.modal-head');
+    var sideBtn = document.createElement('button');
+    sideBtn.className = 'x rf-side-toggle';
+    sideBtn.type = 'button';
+    sideBtn.title = '显示/隐藏信息栏';
+    sideBtn.setAttribute('aria-label', '显示/隐藏信息栏');
+    sideBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">'
+      + '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/>'
+      + '<line x1="10" y1="2.5" x2="10" y2="13.5" stroke="currentColor" stroke-width="1.4"/>'
+      + '</svg>';
+    sideBtn.addEventListener('click', function () {
+      m.overlay.classList.toggle('side-hidden');
+    });
+    head.insertBefore(sideBtn, head.querySelector('.x'));
+    // 底部 modal-foot 移除（画布弹窗操作全部收进标题栏/工具条）
+    var footEl = m.overlay.querySelector('.modal-foot');
+    if (footEl && footEl.parentNode) footEl.parentNode.removeChild(footEl);
+
     var cv = {
       g: g, scale: 1, tx: 20, ty: 20, mode: 'pan', view: 'canvas',
       selNodes: {}, selEdges: {}, groups: [],
@@ -741,9 +760,6 @@
 
     m.body.innerHTML = ''
       + '<div class="rf-cv-toolbar">'
-      + '<button class="btn tiny ' + (cv.view === 'canvas' ? 'primary' : 'ghost') + '" data-cv="view-canvas">画布</button>'
-      + '<button class="btn tiny ' + (cv.view === 'list' ? 'primary' : 'ghost') + '" data-cv="view-list">列表</button>'
-      + '<span class="rf-sep"></span>'
       + '<button class="btn tiny" data-cv="zoom-out">−</button>'
       + '<span class="rf-cv-zoom" data-cv="zoomlabel">100%</span>'
       + '<button class="btn tiny" data-cv="zoom-in">＋</button>'
@@ -760,11 +776,15 @@
       + (running ? '<div class="rf-cv-readonly">⚠ 运行中：只读，结构不可编辑（可平移 / 缩放 / 查看）</div>' : '')
       + '<div class="rf-cv-body" data-cv="pane-canvas">'
       + '  <div class="rf-cv-palette">'
-      + '    <div class="rf-cv-palette-title">节点工具栏</div>'
-      + '    <div class="rf-cv-palette-sub">拖拽到画布建节点</div>'
-      + '    <div class="rf-cv-pal-item rf-start" draggable="true" data-nodetype="start"><span class="rf-badge rf-b-start">开始</span></div>'
-      + '    <div class="rf-cv-pal-item rf-middle" draggable="true" data-nodetype="middle"><span class="rf-badge rf-b-middle">中间</span></div>'
-      + '    <div class="rf-cv-pal-item rf-end" draggable="true" data-nodetype="end"><span class="rf-badge rf-b-end">结束</span></div>'
+      + '    <div class="rf-cv-pal-item rf-start" draggable="true" data-nodetype="start" title="开始（拖到画布建节点）">'
+      + '      <svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 8.5v7l6-3.5z" fill="currentColor"/></svg>'
+      + '    </div>'
+      + '    <div class="rf-cv-pal-item rf-middle" draggable="true" data-nodetype="middle" title="中间（拖到画布建节点）">'
+      + '      <svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 12h6M12 9v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'
+      + '    </div>'
+      + '    <div class="rf-cv-pal-item rf-end" draggable="true" data-nodetype="end" title="结束（拖到画布建节点）">'
+      + '      <svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><rect x="8.5" y="8.5" width="7" height="7" rx="1" fill="currentColor"/></svg>'
+      + '    </div>'
       + '  </div>'
       + '  <div class="rf-cv-viewport" data-cv="viewport">'
       + '    <div class="rf-cv-world" data-cv="world">'
@@ -774,15 +794,13 @@
       + '    <div class="rf-cv-grid" data-cv="grid">缩放 100%</div>'
       + '  </div>'
       + '  <div class="rf-cv-side" data-cv="side"></div>'
-      + '</div>'
-      + '<div class="rf-cv-formview" data-cv="pane-list" style="display:none"></div>';
+      + '</div>';
 
     var viewport = m.body.querySelector('[data-cv="viewport"]');
     var world = m.body.querySelector('[data-cv="world"]');
     var svg = m.body.querySelector('[data-cv="edges"]');
     var marqueeEl = m.body.querySelector('[data-cv="marquee"]');
     var side = m.body.querySelector('[data-cv="side"]');
-    var paneList = m.body.querySelector('[data-cv="pane-list"]');
     var paneCanvas = m.body.querySelector('[data-cv="pane-canvas"]');
 
     // 与后端自动布局一致的尺寸常量。
@@ -810,10 +828,6 @@
 
     function applyTransform() {
       world.style.transform = 'translate(' + cv.tx + 'px,' + cv.ty + 'px) scale(' + cv.scale + ')';
-      // 网格随画布平移/缩放：细线 20px（=RF_CV_GRID 吸附距）、粗线每 100px
-      var s = cv.scale, minor = 20 * s, major = 100 * s;
-      viewport.style.backgroundPosition = cv.tx + 'px ' + cv.ty + 'px';
-      viewport.style.backgroundSize = major + 'px ' + major + 'px,' + major + 'px ' + major + 'px,' + minor + 'px ' + minor + 'px,' + minor + 'px ' + minor + 'px, auto';
       var pct = Math.round(cv.scale * 100);
       var z = m.body.querySelector('[data-cv="zoomlabel"]'); if (z) z.textContent = pct + '%';
       var grid = m.body.querySelector('[data-cv="grid"]'); if (grid) grid.textContent = '缩放 ' + pct + '%';
@@ -951,17 +965,7 @@
       chain.then(function () { cv.selNodes = {}; cv.selEdges = {}; reloadCanvas(); }).catch(function () { reloadCanvas(); });
     }
 
-    // ---- 视图切换（R-78 双视图并存）----
-    function renderView() {
-      if (cv.view === 'list') {
-        paneCanvas.style.display = 'none'; paneList.style.display = 'block';
-        paneList.innerHTML = rfRenderGraphSubBody(cv.g);
-      } else {
-        paneList.style.display = 'none'; paneCanvas.style.display = 'flex';
-      }
-      m.body.querySelector('[data-cv="view-canvas"]').className = 'btn tiny ' + (cv.view === 'canvas' ? 'primary' : 'ghost');
-      m.body.querySelector('[data-cv="view-list"]').className = 'btn tiny ' + (cv.view === 'list' ? 'primary' : 'ghost');
-    }
+    // ---- 视图（列表视图已删除，仅保留画布视图）----
     function updateModeBtns() {
       m.body.querySelector('[data-cv="mode-pan"]').className = 'btn tiny ' + (cv.mode === 'pan' ? 'primary' : 'ghost');
       m.body.querySelector('[data-cv="mode-select"]').className = 'btn tiny ' + (cv.mode === 'select' ? 'primary' : 'ghost');
@@ -1095,8 +1099,7 @@
     m.body.querySelector('.rf-cv-toolbar').addEventListener('click', function (e) {
       var t = e.target.closest('[data-cv]'); if (!t) return;
       var act = t.getAttribute('data-cv');
-      if (act === 'view-canvas' || act === 'view-list') { cv.view = act === 'view-canvas' ? 'canvas' : 'list'; renderView(); }
-      else if (act === 'zoom-in') zoomBy(1.2);
+      if (act === 'zoom-in') zoomBy(1.2);
       else if (act === 'zoom-out') zoomBy(1 / 1.2);
       else if (act === 'reset') { cv.scale = 1; cv.tx = 20; cv.ty = 20; applyTransform(); }
       else if (act === 'mode-pan') { cv.mode = 'pan'; updateModeBtns(); }
@@ -1136,16 +1139,6 @@
       else if (act === 'del-edge') delEdgeLocal(t.getAttribute('data-eid'));
       else if (act === 'toggle-group') { var gi = +t.getAttribute('data-gi'); cv.groups[gi].folded = !cv.groups[gi].folded; renderNodes(); renderEdges(); updateSide(); }
       else if (act === 'ungroup') { cv.groups.splice(+t.getAttribute('data-gi'), 1); renderNodes(); renderEdges(); updateSide(); }
-    });
-    paneList.addEventListener('click', function (e) {
-      var t = e.target.closest('[data-rf-act]'); if (!t) return;
-      var act = t.getAttribute('data-rf-act');
-      var nid = t.getAttribute('data-nid'), eid = t.getAttribute('data-eid');
-      if (act === 'edit-node') rfOpenNodeModal(cv.g.id, findNodeIn(nid), reloadCanvas);
-      else if (act === 'del-node') delNodeLocal(nid);
-      else if (act === 'new-node') rfOpenNodeModal(cv.g.id, null, reloadCanvas);
-      else if (act === 'new-edge') rfOpenEdgeModal(cv.g, reloadCanvas);
-      else if (act === 'del-edge') delEdgeLocal(eid);
     });
 
     // 用「按图单独 GET」拉最新数据：后端会对此图做拓扑自动布局（ApplyDefaultPositions），
