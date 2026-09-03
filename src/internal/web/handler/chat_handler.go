@@ -272,7 +272,7 @@ func (h *ChatHandler) runReflectSync(w *daosvc.Worker, sid, task string) (*refle
 			}
 		}
 	}()
-	run, mounted, _ := re.ExecuteForChat(w.ID, task, cancelCh)
+	run, mounted, _ := re.ExecuteForChat(w.ID, "", task, cancelCh)
 	close(doneCh)
 	if !mounted || run == nil {
 		return nil, false
@@ -354,7 +354,7 @@ func (h *ChatHandler) runReflectGoroutine(w *daosvc.Worker, sid, task string) {
 			}
 		}
 	}()
-	run, mounted, _ := re.ExecuteForChat(w.ID, task, cancelCh)
+	run, mounted, _ := re.ExecuteForChat(w.ID, "", task, cancelCh)
 	close(doneCh)
 	if !mounted || run == nil {
 		notice := jsonx.NewObject()

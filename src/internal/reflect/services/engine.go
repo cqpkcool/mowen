@@ -82,19 +82,23 @@ type ExecuteOptions struct {
 	WorkerID string
 	GraphID  string
 	Task     string
+	// ChatSessionID 非空时，图跑在该聊天会话上（R-71：答案回流、上下文共享）；
+	// 为空则每分支新建独立会话。
+	ChatSessionID string
 	// Mode 覆盖图自身模式（智能模式判断失败降级为严格时由调用方传入 strict）。
 	Mode string
 }
 
 // runPlan 一次图运行的预计算产物（beginRun 算出，runGraph 消费）。
 type runPlan struct {
-	graph    *dao.Graph
-	host     *daosvc.Worker
-	nodes    []*dao.Node
-	edges    []*dao.Edge
-	mode     string
-	skipSet  map[string]string
-	cancelCh chan struct{}
+	graph         *dao.Graph
+	host          *daosvc.Worker
+	nodes         []*dao.Node
+	edges         []*dao.Edge
+	mode          string
+	skipSet       map[string]string
+	cancelCh      chan struct{}
+	chatSessionID string // 非空则主分支跑在聊天会话上（R-71）
 }
 
 // Execute 同步执行一次图运行（测试 / 直接调用）。返回最终运行记录。
@@ -232,7 +236,7 @@ func (e *Engine) beginRun(opts ExecuteOptions) (*dao.Run, *runPlan, error) {
 		return run, nil, nil
 	}
 
-	plan := &runPlan{graph: graph, host: host, nodes: nodes, edges: edges, mode: mode, skipSet: skipSet, cancelCh: cancelCh}
+	plan := &runPlan{graph: graph, host: host, nodes: nodes, edges: edges, mode: mode, skipSet: skipSet, cancelCh: cancelCh, chatSessionID: opts.ChatSessionID}
 	return run, plan, nil
 }
 
@@ -260,18 +264,21 @@ func (e *Engine) runGraph(run *dao.Run, plan *runPlan) {
 	lastEndOutput := ""
 	branchCounter := 0
 
-	// 多开始节点：各自独立会话（R-43）。
+	// 多开始节点：主分支若指定了聊天会话则跑在该会话上（R-71），其余分支各自独立会话。
 	type task struct {
 		nodeID        string
 		sessionID     string
 		branchIndex   int
-		firstInBranch bool
+		currentAnswer string // 本节点开工前「当前答案」，修订节点的输入与透传值
 	}
 	var stack []task
 	starts := startNodes(model)
-	for _, sn := range starts {
-		sid := e.newSession(graph.WorkerID)
-		stack = append(stack, task{nodeID: sn.ID, sessionID: sid, branchIndex: branchCounter, firstInBranch: true})
+	for i, sn := range starts {
+		sid := plan.chatSessionID
+		if sid == "" || i > 0 {
+			sid = e.newSession(graph.WorkerID)
+		}
+		stack = append(stack, task{nodeID: sn.ID, sessionID: sid, branchIndex: branchCounter, currentAnswer: ""})
 		branchCounter++
 	}
 
@@ -287,19 +294,19 @@ func (e *Engine) runGraph(run *dao.Run, plan *runPlan) {
 		if node == nil {
 			continue
 		}
-		nr, finish := e.executeNode(run, graph, host, node, t.sessionID, t.branchIndex, t.firstInBranch, model, &calls, startTime, cancelCh, skipSet, &abort)
+		_, finish, answer := e.executeNode(run, graph, host, node, t.sessionID, t.branchIndex, t.currentAnswer, model, &calls, startTime, cancelCh, skipSet, &abort)
 		if abort != "" {
 			break
 		}
-		if node.Type == dao.NodeTypeEnd && finish != "error" && nr != nil && nr.Output != "" {
+		if node.Type == dao.NodeTypeEnd && finish != "error" && answer != "" {
 			// 结束节点输出（R-32：串行下最后完成的结束节点胜出）。
-			lastEndOutput = nr.Output
+			lastEndOutput = answer
 		}
 		if finish == "exhausted" && node.ExhaustAction == "stop" {
 			abort = dao.GraphStatusExhausted
 			break
 		}
-		// 推进下游（按连线序号串行；分叉各起副本，R-41）。
+		// 推进下游（按连线序号串行；分叉各起副本，R-41）。下游承接本节点产出 / 透传的答案。
 		outs := model.outEdges[node.ID]
 		for i, ed := range outs {
 			childSession := t.sessionID
@@ -309,7 +316,7 @@ func (e *Engine) runGraph(run *dao.Run, plan *runPlan) {
 				childBranch = branchCounter
 				branchCounter++
 			}
-			stack = append(stack, task{nodeID: ed.ToNode, sessionID: childSession, branchIndex: childBranch, firstInBranch: false})
+			stack = append(stack, task{nodeID: ed.ToNode, sessionID: childSession, branchIndex: childBranch, currentAnswer: answer})
 		}
 	}
 
@@ -319,16 +326,16 @@ func (e *Engine) runGraph(run *dao.Run, plan *runPlan) {
 // executeNode 跑单个节点：干活 →（反思 → 改 → 再审视）→ 通过/带病交付/跳过/出错。
 // 返回刚落库的 NodeRun 与 finish 状态串；若需中止整图（出错/超限/取消）则写 *abort 并返回。
 func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker,
-	node *dao.Node, sessionID string, branchIndex int, firstInBranch bool, model *graphModel,
-	calls *int, startTime time.Time, cancelCh chan struct{}, skipSet map[string]string, abort *string) (*dao.NodeRun, string) {
+	node *dao.Node, sessionID string, branchIndex int, currentAnswer string, model *graphModel,
+	calls *int, startTime time.Time, cancelCh chan struct{}, skipSet map[string]string, abort *string) (*dao.NodeRun, string, string) {
 
 	// 智能模式跳过（仅中间节点，R-51；开始/结束不可跳过）。
-	if reason, ok := skipSet[node.ID]; ok && node.Type != dao.NodeTypeStart && node.Type != dao.NodeTypeEnd {
+		if reason, ok := skipSet[node.ID]; ok && node.Type != dao.NodeTypeStart && node.Type != dao.NodeTypeEnd {
 		nr := &dao.NodeRun{RunID: run.ID, NodeID: node.ID, NodeType: node.Type, SessionID: sessionID,
 			BranchIndex: branchIndex, Status: dao.NodeRunSkipped, SkipReason: reason, MarkerSkip: true}
 			nr.StartedAt, nr.EndedAt = nowMs(), nowMs()
 		e.deps.NodeRuns.Create(nr)
-		return nil, "skipped"
+		return nil, "skipped", currentAnswer
 	}
 
 	// 运行中途人工指定跳过（R-80）：节点尚未开始执行、且非开始/结束节点时，
@@ -339,7 +346,7 @@ func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker
 			BranchIndex: branchIndex, Status: dao.NodeRunSkipped, SkipReason: reason, MarkerSkip: true}
 		nr.StartedAt, nr.EndedAt = nowMs(), nowMs()
 		e.deps.NodeRuns.Create(nr)
-		return nil, "skipped"
+		return nil, "skipped", currentAnswer
 	}
 
 	// 选定本节点基 worker（借用配置则取被借用员工，R-15/R-11）。
@@ -371,93 +378,116 @@ func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker
 		workMode = "assistant"
 	}
 
-	// 干活阶段（R-20 第 1 步）。
-	userText := run.Task
-	if !firstInBranch {
-		if node.TaskDesc != "" {
-			userText = node.TaskDesc
-		} else {
-			userText = "继续上一阶段的工作，沿用上文上下文。"
+	// 开始节点：宿主以自身配置产出初稿 v0（R-3）。不切修订人设、不判定。
+	if node.Type == dao.NodeTypeStart {
+		res := e.runPhase(sessionID, workCopy, workModel, workMode, run.Task, cancelCh, calls, startTime, abort)
+		if *abort != "" {
+			nr.Status = dao.NodeRunError
+			nr.ErrorMsg = "初稿阶段中止：" + *abort
+			nr.EndedAt = nowMs()
+			e.deps.NodeRuns.Update(nr)
+			return nr, "error", ""
 		}
-	}
-	res := e.runPhase(sessionID, workCopy, workModel, workMode, userText, cancelCh, calls, startTime, abort)
-	if *abort != "" {
-		nr.Status = dao.NodeRunError
-		nr.ErrorMsg = "干活阶段中止：" + *abort
-		nr.EndedAt = nowMs()
-		e.deps.NodeRuns.Update(nr)
-		return nr, "error"
-	}
-	if !res.Success {
-		nr.Status = dao.NodeRunError
-		nr.ErrorMsg = "干活阶段失败（E2）：" + res.Error
-		nr.EndedAt = nowMs()
-		e.deps.NodeRuns.Update(nr)
-		*abort = dao.GraphStatusError
-		return nr, "error"
-	}
-	nr.Output = res.Content
-	e.deps.NodeRuns.Update(nr)
-
-	// 不反思：干完即通过（R-20 末尾、R-36 E3 不适用）。
-	if !node.EnableReflect {
+		if !res.Success {
+			nr.Status = dao.NodeRunError
+			nr.ErrorMsg = "初稿阶段失败（E2）：" + res.Error
+			nr.EndedAt = nowMs()
+			e.deps.NodeRuns.Update(nr)
+			*abort = dao.GraphStatusError
+			return nr, "error", ""
+		}
+		nr.Output = res.Content
 		nr.Status = dao.NodeRunPassed
 		nr.EndedAt = nowMs()
 		e.deps.NodeRuns.Update(nr)
-		return nr, "passed"
+		return nr, "passed", res.Content
 	}
 
-	// 未换眼光标记（R-38）：反思角色/角度/模型三项全空。
+	// 不反思：当前答案原样传下游（R-14 / P-6）。无修订、无判定、无轮次、无带病标记。
+	if !node.EnableReflect {
+		nr.Output = currentAnswer
+		nr.Status = dao.NodeRunPassed
+		nr.EndedAt = nowMs()
+		e.deps.NodeRuns.Update(nr)
+		return nr, "passed", currentAnswer
+	}
+
+	// 未换眼光标记（R-73）：修订角色 / 角度 / 模型三项全空。
 	if node.ReflectRole == "" && node.ReflectPrompt == "" && len(node.ReflectModel()) == 0 {
 		nr.MarkerNovision = true
 		e.deps.NodeRuns.Update(nr)
 	}
 
-	reflectCopy, reflectModel := e.phaseWorker(base, node, true)
+	// 中间 / 收尾节点：切换为节点配置（修订人设）进行修订（R-20 第 2 步，主行动）。
+	reviseCopy, reviseModel := e.phaseWorker(base, node, true)
 	nr.ReflectRole = node.ReflectRole
-	nr.ReflectModel = modelName(reflectModel)
-	maxReviews := node.MaxReviews
-	if maxReviews <= 0 {
-		maxReviews = e.params.MaxReviewsDefault
+	nr.ReflectModel = modelName(reviseModel)
+	maxRevs := node.MaxReviews
+	if maxRevs <= 0 {
+		maxRevs = e.params.MaxReviewsDefault
 	}
 	passScore := node.PassScore
 	if passScore <= 0 {
 		passScore = e.params.PassScoreDefault
 	}
 
-	// 反思循环（R-20 第 2~4 步，R-22 次数语义）。
-	for round := 1; round <= maxReviews; round++ {
+	answer := currentAnswer
+	// 修订循环（R-20 第 2~4 步，R-22 轮次语义）：修订（主行动）→ 判定（闸门）→ 不够好则再修订。
+	for round := 1; round <= maxRevs; round++ {
 		if r := e.mustAbort(cancelCh, calls, startTime); r != "" {
 			*abort = r
 			nr.Status = dao.NodeRunError
-			nr.ErrorMsg = "反思阶段中止：" + r
+			nr.ErrorMsg = "修订阶段中止：" + r
 			nr.EndedAt = nowMs()
 			e.deps.NodeRuns.Update(nr)
-			return nr, "error"
+			return nr, "error", ""
 		}
 		nr.Round = round
-		nr.Status = dao.NodeRunReflecting
+		// 修订（主行动，节点配置）：基于「用户提问 + 当前答案」改写一版更好的。
+		nr.Status = dao.NodeRunRevising
 		e.deps.NodeRuns.Update(nr)
-
-		reflectText := reflectionPrompt(e.params.IssueLimit, passScore, maxReviews)
-		rres := e.runPhase(sessionID, reflectCopy, reflectModel, workMode, reflectText, cancelCh, calls, startTime, abort)
+		reviseText := revisePrompt(node.TaskDesc)
+		rres := e.runPhase(sessionID, reviseCopy, reviseModel, workMode, reviseText, cancelCh, calls, startTime, abort)
 		if *abort != "" {
 			nr.Status = dao.NodeRunError
-			nr.ErrorMsg = "反思阶段中止：" + *abort
+			nr.ErrorMsg = "修订阶段中止：" + *abort
 			nr.EndedAt = nowMs()
 			e.deps.NodeRuns.Update(nr)
-			return nr, "error"
+			return nr, "error", ""
 		}
 		if !rres.Success {
 			nr.Status = dao.NodeRunError
-			nr.ErrorMsg = "反思阶段失败（E2）：" + rres.Error
+			nr.ErrorMsg = "修订阶段失败（E2）：" + rres.Error
 			nr.EndedAt = nowMs()
 			e.deps.NodeRuns.Update(nr)
 			*abort = dao.GraphStatusError
-			return nr, "error"
+			return nr, "error", ""
 		}
+		answer = rres.Content
+		nr.Output = answer
+		e.deps.NodeRuns.Update(nr)
 
-		judgment := ParseJudgment(rres.Content, e.params.IssueLimit)
+		// 判定（可选闸门，同节点配置，R-20 第 3 步 / R-25）：够好 / 不够好。
+		nr.Status = dao.NodeRunJudging
+		e.deps.NodeRuns.Update(nr)
+		judgeText := judgePrompt(e.params.IssueLimit, passScore, maxRevs)
+		jres := e.runPhase(sessionID, reviseCopy, reviseModel, workMode, judgeText, cancelCh, calls, startTime, abort)
+		if *abort != "" {
+			nr.Status = dao.NodeRunError
+			nr.ErrorMsg = "判定阶段中止：" + *abort
+			nr.EndedAt = nowMs()
+			e.deps.NodeRuns.Update(nr)
+			return nr, "error", ""
+		}
+		if !jres.Success {
+			nr.Status = dao.NodeRunError
+			nr.ErrorMsg = "判定阶段失败（E2）：" + jres.Error
+			nr.EndedAt = nowMs()
+			e.deps.NodeRuns.Update(nr)
+			*abort = dao.GraphStatusError
+			return nr, "error", ""
+		}
+		judgment := ParseJudgment(jres.Content, e.params.IssueLimit)
 		// R-27：解析失败先重试。
 		if !judgment.OK {
 			retried := false
@@ -467,25 +497,25 @@ func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker
 					nr.Status = dao.NodeRunError
 					nr.EndedAt = nowMs()
 					e.deps.NodeRuns.Update(nr)
-					return nr, "error"
+					return nr, "error", ""
 				}
-				rr := e.runPhase(sessionID, reflectCopy, reflectModel, workMode, reflectText, cancelCh, calls, startTime, abort)
+				rr := e.runPhase(sessionID, reviseCopy, reviseModel, workMode, judgeText, cancelCh, calls, startTime, abort)
 				if *abort != "" {
 					nr.Status = dao.NodeRunError
 					nr.EndedAt = nowMs()
 					e.deps.NodeRuns.Update(nr)
-					return nr, "error"
+					return nr, "error", ""
 				}
 				if !rr.Success {
 					nr.Status = dao.NodeRunError
-					nr.ErrorMsg = "反思阶段失败（E2）：" + rr.Error
+					nr.ErrorMsg = "判定阶段失败（E2）：" + rr.Error
 					nr.EndedAt = nowMs()
 					e.deps.NodeRuns.Update(nr)
 					*abort = dao.GraphStatusError
-					return nr, "error"
+					return nr, "error", ""
 				}
 				j2 := ParseJudgment(rr.Content, e.params.IssueLimit)
-				e.persistReflection(run, nr, node, round, reflectCopy, reflectModel, j2, rr.Content)
+				e.persistReflection(run, nr, node, round, reviseCopy, reviseModel, j2, rr.Content)
 				if j2.OK {
 					judgment = j2
 					retried = true
@@ -493,60 +523,32 @@ func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker
 				}
 			}
 			if !retried {
-				// 重试仍失败 → E2：整图停止，如实上报（R-27/X-3）。
+				// 重试仍失败 → E2：整图停止，如实上报（R-27 / X-3）。
 				nr.Status = dao.NodeRunError
-				nr.ErrorMsg = "反思输出无法解析（E2）"
+				nr.ErrorMsg = "判定输出无法解析（E2）"
 				nr.EndedAt = nowMs()
 				e.deps.NodeRuns.Update(nr)
 				*abort = dao.GraphStatusError
-				return nr, "error"
+				return nr, "error", ""
 			}
 		} else {
-			e.persistReflection(run, nr, node, round, reflectCopy, reflectModel, judgment, rres.Content)
+			e.persistReflection(run, nr, node, round, reviseCopy, reviseModel, judgment, jres.Content)
 		}
 
-		finalPass := judgment.Resolve() // R-25 冲突裁决
-		if finalPass {
-			nr.Status = dao.NodeRunPassed // R-23 一次过就走
+		if judgment.Resolve() { // 够好
+			nr.Status = dao.NodeRunPassed
 			nr.EndedAt = nowMs()
 			e.deps.NodeRuns.Update(nr)
-			return nr, "passed"
+			return nr, "passed", answer
 		}
-		// 不通过：本节点内直接动手改（同一 loop，R-20 第 3 步）。
-		if round < maxReviews {
-			nr.Status = dao.NodeRunFixing
-			e.deps.NodeRuns.Update(nr)
-			fixText := fixPrompt(judgment.Issues)
-			fres := e.runPhase(sessionID, workCopy, workModel, workMode, fixText, cancelCh, calls, startTime, abort)
-			if *abort != "" {
-				nr.Status = dao.NodeRunError
-				nr.ErrorMsg = "修改阶段中止：" + *abort
-				nr.EndedAt = nowMs()
-				e.deps.NodeRuns.Update(nr)
-				return nr, "error"
-			}
-			if !fres.Success {
-				nr.Status = dao.NodeRunError
-				nr.ErrorMsg = "修改阶段失败（E2）：" + fres.Error
-				nr.EndedAt = nowMs()
-				e.deps.NodeRuns.Update(nr)
-				*abort = dao.GraphStatusError
-				return nr, "error"
-			}
-			// 进入下一轮审视。
-		} else {
-			// 用尽 → 带病交付（X-2：接着往下走，不算失败）。
-			nr.MarkerBad = true
-			nr.Status = dao.NodeRunExhausted
-			nr.EndedAt = nowMs()
-			e.deps.NodeRuns.Update(nr)
-			return nr, "exhausted"
-		}
+		// 不够好 → 下一轮修订（仍在本节点 loop 内，R-20 第 3 步）。
 	}
-	nr.Status = dao.NodeRunPassed
+	// 用尽 → 带病交付（R-20 第 4 步 / X-2）。
+	nr.MarkerBad = true
+	nr.Status = dao.NodeRunExhausted
 	nr.EndedAt = nowMs()
 	e.deps.NodeRuns.Update(nr)
-	return nr, "passed"
+	return nr, "exhausted", answer
 }
 
 // runPhase 调一次 agent（复用 worker loop），计入调用次数与取消/上限检查。
@@ -580,12 +582,11 @@ func (e *Engine) runPhase(sessionID string, w *daosvc.Worker, model cfg.ModelCon
 
 // phaseWorker 按阶段构造 worker 副本与生效模型配置（R-12/R-13：只换 worker 既有配置项）。
 //
-// reflect=true（审视阶段）：用节点的审视配置覆盖角色/系统提示词/模型 —— 这就是「换眼睛回头看自己
-// 刚才的工作」，是节点唯一该起作用的地方。
+// reflect=true（修订 / 判定阶段）：用节点的修订人设配置覆盖角色/系统提示词/模型 —— 这就是
+// 「换眼镜 / 换脑子」去修订答案，是节点主行动所在（R-14/R-20）。
 //
-// reflect=false（干活阶段）：原样返回进入聊天的那个 worker，不做任何覆盖。
-// 概念对齐 reflect-architecture-v5 红线 X-1：节点不干活，干活的是进入聊天的 worker，
-// 它的角色/提示词/模型/工具由它自己决定，节点无权改写。
+// reflect=false（初稿阶段）：原样返回进入聊天的那个 worker（宿主自身配置），不做任何覆盖；
+// 概念对齐红线 X-1：节点不另起执行体，初稿由宿主以自身配置产出（R-3）。
 func (e *Engine) phaseWorker(base *daosvc.Worker, node *dao.Node, reflect bool) (*daosvc.Worker, cfg.ModelConfig) {
 	baseModel := cfg.DefaultModelConfig().Merge(base.ModelConfigJSON())
 	if reflect {
@@ -807,7 +808,7 @@ func (e *Engine) DefaultGraphForChat(workerID string) (*dao.Graph, error) {
 // ExecuteForChat 聊天自动挂载运行（R-61）：在外部 cancelCh 控制下同步跑默认图，返回 run。
 // 返回 (run, mounted=true, nil) 表示已挂载并跑完；返回 (nil, false, nil) 表示无默认图或图不可用
 // （E1 校验拒绝 / 智能模式整图跳过），调用方应退化为普通对话。
-func (e *Engine) ExecuteForChat(workerID, task string, cancelCh chan struct{}) (*dao.Run, bool, error) {
+func (e *Engine) ExecuteForChat(workerID, chatSessionID, task string, cancelCh chan struct{}) (*dao.Run, bool, error) {
 	g, err := e.DefaultGraphForChat(workerID)
 	if err != nil {
 		return nil, false, err
@@ -815,7 +816,7 @@ func (e *Engine) ExecuteForChat(workerID, task string, cancelCh chan struct{}) (
 	if g == nil {
 		return nil, false, nil
 	}
-	run, plan, berr := e.beginRun(ExecuteOptions{WorkerID: workerID, GraphID: g.ID, Task: task})
+	run, plan, berr := e.beginRun(ExecuteOptions{WorkerID: workerID, GraphID: g.ID, Task: task, ChatSessionID: chatSessionID})
 	if berr != nil {
 		if run != nil {
 			// E1 校验拒绝：图不可运行，退化为「未挂载」，调用方走普通对话。
@@ -988,23 +989,28 @@ func jsonStrObject(k, v string) map[string]interface{} {
 	return map[string]interface{}{k: v}
 }
 
-func reflectionPrompt(issueLimit, passScore, maxReviews int) string {
-	return "你正在对一个智能体刚完成的产出做审视（反思）。请以你当前的身份与标准，检查上面的产出是否存在问题。\n" +
-		"严格按以下三段式输出：\n" +
-		"1. 结论：第一行明确写「通过」或「不通过」。\n" +
-		"2. 具体问题：若有问题，列出最多 " + itoa(issueLimit) + " 条（每条一行，以「- 」开头），每条说明「问题在哪 + 为什么是问题」；若没有问题则不要列。\n" +
-		"3. 参考分数：给出 0-100 的参考分数（如「分数：85」），仅作展示，不作门控。\n" +
-		"注意：只审视、不修改。参考通过分数线为 " + itoa(passScore) + "（分数不作判定依据）。最多审视 " + itoa(maxReviews) + " 轮。"
+// judgeMarker 用于让假 Agent / 调试识别「本轮是质量判定而非产出」（R-25）。
+const judgeMarker = "【判定】"
+
+// revisePrompt 修订主行动的提示词（R-20 第 2 步）：以当前节点配置（修订人设）基于
+// 「用户提问 + 当前答案」改写一版更好的完整答案。taskDesc 即本节点任务说明（朝哪个方向改）。
+func revisePrompt(taskDesc string) string {
+	var sb strings.Builder
+	sb.WriteString("请你以当前身份，基于对话里已有的【用户提问】与【当前答案】，对答案做一轮修订优化，产出一版更好的完整答案。")
+	if taskDesc != "" {
+		sb.WriteString("\n这一轮你重点朝这个方向改：" + taskDesc)
+	}
+	sb.WriteString("\n直接产出修订后的完整答案（可继续调用工具、改文件），不要复述全貌说明。")
+	return sb.String()
 }
 
-func fixPrompt(issues []string) string {
-	var sb strings.Builder
-	sb.WriteString("以下是上一轮审视发现的问题：\n")
-	for _, i := range issues {
-		sb.WriteString("- " + i + "\n")
-	}
-	sb.WriteString("\n请在当前上下文里直接动手修改（可调工具、改文件），把这些问题改掉。改完即可，不需要重新解释全貌。")
-	return sb.String()
+// judgePrompt 质量判定提示词（R-20 第 3 步 / R-25）：对刚修订出的答案给「够好 / 不够好」判定。
+func judgePrompt(issueLimit, passScore, maxReviews int) string {
+	return judgeMarker + "你正在对上一轮刚修订出的答案做质量判定。请严格按三段式输出：\n" +
+		"1. 结论：第一行明确写「够好」或「不够好」。\n" +
+		"2. 待改进点：若有，列出最多 " + itoa(issueLimit) + " 条（每条一行，以「- 」开头），每条说明「还差在哪 + 为什么不够好」；若够好则不要列。\n" +
+		"3. 参考分数：给出 0-100 的参考分数（如「分数：85」），仅作展示，不作门控。\n" +
+		"注意：只判定、不修改。参考通过分数线为 " + itoa(passScore) + "（分数不作判定依据）。最多修订 " + itoa(maxReviews) + " 轮。"
 }
 
 func itoa(n int) string {

@@ -40,8 +40,10 @@ const (
 const (
 	NodeRunPending   = "pending"
 	NodeRunWorking   = "working"
-	NodeRunReflecting = "reflecting"
-	NodeRunFixing    = "fixing"
+	NodeRunReflecting = "reflecting" // 旧：审视中（保留兼容）
+	NodeRunFixing    = "fixing"     // 旧：修改中（v6 不再使用，保留常量）
+	NodeRunRevising  = "revising"   // 修订中（主行动，节点配置）
+	NodeRunJudging   = "judging"    // 判定中（可选闸门，节点配置）
 	NodeRunPassed    = "passed"
 	NodeRunExhausted = "exhausted" // 带病交付
 	NodeRunSkipped   = "skipped"

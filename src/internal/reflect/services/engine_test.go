@@ -3,6 +3,7 @@ package services
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,19 +15,21 @@ import (
 	reflectdao "github.com/mowen/mowen-go/src/internal/reflect/dao"
 )
 
-// fakeAgent 测试用假 Agent：按 Worker.Role 区分「干活」与「反思」调用，行为由闭包控制。
+// fakeAgent 测试用假 Agent：v6 模型下「修订」与「判定」都用节点配置（同一 Role），
+// 靠 userText 是否含【判定】标记区分——含标记视为质量判定（reflectFn，返回 够好/不够好），
+// 否则视为产出（workFn，返回修订后的内容）。
 type fakeAgent struct {
-	workFn      func(req *agentsvc.AgentRequest) string
-	reflectFn   func(req *agentsvc.AgentRequest, call int) string
-	reflectCall int
+	workFn    func(req *agentsvc.AgentRequest) string
+	reflectFn func(req *agentsvc.AgentRequest, call int) string
+	judgeCall int
 }
 
 func (f *fakeAgent) Run(req *agentsvc.AgentRequest, _ agentsvc.AgentListener) *agentsvc.ChatResult {
-	if req.Worker != nil && req.Worker.Role == "reflector" {
-		f.reflectCall++
+	if strings.Contains(req.UserText, judgeMarker) {
+		f.judgeCall++
 		c := "通过"
 		if f.reflectFn != nil {
-			c = f.reflectFn(req, f.reflectCall)
+			c = f.reflectFn(req, f.judgeCall)
 		}
 		return &agentsvc.ChatResult{SessionID: sidOf(req), Content: c, Success: true, ExitCondition: agentsvc.EXIT_STOP}
 	}
@@ -404,7 +407,7 @@ func TestChatMountAndSummarize(t *testing.T) {
 	}
 
 	// ExecuteForChat 应挂载并走完。
-	run, mounted, err := env.eng.ExecuteForChat(env.workerID, "hello", make(chan struct{}))
+	run, mounted, err := env.eng.ExecuteForChat(env.workerID, "", "hello", make(chan struct{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +442,7 @@ func TestChatMountDegradeNoDefault(t *testing.T) {
 	if dg, _ := env.eng.DefaultGraphForChat(env.workerID); dg != nil {
 		t.Fatalf("无默认图时 DefaultGraphForChat 应返回 nil，实际 %+v", dg)
 	}
-	run, mounted, err := env.eng.ExecuteForChat(env.workerID, "hello", make(chan struct{}))
+	run, mounted, err := env.eng.ExecuteForChat(env.workerID, "", "hello", make(chan struct{}))
 	if err != nil {
 		t.Fatal(err)
 	}

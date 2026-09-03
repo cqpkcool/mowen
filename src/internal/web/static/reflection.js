@@ -23,8 +23,10 @@
   function rfFindNode(gid, nid) { var g = rfFindGraph(gid); if (!g || !g.nodes) return null; for (var i = 0; i < g.nodes.length; i++) { if (g.nodes[i].id === nid) return g.nodes[i]; } return null; }
   function rfNodeName(g, id) { var n = rfFindNode(g.id, id); if (!n) return id; var t = n.type === 'start' ? '开始' : n.type === 'end' ? '结束' : '中间'; return t + (n.taskDesc ? '·' + n.taskDesc : ''); }
 
-  var RF_STATUS_LABELS = { idle: '空闲', running: '运行中', done: '完成', aborted: '已取消', error: '出错', exhausted: '带病交付', limit: '超限停止', skipped: '整图跳过', rejected: '校验拒绝' };
-  var RF_STATUS_CLASS = { running: 'st-run', done: 'st-ok', error: 'st-err', aborted: 'st-warn', exhausted: 'st-warn', limit: 'st-warn', skipped: 'st-warn', rejected: 'st-err', idle: '' };
+  var RF_STATUS_LABELS = { idle: '空闲', running: '运行中', done: '完成', aborted: '已取消', error: '出错', exhausted: '带病交付', limit: '超限停止', skipped: '整图跳过', rejected: '校验拒绝',
+    working: '修订中', reflecting: '判定中', revising: '修订中', judging: '判定中', passed: '已通过' };
+  var RF_STATUS_CLASS = { running: 'st-run', done: 'st-ok', error: 'st-err', aborted: 'st-warn', exhausted: 'st-warn', limit: 'st-warn', skipped: 'st-warn', rejected: 'st-err', idle: '',
+    working: 'st-run', reflecting: 'st-run', revising: 'st-run', judging: 'st-run', passed: 'st-ok' };
   function rfStatusBadge(s) { var lbl = RF_STATUS_LABELS[s] || s; return '<span class="rf-badge ' + (RF_STATUS_CLASS[s] || '') + '">' + esc(lbl) + '</span>'; }
   function rfModeLabel(m) { return m === 'smart' ? '智能' : m === 'closed' ? '关闭' : '严格'; }
   function rfModeClass(m) { return m === 'smart' ? 'queue' : m === 'closed' ? 'tool' : 'assistant'; }
