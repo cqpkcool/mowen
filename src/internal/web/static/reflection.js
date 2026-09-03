@@ -510,15 +510,8 @@
     return { enabled: enabled, disabled: disabled };
   }
 
-  // 可折叠分区：标题常驻（<summary> 始终可见），内容可收起，减少长表单滚动。
-  function rfSection(title, bodyHtml, open, key) {
-    return '<details class="rf-sec"' + (open ? ' open' : '') + (key ? ' data-rf-sec="' + key + '"' : '') + '>'
-      + '<summary class="rf-sec-h">' + esc(title) + '</summary>'
-      + '<div class="rf-sec-b">' + bodyHtml + '</div></details>';
-  }
-
-  // 组装节点表单（按分类，分区可折叠）。n：已有节点对象（ToJSON），可能为空。
-  // 录入方便性：默认只展开「基本信息 + 干活核心」，其余（运行参数/能力/客户端/反思/判定）收起，用户按需展开。
+  // 组装节点表单（左侧分类导航 + 右侧表单，布局对齐 worker 编辑器）。n：已有节点对象（ToJSON），可能为空。
+  // 新建节点：模型/配置默认从员工基座拷贝，用户只改需要的部分。
   function rfNodeForm(n) {
     n = n || {};
     var ctl = window.rfWorkerCtl;
@@ -570,9 +563,6 @@
     var clientHtml = '<div class="form-group"><label>用户记忆(workUserMemory)</label><textarea id="rfWorkUserMem" class="input" rows="2">' + esc(n.workUserMemory || '') + '</textarea></div>'
       + '<div class="form-group"><label>客户端配置(workClientConfig, JSON)</label><textarea id="rfWorkClientCfg" class="input" rows="2">' + esc(objToText(n.workClientConfig)) + '</textarea></div>'
       + '<div class="form-group"><label>记忆配置(workMemoryConfig, JSON)</label><textarea id="rfWorkMemCfg" class="input" rows="2">' + esc(objToText(n.workMemoryConfig)) + '</textarea></div>';
-    var workExtra = rfSection('运行参数（CONFIG_SCHEMA，整体覆盖员工 config）', runParamHtml, false, 'run')
-      + rfSection('能力（tools · skills · mcp）', capsHtml, false, 'caps')
-      + rfSection('客户端配置与记忆', clientHtml, false, 'client');
 
     var reflectBody = cmField('rfReflectRole', '反思角色(reflectRole)', n.reflectRole || '')
       + '<div class="form-group"><label>反思提示词(reflectPrompt)</label><textarea id="rfReflectPrompt" class="input" rows="2">' + esc(n.reflectPrompt || '') + '</textarea></div>'
@@ -585,11 +575,29 @@
         + '<option value="stop"' + (n.exhaustAction === 'stop' ? ' selected' : '') + '>stop（整图停止）</option></select></div>'
       + cmField('rfBorrow', '借用员工ID(borrowWorkerId)', n.borrowWorkerId || '');
 
-    return rfSection('基本信息', basicBody, true, 'basic')
-      + rfSection('干活阶段配置（覆盖员工）', workCore, true, 'work')
-      + workExtra
-      + rfSection('反思阶段配置（仅启用反思时生效）', reflectBody, false, 'reflect')
-      + rfSection('判定与借用', judgeBody, false, 'judge');
+    // 左侧分类 + 右侧表单（与 worker 编辑器同一套 wm-cats/wm-pane 布局）：
+    // 每类一个 pane，一次只显示一个，替代旧的 <details> 折叠分区。
+    var cats = [
+      { key: 'basic', label: '基本信息', html: basicBody },
+      { key: 'work', label: '干活阶段配置', html: workCore },
+      { key: 'run', label: '运行参数', html: runParamHtml },
+      { key: 'caps', label: '能力', html: capsHtml },
+      { key: 'client', label: '客户端与记忆', html: clientHtml },
+      { key: 'reflect', label: '反思阶段配置', html: reflectBody },
+      { key: 'judge', label: '判定与借用', html: judgeBody }
+    ];
+    var nav = '<nav class="wm-cats rf-node-cats" data-rf-nav><div class="wm-cats-title">配置分类</div><div class="wm-cat-list">'
+      + cats.map(function (c, i) {
+        return '<div class="wm-cat-item' + (i === 0 ? ' active' : '') + '" data-cat="' + c.key + '">' + esc(c.label) + '</div>';
+      }).join('')
+      + '</div></nav>';
+    var form = '<div class="wm-form rf-node-form">'
+      + cats.map(function (c, i) {
+        return '<div class="wm-pane' + (i === 0 ? ' active' : '') + '" data-panel="' + c.key + '">'
+          + '<div class="wm-pane-header">' + esc(c.label) + '</div>' + c.html + '</div>';
+      }).join('')
+      + '</div>';
+    return nav + form;
   }
 
   function rfReadNodeForm(body) {
@@ -637,6 +645,22 @@
     var ensure = (window.rfWorkerCtl && window.rfWorkerCtl.ensureCaps) ? window.rfWorkerCtl.ensureCaps() : Promise.resolve();
     ensure.then(function () {
       var m = rfMakeModal(editing ? '编辑节点' : '新建节点', rfNodeForm(n || {}), '保存');
+      // 左分类右表单布局：body 走 wm-two-col 栅格，弹窗加 rf-node-modal 定宽高。
+      m.body.classList.add('wm-two-col');
+      m.overlay.classList.add('rf-node-modal');
+      // 分类切换：点左侧 wm-cat-item → 高亮 + 切换右侧 wm-pane。
+      function rfShowCat(cat) {
+        m.body.querySelectorAll('.rf-node-cats .wm-cat-item').forEach(function (x) {
+          x.classList.toggle('active', x.getAttribute('data-cat') === cat);
+        });
+        m.body.querySelectorAll('.rf-node-form .wm-pane').forEach(function (p) {
+          p.classList.toggle('active', p.getAttribute('data-panel') === cat);
+        });
+      }
+      m.body.addEventListener('click', function (e) {
+        var it = e.target.closest('.rf-node-cats .wm-cat-item');
+        if (it) rfShowCat(it.getAttribute('data-cat'));
+      });
       // 录入方便性：打开即聚焦「任务说明」，拖拽建节点时可立即输入。
       setTimeout(function () { var el = m.body.querySelector('#rfNodeTask'); if (el) el.focus(); }, 30);
       // 回车快捷保存（单行输入/下拉；多行 textarea 与勾选框不拦截，保留原生行为）。
@@ -649,10 +673,10 @@
           }
         }
       });
-      // 勾选「启用反思」时自动展开反思段，减少手动展开步骤。
+      // 勾选「启用反思」时自动跳到「反思阶段配置」分类，减少手动查找。
       var reflChk = m.body.querySelector('#rfNodeReflect');
       if (reflChk) reflChk.addEventListener('change', function () {
-        if (reflChk.checked) { var s = m.body.querySelector('[data-rf-sec="reflect"]'); if (s) s.open = true; }
+        if (reflChk.checked) rfShowCat('reflect');
       });
       m.saveBtn.addEventListener('click', function () {
         var payload = rfReadNodeForm(m.body);

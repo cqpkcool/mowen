@@ -4231,15 +4231,10 @@ input[type="number"] { -moz-appearance: textfield; }
 .rf-form-sep { font-size: 12px; color: var(--text-dim); font-weight: 600; margin: 8px 0 4px; border-top: 1px solid var(--border); padding-top: 6px; }
 .rf-mtitle { font-weight: 600; color: var(--text-strong); }
 .rf-modal .modal-body .form-group { margin-bottom: 8px; }
-/* 节点表单：可折叠分区（<details>），默认仅「基本信息」「干活阶段」展开，其余折叠，降低录入认知负担 */
-.rf-sec { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; background: var(--panel-1); overflow: hidden; }
-.rf-sec-h { cursor: pointer; list-style: none; user-select: none; padding: 9px 12px; font-size: 13px; font-weight: 600; color: var(--text-strong);
-  display: flex; align-items: center; gap: 8px; background: var(--panel-2); }
-.rf-sec-h::-webkit-details-marker { display: none; }
-.rf-sec-h::before { content: "▸"; font-size: 11px; color: var(--text-dim); transition: transform .12s ease; transform: rotate(0deg); }
-.rf-sec[open] > .rf-sec-h::before { content: "▾"; }
-.rf-sec-h:hover { background: var(--panel-2-hover, rgba(127,127,127,.08)); }
-.rf-sec-b { padding: 10px 12px 4px; }
+/* 节点编辑弹窗：左分类右表单（复用 worker 编辑器 wm-two-col/wm-cats/wm-pane 体系），替代旧 <details> 折叠分区 */
+.rf-node-modal .modal-box { width: min(980px, 94vw); height: min(84vh, 820px); }
+.rf-node-modal .modal-body.wm-two-col { max-height: none; overflow: hidden; }
+.rf-node-modal .wm-cats, .rf-node-modal .wm-form { max-height: none; }
 /* 节点表单：两/三列紧凑栅格（模型表单、运行参数等） */
 .rf-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .rf-grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
