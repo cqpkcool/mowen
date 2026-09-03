@@ -371,7 +371,13 @@
     var cfg = (w && w.config) ? (typeof w.config === 'string' ? rfSafeJson(w.config) : (w.config || {})) : {};
     var model = (w && (w.modelConfig || w.model)) ? (w.modelConfig || w.model) : {};
     if (typeof model === 'string') model = rfSafeJson(model);
-    return { config: cfg || {}, model: model || {}, mode: (w && w.mode) || 'assistant' };
+    return {
+      config: cfg || {},
+      model: model || {},
+      mode: (w && w.mode) || 'assistant',
+      role: (w && w.role) || '',
+      systemPrompt: (w && w.systemPrompt) || ''
+    };
   }
 
   // 渲染一组 CONFIG_SCHEMA 字段（形态与 worker 编辑器一致，附 key 提示）。
@@ -516,8 +522,10 @@
     n = n || {};
     var base = rfNodeBase();
     var t = n.type || 'middle';
-    // 新建节点（无 id）：反思模型默认从全局默认（员工基座）拷贝。
+    // 新建节点（无 id）：思考配置从员工全面默认配置拷贝，不留空。
     var isNew = !n.id;
+    var reflectRoleInit = n.reflectRole || (isNew ? (base.role || '') : '');
+    var reflectPromptInit = n.reflectPrompt || (isNew ? (base.systemPrompt || '') : '');
     var reflectModelInit = n.reflectModel || (isNew ? (base.model || {}) : null);
     var html = '';
     // 节点类型：入口(开始)/审视(中间)/收尾(结束) —— 强调是思考路径上的检查点，不是工作流工序。
@@ -531,8 +539,8 @@
       + '<div class="form-group"><label><input type="checkbox" id="rfNodeReflect" ' + (n.enableReflect ? 'checked' : '') + '> 启用反思</label></div>';
 
     // 思考阶段配置（原"反思阶段配置"）：节点唯一的核心配置 —— 告诉 worker 在这个思考点切换什么角色/提示词/模型来审视
-    var reflectBody = cmField('rfReflectRole', '反思角色(reflectRole)', n.reflectRole || '')
-      + '<div class="form-group"><label>反思提示词(reflectPrompt)</label><textarea id="rfReflectPrompt" class="input" rows="2">' + esc(n.reflectPrompt || '') + '</textarea></div>'
+    var reflectBody = cmField('rfReflectRole', '反思角色(reflectRole)', reflectRoleInit)
+      + '<div class="form-group"><label>反思提示词(reflectPrompt)</label><textarea id="rfReflectPrompt" class="input" rows="2">' + esc(reflectPromptInit) + '</textarea></div>'
       + rfModelFormHtml('reflect', '反思模型配置（留空继承；新建默认拷贝全局配置）', reflectModelInit);
 
     var judgeBody = cmField('rfMaxReviews', '最大反思轮数(maxReviews)', (n.maxReviews || ''))
