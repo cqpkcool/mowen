@@ -579,11 +579,17 @@ func (e *Engine) runPhase(sessionID string, w *daosvc.Worker, model cfg.ModelCon
 }
 
 // phaseWorker 按阶段构造 worker 副本与生效模型配置（R-12/R-13：只换 worker 既有配置项）。
-// reflect=true 用反思专属配置（角色/系统提示词/模型），否则用干活阶段覆盖。
+//
+// reflect=true（审视阶段）：用节点的审视配置覆盖角色/系统提示词/模型 —— 这就是「换眼睛回头看自己
+// 刚才的工作」，是节点唯一该起作用的地方。
+//
+// reflect=false（干活阶段）：原样返回进入聊天的那个 worker，不做任何覆盖。
+// 概念对齐 reflect-architecture-v5 红线 X-1：节点不干活，干活的是进入聊天的 worker，
+// 它的角色/提示词/模型/工具由它自己决定，节点无权改写。
 func (e *Engine) phaseWorker(base *daosvc.Worker, node *dao.Node, reflect bool) (*daosvc.Worker, cfg.ModelConfig) {
-	w := *base
 	baseModel := cfg.DefaultModelConfig().Merge(base.ModelConfigJSON())
 	if reflect {
+		w := *base
 		if node.ReflectRole != "" {
 			w.Role = node.ReflectRole
 		}
@@ -594,30 +600,9 @@ func (e *Engine) phaseWorker(base *daosvc.Worker, node *dao.Node, reflect bool) 
 		w.ModelConfig = m.ToJSON().String()
 		return &w, m
 	}
-	if node.WorkRole != "" {
-		w.Role = node.WorkRole
-	}
-	if node.WorkSystemPrompt != "" {
-		w.SystemPrompt = node.WorkSystemPrompt
-	}
-	if node.WorkMode != "" {
-		w.Mode = node.WorkMode
-	}
-	if node.WorkUserMemory != "" {
-		w.UserMemory = node.WorkUserMemory
-	}
-	if node.WorkClientConfig != "" {
-		w.ClientConfig = node.WorkClientConfig
-	}
-	if node.WorkMemoryConfigJSON != "" && node.WorkMemoryConfigJSON != "{}" {
-		w.MemoryConfig = node.WorkMemoryConfigJSON
-	}
-	if node.WorkConfigJSON != "" && node.WorkConfigJSON != "{}" {
-		w.Config = node.WorkConfigJSON
-	}
-	m := baseModel.Merge(node.WorkModel())
-	w.ModelConfig = m.ToJSON().String()
-	return &w, m
+	// 干活阶段：节点只是思考路径上的一个检查点，不改写 worker 的任何配置。
+	w := *base
+	return &w, baseModel
 }
 
 // persistReflection 落库单轮反思记录（R-70 留痕）。

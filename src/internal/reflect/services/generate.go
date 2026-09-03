@@ -11,15 +11,14 @@ import (
 
 // DraftNode 智能生成图草稿里的单节点描述（R-55）。仅承载「建议值」，不落库；
 // 前端据此逐节点调 createNode 落到某张图。tempId 仅用于在 edges 里引用连线两端。
+// 概念对齐 v5：节点只配「怎么审视」，不配任何干活字段——干活由进入聊天的 worker 自带配置决定。
 type DraftNode struct {
 	TempID        string `json:"tempId"`
 	Type          string `json:"type"`          // start / middle / end
-	TaskDesc      string `json:"taskDesc"`      // 节点任务说明（GV-9）
-	WorkRole      string `json:"workRole,omitempty"`
-	WorkSystemPrompt string `json:"workSystemPrompt,omitempty"`
-	ReflectRole   string `json:"reflectRole"`   // 反思角色（换眼睛，强烈建议非空）
-	ReflectPrompt string `json:"reflectPrompt"` // 反思角度，写在提示词里
-	ReflectModel  string `json:"reflectModel,omitempty"` // 反思模型（换脑子，可选）
+	TaskDesc      string `json:"taskDesc"`      // 这一站盯什么问题（GV-9）
+	ReflectRole   string `json:"reflectRole"`   // 审视角色（换眼睛，强烈建议非空）
+	ReflectPrompt string `json:"reflectPrompt"` // 审视角度，写在提示词里
+	ReflectModel  string `json:"reflectModel,omitempty"` // 审视模型（换脑子，可选）
 	EnableReflect bool   `json:"enableReflect"`
 	MaxReviews    int    `json:"maxReviews,omitempty"`
 	PassScore     int    `json:"passScore,omitempty"`
@@ -78,24 +77,31 @@ func (e *Engine) GenerateDraft(workerID, description string) (*Draft, error) {
 	return draft, nil
 }
 
-// buildGeneratePrompt 构造生成指令。强制「三段式」输出：name + nodes[] + edges[]。
+// buildGeneratePrompt 构造生成指令（R-55）。强制「三段式」输出：name + nodes[] + edges[]。
+// 概念对齐 reflect-architecture-v5：节点不干活，干活的是进入聊天的那个 worker，它自带
+// 角色/提示词/模型/工具；节点只是思考路径上的「配置检查点」，只告诉 worker 在这一站换什么
+// 眼睛（角色/角度/模型）回头审视自己的工作。因此输出只含审视字段（reflect*），
+// 严禁输出 workRole / workSystemPrompt 等干活字段。
 func buildGeneratePrompt(description string) string {
-	return "你正在为一个 AI 员工设计一条「写一步、换双眼睛审视一步、自己动手改」的反思流水线。\n" +
-		"请按下方一句描述，生成一张反思图草稿。\n\n" +
+	return "你正在为一个 AI 员工设计一条「思考路径」。\n" +
+		"关键前提：干活的是进入聊天的那个 worker，它自带角色、提示词、模型与工具；\n" +
+		"节点本身不干活，只负责告诉 worker「在这一站换什么眼睛回头看自己刚才的工作」。\n" +
+		"请按下方一句描述，生成一张思考路径配置图草稿。\n\n" +
 		"严格只输出一行 JSON（不要任何解释、不要 markdown 代码块），结构如下：\n" +
 		"{\n" +
 		"  \"name\": \"图的名字\",\n" +
 		"  \"nodes\": [\n" +
-		"    {\"tempId\":\"n1\",\"type\":\"start\",\"taskDesc\":\"这一站以什么身份、盯什么问题\",\"workRole\":\"实现者人设(可选)\",\"workSystemPrompt\":\"(可选)\",\"reflectRole\":\"审视者人设(强烈建议填，换眼睛)\",\"reflectPrompt\":\"这次专盯哪类问题(逻辑漏洞/遗漏/边界/规范...)\",\"reflectModel\":\"(可选,换脑子)\",\"enableReflect\":true,\"maxReviews\":3,\"passScore\":80,\"exhaustAction\":\"continue\"},\n" +
+		"    {\"tempId\":\"n1\",\"type\":\"start\",\"taskDesc\":\"这一站盯什么问题\",\"reflectRole\":\"审视者人设(强烈建议填，换眼睛)\",\"reflectPrompt\":\"这次专盯哪类问题(逻辑漏洞/遗漏/边界/规范...)\",\"reflectModel\":\"(可选,换脑子)\",\"enableReflect\":true,\"maxReviews\":3,\"passScore\":80,\"exhaustAction\":\"continue\"},\n" +
 		"    {\"tempId\":\"n2\",\"type\":\"end\",\"taskDesc\":\"收尾整理\",\"reflectRole\":\"\",\"reflectPrompt\":\"\",\"enableReflect\":false}\n" +
 		"  ],\n" +
 		"  \"edges\": [{\"from\":\"n1\",\"to\":\"n2\",\"seq\":1}]\n" +
 		"}\n\n" +
 		"约束：\n" +
 		"- 至少一个 type=start、至少一个 type=end；中间节点 type=middle。\n" +
+		"- 只输出审视相关字段（reflectRole / reflectPrompt / reflectModel）；严禁输出 workRole、workSystemPrompt 等干活字段。\n" +
 		"- 参与反思的节点（enableReflect=true）原则上应给出非空 reflectRole；纯收尾节点可 enableReflect=false。\n" +
 		"- edges 用 tempId 引用两端；可有多条出线（分叉），不得成环，不得重复。\n" +
-		"- 节点 taskDesc 必填，一句话说明这一站做什么。\n\n" +
+		"- 节点 taskDesc 必填，一句话说明这一站盯什么问题（不是说明要干什么活）。\n\n" +
 		"描述：" + description
 }
 
@@ -169,17 +175,17 @@ func (e *Engine) validateDraft(d *Draft) []Violation {
 	return ValidateGraph(g, nodes, edges)
 }
 
-// fallbackDraft 生成/解析失败时的确定性模板：start(实现者) → end(收尾)，中间夹一个必配反思角色。
-// 保证至少可落库、可运行，让用户在模板上改。
+// fallbackDraft 生成/解析失败时的确定性模板：start(审视) → end(收尾)。
+// 保证至少可落库、可运行，让用户在模板上改。只含审视配置，不含任何干活配置。
 func fallbackDraft(description string) *Draft {
-	name := "反思图草稿"
+	name := "思考路径草稿"
 	if description != "" {
-		name = "反思图：" + truncate(description, 20)
+		name = "思考路径：" + truncate(description, 20)
 	}
 	return &Draft{
 		Name: name,
 		Nodes: []DraftNode{
-			{TempID: "n1", Type: reflectdao.NodeTypeStart, TaskDesc: "按任务完成实现", WorkRole: "实现者", EnableReflect: true,
+			{TempID: "n1", Type: reflectdao.NodeTypeStart, TaskDesc: "审视刚完成的工作是否存在逻辑漏洞、遗漏的边界情况与规范偏离", EnableReflect: true,
 				ReflectRole: "严谨的复审者", ReflectPrompt: "检查实现是否存在逻辑漏洞、遗漏的边界情况与规范偏离", MaxReviews: 3, PassScore: 80, ExhaustAction: "continue"},
 			{TempID: "n2", Type: reflectdao.NodeTypeEnd, TaskDesc: "收尾整理与交付", EnableReflect: false},
 		},

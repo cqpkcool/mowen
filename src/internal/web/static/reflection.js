@@ -255,8 +255,9 @@
   // 最后按映射重映射 tempId 逐连线 createEdge。整段失败只 toast，不碎面板。
   function rfOpenGenModal() {
     var body = ''
-      + '<div class="form-group"><label>一句话描述这条反思流水线</label>'
-      + '<textarea id="rfGenDesc" class="input" rows="3" placeholder="例如：帮我写一段 Python 数据清洗脚本，并做质量自检"></textarea></div>'
+      + '<div class="form-group"><label>一句话描述这条思考路径</label>'
+      + '<textarea id="rfGenDesc" class="input" rows="3" placeholder="例如：代码写完后先审逻辑漏洞，再从性能角度复查，最后检查安全与规范"></textarea>'
+      + '<div class="hint">描述 worker 该按什么顺序、换哪些角度审视自己的工作；不要写具体任务——干活的是进入聊天的 worker</div></div>'
       + '<div class="form-group"><label>模式</label><select id="rfGenMode" class="input">'
       + '<option value="smart" selected>智能</option>'
       + '<option value="strict">严格</option>'
@@ -314,9 +315,8 @@
           var chain = Promise.resolve();
           (draft.nodes || []).forEach(function (dn) {
             chain = chain.then(function () {
+              // 只提交审视配置：干活由进入聊天的 worker 自带配置决定（v5），节点不配干活字段。
               var p = { type: dn.type, taskDesc: dn.taskDesc || '', enableReflect: !!dn.enableReflect };
-              if (dn.workRole) p.workRole = dn.workRole;
-              if (dn.workSystemPrompt) p.workSystemPrompt = dn.workSystemPrompt;
               if (dn.reflectRole) p.reflectRole = dn.reflectRole;
               if (dn.reflectPrompt) p.reflectPrompt = dn.reflectPrompt;
               if (dn.reflectModel) p.reflectModel = dn.reflectModel;

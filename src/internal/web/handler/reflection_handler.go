@@ -849,8 +849,6 @@ func (h *ReflectionHandler) generateDraft(c *services.Ctx) error {
 		no.Put("tempId", n.TempID)
 		no.Put("type", n.Type)
 		no.Put("taskDesc", n.TaskDesc)
-		no.Put("workRole", n.WorkRole)
-		no.Put("workSystemPrompt", n.WorkSystemPrompt)
 		no.Put("reflectRole", n.ReflectRole)
 		no.Put("reflectPrompt", n.ReflectPrompt)
 		no.Put("reflectModel", n.ReflectModel)
