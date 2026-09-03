@@ -646,8 +646,24 @@ func (h *ReflectionHandler) runDetail(c *services.Ctx) error {
 		rethrow(err, "查询图节点失败")
 	}
 	nrsArr := jsonx.NewArray()
+	// 反思记录按 NodeRunID 分组挂到各 nodeRun.reflections（smoke/e2e 按节点断言反思轮次）；
+	// 顶层 reflections 数组保留（运行详情弹窗按整体展示）。
+	rfByNodeRun := map[string]*jsonx.Array{}
+	for _, rf := range rfs {
+		arr := rfByNodeRun[rf.NodeRunID]
+		if arr == nil {
+			a := jsonx.NewArray()
+			arr = &a
+			rfByNodeRun[rf.NodeRunID] = arr
+		}
+		arr.Add(rf.ToJSON())
+	}
 	for _, nr := range nrs {
-		nrsArr.Add(nr.ToJSON())
+		obj := nr.ToJSON()
+		if arr := rfByNodeRun[nr.ID]; arr != nil {
+			obj = obj.Put("reflections", arr)
+		}
+		nrsArr.Add(obj)
 	}
 	rfArr := jsonx.NewArray()
 	for _, rf := range rfs {
