@@ -13,6 +13,9 @@
   var _rfTab = 'graphs';
   var _rfPollTimer = null;
 
+  // 智能生成时判定「LLM 回填的 reflectModel 是不是真模型对象」会用到的提示键名（与 rfModelFormHtml 同步）。
+  var RF_MODEL_HINT_KEYS = ['baseUrl', 'temperature', 'maxTokens', 'timeoutMs', 'connectTimeoutMs', 'maxRetries', 'reasoningEffort', 'thinking', 'imageUrlEnabled'];
+
   // ---------- 小工具 ----------
   function rfWid() { return (typeof S !== 'undefined' && S && S.worker) ? S.worker.id : ''; }
   function rfG(gid) { return API_WORKER + '/' + encodeURIComponent(rfWid()) + '/reflections/graphs/' + encodeURIComponent(gid); }
@@ -305,6 +308,14 @@
       if (!draft || !draft.nodes || !draft.nodes.length) { toast('请先生成草稿', 'warn'); return; }
       var mode = m.body.querySelector('#rfGenMode').value;
       var name = draft.name || '智能生成的反思图';
+      // R-55：智能生成新建节点时，思考配置里 LLM 未明确给出的字段从宿主员工全面默认配置拷贝
+      // （与 rfNodeForm 对「新建节点」预填策略一致——保证再次打开节点不会再「一片空白」误以为没生成）。
+      // LLM 显式给定字段以 LLM 为准（换眼睛 / 换脑子是 AI 的本职）。baseModel 必须剔除 apiKey，
+      // 否则宿主 GET 出口的掩码（"abc1****xyz9"）会被持久化成"真密钥"。
+      var base = rfNodeBase();
+      var baseRole = (base && base.role) || '';
+      var basePrompt = (base && base.systemPrompt) || '';
+      var baseModel = rfSanitizeBaseModel(base && base.model);
       createBtn.disabled = true; createBtn.textContent = '创建中…';
       api('POST', API_WORKER + '/' + encodeURIComponent(rfWid()) + '/reflections/graphs',
         { name: name, mode: mode, enabled: true, isDefault: false })
@@ -317,9 +328,14 @@
             chain = chain.then(function () {
               // 只提交审视配置：干活由进入聊天的 worker 自带配置决定（v5），节点不配干活字段。
               var p = { type: dn.type, taskDesc: dn.taskDesc || '', enableReflect: !!dn.enableReflect };
-              if (dn.reflectRole) p.reflectRole = dn.reflectRole;
-              if (dn.reflectPrompt) p.reflectPrompt = dn.reflectPrompt;
-              if (dn.reflectModel) p.reflectModel = dn.reflectModel;
+              if (dn.reflectRole || baseRole) p.reflectRole = dn.reflectRole || baseRole;
+              if (dn.reflectPrompt || basePrompt) p.reflectPrompt = dn.reflectPrompt || basePrompt;
+              // reflectModel 只在 LLM 给出「真正的模型对象」时采用；空串、占位例、纯字符串都视为空
+              // （prompt 里的例句 "(可选,换脑子)" 容易被 LLM 原样回填，污染落库值），其余回退全局默认。
+              // 两个来源都过 rfSanitizeBaseModel：apiKey/api_key 一律不上节点（宿主唯一持密）。
+              var dnRm = rfUsableModel(dn.reflectModel) ? dn.reflectModel : null;
+              var srcRm = dnRm ? rfSanitizeBaseModel(dnRm) : baseModel;
+              if (srcRm && typeof srcRm === 'object' && Object.keys(srcRm).length) p.reflectModel = srcRm;
               if (dn.maxReviews) p.maxReviews = dn.maxReviews;
               if (dn.passScore) p.passScore = dn.passScore;
               if (dn.exhaustAction) p.exhaustAction = dn.exhaustAction;
@@ -378,6 +394,37 @@
       role: (w && w.role) || '',
       systemPrompt: (w && w.systemPrompt) || ''
     };
+  }
+
+  // 智能生成新建节点时从宿主拷贝的基线模型配置：剔除 apiKey 三种命名（驼峰 / 下划线 / 平铺）。
+  // 两条动机：(1) 宿主 GET 出口的 apiKey 已经被 MaskModelConfigJSON 掩码化（"abc****xyz9"），
+  //   不能复制成"真密钥"持久化到节点；节点最终 apiKey 由引擎运行时从宿主 modelConfig 合并回。
+  // (2) 防止「读 → 掩码 → 不改→ 写回」循环把掩码当真 key 覆盖回数据库。
+  // 思考阶段配置（reflectModel）只在节点级覆盖跑模型时用，非真持久化的秘密值。
+  function rfSanitizeBaseModel(m) {
+    if (!m || typeof m !== 'object') return {};
+    var o = {};
+    for (var k in m) {
+      if (!Object.prototype.hasOwnProperty.call(m, k)) continue;
+      var lk = String(k).toLowerCase();
+      if (lk === 'apikey' || lk === 'api_key') continue;
+      o[k] = m[k];
+    }
+    return o;
+  }
+
+  // 智能生成时判定 LLM 回填的 reflectModel 是否「真正是模型配置」（非占位例、非纯字符串）。
+  // prompt 的例句 `"(可选,换脑子)"` 容易被 LLM 原样回填成字符串，被误判为「有效」会让节点落库垃圾值。
+  // 真对象（带 provider/model 等常规键）才视为有效；其它一律视为空。
+  function rfUsableModel(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+    // 至少有 provider / model 这两个核心键之一，才算真模型对象。
+    if (v.provider || v.model) return true;
+    // 或带常见配置键（temperature / maxTokens 等）也算。
+    for (var i = 0; i < RF_MODEL_HINT_KEYS.length; i++) {
+      if (Object.prototype.hasOwnProperty.call(v, RF_MODEL_HINT_KEYS[i])) return true;
+    }
+    return false;
   }
 
   // 渲染一组 CONFIG_SCHEMA 字段（形态与 worker 编辑器一致，附 key 提示）。

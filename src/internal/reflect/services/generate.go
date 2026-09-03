@@ -82,6 +82,10 @@ func (e *Engine) GenerateDraft(workerID, description string) (*Draft, error) {
 // 角色/提示词/模型/工具；节点只是思考路径上的「配置检查点」，只告诉 worker 在这一站换什么
 // 眼睛（角色/角度/模型）回头审视自己的工作。因此输出只含审视字段（reflect*），
 // 严禁输出 workRole / workSystemPrompt 等干活字段。
+//
+// 例句里 reflectModel 用 "" 占位而非 "(可选,换脑子)"：早期写法里 LLM 会原样回填这段占位
+// 文字成「节点反思模型」的真实值，导致落库一个垃圾字符串。前端 rfUsableModel 有兜底判断
+// 这里不传就用宿主默认模型配置，但 prompt 这一侧也得避免把 LLM 教坏。
 func buildGeneratePrompt(description string) string {
 	return "你正在为一个 AI 员工设计一条「思考路径」。\n" +
 		"关键前提：干活的是进入聊天的那个 worker，它自带角色、提示词、模型与工具；\n" +
@@ -91,7 +95,7 @@ func buildGeneratePrompt(description string) string {
 		"{\n" +
 		"  \"name\": \"图的名字\",\n" +
 		"  \"nodes\": [\n" +
-		"    {\"tempId\":\"n1\",\"type\":\"start\",\"taskDesc\":\"这一站盯什么问题\",\"reflectRole\":\"审视者人设(强烈建议填，换眼睛)\",\"reflectPrompt\":\"这次专盯哪类问题(逻辑漏洞/遗漏/边界/规范...)\",\"reflectModel\":\"(可选,换脑子)\",\"enableReflect\":true,\"maxReviews\":3,\"passScore\":80,\"exhaustAction\":\"continue\"},\n" +
+		"    {\"tempId\":\"n1\",\"type\":\"start\",\"taskDesc\":\"这一站盯什么问题\",\"reflectRole\":\"审视者人设(强烈建议填，换眼睛)\",\"reflectPrompt\":\"这次专盯哪类问题(逻辑漏洞/遗漏/边界/规范...)\",\"reflectModel\":\"\",\"enableReflect\":true,\"maxReviews\":3,\"passScore\":80,\"exhaustAction\":\"continue\"},\n" +
 		"    {\"tempId\":\"n2\",\"type\":\"end\",\"taskDesc\":\"收尾整理\",\"reflectRole\":\"\",\"reflectPrompt\":\"\",\"enableReflect\":false}\n" +
 		"  ],\n" +
 		"  \"edges\": [{\"from\":\"n1\",\"to\":\"n2\",\"seq\":1}]\n" +
@@ -99,6 +103,7 @@ func buildGeneratePrompt(description string) string {
 		"约束：\n" +
 		"- 至少一个 type=start、至少一个 type=end；中间节点 type=middle。\n" +
 		"- 只输出审视相关字段（reflectRole / reflectPrompt / reflectModel）；严禁输出 workRole、workSystemPrompt 等干活字段。\n" +
+		"- reflectModel 可选：要给具体模型就传一个 JSON 对象 {\"provider\":\"...\",\"model\":\"...\",\"baseUrl\":\"...\"}；不给就留空字符串 \"\"（前端会自动用宿主员工的默认模型配置），不要用任何「提示文字」「占位例」当模型名。\n" +
 		"- 参与反思的节点（enableReflect=true）原则上应给出非空 reflectRole；纯收尾节点可 enableReflect=false。\n" +
 		"- edges 用 tempId 引用两端；可有多条出线（分叉），不得成环，不得重复。\n" +
 		"- 节点 taskDesc 必填，一句话说明这一站盯什么问题（不是说明要干什么活）。\n\n" +
