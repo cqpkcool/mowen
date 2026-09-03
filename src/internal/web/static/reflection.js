@@ -353,46 +353,263 @@
   // ---------- 节点 CRUD ----------
   function objToText(v) { if (v == null) return ''; if (typeof v === 'string') return v; try { return JSON.stringify(v); } catch (e) { return ''; } }
 
-  function rfNodeForm(n) {
-    n = n || {};
-    var t = n.type || 'middle';
+  // ---------- 节点配置（按 worker 编辑分类组织）----------
+  // 复用 worker 编辑器的分类结构：基本信息 / 模型配置(结构化) / 系统提示词 /
+  // 运行参数(CONFIG_SCHEMA 分组) / 能力(tools·skills·mcp) / 客户端配置与记忆 / 判定与借用。
+  // 模型覆盖用结构化表单替代裸 JSON（与 workerModelConfig 同字段）；并补齐引擎消费的全部覆盖字段
+  // （workUserMemory / workClientConfig / workMemoryConfig / workConfig / workMode 此前在 UI 缺失）。
+
+  function rfSafeJson(x) { try { return typeof x === 'string' ? JSON.parse(x) : (x || {}); } catch (e) { return {}; } }
+
+  // 节点命名空间下的字段 id，避免与 worker 弹窗的全局 cfg_<name> 冲突。
+  function rfCfgId(prefix, name) { return 'rfcfg_' + prefix + '_' + name; }
+  function rfModelId(prefix, suffix) { return 'rfm_' + prefix + '_' + suffix; }
+
+  // 当前选中员工的有效基座：config（合并全局默认）与模型。节点覆盖叠在其上。
+  function rfNodeBase() {
+    var w = (typeof S !== 'undefined' && S && S.worker) ? S.worker : null;
+    var cfg = (w && w.config) ? (typeof w.config === 'string' ? rfSafeJson(w.config) : (w.config || {})) : {};
+    var model = (w && (w.modelConfig || w.model)) ? (w.modelConfig || w.model) : {};
+    if (typeof model === 'string') model = rfSafeJson(model);
+    return { config: cfg || {}, model: model || {}, mode: (w && w.mode) || 'assistant' };
+  }
+
+  // 渲染一组 CONFIG_SCHEMA 字段（形态与 worker 编辑器一致，附 key 提示）。
+  function rfCfgFieldsHtml(fields, values, prefix) {
+    var modeLabels = { assistant: '助理（直接干）', ask: '问答（只回答）', plan: '计划（先规划）', agent: '智能体模式' };
     var html = '';
-    html += '<div class="form-group"><label>节点类型</label><select id="rfNodeType" class="input">'
-      + '<option value="start"' + (t === 'start' ? ' selected' : '') + '>开始</option>'
-      + '<option value="middle"' + (t === 'middle' ? ' selected' : '') + '>中间</option>'
-      + '<option value="end"' + (t === 'end' ? ' selected' : '') + '>结束</option></select></div>';
-    html += cmField('rfNodeTask', '任务说明(taskDesc)', n.taskDesc || '');
-    html += '<div class="form-group"><label><input type="checkbox" id="rfNodeReflect" ' + (n.enableReflect ? 'checked' : '') + '> 启用反思</label></div>';
-    html += '<div class="rf-form-sep">干活阶段配置（覆盖员工）</div>';
-    html += cmField('rfWorkRole', '角色(workRole)', n.workRole || '');
-    html += '<div class="form-group"><label>系统提示词(workSystemPrompt)</label><textarea id="rfWorkPrompt" class="input" rows="2">' + esc(n.workSystemPrompt || '') + '</textarea></div>';
-    html += cmField('rfWorkMode', '模式(workMode)', n.workMode || '');
-    html += '<div class="form-group"><label>模型覆盖(JSON，如 {"model":"gpt-4"})</label><textarea id="rfWorkModel" class="input" rows="2">' + esc(objToText(n.workModel)) + '</textarea></div>';
-    html += '<div class="rf-form-sep">反思阶段配置（仅启用反思时生效）</div>';
-    html += cmField('rfReflectRole', '反思角色(reflectRole)', n.reflectRole || '');
-    html += '<div class="form-group"><label>反思提示词(reflectPrompt)</label><textarea id="rfReflectPrompt" class="input" rows="2">' + esc(n.reflectPrompt || '') + '</textarea></div>';
-    html += '<div class="form-group"><label>反思模型(JSON)</label><textarea id="rfReflectModel" class="input" rows="2">' + esc(objToText(n.reflectModel)) + '</textarea></div>';
-    html += '<div class="rf-form-sep">判定与借用</div>';
-    html += cmField('rfMaxReviews', '最大反思轮数(maxReviews)', (n.maxReviews || ''));
-    html += cmField('rfPassScore', '通过分数线(passScore)', (n.passScore || ''));
-    html += '<div class="form-group"><label>用尽动作(exhaustAction)</label><select id="rfExhaust" class="input">'
-      + '<option value="continue"' + (!n.exhaustAction || n.exhaustAction === 'continue' ? ' selected' : '') + '>continue（带病交付继续）</option>'
-      + '<option value="stop"' + (n.exhaustAction === 'stop' ? ' selected' : '') + '>stop（整图停止）</option></select></div>';
-    html += cmField('rfBorrow', '借用员工ID(borrowWorkerId)', n.borrowWorkerId || '');
+    fields.forEach(function (f) {
+      var id = rfCfgId(prefix, f.name);
+      var val = (values[f.name] != null) ? values[f.name] : (f.def != null ? f.def : '');
+      var inner = '';
+      if (f.type === 'bool') {
+        var ck = (val === true || val === 'true' || val === 1 || val === '1') ? ' checked' : '';
+        inner = '<div class="cfg-check-row"><input type="checkbox" id="' + id + '"' + ck + '>'
+          + '<label class="cfg-check-label" for="' + id + '">' + esc(f.label) + '</label></div>';
+      } else if (f.type === 'select' || f.type === 'enum') {
+        var opts = (f.options || []).map(function (o) {
+          var sel = (String(val) === String(o)) ? ' selected' : '';
+          var lbl = (f.type === 'enum' && modeLabels[o]) ? modeLabels[o] : o;
+          return '<option value="' + esc(o) + '"' + sel + '>' + esc(lbl) + '</option>';
+        }).join('');
+        inner = '<label for="' + id + '">' + esc(f.label + (f.unit ? '（' + f.unit + '）' : '')) + '</label>'
+          + '<select id="' + id + '" class="input">' + opts + '</select>';
+      } else {
+        var step = (f.type === 'float') ? ' step="any"' : ' step="1"';
+        var min = (f.min != null) ? ' min="' + f.min + '"' : '';
+        var max = (f.max != null) ? ' max="' + f.max + '"' : '';
+        inner = '<label for="' + id + '">' + esc(f.label) + '</label>'
+          + '<input type="number" id="' + id + '" class="input"' + step + min + max + ' value="' + esc(val) + '">';
+      }
+      html += '<div class="form-group">' + inner
+        + '<div class="cfg-key">key: workers.config["' + esc(f.name) + '"]</div></div>';
+    });
     return html;
   }
 
+  // 收集一组 CONFIG_SCHEMA 字段（全量：引擎以 workConfig 整体替换 worker.config）。
+  function rfCollectCfgFields(body, fields, prefix) {
+    var out = {};
+    fields.forEach(function (f) {
+      var el = body.querySelector('#' + rfCfgId(prefix, f.name));
+      if (!el) return;
+      if (f.type === 'select' || f.type === 'enum') out[f.name] = el.value;
+      else if (f.type === 'bool') out[f.name] = el.checked;
+      else out[f.name] = Number(el.value);
+    });
+    return out;
+  }
+
+  // 结构化模型表单（与 workerModelConfig 同字段；空字段不发送 → 由引擎 Merge 继承基座）。
+  function rfModelFormHtml(prefix, title, model) {
+    model = model || {};
+    var p = rfModelId(prefix, '');
+    var num = function (v) { return (v != null && v !== '') ? v : ''; };
+    return ''
+      + '<div class="rf-form-sep">' + esc(title) + '</div>'
+      + '<div class="rf-grid-2">'
+      + cmField(p + 'provider', '供应方(provider)', model.provider || '')
+      + cmField(p + 'model', '模型(model)', model.model || '')
+      + '</div>'
+      + cmField(p + 'baseUrl', 'Base URL', model.baseUrl || '')
+      + cmField(p + 'apiKey', 'API Key', model.apiKey || '')
+      + '<div class="rf-grid-2">'
+      + cmField(p + 'reasoning', '推理强度(reasoningEffort)', model.reasoningEffort || '')
+      + cmField(p + 'temp', '温度(temperature)', num(model.temperature))
+      + '</div>'
+      + '<div class="rf-grid-3">'
+      + cmField(p + 'maxTokens', '最大Token(maxTokens)', num(model.maxTokens))
+      + cmField(p + 'timeout', '超时秒(timeout)', num(model.timeoutMs ? Math.round(model.timeoutMs / 1000) : ''))
+      + cmField(p + 'conn', '连接超时秒', num(model.connectTimeoutMs ? Math.round(model.connectTimeoutMs / 1000) : ''))
+      + '</div>'
+      + '<div class="rf-grid-2">'
+      + cmField(p + 'retries', '重试次数(maxRetries)', num(model.maxRetries))
+      + '</div>'
+      + '<div class="form-group"><label><input type="checkbox" id="' + p + 'thinking"' + (model.thinking ? ' checked' : '') + '> 启用思考(thinking)</label></div>'
+      + '<div class="form-group"><label><input type="checkbox" id="' + p + 'vision"' + (model.imageUrlEnabled ? ' checked' : '') + '> 启用视觉(imageUrlEnabled)</label></div>';
+  }
+
+  function rfCollectModel(body, prefix) {
+    var p = rfModelId(prefix, '');
+    function v(s) { var el = body.querySelector('#' + p + s); return el ? el.value.trim() : ''; }
+    function chk(s) { var el = body.querySelector('#' + p + s); return el ? el.checked : false; }
+    var temp = parseFloat(v('temp')), maxT = parseInt(v('maxTokens'), 10);
+    var o = {};
+    if (v('provider')) o.provider = v('provider');
+    if (v('model')) o.model = v('model');
+    if (v('baseUrl')) o.baseUrl = v('baseUrl');
+    if (v('apiKey')) o.apiKey = v('apiKey');
+    if (v('reasoning')) o.reasoningEffort = v('reasoning');
+    if (isFinite(temp)) o.temperature = temp;
+    if (isFinite(maxT)) o.maxTokens = maxT;
+    var t = parseInt(v('timeout'), 10); if (isFinite(t) && t > 0) o.timeoutMs = t * 1000;
+    var c = parseInt(v('conn'), 10); if (isFinite(c) && c > 0) o.connectTimeoutMs = c * 1000;
+    var r = parseInt(v('retries'), 10); if (isFinite(r) && r >= 0) o.maxRetries = r;
+    if (chk('thinking')) o.thinking = true;
+    if (chk('vision')) o.imageUrlEnabled = true;
+    return o;
+  }
+
+  // 能力面板（tools/skills/mcp）：与 worker 编辑器同形态，节点命名空间避免 id 冲突。
+  function rfCapStateFromCfg(cfg, key) {
+    var s = (cfg && cfg[key]) || {};
+    var disabled = {};
+    (Array.isArray(s.disabled) ? s.disabled : []).forEach(function (n) { disabled[n] = true; });
+    return { enabled: s.enabled !== false, disabled: disabled };
+  }
+  function rfCapToCfg(state) {
+    var disabled = [];
+    Object.keys(state.disabled || {}).forEach(function (n) { disabled.push(n); });
+    return { enabled: state.enabled !== false, disabled: disabled };
+  }
+  function rfCapSectionHtml(prefix, key, title, items, state) {
+    var labels = (window.rfWorkerCtl && window.rfWorkerCtl.groupLabels) || {};
+    var rows = (items || []).map(function (it) {
+      var id = 'rfcap_' + prefix + '_' + key + '_' + it.name;
+      var checked = (state.enabled && !state.disabled[it.name]) ? ' checked' : '';
+      var dis = state.enabled ? '' : ' disabled';
+      var gLabel = labels[it.group] || it.group || '';
+      return '<label class="cap-item"><input type="checkbox" id="' + id + '"' + checked + dis + '>'
+        + '<div class="cap-item-txt"><div class="cap-item-head"><span class="cap-item-name">' + esc(it.label || it.name) + '</span>'
+        + (it.group ? '<span class="cap-badge cap-badge-' + esc(it.group) + '">' + esc(gLabel) + '</span>' : '')
+        + (it.ro ? '<span class="cap-badge cap-badge-ro">只读</span>' : '')
+        + '</div>' + (it.desc ? '<span class="cap-item-desc">' + esc(it.desc) + '</span>' : '') + '</div></label>';
+    }).join('');
+    return '<div class="rf-form-sep">' + esc(title) + '</div>'
+      + '<div class="form-group"><label><input type="checkbox" id="rfcap_' + prefix + '_' + key + '_enabled"' + (state.enabled ? ' checked' : '') + '> 启用' + esc(title) + '</label></div>'
+      + '<div class="cap-list">' + (rows || '<div class="cap-empty">暂无可选项</div>') + '</div>';
+  }
+  function rfCollectCap(body, prefix, key, items) {
+    var enabledEl = body.querySelector('#rfcap_' + prefix + '_' + key + '_enabled');
+    var enabled = enabledEl ? enabledEl.checked : true;
+    var disabled = {};
+    (items || []).forEach(function (it) {
+      var el = body.querySelector('#rfcap_' + prefix + '_' + key + '_' + it.name);
+      if (el && !el.checked) disabled[it.name] = true;
+    });
+    return { enabled: enabled, disabled: disabled };
+  }
+
+  // 可折叠分区：标题常驻（<summary> 始终可见），内容可收起，减少长表单滚动。
+  function rfSection(title, bodyHtml, open, key) {
+    return '<details class="rf-sec"' + (open ? ' open' : '') + (key ? ' data-rf-sec="' + key + '"' : '') + '>'
+      + '<summary class="rf-sec-h">' + esc(title) + '</summary>'
+      + '<div class="rf-sec-b">' + bodyHtml + '</div></details>';
+  }
+
+  // 组装节点表单（按分类，分区可折叠）。n：已有节点对象（ToJSON），可能为空。
+  // 录入方便性：默认只展开「基本信息 + 干活核心」，其余（运行参数/能力/客户端/反思/判定）收起，用户按需展开。
+  function rfNodeForm(n) {
+    n = n || {};
+    var ctl = window.rfWorkerCtl;
+    var schema = (ctl && ctl.getSchema()) || [];
+    var base = rfNodeBase();
+    var globalDefaults = (ctl && ctl.getValues()) || {};
+    var workerEffective = Object.assign({}, globalDefaults, base.config); // 员工有效完整 config
+    var nodeWorkCfg = (n.workConfig && typeof n.workConfig === 'object' && Object.keys(n.workConfig).length) ? n.workConfig : null;
+    var cfgValues = nodeWorkCfg ? nodeWorkCfg : workerEffective;
+    // 运行参数：按 group 聚合，渲染为 CONFIG_SCHEMA 分组。
+    var groups = {};
+    schema.forEach(function (f) { (groups[f.group] = groups[f.group] || []).push(f); });
+    var runParamHtml = '';
+    Object.keys(groups).forEach(function (g) {
+      runParamHtml += '<div class="cfg-group-title">' + esc(g) + '</div>' + rfCfgFieldsHtml(groups[g], cfgValues, 'work');
+    });
+    // 能力默认值：节点已存 workConfig 优先，否则员工 config。
+    var capCfg = nodeWorkCfg ? nodeWorkCfg : base.config;
+    var capTools = rfCapStateFromCfg(capCfg, 'tools');
+    var capSkills = rfCapStateFromCfg(capCfg, 'skills');
+    var capMcp = rfCapStateFromCfg(capCfg, 'mcp');
+    var t = n.type || 'middle';
+    var wmode = n.workMode || base.mode;
+    // 新建节点（无 id）：模型/配置默认从全局默认（员工基座）拷贝，用户只改需要的部分。
+    var isNew = !n.id;
+    var workModelInit = n.workModel || (isNew ? (base.model || {}) : null);
+    var reflectModelInit = n.reflectModel || (isNew ? (base.model || {}) : null);
+    var html = '';
+    var typeSel = '<div class="form-group"><label>节点类型</label><select id="rfNodeType" class="input">'
+      + '<option value="start"' + (t === 'start' ? ' selected' : '') + '>开始</option>'
+      + '<option value="middle"' + (t === 'middle' ? ' selected' : '') + '>中间</option>'
+      + '<option value="end"' + (t === 'end' ? ' selected' : '') + '>结束</option></select></div>';
+    var basicBody = typeSel
+      + cmField('rfNodeTask', '任务说明(taskDesc)', n.taskDesc || '')
+      + '<div class="form-group"><label><input type="checkbox" id="rfNodeReflect" ' + (n.enableReflect ? 'checked' : '') + '> 启用反思</label></div>';
+
+    var workCore = cmField('rfWorkRole', '角色(workRole)', n.workRole || '')
+      + '<div class="form-group"><label>系统提示词(workSystemPrompt)</label><textarea id="rfWorkPrompt" class="input" rows="2">' + esc(n.workSystemPrompt || '') + '</textarea></div>'
+      + '<div class="form-group"><label>模式(workMode)</label><select id="rfWorkMode" class="input">'
+        + '<option value="assistant"' + (wmode === 'assistant' ? ' selected' : '') + '>助理（直接干）</option>'
+        + '<option value="ask"' + (wmode === 'ask' ? ' selected' : '') + '>问答（只回答）</option>'
+        + '<option value="plan"' + (wmode === 'plan' ? ' selected' : '') + '>计划（先规划）</option>'
+        + '<option value="agent"' + (wmode === 'agent' ? ' selected' : '') + '>智能体模式</option></select></div>'
+      + rfModelFormHtml('work', '模型配置（覆盖员工模型，留空继承；新建默认拷贝全局配置）', workModelInit);
+
+    var capsHtml = rfCapSectionHtml('work', 'tools', '工具', S.catTools, capTools)
+      + rfCapSectionHtml('work', 'skills', '技能', S.catSkills, capSkills)
+      + rfCapSectionHtml('work', 'mcp', 'MCP', S.catMcp, capMcp);
+    var clientHtml = '<div class="form-group"><label>用户记忆(workUserMemory)</label><textarea id="rfWorkUserMem" class="input" rows="2">' + esc(n.workUserMemory || '') + '</textarea></div>'
+      + '<div class="form-group"><label>客户端配置(workClientConfig, JSON)</label><textarea id="rfWorkClientCfg" class="input" rows="2">' + esc(objToText(n.workClientConfig)) + '</textarea></div>'
+      + '<div class="form-group"><label>记忆配置(workMemoryConfig, JSON)</label><textarea id="rfWorkMemCfg" class="input" rows="2">' + esc(objToText(n.workMemoryConfig)) + '</textarea></div>';
+    var workExtra = rfSection('运行参数（CONFIG_SCHEMA，整体覆盖员工 config）', runParamHtml, false, 'run')
+      + rfSection('能力（tools · skills · mcp）', capsHtml, false, 'caps')
+      + rfSection('客户端配置与记忆', clientHtml, false, 'client');
+
+    var reflectBody = cmField('rfReflectRole', '反思角色(reflectRole)', n.reflectRole || '')
+      + '<div class="form-group"><label>反思提示词(reflectPrompt)</label><textarea id="rfReflectPrompt" class="input" rows="2">' + esc(n.reflectPrompt || '') + '</textarea></div>'
+      + rfModelFormHtml('reflect', '反思模型配置（留空继承；新建默认拷贝全局配置）', reflectModelInit);
+
+    var judgeBody = cmField('rfMaxReviews', '最大反思轮数(maxReviews)', (n.maxReviews || ''))
+      + cmField('rfPassScore', '通过分数线(passScore)', (n.passScore || ''))
+      + '<div class="form-group"><label>用尽动作(exhaustAction)</label><select id="rfExhaust" class="input">'
+        + '<option value="continue"' + (!n.exhaustAction || n.exhaustAction === 'continue' ? ' selected' : '') + '>continue（带病交付继续）</option>'
+        + '<option value="stop"' + (n.exhaustAction === 'stop' ? ' selected' : '') + '>stop（整图停止）</option></select></div>'
+      + cmField('rfBorrow', '借用员工ID(borrowWorkerId)', n.borrowWorkerId || '');
+
+    return rfSection('基本信息', basicBody, true, 'basic')
+      + rfSection('干活阶段配置（覆盖员工）', workCore, true, 'work')
+      + workExtra
+      + rfSection('反思阶段配置（仅启用反思时生效）', reflectBody, false, 'reflect')
+      + rfSection('判定与借用', judgeBody, false, 'judge');
+  }
+
   function rfReadNodeForm(body) {
-    function val(id) { var el = body.querySelector('#' + id); return el ? el.value : ''; }
+    function val(id) { var el = body.querySelector('#' + id); return el ? el.value.trim() : ''; }
     function chk(id) { var el = body.querySelector('#' + id); return el ? el.checked : false; }
     function jsonObj(id) {
-      var raw = val(id).trim(); if (!raw) return {};
+      var raw = val(id); if (!raw) return {};
       try { return JSON.parse(raw); } catch (e) { toast('[' + id + '] 不是合法 JSON', 'err'); return undefined; }
     }
     var type = val('rfNodeType');
     if (!type) { toast('请选择节点类型', 'warn'); return null; }
-    var workModel = jsonObj('rfWorkModel'); if (workModel === undefined) return null;
-    var reflectModel = jsonObj('rfReflectModel'); if (reflectModel === undefined) return null;
+    // 运行参数：全量收集（引擎以 workConfig 整体替换 worker.config）。
+    var ctl = window.rfWorkerCtl;
+    var schema = (ctl && ctl.getSchema()) || [];
+    var workConfig = rfCollectCfgFields(body, schema, 'work');
+    workConfig.tools = rfCapToCfg(rfCollectCap(body, 'work', 'tools', S.catTools));
+    workConfig.skills = rfCapToCfg(rfCollectCap(body, 'work', 'skills', S.catSkills));
+    workConfig.mcp = rfCapToCfg(rfCollectCap(body, 'work', 'mcp', S.catMcp));
+    var clientCfg = jsonObj('rfWorkClientCfg'); if (clientCfg === undefined) return null;
+    var memCfg = jsonObj('rfWorkMemCfg'); if (memCfg === undefined) return null;
     return {
       type: type,
       taskDesc: val('rfNodeTask'),
@@ -400,10 +617,14 @@
       workRole: val('rfWorkRole'),
       workSystemPrompt: val('rfWorkPrompt'),
       workMode: val('rfWorkMode'),
-      workModel: workModel,
+      workModel: rfCollectModel(body, 'work'),
+      workConfig: workConfig,
+      workUserMemory: val('rfWorkUserMem'),
+      workClientConfig: clientCfg,
+      workMemoryConfig: memCfg,
       reflectRole: val('rfReflectRole'),
       reflectPrompt: val('rfReflectPrompt'),
-      reflectModel: reflectModel,
+      reflectModel: rfCollectModel(body, 'reflect'),
       maxReviews: parseInt(val('rfMaxReviews'), 10) || 0,
       passScore: parseInt(val('rfPassScore'), 10) || 0,
       exhaustAction: val('rfExhaust'),
@@ -411,19 +632,43 @@
     };
   }
 
-  function rfOpenNodeModal(gid, n, onDone) {
-    var editing = !!n;
-    var m = rfMakeModal(editing ? '编辑节点' : '新建节点', rfNodeForm(n || {}), '保存');
-    m.saveBtn.addEventListener('click', function () {
-      var payload = rfReadNodeForm(m.body);
-      if (!payload) return;
-      var p = editing ? api('PUT', rfG(gid) + '/nodes/' + encodeURIComponent(n.id), payload)
-        : api('POST', rfG(gid) + '/nodes', payload);
-      p.then(function () {
-        m.close();
-        if (onDone) onDone(); else loadReflections().catch(function () {});
-      }).catch(function (e) { toast((e && e.message) || '保存失败', 'err'); });
-    });
+  function rfOpenNodeModal(gid, n, onDone, dropPos) {
+    var editing = !!(n && n.id);
+    var ensure = (window.rfWorkerCtl && window.rfWorkerCtl.ensureCaps) ? window.rfWorkerCtl.ensureCaps() : Promise.resolve();
+    ensure.then(function () {
+      var m = rfMakeModal(editing ? '编辑节点' : '新建节点', rfNodeForm(n || {}), '保存');
+      // 录入方便性：打开即聚焦「任务说明」，拖拽建节点时可立即输入。
+      setTimeout(function () { var el = m.body.querySelector('#rfNodeTask'); if (el) el.focus(); }, 30);
+      // 回车快捷保存（单行输入/下拉；多行 textarea 与勾选框不拦截，保留原生行为）。
+      m.body.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          var t = e.target;
+          if (t && ((t.tagName === 'INPUT' && t.type === 'text') || t.tagName === 'SELECT')) {
+            e.preventDefault();
+            if (m.saveBtn) m.saveBtn.click();
+          }
+        }
+      });
+      // 勾选「启用反思」时自动展开反思段，减少手动展开步骤。
+      var reflChk = m.body.querySelector('#rfNodeReflect');
+      if (reflChk) reflChk.addEventListener('change', function () {
+        if (reflChk.checked) { var s = m.body.querySelector('[data-rf-sec="reflect"]'); if (s) s.open = true; }
+      });
+      m.saveBtn.addEventListener('click', function () {
+        var payload = rfReadNodeForm(m.body);
+        if (!payload) return;
+        if (dropPos) {
+          if (dropPos.posX != null) payload.posX = dropPos.posX;
+          if (dropPos.posY != null) payload.posY = dropPos.posY;
+        }
+        var p = editing ? api('PUT', rfG(gid) + '/nodes/' + encodeURIComponent(n.id), payload)
+          : api('POST', rfG(gid) + '/nodes', payload);
+        p.then(function () {
+          m.close();
+          if (onDone) onDone(); else loadReflections().catch(function () {});
+        }).catch(function (e) { toast((e && e.message) || '保存失败', 'err'); });
+      });
+    }).catch(function () { toast('加载能力清单失败', 'err'); });
   }
 
   function rfDelNode(gid, nid) {
@@ -490,6 +735,13 @@
       + '</div>'
       + (running ? '<div class="rf-cv-readonly">⚠ 运行中：只读，结构不可编辑（可平移 / 缩放 / 查看）</div>' : '')
       + '<div class="rf-cv-body" data-cv="pane-canvas">'
+      + '  <div class="rf-cv-palette">'
+      + '    <div class="rf-cv-palette-title">节点工具栏</div>'
+      + '    <div class="rf-cv-palette-sub">拖拽到画布建节点</div>'
+      + '    <div class="rf-cv-pal-item rf-start" draggable="true" data-nodetype="start"><span class="rf-badge rf-b-start">开始</span></div>'
+      + '    <div class="rf-cv-pal-item rf-middle" draggable="true" data-nodetype="middle"><span class="rf-badge rf-b-middle">中间</span></div>'
+      + '    <div class="rf-cv-pal-item rf-end" draggable="true" data-nodetype="end"><span class="rf-badge rf-b-end">结束</span></div>'
+      + '  </div>'
       + '  <div class="rf-cv-viewport" data-cv="viewport">'
       + '    <div class="rf-cv-world" data-cv="world">'
       + '      <svg class="rf-cv-edges" data-cv="edges" width="8000" height="8000"></svg>'
@@ -534,6 +786,10 @@
 
     function applyTransform() {
       world.style.transform = 'translate(' + cv.tx + 'px,' + cv.ty + 'px) scale(' + cv.scale + ')';
+      // 网格随画布平移/缩放：细线 20px（=RF_CV_GRID 吸附距）、粗线每 100px
+      var s = cv.scale, minor = 20 * s, major = 100 * s;
+      viewport.style.backgroundPosition = cv.tx + 'px ' + cv.ty + 'px';
+      viewport.style.backgroundSize = major + 'px ' + major + 'px,' + major + 'px ' + major + 'px,' + minor + 'px ' + minor + 'px,' + minor + 'px ' + minor + 'px, auto';
       var pct = Math.round(cv.scale * 100);
       var z = m.body.querySelector('[data-cv="zoomlabel"]'); if (z) z.textContent = pct + '%';
       var grid = m.body.querySelector('[data-cv="grid"]'); if (grid) grid.textContent = '缩放 ' + pct + '%';
@@ -825,6 +1081,29 @@
       else if (act === 'new-edge') rfOpenEdgeModal(cv.g, reloadCanvas);
       else if (act === 'group') groupSelected();
       else if (act === 'del') deleteSelected();
+    });
+    // 工具栏拖拽建节点：从调色板拖节点类型到画布视口，落到光标处并打开分类表单（模型/配置默认拷贝全局）。
+    m.body.querySelectorAll('.rf-cv-pal-item').forEach(function (item) {
+      item.addEventListener('dragstart', function (e) {
+        e.dataTransfer.setData('text/plain', item.getAttribute('data-nodetype'));
+        e.dataTransfer.effectAllowed = 'copy';
+      });
+    });
+    viewport.addEventListener('dragover', function (e) {
+      if (running) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+      viewport.classList.add('rf-dropping');
+    });
+    viewport.addEventListener('dragleave', function () { viewport.classList.remove('rf-dropping'); });
+    viewport.addEventListener('drop', function (e) {
+      viewport.classList.remove('rf-dropping');
+      if (running) return;
+      e.preventDefault();
+      var type = e.dataTransfer.getData('text/plain');
+      if (!type || (type !== 'start' && type !== 'middle' && type !== 'end')) return;
+      var wx = screenToWorldX(e.clientX), wy = screenToWorldY(e.clientY);
+      var posX = snap(wx - RF_CV_W / 2), posY = snap(wy - RF_CV_H / 2);
+      rfOpenNodeModal(cv.g.id, { type: type }, reloadCanvas, { posX: posX, posY: posY });
     });
     side.addEventListener('click', function (e) {
       var t = e.target.closest('[data-cv]'); if (!t) return;

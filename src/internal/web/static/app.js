@@ -8850,5 +8850,14 @@
     window.cmField = cmField;
     window.API_WORKER = API_WORKER;
     window.selectWorker = selectWorker;
+    // 反思节点表单复用 worker 编辑器的分类配置（CONFIG_SCHEMA）/ 能力目录 / 分组标签。
+    // 用 getter 暴露实时引用（CONFIG_SCHEMA 会被后端 schema 重新赋值，直接拷贝会失效），
+    // 避免反思节点表单与 worker 弹窗共用全局 id 导致的冲突，同时拿到最新 schema。
+    window.rfWorkerCtl = {
+      getSchema: function () { return CONFIG_SCHEMA; },
+      getValues: function () { return CONFIG_VALUES; },
+      ensureCaps: ensureCapCatalogs,
+      groupLabels: GROUP_LABELS
+    };
   }
 })();
