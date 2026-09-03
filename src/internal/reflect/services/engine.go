@@ -262,29 +262,33 @@ func (e *Engine) runGraph(run *dao.Run, plan *runPlan) {
 	startTime := time.Now()
 	abort := ""
 	lastEndOutput := ""
+	// exhaustNode E5「用尽即停」时记录是哪一站用尽（R-36/A-37），供摘要如实标注。
+	exhaustNode := ""
 	branchCounter := 0
 
 	// 多开始节点：主分支若指定了聊天会话则跑在该会话上（R-71），其余分支各自独立会话。
+	// 队列按「先进先出」消费（R-30/R-4）：开始节点按节点顺序逐个启动，分叉的分支按
+	// 连线序号 seq 升序逐个跑。此处不可用栈（后进先出）——那会让开始节点与分支全部
+	// 逆序执行，并使 R-32「取最后跑完的结束节点」取到错误的分支。
 	type task struct {
 		nodeID        string
 		sessionID     string
 		branchIndex   int
 		currentAnswer string // 本节点开工前「当前答案」，修订节点的输入与透传值
 	}
-	var stack []task
+	queue := make([]task, 0, 8)
 	starts := startNodes(model)
 	for i, sn := range starts {
 		sid := plan.chatSessionID
 		if sid == "" || i > 0 {
 			sid = e.newSession(graph.WorkerID)
 		}
-		stack = append(stack, task{nodeID: sn.ID, sessionID: sid, branchIndex: branchCounter, currentAnswer: ""})
+		queue = append(queue, task{nodeID: sn.ID, sessionID: sid, branchIndex: branchCounter, currentAnswer: ""})
 		branchCounter++
 	}
 
-	for len(stack) > 0 {
-		t := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
+	for head := 0; head < len(queue); head++ {
+		t := queue[head]
 
 		if r := e.mustAbort(cancelCh, &calls, startTime); r != "" {
 			abort = r
@@ -303,7 +307,10 @@ func (e *Engine) runGraph(run *dao.Run, plan *runPlan) {
 			lastEndOutput = answer
 		}
 		if finish == "exhausted" && node.ExhaustAction == "stop" {
+			// E5（R-36/A-37）：用尽即停是策略选择，不是故障。产物与记录照常保留，
+			// 但必须标出是哪一站用尽，否则摘要只会显示「已终止（）」。
 			abort = dao.GraphStatusExhausted
+			exhaustNode = nodeLabel(node)
 			break
 		}
 		// 推进下游（按连线序号串行；分叉各起副本，R-41）。下游承接本节点产出 / 透传的答案。
@@ -316,11 +323,19 @@ func (e *Engine) runGraph(run *dao.Run, plan *runPlan) {
 				childBranch = branchCounter
 				branchCounter++
 			}
-			stack = append(stack, task{nodeID: ed.ToNode, sessionID: childSession, branchIndex: childBranch, currentAnswer: answer})
+			queue = append(queue, task{nodeID: ed.ToNode, sessionID: childSession, branchIndex: childBranch, currentAnswer: answer})
 		}
 	}
 
-	e.finalizeRun(run, graph, abort, lastEndOutput)
+	e.finalizeRun(run, graph, abort, lastEndOutput, exhaustNode)
+}
+
+// nodeLabel 节点的人可读标识：优先任务说明（GV-9 要求必填），缺省退回节点 ID。
+func nodeLabel(n *dao.Node) string {
+	if n.TaskDesc != "" {
+		return n.TaskDesc
+	}
+	return n.ID
 }
 
 // executeNode 跑单个节点：干活 →（反思 → 改 → 再审视）→ 通过/带病交付/跳过/出错。
@@ -830,8 +845,20 @@ func (e *Engine) ExecuteForChat(workerID, chatSessionID, task string, cancelCh c
 	}
 	// 接管取消信道：聊天停止时由调用方关闭 cancelCh（R-65）。
 	plan.cancelCh = cancelCh
+	e.takeOverCancel(run.ID, cancelCh)
 	e.runGraph(run, plan)
 	return run, true, nil
+}
+
+// takeOverCancel 把某运行当前生效的取消信道换成调用方提供的那个，并同步 runID 注册。
+//
+// beginRun 会为每次运行建一条内部信道并登记到 e.cancel；若后续（如聊天挂载）换成外部
+// 信道却不更新登记，Cancel(runID) 关掉的会是那条已经没人监听的内部信道 —— 表现为
+// 「叫停没反应」。因此换信道必须一并换登记（R-35）。
+func (e *Engine) takeOverCancel(runID string, ch chan struct{}) {
+	e.mu.Lock()
+	e.cancel[runID] = ch
+	e.mu.Unlock()
 }
 
 // RunSummary 运行产出摘要（R-62/R-66）：供聊天回复折叠展示与兜底文案使用。
@@ -929,7 +956,7 @@ func (e *Engine) updateGraphStatus(graph *dao.Graph, status, lastRun string) {
 }
 
 // finalizeRun 收尾：写最终状态、聚合五类标记、更新图状态、淘汰旧记录（R-70/P-9）。
-func (e *Engine) finalizeRun(run *dao.Run, graph *dao.Graph, abort string, lastEndOutput string) {
+func (e *Engine) finalizeRun(run *dao.Run, graph *dao.Graph, abort string, lastEndOutput string, exhaustNode string) {
 	switch abort {
 	case dao.GraphStatusError:
 		run.Status = dao.GraphStatusError
@@ -939,8 +966,12 @@ func (e *Engine) finalizeRun(run *dao.Run, graph *dao.Graph, abort string, lastE
 		run.Status = dao.GraphStatusLimit
 		run.MarkerLimit = true
 	case dao.GraphStatusExhausted:
+		// E5：用尽停止 ≠ 出错停止（A-37）。产物与记录保留，仅标注用尽站点。
 		run.Status = dao.GraphStatusExhausted
 		run.MarkerBad = true
+		if exhaustNode != "" {
+			run.ErrorMsg = "用尽站点：" + exhaustNode
+		}
 	default:
 		run.Status = dao.GraphStatusDone
 	}

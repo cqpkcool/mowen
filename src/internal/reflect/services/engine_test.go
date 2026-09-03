@@ -117,6 +117,255 @@ func (e *testEnv) mkEdge(t *testing.T, gid, from, to string) {
 	}
 }
 
+// mkEdgeSeq 建一条带显式序号的连线（R-4：连线序号决定分支的执行顺序）。
+func (e *testEnv) mkEdgeSeq(t *testing.T, gid, from, to string, seq int) {
+	ed := &reflectdao.Edge{GraphID: gid, FromNode: from, ToNode: to, Seq: seq}
+	if _, err := e.edges.Create(ed); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ----------------------------------------------------------- v6 规则回归（R-25/R-30/R-22/A-36/E5）
+
+func boolPtr(b bool) *bool { return &b }
+
+// R-25 判定用语 v6：结论为「够好 / 不够好」，且按第一行取结论。
+// judgePrompt 要求编号三段式输出，结论行与分数行不得被误当成「待改进点」——
+// 因为 R-25 以「有没有具体待改进点」为准，误收会把每一轮都裁成不够好。
+func TestParseJudgmentV6Vocabulary(t *testing.T) {
+	cases := []struct {
+		name    string
+		text    string
+		wantOK  bool
+		wantSay *bool // 模型声称的结论
+		wantRes bool  // Resolve() 冲突裁决后的最终结果
+		wantIss int
+	}{
+		{"结论够好", "够好\n分数：95", true, boolPtr(true), true, 0},
+		{"结论不够好有改进点", "不够好\n- 少了边界处理\n分数：60", true, boolPtr(false), false, 1},
+		{"三段式够好", "1. 结论：够好\n2. 待改进点：无\n3. 分数：95", true, boolPtr(true), true, 0},
+		{"三段式不够好", "1. 结论：不够好\n2. 待改进点：\n- 逻辑漏洞\n- 遗漏分支\n3. 分数：55", true, boolPtr(false), false, 2},
+		{"冲突-够好但有改进点", "够好\n- 还有小瑕疵", true, boolPtr(true), false, 1},
+		{"冲突-不够好但无改进点", "不够好\n分数：40", true, boolPtr(false), true, 0},
+		{"无法解析", "输出格式异常，没有结论", false, nil, false, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			j := ParseJudgment(c.text, 3)
+			if j.OK != c.wantOK {
+				t.Fatalf("OK 期望 %v 实际 %v（text=%q）", c.wantOK, j.OK, c.text)
+			}
+			if c.wantSay != nil {
+				if j.StatedPass == nil || *j.StatedPass != *c.wantSay {
+					t.Fatalf("声称结论不符（text=%q）: %+v", c.text, j.StatedPass)
+				}
+			}
+			if got := j.Resolve(); got != c.wantRes {
+				t.Fatalf("R-25 裁决期望 %v 实际 %v（text=%q issues=%v）", c.wantRes, got, c.text, j.Issues)
+			}
+			if len(j.Issues) != c.wantIss {
+				t.Fatalf("待改进点条数期望 %d 实际 %d（text=%q issues=%v）", c.wantIss, len(j.Issues), c.text, j.Issues)
+			}
+		})
+	}
+}
+
+// R-4/R-30/R-32：分叉的分支按连线序号升序串行执行，聊天回复取「最后跑完」的结束节点。
+func TestBranchOrderBySeq(t *testing.T) {
+	env := setup(t)
+	defer env.cleanup()
+	var order []string
+	env.fa.reflectFn = func(req *agentsvc.AgentRequest, call int) string { return "够好" }
+	env.fa.workFn = func(req *agentsvc.AgentRequest) string {
+		switch {
+		case strings.Contains(req.UserText, "END1"):
+			order = append(order, "E1")
+			return "out-END1"
+		case strings.Contains(req.UserText, "END2"):
+			order = append(order, "E2")
+			return "out-END2"
+		}
+		return "V0"
+	}
+
+	g := env.mkGraph(t, reflectdao.GraphModeStrict)
+	s := env.mkNode(t, g.ID, reflectdao.NodeTypeStart, "START", false, "")
+	m := env.mkNode(t, g.ID, reflectdao.NodeTypeMiddle, "MIDDLE", false, "")
+	e1 := env.mkNode(t, g.ID, reflectdao.NodeTypeEnd, "END1", true, "checker")
+	e2 := env.mkNode(t, g.ID, reflectdao.NodeTypeEnd, "END2", true, "checker")
+	env.mkEdge(t, g.ID, s.ID, m.ID)
+	env.mkEdgeSeq(t, g.ID, m.ID, e1.ID, 1)
+	env.mkEdgeSeq(t, g.ID, m.ID, e2.ID, 2)
+
+	run, err := env.eng.Execute(ExecuteOptions{WorkerID: env.workerID, GraphID: g.ID, Task: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != reflectdao.GraphStatusDone {
+		t.Fatalf("期望 done，实际 %s", run.Status)
+	}
+	if len(order) != 2 || order[0] != "E1" || order[1] != "E2" {
+		t.Fatalf("分支应按连线序号升序执行，期望 [E1 E2] 实际 %v", order)
+	}
+	if run.LastOutput != "out-END2" {
+		t.Fatalf("R-32 应取最后跑完的结束节点输出，期望 out-END2 实际 %q", run.LastOutput)
+	}
+}
+
+// R-22/A-5：N=3 的最坏路径为「v0→修订①→判定不够好→修订②→判定不够好→修订③→带病交付」，
+// 即修订 3 轮、判定 3 次，初稿只产 1 次。
+func TestMaxRevisionRoundsA5(t *testing.T) {
+	env := setup(t)
+	defer env.cleanup()
+	reviseCalls, judgeCalls := 0, 0
+	env.fa.reflectFn = func(req *agentsvc.AgentRequest, call int) string {
+		judgeCalls++
+		return "不够好\n- 一直有问题"
+	}
+	env.fa.workFn = func(req *agentsvc.AgentRequest) string {
+		if strings.Contains(req.UserText, "MIDDLE") {
+			reviseCalls++
+			return "revised-" + itoa(reviseCalls)
+		}
+		return "V0" // 开始节点产出初稿
+	}
+
+	g := env.mkGraph(t, reflectdao.GraphModeStrict)
+	s := env.mkNode(t, g.ID, reflectdao.NodeTypeStart, "START", false, "")
+	m := env.mkNode(t, g.ID, reflectdao.NodeTypeMiddle, "MIDDLE", true, "reflector")
+	m.MaxReviews = 3
+	if _, err := env.nodes.Update(m); err != nil {
+		t.Fatal(err)
+	}
+	en := env.mkNode(t, g.ID, reflectdao.NodeTypeEnd, "END", false, "")
+	env.mkEdge(t, g.ID, s.ID, m.ID)
+	env.mkEdge(t, g.ID, m.ID, en.ID)
+
+	run, err := env.eng.Execute(ExecuteOptions{WorkerID: env.workerID, GraphID: g.ID, Task: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reviseCalls != 3 {
+		t.Fatalf("A-5 应修订 3 轮，实际 %d", reviseCalls)
+	}
+	if judgeCalls != 3 {
+		t.Fatalf("A-5 每轮修订后判定一次，应判定 3 次，实际 %d", judgeCalls)
+	}
+	if run.Status != reflectdao.GraphStatusDone {
+		t.Fatalf("用尽不算失败（X-2），应 done，实际 %s", run.Status)
+	}
+	if !run.MarkerBad {
+		t.Fatal("用尽应打带病交付标记")
+	}
+	nrs, _ := env.nodeRuns.ListByRun(run.ID)
+	for _, nr := range nrs {
+		if nr.NodeID == m.ID {
+			if nr.Status != reflectdao.NodeRunExhausted {
+				t.Fatalf("中间节点应 exhausted，实际 %s", nr.Status)
+			}
+			if nr.Round != 3 {
+				t.Fatalf("中间节点应停在第 3 轮，实际 %d", nr.Round)
+			}
+			if nr.Output != "revised-3" {
+				t.Fatalf("带病交付应带上最后一轮的修订结果，实际 %q", nr.Output)
+			}
+		}
+	}
+}
+
+// A-36：节点配为「不反思」时不修订、不切换人设，当前答案原样传下游，且不产生带病标记。
+func TestNoReflectPassThroughA36(t *testing.T) {
+	env := setup(t)
+	defer env.cleanup()
+	agentCalls := 0
+	env.fa.workFn = func(req *agentsvc.AgentRequest) string {
+		agentCalls++
+		return "V0"
+	}
+
+	g := env.mkGraph(t, reflectdao.GraphModeStrict)
+	s := env.mkNode(t, g.ID, reflectdao.NodeTypeStart, "START", false, "")
+	m := env.mkNode(t, g.ID, reflectdao.NodeTypeMiddle, "MIDDLE", false, "")
+	en := env.mkNode(t, g.ID, reflectdao.NodeTypeEnd, "END", false, "")
+	env.mkEdge(t, g.ID, s.ID, m.ID)
+	env.mkEdge(t, g.ID, m.ID, en.ID)
+
+	run, err := env.eng.Execute(ExecuteOptions{WorkerID: env.workerID, GraphID: g.ID, Task: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agentCalls != 1 {
+		t.Fatalf("不反思节点不应发起模型调用（仅开始节点产初稿 1 次），实际 %d", agentCalls)
+	}
+	if run.LastOutput != "V0" {
+		t.Fatalf("答案应原样透传到结束节点，期望 V0 实际 %q", run.LastOutput)
+	}
+	if run.MarkerBad {
+		t.Fatal("不反思节点不应产生带病标记")
+	}
+	nrs, _ := env.nodeRuns.ListByRun(run.ID)
+	if len(nrs) != 3 {
+		t.Fatalf("应留下 3 个节点运行记录，实际 %d", len(nrs))
+	}
+	for _, nr := range nrs {
+		if nr.Status != reflectdao.NodeRunPassed {
+			t.Fatalf("节点 %s 应 passed，实际 %s", nr.NodeID, nr.Status)
+		}
+		if nr.Output != "V0" {
+			t.Fatalf("节点 %s 应透传 V0，实际 %q", nr.NodeID, nr.Output)
+		}
+	}
+}
+
+// R-36/E5/A-37：节点反思用尽且配为「整图停止并报错」→ 整图用尽停止，
+// 产物与记录保留，并标出是哪一站用尽（不是故障，与出错停止区分）。
+func TestExhaustStopRecordsStationE5(t *testing.T) {
+	env := setup(t)
+	defer env.cleanup()
+	env.fa.reflectFn = func(req *agentsvc.AgentRequest, call int) string { return "不够好\n- 一直有问题" }
+
+	g := env.mkGraph(t, reflectdao.GraphModeStrict)
+	s := env.mkNode(t, g.ID, reflectdao.NodeTypeStart, "START", false, "")
+	m := env.mkNode(t, g.ID, reflectdao.NodeTypeMiddle, "MIDDLE-关键审查", true, "reflector")
+	m.MaxReviews = 1
+	m.ExhaustAction = "stop" // P-7 可选例外：用尽即停
+	if _, err := env.nodes.Update(m); err != nil {
+		t.Fatal(err)
+	}
+	en := env.mkNode(t, g.ID, reflectdao.NodeTypeEnd, "END", false, "")
+	env.mkEdge(t, g.ID, s.ID, m.ID)
+	env.mkEdge(t, g.ID, m.ID, en.ID)
+
+	run, err := env.eng.Execute(ExecuteOptions{WorkerID: env.workerID, GraphID: g.ID, Task: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != reflectdao.GraphStatusExhausted {
+		t.Fatalf("应整图用尽停止，实际 %s", run.Status)
+	}
+	if run.Status == reflectdao.GraphStatusError {
+		t.Fatal("用尽停止 ≠ 出错停止（A-37）")
+	}
+	if !contains(run.ErrorMsg, "MIDDLE-关键审查") {
+		t.Fatalf("应标出是哪一站用尽，实际 ErrorMsg=%q", run.ErrorMsg)
+	}
+	// 用尽站点之后的下游节点不再执行。
+	nrs, _ := env.nodeRuns.ListByRun(run.ID)
+	for _, nr := range nrs {
+		if nr.NodeID == en.ID {
+			t.Fatal("用尽即停后不应再执行下游结束节点")
+		}
+	}
+	// 摘要（R-62）应能说出用尽站点。
+	sm, err := env.eng.Summarize(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(sm.Summary, "用尽") {
+		t.Fatalf("摘要应如实说明用尽，实际 %q", sm.Summary)
+	}
+}
+
 // ----------------------------------------------------------- 用例
 
 // 线性两节点（均不反思）→ 一次过，运行 done。

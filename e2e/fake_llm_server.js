@@ -165,24 +165,33 @@ function reflectSkipJSON(payload) {
   });
 }
 
-// 反思节点运行期的「判定调用」识别：反思提示词 reflectionPrompt 的 user 文本固定含
-// 「不通过」」（来自 '明确写「通过」或「不通过」'），而普通干活/任务文本不含该串。
-// 据此把反思判定调用从通用 worker 路径里挑出来，单独回合法 judgment（否则返回的任务文本
-// 没有 VERDICT/通过 字样 → ParseJudgment 失败 → 整图按 E2 中止）。
+// 反思节点运行期的「判定调用」识别。
+//
+// v6 起判定提示词以「【判定】」开头（engine.go 的 judgeMarker），这是跨版本最稳定的锚点；
+// 旧判定提示词的措辞是 '明确写「通过」或「不通过」'，这里一并兼容。
+// 若不识别，返回的只是普通任务文本而非合法 judgment → ParseJudgment 失败 → 整图按 E2 中止。
 function isReflectionCall(payload) {
   const msgs = Array.isArray(payload.messages) ? payload.messages : [];
   for (const m of msgs) {
     if (m && m.role === 'user' && typeof m.content === 'string') {
+      if (m.content.indexOf('【判定】') >= 0) return true;
       if (m.content.indexOf('不通过」') >= 0) return true;
     }
   }
   return false;
 }
 
-// 反思判定调用返回：含「通过」但不含「不通过」（"不通过" 是 "通过" 子串会判 fail），
-// 且无子弹头问题项 → ParseJudgment 得 StatedPass=true、Issues 空 → Resolve()=true（通过）。
+// 反思判定调用的返回。v6 判定用语为「够好 / 不够好」（R-25），旧用语「通过」仍被兼容。
+//
+// 注意：结论必须写在第一行（judgePrompt 要求），且不要带子弹头条目——R-25 以
+// 「有没有具体待改进点」为准，带了条目即使结论是「够好」也会被裁成不够好。
+// REFLECT_JUDGMENT=FAIL 可脚本化返回「不够好 + 待改进点」，用于验证
+// 「修订 → 判定不够好 → 再修订 → 轮次用尽 → 带病交付」这条路径。
 function reflectJudgment() {
-  return '通过\n本节点审视达标，无遗留问题。';
+  if (process.env.REFLECT_JUDGMENT === 'FAIL') {
+    return '不够好\n- 边界情况未覆盖：缺少异常分支处理\n- 表达不够精炼：存在重复表述\n分数：55';
+  }
+  return '够好\n本轮修订已达预期，无待改进点。\n分数：92';
 }
 
 // CORS：前端「▶ 测试本次请求」弹窗由浏览器直连本端点（跨端口 = 跨域），
