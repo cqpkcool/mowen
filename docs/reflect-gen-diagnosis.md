@@ -18,10 +18,11 @@
 
 `engine.go` 原 `phaseWorker(base, node, reflect=false)` 分支会用节点的
 `WorkRole / WorkSystemPrompt / WorkMode / WorkUserMemory / WorkClientConfig /
-WorkMemoryConfig / WorkConfig / WorkModel` 整体改写 worker 副本。
+WorkMemoryConfigJSON / WorkConfigJSON / WorkModel` 整体改写 worker 副本。
 
-这直接违背 v5 概念模型与 R-12 红线（不引入第二执行体）：**节点不该配干活参数，
-干活由聊天进入的 worker 自带配置决定**。第八轮只删了前端表单，执行层仍残留生效逻辑。
+这直接违背 v5 概念模型与 R-12/R-13（节点只切换 worker 配置、且切换用于审视阶段）：
+**节点不该在干活阶段改写 worker 配置，干活由聊天进入的 worker 自带配置决定**。
+第八轮只删了前端表单，执行层仍残留生效逻辑。
 
 ### P2：占位例句与标签语义错位（用户直接指出的问题）
 
