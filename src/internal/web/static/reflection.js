@@ -510,60 +510,27 @@
     return { enabled: enabled, disabled: disabled };
   }
 
-  // 组装节点表单（左侧分类导航 + 右侧表单，布局对齐 worker 编辑器）。n：已有节点对象（ToJSON），可能为空。
-  // 新建节点：模型/配置默认从员工基座拷贝，用户只改需要的部分。
+  // 组装节点表单（左侧分类导航 + 右侧表单）。n：已有节点对象（ToJSON），可能为空。
+  // 节点只配思考/审视，不配干活。干活由聊天进入的 worker 自带配置决定。
   function rfNodeForm(n) {
     n = n || {};
-    var ctl = window.rfWorkerCtl;
-    var schema = (ctl && ctl.getSchema()) || [];
     var base = rfNodeBase();
-    var globalDefaults = (ctl && ctl.getValues()) || {};
-    var workerEffective = Object.assign({}, globalDefaults, base.config); // 员工有效完整 config
-    var nodeWorkCfg = (n.workConfig && typeof n.workConfig === 'object' && Object.keys(n.workConfig).length) ? n.workConfig : null;
-    var cfgValues = nodeWorkCfg ? nodeWorkCfg : workerEffective;
-    // 运行参数：按 group 聚合，渲染为 CONFIG_SCHEMA 分组。
-    var groups = {};
-    schema.forEach(function (f) { (groups[f.group] = groups[f.group] || []).push(f); });
-    var runParamHtml = '';
-    Object.keys(groups).forEach(function (g) {
-      runParamHtml += '<div class="cfg-group-title">' + esc(g) + '</div>' + rfCfgFieldsHtml(groups[g], cfgValues, 'work');
-    });
-    // 能力默认值：节点已存 workConfig 优先，否则员工 config。
-    var capCfg = nodeWorkCfg ? nodeWorkCfg : base.config;
-    var capTools = rfCapStateFromCfg(capCfg, 'tools');
-    var capSkills = rfCapStateFromCfg(capCfg, 'skills');
-    var capMcp = rfCapStateFromCfg(capCfg, 'mcp');
     var t = n.type || 'middle';
-    var wmode = n.workMode || base.mode;
-    // 新建节点（无 id）：模型/配置默认从全局默认（员工基座）拷贝，用户只改需要的部分。
+    // 新建节点（无 id）：反思模型默认从全局默认（员工基座）拷贝。
     var isNew = !n.id;
-    var workModelInit = n.workModel || (isNew ? (base.model || {}) : null);
     var reflectModelInit = n.reflectModel || (isNew ? (base.model || {}) : null);
     var html = '';
+    // 节点类型：入口(开始)/审视(中间)/收尾(结束) —— 强调是思考路径上的检查点，不是工作流工序。
     var typeSel = '<div class="form-group"><label>节点类型</label><select id="rfNodeType" class="input">'
-      + '<option value="start"' + (t === 'start' ? ' selected' : '') + '>开始</option>'
-      + '<option value="middle"' + (t === 'middle' ? ' selected' : '') + '>中间</option>'
-      + '<option value="end"' + (t === 'end' ? ' selected' : '') + '>结束</option></select></div>';
+      + '<option value="start"' + (t === 'start' ? ' selected' : '') + '>入口</option>'
+      + '<option value="middle"' + (t === 'middle' ? ' selected' : '') + '>审视</option>'
+      + '<option value="end"' + (t === 'end' ? ' selected' : '') + '>收尾</option></select></div>';
+    // 基本信息只保留：节点类型 + 审视说明（不是"任务说明"——节点不布置任务，只说明盯什么）
     var basicBody = typeSel
-      + cmField('rfNodeTask', '任务说明(taskDesc)', n.taskDesc || '')
+      + cmField('rfNodeTask', '审视说明(taskDesc)', n.taskDesc || '')
       + '<div class="form-group"><label><input type="checkbox" id="rfNodeReflect" ' + (n.enableReflect ? 'checked' : '') + '> 启用反思</label></div>';
 
-    var workCore = cmField('rfWorkRole', '角色(workRole)', n.workRole || '')
-      + '<div class="form-group"><label>系统提示词(workSystemPrompt)</label><textarea id="rfWorkPrompt" class="input" rows="2">' + esc(n.workSystemPrompt || '') + '</textarea></div>'
-      + '<div class="form-group"><label>模式(workMode)</label><select id="rfWorkMode" class="input">'
-        + '<option value="assistant"' + (wmode === 'assistant' ? ' selected' : '') + '>助理（直接干）</option>'
-        + '<option value="ask"' + (wmode === 'ask' ? ' selected' : '') + '>问答（只回答）</option>'
-        + '<option value="plan"' + (wmode === 'plan' ? ' selected' : '') + '>计划（先规划）</option>'
-        + '<option value="agent"' + (wmode === 'agent' ? ' selected' : '') + '>智能体模式</option></select></div>'
-      + rfModelFormHtml('work', '模型配置（覆盖员工模型，留空继承；新建默认拷贝全局配置）', workModelInit);
-
-    var capsHtml = rfCapSectionHtml('work', 'tools', '工具', S.catTools, capTools)
-      + rfCapSectionHtml('work', 'skills', '技能', S.catSkills, capSkills)
-      + rfCapSectionHtml('work', 'mcp', 'MCP', S.catMcp, capMcp);
-    var clientHtml = '<div class="form-group"><label>用户记忆(workUserMemory)</label><textarea id="rfWorkUserMem" class="input" rows="2">' + esc(n.workUserMemory || '') + '</textarea></div>'
-      + '<div class="form-group"><label>客户端配置(workClientConfig, JSON)</label><textarea id="rfWorkClientCfg" class="input" rows="2">' + esc(objToText(n.workClientConfig)) + '</textarea></div>'
-      + '<div class="form-group"><label>记忆配置(workMemoryConfig, JSON)</label><textarea id="rfWorkMemCfg" class="input" rows="2">' + esc(objToText(n.workMemoryConfig)) + '</textarea></div>';
-
+    // 思考阶段配置（原"反思阶段配置"）：节点唯一的核心配置 —— 告诉 worker 在这个思考点切换什么角色/提示词/模型来审视
     var reflectBody = cmField('rfReflectRole', '反思角色(reflectRole)', n.reflectRole || '')
       + '<div class="form-group"><label>反思提示词(reflectPrompt)</label><textarea id="rfReflectPrompt" class="input" rows="2">' + esc(n.reflectPrompt || '') + '</textarea></div>'
       + rfModelFormHtml('reflect', '反思模型配置（留空继承；新建默认拷贝全局配置）', reflectModelInit);
@@ -575,15 +542,10 @@
         + '<option value="stop"' + (n.exhaustAction === 'stop' ? ' selected' : '') + '>stop（整图停止）</option></select></div>'
       + cmField('rfBorrow', '借用员工ID(borrowWorkerId)', n.borrowWorkerId || '');
 
-    // 左侧分类 + 右侧表单（与 worker 编辑器同一套 wm-cats/wm-pane 布局）：
-    // 每类一个 pane，一次只显示一个，替代旧的 <details> 折叠分区。
+    // 节点只配思考/审视，不配干活。干活由聊天进入的 worker 自带配置决定。
     var cats = [
       { key: 'basic', label: '基本信息', html: basicBody },
-      { key: 'work', label: '干活阶段配置', html: workCore },
-      { key: 'run', label: '运行参数', html: runParamHtml },
-      { key: 'caps', label: '能力', html: capsHtml },
-      { key: 'client', label: '客户端与记忆', html: clientHtml },
-      { key: 'reflect', label: '反思阶段配置', html: reflectBody },
+      { key: 'reflect', label: '思考阶段配置', html: reflectBody },
       { key: 'judge', label: '判定与借用', html: judgeBody }
     ];
     var nav = '<nav class="wm-cats rf-node-cats" data-rf-nav><div class="wm-cats-title">配置分类</div><div class="wm-cat-list">'
@@ -609,27 +571,11 @@
     }
     var type = val('rfNodeType');
     if (!type) { toast('请选择节点类型', 'warn'); return null; }
-    // 运行参数：全量收集（引擎以 workConfig 整体替换 worker.config）。
-    var ctl = window.rfWorkerCtl;
-    var schema = (ctl && ctl.getSchema()) || [];
-    var workConfig = rfCollectCfgFields(body, schema, 'work');
-    workConfig.tools = rfCapToCfg(rfCollectCap(body, 'work', 'tools', S.catTools));
-    workConfig.skills = rfCapToCfg(rfCollectCap(body, 'work', 'skills', S.catSkills));
-    workConfig.mcp = rfCapToCfg(rfCollectCap(body, 'work', 'mcp', S.catMcp));
-    var clientCfg = jsonObj('rfWorkClientCfg'); if (clientCfg === undefined) return null;
-    var memCfg = jsonObj('rfWorkMemCfg'); if (memCfg === undefined) return null;
+    // 节点只收集思考/审视配置，不收集干活配置（干活由聊天 worker 自带）。
     return {
       type: type,
       taskDesc: val('rfNodeTask'),
       enableReflect: chk('rfNodeReflect'),
-      workRole: val('rfWorkRole'),
-      workSystemPrompt: val('rfWorkPrompt'),
-      workMode: val('rfWorkMode'),
-      workModel: rfCollectModel(body, 'work'),
-      workConfig: workConfig,
-      workUserMemory: val('rfWorkUserMem'),
-      workClientConfig: clientCfg,
-      workMemoryConfig: memCfg,
       reflectRole: val('rfReflectRole'),
       reflectPrompt: val('rfReflectPrompt'),
       reflectModel: rfCollectModel(body, 'reflect'),
