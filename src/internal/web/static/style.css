@@ -4284,10 +4284,9 @@ input[type="number"] { -moz-appearance: textfield; }
 .al-input-number.al-input-number { -moz-appearance: textfield; }
 .al-input-number.al-input-number::-webkit-inner-spin-button,
 .al-input-number.al-input-number::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-.al-number-wrap { display: flex; align-items: stretch; }
-.al-number-wrap .input { flex: 1; border-top-right-radius: 0; border-bottom-right-radius: 0; border-right-color: transparent; padding-right: 8px; }
-.al-number-wrap .input:focus { border-right-color: var(--accent); }
-.al-number-btns { display: flex; flex-direction: column; width: 22px; flex: none; border: 1px solid var(--input-border, #3a3c3f); border-left: 0; border-radius: 0 4px 4px 0; overflow: hidden; }
+.al-number-wrap { position: relative; display: block; }
+.al-number-wrap .input { width: 100%; padding-right: 26px; }
+.al-number-btns { position: absolute; top: 1px; right: 1px; bottom: 1px; width: 22px; display: flex; flex-direction: column; flex: none; border-left: 1px solid var(--input-border, #3a3c3f); border-radius: 0 3px 3px 0; overflow: hidden; }
 .al-number-btn { flex: 1; display: flex; align-items: center; justify-content: center; background: var(--input-bg, #1d1f21); color: var(--text-dim, #9aa0a6); border: 0; cursor: pointer; font-size: 7px; line-height: 1; padding: 0; transition: background .12s, color .12s; }
 .al-number-btn + .al-number-btn { border-top: 1px solid var(--input-border, #3a3c3f); }
 .al-number-btn:hover { background: var(--bg-2, #2d2f31); color: var(--text, #c8c8c8); }
