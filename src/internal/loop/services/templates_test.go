@@ -117,8 +117,9 @@ func TestSeedCopiesWorkerConfig(t *testing.T) {
 		now := time.Now().UnixMilli()
 		mc := `{"provider":"openai","model":"gpt-4"}`
 		mem := `{"window":10}`
-		if _, e := db.Exec(`INSERT INTO workers(id,name,role,system_prompt,mode,model_config,memory_config,user_memory,client_config,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-			id, id, "W角色", "W提示词", "plan", mc, mem, "W用户记忆", "W客户配置", now, now); e != nil {
+		cfg := `{"tools":{"disabled":["x"]},"skills":{"disabled":["y"]}}`
+		if _, e := db.Exec(`INSERT INTO workers(id,name,role,system_prompt,mode,model_config,memory_config,config,user_memory,client_config,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, id, "W角色", "W提示词", "plan", mc, mem, cfg, "W用户记忆", "W客户配置", now, now); e != nil {
 			t.Fatalf("insert worker %s: %v", id, e)
 		}
 	}
@@ -128,6 +129,7 @@ func TestSeedCopiesWorkerConfig(t *testing.T) {
 		Mode:         "plan",
 		ModelConfig:  `{"provider":"openai","model":"gpt-4"}`,
 		MemoryConfig: `{"window":10}`,
+		Config:       `{"tools":{"disabled":["x"]},"skills":{"disabled":["y"]}}`,
 		UserMemory:   "W用户记忆",
 		ClientConfig: "W客户配置",
 	}
@@ -164,6 +166,9 @@ func TestSeedCopiesWorkerConfig(t *testing.T) {
 	}
 	if model.WorkMemoryConfigJSON != wc.MemoryConfig {
 		t.Fatalf("standard model.WorkMemoryConfigJSON=%q want %q", model.WorkMemoryConfigJSON, wc.MemoryConfig)
+	}
+	if model.WorkConfigJSON != wc.Config {
+		t.Fatalf("standard model.WorkConfigJSON=%q want %q", model.WorkConfigJSON, wc.Config)
 	}
 	if model.WorkUserMemory != "W用户记忆" || model.WorkClientConfig != "W客户配置" {
 		t.Fatalf("standard model user/client memory not copied: %q / %q", model.WorkUserMemory, model.WorkClientConfig)

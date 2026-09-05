@@ -54,15 +54,17 @@ func NormalizeLoopType(t string) string {
 // WorkerConfig worker 配置中可被「节点干活配置」继承的字段集合。
 //
 // 加载默认画布（seeds 模板）时，把 worker 的对应配置项复制到每个节点的干活配置里，
-// 使节点默认复用 worker 的角色/模型/提示词/记忆等配置；用户仍可在节点弹窗单独覆写。
+// 使节点默认复用 worker 的角色/模型/提示词/记忆/运行参数等配置；用户仍可在节点弹窗单独覆写。
 // 字段映射：worker.Role→WorkRole、SystemPrompt→WorkSystemPrompt、Mode→WorkMode、
-// ModelConfig→WorkModelJSON、MemoryConfig→WorkMemoryConfigJSON、UserMemory→WorkUserMemory、ClientConfig→WorkClientConfig。
+// ModelConfig→WorkModelJSON、MemoryConfig→WorkMemoryConfigJSON、Config→WorkConfigJSON、
+// UserMemory→WorkUserMemory、ClientConfig→WorkClientConfig。
 type WorkerConfig struct {
 	Role          string
 	SystemPrompt  string
 	Mode          string
 	ModelConfig   string // JSON 对象字符串
 	MemoryConfig  string // JSON 对象字符串
+	Config        string // JSON 对象字符串（worker 级运行参数覆盖，如 tools/skills/mcp.disabled）
 	UserMemory    string
 	ClientConfig  string
 }
@@ -86,6 +88,9 @@ func (wc WorkerConfig) Apply(n *LoopNode) {
 	}
 	if n.WorkMemoryConfigJSON == "" {
 		n.WorkMemoryConfigJSON = wc.MemoryConfig
+	}
+	if n.WorkConfigJSON == "" && !emptyJSONStr(wc.Config) {
+		n.WorkConfigJSON = wc.Config
 	}
 	if n.WorkUserMemory == "" {
 		n.WorkUserMemory = wc.UserMemory

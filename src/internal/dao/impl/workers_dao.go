@@ -51,6 +51,7 @@ func (d *WorkersDao) Create(w *services.Worker) (*services.Worker, error) {
 		Mode:          w.Mode,
 		ModelConfig:   w.ModelConfig,
 		MemoryConfig:  w.MemoryConfig,
+		Config:        w.Config,
 		UserMemory:    w.UserMemory,
 		ClientConfig:  w.ClientConfig,
 	}

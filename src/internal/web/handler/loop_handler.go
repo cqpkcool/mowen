@@ -529,6 +529,7 @@ func (h *AgentLoopHandler) workerConfigOf(wid string) loopdao.WorkerConfig {
 		Mode:         w.Mode,
 		ModelConfig:  w.ModelConfig,
 		MemoryConfig: w.MemoryConfig,
+		Config:       w.Config,
 		UserMemory:   w.UserMemory,
 		ClientConfig: w.ClientConfig,
 	}

@@ -867,6 +867,11 @@
     var type = n.type || 'model';
     // 原始值快照：保存时只在用户真正改动时才回传（脱敏字段防写回）。
     var origWorkModel = jsTxt(n.workModel);
+    var origWorkMemoryConfig = jsTxt(n.workMemoryConfig);
+    var origWorkConfig = jsTxt(n.workConfig);
+    var origWorkUserMemory = (n.workUserMemory || '') + '';
+    var origWorkClientConfig = (n.workClientConfig || '') + '';
+    var origReflectModel = jsTxt(n.reflectModel);
     var origBranchCond = jsTxt(n.branchCond);
 
     var typeSel = '<div class="form-group"><label>节点类型</label><select id="alNodeType" class="input">';
@@ -883,18 +888,23 @@
       cmField('alPassScore', '通过分数线(0-100)', n.passScore || 0) +
       '<div class="form-group"><label><input type="checkbox" id="alEnableReflect" ' + (n.enableReflect ? 'checked' : '') + '> 启用反思（换角色/模型再审）</label></div>' +
       cmField('alReflectRole', '反思角色', n.reflectRole || '') +
-      '<div class="form-group"><label>反思提示词</label><textarea id="alReflectPrompt" class="input" rows="2">' + esc(n.reflectPrompt || '') + '</textarea></div>';
+      '<div class="form-group"><label>反思提示词</label><textarea id="alReflectPrompt" class="input" rows="2">' + esc(n.reflectPrompt || '') + '</textarea></div>' +
+      '<div class="form-group"><label>反思模型配置(JSON，可选)</label><textarea id="alReflectModel" class="input" rows="3">' + esc(origReflectModel) + '</textarea></div>';
 
     // branch：分支条件 JSON。
     var branchFields = '<div class="form-group"><label>分支条件(JSON)</label><textarea id="alBranchCond" class="input" rows="6" placeholder=\'{"default":"<nodeId>","rules":[{"type":"judge","verdict":"pass","to":"<nodeId>"},{"type":"output","contains":"OK","to":"<nodeId>"}]}\'>' + esc(jsTxt(n.branchCond)) + '</textarea>' +
       '<div class="rf-meta">规则 type：judge(pass/fail) / score(min) / output(contains) / always；命中按顺序取首条，否则走 default 或首条边。</div></div>';
 
-    // model / tools：worker 配置覆写。
+    // model / tools：worker 配置覆写（每个模型/工具节点都应有独立的干活配置属性，新建时从 worker 拷贝）。
     var modelFields =
       cmField('alWorkRole', '角色覆写', n.workRole || '') +
       '<div class="form-group"><label>系统提示词覆写</label><textarea id="alWorkSystemPrompt" class="input" rows="2">' + esc(n.workSystemPrompt || '') + '</textarea></div>' +
       cmField('alWorkMode', '工作模式(assistant/plan/ask)', n.workMode || '') +
-      '<div class="form-group"><label>模型配置(JSON，可选；留空则新建时自动复制 worker 的模型配置)</label><textarea id="alWorkModel" class="input" rows="3">' + esc(origWorkModel) + '</textarea></div>';
+      '<div class="form-group"><label>模型配置(JSON，可选；留空则新建时自动复制 worker 的模型配置)</label><textarea id="alWorkModel" class="input" rows="3">' + esc(origWorkModel) + '</textarea></div>' +
+      '<div class="form-group"><label>记忆配置(JSON，可选)</label><textarea id="alWorkMemoryConfig" class="input" rows="3">' + esc(origWorkMemoryConfig) + '</textarea></div>' +
+      '<div class="form-group"><label>运行参数(JSON，可选；留空则新建时自动复制 worker 的运行参数)</label><textarea id="alWorkConfig" class="input" rows="3">' + esc(origWorkConfig) + '</textarea></div>' +
+      cmField('alWorkUserMemory', '用户记忆覆写', n.workUserMemory || '') +
+      cmField('alWorkClientConfig', '客户配置覆写', n.workClientConfig || '');
 
     var body = typeSel + descBox + '<div id="alTypeFields">' + common + '</div>';
     var m = alMakeModal(editing ? '编辑节点' : '新建节点', body, '保存');
@@ -924,6 +934,8 @@
         payload.enableReflect = m.body.querySelector('#alEnableReflect').checked;
         payload.reflectRole = val(m, 'alReflectRole');
         payload.reflectPrompt = m.body.querySelector('#alReflectPrompt').value;
+        var rm = m.body.querySelector('#alReflectModel').value;
+        if (rm !== origReflectModel) payload.reflectModel = rm;
       } else if (t === 'branch') {
         var bc = m.body.querySelector('#alBranchCond').value;
         if (bc !== origBranchCond) payload.branchCond = bc; // 未改动不回传（对象字段防 [object Object] 写回）
@@ -933,6 +945,14 @@
         payload.workMode = val(m, 'alWorkMode');
         var wm = m.body.querySelector('#alWorkModel').value;
         if (wm !== origWorkModel) payload.workModel = wm; // 未改动不回传：响应里 apiKey 已脱敏，写回会污染真实配置
+        var wmc = m.body.querySelector('#alWorkMemoryConfig').value;
+        if (wmc !== origWorkMemoryConfig) payload.workMemoryConfig = wmc;
+        var wcfg = m.body.querySelector('#alWorkConfig').value;
+        if (wcfg !== origWorkConfig) payload.workConfig = wcfg;
+        var wum = m.body.querySelector('#alWorkUserMemory').value;
+        if (wum !== origWorkUserMemory) payload.workUserMemory = wum;
+        var wcc = m.body.querySelector('#alWorkClientConfig').value;
+        if (wcc !== origWorkClientConfig) payload.workClientConfig = wcc;
       }
       var req;
       if (editing) req = api('PUT', alBase() + '/nodes/' + encodeURIComponent(n.id), payload);
