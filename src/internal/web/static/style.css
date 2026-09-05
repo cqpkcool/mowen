@@ -4249,6 +4249,8 @@ input[type="number"] { -moz-appearance: textfield; }
 .rf-grid-2 > .form-group, .rf-grid-3 > .form-group { margin-bottom: 0; }
 /* 节点配置表单较长，模态体可滚动 */
 .rf-modal .modal-body { max-height: 76vh; overflow-y: auto; }
+/* Agent Loop 节点编辑弹窗：外层 modal-body 不滚动，由内部 .al-tab-panels 独立滚动 */
+.rf-node-modal .modal-body { overflow: hidden; max-height: none; }
 /* 节点编辑弹窗：节点类型功能描述框 */
 .rf-node-desc {
   font-size: 12px; line-height: 1.6; color: var(--text-dim);
@@ -4282,7 +4284,11 @@ input[type="number"] { -moz-appearance: textfield; }
 .al-tools-list { display: flex; flex-direction: column; gap: 16px; overflow-y: auto; padding-right: 4px; }
 .al-tools-loading, .al-tools-empty { font-size: 12px; color: var(--text-dim); padding: 8px 0; }
 .al-tool-group { flex-shrink: 0; }
-.al-tool-group-title { display: flex; align-items: center; gap: 8px; padding: 0 4px 6px; font-size: 12px; color: var(--text-strong); border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.al-tool-group-title { display: flex; align-items: center; gap: 8px; padding: 6px 4px; font-size: 12px; color: var(--text-strong); border-bottom: 1px solid var(--border); margin-bottom: 4px; border-radius: 4px; cursor: pointer; transition: background .12s; }
+.al-tool-group-title:hover { background: var(--bg-2); }
+.al-tool-group-toggle-icon { flex: none; width: 10px; font-size: 10px; color: var(--text-dim); text-align: center; transition: transform .12s; }
+.al-tool-group.collapsed .al-tool-group-toggle-icon { transform: rotate(-90deg); }
+.al-tool-group.collapsed .al-tool-items { display: none; }
 .al-tool-group-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
 .al-tool-group-name { font-weight: 600; }
 .al-tool-group-all { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font-size: 11px; color: var(--text-dim); cursor: pointer; }

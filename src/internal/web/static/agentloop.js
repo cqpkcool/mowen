@@ -1078,8 +1078,9 @@
       Object.keys(groups).sort(function (a, b) { return alToolGroupOrder(a) - alToolGroupOrder(b); }).forEach(function (g) {
         var items = groups[g];
         var groupChecked = items.every(function (t) { return disabledSet[t.name]; });
-        html += '<div class="al-tool-group" data-group="' + esc(g) + '" data-group-label="' + esc(alToolGroupLabel(g)) + '">' +
-          '<div class="al-tool-group-title">' +
+        html += '<div class="al-tool-group" data-group="' + esc(g) + '" data-group-label="' + esc(alToolGroupLabel(g)) + '" data-collapsed="0" data-user-collapsed="0">' +
+          '<div class="al-tool-group-title" title="点击折叠/展开该分类">' +
+            '<span class="al-tool-group-toggle-icon">▾</span>' +
             '<span class="al-tool-group-dot"></span>' +
             '<span class="al-tool-group-name">' + esc(alToolGroupLabel(g)) + '</span>' +
             '<label class="al-tool-group-all"><input type="checkbox" class="al-tool-group-toggle"' + (groupChecked ? ' checked' : '') + '> 全选</label>' +
@@ -1115,15 +1116,44 @@
           groupToggle.checked = all.length > 0 && all.length === checked.length;
         });
       });
+      // 绑定分类折叠/展开：点击标题（除「全选」区域）切换，并记录用户折叠偏好。
+      listEl.querySelectorAll('.al-tool-group-title').forEach(function (title) {
+        title.addEventListener('click', function (e) {
+          if (e.target.closest('.al-tool-group-all')) return;
+          var wrap = title.closest('.al-tool-group');
+          var collapsed = wrap.classList.toggle('collapsed');
+          wrap.setAttribute('data-collapsed', collapsed ? '1' : '0');
+          wrap.setAttribute('data-user-collapsed', collapsed ? '1' : '0');
+          var icon = title.querySelector('.al-tool-group-toggle-icon');
+          if (icon) icon.textContent = collapsed ? '▸' : '▾';
+        });
+      });
       m._workConfigRendered = true;
     }
     alLoadTools().then(render).catch(function (e) {
       listEl.innerHTML = '<div class="al-tools-empty">加载工具清单失败' + (e && e.message ? '：' + e.message : '') + '</div>';
     });
-    // 搜索过滤。
+    // 搜索过滤。搜索时自动展开所有分组，确保命中项可见；清空时恢复用户折叠状态。
     if (searchEl) {
       searchEl.addEventListener('input', function () {
         var kw = (searchEl.value || '').trim().toLowerCase();
+        if (kw) {
+          listEl.querySelectorAll('.al-tool-group').forEach(function (gEl) {
+            gEl.classList.remove('collapsed');
+            gEl.setAttribute('data-collapsed', '0');
+            var icon = gEl.querySelector('.al-tool-group-toggle-icon');
+            if (icon) icon.textContent = '▾';
+          });
+        } else {
+          listEl.querySelectorAll('.al-tool-group').forEach(function (gEl) {
+            var userCollapsed = gEl.getAttribute('data-user-collapsed') === '1';
+            if (userCollapsed) { gEl.classList.add('collapsed'); gEl.setAttribute('data-collapsed', '1'); }
+            else { gEl.classList.remove('collapsed'); gEl.setAttribute('data-collapsed', '0'); }
+            var icon = gEl.querySelector('.al-tool-group-toggle-icon');
+            if (icon) icon.textContent = userCollapsed ? '▸' : '▾';
+            gEl.querySelectorAll('.al-tool-item').forEach(function (el) { el.style.display = ''; });
+          });
+        }
         listEl.querySelectorAll('.al-tool-item').forEach(function (el) {
           var name = (el.querySelector('.al-tool-name').textContent || '').toLowerCase();
           var desc = (el.querySelector('.al-tool-desc').textContent || '').toLowerCase();
@@ -1133,7 +1163,7 @@
           var visible = !kw || name.indexOf(kw) !== -1 || desc.indexOf(kw) !== -1 || group.indexOf(kw) !== -1 || groupLabel.indexOf(kw) !== -1;
           el.style.display = visible ? '' : 'none';
           // 过滤后若分组下没有可见项则隐藏整个分组。
-          groupEl.style.display = visible || Array.from(groupEl.querySelectorAll('.al-tool-item')).some(function (x) { return x.style.display !== 'none'; }) ? '' : 'none';
+          groupEl.style.display = Array.from(groupEl.querySelectorAll('.al-tool-item')).some(function (x) { return x.style.display !== 'none'; }) ? '' : 'none';
         });
       });
     }
