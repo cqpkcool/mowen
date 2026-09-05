@@ -1437,8 +1437,10 @@
       var t = m.body.querySelector('#alNodeType').value;
       m.body.querySelector('#alNodeDesc').textContent = nodeDesc(t);
       var show = { basic: true };
-      if (t === 'model' || t === 'tools') { show.role = true; show.model = true; show.memory = true; show.param = true; show.skill = true; show.mcp = true; }
-      if (t === 'judge' || t === 'validate') { show.reflect = true; }
+      if (t === 'model' || t === 'tools' || t === 'judge' || t === 'validate') {
+        show.role = true; show.model = true; show.memory = true; show.param = true; show.skill = true; show.mcp = true;
+        if (t === 'judge' || t === 'validate') show.reflect = true;
+      }
       if (t === 'branch') { show.branch = true; }
       m.body.querySelectorAll('.al-tab').forEach(function (tab) {
         var id = tab.getAttribute('data-tab');
@@ -1461,15 +1463,7 @@
       var t = m.body.querySelector('#alNodeType').value;
       var payload = { type: t, taskDesc: val(m, 'alNodeTask') };
       if (pos) { payload.posX = pos.posX; payload.posY = pos.posY; }
-      if (t === 'judge' || t === 'validate') {
-        payload.passScore = parseInt(val(m, 'alPassScore'), 10) || 0;
-        payload.enableReflect = m.body.querySelector('#alEnableReflect').checked;
-        payload.reflectRole = val(m, 'alReflectRole');
-        payload.reflectPrompt = m.body.querySelector('#alReflectPrompt').value;
-        payload.reflectModel = JSON.stringify(alReadModelConfig(m, 'alReflect'));
-      } else if (t === 'branch') {
-        payload.branchCond = JSON.stringify(alReadBranchCond(m));
-      } else if (t === 'model' || t === 'tools') {
+      if (t === 'model' || t === 'tools' || t === 'judge' || t === 'validate') {
         payload.workRole = val(m, 'alWorkRole');
         payload.workSystemPrompt = m.body.querySelector('#alWorkSystemPrompt').value;
         payload.workMode = val(m, 'alWorkMode');
@@ -1478,6 +1472,15 @@
         payload.workConfig = JSON.stringify(alReadWorkConfig(m));
         payload.workUserMemory = m.body.querySelector('#alWorkUserMemory').value;
         payload.workClientConfig = m.body.querySelector('#alWorkClientConfig').value;
+      }
+      if (t === 'judge' || t === 'validate') {
+        payload.passScore = parseInt(val(m, 'alPassScore'), 10) || 0;
+        payload.enableReflect = m.body.querySelector('#alEnableReflect').checked;
+        payload.reflectRole = val(m, 'alReflectRole');
+        payload.reflectPrompt = m.body.querySelector('#alReflectPrompt').value;
+        payload.reflectModel = JSON.stringify(alReadModelConfig(m, 'alReflect'));
+      } else if (t === 'branch') {
+        payload.branchCond = JSON.stringify(alReadBranchCond(m));
       }
       var req;
       if (editing) req = api('PUT', alBase() + '/nodes/' + encodeURIComponent(n.id), payload);
