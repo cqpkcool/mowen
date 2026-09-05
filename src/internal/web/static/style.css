@@ -4278,20 +4278,22 @@ input[type="number"] { -moz-appearance: textfield; }
 .al-rule-item .btn { flex: none; }
 .al-hint { font-size: 11px; color: var(--text-dim); margin-top: 4px; line-height: 1.5; }
 
-/* Agent Loop 参数 Tab：禁用工具复选框 UI */
-.al-tools-list { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; padding-right: 4px; }
+/* Agent Loop 参数 Tab：禁用工具复选框 UI（简化列表，带说明） */
+.al-tools-list { display: flex; flex-direction: column; gap: 16px; overflow-y: auto; padding-right: 4px; }
 .al-tools-loading, .al-tools-empty { font-size: 12px; color: var(--text-dim); padding: 8px 0; }
-.al-tool-group { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; flex-shrink: 0; }
-.al-tool-group-title { background: var(--panel-2); padding: 8px 10px; font-weight: 600; font-size: 12px; color: var(--text-strong); }
-.al-tool-group-title .al-tool-checkbox { display: flex; align-items: center; gap: 6px; cursor: pointer; }
-.al-tool-items { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 8px 10px; }
-.al-tool-item { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 5px 6px; border-radius: 4px; cursor: pointer; font-size: 12px; line-height: 1.4; color: var(--text); overflow: hidden; }
+.al-tool-group { flex-shrink: 0; }
+.al-tool-group-title { display: flex; align-items: center; gap: 8px; padding: 0 4px 6px; font-size: 12px; color: var(--text-strong); border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.al-tool-group-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+.al-tool-group-name { font-weight: 600; }
+.al-tool-group-all { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font-size: 11px; color: var(--text-dim); cursor: pointer; }
+.al-tool-group-all input { flex: none; }
+.al-tool-items { display: flex; flex-direction: column; gap: 2px; }
+.al-tool-item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 4px; cursor: pointer; font-size: 12px; color: var(--text); }
 .al-tool-item:hover { background: var(--bg-2); }
-.al-tool-item input { flex: none; }
-.al-tool-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-@media (max-width: 520px) {
-  .al-tool-items { grid-template-columns: 1fr; }
-}
+.al-tool-item input { flex: none; margin-top: 2px; }
+.al-tool-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.al-tool-name { font-weight: 500; font-size: 13px; color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.al-tool-desc { font-size: 11px; line-height: 1.45; color: var(--text-dim); max-height: 2.9em; overflow: hidden; }
 
 /* ---------- 画布视图（R-75~R-78）---------- */
 /* 画布=全屏窗体：铺满视口，去边框/圆角/阴影，画布区吃掉除头尾工具条外的全部高度 */

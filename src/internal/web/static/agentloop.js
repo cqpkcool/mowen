@@ -71,6 +71,15 @@
     skill: '技能', mcp: 'MCP'
   };
   function alToolGroupLabel(g) { return TOOL_GROUP_LABELS[g] || g || '未分组'; }
+  // 工具分组展示顺序（常用在前，动态扩展如 skill/mcp 紧随其后）。
+  var TOOL_GROUP_ORDER = ['core', 'file', 'search', 'shell', 'plan', 'browser', 'worker', 'skill', 'mcp', 'studio', 'team', ''];
+  function alToolGroupOrder(g) { var idx = TOOL_GROUP_ORDER.indexOf(g || ''); return idx === -1 ? 100 : idx; }
+  function alTrimToolDesc(s) {
+    if (!s) return '';
+    s = s.replace(/\s+/g, ' ').trim();
+    if (s.length <= 140) return s;
+    return s.slice(0, 137) + '...';
+  }
 
   // 加载全局工具清单（缓存）。
   function alLoadTools() {
@@ -1025,7 +1034,7 @@
 
   // 运行参数结构化表单（当前仅暴露 tools.disabled）：用工具清单复选框 UI 配置。
   function alWorkConfigFields(obj) {
-    return '<div class="form-group"><label>搜索工具</label><input type="text" id="alWorkToolsSearch" class="input" placeholder="输入工具名过滤…"></div>' +
+    return '<div class="form-group"><label>搜索工具</label><input type="text" id="alWorkToolsSearch" class="input" placeholder="输入工具名 / 说明 / 分组过滤…"></div>' +
       '<div class="al-hint">勾选表示在当前节点运行时禁用该工具；未勾选则继承 worker 配置。</div>' +
       '<div id="alWorkToolsList" class="al-tools-list"><div class="al-tools-loading">加载工具清单…</div></div>';
   }
@@ -1040,23 +1049,29 @@
       // 按 group 分组。
       var groups = {};
       tools.forEach(function (t) {
-        var gRaw = t.group || '';
-        var g = gRaw || '未分组';
+        var g = t.group || '';
         if (!groups[g]) groups[g] = [];
         groups[g].push(t);
       });
       var html = '';
-      Object.keys(groups).sort().forEach(function (g) {
+      Object.keys(groups).sort(function (a, b) { return alToolGroupOrder(a) - alToolGroupOrder(b); }).forEach(function (g) {
         var items = groups[g];
         var groupChecked = items.every(function (t) { return disabledSet[t.name]; });
         html += '<div class="al-tool-group" data-group="' + esc(g) + '" data-group-label="' + esc(alToolGroupLabel(g)) + '">' +
-          '<div class="al-tool-group-title"><label class="al-tool-checkbox"><input type="checkbox" class="al-tool-group-toggle"' + (groupChecked ? ' checked' : '') + '> <span>' + esc(alToolGroupLabel(g)) + '</span></label></div>' +
+          '<div class="al-tool-group-title">' +
+            '<span class="al-tool-group-dot"></span>' +
+            '<span class="al-tool-group-name">' + esc(alToolGroupLabel(g)) + '</span>' +
+            '<label class="al-tool-group-all"><input type="checkbox" class="al-tool-group-toggle"' + (groupChecked ? ' checked' : '') + '> 全选</label>' +
+          '</div>' +
           '<div class="al-tool-items">';
         items.forEach(function (t) {
           var checked = !!disabledSet[t.name];
           html += '<label class="al-tool-item" title="' + esc(t.description || '') + '">' +
             '<input type="checkbox" class="al-tool-checkbox-input" value="' + esc(t.name) + '"' + (checked ? ' checked' : '') + ' data-tool-name="' + esc(t.name) + '">' +
-            '<span class="al-tool-name">' + esc(t.name) + '</span>' +
+            '<div class="al-tool-info">' +
+              '<div class="al-tool-name">' + esc(t.name) + '</div>' +
+              '<div class="al-tool-desc">' + esc(alTrimToolDesc(t.description || '')) + '</div>' +
+            '</div>' +
             '</label>';
         });
         html += '</div></div>';
@@ -1090,10 +1105,14 @@
         var kw = (searchEl.value || '').trim().toLowerCase();
         listEl.querySelectorAll('.al-tool-item').forEach(function (el) {
           var name = (el.querySelector('.al-tool-name').textContent || '').toLowerCase();
+          var desc = (el.querySelector('.al-tool-desc').textContent || '').toLowerCase();
           var groupEl = el.closest('.al-tool-group');
           var group = (groupEl.getAttribute('data-group') || '').toLowerCase();
           var groupLabel = (groupEl.getAttribute('data-group-label') || '').toLowerCase();
-          el.style.display = (!kw || name.indexOf(kw) !== -1 || group.indexOf(kw) !== -1 || groupLabel.indexOf(kw) !== -1) ? '' : 'none';
+          var visible = !kw || name.indexOf(kw) !== -1 || desc.indexOf(kw) !== -1 || group.indexOf(kw) !== -1 || groupLabel.indexOf(kw) !== -1;
+          el.style.display = visible ? '' : 'none';
+          // 过滤后若分组下没有可见项则隐藏整个分组。
+          groupEl.style.display = visible || Array.from(groupEl.querySelectorAll('.al-tool-item')).some(function (x) { return x.style.display !== 'none'; }) ? '' : 'none';
         });
       });
     }
