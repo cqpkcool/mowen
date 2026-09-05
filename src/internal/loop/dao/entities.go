@@ -123,6 +123,9 @@ func (n *LoopNode) ReflectModel() jsonx.Object { return jsonx.ParseObject(n.Refl
 // BranchCond 解析分支条件 JSON（失败返回空对象）。
 func (n *LoopNode) BranchCond() jsonx.Object { return jsonx.ParseObject(n.BranchCondJSON) }
 
+// WorkConfig 解析干活阶段运行参数覆盖 JSON（失败返回空对象）。
+func (n *LoopNode) WorkConfig() jsonx.Object { return jsonx.ParseObject(n.WorkConfigJSON) }
+
 // ToJSON 对外 JSON（模型 JSON 脱敏 apiKey，符合安全红线）。
 func (n *LoopNode) ToJSON() jsonx.Object {
 	o := jsonx.NewObject()

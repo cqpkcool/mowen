@@ -16,6 +16,10 @@ func (e *ToolsExecutor) Execute(ctx *NodeContext) (string, string, error) {
 		return out, "passed", nil
 	}
 
+	// 注入本节点配置覆盖（workSystemPrompt/workModel/workMode/workConfig），
+	// 使工具执行阶段沿用该 tools 节点的模式/工具策略（而非上一节点的覆盖）。
+	ctx.ApplyNodeOverride(NodeModelOverride(ctx.Node))
+
 	stop, err := ctx.LS.ToolStep(calls)
 	if err != nil {
 		ctx.MarkError(err.Error())

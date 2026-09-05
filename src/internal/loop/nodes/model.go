@@ -26,6 +26,9 @@ func (e *ModelExecutor) Execute(ctx *NodeContext) (string, string, error) {
 		*ctx.Calls++
 	}
 
+	// 注入本节点配置覆盖（workSystemPrompt/workModel/workMode/workConfig），使节点改动真正影响运行。
+	ctx.ApplyNodeOverride(NodeModelOverride(ctx.Node))
+
 	resp, err := ctx.LS.ModelStep(userText)
 	if err != nil {
 		ctx.MarkError(err.Error())

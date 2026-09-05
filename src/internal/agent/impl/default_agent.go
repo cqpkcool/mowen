@@ -322,7 +322,7 @@ func (a *DefaultAgent) runRound(req *agentsvc.AgentRequest, result *agentsvc.Cha
 	out.OnEvent(agentsvc.Of(agentsvc.ROUND, "round", round, "max", maxRounds))
 	a.dbg.Event(result.SessionID, "round_start", "loop_index", round, "max", maxRounds)
 
-	cr, berr := a.buildChatRequest(req, *messages, toolSpecs)
+	cr, berr := a.buildChatRequest(req, req.Worker.SystemPrompt, *messages, toolSpecs)
 	if berr != nil {
 		return &roundOutcome{Exit: agentsvc.EXIT_ERROR, Err: berr.Error()}
 	}
@@ -535,7 +535,7 @@ func (a *DefaultAgent) handleToolCalls(req *agentsvc.AgentRequest, result *agent
 }
 
 // buildChatRequest 按当前请求、上下文与工具清单构造一次模型调用参数。
-func (a *DefaultAgent) buildChatRequest(req *agentsvc.AgentRequest, messages []model.ChatMessage, toolSpecs jsonx.Array) (*model.ChatRequest, error) {
+func (a *DefaultAgent) buildChatRequest(req *agentsvc.AgentRequest, systemPrompt string, messages []model.ChatMessage, toolSpecs jsonx.Array) (*model.ChatRequest, error) {
 	// 视觉模型：把用户消息里的图片引用读成 base64 data URL（无论模型能否访问本机地址都能识别）
 	a.fillVisionDataUrls(messages, req.Model.ImageURLEnabled)
 	// 统计消息中的图片数量（用于诊断）
@@ -557,8 +557,9 @@ func (a *DefaultAgent) buildChatRequest(req *agentsvc.AgentRequest, messages []m
 		}
 	}
 	// 最优 buildmessage 算法：轻量归一化（孤儿工具对修复 / 合并 user / 多模态降级）+ 系统提示缓存注入 + 组装。
+	// systemPrompt 由调用方确定（worker 默认提示词，或画布节点逐节点覆盖后的提示词）。
 	return a.builder.BuildRequest(messages, buildmessage.Request{
-		SystemPrompt: req.Worker.SystemPrompt,
+		SystemPrompt: systemPrompt,
 		Model: buildmessage.ModelSpec{
 			Model:           req.Model.Model,
 			Temperature:     req.Model.Temperature,

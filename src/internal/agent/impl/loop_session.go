@@ -10,6 +10,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/client/spi"
 	"github.com/mowen/mowen-go/src/internal/common"
+	cfg "github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
 
@@ -41,6 +42,12 @@ type loopSessionState struct {
 	maxRounds  int
 	lastTruncated bool
 	preLoopCount  int
+	// 逐节点覆盖层：节点执行器在每个 model/tools/judge/validate 节点执行 ModelStep 前注入，
+	// 使「节点改了配置后真正影响运行」。节点字段为空时回落到基线（worker 默认），而非上一节点覆盖。
+	effSystemPrompt string
+	effConfig       jsonx.Object
+	baseModel       cfg.ModelConfig
+	baseMode        string
 }
 
 // NewLoopSession 开启一次画布可控的 agent 运行会话（实现 agentsvc.LoopSession）。
@@ -121,7 +128,90 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 		pausedTools:  map[string]bool{},
 		maxRounds:   maxIntLocal(1, a.config.MaxLoopRounds()),
 		preLoopCount: len(messages),
+		baseModel:       req.Model,
+		baseMode:        req.Mode,
+		effSystemPrompt: req.Worker.SystemPrompt,
 	}, nil
+}
+
+// ApplyNodeOverride 注入当前画布节点的配置覆盖（系统提示词 / 模型 / 模式 / 工具禁用清单），
+// 使「节点改了配置后真正影响运行」。字段为空表示回落到 worker 基线（而非上一节点的覆盖），
+// 保证每个节点配置相互独立。仅当模型与当前不同时才重建模型客户端，避免无意义的连接开合。
+//
+// 该方法挂在具体 loopSessionState 上（未进 agentsvc.LoopSession 接口），节点执行器通过小接口做类型断言调用，
+// 因此测试桩即使未实现也不会破坏编译——这是刻意设计（见 src/internal/loop/nodes/override.go）。
+func (s *loopSessionState) ApplyNodeOverride(o *agentsvc.NodeModelOverride) {
+	if o == nil {
+		return
+	}
+	// 系统提示词：节点有则覆盖，空则回落 worker 默认（不继承上一节点）。
+	if o.SystemPrompt != "" {
+		s.effSystemPrompt = o.SystemPrompt
+	} else {
+		s.effSystemPrompt = s.req.Worker.SystemPrompt
+	}
+	// 模式：节点有则覆盖，空则回落 worker 默认。
+	if o.Mode != "" {
+		s.req.Mode = o.Mode
+	} else {
+		s.req.Mode = s.baseMode
+	}
+	// 工具禁用清单：节点有则覆盖，空则回落 worker 配置。
+	if o.Config != nil {
+		s.effConfig = o.Config
+	} else {
+		s.effConfig = nil
+	}
+	// 模型：节点有则覆盖，空则回落 worker 基线模型。
+	if o.Model.Model != "" || o.Model.BaseURL != "" {
+		if o.Model.Model != s.req.Model.Model || o.Model.BaseURL != s.req.Model.BaseURL {
+			if c, err := impl.Create(o.Model); err == nil {
+				if old, ok := s.client.(interface{ Close() error }); ok {
+					_ = old.Close()
+				}
+				s.client = c
+			}
+		}
+		s.req.Model = o.Model
+	} else {
+		s.req.Model = s.baseModel
+	}
+	s.recomputeToolSpecs()
+}
+
+// recomputeToolSpecs 依据当前 req 的模式/工具策略重算工具规格（节点改了 mode/config 后需重算）。
+func (s *loopSessionState) recomputeToolSpecs() {
+	var policy tsvc.ToolPolicy
+	if s.req.ToolPolicy != nil {
+		policy = s.req.ToolPolicy
+	} else {
+		policy = tsvc.PolicyFull
+		if s.req.ReadOnlyTools() {
+			policy = tsvc.PolicyReadOnly
+		}
+		if dn := s.disabledToolNames(); len(dn) > 0 {
+			policy = tsvc.PolicyFilter(policy, dn)
+		}
+	}
+	s.toolSpecs = s.agent.tools.SpecsWithPolicy(policy)
+}
+
+// disabledToolNames 当前生效的工具禁用清单（节点覆盖优先，否则取 worker.config）。
+func (s *loopSessionState) disabledToolNames() []string {
+	cfg := s.req.Worker.ConfigJSON()
+	if s.effConfig != nil {
+		cfg = s.effConfig
+	}
+	denied := make([]string, 0)
+	for _, key := range []string{"tools", "skills", "mcp"} {
+		arr := cfg.Obj(key).Arr("disabled")
+		for i := 0; i < arr.Size(); i++ {
+			if n := strings.TrimSpace(arr.Str(i)); n != "" {
+				denied = append(denied, n)
+			}
+		}
+	}
+	return denied
 }
 
 // ModelStep 单轮模型调用（不执行工具）。实现 agentsvc.LoopSession。
@@ -139,7 +229,7 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 	s.out.OnEvent(agentsvc.Of(agentsvc.ROUND, "round", s.round, "max", s.maxRounds))
 	s.agent.dbg.Event(s.sessionID, "round_start", "loop_index", s.round, "max", s.maxRounds)
 
-	cr, berr := s.agent.buildChatRequest(s.req, s.messages, s.toolSpecs)
+	cr, berr := s.agent.buildChatRequest(s.req, s.effSystemPrompt, s.messages, s.toolSpecs)
 	if berr != nil {
 		return nil, berr
 	}

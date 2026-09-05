@@ -60,6 +60,26 @@ func (r *AgentRequest) WorkerID() string {
 	return r.Worker.ID
 }
 
+// NodeModelOverride 画布节点对底层 AgentRequest 的逐节点覆盖，使「节点改了配置后真正影响运行」。
+//
+// 引擎在每个 model / tools / judge / validate 节点执行 ModelStep 前，由节点执行器按该节点自身配置注入。
+// 字段为空表示「不覆盖」——回落到 worker 基线（而非上一个节点的覆盖），保证每个节点配置相互独立：
+// 例如某 model 节点改了系统提示词与模型，下一个 tools 节点若字段为空则回落 worker 默认，不会继承上一个节点的改写。
+//
+// 对应到节点字段：
+//   - model / tools 节点：SystemPrompt←workSystemPrompt，Model←workModelJSON（合并后），Mode←workMode，Config←workConfigJSON。
+//   - judge / validate 节点：SystemPrompt←reflectPrompt，Model←reflectModelJSON（合并后）。
+type NodeModelOverride struct {
+	// SystemPrompt 覆盖系统提示词。
+	SystemPrompt string
+	// Model 覆盖后的完整模型配置（已由节点 workModel/reflectModel 合并 worker 默认得到）。空表示回落 worker 模型。
+	Model config.ModelConfig
+	// Mode 覆盖工作模式（assistant/ask/plan）。空表示回落 worker 模式。
+	Mode string
+	// Config 覆盖 worker 运行参数（workConfigJSON），用于收窄工具集（tools/skills/mcp.disabled）。空表示回落 worker 配置。
+	Config jsonx.Object
+}
+
 // ReadOnlyTools 只读模式：ask / plan 下不允许模型动文件与命令行。
 func (r *AgentRequest) ReadOnlyTools() bool {
 	return r.Mode == "ask" || r.Mode == "plan"
