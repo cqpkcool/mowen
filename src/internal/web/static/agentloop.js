@@ -1033,22 +1033,43 @@
   }
 
   // 运行参数结构化表单（当前仅暴露 tools.disabled）：用工具清单复选框 UI 配置。
-  function alWorkConfigFields(obj) {
-    return '<div class="form-group"><label>搜索工具</label><input type="text" id="alWorkToolsSearch" class="input" placeholder="输入工具名 / 说明 / 分组过滤…"></div>' +
-      '<div class="al-hint">勾选表示在当前节点运行时禁用该工具；未勾选则继承 worker 配置。</div>' +
-      '<div id="alWorkToolsList" class="al-tools-list"><div class="al-tools-loading">加载工具清单…</div></div>';
+  // prefix 区分不同 Tab（param/skill/mcp），scope 决定工具分组过滤：
+  //   null    -> 除「技能」「MCP」外的全部分组（参数 Tab）
+  //   'skill' -> 仅技能分组
+  //   'mcp'   -> 仅 MCP 分组
+  function alWorkConfigFields(prefix, scope) {
+    var searchLabel = prefix === 'skill' ? '搜索技能' : prefix === 'mcp' ? '搜索 MCP 工具' : '搜索工具';
+    var hint;
+    if (prefix === 'skill') hint = '勾选表示在当前节点运行时禁用该技能；未勾选则继承 worker 配置。';
+    else if (prefix === 'mcp') hint = '勾选表示在当前节点运行时禁用该 MCP 工具；未勾选则继承 worker 配置。';
+    else hint = '勾选表示在当前节点运行时禁用该工具；未勾选则继承 worker 配置。';
+    return '<div class="form-group"><label>' + searchLabel + '</label><input type="text" id="alWorkToolsSearch_' + prefix + '" class="input" placeholder="输入名称 / 说明过滤…"></div>' +
+      '<div class="al-hint">' + hint + '</div>' +
+      '<div id="alWorkToolsList_' + prefix + '" class="al-tools-list"><div class="al-tools-loading">加载工具清单…</div></div>';
   }
-  function alBindWorkConfig(m, obj) {
+  function alBindWorkConfig(m, obj, prefix, scope) {
     var disabledSet = {};
     var toolsObj = (obj || {}).tools || {};
     (Array.isArray(toolsObj.disabled) ? toolsObj.disabled : []).forEach(function (n) { if (n) disabledSet[n] = true; });
-    var listEl = m.body.querySelector('#alWorkToolsList');
-    var searchEl = m.body.querySelector('#alWorkToolsSearch');
+    var listEl = m.body.querySelector('#alWorkToolsList_' + prefix);
+    var searchEl = m.body.querySelector('#alWorkToolsSearch_' + prefix);
     function render(tools) {
       if (!tools || !tools.length) { listEl.innerHTML = '<div class="al-tools-empty">暂无可配置工具</div>'; return; }
+      // 按 scope 过滤分组。
+      var scoped = tools.filter(function (t) {
+        var g = t.group || '';
+        if (scope === 'skill') return g === 'skill';
+        if (scope === 'mcp') return g === 'mcp';
+        return g !== 'skill' && g !== 'mcp';
+      });
+      if (!scoped.length) {
+        listEl.innerHTML = '<div class="al-tools-empty">' + (scope === 'skill' ? '暂无可配置技能' : scope === 'mcp' ? '暂无可配置 MCP 工具' : '暂无可配置工具') + '</div>';
+        m._workConfigRendered = true;
+        return;
+      }
       // 按 group 分组。
       var groups = {};
-      tools.forEach(function (t) {
+      scoped.forEach(function (t) {
         var g = t.group || '';
         if (!groups[g]) groups[g] = [];
         groups[g].push(t);
@@ -1125,9 +1146,11 @@
       return {};
     }
     var list = [];
-    m.body.querySelectorAll('#alWorkToolsList .al-tool-checkbox-input:checked').forEach(function (cb) {
-      var name = cb.getAttribute('data-tool-name') || cb.value;
-      if (name) list.push(name);
+    ['param', 'skill', 'mcp'].forEach(function (p) {
+      m.body.querySelectorAll('#alWorkToolsList_' + p + ' .al-tool-checkbox-input:checked').forEach(function (cb) {
+        var name = cb.getAttribute('data-tool-name') || cb.value;
+        if (name) list.push(name);
+      });
     });
     if (!list.length) return {};
     return { tools: { disabled: list } };
@@ -1268,7 +1291,15 @@
 
     var paramTab =
       '<div class="al-section-title">运行参数</div>' +
-      alWorkConfigFields(workCfgObj);
+      alWorkConfigFields('param', null);
+
+    var skillTab =
+      '<div class="al-section-title">技能配置</div>' +
+      alWorkConfigFields('skill', 'skill');
+
+    var mcpTab =
+      '<div class="al-section-title">MCP 配置</div>' +
+      alWorkConfigFields('mcp', 'mcp');
 
     var reflectTab =
       cmField('alPassScore', '通过分数线(0-100)', n.passScore || 0, 'number') +
@@ -1287,6 +1318,8 @@
       { id: 'model', label: '模型', html: modelTab },
       { id: 'memory', label: '记忆', html: memoryTab },
       { id: 'param', label: '参数', html: paramTab },
+      { id: 'skill', label: '技能', html: skillTab },
+      { id: 'mcp', label: 'MCP', html: mcpTab },
       { id: 'reflect', label: '反思', html: reflectTab },
       { id: 'branch', label: '分支', html: branchTab }
     ];
@@ -1297,13 +1330,15 @@
     alBindTabs(m);
     alBindBranchCond(m, allNodes);
     m._workConfigOriginal = workCfgObj;
-    alBindWorkConfig(m, workCfgObj);
+    alBindWorkConfig(m, workCfgObj, 'param', null);
+    alBindWorkConfig(m, workCfgObj, 'skill', 'skill');
+    alBindWorkConfig(m, workCfgObj, 'mcp', 'mcp');
 
     function updateTabs() {
       var t = m.body.querySelector('#alNodeType').value;
       m.body.querySelector('#alNodeDesc').textContent = nodeDesc(t);
       var show = { basic: true };
-      if (t === 'model' || t === 'tools') { show.role = true; show.model = true; show.memory = true; show.param = true; }
+      if (t === 'model' || t === 'tools') { show.role = true; show.model = true; show.memory = true; show.param = true; show.skill = true; show.mcp = true; }
       if (t === 'judge' || t === 'validate') { show.reflect = true; }
       if (t === 'branch') { show.branch = true; }
       m.body.querySelectorAll('.al-tab').forEach(function (tab) {
