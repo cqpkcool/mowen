@@ -1538,21 +1538,10 @@
     });
   }
 
-  /** 切换弹窗左侧分类导航，显示对应右侧面板。 */
-  function switchWorkerCat(cat) {
-    document.querySelectorAll('#workerConfigSidebar .wm-cat-item').forEach(function (it) {
-      it.classList.toggle('active', it.getAttribute('data-cat') === cat);
-    });
-    document.querySelectorAll('#modalWorker .wm-pane').forEach(function (p) {
-      var isActive = p.getAttribute('data-panel') === cat;
-      p.classList.toggle('active', isActive);
-      /* 同步面板标题文字（取左侧导航项文本） */
-      if (isActive) {
-        var header = p.querySelector('.wm-pane-header');
-        var navItem = document.querySelector('#workerConfigSidebar .wm-cat-item[data-cat="' + cat + '"]');
-        if (header && navItem) header.textContent = navItem.textContent;
-      }
-    });
+  /** 切换 worker 弹窗分类分区的展开/收起（点击面板标题栏触发）。 */
+  function toggleWorkerCat(cat) {
+    var sec = document.querySelector('#modalWorker .wm-pane[data-panel="' + cat + '"]');
+    if (sec) sec.classList.toggle('collapsed');
   }
 
   /** 全局配置弹窗左侧分类导航切换。 */
@@ -1622,7 +1611,7 @@
   }
 
   // 暴露到 window 供 HTML inline onclick 使用
-  window.switchWorkerCat = switchWorkerCat;
+  window.toggleWorkerCat = toggleWorkerCat;
   window.switchGlobalCat = switchGlobalCat;
   window.switchCapSub = switchCapSub;
   window.switchRuntimeSub = switchRuntimeSub;
@@ -5611,10 +5600,7 @@
     $('#tsMenuRolePresets').addEventListener('click', openRolePresetsModal);
     $('#tsMenuModelTable').addEventListener('click', openModelTableModal);
     $('#tsMenuBasicInfo').addEventListener('click', openGlobalConfigModal);
-    // 弹窗内左侧分类导航：点击切换右侧面板
-    document.querySelectorAll('#workerConfigSidebar .wm-cat-item').forEach(function (it) {
-      it.addEventListener('click', function () { switchWorkerCat(it.getAttribute('data-cat')); });
-    });
+    // 弹窗内左侧分类导航：点击切换右侧面板（worker 弹窗已改为标题栏折叠，无需此绑定）
     document.querySelectorAll('#biSidebar .wm-cat-item').forEach(function (it) {
       it.addEventListener('click', function () { switchGlobalCat(it.getAttribute('data-cat')); });
     });

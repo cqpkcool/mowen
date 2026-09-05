@@ -338,26 +338,14 @@
         <div class="worker-config-title" id="workerModalTitle">新建 AI worker</div>
         <button class="worker-config-close" id="workerClose" type="button" aria-label="关闭">×</button>
     </div>
-    <div class="worker-config-body wm-two-col">
-        <!-- 左侧：分类导航 -->
-        <nav class="wm-cats" id="workerConfigSidebar">
-            <div class="wm-cats-title">配置分类</div>
-            <div class="wm-cat-list">
-                <div class="wm-cat-item active" data-cat="basic" data-panel="basic" onclick="switchWorkerCat('basic')">基本信息</div>
-                <div class="wm-cat-item" data-cat="model" data-panel="model" onclick="switchWorkerCat('model')">模型配置</div>
-                <div class="wm-cat-item" data-cat="memory" data-panel="memory" onclick="switchWorkerCat('memory')">用户信息</div>
-                <div class="wm-cat-item" data-cat="runtime" data-panel="runtime" onclick="switchWorkerCat('runtime')">运行参数</div>
-                <div class="wm-cat-item" data-cat="capability" data-panel="capability" onclick="switchWorkerCat('capability')">能力</div>
-                <div class="wm-cat-item" data-cat="agentloop" data-panel="agentloop" onclick="switchWorkerCat('agentloop')">Agent Loop 画布</div>
-            </div>
-        </nav>
-        <!-- 右侧：面板内容 -->
+    <div class="worker-config-body wm-collapsible-cats">
+        <!-- 分类可折叠：每个分类为一个可折叠分区，点击标题栏展开/收起 -->
         <div class="wm-form" id="workerConfigMain">
             <form class="worker-form" id="workerForm" autocomplete="off">
 
                 <!-- ═══ 面板：基本信息 ═══ -->
                 <div class="wm-pane active worker-config-panel" data-panel="basic">
-                    <div class="wm-pane-header">基本信息</div>
+                    <div class="wm-pane-header" onclick="toggleWorkerCat('basic')">基本信息</div>
                     <div class="worker-form-grid2">
                         <div class="form-group">
                             <label for="fName">名称 *</label>
@@ -391,19 +379,16 @@
                                 <input id="fRole" type="text" placeholder="例如：代码审查 / 质量保障" maxlength="40" />
                             </div>
                         </div>
-                    </div>
-                    <!-- 子分组：工作模式 -->
-                    <div class="emp-section">
-                        <div class="emp-section-title">默认工作模式</div>
                         <div class="form-group">
+                            <label for="fMode">默认工作模式</label>
                             <select id="fMode">
                                 <option value="assistant">助理（直接干）</option>
                                 <option value="plan">计划（先规划）</option>
                                 <option value="ask">问答（只回答）</option>
                             </select>
                         </div>
-                        <div class="worker-form-hint">决定该 worker 默认的协作风格；具体对话里仍可临时切换。</div>
                     </div>
+                    <div class="worker-form-hint">决定该 worker 默认的协作风格；具体对话里仍可临时切换。</div>
                     <div class="form-group">
                         <label for="fPrompt">人设 / 系统提示词</label>
                         <div class="worker-input-row">
@@ -430,8 +415,8 @@
                 </div>
 
                 <!-- ═══ 面板：用户信息（原"记忆"子面板的两个未绑定字段已删除） ═══ -->
-                <div class="wm-pane worker-config-panel" data-panel="memory">
-                    <div class="wm-pane-header">用户信息</div>
+                <div class="wm-pane worker-config-panel collapsed" data-panel="memory">
+                    <div class="wm-pane-header" onclick="toggleWorkerCat('memory')">用户信息</div>
                     <div class="form-group">
                         <label for="fUserMemory">用户记忆</label>
                         <textarea id="fUserMemory" class="dock-textarea" placeholder="记录关于该用户的长期记忆，例如偏好、背景、约定…"></textarea>
@@ -445,8 +430,8 @@
                 </div>
 
                 <!-- ═══ 面板：运行参数 ═══ -->
-                <div class="wm-pane worker-config-panel" data-panel="runtime">
-                    <div class="wm-pane-header">运行参数</div>
+                <div class="wm-pane worker-config-panel collapsed" data-panel="runtime">
+                    <div class="wm-pane-header" onclick="toggleWorkerCat('runtime')">运行参数</div>
                     <div class="cap-two-col">
                         <nav class="cap-sub-nav">
                             <div class="cap-sub-item active" data-sub="schedule" onclick="switchWorkerRuntimeSub('schedule')">调度与连接</div>
@@ -476,8 +461,8 @@
                 </div>
 
                 <!-- ═══ 面板：Agent Loop 画布 ═══ -->
-                <div class="wm-pane worker-config-panel" data-panel="agentloop">
-                    <div class="wm-pane-header">Agent Loop 画布</div>
+                <div class="wm-pane worker-config-panel collapsed" data-panel="agentloop">
+                    <div class="wm-pane-header" onclick="toggleWorkerCat('agentloop')">Agent Loop 画布</div>
                     <div class="worker-form-hint">worker 的 agent loop 是「一对一画布属性」：创建 worker 时自动生成默认循环，可在此可视化编辑循环过程。画布包含开始 / 模型 / 工具 / 判定 / 分支 / 闸门 / 结束 等节点，可改写默认 loop 流程（是否审视、是否校验、是否分叉、顺序如何）。</div>
                     <div class="form-group">
                         <button type="button" class="btn primary" id="btnOpenAgentLoop">打开 Agent Loop 画布编辑器</button>
@@ -486,8 +471,8 @@
                 </div>
 
                 <!-- ═══ 面板：模型配置 ═══ -->
-                <div class="wm-pane worker-config-panel" data-panel="model">
-                    <div class="wm-pane-header">模型配置</div>
+                <div class="wm-pane worker-config-panel collapsed" data-panel="model">
+                    <div class="wm-pane-header" onclick="toggleWorkerCat('model')">模型配置</div>
                     <div class="form-group">
                         <label>模型配置</label>
                         <div class="worker-form-hint">新建 worker 时以「默认配置」全量填充，每个 worker 独立保存、互不干扰。</div>
@@ -497,17 +482,19 @@
                             <label>预设选择</label>
                             <button type="button" id="btnPickModelPreset" class="btn small">从模型配置值表中选择</button>
                         </div>
-                        <div class="form-group">
-                            <label for="fProvider">Provider</label>
-                            <select id="fProvider" class="worker-select"></select>
-                        </div>
-                        <div class="form-group">
-                            <label for="fModel">Model</label>
-                            <input id="fModel" type="text" placeholder="例如：Qwen3.6-35B-A3B-8bit" />
-                        </div>
-                        <div class="form-group">
-                            <label for="fBaseUrl">Base URL</label>
-                            <input id="fBaseUrl" type="text" placeholder="http://host:port/v1" />
+                        <div class="worker-form-grid2">
+                            <div class="form-group">
+                                <label for="fProvider">Provider</label>
+                                <select id="fProvider" class="worker-select"></select>
+                            </div>
+                            <div class="form-group">
+                                <label for="fModel">Model</label>
+                                <input id="fModel" type="text" placeholder="例如：Qwen3.6-35B-A3B-8bit" />
+                            </div>
+                            <div class="form-group">
+                                <label for="fBaseUrl">Base URL</label>
+                                <input id="fBaseUrl" type="text" placeholder="http://host:port/v1" />
+                            </div>
                         </div>
                         <div class="form-group">
                             <label for="fApiKey">API Key</label>
@@ -579,8 +566,8 @@
                 </div>
 
                 <!-- ═══ 面板：能力（工具 / 技能 / MCP）═══ -->
-                <div class="wm-pane worker-config-panel" data-panel="capability">
-                    <div class="wm-pane-header">能力</div>
+                <div class="wm-pane worker-config-panel collapsed" data-panel="capability">
+                    <div class="wm-pane-header" onclick="toggleWorkerCat('capability')">能力</div>
                     <div class="cap-two-col">
                         <!-- 左侧：子分类导航 -->
                         <nav class="cap-sub-nav">
