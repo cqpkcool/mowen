@@ -89,9 +89,6 @@ func (d *sqliteLoopNodeDao) Create(n *LoopNode) (*LoopNode, error) {
 	if n.Type == "" {
 		n.Type = LoopNodeModel
 	}
-	if n.PassScore <= 0 {
-		n.PassScore = 80
-	}
 	if n.OrderNo == 0 {
 		if list, e := d.ListByWorker(n.WorkerID); e == nil {
 			n.OrderNo = len(list) + 1

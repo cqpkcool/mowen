@@ -399,7 +399,7 @@ CREATE TABLE IF NOT EXISTS agentloop_nodes (
   reflect_role            TEXT NOT NULL DEFAULT '',
   reflect_prompt          TEXT NOT NULL DEFAULT '',
   reflect_model_json      TEXT NOT NULL DEFAULT '{}',
-  pass_score              INTEGER NOT NULL DEFAULT 80,
+  pass_score              INTEGER NOT NULL DEFAULT 0,
   branch_cond_json        TEXT NOT NULL DEFAULT '{}',
   pos_x                   INTEGER NOT NULL DEFAULT 0,
   pos_y                   INTEGER NOT NULL DEFAULT 0,

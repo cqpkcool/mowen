@@ -217,6 +217,12 @@ func (ds *DataStore) migrate() error {
 	ds.ensureIndex("idx_tasks_parent", "tasks(parent_task_id)")
 	ds.ensureIndex("idx_tasks_root", "tasks(root_task_id)")
 
+	// v23：agentloop 判定节点的 pass_score 语义落地（此前为「UI 可配、能存、引擎零引用」的死字段）。
+	// 新语义：pass_score<=0 表示不启用阈值（完全听模型判定），>0 表示「分数低于阈值强行判不通过」。
+	// 历史库里判定节点 pass_score 默认 80（schema 旧默认），但引擎从未读取它，真实行为即「无阈值」，
+	// 故回填为 0 以保留原行为——否则存量判定节点会突然被 80 阈值卡住、可能永远不通过。
+	ds.backfillAgentLoopPassScore()
+
 	if _, err := ds.db.Exec(
 		"INSERT INTO schema_meta(key,value) VALUES('version',?) "+
 			"ON CONFLICT(key) DO UPDATE SET value=excluded.value", schemaVersion); err != nil {
@@ -272,6 +278,23 @@ func (ds *DataStore) backfillTaskRootID() {
 	}
 	if n > 0 {
 		common.LogOf("SqliteDataSource").Infof("迁移：回填 %d 条历史任务的 root_task_id", n)
+	}
+}
+
+// backfillAgentLoopPassScore 把存量 agentloop_nodes 的 pass_score 回填为 0（禁用阈值）。
+//
+// 该列历史默认 80，但引擎此前从不读取（死字段），真实行为即「无阈值判定」。
+// 如今 pass_score 已接入引擎（judge/validate 节点按分数是否达标判定通过），
+// 且语义约定 pass_score<=0 = 不启用阈值，故把存量值统一回退为 0，保留原行为。
+// 幂等：第二次执行影响 0 行。
+func (ds *DataStore) backfillAgentLoopPassScore() {
+	res, err := ds.db.Exec("UPDATE agentloop_nodes SET pass_score=0 WHERE pass_score<>0")
+	if err != nil {
+		common.LogOf("SqliteDataSource").Errorf("回填 agentloop_nodes.pass_score 失败: %v", err)
+		return
+	}
+	if n, e := res.RowsAffected(); e == nil && n > 0 {
+		common.LogOf("SqliteDataSource").Infof("迁移：回填 %d 个 agentloop 节点的 pass_score 为 0（禁用阈值）", n)
 	}
 }
 

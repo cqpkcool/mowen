@@ -2,9 +2,11 @@ package handler
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
 
 	"github.com/mowen/mowen-go/src/internal/common"
+	cfg "github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
@@ -543,6 +545,78 @@ func (h *AgentLoopHandler) copyWorkerConfig(wid string, n *loopdao.LoopNode) {
 	h.workerConfigOf(wid).Apply(n)
 }
 
+// workerModelJSON 取 worker 落库的明文模型配置（含真实 apiKey），查不到返回空串。
+//
+// 只能用于服务端内部合并——worker 出口给前端的 modelConfig 一律经 MaskModelConfigJSON 脱敏，
+// 绝不能拿前端回传的脱敏值当基座，否则明文密钥会被掩码串覆盖。
+func (h *AgentLoopHandler) workerModelJSON(wid string) string {
+	w, err := h.owner.WorkersDao().FindByID(wid)
+	if err != nil || w == nil {
+		return ""
+	}
+	return w.ModelConfig
+}
+
+// nodeModelBase 取节点模型配置的合并基座：优先节点自身已落库的明文配置，
+// 为空（未单独配置）则回落 worker 的明文配置，保证「留空不修改」时密钥不丢。
+func (h *AgentLoopHandler) nodeModelBase(wid, existing string) string {
+	if !emptyJSON(existing) {
+		return existing
+	}
+	if base := h.workerModelJSON(wid); base != "" {
+		return base
+	}
+	return existing
+}
+
+// emptyJSON JSON 字符串是否为空（"" / "{}" / 空白）。
+func emptyJSON(s string) bool {
+	s = strings.TrimSpace(s)
+	return s == "" || s == "{}"
+}
+
+// mergeModelJSONKeepKey 把前端传入的模型配置叠加到 base 上，并保留 base 的明文 apiKey。
+//
+// 语义与 worker 的 mergeModelConfig 一致：节点模型配置含明文 apiKey，而出口给前端一律脱敏
+// （apiKey 变掩码串 + apiKeySet 标志），前端编辑时「留空不修改」即不回传 apiKey。
+// 若此处整体覆盖，用户改一次温度就会把真实密钥抹成掩码串或空值，模型调用随即鉴权失败。
+// override 中 apiKey 缺失 / 空串 / 恰为 base 密钥的掩码值，三种情况都保留 base 的明文。
+func mergeModelJSONKeepKey(base, incoming string) string {
+	if emptyJSON(incoming) {
+		return base
+	}
+	bo, io := jsonx.ParseObject(base), jsonx.ParseObject(incoming)
+	if io == nil {
+		return base
+	}
+	if bo == nil {
+		return incoming
+	}
+	out := bo.Copy()
+	out.PutAll(io)
+	keepBaseKey := true
+	if av := io.Get("apiKey"); av != nil {
+		if s, ok := av.(string); ok && strings.TrimSpace(s) != "" {
+			// 脱敏串回传（等于 base 密钥的掩码）视为「未修改」，同样保留明文
+			if bv, ok2 := bo.Get("apiKey").(string); ok2 && s == cfg.MaskKey(bv) {
+				keepBaseKey = true
+			} else {
+				keepBaseKey = false
+			}
+		}
+	}
+	if keepBaseKey {
+		if ev := bo.Get("apiKey"); ev != nil {
+			out.Put("apiKey", ev)
+		}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return base
+	}
+	return string(b)
+}
+
 func (h *AgentLoopHandler) createNode(c *services.Ctx) error {
 	wid := c.Param("workerId")
 	if _, err := h.ensureLoop(wid); err != nil {
@@ -575,8 +649,20 @@ func (h *AgentLoopHandler) createNode(c *services.Ctx) error {
 		n.EnableReflect = toBool(v)
 	} else if v := b.Get("enable_reflect"); v != nil {
 		n.EnableReflect = toBool(v)
+	} else if n.Type == loopdao.LoopNodeJudge || n.Type == loopdao.LoopNodeValidate {
+		// 判定节点默认启用独立反思配置（与模板 seeds 行为一致），
+		// 使「给判定节点单独配审查模型/提示词」在画布手动新增时也能开箱即用。
+		n.EnableReflect = true
 	}
 	h.copyWorkerConfig(wid, n)
+	// 前端显式传了模型配置时，与 worker 明文配置合并（保留 apiKey，见 mergeModelJSONKeepKey）。
+	// 必须在 copyWorkerConfig 之后：先按「填空白」语义继承 worker 配置，再做密钥保全合并。
+	if has(b, "workModel", "work_model") {
+		n.WorkModelJSON = mergeModelJSONKeepKey(h.workerModelJSON(wid), jsonField(b, "workModel", "work_model"))
+	}
+	if has(b, "reflectModel", "reflect_model") {
+		n.ReflectModelJSON = mergeModelJSONKeepKey(h.workerModelJSON(wid), jsonField(b, "reflectModel", "reflect_model"))
+	}
 	created, err := h.nodes.Create(n)
 	if err != nil {
 		rethrow(err, "创建节点失败")
@@ -608,7 +694,7 @@ func (h *AgentLoopHandler) updateNode(c *services.Ctx) error {
 		n.TaskDesc = c.Str("taskDesc", "task_desc")
 	}
 	if has(b, "workModel", "work_model") {
-		n.WorkModelJSON = jsonField(b, "workModel", "work_model")
+		n.WorkModelJSON = mergeModelJSONKeepKey(h.nodeModelBase(wid, n.WorkModelJSON), jsonField(b, "workModel", "work_model"))
 	}
 	if has(b, "workRole", "work_role") {
 		n.WorkRole = c.Str("workRole", "work_role")
@@ -638,7 +724,7 @@ func (h *AgentLoopHandler) updateNode(c *services.Ctx) error {
 		n.ReflectPrompt = c.Str("reflectPrompt", "reflect_prompt")
 	}
 	if has(b, "reflectModel", "reflect_model") {
-		n.ReflectModelJSON = jsonField(b, "reflectModel", "reflect_model")
+		n.ReflectModelJSON = mergeModelJSONKeepKey(h.nodeModelBase(wid, n.ReflectModelJSON), jsonField(b, "reflectModel", "reflect_model"))
 	}
 	if has(b, "passScore") {
 		n.PassScore = c.Num("passScore", n.PassScore)

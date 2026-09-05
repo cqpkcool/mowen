@@ -68,6 +68,11 @@ type WorkerConfig struct {
 	UserMemory    string
 	ClientConfig  string
 	// 反思配置默认等于 worker 的干活配置（节点换角色/模型再审时再覆写）。
+//
+// 调用方可不填这三项：Apply 会在其为空时自动从同组的干活配置（Role/SystemPrompt/ModelConfig）
+// 派生，保证「反思模型配置复制 worker 使用的模型」在任何调用路径下都成立——
+// 曾因 worker 创建路径（WorkersDao.Create）漏填，导致种子画布节点反思配置为空，
+// judge/validate 节点判定回落全局默认模型（无 provider/model/apiKey）而鉴权失败。
 	ReflectRole   string
 	ReflectPrompt string
 	ReflectModel  string // JSON 对象字符串
@@ -103,15 +108,31 @@ func (wc WorkerConfig) Apply(n *LoopNode) {
 		n.WorkClientConfig = wc.ClientConfig
 	}
 	// 反思配置默认继承 worker 的干活配置（角色/提示词/模型），节点可覆写。
+	// 调用方未显式给 Reflect* 时，自动从同组干活配置派生（单一事实来源），
+	// 杜绝「某条调用路径漏填 → 反思模型为空 → 判定节点回落全局默认模型」的回归。
 	if n.ReflectRole == "" {
-		n.ReflectRole = wc.ReflectRole
+		n.ReflectRole = firstNonEmpty(wc.ReflectRole, wc.Role)
 	}
 	if n.ReflectPrompt == "" {
-		n.ReflectPrompt = wc.ReflectPrompt
+		n.ReflectPrompt = firstNonEmpty(wc.ReflectPrompt, wc.SystemPrompt)
 	}
-	if n.ReflectModelJSON == "" && !emptyJSONStr(wc.ReflectModel) {
-		n.ReflectModelJSON = wc.ReflectModel
+	if n.ReflectModelJSON == "" {
+		if !emptyJSONStr(wc.ReflectModel) {
+			n.ReflectModelJSON = wc.ReflectModel
+		} else if !emptyJSONStr(wc.ModelConfig) {
+			n.ReflectModelJSON = wc.ModelConfig
+		}
 	}
+}
+
+// firstNonEmpty 取首个非空字符串（均空返回 ""）。
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // emptyJSONStr JSON 字符串是否为空（"" 或仅 "{}"）。
@@ -140,8 +161,11 @@ func SeedTemplateGraph(nodes LoopNodeDao, edges LoopEdgeDao, workerID, loopType 
 
 // ---------------------------------------------------------- 各类型 seeds
 
+// newLoopNode 构造模板节点。judge / validate 这类判定节点默认开启 enableReflect——
+// 「启用独立反思配置」是该节点的本职语义，模板 seeds 出的判定节点必须开启，
+// 否则判定会退化成沿用干活配置、反思配置形同虚设（见 nodes/override.go NodeReflectOverride）。
 func newLoopNode(workerID, typ, taskDesc string, order int) *LoopNode {
-	return &LoopNode{
+	n := &LoopNode{
 		WorkerID:  workerID,
 		Type:      typ,
 		OrderNo:   order,
@@ -149,6 +173,10 @@ func newLoopNode(workerID, typ, taskDesc string, order int) *LoopNode {
 		CreatedAt: loopNowMs(),
 		UpdatedAt: loopNowMs(),
 	}
+	if typ == LoopNodeJudge || typ == LoopNodeValidate {
+		n.EnableReflect = true
+	}
+	return n
 }
 
 // standard：start→model→branch{有工具调用?→tools / 否则→end}→tools→model（回环）。

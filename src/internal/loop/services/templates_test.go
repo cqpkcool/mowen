@@ -212,3 +212,110 @@ func TestSeedCopiesWorkerConfig(t *testing.T) {
 		t.Fatalf("Apply 空串 workConfig 未继承 worker: got %q want %q", nilNode.WorkConfigJSON, wc.Config)
 	}
 }
+
+// TestApplyDerivesReflectFromWorkConfig 验证反思配置（角色/提示词/模型）的派生规则：
+//  1. WorkerConfig 未显式给 Reflect* 时，自动从同组干活配置派生——这是 worker 创建路径
+//     （WorkersDao.Create）的默认形态，曾因漏填导致种子节点反思模型为空、judge 节点回落全局默认模型；
+//  2. 显式给了 Reflect* 时优先使用，支持「换模型/换角色再审」；
+//  3. 节点自身已设置时不覆盖。
+func TestApplyDerivesReflectFromWorkConfig(t *testing.T) {
+	wc := loopdao.WorkerConfig{
+		Role:          "W角色",
+		SystemPrompt:  "W提示词",
+		Mode:          "plan",
+		ModelConfig:   `{"provider":"openai","model":"gpt-4","apiKey":"sk-plain"}`,
+		MemoryConfig:  `{"window":10}`,
+		Config:        `{"tools":{"disabled":["x"]}}`,
+		UserMemory:    "W用户记忆",
+		ClientConfig:  "W客户配置",
+		// 刻意不填 ReflectRole / ReflectPrompt / ReflectModel。
+	}
+
+	// 1) 派生：反思配置 = worker 的干活配置。
+	n := &loopdao.LoopNode{}
+	wc.Apply(n)
+	if n.ReflectRole != "W角色" {
+		t.Fatalf("ReflectRole=%q want W角色 (应从 Role 派生)", n.ReflectRole)
+	}
+	if n.ReflectPrompt != "W提示词" {
+		t.Fatalf("ReflectPrompt=%q want W提示词 (应从 SystemPrompt 派生)", n.ReflectPrompt)
+	}
+	if n.ReflectModelJSON != wc.ModelConfig {
+		t.Fatalf("ReflectModelJSON=%q want %q (应从 ModelConfig 派生，含明文 apiKey)", n.ReflectModelJSON, wc.ModelConfig)
+	}
+	// 干活模型本身也应复制，两者一致。
+	if n.WorkModelJSON != wc.ModelConfig {
+		t.Fatalf("WorkModelJSON=%q want %q", n.WorkModelJSON, wc.ModelConfig)
+	}
+
+	// 2) 显式反思配置优先（换模型/换角色再审）。
+	wc2 := wc
+	wc2.ReflectRole = "审查员"
+	wc2.ReflectPrompt = "请审查"
+	wc2.ReflectModel = `{"provider":"anthropic","model":"claude"}`
+	n2 := &loopdao.LoopNode{}
+	wc2.Apply(n2)
+	if n2.ReflectRole != "审查员" || n2.ReflectPrompt != "请审查" {
+		t.Fatalf("显式反思配置未生效: role=%q prompt=%q", n2.ReflectRole, n2.ReflectPrompt)
+	}
+	if n2.ReflectModelJSON != wc2.ReflectModel {
+		t.Fatalf("ReflectModelJSON=%q want %q", n2.ReflectModelJSON, wc2.ReflectModel)
+	}
+	// 干活配置不受反思配置影响。
+	if n2.WorkModelJSON != wc.ModelConfig {
+		t.Fatalf("WorkModelJSON 被反思配置污染: %q", n2.WorkModelJSON)
+	}
+
+	// 3) 节点已设置的值不被覆盖。
+	n3 := &loopdao.LoopNode{ReflectRole: "节点审查员", ReflectPrompt: "节点提示词", ReflectModelJSON: `{"model":"node"}`}
+	wc.Apply(n3)
+	if n3.ReflectRole != "节点审查员" || n3.ReflectPrompt != "节点提示词" || n3.ReflectModelJSON != `{"model":"node"}` {
+		t.Fatalf("节点显式反思配置被覆盖: %+v", n3)
+	}
+}
+
+// TestSeedCopiesReflectModel 端到端：创建 worker 的路径（不传 Reflect*）seeds 出的
+// judge 节点必须带上 worker 的模型配置（含明文 apiKey），否则判定节点会因无密钥而鉴权失败。
+func TestSeedCopiesReflectModel(t *testing.T) {
+	dir := t.TempDir()
+	ds, err := impl.NewDataStore(dir + "/app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	db := ds.DB()
+
+	now := time.Now().UnixMilli()
+	mc := `{"provider":"openai","model":"gpt-4","apiKey":"sk-plain-key-1234"}`
+	if _, e := db.Exec(`INSERT INTO workers(id,name,role,system_prompt,mode,model_config,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`,
+		"w_ref", "w-ref", "审查角色", "审查提示词", "plan", mc, now, now); e != nil {
+		t.Fatalf("insert worker: %v", e)
+	}
+	// 模拟 WorkersDao.Create 的调用形态：只给干活配置，不给 Reflect*。
+	wc := loopdao.WorkerConfig{Role: "审查角色", SystemPrompt: "审查提示词", Mode: "plan", ModelConfig: mc}
+	if err := loopdao.SeedAgentLoopOfType(db, "w_ref", loopdao.LoopTypeReflection, wc); err != nil {
+		t.Fatal(err)
+	}
+	_, ns, _, e := loopdao.ListLoopGraph(db, "w_ref")
+	if e != nil {
+		t.Fatal(e)
+	}
+	var judge *loopdao.LoopNode
+	for _, n := range ns {
+		if n.Type == loopdao.LoopNodeJudge {
+			judge = n
+		}
+	}
+	if judge == nil {
+		t.Fatal("reflection 模板无 judge 节点")
+	}
+	if judge.ReflectModelJSON != mc {
+		t.Fatalf("judge.ReflectModelJSON=%q want %q (反思模型应复制 worker 使用的模型)", judge.ReflectModelJSON, mc)
+	}
+	if judge.ReflectPrompt != "审查提示词" {
+		t.Fatalf("judge.ReflectPrompt=%q want 审查提示词", judge.ReflectPrompt)
+	}
+	if judge.WorkModelJSON != mc {
+		t.Fatalf("judge.WorkModelJSON=%q want %q", judge.WorkModelJSON, mc)
+	}
+}

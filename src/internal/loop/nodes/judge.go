@@ -56,6 +56,10 @@ func (e *JudgeExecutor) runEval(ctx *NodeContext, validate bool) (string, string
 	if resp != nil {
 		j = parseJudgment(resp.Content)
 	}
+	// 应用节点通过阈值（passScore）：>0 时，模型虽判 pass 但分数不达标仍按不通过处理，
+	// 从而驱动 branch 的 fail 分支回环重生成。0 表示不启用阈值（完全听模型的判定）——
+	// 默认模板 seeds 出的判定节点即为 0，因此本改动对既有一切行为零影响。
+	applyPassScore(ctx.Node, j)
 	ctx.SetLastJudge(j)
 
 	b, _ := json.Marshal(j)

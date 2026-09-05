@@ -42,9 +42,13 @@ func (d *WorkersDao) Create(w *services.Worker) (*services.Worker, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 创建 worker 时一并 seeds 一份默认 agent loop 画布（start→model→end），
+	// 创建 worker 时一并 seeds 一份默认 agent loop 画布（start→model→branch→tools→end 回环），
 	// 保证每个 worker 有且只有一份「自身循环过程」画布。失败仅告警，不阻断 worker 创建。
 	// 把 worker 的对应配置项复制进画布节点（角色/模型/提示词/记忆等），使默认画布即复用 worker 配置。
+	//
+	// 反思配置（ReflectRole/ReflectPrompt/ReflectModel）无需在此填写：WorkerConfig.Apply 会在其为空时
+	// 自动从同组干活配置派生，即「反思模型 = worker 使用的模型」。这里是唯一的创建入口，
+	// 派生逻辑收敛在 Apply 内，避免与其它调用路径（重置 / 切换类型 / 新建节点）出现行为分叉。
 	wc := loopdao.WorkerConfig{
 		Role:          w.Role,
 		SystemPrompt:  w.SystemPrompt,
