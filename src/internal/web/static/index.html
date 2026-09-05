@@ -318,22 +318,6 @@
         </div>
       </div>
 
-      <!-- 员工反思模块面板（图挂在员工下，X-5）：与委员会同层、员工维度常驻 -->
-      <div class="dock-acc-section collapsed worker-only-dock" data-acc="reflections">
-        <div class="dock-acc-header" data-toggle="reflections">
-          <svg class="dah-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5l1.6 3.3 3.6.5-2.6 2.5.6 3.6L8 10.9 4.8 12.9l.6-3.6L2.8 6.8l3.6-.5z"/></svg>
-          <span class="dah-title">反思图</span>
-          <svg class="dah-grip" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><line x1="3" y1="4.5" x2="11" y2="4.5"/><line x1="3" y1="7" x2="11" y2="7"/><line x1="3" y1="9.5" x2="11" y2="9.5"/></svg>
-          <svg class="dah-arrow" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"/></svg>
-        </div>
-        <div class="dock-acc-body">
-          <div id="reflectionView" class="committee-view">
-            <div class="empty small">请先在左侧选择一个员工</div>
-          </div>
-        </div>
-      </div>
-
-
     </div><!-- /dock-accordion -->
     </aside>
     </div><!-- /chat-main -->
@@ -494,7 +478,7 @@
                 <!-- ═══ 面板：Agent Loop 画布 ═══ -->
                 <div class="wm-pane worker-config-panel" data-panel="agentloop">
                     <div class="wm-pane-header">Agent Loop 画布</div>
-                    <div class="worker-form-hint">worker 的 agent loop 是「一对一画布属性」：创建 worker 时自动生成默认循环，可在此可视化编辑循环过程。画布节点连接样式与反思图一致，但多出 判定 / 分支 / 闸门 三类控制流节点，可改写默认 loop 流程（是否审视、是否校验、是否分叉、顺序如何）。</div>
+                    <div class="worker-form-hint">worker 的 agent loop 是「一对一画布属性」：创建 worker 时自动生成默认循环，可在此可视化编辑循环过程。画布包含开始 / 模型 / 工具 / 判定 / 分支 / 闸门 / 结束 等节点，可改写默认 loop 流程（是否审视、是否校验、是否分叉、顺序如何）。</div>
                     <div class="form-group">
                         <button type="button" class="btn primary" id="btnOpenAgentLoop">打开 Agent Loop 画布编辑器</button>
                     </div>
@@ -1238,7 +1222,6 @@
 <div id="toasts" class="toasts"></div>
 
 <script src="app.js?v=20260827v1"></script>
-<script src="reflection.js?v=20260902v1"></script>
 <script src="agentloop.js?v=20260905v1"></script>
 </body>
 </html>

@@ -39,8 +39,6 @@ import (
 	"github.com/mowen/mowen-go/src/internal/tool"
 	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
 	revimpl "github.com/mowen/mowen-go/src/internal/reviewer/impl"
-	reflectdao "github.com/mowen/mowen-go/src/internal/reflect/dao"
-	reflectsvc "github.com/mowen/mowen-go/src/internal/reflect/services"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	"github.com/mowen/mowen-go/src/internal/web"
@@ -75,23 +73,6 @@ func build(config cfg.ConfigService, dbPath string, port int) (*assembled, error
 	// 2) 工具注册表与 Agent
 	tools := tool.Create(config, factory.Workers, factory.ModelConfigs, factory.RolePresets)
 	ag := agent.Create(config, factory.Conversations, memory, tools)
-
-	// 反思模块独立数据层（深抽：src/internal/reflect，独立包 + 独立表，挂在员工下 X-5）。
-	// 编排引擎复用 worker 的 agent loop（X-1），不另起执行体；全部 DAO 与既有模块共享同一 *sql.DB。
-	rfGraphDao, rfNodeDao, rfEdgeDao, rfRunDao, rfNodeRunDao, rfReflectionDao := reflectdao.NewSqliteReflectDaos(factory.DB())
-	rfEngine := reflectsvc.NewEngine(reflectsvc.Deps{
-		Agent:       ag,
-		Memory:      memory,
-		Sessions:    factory.Sessions,
-		Workers:     factory.Workers,
-		Config:      config,
-		Graphs:      rfGraphDao,
-		Nodes:       rfNodeDao,
-		Edges:       rfEdgeDao,
-		Runs:        rfRunDao,
-		NodeRuns:    rfNodeRunDao,
-		Reflections: rfReflectionDao,
-	}, reflectsvc.DefaultParams())
 
 	// worker agent loop 画布独立数据层（深抽：src/internal/loop，独立包 + 独立表，1:1 挂在 worker 下）。
 	// 编排引擎复用 worker 的 agent loop（同反思引擎 X-1），按画布节点/连线驱动单轮内部流程，可成环。
@@ -151,14 +132,6 @@ func build(config cfg.ConfigService, dbPath string, port int) (*assembled, error
 		ReviewerMessages:  revMsgDao,
 		ReviewerDecisions: revDecDao,
 		ReviewerRunService: reviewerRunSvc,
-		// 反思模块（员工维度，图挂员工下 X-5）：独立数据层 + 复用 worker loop 的编排引擎。
-		ReflectGraphs:      rfGraphDao,
-		ReflectNodes:       rfNodeDao,
-		ReflectEdges:       rfEdgeDao,
-		ReflectRuns:        rfRunDao,
-		ReflectNodeRuns:    rfNodeRunDao,
-		ReflectReflections: rfReflectionDao,
-		ReflectEngine:      rfEngine,
 		// worker agent loop 画布（worker 自身的一对一属性，复用 worker 的 agent loop 驱动）。
 		LoopAgentLoops: loopAgentLoopDao,
 		LoopNodes:      loopNodeDao,

@@ -17,7 +17,6 @@ import (
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
-	reflectsvc "github.com/mowen/mowen-go/src/internal/reflect/services"
 )
 
 // PREFIXES worker 路由前缀（历史别名 /api/ai/employees 已废弃移除）。
@@ -47,14 +46,10 @@ type WorkerHandler struct {
 	dispatcher *chat.ChatSessionManager
 	events     *common.WebEventBus
 
-	// reflectEngine 反思编排引擎（worker 跑完后的反思接力用，R-61）。为 nil 时聊天不做接力。
-	reflectEngine *reflectsvc.Engine
-
 	// loopEngine worker agent loop 编排引擎（worker agent loop 画布驱动用）。为 nil 时聊天走内置 loop。
 	loopEngine *loopsvc.Engine
 
-	// chatHandler 对话 handler（由 Register 构造并持有），供装配层把「worker 跑完 → 反思接力」
-	// 的调度钩子桥接到 ChatHandler.ReflectAfterTask（R-61）。
+	// chatHandler 对话 handler（由 Register 构造并持有）。
 	chatHandler *ChatHandler
 }
 
@@ -117,9 +112,6 @@ func (h *WorkerHandler) Dispatcher() *chat.ChatSessionManager { return h.dispatc
 // EventBus 暴露 web 事件总线（供子 handler 发布事件）。
 func (h *WorkerHandler) EventBus() *common.WebEventBus { return h.events }
 
-// SetReflectEngine 注入反思编排引擎（接聊天自动挂载用，R-61）。nil 表示不挂载反思图。
-func (h *WorkerHandler) SetReflectEngine(e *reflectsvc.Engine) { h.reflectEngine = e }
-
 // SetLoopEngine 注入 worker agent loop 编排引擎（worker agent loop 画布驱动用）。
 // 为 nil 时聊天走内置 loop，行为等同未接入 agent loop 引擎。
 func (h *WorkerHandler) SetLoopEngine(e *loopsvc.Engine) { h.loopEngine = e }
@@ -179,9 +171,6 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 		AgentLoopRunID:  runID,
 	}
 }
-
-// ReflectEngine 取反思编排引擎；nil 表示未装配。
-func (h *WorkerHandler) ReflectEngine() *reflectsvc.Engine { return h.reflectEngine }
 
 // ChatHandler 取对话 handler（Register 之后可用），供装配层桥接调度钩子。
 func (h *WorkerHandler) ChatHandler() *ChatHandler { return h.chatHandler }

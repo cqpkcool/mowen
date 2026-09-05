@@ -590,7 +590,6 @@
     sessions: [],
     sessionId: '',
     busy: false,    // 当前 (worker,session) 是否有任务在跑——驱动「停止」按钮态（原 running/streaming 合并，二者永远同步）
-    reflecting: false, // 反思（自检优化）进行中：状态栏显示「自检优化中…」而非「生成中…」，且不往聊天框渲染任何气泡
     abort: null,       // 当前流式连接的 AbortController，切换 worker/会话时主动断开旧流
     fileDir: '.',
     editing: '',
@@ -2172,11 +2171,10 @@
     $('#btnReloadPending').disabled = !on;
     $('#btnReloadCtxUsage').disabled = !on;
     $('#btnEditEmployee').disabled = !on;
-    // chatStatus 细粒度：空闲 / 生成中…（worker 自身产出） / 自检优化中…（反思接力在校验并打磨上一版产出） / 审核中…（存在进行中的评审跑次）。
-    // S.reviewing / S.reflecting 仅 busy 时生效。
+    // chatStatus 细粒度：空闲 / 生成中…（worker 自身产出） / 审核中…（存在进行中的评审跑次）。
+    // S.reviewing 仅 busy 时生效。
     var cls, txt;
     if (!busy) { cls = 'idle'; txt = '空闲'; }
-    else if (S.reflecting) { cls = 'reflecting'; txt = '自检优化中…'; }
     else if (S.reviewing) { cls = 'reviewing'; txt = '审核中…'; }
     else { cls = 'busy'; txt = '生成中…'; }
     $('#chatStatus').className = 'status ' + cls;
@@ -2186,9 +2184,8 @@
   /** 进入/退出「任务运行中」态：联动输入框冻结与「停止」按钮激活态 + worker 列表动画。 */
   function setBusy(on) {
     S.busy = !!on;
-    // 退出忙态时同步清掉「审核中 / 自检优化」标记，避免陈旧状态在下次进入 busy 时误显示。
-    // 进入忙态时的真实值由状态流快照 / 反思帧重新写入。
-    if (!on) { S.reviewing = false; S.reflecting = false; }
+    // 退出忙态时同步清掉「审核中」标记，避免陈旧状态在下次进入 busy 时误显示。
+    if (!on) { S.reviewing = false; }
     // 维护 per-worker 运行状态映射（跨切换不丢失）
     if (S.worker) {
       if (on) _runningWorkerIds[S.worker.id] = true;
@@ -2282,7 +2279,7 @@
       });
       // 事件驱动：服务端仅在相关数据变化时经 SSE 推送同名事件，前端据此刷新对应面板，
       // 替代原先对 reviewers / reviewer-runs / session-tasks / background-tasks 的前端定时轮询。
-      ['reviewers', 'reviewer_runs', 'session_tasks', 'background_tasks', 'reflections', 'reflection_runs', 'agent_loops', 'role_presets'].forEach(function (name) {
+      ['reviewers', 'reviewer_runs', 'session_tasks', 'background_tasks', 'agent_loops', 'role_presets'].forEach(function (name) {
         es.addEventListener(name, onStatusDataEvent);
       });
       // EventSource 内置指数退避重连，无需手动重建；错误仅静默记录。
@@ -2312,11 +2309,6 @@
           } else {
             cmLoadReviewers();
           }
-        }
-      } else if (type === 'reflections' || type === 'reflection_runs') {
-        var rsec = document.querySelector('.dock-acc-section[data-acc="reflections"]');
-        if (rsec && !rsec.classList.contains('collapsed') && _rfWorkerId) {
-          loadReflections().catch(function () {});
         }
       } else if (type === 'agent_loops') {
         if (typeof window.onAgentLoopsEvent === 'function') window.onAgentLoopsEvent(wid);
@@ -2569,8 +2561,6 @@
     _renderedReviewerTasks = {};  // 历史重建：评审反馈去重状态一并重置（历史里已含这些消息）
     _renderedReviewerContent = {}; // 同源+同内容去重表同样随历史重建清空
     _msgDomIdx = 0;  // 历史重建：重置索引，确保 data-mid 从 1 递增
-    // 防御：清除可能残留的反思接力状态气泡（SSE 重连等极端时序下可能出现）
-    clearReflectLive();
     // 离屏构建所有消息节点后一次性替换，避免 innerHTML='' + 逐条 appendChild 导致的闪烁
     var fragment = document.createDocumentFragment();
     (list || []).forEach(function (m) { fragment.appendChild(renderMessage(m)); });
@@ -3827,7 +3817,7 @@
   // 既不与已落库 history 重复，也不会错流到别的 (worker,session)，刷新绝不丢消息。
   //
   // 防护：historyForReconnect 会截断最后一条 user 之后的 assistant（假设后续由 delta 帧重建）。
-  // 但反思场景下 assistant 已通过 UpdateLastAssistantContent 落库、无 delta 帧重建——此时 SSE history
+  // 当 assistant 已通过后端原地更新落库、无 delta 帧重建时，SSE history
   // 是 loadHistory 已渲染数据的子集。若直接 renderHistory 会 innerHTML='' 清掉完整数据导致丢消息。
   // 因此仅当 SSE history 数据量 > 当前 DOM 子节点数时才执行替换（SSE 数据更完整才覆盖）。
   function onHistory(data) {
@@ -3922,7 +3912,7 @@
   function onDone(data) {
     S.pending = Math.max(0, (S.pending || 0) - 1);
     if (!S.pending) {
-      setBusy(false); // 内部会清 S.reflecting / S.reviewing
+      setBusy(false); // 内部会清 S.reviewing
       _lastDoneTs = Date.now(); // 标记内容流 done 帧时间，冷却期内状态流不覆盖
     }
     finishLive(data);
@@ -3962,70 +3952,6 @@
     // 「通过 / 未通过」判定——有改进意见时，意见本身会作为评审员消息出现在下方。
     if (ev === 'review_start') { onReviewStartFrame(data); return; }
     if (ev === 'review_done' || ev === 'review_error') { onReviewDoneFrame(data, ev); return; }
-    // 反思（R-61）：worker 跑完后切换配置自检优化。
-    // 反思过程不渲染到聊天框（静默进行），仅通过状态栏提示「自检优化中…」；
-    // 结束时由 onReflectDoneFrame 原地更新末条 assistant 消息 + 徽章。
-    if (ev === 'reflect_start') { onReflectStartFrame(data); return; }
-    if (ev === 'reflect_done') { onReflectDoneFrame(data); return; }
-  }
-
-  // 反思开始：仅切换状态栏为「自检优化中…」，聊天框不渲染任何气泡（静默进行）。
-  function onReflectStartFrame(data) {
-    S.reflecting = true;
-    setChatEnabled(true); // 复用状态栏唯一真相源，重算 chatStatus 文案/样式
-    clearReflectLive();   // 防御：清掉任何可能残留的旧气泡
-  }
-
-  function clearReflectLive() {
-    var body = $('#chatBody');
-    if (!body) return;
-    var nodes = body.querySelectorAll('.tmsg.reflect[data-reflect-live]');
-    for (var i = 0; i < nodes.length; i++) {
-      if (nodes[i].parentNode) nodes[i].parentNode.removeChild(nodes[i]);
-    }
-  }
-
-  // 反思接力结束：收掉状态栏「自检优化中…」（切回生成中/空闲），原地更新 worker 的上一条 assistant 气泡内容（不追加新消息）。
-  // 反思 = worker 换配置修改自己的产出（同一 agent loop），不是新对话轮次。
-  function onReflectDoneFrame(data) {
-    var body = $('#chatBody');
-    if (!body) return;
-    clearReflectLive();
-    S.reflecting = false;
-    setChatEnabled(true); // 状态栏切回「生成中…」/「空闲」
-    var d = data || {};
-    // 反思出错：把首个节点错误原因作为可展开的错误气泡留在聊天框（clearReflectLive 已清掉
-    // 反思过程气泡里的临时错误条目，这里重新以持久、可点击展开的形式展示）。
-    if (d.error) {
-      appendError('反思出错：' + d.error);
-    }
-    var content = d.content || '';
-    var refl = d.reflection || null;
-    if (d.status === 'skipped' || (!content && !(refl && refl.summary))) return;
-    // 找到最后一条 assistant 气泡并原地替换内容
-    var msgs = body.querySelectorAll('.tmsg.assistant');
-    var target = msgs[msgs.length - 1];
-    if (target) {
-      var bubble = target.querySelector('.bubble');
-      if (bubble) { bubble.innerHTML = ''; bubble.appendChild(document.createTextNode(content)); }
-      // 加「已反思优化」标记，让人一眼看出这条是反思后的版本
-      if (!target.querySelector('.refl-badge')) {
-        var who = target.querySelector('.who');
-        if (who) {
-          var badge = el('span', 'refl-badge', '已反思优化');
-          who.appendChild(badge);
-        }
-      }
-      // 摘要附在气泡下方
-      if (refl && refl.summary) {
-        var existing = target.querySelector('.refl-summary');
-        var summaryEl = el('div', 'refl-summary', '反思接力：' + refl.summary);
-        if (existing) { existing.parentNode.replaceChild(summaryEl, existing); }
-        else { target.appendChild(summaryEl); }
-      }
-    }
-    S.live = null;
-    ChatScroll.scroll();
   }
 
   // 评审阶段级可见：渲染「🔍 正在审查…」系统气泡（按 taskId 标记，供 review_done 原地更新）。
@@ -8965,27 +8891,6 @@
       copyMessageWithImages: copyMessageWithImages,
       uploadFiles: uploadFiles,
       getS: function () { return S; }
-    };
-  }
-  // 暴露反思模块面板所需的内部函数（reflection.js 为独立脚本，无法访问本 IIFE 闭包作用域）。
-  // 这样 reflection.js 才能复用 api / esc / toast / fail / cmField / API_WORKER，并包裹 selectWorker
-  // 实现「切换员工即刷新反思面板」。
-  if (typeof window !== 'undefined') {
-    window.api = api;
-    window.esc = esc;
-    window.toast = toast;
-    window.fail = fail;
-    window.cmField = cmField;
-    window.API_WORKER = API_WORKER;
-    window.selectWorker = selectWorker;
-    // 反思节点表单复用 worker 编辑器的分类配置（CONFIG_SCHEMA）/ 能力目录 / 分组标签。
-    // 用 getter 暴露实时引用（CONFIG_SCHEMA 会被后端 schema 重新赋值，直接拷贝会失效），
-    // 避免反思节点表单与 worker 弹窗共用全局 id 导致的冲突，同时拿到最新 schema。
-    window.rfWorkerCtl = {
-      getSchema: function () { return CONFIG_SCHEMA; },
-      getValues: function () { return CONFIG_VALUES; },
-      ensureCaps: ensureCapCatalogs,
-      groupLabels: GROUP_LABELS
     };
   }
 })();

@@ -45,11 +45,6 @@ type ChatSessionManager struct {
 	// 事件下发前端；返回 nil 表示「本轮未发起评审」（如该员工无启用评审员），调度器不下发任何评审事件。
 	taskDoneCb func(workerID, sessionID, taskID string) *ReviewOutcome
 
-	// reflectDoneCb 反思接力钩子（R-61）：本轮 drain 的任务（含评审修订子任务）全部跑完后、
-	// 用户主任务 DONE 下发前由 runReviewChain 同步调用，把 worker 的配置按反思图流程切换后继续干活。
-	// 可为 nil（不接力）。接力本身是同步串行步骤，跑完才 flush DONE，故前端全程可见、可停止。
-	reflectDoneCb func(workerID, sessionID, taskID string)
-
 	// reviewAsync 评审调度是否异步剥离 drain（P1-4，★架构级，开关默认关）。
 	// false（默认）：postDrain 在 drain goroutine 内同步跑完评审链（历史行为）。
 	// true：postDrain 把评审链交给 reviewPool、本 drain goroutine 立即返回（释放 worker 调度槽 sem），
@@ -103,16 +98,6 @@ func (m *ChatSessionManager) emit(ev common.WebEvent) {
 	if m.events != nil {
 		m.events.Publish(ev)
 	}
-}
-
-// SetReflectDoneCallback 注册「worker 跑完用户任务后的反思接力」钩子（R-61）。
-//
-// 调用时机：本轮 drain 的任务（含评审修订子任务）全部跑完、pending 已清零之后，
-// 用户主任务 DONE 下发之前 —— 即「worker 先按人给的消息干活，干完再按反思图切配置继续优化」。
-// 钩子内应同步跑完反思接力，因此本轮 producing 窗口会一直持有到接力结束（前端保持处理中，可停止）。
-// 仅允许注册一次；重复注册会覆盖。传 nil 表示不接力。
-func (m *ChatSessionManager) SetReflectDoneCallback(fn func(workerID, sessionID, taskID string)) {
-	m.reflectDoneCb = fn
 }
 
 // SetReviewAsync 设置评审调度是否异步剥离 drain（P1-4）。由 main 装配时按 config.ReviewAsync() 注入。
@@ -269,7 +254,6 @@ func (m *ChatSessionManager) postDrain(key, workerID, sid string) {
 // 可在 drain goroutine（reviewAsync=false）或评审池 goroutine（reviewAsync=true）运行；producing 窗口由 drain 的
 // StartProducing 打开，本方法仅 EndProducing（不重复开窗口，避免与 reviewer 子任务续改的 drain 互斥冲突）。
 func (m *ChatSessionManager) runReviewChain(key, workerID, sid string) {
-	lastTaskID := ""
 	for {
 		m.owner.Cancels().MarkDone(workerID, sid)
 		// 同步串行评审闸门：本轮任务消费完后，由引擎钩子触发嵌 loop 的评审（若有启用评审员）。
@@ -300,7 +284,6 @@ func (m *ChatSessionManager) runReviewChain(key, workerID, sid string) {
 		ib.mu.Lock()
 		if m.owner.Tasks().PendingCount(workerID, sid) == 0 {
 			ib.dispatching = false
-			lastTaskID = ib.lastTaskID // 供反思接力钩子取用（本轮最后消费的任务）
 			// 驱逐阈值下限保护：QueueEvictIdleMs <= 0 时退化为「立即驱逐」（而非无界保留），这里再夹一道下限防误配。
 			// 配置以「秒」存放，消费侧 ×1000 换算成毫秒。
 			evictSec := m.owner.EffectiveConfig(workerID).QueueEvictIdleMs()
@@ -334,14 +317,7 @@ func (m *ChatSessionManager) runReviewChain(key, workerID, sid string) {
 		}
 	}
 
-	// 反思接力（R-61）：worker 已按人给的消息干完活（含评审修订），这里把 worker 的配置按默认反思图
-	// 的流程切换、继续优化它刚产出的结果。接力跑完才下发 DONE —— 前端全程可见、可停止，
-	// 不会出现在人还没看到回复时图就自己开跑的情况。
-	if m.reflectDoneCb != nil && lastTaskID != "" {
-		m.reflectDoneCb(workerID, sid, lastTaskID)
-	}
-
-	// 评审链与反思接力已全部完成（PendingCount==0 已确认）：统一下发本段 agent loop 内所有被 hold 的用户主任务 DONE，
+	// 评审链已完成（PendingCount==0 已确认）：统一下发本段 agent loop 内所有被 hold 的用户主任务 DONE，
 	// 然后关闭 producing 窗口。评审员修订子任务的 DONE 始终被吸收、不下发。
 	ib := m.getInbox(key)
 	if ib != nil {

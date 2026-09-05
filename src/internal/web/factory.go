@@ -16,8 +16,6 @@ import (
 	reviewimpl "github.com/mowen/mowen-go/src/internal/review/impl"
 	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
 	revsvc "github.com/mowen/mowen-go/src/internal/reviewer/services"
-	reflectdao "github.com/mowen/mowen-go/src/internal/reflect/dao"
-	reflectsvc "github.com/mowen/mowen-go/src/internal/reflect/services"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
@@ -96,15 +94,6 @@ type Deps struct {
 	ReviewerDecisions revdao.ReviewerDecisionDao
 	// ReviewerRunService 评审调度服务（worker 完成 task 后串行调度各评审员）。
 	ReviewerRunService revsvc.ReviewerRunService
-	// 反思模块（员工维度，图挂员工下 X-5）。以下为独立数据层（深抽：src/internal/reflect）。
-	// 任一 DAO 或引擎为 nil 时，反思路由不挂载（降级不阻断启动）。
-	ReflectGraphs      reflectdao.GraphDao
-	ReflectNodes       reflectdao.NodeDao
-	ReflectEdges       reflectdao.EdgeDao
-	ReflectRuns        reflectdao.RunDao
-	ReflectNodeRuns    reflectdao.NodeRunDao
-	ReflectReflections reflectdao.ReflectionDao
-	ReflectEngine      *reflectsvc.Engine
 	// worker agent loop 画布（worker 自身的一对一属性，复用 worker 的 agent loop 驱动）。
 	// 任一 DAO 或引擎为 nil 时，agent loop 路由不挂载（降级不阻断启动）。
 	LoopAgentLoops   loopdao.AgentLoopDao
@@ -157,17 +146,6 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		d.Conversations, d.Memory, d.Agent, d.Tasks, d.Cycles, d.ReviewerRuns, d.ReviewerDecisions, d.Reviewers, events)
 	workerHandler.Register(router)
 
-	// 反思编排引擎注入 WorkerHandler：worker 跑完人的消息后按默认反思图接力（R-61）。
-	if d.ReflectEngine != nil {
-		workerHandler.SetReflectEngine(d.ReflectEngine)
-		// 反思接力钩子（R-61）：worker 本轮任务（含评审修订）跑完、DONE 下发前由调度器同步调用，
-		// 把 worker 的配置按图流程逐站切换继续优化它刚产出的结果 —— 先干活、后接力。
-		// 未装配反思引擎时不注册钩子，聊天全程就是普通 worker 对话。
-		if ch := workerHandler.ChatHandler(); ch != nil {
-			workerHandler.Dispatcher().SetReflectDoneCallback(ch.ReflectAfterTask)
-		}
-	}
-
 	// ConfigHandler: AI 配置相关 API（Provider 列表、模型配置 CRUD、连通性探测）
 	handler.NewConfigHandler(d.ModelConfigs).Register(router)
 	// TestRequestHandler: 调试代理（评审跑次「▶ 测试本次请求」弹窗用，服务端代发 HTTP 请求）
@@ -215,14 +193,6 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	// FAIL 时通过 ContinueTask 把反馈作为修订子任务发回员工、由 postDrain 自动续跑当前 loop。
 	workerHandler.Dispatcher().SetTaskDoneCallback(reviewService.ReviewAfterTask)
 	handler.NewReviewHandler(reviewService, workerHandler, d.Reviewers, d.ReviewerRuns, d.ReviewerDecisions, d.ReviewerMessages).Register(router)
-
-	// ReflectionHandler: 员工反思模块 API（图/节点/连线 CRUD + 运行触发与详情）。
-	// 图挂在员工下（X-5）；编排引擎复用 worker 的 agent loop（X-1）。
-	if d.ReflectEngine != nil && d.ReflectGraphs != nil && d.ReflectNodes != nil &&
-		d.ReflectEdges != nil && d.ReflectRuns != nil && d.ReflectNodeRuns != nil && d.ReflectReflections != nil {
-		handler.NewReflectionHandler(d.ReflectEngine, workerHandler,
-			d.ReflectGraphs, d.ReflectNodes, d.ReflectEdges, d.ReflectRuns, d.ReflectNodeRuns, d.ReflectReflections).Register(router)
-	}
 
 	// AgentLoopHandler: worker agent loop 画布 API（画布 1:1 挂在 worker 下，节点/连线 CRUD + 运行触发与详情）。
 	// 画布样式与反思图一致，但多出判断/分支节点（judge/branch/validate）用于控制流程；

@@ -32,9 +32,6 @@ func (h *SessionHandler) listSessions(c *services.Ctx) error {
 	}
 	arr := jsonx.NewArray()
 	for _, s := range list {
-		if s.Mode == "reflect_scratch" {
-			continue // 反思私有草稿会话，不暴露给前端会话列表
-		}
 		arr.Add(s.ToJSON())
 	}
 	c.Ok(arr)
