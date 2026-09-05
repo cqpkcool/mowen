@@ -4328,15 +4328,21 @@ input[type="number"] { -moz-appearance: textfield; }
 .rf-cv-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
 .rf-cv-edges { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; }
 .rf-cv-edge { fill: none; stroke: var(--border-strong); stroke-width: 2; pointer-events: none; }
-.rf-cv-edge.rf-sel { stroke: var(--accent); }
+.rf-cv-edge-group:hover .rf-cv-edge,
+.rf-cv-edge-group.rf-sel .rf-cv-edge { stroke: var(--accent); }
 /* 连线命中层：透明加粗路径，单独开启 stroke 命中，使连线可点选（容器仍 pointer-events:none） */
 .rf-cv-edge-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
-.rf-cv-edge-hit:hover + .rf-cv-edge { stroke: var(--accent); }
-.rf-cv-edge-hit:hover ~ .rf-cv-arrow { fill: var(--accent); }
 /* 显式三角箭头（agentloop 画布，随连线一起由 JS 画 polygon）：
    不用 SVG marker——marker 定位在路径终点=端口圆点圆心，会被 14px 端口圆点完全遮挡 */
 .rf-cv-arrow { fill: var(--border-strong); stroke: none; }
-.rf-cv-arrow.rf-sel { fill: var(--accent); }
+.rf-cv-edge-group:hover .rf-cv-arrow,
+.rf-cv-edge-group.rf-sel .rf-cv-arrow { fill: var(--accent); }
+/* 分支节点出边标签：把规则/默认走向直接显示在连线上 */
+.rf-cv-edge-label { pointer-events: none; }
+.rf-cv-edge-label-bg { fill: var(--bg-2); stroke: var(--border-strong); stroke-width: 1; }
+.rf-cv-edge-label-text { fill: var(--text); font-size: 11px; font-weight: 500; font-family: inherit; }
+.rf-cv-edge-group:hover .rf-cv-edge-label-bg,
+.rf-cv-edge-group.rf-sel .rf-cv-edge-label-bg { stroke: var(--accent); }
 .rf-cv-tmpedge { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; }
 .rf-cv-tmpedge.rf-ok { stroke: var(--success); }
 .rf-cv-tmpedge.rf-err { stroke: var(--error); }

@@ -167,6 +167,36 @@
       }
     }
 
+    // 计算分支节点出边上的标签文案（把分支规则/默认走向直接显示在连线上）。
+    function alBranchEdgeLabel(edge, fromNode, toNode) {
+      if (fromNode.type !== 'branch') return '';
+      var bc = alSafeObj(fromNode.branchCond);
+      var rules = Array.isArray(bc.rules) ? bc.rules : [];
+      var matched = [];
+      rules.forEach(function (r) {
+        if (r.to === edge.toNode) {
+          var type = r.type || 'judge';
+          var label, v;
+          if (type === 'toolcalls') {
+            label = r.when === 'any' ? '有工具' : r.when === 'none' ? '无工具' : '工具';
+            v = (r.when && r.when !== 'any' && r.when !== 'none') ? r.when : '';
+          } else {
+            var map = { judge: '判定', score: '分数', output: '输出', always: '无条件' };
+            label = map[type] || type || '规则';
+            v = r.verdict || r.min || r.contains || '';
+          }
+          if (v) label += ':' + v;
+          matched.push(label);
+        }
+      });
+      if (bc.default === edge.toNode) matched.push('默认');
+      if (matched.length) return matched.join(' / ');
+      // 没有任何规则匹配时，退而显示目标节点名称。
+      var fallback = alNodeLabel(toNode.type) || '';
+      if (toNode.taskDesc) fallback += '·' + toNode.taskDesc;
+      return fallback;
+    }
+
     var sideToggleIco = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">'
       + '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/>'
       + '<line x1="10" y1="2.5" x2="10" y2="13.5" stroke="currentColor" stroke-width="1.4"/></svg>';
@@ -249,18 +279,23 @@
         // （不用 SVG marker：marker 定位在路径终点=端口圆点圆心，会被完全遮挡）
         var ex = p2.x - ux * 10, ey = p2.y - uy * 10;
         var d = edgePath(p1.x, p1.y, ex, ey);
+        // 每个边作为一个 group：便于统一处理 hover/选中态，且避免兄弟选择器误命中其它边。
+        var group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        group.setAttribute('class', 'rf-cv-edge-group' + (cv.selEdges[e.id] ? ' rf-sel' : ''));
+        group.setAttribute('data-eid', e.id);
+        svg.appendChild(group);
         // 命中路径：透明加粗、开启 stroke 命中（svg 容器本身 pointer-events:none），
         // 使连线可点选（选中后 Delete / 「删除选中」删除）。
         var hit = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         hit.setAttribute('d', d);
         hit.setAttribute('class', 'rf-cv-edge-hit');
         hit.setAttribute('data-eid', e.id);
-        svg.appendChild(hit);
+        group.appendChild(hit);
         var p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         p.setAttribute('d', d);
-        p.setAttribute('class', 'rf-cv-edge' + (cv.selEdges[e.id] ? ' rf-sel' : ''));
+        p.setAttribute('class', 'rf-cv-edge');
         p.setAttribute('data-eid', e.id);
-        svg.appendChild(p);
+        group.appendChild(p);
         // 显式三角箭头：沿连线方向，尖端指向目标节点（颜色跟随连线选中态）
         if (len > 40) {
           var tipX = ex + ux * 3, tipY = ey + uy * 3;
@@ -271,9 +306,35 @@
             tipX + ',' + tipY + ' '
             + (bx + px * half) + ',' + (by + py * half) + ' '
             + (bx - px * half) + ',' + (by - py * half));
-          arrow.setAttribute('class', 'rf-cv-arrow' + (cv.selEdges[e.id] ? ' rf-sel' : ''));
+          arrow.setAttribute('class', 'rf-cv-arrow');
           arrow.setAttribute('data-eid', e.id);
-          svg.appendChild(arrow);
+          group.appendChild(arrow);
+        }
+        // 分支节点出边：在连线中点显示规则/默认走向，把 modal 里的目标信息映射到画布上。
+        if (a.type === 'branch') {
+          var lbl = alBranchEdgeLabel(e, a, b);
+          if (lbl) {
+            var midX = (p1.x + ex) / 2, midY = (p1.y + ey) / 2;
+            var lg = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            lg.setAttribute('class', 'rf-cv-edge-label');
+            lg.setAttribute('transform', 'translate(' + midX + ',' + midY + ')');
+            var bw = Math.max(28, lbl.length * 7 + 10);
+            var rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+            rect.setAttribute('class', 'rf-cv-edge-label-bg');
+            rect.setAttribute('x', -bw / 2);
+            rect.setAttribute('y', -9);
+            rect.setAttribute('width', bw);
+            rect.setAttribute('height', 18);
+            rect.setAttribute('rx', 4);
+            lg.appendChild(rect);
+            var text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+            text.setAttribute('class', 'rf-cv-edge-label-text');
+            text.setAttribute('text-anchor', 'middle');
+            text.setAttribute('dy', '0.35em');
+            text.textContent = lbl;
+            lg.appendChild(text);
+            group.appendChild(lg);
+          }
         }
       });
     }
@@ -341,7 +402,7 @@
         var id = el.getAttribute('data-nid');
         if (cv.selNodes[id]) el.classList.add('rf-sel'); else el.classList.remove('rf-sel');
       });
-      svg.querySelectorAll('.rf-cv-edge, .rf-cv-arrow').forEach(function (el) {
+      svg.querySelectorAll('.rf-cv-edge-group').forEach(function (el) {
         var id = el.getAttribute('data-eid');
         if (cv.selEdges[id]) el.classList.add('rf-sel'); else el.classList.remove('rf-sel');
       });
