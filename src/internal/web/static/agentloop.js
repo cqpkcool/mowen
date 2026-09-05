@@ -21,9 +21,13 @@
   var _alCtx = null;
   // 最近一次校验结果（在 updateSide 重建侧栏后重新渲染，避免被 innerHTML 覆盖）。
   var _alLastValidation = null;
-  // 工具清单缓存（供节点「参数」Tab 的禁用工具 UI 使用）。
+  // 工具清单缓存（供节点「工具」Tab 的禁用工具 UI 使用）。
   var _alToolsCache = null;
   var _alToolsPromise = null;
+  // 全局运行参数 schema 缓存（供节点「参数」Tab 友好表单使用）。
+  var _alConfigSchema = null;
+  var _alConfigValues = null;
+  var _alConfigPromise = null;
 
   // 画布尺寸常量（与反思图一致）。
   var RF_CV_W = 220, RF_CV_H = 90, RF_CV_PORT_Y = 45, RF_CV_MIN = 0.2, RF_CV_MAX = 2.0, RF_CV_GRID = 20;
@@ -94,6 +98,22 @@
       return _alToolsCache;
     });
     return _alToolsPromise;
+  }
+
+  // 加载全局运行参数 schema 与默认值（缓存）。
+  function alLoadConfigSchema() {
+    if (_alConfigSchema) return Promise.resolve({ schema: _alConfigSchema, values: _alConfigValues });
+    if (_alConfigPromise) return _alConfigPromise;
+    _alConfigPromise = api('GET', '/api/ai/config').then(function (d) {
+      _alConfigSchema = (d && d.schema) || [];
+      _alConfigValues = (d && d.values) || {};
+      return { schema: _alConfigSchema, values: _alConfigValues };
+    }).catch(function (e) {
+      _alConfigSchema = [];
+      _alConfigValues = {};
+      return { schema: _alConfigSchema, values: _alConfigValues };
+    });
+    return _alConfigPromise;
   }
 
   // ---------- 加载 + 渲染 ----------
@@ -1109,14 +1129,9 @@
     if (prefix === 'skill') hint = '勾选=启用该技能（继承 worker）；取消勾选=在当前节点禁用该技能。';
     else if (prefix === 'mcp') hint = '勾选=启用该 MCP 工具（继承 worker）；取消勾选=在当前节点禁用该 MCP 工具。';
     else hint = '勾选=启用该工具（继承 worker）；取消勾选=在当前节点禁用该工具。';
-    var raw = prefix === 'param' ?
-      '<div class="al-section-title" style="margin-top:12px">其它运行参数</div>' +
-      '<div class="al-hint">可在此补充 tools/skills/mcp 之外的高级运行参数；上方三个 Tab 的取消勾选项会覆盖对应 disabled 列表。</div>' +
-      alTextareaField('alWorkConfigRaw', 'workConfig JSON', '', 6) : '';
     return '<div class="form-group"><label>' + searchLabel + '</label><input type="text" id="alWorkToolsSearch_' + prefix + '" class="input" placeholder="输入名称 / 说明过滤…"></div>' +
       '<div class="al-hint">' + hint + '</div>' +
-      '<div id="alWorkToolsList_' + prefix + '" class="al-tools-list"><div class="al-tools-loading">加载工具清单…</div></div>' +
-      raw;
+      '<div id="alWorkToolsList_' + prefix + '" class="al-tools-list"><div class="al-tools-loading">加载工具清单…</div></div>';
   }
   function alBindWorkConfig(m, obj, prefix, scope) {
     var disabledSet = {};
@@ -1241,49 +1256,114 @@
     }
   }
   function alReadWorkConfig(m) {
-    // 以「其它运行参数」JSON 为基座，再用三个 Tab 的勾选状态覆盖 tools/skills/mcp.disabled。
+    // 基座：节点继承的 workConfig（已含 worker 的工具禁用与运行参数），保存时只覆盖被改动的部分。
     var rawObj = {};
-    var rawEl = m.body.querySelector('#alWorkConfigRaw');
-    if (rawEl) {
-      try {
-        var v = (rawEl.value || '').trim();
-        rawObj = v ? JSON.parse(v) : {};
-      } catch (e) {
-        rawObj = {};
-      }
-    }
+    try { rawObj = JSON.parse(JSON.stringify(m._workConfigOriginal || {})); } catch (e) { rawObj = {}; }
     if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) rawObj = {};
 
-    // 若工具清单尚未渲染完成，保留原配置避免被覆盖。
-    if (!m._workConfigRendered) {
-      var orig = m._workConfigOriginal || {};
-      ['tools', 'skills', 'mcp'].forEach(function (k) {
-        if (orig[k] && Array.isArray(orig[k].disabled) && orig[k].disabled.length) rawObj[k] = { disabled: orig[k].disabled.slice() };
-      });
-      if (!Object.keys(rawObj).length) return {};
-      return rawObj;
-    }
+    // 1) 友好表单（「参数」Tab）里被改动的运行参数覆盖基座（仅写差异，继承项不落地）。
+    var friendly = alReadWorkConfigParams(m);
+    Object.keys(friendly).forEach(function (k) { rawObj[k] = friendly[k]; });
 
-    ['param', 'skill', 'mcp'].forEach(function (p) {
-      var key = p === 'param' ? 'tools' : p === 'skill' ? 'skills' : 'mcp';
-      var unchecked = [];
-      m.body.querySelectorAll('#alWorkToolsList_' + p + ' .al-tool-checkbox-input').forEach(function (cb) {
-        if (cb.checked) return;
-        var name = cb.getAttribute('data-tool-name') || cb.value;
-        if (name) unchecked.push(name);
+    // 2) 工具/技能/MCP 三个 Tab 的取消勾选项写入对应 disabled 列表。
+    //    若工具清单尚未渲染完成，跳过工具覆盖，避免把继承的 disabled 误清空。
+    if (m._workConfigRendered) {
+      ['param', 'skill', 'mcp'].forEach(function (p) {
+        var key = p === 'param' ? 'tools' : p === 'skill' ? 'skills' : 'mcp';
+        var unchecked = [];
+        m.body.querySelectorAll('#alWorkToolsList_' + p + ' .al-tool-checkbox-input').forEach(function (cb) {
+          if (cb.checked) return;
+          var name = cb.getAttribute('data-tool-name') || cb.value;
+          if (name) unchecked.push(name);
+        });
+        if (unchecked.length) {
+          rawObj[key] = rawObj[key] || {};
+          rawObj[key].disabled = unchecked;
+        } else if (rawObj[key]) {
+          if (rawObj[key].disabled !== undefined) delete rawObj[key].disabled;
+          if (!Object.keys(rawObj[key]).length) delete rawObj[key];
+        }
       });
-      if (unchecked.length) {
-        rawObj[key] = rawObj[key] || {};
-        rawObj[key].disabled = unchecked;
-      } else if (rawObj[key]) {
-        // 全部勾选时移除 disabled 列表，但保留该 key 的其它子参数。
-        if (rawObj[key].disabled !== undefined) delete rawObj[key].disabled;
-        if (!Object.keys(rawObj[key]).length) delete rawObj[key];
-      }
-    });
+    }
 
     if (!Object.keys(rawObj).length) return {};
     return rawObj;
+  }
+
+  // 节点「参数」Tab：把 workConfig 中除 tools/skills/mcp 之外的运行参数做成友好表单。
+  // 基于全局 /api/ai/config 返回的 schema 渲染，与 worker「运行参数」面板同源。
+  function alWorkConfigParamFieldsHTML() {
+    return '<div id="alParamsPanel"><div class="al-tools-loading">加载参数配置…</div></div>' +
+      '<div class="al-hint" style="margin-top:8px">未修改的项继承 worker / 全局默认；当前 Tab 保存的值会写入节点 workConfig。</div>';
+  }
+  function alBindWorkConfigParams(m, workCfgObj, workerConfig) {
+    var panel = m.body.querySelector('#alParamsPanel');
+    if (!panel) return;
+    alLoadConfigSchema().then(function (cv) {
+      var schema = (cv && cv.schema) || [];
+      var values = (cv && cv.values) || {};
+      m._paramsSchema = schema;
+      m._paramsValues = values;
+      m._paramsWorkerConfig = workerConfig || {};
+      if (!schema.length) { panel.innerHTML = '<div class="al-tools-empty">无法加载参数 schema</div>'; return; }
+      // effective values: node override > worker config > global default
+      var eff = Object.assign({}, values, workerConfig || {}, workCfgObj || {});
+      // 排除 tools/skills/mcp（在「工具/技能/MCP」Tab 管理）
+      var groups = {};
+      schema.forEach(function (f) {
+        if (['tools', 'skills', 'mcp'].indexOf(f.name) !== -1) return;
+        (groups[f.group] = groups[f.group] || []).push(f);
+      });
+      var html = '';
+      Object.keys(groups).forEach(function (g) {
+        html += '<div class="cfg-group-title">' + esc(g) + '</div>';
+        groups[g].forEach(function (f) {
+          var id = 'alCfg_' + f.name;
+          var v = eff[f.name];
+          if (v === undefined || v === null) v = f.def;
+          if (f.type === 'select' || f.type === 'enum') {
+            var opts = (f.options || []).map(function (o) { return { value: o, label: o }; });
+            html += alSelectField(id, f.label + (f.unit ? '（' + f.unit + '）' : ''), opts, String(v || ''), '继承默认');
+          } else if (f.type === 'bool') {
+            html += '<div class="form-group"><label class="switch"><input type="checkbox" id="' + id + '" ' + (v ? 'checked' : '') + '> ' + esc(f.label) + '</label></div>';
+          } else {
+            html += alNumberField(id, f.label + (f.unit ? '（' + f.unit + '）' : ''), v, f.min, f.type === 'float' ? 'any' : 1);
+          }
+        });
+      });
+      panel.innerHTML = html;
+      m._paramsRendered = true;
+      alBindNumberSteppers(m);
+    }).catch(function (e) {
+      panel.innerHTML = '<div class="al-tools-empty">加载参数配置失败：' + esc(e && e.message || '') + '</div>';
+    });
+  }
+  function alReadWorkConfigParams(m) {
+    if (!m._paramsRendered || !m._paramsSchema) return {};
+    var out = {};
+    var values = m._paramsValues || {};
+    var workerConfig = m._paramsWorkerConfig || {};
+    m._paramsSchema.forEach(function (f) {
+      if (['tools', 'skills', 'mcp'].indexOf(f.name) !== -1) return;
+      var el = m.body.querySelector('#alCfg_' + f.name);
+      if (!el) return;
+      var baseVal = (workerConfig[f.name] !== undefined) ? workerConfig[f.name] : values[f.name];
+      if (baseVal === undefined || baseVal === null) baseVal = f.def;
+      var v;
+      if (f.type === 'bool') {
+        v = el.checked;
+      } else if (f.type === 'float') {
+        v = parseFloat(el.value);
+      } else if (f.type === 'int' || f.type === 'long') {
+        v = parseInt(el.value, 10);
+      } else {
+        v = el.value;
+      }
+      if (v === '' || v === null || v === undefined) return;
+      if (f.type !== 'bool' && isNaN(v)) return;
+      if (v !== baseVal) out[f.name] = v;
+    });
+    return out;
   }
 
   // 分支条件结构化表单：default + 规则列表。
@@ -1445,6 +1525,10 @@
       '<div class="al-section-title">MCP 配置</div>' +
       alWorkConfigFields('mcp', 'mcp');
 
+    var paramsTab =
+      '<div class="al-section-title">运行参数</div>' +
+      alWorkConfigParamFieldsHTML();
+
     var reflectTab =
       alNumberField('alPassScore', '通过分数线(0-100)', n.passScore || 0, 0, 1) +
       '<div class="form-group"><label class="switch"><input type="checkbox" id="alEnableReflect" ' + (n.enableReflect ? 'checked' : '') + '> 启用反思（换角色/模型再审）</label></div>' +
@@ -1464,6 +1548,7 @@
       { id: 'param', label: '工具', html: paramTab },
       { id: 'skill', label: '技能', html: skillTab },
       { id: 'mcp', label: 'MCP', html: mcpTab },
+      { id: 'params', label: '参数', html: paramsTab },
       { id: 'reflect', label: '反思', html: reflectTab },
       { id: 'branch', label: '分支', html: branchTab }
     ];
@@ -1478,8 +1563,8 @@
     alBindWorkConfig(m, workCfgObj, 'param', null);
     alBindWorkConfig(m, workCfgObj, 'skill', 'skill');
     alBindWorkConfig(m, workCfgObj, 'mcp', 'mcp');
-    var rawEl = m.body.querySelector('#alWorkConfigRaw');
-    if (rawEl) rawEl.value = jsTxt(workCfgObj);
+    // 「参数」Tab：把 workConfig 中除 tools/skills/mcp 之外的运行参数做成友好表单（基于全局 schema）。
+    alBindWorkConfigParams(m, workCfgObj, workerConfig);
     alFillProviderSelect(m, 'alWorkProvider', workModelObj.provider || '');
     alFillProviderSelect(m, 'alReflectProvider', reflectModelObj.provider || '');
 
@@ -1488,7 +1573,7 @@
       m.body.querySelector('#alNodeDesc').textContent = nodeDesc(t);
       var show = { basic: true };
       if (t === 'model' || t === 'tools' || t === 'judge' || t === 'validate') {
-        show.role = true; show.model = true; show.memory = true; show.param = true; show.skill = true; show.mcp = true;
+        show.role = true; show.model = true; show.memory = true; show.param = true; show.skill = true; show.mcp = true; show.params = true;
         if (t === 'judge' || t === 'validate') show.reflect = true;
       }
       if (t === 'branch') { show.branch = true; }
