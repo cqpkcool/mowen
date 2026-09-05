@@ -163,6 +163,10 @@ async function main() {
   await page.waitForSelector('.rf-node-modal', { timeout: 10000 });
   assert(opened, '通过侧栏编辑按钮（或双击）打开 model 节点编辑弹窗');
 
+  // 基础 Tab 不应再展示「节点功能描述」（已迁至帮助 Tab）。
+  const hasBasicDesc = await page.evaluate(() => !!document.querySelector('.rf-node-modal #alNodeDesc'));
+  assert(!hasBasicDesc, '基础 Tab 已移除节点功能描述框 #alNodeDesc');
+
   // 断言 help / test Tab 始终可见
   const tabVisible = await page.evaluate(() => {
     const tabs = Array.from(document.querySelectorAll('.rf-node-modal .al-tab'));

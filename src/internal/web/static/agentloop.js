@@ -1604,8 +1604,7 @@
     var typeSel = '<div class="form-group"><label>节点类型</label><select id="alNodeType" class="input">';
     AL_PALETTE.forEach(function (t) { typeSel += '<option value="' + t + '"' + (t === type ? ' selected' : '') + '>' + alNodeLabel(t) + '</option>'; });
     typeSel += '</select></div>';
-    var descBox = '<div class="rf-node-desc" id="alNodeDesc"></div>';
-    var commonTab = typeSel + descBox + alTextareaField('alNodeTask', '任务说明(taskDesc)', n.taskDesc || '', 2);
+    var commonTab = typeSel + alTextareaField('alNodeTask', '任务说明(taskDesc)', n.taskDesc || '', 2);
 
     var roleTab =
       '<div class="al-section-title">角色与提示词</div>' +
@@ -1694,7 +1693,6 @@
 
     function updateTabs() {
       var t = m.body.querySelector('#alNodeType').value;
-      m.body.querySelector('#alNodeDesc').textContent = nodeDesc(t);
       var show = { basic: true, help: true, test: true };
       if (t === 'model' || t === 'tools' || t === 'judge' || t === 'validate') {
         show.role = true; show.model = true; show.memory = true; show.param = true; show.skill = true; show.mcp = true; show.params = true;
