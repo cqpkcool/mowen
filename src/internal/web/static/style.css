@@ -4276,6 +4276,21 @@ input[type="number"] { -moz-appearance: textfield; }
 .al-rule-item .btn { flex: none; }
 .al-hint { font-size: 11px; color: var(--text-dim); margin-top: 4px; line-height: 1.5; }
 
+/* Agent Loop 参数 Tab：禁用工具复选框 UI */
+.al-tools-list { display: flex; flex-direction: column; gap: 10px; max-height: 360px; overflow-y: auto; padding-right: 4px; }
+.al-tools-loading, .al-tools-empty { font-size: 12px; color: var(--text-dim); padding: 8px 0; }
+.al-tool-group { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.al-tool-group-title { background: var(--panel-2); padding: 8px 10px; font-weight: 600; font-size: 12px; color: var(--text-strong); }
+.al-tool-group-title .al-tool-checkbox { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.al-tool-items { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 8px 10px; }
+.al-tool-item { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 4px; cursor: pointer; font-size: 12px; color: var(--text); overflow: hidden; }
+.al-tool-item:hover { background: var(--bg-2); }
+.al-tool-item input { flex: none; }
+.al-tool-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 520px) {
+  .al-tool-items { grid-template-columns: 1fr; }
+}
+
 /* ---------- 画布视图（R-75~R-78）---------- */
 /* 画布=全屏窗体：铺满视口，去边框/圆角/阴影，画布区吃掉除头尾工具条外的全部高度 */
 .rf-canvas-modal .modal-box {

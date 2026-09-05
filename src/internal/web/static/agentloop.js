@@ -21,6 +21,9 @@
   var _alCtx = null;
   // 最近一次校验结果（在 updateSide 重建侧栏后重新渲染，避免被 innerHTML 覆盖）。
   var _alLastValidation = null;
+  // 工具清单缓存（供节点「参数」Tab 的禁用工具 UI 使用）。
+  var _alToolsCache = null;
+  var _alToolsPromise = null;
 
   // 画布尺寸常量（与反思图一致）。
   var RF_CV_W = 220, RF_CV_H = 90, RF_CV_PORT_Y = 45, RF_CV_MIN = 0.2, RF_CV_MAX = 2.0, RF_CV_GRID = 20;
@@ -60,6 +63,21 @@
   function nodeDesc(t) { return NODE_DESCRIPTIONS[t] || ''; }
   // 调色板节点顺序（多出 judge/branch/validate）。
   var AL_PALETTE = ['start', 'model', 'tools', 'judge', 'branch', 'validate', 'end'];
+
+  // 加载全局工具清单（缓存）。
+  function alLoadTools() {
+    if (_alToolsCache) return Promise.resolve(_alToolsCache);
+    if (_alToolsPromise) return _alToolsPromise;
+    _alToolsPromise = api('GET', '/api/tools').then(function (d) {
+      var list = ((d && d.tools) || []).slice();
+      _alToolsCache = list;
+      return list;
+    }).catch(function (e) {
+      _alToolsCache = [];
+      return _alToolsCache;
+    });
+    return _alToolsPromise;
+  }
 
   // ---------- 加载 + 渲染 ----------
   // 入口：从 worker 编辑面板调用，打开该 worker 的 agent loop 画布。
@@ -936,18 +954,88 @@
     return { window: windowSize };
   }
 
-  // 运行参数结构化表单（当前仅暴露 tools.disabled）。
+  // 运行参数结构化表单（当前仅暴露 tools.disabled）：用工具清单复选框 UI 配置。
   function alWorkConfigFields(obj) {
-    obj = obj || {};
-    var tools = (obj.tools || {});
-    var disabled = Array.isArray(tools.disabled) ? tools.disabled.join(', ') : '';
-    return '<div class="form-group"><label>禁用工具（逗号分隔，对应 tools.disabled）</label><input type="text" id="alWorkDisabledTools" class="input" value="' + esc(disabled) + '" placeholder="tool-a, tool-b"></div>' +
-      '<div class="al-hint">填写工具名可让当前节点运行时禁用指定工具；留空则继承 worker 配置。</div>';
+    return '<div class="form-group"><label>搜索工具</label><input type="text" id="alWorkToolsSearch" class="input" placeholder="输入工具名过滤…"></div>' +
+      '<div class="al-hint">勾选表示在当前节点运行时禁用该工具；未勾选则继承 worker 配置。</div>' +
+      '<div id="alWorkToolsList" class="al-tools-list"><div class="al-tools-loading">加载工具清单…</div></div>';
+  }
+  function alBindWorkConfig(m, obj) {
+    var disabledSet = {};
+    var toolsObj = (obj || {}).tools || {};
+    (Array.isArray(toolsObj.disabled) ? toolsObj.disabled : []).forEach(function (n) { if (n) disabledSet[n] = true; });
+    var listEl = m.body.querySelector('#alWorkToolsList');
+    var searchEl = m.body.querySelector('#alWorkToolsSearch');
+    function render(tools) {
+      if (!tools || !tools.length) { listEl.innerHTML = '<div class="al-tools-empty">暂无可配置工具</div>'; return; }
+      // 按 group 分组。
+      var groups = {};
+      tools.forEach(function (t) {
+        var g = t.group || '未分组';
+        if (!groups[g]) groups[g] = [];
+        groups[g].push(t);
+      });
+      var html = '';
+      Object.keys(groups).sort().forEach(function (g) {
+        var items = groups[g];
+        var groupChecked = items.every(function (t) { return disabledSet[t.name]; });
+        html += '<div class="al-tool-group" data-group="' + esc(g) + '">' +
+          '<div class="al-tool-group-title"><label class="al-tool-checkbox"><input type="checkbox" class="al-tool-group-toggle"' + (groupChecked ? ' checked' : '') + '> <span>' + esc(g) + '</span></label></div>' +
+          '<div class="al-tool-items">';
+        items.forEach(function (t) {
+          var checked = !!disabledSet[t.name];
+          html += '<label class="al-tool-item" title="' + esc(t.description || '') + '">' +
+            '<input type="checkbox" class="al-tool-checkbox-input" value="' + esc(t.name) + '"' + (checked ? ' checked' : '') + ' data-tool-name="' + esc(t.name) + '">' +
+            '<span class="al-tool-name">' + esc(t.name) + '</span>' +
+            '</label>';
+        });
+        html += '</div></div>';
+      });
+      listEl.innerHTML = html;
+      // 绑定全选/全不选。
+      listEl.querySelectorAll('.al-tool-group-toggle').forEach(function (toggle) {
+        toggle.addEventListener('change', function () {
+          var wrap = toggle.closest('.al-tool-group');
+          wrap.querySelectorAll('.al-tool-checkbox-input').forEach(function (cb) { cb.checked = toggle.checked; });
+        });
+      });
+      // 绑定单个选择时更新 group 全选状态。
+      listEl.querySelectorAll('.al-tool-checkbox-input').forEach(function (cb) {
+        cb.addEventListener('change', function () {
+          var wrap = cb.closest('.al-tool-group');
+          var all = wrap.querySelectorAll('.al-tool-checkbox-input');
+          var checked = wrap.querySelectorAll('.al-tool-checkbox-input:checked');
+          var groupToggle = wrap.querySelector('.al-tool-group-toggle');
+          groupToggle.checked = all.length > 0 && all.length === checked.length;
+        });
+      });
+      m._workConfigRendered = true;
+    }
+    alLoadTools().then(render).catch(function () { listEl.innerHTML = '<div class="al-tools-empty">加载工具清单失败</div>'; });
+    // 搜索过滤。
+    if (searchEl) {
+      searchEl.addEventListener('input', function () {
+        var kw = (searchEl.value || '').trim().toLowerCase();
+        listEl.querySelectorAll('.al-tool-item').forEach(function (el) {
+          var name = (el.querySelector('.al-tool-name').textContent || '').toLowerCase();
+          var group = (el.closest('.al-tool-group').getAttribute('data-group') || '').toLowerCase();
+          el.style.display = (!kw || name.indexOf(kw) !== -1 || group.indexOf(kw) !== -1) ? '' : 'none';
+        });
+      });
+    }
   }
   function alReadWorkConfig(m) {
-    var raw = val(m, 'alWorkDisabledTools').trim();
-    if (!raw) return {};
-    var list = raw.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    // 若工具清单尚未渲染完成，保留原配置避免被覆盖。
+    if (!m._workConfigRendered) {
+      var orig = (m._workConfigOriginal && m._workConfigOriginal.tools) || {};
+      if (Array.isArray(orig.disabled) && orig.disabled.length) return { tools: { disabled: orig.disabled.slice() } };
+      return {};
+    }
+    var list = [];
+    m.body.querySelectorAll('#alWorkToolsList .al-tool-checkbox-input:checked').forEach(function (cb) {
+      var name = cb.getAttribute('data-tool-name') || cb.value;
+      if (name) list.push(name);
+    });
     if (!list.length) return {};
     return { tools: { disabled: list } };
   }
@@ -1115,6 +1203,8 @@
     m.overlay.classList.add('rf-node-modal');
     alBindTabs(m);
     alBindBranchCond(m, allNodes);
+    m._workConfigOriginal = workCfgObj;
+    alBindWorkConfig(m, workCfgObj);
 
     function updateTabs() {
       var t = m.body.querySelector('#alNodeType').value;
