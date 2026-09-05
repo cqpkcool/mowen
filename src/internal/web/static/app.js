@@ -8893,4 +8893,17 @@
       getS: function () { return S; }
     };
   }
+
+  // 暴露给 agentloop.js（worker agent loop 画布脚本，reflection.js 的 1:1 镜像）复用的全局辅助。
+  // 注意：删除反思图模块时，原 reflection.js 同款 window.* 暴露 block 被一并移除；
+  // agentloop.js 仍依赖以下全局，故在此恢复暴露（不含反思专属的 rfWorkerCtl）。
+  if (typeof window !== 'undefined') {
+    window.api = api;
+    window.esc = esc;
+    window.toast = toast;
+    window.fail = fail;
+    window.cmField = cmField;
+    window.API_WORKER = API_WORKER;
+    window.selectWorker = selectWorker;
+  }
 })();
