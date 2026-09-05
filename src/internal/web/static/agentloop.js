@@ -970,32 +970,70 @@
     });
   }
 
+  // 友好表单辅助：长文本用 textarea、数字用 number（保留 spinner）、枚举用 select。
+  function alTextareaField(id, label, val, rows) {
+    return '<div class="form-group"><label>' + esc(label) + '</label><textarea id="' + id + '" class="input" rows="' + (rows || 3) + '">' + esc(val || '') + '</textarea></div>';
+  }
+  function alNumberField(id, label, val, min, step, placeholder) {
+    var attrs = ' type="number" class="input al-input-number"';
+    if (min !== undefined && min !== null) attrs += ' min="' + min + '"';
+    if (step !== undefined && step !== null) attrs += ' step="' + step + '"';
+    if (placeholder) attrs += ' placeholder="' + esc(placeholder) + '"';
+    return '<div class="form-group"><label>' + esc(label) + '</label><input id="' + id + '"' + attrs + ' value="' + esc(val !== undefined && val !== null ? val : '') + '"></div>';
+  }
+  function alSelectField(id, label, options, current, placeholder) {
+    var html = '<div class="form-group"><label>' + esc(label) + '</label><select id="' + id + '" class="input">';
+    if (placeholder !== undefined) html += '<option value="">' + esc(placeholder || '（不指定）') + '</option>';
+    options.forEach(function (o) {
+      var value = typeof o === 'string' ? o : (o.value || '');
+      var text = typeof o === 'string' ? o : (o.label || value);
+      html += '<option value="' + esc(value) + '"' + (value === (current || '') ? ' selected' : '') + '>' + esc(text) + '</option>';
+    });
+    return html + '</select></div>';
+  }
+  function alFillProviderSelect(m, id, current) {
+    var sel = m.body.querySelector('#' + id); if (!sel) return;
+    function fill(kinds) {
+      var opts = (kinds || []).slice();
+      if (current && opts.indexOf(current) < 0) opts.unshift(current);
+      var oldVal = sel.value;
+      var html = '<option value="">继承 worker 默认</option>';
+      opts.forEach(function (k) { html += '<option value="' + esc(k) + '"' + (k === oldVal || k === current ? ' selected' : '') + '>' + esc(k) + '</option>'; });
+      sel.innerHTML = html;
+      sel.value = oldVal || current || '';
+    }
+    if (S.kinds && S.kinds.length) { fill(S.kinds); return; }
+    api('GET', '/api/ai/config/kinds').then(function (ks) { S.kinds = ks || []; fill(S.kinds); }).catch(function () { fill([]); });
+  }
+  var AL_REASONING_OPTIONS = ['minimal', 'low', 'medium', 'high', 'maximum'];
+  var AL_WORK_MODE_OPTIONS = ['assistant', 'ask', 'plan'];
+
   // 模型配置结构化表单（复用 ModelConfig 字段名：provider/model/baseUrl/apiKey/temperature/...）。
   function alModelConfigFields(prefix, obj, apiKeySet) {
     obj = obj || {};
     var p = prefix;
     var placeholder = apiKeySet ? '已配置（留空不修改）' : '';
     return '<div class="rf-grid-2">' +
-        cmField(p + 'Provider', '服务商(provider)', obj.provider || '') +
+        alSelectField(p + 'Provider', '服务商(provider)', (obj.provider ? [obj.provider] : []), obj.provider || '', '继承 worker 默认') +
         cmField(p + 'Model', '模型名(model)', obj.model || '') +
       '</div>' +
       '<div class="form-group"><label>服务地址(baseUrl)</label><input type="text" id="' + p + 'BaseUrl" class="input" value="' + esc(obj.baseUrl || '') + '"></div>' +
       '<div class="form-group"><label>API 密钥(apiKey)</label><input type="password" id="' + p + 'ApiKey" class="input" placeholder="' + esc(placeholder) + '" value=""></div>' +
       '<div class="rf-grid-3">' +
-        cmField(p + 'Temperature', '温度(temperature)', obj.temperature !== undefined ? obj.temperature : '', 'number') +
-        cmField(p + 'MaxTokens', '最大 Token(maxTokens)', obj.maxTokens !== undefined ? obj.maxTokens : '', 'number') +
-        cmField(p + 'MaxRetries', '重试次数(maxRetries)', obj.maxRetries !== undefined ? obj.maxRetries : '', 'number') +
+        alNumberField(p + 'Temperature', '温度(temperature)', obj.temperature, 0, 0.1, '0.0 - 2.0') +
+        alNumberField(p + 'MaxTokens', '最大 Token(maxTokens)', obj.maxTokens, 1, 1) +
+        alNumberField(p + 'MaxRetries', '重试次数(maxRetries)', obj.maxRetries, 0, 1) +
       '</div>' +
       '<div class="rf-grid-3">' +
-        cmField(p + 'TimeoutMs', '总超时(ms)', obj.timeoutMs !== undefined ? obj.timeoutMs : '', 'number') +
-        cmField(p + 'ConnectTimeoutMs', '连接超时(ms)', obj.connectTimeoutMs !== undefined ? obj.connectTimeoutMs : '', 'number') +
-        cmField(p + 'SseIdleMs', '流式空闲超时(ms)', obj.sseIdleMs !== undefined ? obj.sseIdleMs : '', 'number') +
+        alNumberField(p + 'TimeoutMs', '总超时(ms)', obj.timeoutMs, 1, 1) +
+        alNumberField(p + 'ConnectTimeoutMs', '连接超时(ms)', obj.connectTimeoutMs, 1, 1) +
+        alNumberField(p + 'SseIdleMs', '流式空闲超时(ms)', obj.sseIdleMs, 1, 1) +
       '</div>' +
       '<div class="rf-grid-2">' +
         '<div class="form-group"><label class="switch"><input type="checkbox" id="' + p + 'Thinking" ' + (obj.thinking ? 'checked' : '') + '> 启用推理(thinking)</label></div>' +
         '<div class="form-group"><label class="switch"><input type="checkbox" id="' + p + 'ImageUrlEnabled" ' + (obj.imageUrlEnabled ? 'checked' : '') + '> 启用图片 URL(imageUrlEnabled)</label></div>' +
       '</div>' +
-      '<div class="form-group"><label>推理强度(reasoningEffort)</label><input type="text" id="' + p + 'ReasoningEffort" class="input" placeholder="minimal / low / medium / high / maximum" value="' + esc(obj.reasoningEffort || '') + '"></div>';
+      alSelectField(p + 'ReasoningEffort', '推理强度(reasoningEffort)', AL_REASONING_OPTIONS, obj.reasoningEffort || '', '继承 worker 默认');
   }
   function alReadModelConfig(m, prefix) {
     var p = prefix;
@@ -1022,7 +1060,7 @@
   function alMemoryConfigFields(obj) {
     obj = obj || {};
     return '<div class="rf-grid-2">' +
-        cmField('alMemWindow', '记忆窗口大小(window)', obj.window !== undefined ? obj.window : '', 'number') +
+        alNumberField('alMemWindow', '记忆窗口大小(window)', obj.window, 0, 1) +
       '</div>' +
       '<div class="al-hint">记忆窗口：保留最近多少轮对话作为上下文，0 或留空表示继承 worker 默认。</div>';
   }
@@ -1300,13 +1338,13 @@
     AL_PALETTE.forEach(function (t) { typeSel += '<option value="' + t + '"' + (t === type ? ' selected' : '') + '>' + alNodeLabel(t) + '</option>'; });
     typeSel += '</select></div>';
     var descBox = '<div class="rf-node-desc" id="alNodeDesc"></div>';
-    var commonTab = typeSel + descBox + cmField('alNodeTask', '任务说明(taskDesc)', n.taskDesc || '');
+    var commonTab = typeSel + descBox + alTextareaField('alNodeTask', '任务说明(taskDesc)', n.taskDesc || '', 2);
 
     var roleTab =
       '<div class="al-section-title">角色与提示词</div>' +
       cmField('alWorkRole', '角色覆写(workRole)', n.workRole || '') +
-      '<div class="form-group"><label>系统提示词覆写(workSystemPrompt)</label><textarea id="alWorkSystemPrompt" class="input" rows="2">' + esc(n.workSystemPrompt || '') + '</textarea></div>' +
-      cmField('alWorkMode', '工作模式(workMode)', n.workMode || '');
+      alTextareaField('alWorkSystemPrompt', '系统提示词覆写(workSystemPrompt)', n.workSystemPrompt || '', 2) +
+      alSelectField('alWorkMode', '工作模式(workMode)', AL_WORK_MODE_OPTIONS, n.workMode || '', '继承 worker 默认');
 
     var modelTab =
       '<div class="al-section-title">模型调用配置</div>' +
@@ -1316,8 +1354,8 @@
       '<div class="al-section-title">记忆配置</div>' +
       alMemoryConfigFields(workMemObj) +
       '<div class="al-section-title">文本覆写</div>' +
-      cmField('alWorkUserMemory', '用户记忆覆写', n.workUserMemory || '') +
-      cmField('alWorkClientConfig', '客户配置覆写', n.workClientConfig || '');
+      alTextareaField('alWorkUserMemory', '用户记忆覆写', n.workUserMemory || '', 2) +
+      alTextareaField('alWorkClientConfig', '客户配置覆写', n.workClientConfig || '', 2);
 
     var paramTab =
       '<div class="al-section-title">运行参数</div>' +
@@ -1332,11 +1370,11 @@
       alWorkConfigFields('mcp', 'mcp');
 
     var reflectTab =
-      cmField('alPassScore', '通过分数线(0-100)', n.passScore || 0, 'number') +
+      alNumberField('alPassScore', '通过分数线(0-100)', n.passScore || 0, 0, 1) +
       '<div class="form-group"><label class="switch"><input type="checkbox" id="alEnableReflect" ' + (n.enableReflect ? 'checked' : '') + '> 启用反思（换角色/模型再审）</label></div>' +
       '<div class="al-section-title">反思角色与提示词</div>' +
       cmField('alReflectRole', '反思角色(reflectRole)', n.reflectRole || '') +
-      '<div class="form-group"><label>反思提示词(reflectPrompt)</label><textarea id="alReflectPrompt" class="input" rows="2">' + esc(n.reflectPrompt || '') + '</textarea></div>' +
+      alTextareaField('alReflectPrompt', '反思提示词(reflectPrompt)', n.reflectPrompt || '', 2) +
       '<div class="al-section-title">反思模型配置</div>' +
       alModelConfigFields('alReflect', reflectModelObj, !!(reflectModelObj && reflectModelObj.apiKeySet));
 
@@ -1363,6 +1401,8 @@
     alBindWorkConfig(m, workCfgObj, 'param', null);
     alBindWorkConfig(m, workCfgObj, 'skill', 'skill');
     alBindWorkConfig(m, workCfgObj, 'mcp', 'mcp');
+    alFillProviderSelect(m, 'alWorkProvider', workModelObj.provider || '');
+    alFillProviderSelect(m, 'alReflectProvider', reflectModelObj.provider || '');
 
     function updateTabs() {
       var t = m.body.querySelector('#alNodeType').value;

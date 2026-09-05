@@ -4280,6 +4280,11 @@ input[type="number"] { -moz-appearance: textfield; }
 .al-rule-item .btn { flex: none; }
 .al-hint { font-size: 11px; color: var(--text-dim); margin-top: 4px; line-height: 1.5; }
 
+/* Agent Loop 数字输入：显示原生 spinner，避免被误认为普通文本框 */
+.al-input-number.al-input-number { -moz-appearance: auto; }
+.al-input-number.al-input-number::-webkit-inner-spin-button,
+.al-input-number.al-input-number::-webkit-outer-spin-button { -webkit-appearance: auto; opacity: 1; margin-right: 2px; }
+
 /* Agent Loop 参数 Tab：禁用工具复选框 UI（简化列表，带说明） */
 .al-tools-list { display: flex; flex-direction: column; gap: 16px; overflow-y: auto; padding-right: 4px; }
 .al-tools-loading, .al-tools-empty { font-size: 12px; color: var(--text-dim); padding: 8px 0; }
