@@ -848,15 +848,205 @@
     };
   }
 
-  // ---------- 节点表单 ----------
-  // 类型特定的配置字段（复用 worker 编辑器的 cmField 风格）。
+  // ---------- 节点表单（Tab + 结构化配置项）----------
+  function alSafeObj(v) {
+    if (!v) return {};
+    if (typeof v === 'object' && !Array.isArray(v)) return v;
+    try { var o = JSON.parse(v); return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {}; } catch (e) { return {}; }
+  }
+  function alTabsHTML(tabs) {
+    var bar = '<div class="al-tab-bar">';
+    var panels = '<div class="al-tab-panels">';
+    tabs.forEach(function (tab) {
+      var active = tab.active ? ' active' : '';
+      bar += '<div class="al-tab' + active + '" data-tab="' + tab.id + '">' + esc(tab.label) + '</div>';
+      panels += '<div class="al-tab-content' + active + '" data-tab-panel="' + tab.id + '">' + tab.html + '</div>';
+    });
+    return '<div class="al-tabs">' + bar + '</div>' + panels + '</div>';
+  }
+  function alBindTabs(m) {
+    m.body.querySelectorAll('.al-tab').forEach(function (t) {
+      t.addEventListener('click', function () {
+        var id = t.getAttribute('data-tab');
+        m.body.querySelectorAll('.al-tab').forEach(function (x) { x.classList.toggle('active', x.getAttribute('data-tab') === id); });
+        m.body.querySelectorAll('.al-tab-content').forEach(function (x) { x.classList.toggle('active', x.getAttribute('data-tab-panel') === id); });
+      });
+    });
+  }
+
+  // 模型配置结构化表单（复用 ModelConfig 字段名：provider/model/baseUrl/apiKey/temperature/...）。
+  function alModelConfigFields(prefix, obj, apiKeySet) {
+    obj = obj || {};
+    var p = prefix;
+    var placeholder = apiKeySet ? '已配置（留空不修改）' : '';
+    return '<div class="rf-grid-2">' +
+        cmField(p + 'Provider', '服务商(provider)', obj.provider || '') +
+        cmField(p + 'Model', '模型名(model)', obj.model || '') +
+      '</div>' +
+      '<div class="form-group"><label>服务地址(baseUrl)</label><input type="text" id="' + p + 'BaseUrl" class="input" value="' + esc(obj.baseUrl || '') + '"></div>' +
+      '<div class="form-group"><label>API 密钥(apiKey)</label><input type="password" id="' + p + 'ApiKey" class="input" placeholder="' + esc(placeholder) + '" value=""></div>' +
+      '<div class="rf-grid-3">' +
+        cmField(p + 'Temperature', '温度(temperature)', obj.temperature !== undefined ? obj.temperature : '', 'number') +
+        cmField(p + 'MaxTokens', '最大 Token(maxTokens)', obj.maxTokens !== undefined ? obj.maxTokens : '', 'number') +
+        cmField(p + 'MaxRetries', '重试次数(maxRetries)', obj.maxRetries !== undefined ? obj.maxRetries : '', 'number') +
+      '</div>' +
+      '<div class="rf-grid-3">' +
+        cmField(p + 'TimeoutMs', '总超时(ms)', obj.timeoutMs !== undefined ? obj.timeoutMs : '', 'number') +
+        cmField(p + 'ConnectTimeoutMs', '连接超时(ms)', obj.connectTimeoutMs !== undefined ? obj.connectTimeoutMs : '', 'number') +
+        cmField(p + 'SseIdleMs', '流式空闲超时(ms)', obj.sseIdleMs !== undefined ? obj.sseIdleMs : '', 'number') +
+      '</div>' +
+      '<div class="rf-grid-2">' +
+        '<div class="form-group"><label class="switch"><input type="checkbox" id="' + p + 'Thinking" ' + (obj.thinking ? 'checked' : '') + '> 启用推理(thinking)</label></div>' +
+        '<div class="form-group"><label class="switch"><input type="checkbox" id="' + p + 'ImageUrlEnabled" ' + (obj.imageUrlEnabled ? 'checked' : '') + '> 启用图片 URL(imageUrlEnabled)</label></div>' +
+      '</div>' +
+      '<div class="form-group"><label>推理强度(reasoningEffort)</label><input type="text" id="' + p + 'ReasoningEffort" class="input" placeholder="minimal / low / medium / high / maximum" value="' + esc(obj.reasoningEffort || '') + '"></div>';
+  }
+  function alReadModelConfig(m, prefix) {
+    var p = prefix;
+    function num(id) { var v = parseFloat(val(m, p + id)); return isNaN(v) ? undefined : v; }
+    function intVal(id) { var v = parseInt(val(m, p + id), 10); return isNaN(v) || v <= 0 ? undefined : v; }
+    var o = {};
+    var provider = val(m, p + 'Provider').trim(); if (provider) o.provider = provider;
+    var model = val(m, p + 'Model').trim(); if (model) o.model = model;
+    var baseUrl = (m.body.querySelector('#' + p + 'BaseUrl') || {}).value.trim(); if (baseUrl) o.baseUrl = baseUrl;
+    var apiKey = (m.body.querySelector('#' + p + 'ApiKey') || {}).value.trim(); if (apiKey) o.apiKey = apiKey;
+    var temperature = num('Temperature'); if (temperature !== undefined) o.temperature = temperature;
+    var maxTokens = intVal('MaxTokens'); if (maxTokens !== undefined) o.maxTokens = maxTokens;
+    var timeoutMs = intVal('TimeoutMs'); if (timeoutMs !== undefined) o.timeoutMs = timeoutMs;
+    var connectTimeoutMs = intVal('ConnectTimeoutMs'); if (connectTimeoutMs !== undefined) o.connectTimeoutMs = connectTimeoutMs;
+    var maxRetries = intVal('MaxRetries'); if (maxRetries !== undefined) o.maxRetries = maxRetries;
+    var sseIdleMs = intVal('SseIdleMs'); if (sseIdleMs !== undefined) o.sseIdleMs = sseIdleMs;
+    var thinkingEl = m.body.querySelector('#' + p + 'Thinking'); if (thinkingEl) o.thinking = thinkingEl.checked;
+    var imageEl = m.body.querySelector('#' + p + 'ImageUrlEnabled'); if (imageEl) o.imageUrlEnabled = imageEl.checked;
+    var reasoningEffort = (m.body.querySelector('#' + p + 'ReasoningEffort') || {}).value.trim(); if (reasoningEffort) o.reasoningEffort = reasoningEffort;
+    return o;
+  }
+
+  // 记忆配置结构化表单（当前仅暴露 window）。
+  function alMemoryConfigFields(obj) {
+    obj = obj || {};
+    return '<div class="rf-grid-2">' +
+        cmField('alMemWindow', '记忆窗口大小(window)', obj.window !== undefined ? obj.window : '', 'number') +
+      '</div>' +
+      '<div class="al-hint">记忆窗口：保留最近多少轮对话作为上下文，0 或留空表示继承 worker 默认。</div>';
+  }
+  function alReadMemoryConfig(m) {
+    var windowSize = parseInt(val(m, 'alMemWindow'), 10);
+    if (isNaN(windowSize) || windowSize <= 0) return {};
+    return { window: windowSize };
+  }
+
+  // 运行参数结构化表单（当前仅暴露 tools.disabled）。
+  function alWorkConfigFields(obj) {
+    obj = obj || {};
+    var tools = (obj.tools || {});
+    var disabled = Array.isArray(tools.disabled) ? tools.disabled.join(', ') : '';
+    return '<div class="form-group"><label>禁用工具（逗号分隔，对应 tools.disabled）</label><input type="text" id="alWorkDisabledTools" class="input" value="' + esc(disabled) + '" placeholder="tool-a, tool-b"></div>' +
+      '<div class="al-hint">填写工具名可让当前节点运行时禁用指定工具；留空则继承 worker 配置。</div>';
+  }
+  function alReadWorkConfig(m) {
+    var raw = val(m, 'alWorkDisabledTools').trim();
+    if (!raw) return {};
+    var list = raw.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    if (!list.length) return {};
+    return { tools: { disabled: list } };
+  }
+
+  // 分支条件结构化表单：default + 规则列表。
+  function alNodeOptions(nodes, selected) {
+    var html = '<option value="">（未选择）</option>';
+    (nodes || []).forEach(function (nd) {
+      html += '<option value="' + esc(nd.id) + '"' + (nd.id === selected ? ' selected' : '') + '>' + esc(alNodeLabel(nd.type) + ' · ' + (nd.taskDesc || nd.id)) + '</option>';
+    });
+    return html;
+  }
+  function alBranchRuleHTML(rule, idx, nodes) {
+    rule = rule || {};
+    var type = rule.type || 'judge';
+    var valAttr = type === 'judge' ? 'verdict' : type === 'score' ? 'min' : type === 'output' ? 'contains' : '';
+    var value = rule[valAttr] || '';
+    var placeholder = type === 'judge' ? 'pass / fail' : type === 'score' ? '最低分' : type === 'output' ? '包含子串' : '无需填写';
+    return '<div class="al-rule-item" data-rule-idx="' + idx + '">' +
+      '<select class="input al-rule-type">' +
+        '<option value="judge"' + (type === 'judge' ? ' selected' : '') + '>判定(judge)</option>' +
+        '<option value="score"' + (type === 'score' ? ' selected' : '') + '>分数(score)</option>' +
+        '<option value="output"' + (type === 'output' ? ' selected' : '') + '>输出包含(output)</option>' +
+        '<option value="always"' + (type === 'always' ? ' selected' : '') + '>无条件(always)</option>' +
+      '</select>' +
+      '<input type="text" class="input al-rule-value" value="' + esc(value) + '" placeholder="' + placeholder + '"' + (type === 'always' ? ' disabled' : '') + '>' +
+      '<select class="input al-rule-to">' + alNodeOptions(nodes, rule.to || '') + '</select>' +
+      '<button type="button" class="btn danger tiny al-rule-del">删除</button>' +
+    '</div>';
+  }
+  function alBranchCondFields(obj, nodes) {
+    obj = obj || {};
+    var defaultTo = obj.default || '';
+    var rules = Array.isArray(obj.rules) ? obj.rules : [];
+    var html = '<div class="form-group"><label>默认走向(default)</label><select id="alBranchDefault" class="input">' + alNodeOptions(nodes, defaultTo) + '</select></div>' +
+      '<div class="al-section-title">分支规则（按顺序匹配首条）</div>' +
+      '<div class="al-rule-list" id="alBranchRules">';
+    rules.forEach(function (r, i) { html += alBranchRuleHTML(r, i, nodes); });
+    html += '</div>' +
+      '<button type="button" class="btn ghost tiny" id="alBranchAddRule">+ 添加规则</button>' +
+      '<div class="al-hint">规则类型：judge=判定结果(pass/fail)；score=分数≥阈值；output=输出包含子串；always=无条件命中。未命中任何规则时走「默认走向」。</div>';
+    return html;
+  }
+  function alBindBranchCond(m, nodes) {
+    function reindex() {
+      m.body.querySelectorAll('#alBranchRules .al-rule-item').forEach(function (el, i) { el.setAttribute('data-rule-idx', i); });
+    }
+    function addRule() {
+      var wrap = m.body.querySelector('#alBranchRules');
+      var div = document.createElement('div');
+      div.innerHTML = alBranchRuleHTML({}, wrap.children.length, nodes);
+      wrap.appendChild(div.firstElementChild);
+      bindOne(wrap.lastElementChild);
+      reindex();
+    }
+    function bindOne(el) {
+      var typeSel = el.querySelector('.al-rule-type');
+      var valIn = el.querySelector('.al-rule-value');
+      typeSel.addEventListener('change', function () {
+        var t = typeSel.value;
+        if (t === 'always') { valIn.value = ''; valIn.disabled = true; valIn.placeholder = '无需填写'; }
+        else if (t === 'judge') { valIn.disabled = false; valIn.placeholder = 'pass / fail'; }
+        else if (t === 'score') { valIn.disabled = false; valIn.placeholder = '最低分'; }
+        else if (t === 'output') { valIn.disabled = false; valIn.placeholder = '包含子串'; }
+      });
+      el.querySelector('.al-rule-del').addEventListener('click', function () { el.parentNode.removeChild(el); reindex(); });
+    }
+    m.body.querySelectorAll('#alBranchRules .al-rule-item').forEach(bindOne);
+    var addBtn = m.body.querySelector('#alBranchAddRule');
+    if (addBtn) addBtn.addEventListener('click', addRule);
+  }
+  function alReadBranchCond(m) {
+    var defaultTo = m.body.querySelector('#alBranchDefault').value;
+    var rules = [];
+    m.body.querySelectorAll('#alBranchRules .al-rule-item').forEach(function (el) {
+      var type = el.querySelector('.al-rule-type').value;
+      var to = el.querySelector('.al-rule-to').value;
+      if (!to) return;
+      var rule = { type: type, to: to };
+      if (type !== 'always') {
+        var v = el.querySelector('.al-rule-value').value.trim();
+        if (!v) return;
+        if (type === 'judge') rule.verdict = v;
+        else if (type === 'score') rule.min = parseFloat(v);
+        else if (type === 'output') rule.contains = v;
+      }
+      rules.push(rule);
+    });
+    var o = {};
+    if (defaultTo) o.default = defaultTo;
+    if (rules.length) o.rules = rules;
+    return o;
+  }
+
   function alOpenNodeModal(preset, pos) {
     var editing = !!(preset && preset.id);
     var n = preset || {};
     if (!editing) {
       // 新建节点：自动从当前 worker 复制对应配置信息到节点（角色/系统提示词/工作模式）。
-      // 模型配置不在前端预填——响应里的 modelConfig 已脱敏（apiKey 掩码），
-      // 回传会污染；服务端 createNode 会在字段为空时用 workers 表明文复制。
       var w = (typeof S !== 'undefined' && S && S.worker) ? S.worker : null;
       if (w) {
         if (!n.workRole) n.workRole = w.role || '';
@@ -865,65 +1055,84 @@
       }
     }
     var type = n.type || 'model';
-    // 原始值快照：保存时只在用户真正改动时才回传（脱敏字段防写回）。
-    var origWorkModel = jsTxt(n.workModel);
-    var origWorkMemoryConfig = jsTxt(n.workMemoryConfig);
-    var origWorkConfig = jsTxt(n.workConfig);
-    var origWorkUserMemory = (n.workUserMemory || '') + '';
-    var origWorkClientConfig = (n.workClientConfig || '') + '';
-    var origReflectModel = jsTxt(n.reflectModel);
-    var origBranchCond = jsTxt(n.branchCond);
+    var workModelObj = alSafeObj(n.workModel);
+    var workMemObj = alSafeObj(n.workMemoryConfig);
+    var workCfgObj = alSafeObj(n.workConfig);
+    var reflectModelObj = alSafeObj(n.reflectModel);
+    var branchCondObj = alSafeObj(n.branchCond);
+    var allNodes = (_alLoop && _alLoop.nodes) || [];
 
     var typeSel = '<div class="form-group"><label>节点类型</label><select id="alNodeType" class="input">';
     AL_PALETTE.forEach(function (t) { typeSel += '<option value="' + t + '"' + (t === type ? ' selected' : '') + '>' + alNodeLabel(t) + '</option>'; });
     typeSel += '</select></div>';
-
-    // 节点功能描述：随类型切换实时更新，帮助用户理解该节点在 loop 中的职责。
     var descBox = '<div class="rf-node-desc" id="alNodeDesc"></div>';
+    var commonTab = typeSel + descBox + cmField('alNodeTask', '任务说明(taskDesc)', n.taskDesc || '');
 
-    var common = cmField('alNodeTask', '任务说明(taskDesc)', n.taskDesc || '');
+    var modelTab =
+      '<div class="al-section-title">角色与提示词</div>' +
+      cmField('alWorkRole', '角色覆写(workRole)', n.workRole || '') +
+      '<div class="form-group"><label>系统提示词覆写(workSystemPrompt)</label><textarea id="alWorkSystemPrompt" class="input" rows="2">' + esc(n.workSystemPrompt || '') + '</textarea></div>' +
+      cmField('alWorkMode', '工作模式(workMode)', n.workMode || '') +
+      '<div class="al-section-title">模型调用配置</div>' +
+      alModelConfigFields('alWork', workModelObj, !!(workModelObj && workModelObj.apiKeySet));
 
-    // judge / validate：判定语义。
-    var judgeFields =
-      cmField('alPassScore', '通过分数线(0-100)', n.passScore || 0) +
-      '<div class="form-group"><label><input type="checkbox" id="alEnableReflect" ' + (n.enableReflect ? 'checked' : '') + '> 启用反思（换角色/模型再审）</label></div>' +
-      cmField('alReflectRole', '反思角色', n.reflectRole || '') +
-      '<div class="form-group"><label>反思提示词</label><textarea id="alReflectPrompt" class="input" rows="2">' + esc(n.reflectPrompt || '') + '</textarea></div>' +
-      '<div class="form-group"><label>反思模型配置(JSON，可选)</label><textarea id="alReflectModel" class="input" rows="3">' + esc(origReflectModel) + '</textarea></div>';
-
-    // branch：分支条件 JSON。
-    var branchFields = '<div class="form-group"><label>分支条件(JSON)</label><textarea id="alBranchCond" class="input" rows="6" placeholder=\'{"default":"<nodeId>","rules":[{"type":"judge","verdict":"pass","to":"<nodeId>"},{"type":"output","contains":"OK","to":"<nodeId>"}]}\'>' + esc(jsTxt(n.branchCond)) + '</textarea>' +
-      '<div class="rf-meta">规则 type：judge(pass/fail) / score(min) / output(contains) / always；命中按顺序取首条，否则走 default 或首条边。</div></div>';
-
-    // model / tools：worker 配置覆写（每个模型/工具节点都应有独立的干活配置属性，新建时从 worker 拷贝）。
-    var modelFields =
-      cmField('alWorkRole', '角色覆写', n.workRole || '') +
-      '<div class="form-group"><label>系统提示词覆写</label><textarea id="alWorkSystemPrompt" class="input" rows="2">' + esc(n.workSystemPrompt || '') + '</textarea></div>' +
-      cmField('alWorkMode', '工作模式(assistant/plan/ask)', n.workMode || '') +
-      '<div class="form-group"><label>模型配置(JSON，可选；留空则新建时自动复制 worker 的模型配置)</label><textarea id="alWorkModel" class="input" rows="3">' + esc(origWorkModel) + '</textarea></div>' +
-      '<div class="form-group"><label>记忆配置(JSON，可选)</label><textarea id="alWorkMemoryConfig" class="input" rows="3">' + esc(origWorkMemoryConfig) + '</textarea></div>' +
-      '<div class="form-group"><label>运行参数(JSON，可选；留空则新建时自动复制 worker 的运行参数)</label><textarea id="alWorkConfig" class="input" rows="3">' + esc(origWorkConfig) + '</textarea></div>' +
+    var memoryTab =
+      '<div class="al-section-title">记忆配置</div>' +
+      alMemoryConfigFields(workMemObj) +
+      '<div class="al-section-title">运行参数</div>' +
+      alWorkConfigFields(workCfgObj) +
+      '<div class="al-section-title">文本覆写</div>' +
       cmField('alWorkUserMemory', '用户记忆覆写', n.workUserMemory || '') +
       cmField('alWorkClientConfig', '客户配置覆写', n.workClientConfig || '');
 
-    var body = typeSel + descBox + '<div id="alTypeFields">' + common + '</div>';
+    var reflectTab =
+      cmField('alPassScore', '通过分数线(0-100)', n.passScore || 0, 'number') +
+      '<div class="form-group"><label class="switch"><input type="checkbox" id="alEnableReflect" ' + (n.enableReflect ? 'checked' : '') + '> 启用反思（换角色/模型再审）</label></div>' +
+      '<div class="al-section-title">反思角色与提示词</div>' +
+      cmField('alReflectRole', '反思角色(reflectRole)', n.reflectRole || '') +
+      '<div class="form-group"><label>反思提示词(reflectPrompt)</label><textarea id="alReflectPrompt" class="input" rows="2">' + esc(n.reflectPrompt || '') + '</textarea></div>' +
+      '<div class="al-section-title">反思模型配置</div>' +
+      alModelConfigFields('alReflect', reflectModelObj, !!(reflectModelObj && reflectModelObj.apiKeySet));
+
+    var branchTab = alBranchCondFields(branchCondObj, allNodes);
+
+    var tabs = [
+      { id: 'basic', label: '基础', html: commonTab, active: true },
+      { id: 'model', label: '模型', html: modelTab },
+      { id: 'memory', label: '记忆/参数', html: memoryTab },
+      { id: 'reflect', label: '反思', html: reflectTab },
+      { id: 'branch', label: '分支', html: branchTab }
+    ];
+
+    var body = alTabsHTML(tabs);
     var m = alMakeModal(editing ? '编辑节点' : '新建节点', body, '保存');
     m.overlay.classList.add('rf-node-modal');
+    alBindTabs(m);
+    alBindBranchCond(m, allNodes);
 
-    function renderTypeFields() {
+    function updateTabs() {
       var t = m.body.querySelector('#alNodeType').value;
-      var wrap = m.body.querySelector('#alTypeFields');
-      var html = cmField('alNodeTask', '任务说明(taskDesc)', (wrap.querySelector('#alNodeTask') || {}).value || n.taskDesc || '');
-      if (t === 'judge' || t === 'validate') html += judgeFields;
-      else if (t === 'branch') html += branchFields;
-      else if (t === 'model' || t === 'tools') html += modelFields;
-      wrap.innerHTML = html;
-      // 同步更新节点功能描述。
-      var d = m.body.querySelector('#alNodeDesc');
-      if (d) d.textContent = nodeDesc(t);
+      m.body.querySelector('#alNodeDesc').textContent = nodeDesc(t);
+      var show = { basic: true };
+      if (t === 'model' || t === 'tools') { show.model = true; show.memory = true; }
+      if (t === 'judge' || t === 'validate') { show.reflect = true; }
+      if (t === 'branch') { show.branch = true; }
+      m.body.querySelectorAll('.al-tab').forEach(function (tab) {
+        var id = tab.getAttribute('data-tab');
+        tab.classList.toggle('hidden', !show[id]);
+      });
+      var activeTab = m.body.querySelector('.al-tab.active');
+      if (activeTab && activeTab.classList.contains('hidden')) {
+        var firstVisible = m.body.querySelector('.al-tab:not(.hidden)');
+        if (firstVisible) {
+          var id2 = firstVisible.getAttribute('data-tab');
+          m.body.querySelectorAll('.al-tab').forEach(function (x) { x.classList.toggle('active', x.getAttribute('data-tab') === id2); });
+          m.body.querySelectorAll('.al-tab-content').forEach(function (x) { x.classList.toggle('active', x.getAttribute('data-tab-panel') === id2); });
+        }
+      }
     }
-    m.body.querySelector('#alNodeType').addEventListener('change', renderTypeFields);
-    renderTypeFields();
+    m.body.querySelector('#alNodeType').addEventListener('change', updateTabs);
+    updateTabs();
 
     m.saveBtn.addEventListener('click', function () {
       var t = m.body.querySelector('#alNodeType').value;
@@ -934,25 +1143,18 @@
         payload.enableReflect = m.body.querySelector('#alEnableReflect').checked;
         payload.reflectRole = val(m, 'alReflectRole');
         payload.reflectPrompt = m.body.querySelector('#alReflectPrompt').value;
-        var rm = m.body.querySelector('#alReflectModel').value;
-        if (rm !== origReflectModel) payload.reflectModel = rm;
+        payload.reflectModel = JSON.stringify(alReadModelConfig(m, 'alReflect'));
       } else if (t === 'branch') {
-        var bc = m.body.querySelector('#alBranchCond').value;
-        if (bc !== origBranchCond) payload.branchCond = bc; // 未改动不回传（对象字段防 [object Object] 写回）
+        payload.branchCond = JSON.stringify(alReadBranchCond(m));
       } else if (t === 'model' || t === 'tools') {
         payload.workRole = val(m, 'alWorkRole');
         payload.workSystemPrompt = m.body.querySelector('#alWorkSystemPrompt').value;
         payload.workMode = val(m, 'alWorkMode');
-        var wm = m.body.querySelector('#alWorkModel').value;
-        if (wm !== origWorkModel) payload.workModel = wm; // 未改动不回传：响应里 apiKey 已脱敏，写回会污染真实配置
-        var wmc = m.body.querySelector('#alWorkMemoryConfig').value;
-        if (wmc !== origWorkMemoryConfig) payload.workMemoryConfig = wmc;
-        var wcfg = m.body.querySelector('#alWorkConfig').value;
-        if (wcfg !== origWorkConfig) payload.workConfig = wcfg;
-        var wum = m.body.querySelector('#alWorkUserMemory').value;
-        if (wum !== origWorkUserMemory) payload.workUserMemory = wum;
-        var wcc = m.body.querySelector('#alWorkClientConfig').value;
-        if (wcc !== origWorkClientConfig) payload.workClientConfig = wcc;
+        payload.workModel = JSON.stringify(alReadModelConfig(m, 'alWork'));
+        payload.workMemoryConfig = JSON.stringify(alReadMemoryConfig(m));
+        payload.workConfig = JSON.stringify(alReadWorkConfig(m));
+        payload.workUserMemory = m.body.querySelector('#alWorkUserMemory').value;
+        payload.workClientConfig = m.body.querySelector('#alWorkClientConfig').value;
       }
       var req;
       if (editing) req = api('PUT', alBase() + '/nodes/' + encodeURIComponent(n.id), payload);
