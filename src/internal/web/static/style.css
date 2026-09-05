@@ -2818,6 +2818,9 @@ input[type="number"] { -moz-appearance: textfield; }
   max-height: 88vh;
   display: flex;
   flex-direction: column;
+  /* 裁剪所有子内容到圆角框内：body 内部滚动、foot 固定底部，
+     避免大图等内容溢出后覆盖（压住）底部操作栏 modal-foot */
+  overflow: hidden;
 }
 
 .modal-box.wide { width: 820px; }
@@ -2832,8 +2835,19 @@ input[type="number"] { -moz-appearance: textfield; }
 .modal-head { display: flex; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--border); font-weight: 600; color: var(--text-strong); }
 .modal-head .x { margin-left: auto; border: none; background: none; font-size: 20px; cursor: pointer; color: var(--text-dim); line-height: 1; }
 .modal-head .x:hover { color: var(--text-strong); }
-.modal-body { padding: 3px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
-.modal-foot { display: flex; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--border); justify-content: flex-end; }
+.modal-body { padding: 3px; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
+/* 弹窗正文内的图片始终受限于正文区域：宽度不超过正文、高度自适应，
+   超出时由 body 滚动；禁止图片溢出覆盖底部 modal-foot */
+.modal-body > img,
+.modal-body img { max-width: 100%; height: auto; }
+.modal-foot {
+  display: flex; gap: 8px; padding: 12px 14px;
+  border-top: 1px solid var(--border); justify-content: flex-end;
+  /* 防覆盖双保险：禁止被 body 内容挤压，并建立层叠上下文使其浮于正文内容之上 */
+  flex-shrink: 0;
+  position: relative;
+  z-index: 1;
+}
 .modal-foot .btn { margin-left: 0; }
 .modal-foot .btn + .btn { margin-left: 8px; }
 
