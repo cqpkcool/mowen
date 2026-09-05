@@ -10,6 +10,21 @@ import (
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 )
 
+// StepRecorder 节点测试探针：捕获每个节点对下游 LLM 的调用（提交的数据 / 返回的数据）。
+// 由 agent loop 引擎在「测试单个节点」时注入；生产运行留空，不影响任何行为。
+type StepRecorder interface {
+	// SetNode 标记接下来由哪个节点产生的调用（用于把调用归属到具体节点）。
+	SetNode(nodeID string)
+	// AddModel 记录一次 ModelStep：userText=本次注入的用户消息，req=组装出的请求，resp=模型响应。
+	AddModel(userText string, req *model.ChatRequest, resp *model.ChatResponse, err error)
+	// AddTool 记录一次 ToolStep：calls=提交执行的工具调用，stop=是否触发停滞/取消，err=执行错误。
+	AddTool(calls []model.ToolCall, stop bool, err error)
+}
+
+// EvalSessionFactory 创建独立 eval LoopSession 的工厂（judge/validate 节点用）。
+// 默认等于 Agent.NewLoopSession；测试探针可包裹一层以捕获 eval 调用。
+type EvalSessionFactory func(req *agentsvc.AgentRequest, l agentsvc.AgentListener, sessionID string) (agentsvc.LoopSession, error)
+
 // NodeContext 单个节点执行时的上下文：包含节点自身状态 + 运行期共享可变状态。
 // 所有 NodeExecutor 实现都通过此上下文读写数据，彼此不可见对方的私有状态。
 type NodeContext struct {
@@ -48,6 +63,15 @@ type NodeContext struct {
 
 	// 工具函数（便于测试替换）
 	NowMs func() int64
+
+	// 节点测试探针（生产运行留空）：捕获本节点对下游 LLM 的调用。
+	Tracer StepRecorder
+
+	// 创建独立 eval LoopSession 的工厂（judge/validate 节点用）。默认等于 Agent.NewLoopSession。
+	NewEvalSession EvalSessionFactory
+
+	// Persist 是否把节点运行记录落库。生产运行=true；节点测试=false（不污染真实运行历史）。
+	Persist bool
 }
 
 // SetLastOutput 更新上一节点输出。

@@ -61,6 +61,8 @@ func (h *AgentLoopHandler) Register(r *services.Router) {
 	r.Post(p+"/nodes", h.createNode)
 	r.Put(p+"/nodes/:nid", h.updateNode)
 	r.Delete(p+"/nodes/:nid", h.deleteNode)
+	// 单节点测试：从入口沿真实路由跑到目标节点（非持久化），返回该节点「提交了什么/返回了什么/流入下个节点什么」。
+	r.Post(p+"/nodes/:nid/test", h.testNode)
 	// 连线 CRUD。
 	r.Post(p+"/edges", h.createEdge)
 	r.Put(p+"/edges/:eid", h.updateEdge)
@@ -771,6 +773,44 @@ func (h *AgentLoopHandler) deleteNode(c *services.Ctx) error {
 	}
 	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
 	c.OkEmpty()
+	return nil
+}
+
+// testNode 单节点测试：从画布入口沿真实路由跑到目标节点（非持久化运行），
+// 捕获每个节点对下游 LLM 的调用，返回「提交了什么数据 / 返回了什么数据 / 流入下个节点什么」。
+// 与整轮运行（/run）共享引擎逻辑，但只跑到目标节点、不落库、带 I/O 探针。
+func (h *AgentLoopHandler) testNode(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	nid := c.Param("nid")
+	task := c.Str("task")
+	if task == "" {
+		panic(common.ErrBadRequest("缺少测试任务 task"))
+	}
+	n, err := h.nodes.FindByID(nid)
+	if err != nil {
+		rethrow(err, "查询节点失败")
+	}
+	if n == nil || n.WorkerID != wid {
+		panic(common.ErrNotFound("节点不存在: " + nid))
+	}
+	if h.engine == nil {
+		panic(common.ErrBadRequest("agent loop 引擎未初始化"))
+	}
+	res, e := h.engine.TestNode(wid, nid, task)
+	if e != nil {
+		// ErrLoopDisabled 等是非致命错误：仍把错误信息回传给前端（便于在测试面板提示），
+		// 而不是抛 500。其它错误照常上抛。
+		if e == loopsvc.ErrLoopDisabled {
+			c.Ok(jsonx.NewObject().
+				Put("workerId", wid).
+				Put("nodeId", nid).
+				Put("reached", false).
+				Put("error", "agent loop 画布未启用（请先在画布开关打开严格模式）"))
+			return nil
+		}
+		rethrow(e, "测试节点失败")
+	}
+	c.Ok(res.ToJSON())
 	return nil
 }
 

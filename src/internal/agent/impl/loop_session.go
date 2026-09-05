@@ -42,6 +42,9 @@ type loopSessionState struct {
 	maxRounds  int
 	lastTruncated bool
 	preLoopCount  int
+	// lastReq 最近一次 ModelStep 组装出的模型请求（供可观测/测试探针读取，如 agent loop 的节点测试功能）。
+	// 仅记录指针，不增加任何拷贝开销；生产链路不使用它。
+	lastReq *model.ChatRequest
 	// 逐节点覆盖层：节点执行器在每个 model/tools/judge/validate 节点执行 ModelStep 前注入，
 	// 使「节点改了配置后真正影响运行」。节点字段为空时回落到基线（worker 默认），而非上一节点覆盖。
 	effSystemPrompt string
@@ -233,6 +236,7 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 	if berr != nil {
 		return nil, berr
 	}
+	s.lastReq = cr
 	var (
 		resp *model.ChatResponse
 		err  error
@@ -319,3 +323,12 @@ func itoa(n int) string {
 }
 
 var _ agentsvc.LoopSession = (*loopSessionState)(nil)
+
+// chatRequestExposer 暴露「最近一次 ModelStep 组装出的请求」，供 agent loop 节点测试等可观测探针读取。
+// 故意不进 agentsvc.LoopSession 接口——测试桩无需实现也不会破坏编译，只有生产 loopSessionState 实现它。
+type chatRequestExposer interface {
+	LastRequest() *model.ChatRequest
+}
+
+// LastRequest 返回最近一次 ModelStep 组装出的模型请求（未调用过 ModelStep 时为 nil）。
+func (s *loopSessionState) LastRequest() *model.ChatRequest { return s.lastReq }

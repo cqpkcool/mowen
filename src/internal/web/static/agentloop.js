@@ -65,6 +65,117 @@
     end: '循环出口。把上一节点（通常是模型或工具）的输出作为最终答案并停止 loop 执行。每个画布至少需要一个 end 节点作为终止点。'
   };
   function nodeDesc(t) { return NODE_DESCRIPTIONS[t] || ''; }
+
+  // 节点帮助文档（渲染进节点编辑弹窗「帮助」Tab）。逐项说明：节点功能、接口函数、代码位置、
+  // 怎么回灌上游数据、怎么产出数据、怎么组织请求调用下游 LLM。字段与 src/internal/loop/nodes 实现一一对应。
+  var NODE_HELP = {
+    start: {
+      func: 'StartExecutor.Execute(ctx)：循环入口占位节点，不调用任何模型。仅打印 MarkDone("") 即结束，把控制权交还给画布引擎去执行后续节点。',
+      code: 'src/internal/loop/nodes/start.go → StartExecutor.Execute',
+      inject: '不读取任何上游数据（它是第一个被执行的节点，前面没有其它节点）。',
+      produce: '不产出任何数据。仅把节点运行记录标记为 done，不写 lastOutput / lastToolCalls / lastJudge。',
+      request: '不组织、也不发起任何下游 LLM 请求。'
+    },
+    model: {
+      func: 'ModelExecutor.Execute(ctx)：调一次 LLM 生成回复。先按本节点配置覆盖会话（ApplyNodeOverride），再调用 LS.ModelStep(userText)。',
+      code: 'src/internal/loop/nodes/model.go → ModelExecutor.Execute；底层 src/internal/agent/impl/loop_session.go → ModelStep',
+      inject: '回灌两处上游数据：① 首节点时把用户任务 task 作为 userText 注入（taskInjected 标记避免重复注入）；② 通过共享状态读取上一节点写入的 lastOutput / lastToolCalls / lastJudge（本次不消费，仅供上下文）。',
+      produce: '产出：把模型返回文本写入 lastOutput，把模型请求的工具调用写入 lastToolCalls（供下一节点 tools 使用），并把文本写入 NodeRun.Output。',
+      request: '组织请求：先用 NodeModelOverride 把本节点的 系统提示词 / 模型 / 工作模式 / 工具禁用清单 注入 LoopSession，再由 ModelStep 内部调用 buildChatRequest 组装 messages（系统提示 + 会话历史 + userText）、tools、temperature 等，发给下游 LLM。'
+    },
+    tools: {
+      func: 'ToolsExecutor.Execute(ctx)：执行上一 model 节点产出的工具调用。先 ApplyNodeOverride 使工具阶段沿用本节点的模式/工具策略，再调用 LS.ToolStep(calls)。',
+      code: 'src/internal/loop/nodes/tools.go → ToolsExecutor.Execute；底层 src/internal/agent/impl/loop_session.go → ToolStep',
+      inject: '回灌上游数据：直接读取上一 model 节点写入的 lastToolCalls（即模型请求的工具调用列表）；若为空则透传上一节点输出、不调用工具。',
+      produce: '产出：工具执行结果被落库进会话历史（作为 tool 消息），随后由下一个 model 节点读取并继续推理；本节点把最新 lastOutput 透传下去。',
+      request: '组织请求：把 lastToolCalls 作为入参交给 LS.ToolStep，由底层 ToolContext 逐个执行工具并回写结果到 messages。不单独再调一次 LLM——LLM 调用发生在下一个 model 节点。'
+    },
+    judge: {
+      func: 'JudgeExecutor.Execute(ctx) → runEval(ctx)：在「独立临时会话」上跑单次模型评估，产出 pass/score/issues。自己不污染主会话上下文。',
+      code: 'src/internal/loop/nodes/judge.go → JudgeExecutor.Execute / runEval；判定词构造 judgePrompt(last)',
+      inject: '回灌上游数据：读取上一节点写到 lastOutput 的产出文本，作为被评审对象。',
+      produce: '产出：解析模型返回的判定词得到 Judgment{pass,score,issues}，应用节点通过阈值 passScore（>0 时分数不达标强行判不通过），写入 lastJudge 与 NodeRun.JudgeJSON；并把 lastOutput 透传。',
+      request: '组织请求：新建 eval LoopSession（eval-{runId}-{nodeId}），先 NodeReflectOverride 注入本判定节点的 反思提示词 / 反思模型，再向该会话 ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用。'
+    },
+    branch: {
+      func: 'BranchExecutor.Execute(ctx)：控制流路由节点，自身不执行计算。把上一节点输出原样透传，真正的选边逻辑由引擎 runGraph 依据 branchCondJSON 完成。',
+      code: 'src/internal/loop/nodes/branch.go → BranchExecutor.Execute；路由 src/internal/loop/services/engine.go → filterBranchEdges / matchRule',
+      inject: '回灌上游数据：读取 lastOutput、lastJudge、lastToolCalls（路由规则 judge/score/output/toolcalls 据此判定）。',
+      produce: '产出：不产出新数据，仅把 lastOutput 透传；由引擎据规则从多条出边中选一条作为 nextNode。',
+      request: '不组织、也不发起任何下游 LLM 请求（纯控制流）。'
+    },
+    validate: {
+      func: 'ValidateExecutor.Execute(ctx) → runEval(ctx)：等价于 judge，但语义强调「通过/不通过」门禁，用于「通过则继续、不通过则拦截回环重做」。',
+      code: 'src/internal/loop/nodes/validate.go → ValidateExecutor.Execute；判定复用 judge.go → runEval',
+      inject: '回灌上游数据：同 judge，读取上一节点的 lastOutput 作为被校验对象。',
+      produce: '产出：同 judge，写入 lastJudge / NodeRun.JudgeJSON，并把 lastOutput 透传；其 pass 结果供 branch 的 judge/fail 规则路由。',
+      request: '组织请求：与 judge 完全一致——独立 eval 会话 + NodeReflectOverride + ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用。'
+    },
+    end: {
+      func: 'EndExecutor.Execute(ctx)：循环出口节点。把上一节点（通常是 model 或 tools）的输出作为最终答案并停止 loop。',
+      code: 'src/internal/loop/nodes/end.go → EndExecutor.Execute',
+      inject: '回灌上游数据：读取上一节点写到 lastOutput 的最终文本。',
+      produce: '产出：把 lastOutput 作为最终答案写入 NodeRun.Output；引擎在抵达 end 节点后结束整轮 loop。',
+      request: '不组织、也不发起任何下游 LLM 请求。'
+    }
+  };
+
+  // 渲染节点帮助文档（帮助 Tab 内容）。
+  function renderNodeHelp(t) {
+    var h = NODE_HELP[t] || {};
+    function sec(title, body) {
+      if (!body) return '';
+      return '<div class="al-help-sec"><div class="al-help-sec-title">' + esc(title) + '</div>' +
+        '<div class="al-help-sec-body">' + esc(body) + '</div></div>';
+    }
+    var html = '<div class="al-help-doc">';
+    html += '<div class="al-help-desc">' + esc(nodeDesc(t)) + '</div>';
+    html += sec('接口函数', h.func);
+    html += sec('代码位置', h.code);
+    html += sec('怎么回灌数据（读取上游）', h.inject);
+    html += sec('怎么产出数据（写入下游）', h.produce);
+    html += sec('怎么组织数据请求调用下游 LLM', h.request);
+    html += '</div>';
+    return html;
+  }
+
+  // 把任意 JSON 值美化为可展示文本（jsonx.Object 经服务端序列化后在前端已是普通对象/数组）。
+  function alPrettyJSON(v) {
+    try {
+      if (v === null || v === undefined) return '(空)';
+      if (typeof v === 'string') return v;
+      if (typeof v === 'object' && Object.keys(v).length === 0) return '(空对象)';
+      return JSON.stringify(v, null, 2);
+    } catch (e) { return String(v); }
+  }
+
+  // 渲染单节点测试结果（测试 Tab）：路径 + 「提交/返回/流入」三组 I/O 追踪。
+  function renderTestResult(res) {
+    if (!res) return '<div class="al-test-err">无返回数据</div>';
+    var html = '';
+    if (res.error) {
+      html += '<div class="al-test-err">测试错误：' + esc(res.error) + '</div>';
+    }
+    if (res.path && res.path.length) {
+      html += '<div class="al-test-path-title">路径（入口 → 本节点，共 ' + res.path.length + ' 个节点）：</div>';
+      html += '<ol class="al-test-path">';
+      res.path.forEach(function (p) {
+        var cls = p.status === 'error' ? ' al-test-status-err' : '';
+        html += '<li><span class="al-test-nodetype">' + esc(p.nodeType || '') + '</span>' +
+          ' <span class="al-test-nodeid">' + esc(p.nodeId || '') + '</span>' +
+          ' <span class="al-test-status' + cls + '">[' + esc(p.status || '') + ']</span>' +
+          (p.errorMsg ? ' <span class="al-test-errtxt">' + esc(p.errorMsg) + '</span>' : '') + '</li>';
+      });
+      html += '</ol>';
+    }
+    html += '<div class="al-test-section"><div class="al-test-sec-title">① 提交了什么数据（→ 下游 LLM）</div>' +
+      '<pre class="al-test-pre">' + esc(alPrettyJSON(res.submitted)) + '</pre></div>';
+    html += '<div class="al-test-section"><div class="al-test-sec-title">② 返回了什么数据（← 下游 LLM）</div>' +
+      '<pre class="al-test-pre">' + esc(alPrettyJSON(res.returned)) + '</pre></div>';
+    html += '<div class="al-test-section"><div class="al-test-sec-title">③ 流入下个节点的数据</div>' +
+      '<pre class="al-test-pre">' + esc(alPrettyJSON(res.flowing)) + '</pre></div>';
+    return html;
+  }
   // 调色板节点顺序（多出 judge/branch/validate）。
   var AL_PALETTE = ['start', 'model', 'tools', 'judge', 'branch', 'validate', 'end'];
 
@@ -1540,6 +1651,17 @@
 
     var branchTab = alBranchCondFields(branchCondObj, allNodes);
 
+    // 测试面板：已保存的节点可直接运行单节点测试，查看「提交了什么 / 返回了什么 / 流入下个节点什么」。
+    var testTab =
+      '<div class="al-test-box">' +
+      (editing
+        ? '<div class="form-group"><label>测试任务（task）</label>' +
+          '<textarea id="alTestTask" class="input" rows="2" placeholder="输入一段测试任务，点击运行后从画布入口沿真实路由跑到本节点（不落库）"></textarea></div>' +
+          '<button class="btn primary" id="alTestRun" type="button">运行测试</button>'
+        : '<div class="al-test-hint">请先保存节点后再测试（测试需要节点已落库）。</div>') +
+      '<div id="alTestResult" class="al-test-result"></div>' +
+      '</div>';
+
     var tabs = [
       { id: 'basic', label: '基础', html: commonTab, active: true },
       { id: 'role', label: '角色', html: roleTab },
@@ -1550,7 +1672,9 @@
       { id: 'mcp', label: 'MCP', html: mcpTab },
       { id: 'params', label: '参数', html: paramsTab },
       { id: 'reflect', label: '反思', html: reflectTab },
-      { id: 'branch', label: '分支', html: branchTab }
+      { id: 'branch', label: '分支', html: branchTab },
+      { id: 'help', label: '帮助', html: '<div id="alNodeHelp"></div>' },
+      { id: 'test', label: '测试', html: testTab }
     ];
 
     var body = alTabsHTML(tabs);
@@ -1571,7 +1695,7 @@
     function updateTabs() {
       var t = m.body.querySelector('#alNodeType').value;
       m.body.querySelector('#alNodeDesc').textContent = nodeDesc(t);
-      var show = { basic: true };
+      var show = { basic: true, help: true, test: true };
       if (t === 'model' || t === 'tools' || t === 'judge' || t === 'validate') {
         show.role = true; show.model = true; show.memory = true; show.param = true; show.skill = true; show.mcp = true; show.params = true;
         if (t === 'judge' || t === 'validate') show.reflect = true;
@@ -1581,6 +1705,9 @@
         var id = tab.getAttribute('data-tab');
         tab.classList.toggle('hidden', !show[id]);
       });
+      // 帮助 Tab 随节点类型刷新内容。
+      var helpEl = m.body.querySelector('#alNodeHelp');
+      if (helpEl) { helpEl.innerHTML = renderNodeHelp(t); }
       var activeTab = m.body.querySelector('.al-tab.active');
       if (activeTab && activeTab.classList.contains('hidden')) {
         var firstVisible = m.body.querySelector('.al-tab:not(.hidden)');
@@ -1593,6 +1720,27 @@
     }
     m.body.querySelector('#alNodeType').addEventListener('change', updateTabs);
     updateTabs();
+
+    // 测试 Tab：运行单节点测试，查看「提交/返回/流入」三组 I/O。仅编辑已落库节点时按钮存在。
+    var testRunBtn = m.body.querySelector('#alTestRun');
+    if (testRunBtn) {
+      testRunBtn.addEventListener('click', function () {
+        var taskEl = m.body.querySelector('#alTestTask');
+        var task = taskEl ? taskEl.value.trim() : '';
+        if (!task) { toast('请先填写测试任务', 'warn'); return; }
+        var resultEl = m.body.querySelector('#alTestResult');
+        resultEl.innerHTML = '<div class="al-test-loading">测试运行中（不落库，仅追踪 I/O）…</div>';
+        testRunBtn.disabled = true;
+        api('POST', alBase() + '/nodes/' + encodeURIComponent(n.id) + '/test', { task: task })
+          .then(function (res) {
+            resultEl.innerHTML = renderTestResult(res);
+          })
+          .catch(function (e) {
+            resultEl.innerHTML = '<div class="al-test-err">' + esc((e && e.message) || '测试失败') + '</div>';
+          })
+          .finally(function () { testRunBtn.disabled = false; });
+      });
+    }
 
     m.saveBtn.addEventListener('click', function () {
       var t = m.body.querySelector('#alNodeType').value;

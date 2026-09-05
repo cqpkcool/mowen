@@ -360,46 +360,56 @@ func (e *Engine) executeNode(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host
 
 	nr := &loopdao.LoopNodeRun{RunID: run.ID, NodeID: node.ID, NodeType: node.Type, SessionID: ls.SessionID(), Status: loopdao.LoopStatusRunning}
 	nr.StartedAt = nowMs()
-	e.deps.NodeRuns.Create(nr)
+
+	ctx := &loopnodes.NodeContext{
+		Node:           node,
+		NodeRun:        nr,
+		Run:            run,
+		Loop:           loop,
+		Host:           host,
+		LS:             ls,
+		Req:            req,
+		Task:           task,
+		TaskInjected:   taskInjected,
+		LastOutput:     lastOutput,
+		LastJudge:      lastJudge,
+		LastToolCalls:  lastToolCalls,
+		Calls:          calls,
+		StartTime:      startTime,
+		CancelCh:       opts.CancelCh,
+		UserPersisted:  opts.UserPersisted,
+		Images:         opts.Images,
+		Attachments:    opts.Attachments,
+		Agent:          e.deps.Agent,
+		NowMs:          nowMs,
+		Persist:        true,
+		NewEvalSession: e.deps.Agent.NewLoopSession,
+	}
+	// 节点测试模式下 Persist=false，不落库（详见 Engine.TestNode）。
+	if ctx.Persist {
+		e.deps.NodeRuns.Create(nr)
+	}
 
 	executor, err := e.factory.Get(node.Type)
 	if err != nil {
 		nr.Status = loopdao.LoopStatusError
 		nr.ErrorMsg = err.Error()
 		nr.EndedAt = nowMs()
-		e.deps.NodeRuns.Update(nr)
+		if ctx.Persist {
+			e.deps.NodeRuns.Update(nr)
+		}
 		return "", nr, "error"
 	}
 
-	ctx := &loopnodes.NodeContext{
-		Node:          node,
-		NodeRun:       nr,
-		Run:           run,
-		Loop:          loop,
-		Host:          host,
-		LS:            ls,
-		Req:           req,
-		Task:          task,
-		TaskInjected:  taskInjected,
-		LastOutput:    lastOutput,
-		LastJudge:     lastJudge,
-		LastToolCalls: lastToolCalls,
-		Calls:         calls,
-		StartTime:     startTime,
-		CancelCh:      opts.CancelCh,
-		UserPersisted: opts.UserPersisted,
-		Images:        opts.Images,
-		Attachments:   opts.Attachments,
-		Agent:         e.deps.Agent,
-		NowMs:         nowMs,
-	}
 	output, finish, _ := executor.Execute(ctx)
 
 	if nr.Status == "" {
 		nr.Status = loopdao.LoopStatusDone
 	}
 	nr.EndedAt = nowMs()
-	e.deps.NodeRuns.Update(nr)
+	if ctx.Persist {
+		e.deps.NodeRuns.Update(nr)
+	}
 	return output, nr, finish
 }
 

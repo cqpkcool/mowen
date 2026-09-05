@@ -29,7 +29,7 @@ func (e *JudgeExecutor) runEval(ctx *NodeContext, validate bool) (string, string
 		Mode:    ctx.Req.Mode,
 		Stream:  false,
 	}
-	evalLS, err := ctx.Agent.NewLoopSession(evalReq, agentsvc.NOOP, evalID)
+	evalLS, err := ctx.NewEvalSession(evalReq, agentsvc.NOOP, evalID)
 	if err != nil {
 		ctx.MarkError(err.Error())
 		return "", "error", nil
