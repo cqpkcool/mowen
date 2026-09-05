@@ -1,0 +1,606 @@
+package services
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"time"
+
+	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
+	"github.com/mowen/mowen-go/src/internal/client/model"
+	"github.com/mowen/mowen-go/src/internal/common"
+	cfg "github.com/mowen/mowen-go/src/internal/config"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
+	loopnodes "github.com/mowen/mowen-go/src/internal/loop/nodes"
+)
+
+// ErrLoopDisabled 画布未启用 / 不存在 / 处于关闭模式：调用方应回退内置 loop。
+var ErrLoopDisabled = errors.New("worker agent loop 未启用")
+
+// Params agent loop 引擎可调参数（集中定义数值）。
+type Params struct {
+	CallLimit    int   // 模型调用次数上限（兜底防死循环）
+	TimeLimitMs  int64 // 总时长上限（毫秒）
+	RunRetention int   // 每 worker 保留最近运行记录数
+}
+
+// DefaultParams 默认参数。
+func DefaultParams() Params {
+	return Params{CallLimit: 60, TimeLimitMs: 20 * 60 * 1000, RunRetention: 20}
+}
+
+// RunOptions agent loop 运行的可选附加项。
+// 手动 run 时留空即可；聊天主链路注入 Publish（把节点事件推到 SSE 总线）、CancelCh（停止信号）、
+// Images/Attachments（用户消息的图片与附件）、UserPersisted（用户消息是否已由调度器落库，避免重复落库）。
+// OnComplete 仅在异步运行（RunForWorkerAsync）完成时回调，用于通知上层刷新（如发布 SSE 事件）。
+type RunOptions struct {
+	CancelCh      chan struct{}
+	Publish       func(agentsvc.AgentEvent)
+	Images        []model.ImageRef
+	Attachments   []jsonx.Object
+	UserPersisted bool
+	OnComplete    func(run *loopdao.LoopRun)
+	// Stream 聊天主链路的流式偏好（逐 token SSE）。由 RunChat 从聊天请求透传；
+	// 手动画布运行不传（false），保持非流式一次性输出。
+	Stream bool
+}
+
+// publishListener 把 agent 事件转发到外部 publish 回调；聊天主链路用它把节点事件推到 SSE 总线。
+type publishListener struct {
+	fn func(agentsvc.AgentEvent)
+}
+
+func (l *publishListener) OnEvent(e agentsvc.AgentEvent) {
+	if l.fn != nil {
+		l.fn(e)
+	}
+}
+func (l *publishListener) Cancelled() bool { return false }
+
+// Judgment 判断节点产出。
+type Judgment struct {
+	Pass   bool     `json:"pass"`
+	Score  int      `json:"score"`
+	Issues []string `json:"issues"`
+}
+
+// Deps agent loop 引擎依赖（全部为既有模块）。
+type Deps struct {
+	Agent    agentsvc.Agent
+	Workers  daosvc.IWorkersDao
+	Sessions daosvc.IWorkerSessionDao
+	Config   cfg.ConfigService
+	Loops    loopdao.AgentLoopDao
+	Nodes    loopdao.LoopNodeDao
+	Edges    loopdao.LoopEdgeDao
+	Runs     loopdao.LoopRunDao
+	NodeRuns loopdao.LoopNodeRunDao
+}
+
+// Engine worker agent loop 编排引擎。
+//
+// 关键：引擎按画布节点/连线**逐步驱动** worker 的 agent loop——每个 model 节点调一次模型（不执行工具），
+// 每个 tools 节点执行上一 model 节点产出的工具调用，branch 节点按规则（含 toolcalls 条件）控制走向。
+// 这样「模型↔工具」的循环完全由画布描述，实现「每个 worker 按自己的画布流程执行」。
+// 复用的底层能力是 DefaultAgent 暴露的 LoopSession（单步模型调用 / 工具执行），Run 路径保持不变作回退。
+//
+// 节点执行逻辑已下沉到 src/internal/loop/nodes：每种节点类型有独立实现类 + Factory。
+type Engine struct {
+	deps    Deps
+	params  Params
+	mu      sync.Mutex
+	cancel  map[string]chan struct{}
+	factory *loopnodes.Factory
+}
+
+// NewEngine 构造。
+func NewEngine(deps Deps, params Params) *Engine {
+	return &Engine{deps: deps, params: params, cancel: map[string]chan struct{}{}, factory: loopnodes.NewFactory()}
+}
+
+// RunForWorker 同步驱动某 worker 的 agent loop 画布（一次用户消息触发的整轮 loop）。
+// 返回 (run, nil) 表示已按画布跑完；返回 (nil, ErrLoopDisabled) 表示画布未启用，调用方应回退内置 loop。
+// 聊天主链路使用此同步版本（需要拿到最终 run 结果回填 ChatResult）。
+func (e *Engine) RunForWorker(workerID, task, chatSessionID string, opts RunOptions) (*loopdao.LoopRun, error) {
+	return e.startRun(workerID, task, chatSessionID, opts, true)
+}
+
+// RunForWorkerAsync 异步驱动画布：立即返回（status=running）的 run 句柄，真正的整轮 loop 在后台 goroutine 执行。
+// 用于「手动运行」按钮——避免 HTTP 请求被整轮 LLM 调用长时间阻塞（长循环会超时/假死）。
+// 运行完成后回调 opts.OnComplete（如发布 SSE 事件让前端刷新）。取消仍走 Engine.Cancel(runID)。
+func (e *Engine) RunForWorkerAsync(workerID, task, chatSessionID string, opts RunOptions) (*loopdao.LoopRun, error) {
+	return e.startRun(workerID, task, chatSessionID, opts, false)
+}
+
+// startRun 同步/异步统一的运行入口：先完成校验与会话构造，再按 sync 决定是原地执行还是后台执行。
+func (e *Engine) startRun(workerID, task, chatSessionID string, opts RunOptions, sync bool) (*loopdao.LoopRun, error) {
+	loop, err := e.deps.Loops.GetByWorker(workerID)
+	if err != nil {
+		return nil, err
+	}
+	if loop == nil || !loop.Enabled || loop.Mode == loopdao.LoopModeClosed {
+		return nil, ErrLoopDisabled
+	}
+	nodes, err := e.deps.Nodes.ListByWorker(workerID)
+	if err != nil {
+		return nil, err
+	}
+	edges, err := e.deps.Edges.ListByWorker(workerID)
+	if err != nil {
+		return nil, err
+	}
+	if v := ValidateForRun(loop, nodes, edges); len(v) > 0 {
+		msgs := make([]string, 0, len(v))
+		for _, x := range v {
+			msgs = append(msgs, x.Code+": "+x.Message)
+		}
+		return nil, fmt.Errorf("画布校验未通过：%s", strings.Join(msgs, "；"))
+	}
+	host, err := e.deps.Workers.FindByID(workerID)
+	if err != nil {
+		return nil, err
+	}
+	if host == nil {
+		return nil, common.ErrNotFound("worker 不存在: " + workerID)
+	}
+
+	// 会话：聊天主链路复用真实会话；手动运行新建会话。
+	sessionID := chatSessionID
+	if sessionID == "" {
+		sessionID = e.newSession(host.ID)
+	}
+	sess := e.ensureSession(sessionID, host.ID)
+
+	// 构造底层请求（与 runAgent 一致），供 LoopSession 复用 worker 的 model/mode/工具策略。
+	modelCfg := cfg.DefaultModelConfig().Merge(host.ModelConfigJSON())
+	wmode := host.Mode
+	if wmode == "" {
+		wmode = "assistant"
+	}
+	req := &agentsvc.AgentRequest{
+		Worker:        host,
+		Session:       sess,
+		Model:         modelCfg,
+		Mode:          wmode,
+		Stream:        opts.Stream,
+		UserPersisted: opts.UserPersisted,
+		Images:        opts.Images,
+		Attachments:   opts.Attachments,
+	}
+	listener := agentsvc.AgentListener(agentsvc.NOOP)
+	if opts.Publish != nil {
+		listener = &publishListener{fn: opts.Publish}
+	}
+	ls, err := e.deps.Agent.NewLoopSession(req, listener, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	run := &loopdao.LoopRun{WorkerID: workerID, Task: task, Mode: loop.Mode, Status: loopdao.LoopStatusRunning}
+	run.StartedAt, run.CreatedAt = nowMs(), nowMs()
+	if _, err = e.deps.Runs.Create(run); err != nil {
+		ls.Close()
+		return nil, err
+	}
+	e.updateLoopStatus(loop, loopdao.LoopStatusRunning)
+	e.mu.Lock()
+	e.cancel[run.ID] = opts.CancelCh
+	e.mu.Unlock()
+
+	execute := func() {
+		abort := e.runGraph(run, loop, host, nodes, edges, task, opts, ls, req)
+		e.mu.Lock()
+		delete(e.cancel, run.ID)
+		e.mu.Unlock()
+		e.finalizeRun(run, loop, abort)
+		if opts.OnComplete != nil {
+			opts.OnComplete(run)
+		}
+	}
+
+	if sync {
+		defer ls.Close()
+		execute()
+		return run, nil
+	}
+	go func() {
+		defer ls.Close()
+		execute()
+	}()
+	return run, nil
+}
+
+// runGraph 编排执行主体。panic 安全：即使节点异常退出也 finalizeRun，避免画布卡在 running。
+func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *daosvc.Worker,
+	nodes []*loopdao.LoopNode, edges []*loopdao.LoopEdge, task string, opts RunOptions,
+	ls agentsvc.LoopSession, req *agentsvc.AgentRequest) (abort string) {
+
+	defer func() {
+		if r := recover(); r != nil {
+			common.LogOf("AgentLoopEngine").Errorf("agent loop 运行异常退出 runID=%s: %v\n%s", run.ID, r, debug.Stack())
+			abort = loopdao.LoopStatusError
+		}
+	}()
+
+	// 建图模型：节点索引 + 出边（按 seq 升序）。
+	nodeByID := map[string]*loopdao.LoopNode{}
+	outEdges := map[string][]*loopdao.LoopEdge{}
+	for _, n := range nodes {
+		nodeByID[n.ID] = n
+	}
+	for _, ed := range edges {
+		outEdges[ed.FromNode] = append(outEdges[ed.FromNode], ed)
+	}
+	for k := range outEdges {
+		sortEdges(outEdges[k])
+	}
+
+	// 入口：start 节点优先；否则第一个 model/tools 节点。
+	entry := ""
+	for _, n := range nodes {
+		if n.Type == loopdao.LoopNodeStart {
+			entry = n.ID
+			break
+		}
+	}
+	if entry == "" {
+		for _, n := range nodes {
+			if n.Type == loopdao.LoopNodeModel || n.Type == loopdao.LoopNodeTools {
+				entry = n.ID
+				break
+			}
+		}
+	}
+	if entry == "" {
+		entry = nodes[0].ID
+	}
+
+	// 运行态。
+	calls := 0
+	startTime := time.Now()
+	lastOutput := ""
+	lastJudge := (*loopnodes.Judgment)(nil)
+	taskInjected := false
+	lastEndOutput := ""
+	lastToolCalls := []model.ToolCall{}
+
+	// 顺序单路径漫游（控制流语义）：从入口执行当前节点 → 按路由选「下一条出边」→ 移动到该节点 →
+	// 抵达 end 节点或耗尽上限即停止。这正对应「每个 worker 按自己的画布流程执行」：画布描述的就是
+	// 一次 agent loop 的顺序控制流（model→tools→branch 回环…），而非 BFS 全图遍历。
+	// 成环（model→branch→tools→model）在此模型下天然收敛：模型不再产出工具调用时，branch 路由到 end。
+	cur := entry
+	execCount := 0
+	// nodeCap：兜底防死循环的上限（loop.MaxIterations>0 时取其值，否则用引擎全局 CallLimit）。
+	nodeCap := e.params.CallLimit
+	if loop.MaxIterations > 0 {
+		nodeCap = loop.MaxIterations * 8
+	}
+
+	for cur != "" {
+		if r := e.mustAbort(opts.CancelCh, &calls, startTime); r != "" {
+			abort = r
+			break
+		}
+		execCount++
+		if execCount > nodeCap {
+			abort = loopdao.LoopStatusLimit
+			run.ErrorMsg = "运行节点执行次数超过上限（疑似画布成环未收敛）"
+			break
+		}
+		node := nodeByID[cur]
+		if node == nil {
+			break
+		}
+		output, _, finish := e.executeNode(run, loop, host, node, ls, req, task, &taskInjected, &calls, startTime, opts, &lastOutput, &lastJudge, &lastToolCalls)
+		if finish == "error" {
+			abort = loopdao.LoopStatusError
+			break
+		}
+		if node.Type == loopdao.LoopNodeEnd {
+			// 抵达结束节点：整轮 agent loop 完成。
+			if output != "" {
+				lastEndOutput = output
+			}
+			break
+		}
+		// 路由下游（按节点类型决定）。
+		outs := outEdges[node.ID]
+		switch node.Type {
+		case loopdao.LoopNodeBranch:
+			outs = filterBranchEdges(node, outs, lastJudge, lastOutput, len(lastToolCalls))
+			if len(outs) == 0 {
+				if d := defaultEdge(node, outEdges[node.ID]); d != nil {
+					outs = []*loopdao.LoopEdge{d}
+				} else if len(outEdges[node.ID]) > 0 {
+					outs = outEdges[node.ID][:1]
+				}
+			}
+		case loopdao.LoopNodeModel:
+			// 有工具调用才进入 tools 节点；否则跳过 tools 后继，避免「无工具却空转回环」。
+			hasTC := len(lastToolCalls) > 0
+			var kept []*loopdao.LoopEdge
+			for _, ed := range outs {
+				tgt := nodeByID[ed.ToNode]
+				if tgt != nil && tgt.Type == loopdao.LoopNodeTools && !hasTC {
+					continue
+				}
+				kept = append(kept, ed)
+			}
+			outs = kept
+		}
+		// 取第一条合法出边作为下一步（控制流走单路径）。
+		next := ""
+		for _, ed := range outs {
+			if _, ok := nodeByID[ed.ToNode]; ok {
+				next = ed.ToNode
+				break
+			}
+		}
+		cur = next
+	}
+
+	if lastEndOutput == "" {
+		lastEndOutput = lastOutput
+	}
+	run.LastOutput = lastEndOutput
+	return abort
+}
+
+// executeNode 执行单个节点：创建 nodeRun，交给 loopnodes.Factory 对应的 Executor 执行，
+// 然后落库。节点逻辑已全部下沉到 src/internal/loop/nodes 各实现类。
+func (e *Engine) executeNode(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *daosvc.Worker,
+	node *loopdao.LoopNode, ls agentsvc.LoopSession, req *agentsvc.AgentRequest, task string,
+	taskInjected *bool, calls *int, startTime time.Time, opts RunOptions,
+	lastOutput *string, lastJudge **loopnodes.Judgment, lastToolCalls *[]model.ToolCall) (string, *loopdao.LoopNodeRun, string) {
+
+	nr := &loopdao.LoopNodeRun{RunID: run.ID, NodeID: node.ID, NodeType: node.Type, SessionID: ls.SessionID(), Status: loopdao.LoopStatusRunning}
+	nr.StartedAt = nowMs()
+	e.deps.NodeRuns.Create(nr)
+
+	executor, err := e.factory.Get(node.Type)
+	if err != nil {
+		nr.Status = loopdao.LoopStatusError
+		nr.ErrorMsg = err.Error()
+		nr.EndedAt = nowMs()
+		e.deps.NodeRuns.Update(nr)
+		return "", nr, "error"
+	}
+
+	ctx := &loopnodes.NodeContext{
+		Node:          node,
+		NodeRun:       nr,
+		Run:           run,
+		Loop:          loop,
+		Host:          host,
+		LS:            ls,
+		Req:           req,
+		Task:          task,
+		TaskInjected:  taskInjected,
+		LastOutput:    lastOutput,
+		LastJudge:     lastJudge,
+		LastToolCalls: lastToolCalls,
+		Calls:         calls,
+		StartTime:     startTime,
+		CancelCh:      opts.CancelCh,
+		UserPersisted: opts.UserPersisted,
+		Images:        opts.Images,
+		Attachments:   opts.Attachments,
+		Agent:         e.deps.Agent,
+		NowMs:         nowMs,
+	}
+	output, finish, _ := executor.Execute(ctx)
+
+	if nr.Status == "" {
+		nr.Status = loopdao.LoopStatusDone
+	}
+	nr.EndedAt = nowMs()
+	e.deps.NodeRuns.Update(nr)
+	return output, nr, finish
+}
+
+// ----------------------------------------------------------- 分支路由
+
+// branchRule 单条分支路由规则（解析自 node.BranchCondJSON.rules）。
+//
+// 类型与语义：
+//   - always：无条件命中（兜底出口，如「无工具调用则结束」）。
+//   - toolcalls：按上一 model 节点产出的工具调用数量判断（控制「模型↔工具」回环）。
+//     when=any(默认) 表示有工具调用即命中；when=none 表示无工具调用才命中。
+//   - judge：按最近一次判定结果（judge/validate 节点产出）的 verdict(pass/fail) 命中。
+//   - score：按判定分数 >= min 命中。
+//   - output：按上一节点输出包含某子串命中。
+type branchRule struct {
+	To       string `json:"to"`
+	Type     string `json:"type"`
+	When     string `json:"when"`
+	Min      int    `json:"min"`
+	Verdict  string `json:"verdict"`
+	Contains string `json:"contains"`
+}
+
+// branchCondJSON branch 节点的条件配置（BranchCondJSON 列）。
+type branchCondJSON struct {
+	Rules   []branchRule `json:"rules"`
+	Default string       `json:"default"`
+}
+
+// parseBranchCond 解析 branch 节点的条件配置。解析失败返回零值（无规则）。
+func parseBranchCond(raw string) branchCondJSON {
+	var c branchCondJSON
+	if raw == "" {
+		return c
+	}
+	_ = json.Unmarshal([]byte(raw), &c)
+	return c
+}
+
+// filterBranchEdges 按 branch_cond_json 的规则，筛选命中的出边（按顺序首条命中）。
+// toolCalls 为上一 model 节点产出的工具调用数量，供 toolcalls 类型规则判断。
+func filterBranchEdges(node *loopdao.LoopNode, outs []*loopdao.LoopEdge, lastJudge *loopnodes.Judgment, lastOutput string, toolCalls int) []*loopdao.LoopEdge {
+	rules := parseBranchCond(node.BranchCondJSON).Rules
+	if len(rules) == 0 {
+		return outs // 无规则：全部放行
+	}
+	var hit []*loopdao.LoopEdge
+	for _, ed := range outs {
+		for i := range rules {
+			if rules[i].To != ed.ToNode {
+				continue
+			}
+			// 命中规则（多条规则指向同一目标时，任一命中即视为该出边命中）。
+			if matchRule(&rules[i], lastJudge, lastOutput, toolCalls) {
+				hit = append(hit, ed)
+				break
+			}
+		}
+	}
+	return hit
+}
+
+// defaultEdge 取 branch 节点的 default 指向的出边（无则返回 nil）。
+func defaultEdge(node *loopdao.LoopNode, outs []*loopdao.LoopEdge) *loopdao.LoopEdge {
+	def := parseBranchCond(node.BranchCondJSON).Default
+	if def == "" {
+		return nil
+	}
+	for _, ed := range outs {
+		if ed.ToNode == def {
+			return ed
+		}
+	}
+	return nil
+}
+
+// matchRule 单条分支规则是否命中。toolCalls 为上一 model 节点产出的工具调用数量。
+func matchRule(r *branchRule, j *loopnodes.Judgment, lastOutput string, toolCalls int) bool {
+	switch r.Type {
+	case "always":
+		return true
+	case "judge":
+		if j == nil {
+			return false
+		}
+		switch r.Verdict {
+		case "pass":
+			return j.Pass
+		case "fail":
+			return !j.Pass
+		}
+		return false
+	case "score":
+		if j == nil {
+			return false
+		}
+		return j.Score >= r.Min
+	case "output":
+		if r.Contains == "" {
+			return true
+		}
+		return strings.Contains(strings.ToLower(lastOutput), strings.ToLower(r.Contains))
+	case "toolcalls":
+		// 按上一 model 节点产出的工具调用数量判断（控制「模型↔工具」回环）。
+		switch r.When {
+		case "none":
+			return toolCalls == 0
+		case "any", "":
+			if r.Min > 0 {
+				return toolCalls >= r.Min
+			}
+			return toolCalls > 0
+		}
+		if r.Min > 0 {
+			return toolCalls >= r.Min
+		}
+		return toolCalls > 0
+	default:
+		return false
+	}
+}
+
+// ----------------------------------------------------------- 助手
+
+func (e *Engine) newSession(workerID string) string {
+	id := common.IDOf("ls")
+	e.ensureSession(id, workerID)
+	return id
+}
+
+func (e *Engine) ensureSession(sessionID, workerID string) *daosvc.WorkerSession {
+	e.deps.Sessions.Ensure(sessionID, workerID, "agent loop 运行会话", "loop_scratch")
+	s, _ := e.deps.Sessions.FindByID(sessionID)
+	return s
+}
+
+func (e *Engine) mustAbort(cancelCh chan struct{}, calls *int, startTime time.Time) string {
+	select {
+	case <-cancelCh:
+		return loopdao.LoopStatusAborted
+	default:
+	}
+	if e.params.CallLimit > 0 && *calls >= e.params.CallLimit {
+		return loopdao.LoopStatusLimit
+	}
+	if e.params.TimeLimitMs > 0 && time.Since(startTime) >= time.Duration(e.params.TimeLimitMs)*time.Millisecond {
+		return loopdao.LoopStatusLimit
+	}
+	return ""
+}
+
+// Cancel 中止正在运行的 loop（按 runID）。
+func (e *Engine) Cancel(runID string) {
+	e.mu.Lock()
+	ch, ok := e.cancel[runID]
+	e.mu.Unlock()
+	if ok {
+		select {
+		case <-ch:
+		default:
+			close(ch)
+		}
+	}
+}
+
+func (e *Engine) updateLoopStatus(loop *loopdao.AgentLoop, status string) {
+	loop.Status = status
+	loop.UpdatedAt = nowMs()
+	e.deps.Loops.Update(loop)
+}
+
+func (e *Engine) finalizeRun(run *loopdao.LoopRun, loop *loopdao.AgentLoop, abort string) {
+	switch abort {
+	case loopdao.LoopStatusError:
+		run.Status = loopdao.LoopStatusError
+	case loopdao.LoopStatusAborted:
+		run.Status = loopdao.LoopStatusAborted
+	case loopdao.LoopStatusLimit:
+		run.Status = loopdao.LoopStatusLimit
+		run.ErrorMsg = "运行超限（调用次数/时长）"
+	default:
+		run.Status = loopdao.LoopStatusDone
+	}
+	run.EndedAt = nowMs()
+	e.deps.Runs.Update(run)
+	e.updateLoopStatus(loop, loopdao.LoopStatusIdle)
+	if _, err := e.deps.Runs.Prune(loop.WorkerID, e.params.RunRetention); err != nil {
+		common.LogOf("AgentLoopEngine").Warnf("agent loop 运行记录淘汰失败 worker=%s: %v", loop.WorkerID, err)
+	}
+}
+
+// sortEdges 按 seq 升序排序（确定性）。
+func sortEdges(es []*loopdao.LoopEdge) {
+	for i := 1; i < len(es); i++ {
+		for j := i; j > 0; j-- {
+			if es[j-1].Seq <= es[j].Seq {
+				break
+			}
+			es[j-1], es[j] = es[j], es[j-1]
+		}
+	}
+}
+
+func nowMs() int64 { return time.Now().UnixMilli() }

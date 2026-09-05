@@ -146,6 +146,11 @@ func (s *SqliteMemoryStore) ContextSize(sessionID string) int {
 	return s.conversationDao.CountContext(sessionID)
 }
 
+// UpdateLastAssistantContent 原地替换该会话最后一条 assistant 消息的内容（反思接力专用）。
+func (s *SqliteMemoryStore) UpdateLastAssistantContent(sessionID, content string) {
+	s.conversationDao.UpdateLastAssistantContent(sessionID, content)
+}
+
 // ------------------------------------------------------------ 内部
 
 func base(sessionID, role string) *daosvc.MessageRow {

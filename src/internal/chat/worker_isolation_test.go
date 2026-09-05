@@ -16,6 +16,10 @@ import (
 // 带标记的 stubAgent：把 worker 维度编码进输出，便于断言「事件没有串到别的 worker」。
 type taggedStubAgent struct{}
 
+func (taggedStubAgent) NewLoopSession(req *agentsvc.AgentRequest, l agentsvc.AgentListener, sessionID string) (agentsvc.LoopSession, error) {
+	return nil, nil
+}
+
 func (taggedStubAgent) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
 	tag := ""
 	if req.Worker != nil {

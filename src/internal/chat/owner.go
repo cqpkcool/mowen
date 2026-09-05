@@ -26,6 +26,11 @@ type ChatEngineOwner interface {
 	// Agent 执行对话的 agent 实例。
 	Agent() agentsvc.Agent
 
+	// RunChat 执行一次 worker 对话。默认实现直接 agent.Run；
+	// web 层覆写：若 worker 配置了启用的 agent loop 画布，则按画布驱动，否则回退内置 loop。
+	// 这样「聊天主链路切到 agent loop 引擎」只在 web 层这一处接入，chat 包本身保持无感知。
+	RunChat(workerID, sessionID string, req *agentsvc.AgentRequest, listener agentsvc.AgentListener) *agentsvc.ChatResult
+
 	// Cancels 停止信号登记处。
 	Cancels() *CancelRegistry
 

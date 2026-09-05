@@ -5,6 +5,7 @@
 //   - 员工不收到任何 reviewer 来源的修订反馈任务。
 // 前置：FAKE_PORT 的假模型端点以 REVIEW_SCRIPT_chain-reviewer=ERR 启动；MERGE_PORT 的服务实例已启动。
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 const PORT = process.env.PORT || '18131';
 const FAKE = 'http://127.0.0.1:' + (process.env.FAKE_PORT || '18999') + '/v1';
 const BASE = 'http://127.0.0.1:' + PORT + '/';
@@ -151,7 +152,7 @@ async function selectWorker(page, name) {
     pass,
   };
   console.log('REVIEW_INFRA_ERROR=' + JSON.stringify(out, null, 2));
-  await page.screenshot({ path: 'D:/tmp/rev_err/infra_error.png' }).catch(() => {});
+  await shot(page, 'infra_error');
   await browser.close();
   process.exit(pass ? 0 : 1);
 })().catch(e => { console.error('VERIFY_ERR', e); process.exit(1); });

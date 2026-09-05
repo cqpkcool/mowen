@@ -25,6 +25,7 @@
  *      （或用一键脚本 bash e2e/run_tasklist_labels.sh）
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 const PORT = process.env.PORT || '18174';
 const FAKE = 'http://127.0.0.1:' + (process.env.FAKE_PORT || '18992') + '/v1';
 const BASE = 'http://127.0.0.1:' + PORT + '/';
@@ -32,7 +33,6 @@ const API = 'http://127.0.0.1:' + PORT + '/api/ai';
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const RUNID = Math.random().toString(36).slice(2, 8);
 const WDIR = process.env.WDIR || 'D:/tmp/tasklist_labels/ws';
-const SHOT = process.env.SHOT || 'D:/tmp/tasklist_labels/tasklist_labels.png';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function api(method, path, body) {
@@ -77,6 +77,7 @@ async function selectWorker(page, name) {
 
 function rec(id, name, ok, detail) {
   console.log((ok ? '  PASS  ' : '  FAIL  ') + id + ' ' + name + (detail ? '\n          → ' + detail : ''));
+  if (!ok) markFailure();
   return ok;
 }
 
@@ -227,7 +228,7 @@ function rec(id, name, ok, detail) {
   if (!rec('A6', '无 JS 错误', errors.length === 0, JSON.stringify(errors.slice(0, 3)))) bad.push('A6');
 
   console.log('\nTASKLIST_LABELS=' + JSON.stringify(out, null, 2));
-  await page.screenshot({ path: SHOT }).catch(() => {});
+  await shot(page, 'verify_tasklist_labels-1');
   await browser.close();
 
   if (bad.length) {

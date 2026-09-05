@@ -19,6 +19,7 @@
  * 用法：MERGE_PORT=18120 node e2e/merge_smoke.js
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 const PORT = process.env.MERGE_PORT || '18110';
 const BASE = 'http://127.0.0.1:' + PORT + '/';
 const API = 'http://127.0.0.1:' + PORT + '/api/ai';
@@ -158,7 +159,7 @@ async function selectWorker(page, name) {
     execChipGone: !document.getElementById('stExecPickerChip'),
   }));
 
-  await page.screenshot({ path: 'D:/dev/gencode/workspace/agent/grok/mowen-go-v/merge-smoke.png' }).catch(() => {});
+  await shot(page, 'merge-smoke');
   out.jsErrors = errors;
   console.log('MERGE_RESULT=' + JSON.stringify(out, null, 2));
   await browser.close();

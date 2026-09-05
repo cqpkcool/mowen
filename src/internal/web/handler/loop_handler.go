@@ -1,0 +1,853 @@
+package handler
+
+import (
+	"encoding/json"
+	"sync"
+
+	"github.com/mowen/mowen-go/src/internal/common"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
+	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
+	"github.com/mowen/mowen-go/src/internal/web/services"
+)
+
+// graphSnap 整图快照（节点 + 连线），用于服务端撤销/重做。
+// 快照取自已落库的真实实体（含未脱敏的模型配置），因此撤销不会丢失真实 apiKey。
+type graphSnap struct {
+	nodes []*loopdao.LoopNode
+	edges []*loopdao.LoopEdge
+}
+
+// WORKER_LOOP_PREFIX worker agent loop 画布路由前缀（1:1 挂在 worker 下，无图列表）。
+var WORKER_LOOP_PREFIX = "/api/ai/workers"
+
+// AgentLoopHandler worker agent loop 画布 HTTP 层入口。
+//
+// 仅做参数解析与响应包络；编排逻辑委托 loopsvc.Engine；全部路由按 :workerId 寻址，
+// 画布为 worker 的「一对一属性」（无 is_default、无图列表、无复制图）。
+type AgentLoopHandler struct {
+	engine   *loopsvc.Engine
+	owner    *WorkerHandler
+	loops    loopdao.AgentLoopDao
+	nodes    loopdao.LoopNodeDao
+	edges    loopdao.LoopEdgeDao
+	runs     loopdao.LoopRunDao
+	nodeRuns loopdao.LoopNodeRunDao
+
+	// 撤销/重做：服务端快照缓冲（按 worker 隔离），撤销存「变更前」整图、重做存「变更后」整图。
+	// 用服务端快照而非前端回传，避免前端 ToJSON 脱敏的模型配置在恢复时丢失真实 apiKey。
+	bufMu   sync.Mutex
+	undoBuf map[string][]*graphSnap
+	redoBuf map[string][]*graphSnap
+}
+
+// NewAgentLoopHandler 构造。
+func NewAgentLoopHandler(engine *loopsvc.Engine, owner *WorkerHandler,
+	loops loopdao.AgentLoopDao, nodes loopdao.LoopNodeDao, edges loopdao.LoopEdgeDao,
+	runs loopdao.LoopRunDao, nodeRuns loopdao.LoopNodeRunDao) *AgentLoopHandler {
+	return &AgentLoopHandler{engine: engine, owner: owner, loops: loops, nodes: nodes, edges: edges,
+		runs: runs, nodeRuns: nodeRuns}
+}
+
+// Register 编排注册路由（全部按 :workerId 寻址，singular）。
+func (h *AgentLoopHandler) Register(r *services.Router) {
+	p := WORKER_LOOP_PREFIX + "/:workerId/agentloop"
+
+	r.Get(p, h.getLoop)
+	r.Put(p, h.updateLoop)
+	// 节点 CRUD（singular：worker 下直接增删改查，无图 id）。
+	r.Post(p+"/nodes", h.createNode)
+	r.Put(p+"/nodes/:nid", h.updateNode)
+	r.Delete(p+"/nodes/:nid", h.deleteNode)
+	// 连线 CRUD。
+	r.Post(p+"/edges", h.createEdge)
+	r.Put(p+"/edges/:eid", h.updateEdge)
+	r.Delete(p+"/edges/:eid", h.deleteEdge)
+	// 重置为内置默认画布 / 自动布局（拓扑分层，覆盖全部节点坐标）/ 切换默认类型 / 运行触发与历史。
+	r.Post(p+"/reset", h.resetLoop)
+	r.Post(p+"/type", h.changeLoopType)
+	r.Get(p+"/templates", h.listTemplates)
+	r.Post(p+"/relayout", h.relayoutLoop)
+	r.Post(p+"/run", h.runLoop)
+	r.Post(p+"/runs/:rid/cancel", h.cancelRun)
+	r.Get(p+"/runs", h.listRuns)
+	r.Get(p+"/runs/:rid", h.runDetail)
+	r.Delete(p+"/runs/:rid", h.deleteRun)
+	// 撤销 / 重做（服务端快照，保护真实模型配置不被脱敏回传覆盖）。
+	r.Post(p+"/undo", h.undoLoop)
+	r.Post(p+"/redo", h.redoLoop)
+	// 批量保存坐标（一次拖拽多个节点只打一个请求）。
+	r.Put(p+"/positions", h.updatePositions)
+}
+
+// ---------------------------------------------------------- 画布
+
+// ensureLoop 取画布；若不存在则 seeds 一份内置默认画布（保证 GET 永远有内容）。
+func (h *AgentLoopHandler) ensureLoop(wid string) (*loopdao.AgentLoop, error) {
+	g, err := h.loops.GetByWorker(wid)
+	if err != nil {
+		return nil, err
+	}
+	if g == nil {
+		g = &loopdao.AgentLoop{WorkerID: wid, Enabled: true, Mode: loopdao.LoopModeStrict,
+			MaxIterations: 0, Status: loopdao.LoopStatusIdle, LoopType: loopdao.LoopTypeStandard}
+		if _, err = h.loops.Upsert(g); err != nil {
+			return nil, err
+		}
+		if err = h.seedDefaultGraph(wid); err != nil {
+			return nil, err
+		}
+		g, _ = h.loops.GetByWorker(wid)
+	}
+	return g, nil
+}
+
+func (h *AgentLoopHandler) seedDefaultGraph(wid string) error {
+	// 单一事实来源：与 worker 创建种子（dao.SeedDefaultAgentLoop）同一份 5 节点真实 loop
+	// （start→model→branch→tools→end，tools→model 回环）。禁止 handler 自定义默认图。
+	return loopdao.SeedDefaultGraph(h.nodes, h.edges, wid, h.workerConfigOf(wid))
+}
+
+func (h *AgentLoopHandler) attach(g *loopdao.AgentLoop) {
+	ns, _ := h.nodes.ListByWorker(g.WorkerID)
+	es, _ := h.edges.ListByWorker(g.WorkerID)
+	g.Nodes = ns
+	g.Edges = es
+}
+
+// ---------------------------------------------------------- 撤销 / 重做（服务端快照）
+
+// pushUndo 在「变更前」调用：捕获当前整图真实状态进撤销栈，并清空重做栈。
+func (h *AgentLoopHandler) pushUndo(wid string) {
+	snap := h.captureGraph(wid)
+	h.bufMu.Lock()
+	if h.undoBuf == nil {
+		h.undoBuf = map[string][]*graphSnap{}
+		h.redoBuf = map[string][]*graphSnap{}
+	}
+	h.undoBuf[wid] = append(h.undoBuf[wid], snap)
+	if len(h.undoBuf[wid]) > 60 {
+		h.undoBuf[wid] = h.undoBuf[wid][1:]
+	}
+	h.redoBuf[wid] = nil
+	h.bufMu.Unlock()
+}
+
+// captureGraph 深拷贝当前画布的真实实体（含未脱敏的模型配置）。
+func (h *AgentLoopHandler) captureGraph(wid string) *graphSnap {
+	ns, _ := h.nodes.ListByWorker(wid)
+	es, _ := h.edges.ListByWorker(wid)
+	cp := &graphSnap{nodes: make([]*loopdao.LoopNode, 0, len(ns)), edges: make([]*loopdao.LoopEdge, 0, len(es))}
+	for _, n := range ns {
+		c := *n
+		cp.nodes = append(cp.nodes, &c)
+	}
+	for _, e := range es {
+		c := *e
+		cp.edges = append(cp.edges, &c)
+	}
+	return cp
+}
+
+// undo 弹出撤销栈顶快照并应用；应用「前」的当前态压入重做栈，供 redo 还原。
+func (h *AgentLoopHandler) undo(wid string) (bool, error) {
+	h.bufMu.Lock()
+	if h.undoBuf == nil || len(h.undoBuf[wid]) == 0 {
+		h.bufMu.Unlock()
+		return false, nil
+	}
+	snap := h.undoBuf[wid][len(h.undoBuf[wid])-1]
+	h.undoBuf[wid] = h.undoBuf[wid][:len(h.undoBuf[wid])-1]
+	// 关键：先保存「撤销前」的当前态到重做栈——redo 才能还原回这一刻。
+	cur := h.captureGraph(wid)
+	if h.redoBuf == nil {
+		h.redoBuf = map[string][]*graphSnap{}
+	}
+	h.redoBuf[wid] = append(h.redoBuf[wid], cur)
+	if len(h.redoBuf[wid]) > 60 {
+		h.redoBuf[wid] = h.redoBuf[wid][1:]
+	}
+	h.bufMu.Unlock()
+
+	if err := h.applySnapshot(wid, snap); err != nil {
+		return false, err
+	}
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	return true, nil
+}
+
+// redo 弹出重做栈顶快照并应用；应用「前」的当前态压回撤销栈，保证可继续 undo。
+func (h *AgentLoopHandler) redo(wid string) (bool, error) {
+	h.bufMu.Lock()
+	if h.redoBuf == nil || len(h.redoBuf[wid]) == 0 {
+		h.bufMu.Unlock()
+		return false, nil
+	}
+	snap := h.redoBuf[wid][len(h.redoBuf[wid])-1]
+	h.redoBuf[wid] = h.redoBuf[wid][:len(h.redoBuf[wid])-1]
+	cur := h.captureGraph(wid)
+	if h.undoBuf == nil {
+		h.undoBuf = map[string][]*graphSnap{}
+	}
+	h.undoBuf[wid] = append(h.undoBuf[wid], cur)
+	if len(h.undoBuf[wid]) > 60 {
+		h.undoBuf[wid] = h.undoBuf[wid][1:]
+	}
+	h.bufMu.Unlock()
+
+	if err := h.applySnapshot(wid, snap); err != nil {
+		return false, err
+	}
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	return true, nil
+}
+
+// applySnapshot 用快照全量对账替换当前画布：仅删/增差异部分，已存在节点整行更新（保留真实配置）。
+func (h *AgentLoopHandler) applySnapshot(wid string, snap *graphSnap) error {
+	curN, _ := h.nodes.ListByWorker(wid)
+	curE, _ := h.edges.ListByWorker(wid)
+	curNByID := map[string]*loopdao.LoopNode{}
+	for _, n := range curN {
+		curNByID[n.ID] = n
+	}
+	snapNByID := map[string]*loopdao.LoopNode{}
+	for _, n := range snap.nodes {
+		snapNByID[n.ID] = n
+	}
+	// 删除 db 有、快照无的节点
+	for id := range curNByID {
+		if _, ok := snapNByID[id]; !ok {
+			if e := h.nodes.Delete(id); e != nil {
+				return e
+			}
+		}
+	}
+	// 删除 db 有、快照无的边
+	curEKey := map[string]*loopdao.LoopEdge{}
+	for _, e := range curE {
+		curEKey[e.FromNode+"->"+e.ToNode] = e
+	}
+	snapEKey := map[string]*loopdao.LoopEdge{}
+	for _, e := range snap.edges {
+		snapEKey[e.FromNode+"->"+e.ToNode] = e
+	}
+	for k, e := range curEKey {
+		if _, ok := snapEKey[k]; !ok {
+			if e2 := h.edges.Delete(e.ID); e2 != nil {
+				return e2
+			}
+		}
+	}
+	// 增/改节点
+	for _, n := range snap.nodes {
+		if _, ok := curNByID[n.ID]; ok {
+			if _, e := h.nodes.Update(n); e != nil {
+				return e
+			}
+		} else {
+			if _, e := h.nodes.Create(n); e != nil {
+				return e
+			}
+		}
+	}
+	// 增/改边
+	for _, e := range snap.edges {
+		if _, ok := curEKey[e.FromNode+"->"+e.ToNode]; ok {
+			if _, e2 := h.edges.Update(e); e2 != nil {
+				return e2
+			}
+		} else {
+			if _, e2 := h.edges.Create(e); e2 != nil {
+				return e2
+			}
+		}
+	}
+	return nil
+}
+
+func (h *AgentLoopHandler) getLoop(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	g, err := h.ensureLoop(wid)
+	if err != nil {
+		rethrow(err, "查询 agent loop 画布失败")
+	}
+	h.attach(g)
+	loopdao.ApplyLoopDefaultPositions(g.Nodes, g.Edges)
+	c.Ok(g.ToJSON())
+	return nil
+}
+
+func (h *AgentLoopHandler) updateLoop(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	g, err := h.ensureLoop(wid)
+	if err != nil {
+		rethrow(err, "查询 agent loop 画布失败")
+	}
+	b := c.Body()
+	if v := b.Get("enabled"); v != nil {
+		g.Enabled = toBool(v)
+	}
+	if has(b, "mode") {
+		g.Mode = c.Str("mode")
+	}
+	if v := b.Get("maxIterations"); v != nil {
+		g.MaxIterations = c.Num("maxIterations", g.MaxIterations)
+	} else if v := b.Get("max_iterations"); v != nil {
+		g.MaxIterations = c.Num("max_iterations", g.MaxIterations)
+	}
+	updated, err := h.loops.Update(g)
+	if err != nil {
+		rethrow(err, "更新 agent loop 画布失败")
+	}
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	c.Ok(updated.ToJSON())
+	return nil
+}
+
+func (h *AgentLoopHandler) resetLoop(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	g, err := h.loops.GetByWorker(wid)
+	if err != nil {
+		rethrow(err, "查询 agent loop 画布失败")
+	}
+	// 重置为请求指定类型；未指定则回退「当前 loop_type」；仍无则 standard。
+	loopType := c.Str("type", "loopType")
+	if loopType == "" {
+		if g != nil && g.LoopType != "" {
+			loopType = g.LoopType
+		} else {
+			loopType = loopdao.LoopTypeStandard
+		}
+	}
+	loopType = loopdao.NormalizeLoopType(loopType)
+	h.pushUndo(wid)
+	// 清掉原有节点/连线，重新 seeds 选定类型的默认画布。
+	if ns, _ := h.nodes.ListByWorker(wid); ns != nil {
+		for _, n := range ns {
+			h.nodes.Delete(n.ID)
+		}
+	}
+	if es, _ := h.edges.ListByWorker(wid); es != nil {
+		for _, e := range es {
+			h.edges.Delete(e.ID)
+		}
+	}
+	if err := loopdao.SeedTemplateGraph(h.nodes, h.edges, wid, loopType, h.workerConfigOf(wid)); err != nil {
+		rethrow(err, "重置 agent loop 画布失败")
+	}
+	// 同步更新画布当前类型。
+	if g, err = h.loops.GetByWorker(wid); err == nil && g != nil {
+		g.LoopType = loopType
+		if _, err := h.loops.Update(g); err != nil {
+			rethrow(err, "写入 agentloop 类型失败")
+		}
+	}
+	if g == nil {
+		g, _ = h.loops.GetByWorker(wid)
+	}
+	h.attach(g)
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	c.Ok(g.ToJSON())
+	return nil
+}
+
+// listTemplates 返回支持的默认 agentloop 模板类型清单（供「加载默认画布」弹窗选择）。
+func (h *AgentLoopHandler) listTemplates(c *services.Ctx) error {
+	c.Ok(loopdao.LoopTemplateTypes())
+	return nil
+}
+
+// changeLoopType 切换 worker agentloop 画布的「默认类型」：清空并重 seeds 对应模板图，并写入 loop_type。
+//
+// 这是「可选不同默认类型对应不同 agentloop」的核心入口。语义上等同于重 seeds 一份规范画布——
+// 引擎只认图、不认类型，因此不同模板图 = 不同 agentloop（引擎零改动）。
+// 调用方（前端）应在确认「会丢弃当前手绘」后再发起；本端仍做二次确认校验（仅接受已知类型）。
+func (h *AgentLoopHandler) changeLoopType(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	reqType := c.Str("type")
+	if !loopdao.IsValidLoopType(reqType) {
+		panic(common.ErrBadRequest("不支持的 agentloop 类型: " + reqType))
+	}
+	if _, err := h.loops.GetByWorker(wid); err != nil {
+		rethrow(err, "查询 agent loop 画布失败")
+	}
+	h.pushUndo(wid)
+	// 清空旧节点/连线。
+	if ns, _ := h.nodes.ListByWorker(wid); ns != nil {
+		for _, n := range ns {
+			h.nodes.Delete(n.ID)
+		}
+	}
+	if es, _ := h.edges.ListByWorker(wid); es != nil {
+		for _, e := range es {
+			h.edges.Delete(e.ID)
+		}
+	}
+	// 重 seeds 选定类型的默认图。
+	if err := loopdao.SeedTemplateGraph(h.nodes, h.edges, wid, reqType, h.workerConfigOf(wid)); err != nil {
+		rethrow(err, "切换 agentloop 类型失败")
+	}
+	// 持久化当前类型。
+	if g, err := h.loops.GetByWorker(wid); err == nil && g != nil {
+		g.LoopType = reqType
+		if _, err := h.loops.Update(g); err != nil {
+			rethrow(err, "写入 agentloop 类型失败")
+		}
+	}
+	g, _ := h.loops.GetByWorker(wid)
+	h.attach(g)
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	c.Ok(g.ToJSON())
+	return nil
+}
+
+// relayoutLoop 按拓扑分层重算全部节点坐标并持久化（前端「自动布局」按钮与重置默认画布共用，
+// 保证前后端布局完全一致——避免前端 JS 布局与后端 ApplyLoopDefaultPositions 因回边切割方式不同而产生分歧）。
+func (h *AgentLoopHandler) relayoutLoop(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	if _, err := h.loops.GetByWorker(wid); err != nil {
+		rethrow(err, "查询 agent loop 画布失败")
+	}
+	h.pushUndo(wid)
+	ns, _ := h.nodes.ListByWorker(wid)
+	es, _ := h.edges.ListByWorker(wid)
+	if len(ns) == 0 {
+		c.Ok(&loopdao.AgentLoop{WorkerID: wid})
+		return nil
+	}
+	pos := loopdao.LoopDefaultPositions(ns, es)
+	for _, n := range ns {
+		if p, ok := pos[n.ID]; ok {
+			n.PosX, n.PosY = p[0], p[1]
+			if _, err := h.nodes.Update(n); err != nil {
+				rethrow(err, "自动布局保存节点坐标失败")
+			}
+		}
+	}
+	g, _ := h.loops.GetByWorker(wid)
+	h.attach(g)
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	c.Ok(g.ToJSON())
+	return nil
+}
+
+// undoLoop / redoLoop 撤销 / 重做：服务端快照回放，保护真实模型配置不被脱敏回传覆盖。
+func (h *AgentLoopHandler) undoLoop(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	ok, err := h.undo(wid)
+	if err != nil {
+		rethrow(err, "撤销失败")
+	}
+	if !ok {
+		c.Ok(emptyLoopJSON(wid))
+		return nil
+	}
+	g, _ := h.loops.GetByWorker(wid)
+	h.attach(g)
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	c.Ok(g.ToJSON())
+	return nil
+}
+
+func (h *AgentLoopHandler) redoLoop(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	ok, err := h.redo(wid)
+	if err != nil {
+		rethrow(err, "重做失败")
+	}
+	if !ok {
+		c.Ok(emptyLoopJSON(wid))
+		return nil
+	}
+	g, _ := h.loops.GetByWorker(wid)
+	h.attach(g)
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	c.Ok(g.ToJSON())
+	return nil
+}
+
+// emptyLoopJSON 空画布响应（无可撤销/重做时返回，前端据此提示）。
+func emptyLoopJSON(wid string) jsonx.Object {
+	return (&loopdao.AgentLoop{WorkerID: wid}).ToJSON()
+}
+
+// updatePositions 批量保存节点坐标（一次拖拽多个节点只打一个请求）。
+// 请求体：{ positions: [{id, posX, posY}, ...] }。
+func (h *AgentLoopHandler) updatePositions(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	if _, err := h.loops.GetByWorker(wid); err != nil {
+		rethrow(err, "查询 agent loop 画布失败")
+	}
+	h.pushUndo(wid)
+	b := c.Body()
+	type pos struct {
+		ID   string `json:"id"`
+		PosX int    `json:"posX"`
+		PosY int    `json:"posY"`
+	}
+	var positions []pos
+	if raw := b.Get("positions"); raw != nil {
+		if bs, e := json.Marshal(raw); e == nil {
+			_ = json.Unmarshal(bs, &positions)
+		}
+	}
+	for _, p := range positions {
+		if p.ID == "" {
+			continue
+		}
+		n, err := h.nodes.FindByID(p.ID)
+		if err != nil || n == nil || n.WorkerID != wid {
+			continue
+		}
+		n.PosX, n.PosY = p.PosX, p.PosY
+		if _, err := h.nodes.Update(n); err != nil {
+			rethrow(err, "保存坐标失败")
+		}
+	}
+	g, _ := h.loops.GetByWorker(wid)
+	h.attach(g)
+	c.Ok(g.ToJSON())
+	return nil
+}
+
+// ---------------------------------------------------------- 节点
+
+// copyWorkerConfig 新建节点时，未显式提供的干活配置从 worker 上复制（节点级覆写默认等于 worker 现状）。
+//
+// 只补空字段，不覆盖前端显式传入的值；modelConfig / memoryConfig 为 JSON 字符串，
+// 空 / "{}" 视为未提供。复制在服务端用 workers 表明文完成——前端拿到的 modelConfig 已脱敏，
+// 绝不能经前端回传明文。
+// workerConfigOf 取 worker 的可继承配置（供节点干活配置复制）。查不到返回零值。
+func (h *AgentLoopHandler) workerConfigOf(wid string) loopdao.WorkerConfig {
+	w, err := h.owner.WorkersDao().FindByID(wid)
+	if err != nil || w == nil {
+		return loopdao.WorkerConfig{}
+	}
+	return loopdao.WorkerConfig{
+		Role:         w.Role,
+		SystemPrompt: w.SystemPrompt,
+		Mode:         w.Mode,
+		ModelConfig:  w.ModelConfig,
+		MemoryConfig: w.MemoryConfig,
+		UserMemory:   w.UserMemory,
+		ClientConfig: w.ClientConfig,
+	}
+}
+
+func (h *AgentLoopHandler) copyWorkerConfig(wid string, n *loopdao.LoopNode) {
+	h.workerConfigOf(wid).Apply(n)
+}
+
+func (h *AgentLoopHandler) createNode(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	if _, err := h.ensureLoop(wid); err != nil {
+		rethrow(err, "查询 agent loop 画布失败")
+	}
+	h.pushUndo(wid)
+	b := c.Body()
+	n := &loopdao.LoopNode{
+		WorkerID:           wid,
+		Type:               c.Str("type"),
+		OrderNo:            c.Num("orderNo", 0),
+		TaskDesc:           c.Str("taskDesc", "task_desc"),
+		WorkModelJSON:      jsonField(b, "workModel", "work_model"),
+		WorkRole:           c.Str("workRole", "work_role"),
+		WorkSystemPrompt:   c.Str("workSystemPrompt", "work_system_prompt"),
+		WorkMode:           c.Str("workMode", "work_mode"),
+		WorkMemoryConfigJSON: jsonField(b, "workMemoryConfig", "work_memory_config"),
+		WorkConfigJSON:     jsonField(b, "workConfig", "work_config"),
+		WorkUserMemory:     c.Str("workUserMemory", "work_user_memory"),
+		WorkClientConfig:   c.Str("workClientConfig", "work_client_config"),
+		ReflectRole:        c.Str("reflectRole", "reflect_role"),
+		ReflectPrompt:      c.Str("reflectPrompt", "reflect_prompt"),
+		ReflectModelJSON:   jsonField(b, "reflectModel", "reflect_model"),
+		PassScore:          c.Num("passScore", 0),
+		BranchCondJSON:     jsonField(b, "branchCond", "branch_cond"),
+		PosX:               c.Num("posX", 0),
+		PosY:               c.Num("posY", 0),
+	}
+	if v := b.Get("enableReflect"); v != nil {
+		n.EnableReflect = toBool(v)
+	} else if v := b.Get("enable_reflect"); v != nil {
+		n.EnableReflect = toBool(v)
+	}
+	h.copyWorkerConfig(wid, n)
+	created, err := h.nodes.Create(n)
+	if err != nil {
+		rethrow(err, "创建节点失败")
+	}
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	c.Ok(created.ToJSON())
+	return nil
+}
+
+func (h *AgentLoopHandler) updateNode(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	nid := c.Param("nid")
+	n, err := h.nodes.FindByID(nid)
+	if err != nil {
+		rethrow(err, "查询节点失败")
+	}
+	if n == nil || n.WorkerID != wid {
+		panic(common.ErrNotFound("节点不存在: " + nid))
+	}
+	h.pushUndo(wid)
+	b := c.Body()
+	if has(b, "type") {
+		n.Type = c.Str("type")
+	}
+	if has(b, "orderNo") {
+		n.OrderNo = c.Num("orderNo", n.OrderNo)
+	}
+	if has(b, "taskDesc", "task_desc") {
+		n.TaskDesc = c.Str("taskDesc", "task_desc")
+	}
+	if has(b, "workModel", "work_model") {
+		n.WorkModelJSON = jsonField(b, "workModel", "work_model")
+	}
+	if has(b, "workRole", "work_role") {
+		n.WorkRole = c.Str("workRole", "work_role")
+	}
+	if has(b, "workSystemPrompt", "work_system_prompt") {
+		n.WorkSystemPrompt = c.Str("workSystemPrompt", "work_system_prompt")
+	}
+	if has(b, "workMode", "work_mode") {
+		n.WorkMode = c.Str("workMode", "work_mode")
+	}
+	if has(b, "workMemoryConfig", "work_memory_config") {
+		n.WorkMemoryConfigJSON = jsonField(b, "workMemoryConfig", "work_memory_config")
+	}
+	if has(b, "workConfig", "work_config") {
+		n.WorkConfigJSON = jsonField(b, "workConfig", "work_config")
+	}
+	if has(b, "workUserMemory", "work_user_memory") {
+		n.WorkUserMemory = c.Str("workUserMemory", "work_user_memory")
+	}
+	if has(b, "workClientConfig", "work_client_config") {
+		n.WorkClientConfig = c.Str("workClientConfig", "work_client_config")
+	}
+	if has(b, "reflectRole", "reflect_role") {
+		n.ReflectRole = c.Str("reflectRole", "reflect_role")
+	}
+	if has(b, "reflectPrompt", "reflect_prompt") {
+		n.ReflectPrompt = c.Str("reflectPrompt", "reflect_prompt")
+	}
+	if has(b, "reflectModel", "reflect_model") {
+		n.ReflectModelJSON = jsonField(b, "reflectModel", "reflect_model")
+	}
+	if has(b, "passScore") {
+		n.PassScore = c.Num("passScore", n.PassScore)
+	}
+	if has(b, "branchCond", "branch_cond") {
+		n.BranchCondJSON = jsonField(b, "branchCond", "branch_cond")
+	}
+	if v := b.Get("enableReflect"); v != nil {
+		n.EnableReflect = toBool(v)
+	} else if v := b.Get("enable_reflect"); v != nil {
+		n.EnableReflect = toBool(v)
+	}
+	if has(b, "posX", "pos_x") {
+		n.PosX = c.Num("posX", n.PosX)
+	}
+	if has(b, "posY", "pos_y") {
+		n.PosY = c.Num("posY", n.PosY)
+	}
+	updated, err := h.nodes.Update(n)
+	if err != nil {
+		rethrow(err, "更新节点失败")
+	}
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	c.Ok(updated.ToJSON())
+	return nil
+}
+
+func (h *AgentLoopHandler) deleteNode(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	nid := c.Param("nid")
+	n, err := h.nodes.FindByID(nid)
+	if err != nil {
+		rethrow(err, "查询节点失败")
+	}
+	if n == nil || n.WorkerID != wid {
+		panic(common.ErrNotFound("节点不存在: " + nid))
+	}
+	h.pushUndo(wid)
+	if n.Type == loopdao.LoopNodeStart || n.Type == loopdao.LoopNodeEnd {
+		panic(common.ErrBadRequest("开始 / 结束节点不可删除"))
+	}
+	if err := h.nodes.Delete(nid); err != nil {
+		rethrow(err, "删除节点失败")
+	}
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	c.OkEmpty()
+	return nil
+}
+
+// ---------------------------------------------------------- 连线
+
+func (h *AgentLoopHandler) createEdge(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	if _, err := h.ensureLoop(wid); err != nil {
+		rethrow(err, "查询 agent loop 画布失败")
+	}
+	h.pushUndo(wid)
+	from := c.Require("fromNode", "fromNode", "from")
+	to := c.Require("toNode", "toNode", "to")
+	fn, _ := h.nodes.FindByID(from)
+	tn, _ := h.nodes.FindByID(to)
+	if fn == nil || fn.WorkerID != wid || tn == nil || tn.WorkerID != wid {
+		panic(common.ErrBadRequest("连线端点不属于该 worker 画布: " + from + " -> " + to))
+	}
+	if fn.Type == loopdao.LoopNodeEnd {
+		panic(common.ErrBadRequest("「结束」节点不能作为连线源"))
+	}
+	if tn.Type == loopdao.LoopNodeStart {
+		panic(common.ErrBadRequest("「开始」节点不能作为连线目标"))
+	}
+	if cnt, e := h.edges.CountBetween(wid, from, to); e == nil && cnt > 0 {
+		panic(common.ErrBadRequest("已存在相同连线: " + from + " -> " + to))
+	}
+	e := &loopdao.LoopEdge{WorkerID: wid, FromNode: from, ToNode: to, Seq: 1}
+	created, err := h.edges.Create(e)
+	if err != nil {
+		rethrow(err, "创建连线失败")
+	}
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	c.Ok(created.ToJSON())
+	return nil
+}
+
+func (h *AgentLoopHandler) updateEdge(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	eid := c.Param("eid")
+	e, err := h.edges.FindByID(eid)
+	if err != nil {
+		rethrow(err, "查询连线失败")
+	}
+	if e == nil || e.WorkerID != wid {
+		panic(common.ErrNotFound("连线不存在: " + eid))
+	}
+	h.pushUndo(wid)
+	b := c.Body()
+	if v := b.Get("seq"); v != nil {
+		e.Seq = c.Num("seq", e.Seq)
+	}
+	updated, err := h.edges.Update(e)
+	if err != nil {
+		rethrow(err, "更新连线失败")
+	}
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	c.Ok(updated.ToJSON())
+	return nil
+}
+
+func (h *AgentLoopHandler) deleteEdge(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	eid := c.Param("eid")
+	e, err := h.edges.FindByID(eid)
+	if err != nil {
+		rethrow(err, "查询连线失败")
+	}
+	if e == nil || e.WorkerID != wid {
+		panic(common.ErrNotFound("连线不存在: " + eid))
+	}
+	h.pushUndo(wid)
+	if err := h.edges.Delete(eid); err != nil {
+		rethrow(err, "删除连线失败")
+	}
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	c.OkEmpty()
+	return nil
+}
+
+// ---------------------------------------------------------- 运行
+
+func (h *AgentLoopHandler) runLoop(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	task := c.Str("task")
+	if task == "" {
+		panic(common.ErrBadRequest("缺少运行任务 task"))
+	}
+	// 异步运行：立即返回 status=running 的 run 句柄，真正的整轮 loop 在后台 goroutine 执行，
+	// 避免 HTTP 请求被多次 LLM 调用长时间阻塞；完成时通过 OnComplete 发布 SSE 事件让前端刷新。
+	run, err := h.engine.RunForWorkerAsync(wid, task, "", loopsvc.RunOptions{
+		CancelCh: make(chan struct{}),
+		OnComplete: func(r *loopdao.LoopRun) {
+			h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+		},
+	})
+	if err != nil {
+		if run != nil {
+			c.Ok(run.ToJSON())
+			return nil
+		}
+		rethrow(err, "触发 agent loop 运行失败")
+	}
+	c.Ok(run.ToJSON())
+	return nil
+}
+
+// cancelRun 中止一个正在运行的 agent loop（按 runID）。调用 Engine.Cancel 关闭对应 cancel 通道。
+func (h *AgentLoopHandler) cancelRun(c *services.Ctx) error {
+	rid := c.Param("rid")
+	if rid == "" {
+		panic(common.ErrBadRequest("缺少 run id"))
+	}
+	h.engine.Cancel(rid)
+	c.OkEmpty()
+	return nil
+}
+
+func (h *AgentLoopHandler) listRuns(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	rs, err := h.runs.ListByWorker(wid)
+	if err != nil {
+		rethrow(err, "列出运行失败")
+	}
+	arr := jsonx.NewArray()
+	for _, r := range rs {
+		arr.Add(r.ToJSON())
+	}
+	c.Ok(arr)
+	return nil
+}
+
+func (h *AgentLoopHandler) runDetail(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	rid := c.Param("rid")
+	r, err := h.runs.FindByID(rid)
+	if err != nil {
+		rethrow(err, "查询运行失败")
+	}
+	if r == nil || r.WorkerID != wid {
+		panic(common.ErrNotFound("运行不存在: " + rid))
+	}
+	nrs, err := h.nodeRuns.ListByRun(rid)
+	if err != nil {
+		rethrow(err, "查询节点运行失败")
+	}
+	nrsArr := jsonx.NewArray()
+	for _, nr := range nrs {
+		nrsArr.Add(nr.ToJSON())
+	}
+	c.Ok(r.ToJSON().Put("nodeRuns", nrsArr))
+	return nil
+}
+
+func (h *AgentLoopHandler) deleteRun(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	rid := c.Param("rid")
+	r, err := h.runs.FindByID(rid)
+	if err != nil {
+		rethrow(err, "查询运行失败")
+	}
+	if r == nil || r.WorkerID != wid {
+		panic(common.ErrNotFound("运行不存在: " + rid))
+	}
+	if err := h.runs.Delete(rid); err != nil {
+		rethrow(err, "删除运行失败")
+	}
+	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
+	c.OkEmpty()
+	return nil
+}

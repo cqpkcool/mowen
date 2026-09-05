@@ -77,6 +77,22 @@ function rec(id, name, ok, detail) {
   return ok;
 }
 
+// 失败 / 异常时打印假模型录制的调试磁带路径，便于用 trace_replay 离线回放定位。
+async function printCassetteHint() {
+  try {
+    const c = await fetch(FAKE + '/__cassette').then((r) => r.json()).catch(() => null);
+    if (c && c.enabled && c.cassette) {
+      console.error('  调试磁带: ' + c.cassette);
+      console.error('  回放:     node e2e/lib/trace_replay.js --summary ' + c.cassette);
+    }
+  } catch (e) { /* 假模型未就绪时忽略 */ }
+}
+async function failExit(bad) {
+  console.log('\n=== 存在未通过: ' + bad + ' ===');
+  await printCassetteHint();
+  process.exit(1);
+}
+
 (async () => {
   console.log('=== 评审范围收敛验证（纯对话 hello + 目录含无关老文件）===');
   console.log('BASE=' + BASE + '  FAKE=' + FAKE + '  DB=' + DB + '  WDIR=' + WDIR);
@@ -128,10 +144,10 @@ function rec(id, name, ok, detail) {
     cyc.status === 'approved', 'status=' + cyc.status);
 
   // 5) 物理证据：reviewer_runs 的工具规格应为空数组（PolicyNone，无文件工具）
-  //    studio_id 需经 studios.executor_worker_id 反查（工作室实体内部仍在用）
+  //    【schema 迁移 2026-08-31】工作室已合并进员工模块，reviewer_runs 直接带 worker_id，
+  //    不再经 studios.executor_worker_id 反查（studios 表已移除）。
   const runs = sql(
-    "SELECT id, tool_specs_json FROM reviewer_runs " +
-    "WHERE studio_id IN (SELECT id FROM studios WHERE executor_worker_id='" + w.id + "')"
+    "SELECT id, tool_specs_json FROM reviewer_runs WHERE worker_id='" + w.id + "'"
   );
   const specsOk = runs.length > 0 && runs.every((x) => {
     const s = String(x.tool_specs_json || '').trim();
@@ -141,9 +157,10 @@ function rec(id, name, ok, detail) {
     specsOk, 'runs=' + runs.length + (runs[0] ? ' tool_specs_json=' + runs[0].tool_specs_json : ''));
 
   // 6) 反向证据：reviewer 私审消息里不应出现「翻看目录/读无关文件」的痕迹
+  //    【schema 迁移 2026-08-31】reviewer_runs 直接带 worker_id（studios 表已移除）。
   const revMsgRows = sql(
     "SELECT m.content FROM reviewer_messages m JOIN reviewer_runs rr ON m.run_id=rr.id " +
-    "WHERE rr.studio_id IN (SELECT id FROM studios WHERE executor_worker_id='" + w.id + "')"
+    "WHERE rr.worker_id='" + w.id + "'"
   );
   const leaked = revMsgRows.filter((x) => /list_dir|已创建 legacy|legacy_main|copied_from_others/.test(String(x.content || '')));
   rec('S3', '评审员私审流未翻看无关老文件（无 list_dir 调用、未读 legacy/copied 文件）',
@@ -160,10 +177,13 @@ function rec(id, name, ok, detail) {
     !(withVerdict > 0) && 'S4',
   ].filter(Boolean);
   if (bad.length) {
-    console.log('\n=== 存在未通过: ' + bad.join(',') + ' ===');
-    process.exit(1);
+    await failExit(bad.join(','));
   }
   console.log('\n=== 全部通过（4/4）===');
   console.log('REVIEW_SCOPE_OK');
   process.exit(0);
-})().catch((e) => { console.error('验证异常: ' + e.message); process.exit(1); });
+})().catch(async (e) => {
+  console.error('验证异常: ' + e.message);
+  await printCassetteHint();
+  process.exit(1);
+});

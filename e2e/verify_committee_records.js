@@ -1,6 +1,7 @@
 // 验证委员会面板改造：审批记录挂到评审员下 + 诊断记录/历史 tab 已移除。
 // 针对临时实例（默认 8099），断言 DOM 结构。
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 const BASE = process.env.BASE || 'http://127.0.0.1:8099';
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 
@@ -77,7 +78,7 @@ const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
     const modalText = await page.$eval('#rrBody', e => e.textContent.trim()).catch(() => '');
     log(!!hasModal, '点击审批记录弹出 reviewerRunModal 弹窗');
     log(/模型|消息|角色|决策/.test(modalText), '弹窗内渲染了详细调用过程（文本含关键字: ' + modalText.slice(0, 60) + '）');
-    await page.screenshot({ path: 'e2e/verify_committee_records_modal.png', fullPage: false });
+    await shot(page, 'verify_committee_records_modal', { fullPage: false });
     log(true, '弹窗截图已存 e2e/verify_committee_records_modal.png');
   } else {
     // 本脚本是**结构**验证（审批记录挂在委员卡片下 + 旧 tab 已移除），不驱动真实评审跑次，
@@ -86,7 +87,7 @@ const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
     skip('未找到可点击的审批记录条目（空态，属预期；点击链路由 verify_review_infra_error.js 覆盖）');
   }
 
-  await page.screenshot({ path: 'e2e/verify_committee_records.png', fullPage: false });
+  await shot(page, 'verify_committee_records', { fullPage: false });
   log(true, '截图已存 e2e/verify_committee_records.png');
 
   await browser.close();

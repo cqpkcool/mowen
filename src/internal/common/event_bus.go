@@ -22,6 +22,10 @@ const (
 	EventBackgroundTasks WebEventType = "background_tasks"
 	// EventReflections 员工反思图 / 运行记录有变化（图列表、节点、运行列表）。
 	EventReflections WebEventType = "reflections"
+	// EventAgentLoops worker 的 agent loop 画布（节点/连线/运行）有变化。
+	EventAgentLoops WebEventType = "agent_loops"
+	// EventRolePresets 角色预设（/api/ai/role-presets）有变化（创建/更新/删除）。
+	EventRolePresets WebEventType = "role_presets"
 )
 
 // WebEvent 服务端主动推送给前端的事件。

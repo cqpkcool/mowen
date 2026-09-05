@@ -37,7 +37,7 @@ func TestDumpRoutes(t *testing.T) {
 	handler.NewBasicInfoHandler(nil).Register(router)
 	handler.NewFsHandler(nil).Register(router)
 	handler.NewUploadHandler(nil).Register(router)
-	handler.NewRolePresetHandler(nil).Register(router)
+	handler.NewRolePresetHandler(nil, wh).Register(router)
 	handler.NewReviewHandler(nil, wh, nil, nil, nil, nil).Register(router)
 
 	// 可选扩展（mcp / skills / tools / debug）：生产里由 cmd/server 装配后传入，

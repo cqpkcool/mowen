@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	bgsvc "github.com/mowen/mowen-go/src/internal/bg/services"
 	"github.com/mowen/mowen-go/src/internal/common"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
-	bgsvc "github.com/mowen/mowen-go/src/internal/bg/services"
 )
 
 // ToolContext 一次工具执行的上下文。
@@ -28,10 +28,7 @@ type ToolContext struct {
 // New 完整构造。
 func New(workingDir, workerID, sessionID string,
 	convDao daosvc.IConversationDao, bg bgsvc.IBackgroundStore, cancel func() bool) *ToolContext {
-	wd, err := filepath.Abs(filepath.Clean(workingDir))
-	if err != nil {
-		wd = filepath.Clean(workingDir)
-	}
+	wd := resolveWorkingDir(workingDir)
 	if cancel == nil {
 		cancel = func() bool { return false }
 	}
@@ -43,6 +40,24 @@ func New(workingDir, workerID, sessionID string,
 		bg:         bg,
 		cancel:     cancel,
 	}
+}
+
+// resolveWorkingDir 把工作目录解析为绝对、规范化、并尽可能解析符号链接的形式。
+//
+// 工作目录本身若是软链（如 macOS 的 /tmp→/private/tmp、用户把 workspace 软链到别处），
+// 若不在此处解析，则 Resolve 内部的软链二次围栏（common.IsWithin(c.workingDir, resolved)）
+// 会把「已解析真实路径」与「未解析的工作目录」比较，导致工作区内合法文件被误判为「目录之外」而拒绝。
+// 因此仅在构造时 best-effort 解析一次工作目录，使后续两次 IsWithin 都在「已解析空间」比较，逻辑自洽。
+// 解析失败（目录尚不存在 / 竞态 / 权限）回退到 AbsClean 值，不改变原有放行语义。
+func resolveWorkingDir(workingDir string) string {
+	abs, err := filepath.Abs(filepath.Clean(workingDir))
+	if err != nil {
+		abs = filepath.Clean(workingDir)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved != "" {
+		return resolved
+	}
+	return abs
 }
 
 // Of 简化构造：无会话上下文（冒烟 / 手动调用 / 文件 HTTP 层），不接入后台任务系统。

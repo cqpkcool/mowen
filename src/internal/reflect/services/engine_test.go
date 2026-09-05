@@ -24,6 +24,10 @@ type fakeAgent struct {
 	judgeCall int
 }
 
+func (f *fakeAgent) NewLoopSession(req *agentsvc.AgentRequest, _ agentsvc.AgentListener, _ string) (agentsvc.LoopSession, error) {
+	return nil, nil
+}
+
 func (f *fakeAgent) Run(req *agentsvc.AgentRequest, _ agentsvc.AgentListener) *agentsvc.ChatResult {
 	if strings.Contains(req.UserText, judgeMarker) {
 		f.judgeCall++

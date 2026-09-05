@@ -25,6 +25,10 @@ type fakeAgent struct {
 	content string
 }
 
+func (f *fakeAgent) NewLoopSession(req *agentsvc.AgentRequest, l agentsvc.AgentListener, sessionID string) (agentsvc.LoopSession, error) {
+	return nil, nil
+}
+
 func (f *fakeAgent) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
 	return &agentsvc.ChatResult{
 		Content:       f.content,
@@ -532,6 +536,10 @@ func safeStatus(cycles []*daosvc.ReviewCycle) string {
 type loopReviewAgent struct {
 	calls     int
 	failFirst bool
+}
+
+func (a *loopReviewAgent) NewLoopSession(req *agentsvc.AgentRequest, l agentsvc.AgentListener, sessionID string) (agentsvc.LoopSession, error) {
+	return nil, nil
 }
 
 func (a *loopReviewAgent) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {

@@ -307,4 +307,7 @@ type IConversationDao interface {
 	AppendSampling(s *SamplingLog)
 	ListSampling(sessionID string, limit int) ([]*SamplingLog, error)
 	MaxSamplingSeq(sessionID string) int
+	// UpdateLastAssistantContent 原地替换某会话最后一条 assistant 消息的内容（不新增行）。
+	// 返回 true 表示找到并更新了；false 表示该会话无 assistant 消息，静默跳过。
+	UpdateLastAssistantContent(sessionID, content string) bool
 }

@@ -27,6 +27,7 @@
  * 已迁移好的范例：e2e/verify_review_scope.js + e2e/run_review_scope.sh
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 const PORT = process.env.MERGE_PORT || '8080';
 const BASE = 'http://127.0.0.1:' + PORT + '/';
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -70,7 +71,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     };
   });
 
-  await page.screenshot({ path: 'build_tmp/verify_8080_prod.png' });
+  await shot(page, 'verify_8080_prod');
   out.jsErrors = errors;
   console.log('PROD_RESULT=' + JSON.stringify(out, null, 2));
   await browser.close();

@@ -19,6 +19,10 @@ import (
 // stubAgent 不调 LLM、立即回显并正常收尾的 Agent 实现（仅用于本调度层测试）。
 type stubAgent struct{}
 
+func (stubAgent) NewLoopSession(req *agentsvc.AgentRequest, l agentsvc.AgentListener, sessionID string) (agentsvc.LoopSession, error) {
+	return nil, nil
+}
+
 func (stubAgent) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
 	l.OnEvent(agentsvc.Delta("echo: " + req.UserText))
 	l.OnEvent(agentsvc.NewAgentEvent(agentsvc.TOOL_END, func() jsonx.Object {
@@ -53,6 +57,9 @@ func (o *fakeOwner) AppendUserMessage(sessionID, text string, images []model.Ima
 }
 func (o *fakeOwner) SetMessageSource(id, source, sourceName string) {}
 func (o *fakeOwner) Agent() agentsvc.Agent               { return o.agent }
+func (o *fakeOwner) RunChat(workerID, sessionID string, req *agentsvc.AgentRequest, listener agentsvc.AgentListener) *agentsvc.ChatResult {
+	return o.agent.Run(req, listener)
+}
 func (o *fakeOwner) Cancels() *CancelRegistry            { return o.cancels }
 func (o *fakeOwner) Tasks() daosvc.ITaskDao              { return o.tasks }
 func (o *fakeOwner) RequestFromTask(t *daosvc.TaskRow) *agentsvc.AgentRequest {

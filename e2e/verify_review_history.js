@@ -17,6 +17,7 @@
  * 用法：node e2e/verify_review_history.js  （前置 server + fake 由 run_review_history.sh 拉起）
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 
 const PORT = process.env.PORT || '18176';
 const FAKE = process.env.FAKE || 'http://127.0.0.1:18996';
@@ -31,6 +32,7 @@ const results = [];
 function rec(id, name, ok, detail) {
   results.push({ id, name, ok });
   console.log((ok ? '  PASS  ' : '  FAIL  ') + id + ' ' + name + (detail ? '\n          → ' + detail : ''));
+  if (!ok) markFailure();
   return ok;
 }
 
@@ -165,7 +167,7 @@ async function selectWorker(page, name) {
   const evCount = await page.$$eval('#rhBody .rh-rev-ev-item', (els) => els.length).catch(() => 0);
   rec('H10', '评审员评语含 evidence 定位项（- file:line issue）', evCount >= 1, 'evidence 项=' + evCount);
 
-  await page.screenshot({ path: 'D:/tmp/review_hist/review_history.png' }).catch(() => {});
+  await shot(page, 'review_history');
   await browser.close();
 
   const failed = results.filter((r) => !r.ok);

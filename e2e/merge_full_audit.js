@@ -15,6 +15,7 @@
  * 用法：PORT=18120 FAKE_PORT=18998 node e2e/merge_full_audit.js
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 const PORT = process.env.PORT || '18902';
 const FAKE = 'http://127.0.0.1:' + (process.env.FAKE_PORT || '18998') + '/v1';
 const BASE = 'http://127.0.0.1:' + PORT + '/';
@@ -221,7 +222,7 @@ async function selectWorker(page, name) {
 
   out.jsErrors = errors;
   console.log('MERGE_AUDIT=' + JSON.stringify(out, null, 2));
-  await page.screenshot({ path: 'D:/tmp/merge_audit/audit.png', fullPage: false }).catch(() => {});
+  await shot(page, 'audit', { fullPage: false });
   await browser.close();
   process.exit(0);
 })().catch((e) => { console.error('AUDIT_ERR', e); process.exit(1); });

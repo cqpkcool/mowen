@@ -10,6 +10,7 @@
  * 用法：PORT=18176 FAKE=http://127.0.0.1:18997 node e2e/verify_review_process_live.js
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 
 const PORT = process.env.PORT || '18176';
 const FAKE = process.env.FAKE || 'http://127.0.0.1:18997';
@@ -24,6 +25,7 @@ const results = [];
 function rec(id, name, ok, detail) {
   results.push({ id, name, ok });
   console.log((ok ? '  PASS  ' : '  FAIL  ') + id + ' ' + name + (detail ? '\n          → ' + detail : ''));
+  if (!ok) markFailure();
   return ok;
 }
 
@@ -173,7 +175,7 @@ async function reviewRoundCount(page) {
   rec('S3', '评审消息已逐轮即时落库（reviewer_messages ≥ 2 条）', msgCount >= 2,
     'reviewer_messages 条数 = ' + msgCount + '（期望 ≥2，跨 ' + runBreakdown.length + ' 个 run 累加；明细 ' + runBreakdown.join(', ') + '）');
 
-  await page.screenshot({ path: 'D:/tmp/review_process_live/review_process_live.png' }).catch(() => {});
+  await shot(page, 'review_process_live');
   await browser.close();
 
   rec('S5', '无前端 console / page 错误', errors.length === 0,

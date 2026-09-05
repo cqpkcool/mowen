@@ -24,6 +24,7 @@
  */
 const http = require('http');
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 
 const PORT = process.env.PORT || '18175';
 const FAKE = process.env.FAKE || 'http://127.0.0.1:18998';
@@ -40,6 +41,7 @@ const results = [];
 function rec(id, name, ok, detail) {
   results.push({ id, name, ok });
   console.log((ok ? '  PASS  ' : '  FAIL  ') + id + ' ' + name + (detail ? '\n          → ' + detail : ''));
+  if (!ok) markFailure();
   return ok;
 }
 
@@ -208,7 +210,7 @@ async function selectWorker(page, name) {
     rec('L4', '气泡文本与真实反馈一致', false, 'feedback=' + (feedback ? '有' : '无') + ' bubble=' + (bubbleText ? '有' : '无'));
   }
 
-  await page.screenshot({ path: 'D:/tmp/feedback_live/feedback_live.png' }).catch(() => {});
+  await shot(page, 'feedback_live');
   await browser.close();
   try { proxy.close(); } catch (e) {}
 

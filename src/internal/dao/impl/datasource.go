@@ -167,6 +167,9 @@ func (ds *DataStore) migrate() error {
 	// 由 GET 接口按拓扑自动布局；用户拖动后写入真实坐标。
 	ds.ensureColumn("reflect_nodes", "pos_x", "INTEGER NOT NULL DEFAULT 0")
 	ds.ensureColumn("reflect_nodes", "pos_y", "INTEGER NOT NULL DEFAULT 0")
+	// v-agentloop-type：worker agentloop 画布「默认类型」列（standard/simple/reflection/plan-execute）。
+	// 切换类型即重 seeds 对应流程，使不同类型 = 不同 agentloop（引擎只读图、不读类型，因此引擎零改动）。
+	ds.ensureColumn("worker_agentloop", "loop_type", "TEXT NOT NULL DEFAULT 'standard'")
 	// v16：评审员逐轮明细落库（model_config_json / tool_specs_json / token_usage_json）
 	ds.ensureColumn("reviewer_runs", "model_config_json", "TEXT NOT NULL DEFAULT '{}'")
 	ds.ensureColumn("reviewer_runs", "tool_specs_json", "TEXT NOT NULL DEFAULT '[]'")

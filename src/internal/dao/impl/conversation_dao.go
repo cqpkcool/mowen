@@ -738,3 +738,29 @@ func orEmpty2(s, def string) string {
 	}
 	return s
 }
+
+// UpdateLastAssistantContent 原地替换某会话最后一条 assistant 消息的内容。
+func (d *ConversationDao) UpdateLastAssistantContent(sessionID, content string) bool {
+	var updated bool
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		row := db.QueryRow(
+			"SELECT id FROM messages WHERE session_id=? AND role='assistant' ORDER BY seq DESC LIMIT 1",
+			sessionID,
+		)
+		var id string
+		if err := row.Scan(&id); err != nil {
+			return nil // 无 assistant 消息，静默跳过
+		}
+		res, err := db.Exec("UPDATE messages SET content=? WHERE id=?", content, id)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		updated = n > 0
+		// 同步更新 chat_log 展示副本（chat_log.content 供 LoadChatLog / history API 使用）
+		db.Exec("UPDATE chat_log SET content=?, rendered=? WHERE session_id=? AND role='assistant' AND seq=(SELECT MAX(seq) FROM messages WHERE session_id=? AND role='assistant')",
+			content, content, sessionID, sessionID)
+		return nil
+	})
+	return updated
+}

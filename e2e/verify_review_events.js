@@ -17,6 +17,7 @@
  * 用法：PORT=18174 FAKE=http://127.0.0.1:18995 node e2e/verify_review_events.js
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 
 const PORT = process.env.PORT || '18174';
 const FAKE = process.env.FAKE || 'http://127.0.0.1:18995';
@@ -31,6 +32,7 @@ const results = [];
 function rec(id, name, ok, detail) {
   results.push({ id, name, ok });
   console.log((ok ? '  PASS  ' : '  FAIL  ') + id + ' ' + name + (detail ? '\n          → ' + detail : ''));
+  if (!ok) markFailure();
   return ok;
 }
 
@@ -162,7 +164,7 @@ async function reviewBubbles(page) {
   rec('E4', '评审结论与委员会面板 cycle.status 一致（PASS 场景期望 approved）', consistent,
     'cycle=' + cycleStatus);
 
-  await page.screenshot({ path: 'D:/tmp/review_events/review_events.png' }).catch(() => {});
+  await shot(page, 'review_events');
   await browser.close();
 
   const failed = results.filter((r) => !r.ok);

@@ -36,4 +36,8 @@ type MemoryStore interface {
 	SetTaskID(taskID string)
 	// CurrentTaskID 返回当前设置的任务 id。
 	CurrentTaskID() string
+	// UpdateLastAssistantContent 原地替换该会话最后一条 assistant 消息的内容（不新增行）。
+	// 用于反思接力：worker 的产出经反思图优化后，用优化版覆盖上一版，而非追加新消息导致刷新重复。
+	// 无 assistant 消息时静默跳过（不插入）。
+	UpdateLastAssistantContent(sessionID, content string)
 }

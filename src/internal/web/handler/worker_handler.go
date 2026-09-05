@@ -3,6 +3,7 @@ package handler
 import (
 	"runtime"
 	"strings"
+	"time"
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
@@ -10,6 +11,8 @@ import (
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/common"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
+	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	msvc "github.com/mowen/mowen-go/src/internal/memory/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/web/services"
@@ -44,8 +47,15 @@ type WorkerHandler struct {
 	dispatcher *chat.ChatSessionManager
 	events     *common.WebEventBus
 
-	// reflectEngine 反思编排引擎（接聊天自动挂载用，R-61）。为 nil 时聊天走普通对话。
+	// reflectEngine 反思编排引擎（worker 跑完后的反思接力用，R-61）。为 nil 时聊天不做接力。
 	reflectEngine *reflectsvc.Engine
+
+	// loopEngine worker agent loop 编排引擎（worker agent loop 画布驱动用）。为 nil 时聊天走内置 loop。
+	loopEngine *loopsvc.Engine
+
+	// chatHandler 对话 handler（由 Register 构造并持有），供装配层把「worker 跑完 → 反思接力」
+	// 的调度钩子桥接到 ChatHandler.ReflectAfterTask（R-61）。
+	chatHandler *ChatHandler
 }
 
 var _ chat.ChatEngineOwner = (*WorkerHandler)(nil)
@@ -110,11 +120,77 @@ func (h *WorkerHandler) EventBus() *common.WebEventBus { return h.events }
 // SetReflectEngine 注入反思编排引擎（接聊天自动挂载用，R-61）。nil 表示不挂载反思图。
 func (h *WorkerHandler) SetReflectEngine(e *reflectsvc.Engine) { h.reflectEngine = e }
 
+// SetLoopEngine 注入 worker agent loop 编排引擎（worker agent loop 画布驱动用）。
+// 为 nil 时聊天走内置 loop，行为等同未接入 agent loop 引擎。
+func (h *WorkerHandler) SetLoopEngine(e *loopsvc.Engine) { h.loopEngine = e }
+
+// RunChat 实现 chat.ChatEngineOwner：执行一次 worker 对话。
+// 若 worker 配置了启用的 agent loop 画布，则按画布驱动（model/tools/judge/branch/validate 节点），
+// 否则回退内置 loop（DefaultAgent.Run）。这是「聊天主链路切到 agent loop 引擎」的唯一接入点。
+func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest, listener agentsvc.AgentListener) *agentsvc.ChatResult {
+	if h.loopEngine == nil {
+		return h.agent.Run(req, listener)
+	}
+	// 停止信号：worker 被取消时关闭 cancelCh，引擎据此中断当前节点。
+	cancelCh := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if h.cancels.Cancelled(workerID, sid) {
+					close(cancelCh)
+					return
+				}
+			}
+		}
+	}()
+	publish := func(e agentsvc.AgentEvent) { listener.OnEvent(e) }
+	run, err := h.loopEngine.RunForWorker(workerID, req.UserText, sid, loopsvc.RunOptions{
+		CancelCh:      cancelCh,
+		Publish:       publish,
+		Images:        req.Images,
+		Attachments:   req.Attachments,
+		UserPersisted: req.UserPersisted,
+		Stream:        req.Stream, // 透传聊天流式偏好：引擎据此走 ChatStream 逐 token 推送
+	})
+	close(done)
+	if err == loopsvc.ErrLoopDisabled {
+		// 画布未启用 / 不存在 / 关闭：回退内置 loop，行为等同未接入引擎。
+		return h.agent.Run(req, listener)
+	}
+	runID := ""
+	if run != nil {
+		runID = run.ID
+	}
+	if err != nil {
+		listener.OnEvent(agentsvc.NewAgentEvent(agentsvc.ERROR, jsonx.NewObject().Put("message", err.Error())))
+		return &agentsvc.ChatResult{Success: false, Error: err.Error(), SessionID: sid, AgentLoopRunID: runID}
+	}
+	return &agentsvc.ChatResult{
+		Success:         run.Status == loopdao.LoopStatusDone,
+		Content:         run.LastOutput,
+		SessionID:       sid,
+		ExitCondition:   agentsvc.EXIT_STOP,
+		AgentLoopRunID:  runID,
+	}
+}
+
 // ReflectEngine 取反思编排引擎；nil 表示未装配。
 func (h *WorkerHandler) ReflectEngine() *reflectsvc.Engine { return h.reflectEngine }
 
+// ChatHandler 取对话 handler（Register 之后可用），供装配层桥接调度钩子。
+func (h *WorkerHandler) ChatHandler() *ChatHandler { return h.chatHandler }
+
 // ReviewerDao 暴露评审员 DAO（供 StatusStreamHandler 组装 SSE 数据推送）。
 func (h *WorkerHandler) ReviewerDao() revdao.ReviewerDao { return h.reviewerDao }
+
+// WorkersDao workers 表 DAO 访问器（agent loop 画布新建节点时复制 worker 配置用）。
+func (h *WorkerHandler) WorkersDao() daosvc.IWorkersDao { return h.workers }
 
 // PublishEvent 发布一条 web 事件。事件总线未注入、或 owner 为 nil（单测隔离场景）时静默跳过。
 func (h *WorkerHandler) PublishEvent(ev common.WebEvent) {
@@ -140,7 +216,8 @@ func (h *WorkerHandler) Shutdown() {
 func (h *WorkerHandler) Register(r *services.Router) {
 	NewStatusStreamHandler(h).register(r)
 	NewWorkerCrudHandler(h).register(r)
-	NewChatHandler(h).register(r)
+	h.chatHandler = NewChatHandler(h)
+	h.chatHandler.register(r)
 	NewWorkerQueryHandler(h).register(r)
 	NewTaskHandler(h).register(r)
 	NewSessionHandler(h).register(r)

@@ -1,4 +1,5 @@
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 
 const PORT = process.env.BG_PORT || '18077';
 const BASE = 'http://127.0.0.1:' + PORT + '/';
@@ -40,7 +41,7 @@ const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
     };
   });
 
-  await page.screenshot({ path: 'D:/dev/gencode/workspace/agent/grok/mowen-go-v/bg-panel-smoke.png', fullPage: false });
+  await shot(page, 'bg-panel-smoke', { fullPage: false });
 
   console.log('PANEL_RESULT=' + JSON.stringify(result));
   console.log('JS_ERRORS=' + JSON.stringify(errors));

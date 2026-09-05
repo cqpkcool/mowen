@@ -34,7 +34,7 @@ func main() {
 
 	// 注册 mock_echo（仅 MOWEN_MOCK_LOOP 开启时）
 	os.Setenv("MOWEN_MOCK_LOOP", "1")
-	reg := tool.Create(cfg, nil, nil)
+	reg := tool.Create(cfg, nil, nil, nil)
 
 	fmt.Println("=== 已注册工具 ===")
 	for _, t := range reg.List() {

@@ -1,6 +1,7 @@
 package impl
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -119,6 +120,21 @@ func (c *MockModelClient) loopReply(req *model.ChatRequest) *model.ChatResponse 
 	r.PromptTokens = 1
 	r.CompletionTokens = 1
 	r.TotalTokens = 2
+	// role:<名字>：function calling 端到端脚本 —— 第 1 轮（上下文尚无 tool 结果）返回
+	// create_role_preset 工具调用；第 2 轮（引擎已执行工具并回喂结果）返回确认文本。
+	// 用于验证「LLM 吐 tool_calls → 画布引擎 ToolStep → 注册表执行 → 落库 role_presets」全链路。
+	if script, ok := strings.CutPrefix(os.Getenv("MOWEN_MOCK_LOOP"), "role:"); ok && script != "" {
+		if round == 0 {
+			args, _ := json.Marshal(map[string]string{"name": script})
+			r.ToolCalls = append(r.ToolCalls, model.ToolCall{
+				ID: "call_role_1", Name: "create_role_preset", Arguments: string(args),
+			})
+			r.FinishReason = "tool_calls"
+			return r
+		}
+		r.Content = "[mock] 已通过 create_role_preset 创建角色：" + script
+		return r
+	}
 	if os.Getenv("MOWEN_MOCK_LOOP") == "text" {
 		// content 恒定（空转本体），reasoning 每轮变化（干扰项）。
 		// finish_reason=length 让主循环判定「被截断需续写」而继续下一轮，

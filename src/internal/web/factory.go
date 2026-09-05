@@ -18,6 +18,8 @@ import (
 	revsvc "github.com/mowen/mowen-go/src/internal/reviewer/services"
 	reflectdao "github.com/mowen/mowen-go/src/internal/reflect/dao"
 	reflectsvc "github.com/mowen/mowen-go/src/internal/reflect/services"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
+	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
 	"github.com/mowen/mowen-go/src/internal/web/handler"
 	"github.com/mowen/mowen-go/src/internal/web/impl"
@@ -103,6 +105,14 @@ type Deps struct {
 	ReflectNodeRuns    reflectdao.NodeRunDao
 	ReflectReflections reflectdao.ReflectionDao
 	ReflectEngine      *reflectsvc.Engine
+	// worker agent loop 画布（worker 自身的一对一属性，复用 worker 的 agent loop 驱动）。
+	// 任一 DAO 或引擎为 nil 时，agent loop 路由不挂载（降级不阻断启动）。
+	LoopAgentLoops   loopdao.AgentLoopDao
+	LoopNodes        loopdao.LoopNodeDao
+	LoopEdges        loopdao.LoopEdgeDao
+	LoopRuns         loopdao.LoopRunDao
+	LoopNodeRuns     loopdao.LoopNodeRunDao
+	LoopEngine       *loopsvc.Engine
 	// Bus 输出总线（chat.SessionOutputBus）：由 cmd/server 在装配点创建并同时注入 ReviewerRunService 与
 	// WorkerHandler，确保评审过程 review_round 事件与 worker 内容流共用同一总线，SSE 消费端能实时收到。
 	// 为 nil 时退化为内部新建（兼容测试 / 老路径）。
@@ -147,9 +157,15 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		d.Conversations, d.Memory, d.Agent, d.Tasks, d.Cycles, d.ReviewerRuns, d.ReviewerDecisions, d.Reviewers, events)
 	workerHandler.Register(router)
 
-	// 反思编排引擎注入 WorkerHandler：聊天按员工默认图自动挂载运行（R-61/R-65）。
+	// 反思编排引擎注入 WorkerHandler：worker 跑完人的消息后按默认反思图接力（R-61）。
 	if d.ReflectEngine != nil {
 		workerHandler.SetReflectEngine(d.ReflectEngine)
+		// 反思接力钩子（R-61）：worker 本轮任务（含评审修订）跑完、DONE 下发前由调度器同步调用，
+		// 把 worker 的配置按图流程逐站切换继续优化它刚产出的结果 —— 先干活、后接力。
+		// 未装配反思引擎时不注册钩子，聊天全程就是普通 worker 对话。
+		if ch := workerHandler.ChatHandler(); ch != nil {
+			workerHandler.Dispatcher().SetReflectDoneCallback(ch.ReflectAfterTask)
+		}
 	}
 
 	// ConfigHandler: AI 配置相关 API（Provider 列表、模型配置 CRUD、连通性探测）
@@ -164,7 +180,7 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	handler.NewUploadHandler(d.Config).Register(router)
 	// RolePresetHandler: 角色预设 CRUD API
 	if d.RolePresets != nil {
-		handler.NewRolePresetHandler(d.RolePresets).Register(router)
+		handler.NewRolePresetHandler(d.RolePresets, workerHandler).Register(router)
 	}
 
 	// ReviewHandler: 评审委员会 API（CRUD + 委员会监控 + 手动触发）。
@@ -206,6 +222,17 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		d.ReflectEdges != nil && d.ReflectRuns != nil && d.ReflectNodeRuns != nil && d.ReflectReflections != nil {
 		handler.NewReflectionHandler(d.ReflectEngine, workerHandler,
 			d.ReflectGraphs, d.ReflectNodes, d.ReflectEdges, d.ReflectRuns, d.ReflectNodeRuns, d.ReflectReflections).Register(router)
+	}
+
+	// AgentLoopHandler: worker agent loop 画布 API（画布 1:1 挂在 worker 下，节点/连线 CRUD + 运行触发与详情）。
+	// 画布样式与反思图一致，但多出判断/分支节点（judge/branch/validate）用于控制流程；
+	// 由 worker 创建时自动 seeds 一份默认画布，编辑即改该 worker 的循环过程。
+	if d.LoopEngine != nil && d.LoopAgentLoops != nil && d.LoopNodes != nil &&
+		d.LoopEdges != nil && d.LoopRuns != nil && d.LoopNodeRuns != nil {
+		// 注入聊天主链路：worker 有启用的 agent loop 画布时，对话按画布驱动（RunChat 内分发）。
+		workerHandler.SetLoopEngine(d.LoopEngine)
+		handler.NewAgentLoopHandler(d.LoopEngine, workerHandler,
+			d.LoopAgentLoops, d.LoopNodes, d.LoopEdges, d.LoopRuns, d.LoopNodeRuns).Register(router)
 	}
 
 	// 可选扩展路由：mcp / skill / tools / debug（注册表由 cmd/server 装配后传入，未装配则跳过）

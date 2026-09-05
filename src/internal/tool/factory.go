@@ -24,14 +24,16 @@ func RunTerminalCmdTool() tsvc.Tool {
 }
 
 // CreateDefault 内置工具全集（仅文件类，无外部依赖，供冒烟 / 无 DAO 场景使用）。
-func CreateDefault() tsvc.ToolRegistry { return Create(nil, nil, nil) }
+func CreateDefault() tsvc.ToolRegistry { return Create(nil, nil, nil, nil) }
 
 // Create 内置工具全集。
 //
 // 仅在提供了 config 与 workers 时注册 create_worker（依赖 DAO 创建 worker，
 // 无 DAO 的场景如纯文件冒烟不暴露它）。
+// 仅在提供了 rolePresets 时注册 create_role_preset（依赖 role_presets 表持久化角色预设，
+// 无 DAO 的场景不暴露它）。
 // 浏览器自动化仅当 backend 非 off 且 CLI 可用时注册。
-func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfigs daosvc.IModelConfigDao) tsvc.ToolRegistry {
+func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfigs daosvc.IModelConfigDao, rolePresets daosvc.IRolePresetDao) tsvc.ToolRegistry {
 	reg := impl.NewDefaultToolRegistry()
 	reg.Register(impl.NewReadFileTool(config))
 	reg.Register(impl.NewWriteFileTool())
@@ -45,6 +47,9 @@ func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfig
 	reg.Register(impl.NewTodoWriteTool())
 	if config != nil && workers != nil {
 		reg.Register(impl.NewCreateWorkerTool(config, workers, modelConfigs))
+	}
+	if rolePresets != nil {
+		reg.Register(impl.NewCreateRolePresetTool(rolePresets))
 	}
 	if bet := browserexec.NewBrowserExecTool(); bet.IsAvailable() {
 		reg.Register(bet)

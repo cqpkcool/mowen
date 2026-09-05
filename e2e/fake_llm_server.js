@@ -20,12 +20,64 @@
  * 可用 REVIEW_SCRIPT_<model名> 覆盖单个评审员（优先级高于全局 REVIEW_SCRIPT）。
  */
 const http = require('http');
+const fs = require('fs');
+const path = require('path');
 const PORT = Number(process.env.PORT || 18091);
 
 // 调用计数：按 model 维度分别统计
 const calls = Object.create(null);
 // 请求流水（供断言回溯）
 const log = [];
+
+// ===== 最优方案追加：FIFO 剧本队列 + cassette 录制 + debug-context =====
+// 灵感来源：grok-build MockInferenceServer（FIFO enqueue_response + golden trace replay）、
+//          opencode http-recorder（VCR 磁带字节级回放）、codex response-debug-context。
+// 设计约束：纯追加、零破坏 —— 队列默认空 → 落回原 env-var 计数剧本；录制/解析失败一律静默吞掉。
+// 适用栈：mowen-go 是 Go 后端 + Node/Playwright e2e，不引入 Bazel/Effect/bun，保持现有 Node 假模型。
+
+// FIFO 剧本队列：按 model 分别排队，测试经 POST /__script 注入确定性回合序列。
+// 队列非空时该 model 的下一请求弹出队首作为 content（覆盖下方分支逻辑）；空则走原 env-var 剧本。
+const scriptQueue = Object.create(null);
+
+// cassette 录制：把每次模型调用录成 JSONL，失败可用 e2e/lib/trace_replay.js 回放/对比。
+const CASSETTE_ON = process.env.CASSETTE !== '0';
+// 默认磁带名按端口稳定命名（fake-<port>），让未显式设 CASSETTE_NAME 的 run 脚本也获得
+// 可定位的稳定磁带（按端口区分套件）；需时间戳隔离时再显式传 CASSETTE_NAME。
+const CASSETTE_NAME = process.env.CASSETTE_NAME || ('fake-' + PORT);
+const CASSETTE_DIR = process.env.CASSETTE_DIR || path.join(__dirname, '..', 'tmp', 'cassettes');
+let cassettePath = '';
+let cassetteFH = null;
+function ensureCassette() {
+  if (!CASSETTE_ON || cassetteFH) return;
+  try {
+    fs.mkdirSync(CASSETTE_DIR, { recursive: true });
+    cassettePath = path.join(CASSETTE_DIR, CASSETTE_NAME + '.jsonl');
+    cassetteFH = fs.createWriteStream(cassettePath, { flags: 'w' });
+  } catch (e) { cassetteFH = null; }
+}
+// 脱敏：apiKey / Authorization / sk- 密钥不进 cassette。
+function redact(v) {
+  try {
+    const s = typeof v === 'string' ? v : JSON.stringify(v);
+    return s
+      .replace(/"apiKey"\s*:\s*"[^"]*"/g, '"apiKey":"***"')
+      .replace(/"Authorization"\s*:\s*"[^"]*"/g, '"Authorization":"***"')
+      .replace(/sk-[A-Za-z0-9]{8,}/g, 'sk-***');
+  } catch (e) { return ''; }
+}
+let ridCounter = 0;
+// 录一条交互；reqPreview/respPreview 为对象或字符串，统一脱敏后落盘。
+function note(rid, method, url, model, stream, status, reqPreview, respPreview, isErr) {
+  if (!CASSETTE_ON) return;
+  ensureCassette();
+  if (!cassetteFH) return;
+  const rec = {
+    ts: Date.now(), rid, method, url,
+    model: model || '', stream: !!stream, status,
+    req: redact(reqPreview), resp: redact(respPreview), err: !!isErr,
+  };
+  try { cassetteFH.write(JSON.stringify(rec) + '\n'); } catch (e) {}
+}
 
 function reviewContent(n, script) {
   if (script === 'P') {
@@ -213,17 +265,47 @@ const server = http.createServer((req, res) => {
   req.on('data', (c) => chunks.push(c));
   req.on('end', async () => {
     const body = Buffer.concat(chunks).toString('utf8');
+    const rid = 'r' + (++ridCounter);
+    res.setHeader('x-request-id', rid); // debug-context：每条响应带 request-id，便于定位失败请求
 
     if (req.url === '/__calls') {
       res.writeHead(200, { 'Content-Type': 'application/json', ...CORS });
-      res.end(JSON.stringify({ calls, log }, null, 2));
+      res.end(JSON.stringify({ calls, log, cassette: CASSETTE_ON ? cassettePath : '' }, null, 2));
       return;
     }
     if (req.url === '/__reset') {
       for (const k of Object.keys(calls)) delete calls[k];
       log.length = 0;
+      // 同时清空 FIFO 剧本队列，保证每轮用例从干净状态开始
+      for (const k of Object.keys(scriptQueue)) delete scriptQueue[k];
       res.writeHead(200, { 'Content-Type': 'application/json', ...CORS });
       res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.url === '/__script') {
+      let p = {}; try { p = JSON.parse(body || '{}'); } catch (e) {}
+      const m = String(p.model || '');
+      if (!m) {
+        res.writeHead(400, { 'Content-Type': 'application/json', ...CORS });
+        res.end(JSON.stringify({ error: 'model required' }));
+        return;
+      }
+      const arr = Array.isArray(p.responses) ? p.responses : (p.response !== undefined ? [p.response] : []);
+      scriptQueue[m] = (scriptQueue[m] || []).concat(arr);
+      res.writeHead(200, { 'Content-Type': 'application/json', ...CORS });
+      res.end(JSON.stringify({ ok: true, model: m, queued: scriptQueue[m].length }));
+      return;
+    }
+    if (req.url === '/__script_clear') {
+      for (const k of Object.keys(scriptQueue)) delete scriptQueue[k];
+      res.writeHead(200, { 'Content-Type': 'application/json', ...CORS });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.url === '/__cassette') {
+      ensureCassette();
+      res.writeHead(200, { 'Content-Type': 'application/json', ...CORS });
+      res.end(JSON.stringify({ enabled: CASSETTE_ON, cassette: CASSETTE_ON ? cassettePath : '' }));
       return;
     }
     if (req.url.startsWith('/v1/models') || req.url === '/models') {
@@ -232,6 +314,7 @@ const server = http.createServer((req, res) => {
       return;
     }
     if (!req.url.includes('/chat/completions')) {
+      note(rid, req.method, req.url, '', false, 404, { url: req.url }, { error: 'not found' }, false);
       res.writeHead(404, { 'Content-Type': 'application/json', ...CORS });
       res.end(JSON.stringify({ error: { message: 'not found: ' + req.url } }));
       return;
@@ -240,6 +323,8 @@ const server = http.createServer((req, res) => {
     // 嵌套结构确保「外层 + error 子层」两个 toggle 都被自动打开（外层默认就开，
     // 子层才是 trExpandAllJson 的真正作用点）。
     if (req.url.includes('/chat/completions-err')) {
+      note(rid, req.method, req.url, '', false, 401, { url: req.url }, { error: 'authentication_error' }, true);
+      res.setHeader('x-cassette-path', cassettePath); // debug-context：错误响应附磁带路径
       res.writeHead(401, { 'Content-Type': 'application/json', ...CORS });
       res.end(JSON.stringify({
         error: { message: '错误', type: 'authentication_error', param: null, code: null }
@@ -249,6 +334,7 @@ const server = http.createServer((req, res) => {
     // 故意**不**返回任何 CORS 头：验证「经服务端代理后，目标服务不放行跨域也能正常请求」。
     // 这是改用代理的核心收益 —— 浏览器直连这个路径必然被同源策略拦成 Failed to fetch。
     if (req.url.includes('/chat/completions-nocors')) {
+      note(rid, req.method, req.url, 'nocors-model', false, 200, { url: req.url }, { content: 'nocors-ok' }, false);
       res.writeHead(200, { 'Content-Type': 'application/json' }); // 无 Access-Control-Allow-*
       res.end(JSON.stringify({
         id: 'nocors-ok', object: 'chat.completion', created: Math.floor(Date.now() / 1000),
@@ -313,20 +399,57 @@ const server = http.createServer((req, res) => {
     // 只让评审员（model 含 reviewer）的调用返 500，员工（worker）调用仍正常返回，
     // 这样能验证「员工正常完成 → 评审调用失败 → 评审终止、不回写员工」的闭环。
     if (isReviewer && script === 'ERR') {
+      note(rid, req.method, req.url, model, !!payload.stream, 500, { model, n, reviewer: true }, { error: 'simulated 500' }, true);
+      res.setHeader('x-cassette-path', cassettePath); // debug-context：错误响应附磁带路径
       res.writeHead(500, { 'Content-Type': 'application/json', ...CORS });
       res.end(JSON.stringify({ error: { message: 'model endpoint internal error: simulated config failure (HTTP 500)' } }));
       return;
     }
 
-    const content = isReflectGen
-      ? reflectDraftJSON()            // R-55 智能生成草稿
-      : isReflectSmart
-        ? reflectSkipJSON(payload)    // R-51/52/53/54 开工前裁剪
-        : isReviewer
-          ? reviewContent(n, script)
-          : isReflectionCall(payload)
-            ? reflectJudgment()       // 反思节点运行期判定调用 → 通过
-            : workerContent(n);
+    // FIFO 剧本优先：队列非空则弹出队首作为 content（覆盖下方的分支逻辑）。
+    // 队列空时回落到原 env-var 计数剧本，保证现有 137/137 基线完全不变。
+    // 剧本项向后兼容：可为 string（仅 content），或 object{content,tool_calls}（含工具调用以驱动 agent loop 回环）。
+    let fifoContent = null;
+    let fifoToolCalls = undefined;
+    if (scriptQueue[model] && scriptQueue[model].length) {
+      const item = scriptQueue[model].shift();
+      if (item == null) {
+        fifoContent = '';
+      } else if (typeof item === 'string') {
+        fifoContent = item;
+      } else if (typeof item === 'object') {
+        fifoContent = item.content != null ? String(item.content) : '';
+        if (Array.isArray(item.tool_calls) && item.tool_calls.length) fifoToolCalls = item.tool_calls;
+      } else {
+        fifoContent = String(item);
+      }
+    }
+
+    const content = fifoContent != null ? fifoContent
+      : isReflectGen
+        ? reflectDraftJSON()            // R-55 智能生成草稿
+        : isReflectSmart
+          ? reflectSkipJSON(payload)    // R-51/52/53/54 开工前裁剪
+          : isReviewer
+            ? reviewContent(n, script)
+            : isReflectionCall(payload)
+              ? reflectJudgment()       // 反思节点运行期判定调用 → 通过
+              : workerContent(n);
+
+    // cassette 录制：把本次模型调用（请求摘要 + 返回内容）落盘，供 trace_replay 回放/对比。
+    const reqPreview = {
+      model,
+      stream: !!payload.stream,
+      tools: Array.isArray(payload.tools) ? payload.tools.map((t) => t.function && t.function.name).filter(Boolean) : undefined,
+      lastUser: (() => {
+        const ms = Array.isArray(payload.messages) ? payload.messages : [];
+        for (let i = ms.length - 1; i >= 0; i--) {
+          if (ms[i] && ms[i].role === 'user') return String(ms[i].content || '').slice(0, 200);
+        }
+        return '';
+      })(),
+    };
+    note(rid, req.method, req.url, model, !!payload.stream, 200, reqPreview, { content: String(content).slice(0, 400) }, false);
 
     // 流式：返回 SSE 分片（员工路径走 ChatStream）
     if (payload.stream) {
@@ -337,14 +460,16 @@ const server = http.createServer((req, res) => {
         ...CORS,
       });
       const id = 'chatcmpl-e2e-' + Date.now();
+      const assitMsg = { role: 'assistant', content };
+      if (fifoToolCalls) assitMsg.tool_calls = fifoToolCalls;
       const first = {
         id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model,
-        choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }],
+        choices: [{ index: 0, delta: assitMsg, finish_reason: null }],
       };
       res.write('data: ' + JSON.stringify(first) + '\n\n');
       const last = {
         id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model,
-        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        choices: [{ index: 0, delta: {}, finish_reason: fifoToolCalls ? 'tool_calls' : 'stop' }],
         usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
       };
       res.write('data: ' + JSON.stringify(last) + '\n\n');
@@ -354,13 +479,15 @@ const server = http.createServer((req, res) => {
     }
 
     // 非流式：评审员路径走 client.Chat
+    const msg = { role: 'assistant', content };
+    if (fifoToolCalls) msg.tool_calls = fifoToolCalls;
     res.writeHead(200, { 'Content-Type': 'application/json', ...CORS });
     res.end(JSON.stringify({
       id: 'chatcmpl-e2e-' + Date.now(),
       object: 'chat.completion',
       created: Math.floor(Date.now() / 1000),
       model,
-      choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
+      choices: [{ index: 0, message: msg, finish_reason: fifoToolCalls ? 'tool_calls' : 'stop' }],
       usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
     }));
   });

@@ -1,6 +1,7 @@
 // diagnose_chat_input.js
 // 诊断聊天输入框无法录入问题：检查 disabled/readonly/计算样式，并尝试输入。
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 
 (async () => {
   const browser = await chromium.launch({
@@ -61,8 +62,8 @@ const { chromium } = require('playwright');
     console.log('\n=== after type ===');
     console.log(JSON.stringify(after, null, 2));
 
-    await page.screenshot({ path: 'D:/tmp/mowen_diagnose_input.png' });
-    console.log('\nscreenshot: D:/tmp/mowen_diagnose_input.png');
+    const savedShot = await shot(page, 'mowen_diagnose_input', { always: true });
+    if (savedShot) console.log('\nscreenshot: ' + savedShot);
   } catch (e) {
     console.error('ERROR', e);
   } finally {

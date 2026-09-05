@@ -86,7 +86,7 @@ func main() {
 	defer f.Close()
 
 	mem := memory.NewMemoryStore(f.Conversations, f.Sessions)
-	tools := tool.Create(cfg, f.Workers, f.ModelConfigs)
+	tools := tool.Create(cfg, f.Workers, f.ModelConfigs, f.RolePresets)
 
 	a := agent.Create(cfg, f.Conversations, mem, tools)
 

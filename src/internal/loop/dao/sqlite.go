@@ -1,0 +1,435 @@
+package dao
+
+import (
+	"database/sql"
+	"time"
+
+	"github.com/mowen/mowen-go/src/internal/common"
+)
+
+func loopNowMs() int64 { return time.Now().UnixMilli() }
+
+// ----------------------------------------------------------- AgentLoop（1:1）
+
+type sqliteAgentLoopDao struct{ db *sql.DB }
+
+func (d *sqliteAgentLoopDao) GetByWorker(workerID string) (*AgentLoop, error) {
+	row := d.db.QueryRow(`SELECT worker_id, enabled, mode, max_iterations, status, layout_version, loop_type, updated_at
+		FROM worker_agentloop WHERE worker_id=?`, workerID)
+	return scanAgentLoop(row)
+}
+
+func (d *sqliteAgentLoopDao) Upsert(g *AgentLoop) (*AgentLoop, error) {
+	if g.Mode == "" {
+		g.Mode = LoopModeStrict
+	}
+	g.UpdatedAt = loopNowMs()
+	// 存在则更新、不存在则插入（worker_id 为主键）。
+	exist, _ := d.GetByWorker(g.WorkerID)
+	if exist == nil {
+		if g.Status == "" {
+			g.Status = LoopStatusIdle
+		}
+		_, err := d.db.Exec(`INSERT INTO worker_agentloop
+			(worker_id, enabled, mode, max_iterations, status, layout_version, loop_type, updated_at)
+			VALUES (?,?,?,?,?,?,?,?)`,
+			g.WorkerID, b2iLoop(g.Enabled), g.Mode, g.MaxIterations, g.Status, g.LayoutVersion, NormalizeLoopType(g.LoopType), g.UpdatedAt)
+		if err != nil {
+			return nil, err
+		}
+		return g, nil
+	}
+	_, err := d.db.Exec(`UPDATE worker_agentloop SET enabled=?, mode=?, max_iterations=?, status=?, layout_version=?, loop_type=?, updated_at=? WHERE worker_id=?`,
+		b2iLoop(g.Enabled), g.Mode, g.MaxIterations, g.Status, g.LayoutVersion, NormalizeLoopType(g.LoopType), g.UpdatedAt, g.WorkerID)
+	if err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+func (d *sqliteAgentLoopDao) Update(g *AgentLoop) (*AgentLoop, error) {
+	g.UpdatedAt = loopNowMs()
+	_, err := d.db.Exec(`UPDATE worker_agentloop SET enabled=?, mode=?, max_iterations=?, status=?, layout_version=?, loop_type=?, updated_at=? WHERE worker_id=?`,
+		b2iLoop(g.Enabled), g.Mode, g.MaxIterations, g.Status, g.LayoutVersion, NormalizeLoopType(g.LoopType), g.UpdatedAt, g.WorkerID)
+	if err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+func (d *sqliteAgentLoopDao) DeleteByWorker(workerID string) error {
+	_, err := d.db.Exec(`DELETE FROM worker_agentloop WHERE worker_id=?`, workerID)
+	return err
+}
+
+func scanAgentLoop(s scanner) (*AgentLoop, error) {
+	g := &AgentLoop{}
+	var enabled int
+	var loopType string
+	err := s.Scan(&g.WorkerID, &enabled, &g.Mode, &g.MaxIterations, &g.Status, &g.LayoutVersion, &loopType, &g.UpdatedAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	g.Enabled = enabled != 0
+	g.LoopType = NormalizeLoopType(loopType)
+	return g, nil
+}
+
+// ----------------------------------------------------------- LoopNode
+
+type sqliteLoopNodeDao struct{ db *sql.DB }
+
+func (d *sqliteLoopNodeDao) Create(n *LoopNode) (*LoopNode, error) {
+	if n.WorkerID == "" {
+		return nil, common.ErrBadRequest("节点必须归属一个 worker 的画布")
+	}
+	if n.Type == "" {
+		n.Type = LoopNodeModel
+	}
+	if n.PassScore <= 0 {
+		n.PassScore = 80
+	}
+	if n.OrderNo == 0 {
+		if list, e := d.ListByWorker(n.WorkerID); e == nil {
+			n.OrderNo = len(list) + 1
+		} else {
+			n.OrderNo = 1
+		}
+	}
+	if n.ID == "" {
+		n.ID = common.IDOf("ln")
+	}
+	n.CreatedAt = loopNowMs()
+	n.UpdatedAt = n.CreatedAt
+	_, err := d.db.Exec(`INSERT INTO agentloop_nodes
+		(id, worker_id, type, order_no, task_desc, work_model_json, work_role, work_system_prompt, work_mode,
+		 work_memory_config_json, work_config_json, work_user_memory, work_client_config,
+		 enable_reflect, reflect_role, reflect_prompt, reflect_model_json, pass_score, branch_cond_json, pos_x, pos_y, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		n.ID, n.WorkerID, n.Type, n.OrderNo, n.TaskDesc, n.WorkModelJSON, n.WorkRole, n.WorkSystemPrompt, n.WorkMode,
+		n.WorkMemoryConfigJSON, n.WorkConfigJSON, n.WorkUserMemory, n.WorkClientConfig,
+		b2iLoop(n.EnableReflect), n.ReflectRole, n.ReflectPrompt, n.ReflectModelJSON, n.PassScore, n.BranchCondJSON, n.PosX, n.PosY, n.CreatedAt, n.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+
+func (d *sqliteLoopNodeDao) FindByID(id string) (*LoopNode, error) {
+	row := d.db.QueryRow(`SELECT id, worker_id, type, order_no, task_desc, work_model_json, work_role, work_system_prompt, work_mode,
+		work_memory_config_json, work_config_json, work_user_memory, work_client_config,
+		enable_reflect, reflect_role, reflect_prompt, reflect_model_json, pass_score, branch_cond_json, pos_x, pos_y, created_at, updated_at
+		FROM agentloop_nodes WHERE id=?`, id)
+	return scanLoopNode(row)
+}
+
+func (d *sqliteLoopNodeDao) ListByWorker(workerID string) ([]*LoopNode, error) {
+	rows, err := d.db.Query(`SELECT id, worker_id, type, order_no, task_desc, work_model_json, work_role, work_system_prompt, work_mode,
+		work_memory_config_json, work_config_json, work_user_memory, work_client_config,
+		enable_reflect, reflect_role, reflect_prompt, reflect_model_json, pass_score, branch_cond_json, pos_x, pos_y, created_at, updated_at
+		FROM agentloop_nodes WHERE worker_id=? ORDER BY order_no ASC, created_at ASC`, workerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*LoopNode
+	for rows.Next() {
+		n, err := scanLoopNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+func (d *sqliteLoopNodeDao) Update(n *LoopNode) (*LoopNode, error) {
+	n.UpdatedAt = loopNowMs()
+	_, err := d.db.Exec(`UPDATE agentloop_nodes SET
+		type=?, order_no=?, task_desc=?, work_model_json=?, work_role=?, work_system_prompt=?, work_mode=?,
+		work_memory_config_json=?, work_config_json=?, work_user_memory=?, work_client_config=?,
+		enable_reflect=?, reflect_role=?, reflect_prompt=?, reflect_model_json=?, pass_score=?, branch_cond_json=?, pos_x=?, pos_y=?, updated_at=?
+		WHERE id=?`,
+		n.Type, n.OrderNo, n.TaskDesc, n.WorkModelJSON, n.WorkRole, n.WorkSystemPrompt, n.WorkMode,
+		n.WorkMemoryConfigJSON, n.WorkConfigJSON, n.WorkUserMemory, n.WorkClientConfig,
+		b2iLoop(n.EnableReflect), n.ReflectRole, n.ReflectPrompt, n.ReflectModelJSON, n.PassScore, n.BranchCondJSON, n.PosX, n.PosY, n.UpdatedAt, n.ID)
+	if err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+
+func (d *sqliteLoopNodeDao) Delete(id string) error {
+	_, err := d.db.Exec(`DELETE FROM agentloop_nodes WHERE id=?`, id)
+	return err
+}
+
+func (d *sqliteLoopNodeDao) DeleteByWorker(workerID string) error {
+	_, err := d.db.Exec(`DELETE FROM agentloop_nodes WHERE worker_id=?`, workerID)
+	return err
+}
+
+func scanLoopNode(s scanner) (*LoopNode, error) {
+	n := &LoopNode{}
+	var enable int
+	err := s.Scan(&n.ID, &n.WorkerID, &n.Type, &n.OrderNo, &n.TaskDesc, &n.WorkModelJSON, &n.WorkRole, &n.WorkSystemPrompt, &n.WorkMode,
+		&n.WorkMemoryConfigJSON, &n.WorkConfigJSON, &n.WorkUserMemory, &n.WorkClientConfig,
+		&enable, &n.ReflectRole, &n.ReflectPrompt, &n.ReflectModelJSON, &n.PassScore, &n.BranchCondJSON, &n.PosX, &n.PosY, &n.CreatedAt, &n.UpdatedAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	n.EnableReflect = enable != 0
+	return n, nil
+}
+
+// ----------------------------------------------------------- LoopEdge
+
+type sqliteLoopEdgeDao struct{ db *sql.DB }
+
+func (d *sqliteLoopEdgeDao) Create(e *LoopEdge) (*LoopEdge, error) {
+	if e.WorkerID == "" || e.FromNode == "" || e.ToNode == "" {
+		return nil, common.ErrBadRequest("连线必须包含 worker/起点/终点")
+	}
+	if e.Seq == 0 {
+		mx, _ := d.MaxSeq(e.WorkerID, e.FromNode)
+		e.Seq = mx + 1
+	}
+	e.ID = common.IDOf("le")
+	e.CreatedAt = loopNowMs()
+	_, err := d.db.Exec(`INSERT INTO agentloop_edges (id, worker_id, from_node, to_node, seq, created_at) VALUES (?,?,?,?,?,?)`,
+		e.ID, e.WorkerID, e.FromNode, e.ToNode, e.Seq, e.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+func (d *sqliteLoopEdgeDao) FindByID(id string) (*LoopEdge, error) {
+	row := d.db.QueryRow(`SELECT id, worker_id, from_node, to_node, seq, created_at FROM agentloop_edges WHERE id=?`, id)
+	return scanLoopEdge(row)
+}
+
+func (d *sqliteLoopEdgeDao) ListByWorker(workerID string) ([]*LoopEdge, error) {
+	rows, err := d.db.Query(`SELECT id, worker_id, from_node, to_node, seq, created_at FROM agentloop_edges WHERE worker_id=? ORDER BY from_node, seq ASC`, workerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*LoopEdge
+	for rows.Next() {
+		e, err := scanLoopEdge(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+func (d *sqliteLoopEdgeDao) Update(e *LoopEdge) (*LoopEdge, error) {
+	_, err := d.db.Exec(`UPDATE agentloop_edges SET seq=? WHERE id=?`, e.Seq, e.ID)
+	if err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+func (d *sqliteLoopEdgeDao) Delete(id string) error {
+	_, err := d.db.Exec(`DELETE FROM agentloop_edges WHERE id=?`, id)
+	return err
+}
+
+func (d *sqliteLoopEdgeDao) DeleteByWorker(workerID string) error {
+	_, err := d.db.Exec(`DELETE FROM agentloop_edges WHERE worker_id=?`, workerID)
+	return err
+}
+
+func (d *sqliteLoopEdgeDao) CountBetween(workerID, from, to string) (int, error) {
+	var n int
+	err := d.db.QueryRow(`SELECT COUNT(*) FROM agentloop_edges WHERE worker_id=? AND from_node=? AND to_node=?`, workerID, from, to).Scan(&n)
+	return n, err
+}
+
+func (d *sqliteLoopEdgeDao) MaxSeq(workerID, fromNode string) (int, error) {
+	var n int
+	err := d.db.QueryRow(`SELECT COALESCE(MAX(seq),0) FROM agentloop_edges WHERE worker_id=? AND from_node=?`, workerID, fromNode).Scan(&n)
+	return n, err
+}
+
+func scanLoopEdge(s scanner) (*LoopEdge, error) {
+	e := &LoopEdge{}
+	err := s.Scan(&e.ID, &e.WorkerID, &e.FromNode, &e.ToNode, &e.Seq, &e.CreatedAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return e, nil
+}
+
+// ----------------------------------------------------------- LoopRun
+
+type sqliteLoopRunDao struct{ db *sql.DB }
+
+func (d *sqliteLoopRunDao) Create(r *LoopRun) (*LoopRun, error) {
+	r.ID = common.IDOf("lr")
+	if r.Status == "" {
+		r.Status = LoopStatusRunning
+	}
+	r.CreatedAt = loopNowMs()
+	_, err := d.db.Exec(`INSERT INTO agentloop_runs
+		(id, worker_id, task, mode, status, started_at, ended_at, total_calls, last_output, error_msg, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		r.ID, r.WorkerID, r.Task, r.Mode, r.Status, r.StartedAt, r.EndedAt, r.TotalCalls, r.LastOutput, r.ErrorMsg, r.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func (d *sqliteLoopRunDao) FindByID(id string) (*LoopRun, error) {
+	row := d.db.QueryRow(`SELECT id, worker_id, task, mode, status, started_at, ended_at, total_calls, last_output, error_msg, created_at
+		FROM agentloop_runs WHERE id=?`, id)
+	return scanLoopRun(row)
+}
+
+func (d *sqliteLoopRunDao) ListByWorker(workerID string) ([]*LoopRun, error) {
+	rows, err := d.db.Query(`SELECT id, worker_id, task, mode, status, started_at, ended_at, total_calls, last_output, error_msg, created_at
+		FROM agentloop_runs WHERE worker_id=? ORDER BY created_at DESC`, workerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*LoopRun
+	for rows.Next() {
+		r, err := scanLoopRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func (d *sqliteLoopRunDao) Update(r *LoopRun) (*LoopRun, error) {
+	_, err := d.db.Exec(`UPDATE agentloop_runs SET worker_id=?, task=?, mode=?, status=?, started_at=?, ended_at=?, total_calls=?, last_output=?, error_msg=?
+		WHERE id=?`,
+		r.WorkerID, r.Task, r.Mode, r.Status, r.StartedAt, r.EndedAt, r.TotalCalls, r.LastOutput, r.ErrorMsg, r.ID)
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func (d *sqliteLoopRunDao) Delete(id string) error {
+	_, err := d.db.Exec(`DELETE FROM agentloop_runs WHERE id=?`, id)
+	return err
+}
+
+func (d *sqliteLoopRunDao) Prune(workerID string, keep int) (int, error) {
+	if keep < 0 {
+		keep = 0
+	}
+	res, err := d.db.Exec(`DELETE FROM agentloop_runs WHERE worker_id=? AND id NOT IN
+		(SELECT id FROM agentloop_runs WHERE worker_id=? ORDER BY created_at DESC LIMIT ?)`, workerID, workerID, keep)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+func scanLoopRun(s scanner) (*LoopRun, error) {
+	r := &LoopRun{}
+	err := s.Scan(&r.ID, &r.WorkerID, &r.Task, &r.Mode, &r.Status, &r.StartedAt, &r.EndedAt, &r.TotalCalls, &r.LastOutput, &r.ErrorMsg, &r.CreatedAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return r, nil
+}
+
+// ----------------------------------------------------------- LoopNodeRun
+
+type sqliteLoopNodeRunDao struct{ db *sql.DB }
+
+func (d *sqliteLoopNodeRunDao) Create(nr *LoopNodeRun) (*LoopNodeRun, error) {
+	nr.ID = common.IDOf("lnr")
+	_, err := d.db.Exec(`INSERT INTO agentloop_node_runs
+		(id, run_id, node_id, node_type, session_id, status, round, started_at, ended_at, output, judge_json, error_msg)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		nr.ID, nr.RunID, nr.NodeID, nr.NodeType, nr.SessionID, nr.Status, nr.Round, nr.StartedAt, nr.EndedAt, nr.Output, nr.JudgeJSON, nr.ErrorMsg)
+	if err != nil {
+		return nil, err
+	}
+	return nr, nil
+}
+
+func (d *sqliteLoopNodeRunDao) FindByID(id string) (*LoopNodeRun, error) {
+	row := d.db.QueryRow(`SELECT id, run_id, node_id, node_type, session_id, status, round, started_at, ended_at, output, judge_json, error_msg
+		FROM agentloop_node_runs WHERE id=?`, id)
+	return scanLoopNodeRun(row)
+}
+
+func (d *sqliteLoopNodeRunDao) ListByRun(runID string) ([]*LoopNodeRun, error) {
+	rows, err := d.db.Query(`SELECT id, run_id, node_id, node_type, session_id, status, round, started_at, ended_at, output, judge_json, error_msg
+		FROM agentloop_node_runs WHERE run_id=? ORDER BY started_at ASC`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*LoopNodeRun
+	for rows.Next() {
+		nr, err := scanLoopNodeRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, nr)
+	}
+	return out, nil
+}
+
+func (d *sqliteLoopNodeRunDao) Update(nr *LoopNodeRun) (*LoopNodeRun, error) {
+	_, err := d.db.Exec(`UPDATE agentloop_node_runs SET
+		node_type=?, session_id=?, status=?, round=?, started_at=?, ended_at=?, output=?, judge_json=?, error_msg=?
+		WHERE id=?`,
+		nr.NodeType, nr.SessionID, nr.Status, nr.Round, nr.StartedAt, nr.EndedAt, nr.Output, nr.JudgeJSON, nr.ErrorMsg, nr.ID)
+	if err != nil {
+		return nil, err
+	}
+	return nr, nil
+}
+
+func scanLoopNodeRun(s scanner) (*LoopNodeRun, error) {
+	nr := &LoopNodeRun{}
+	err := s.Scan(&nr.ID, &nr.RunID, &nr.NodeID, &nr.NodeType, &nr.SessionID, &nr.Status, &nr.Round, &nr.StartedAt, &nr.EndedAt, &nr.Output, &nr.JudgeJSON, &nr.ErrorMsg)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return nr, nil
+}
+
+// ----------------------------------------------------------- 通用助手
+
+type scanner interface {
+	Scan(dest ...interface{}) error
+}
+
+func b2iLoop(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

@@ -3,13 +3,13 @@
 // 往 reviewer_runs 注入 status='running'（模拟评审进行中）后，状态流应在 ≤~1s 内把 pill 翻成「审核中…」；
 // 移除后回到「空闲」。DB 注入/清理由本脚本自管（sqlite3），无需外部协调。
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 const { execSync } = require('child_process');
 
 const BASE = process.env.BASE || 'http://127.0.0.1:18523';
 const WID = process.env.WID;
 const DB = process.env.DB;            // worker.db 绝对路径
 const SQLITE = process.env.SQLITE || '/f/Program/anaconda3/Library/bin/sqlite3';
-const OUT = process.env.OUT_DIR || 'D:/tmp/chatstatus_e2e';
 const RRID = 'rr-verify-' + Date.now();
 
 function sh(cmd) {
@@ -65,7 +65,7 @@ function assert(cond, msg) {
   st = await readStatus();
   console.log('REVIEWING status =', JSON.stringify(st));
   assert(becameReviewing && /reviewing/.test(st.cls), '注入活跃评审后应为「审核中…」且带 reviewing 类');
-  await page.screenshot({ path: OUT + '/chatstatus_reviewing.png' });
+  await shot(page, 'chatstatus_reviewing');
 
   // 移除 → 期待回到空闲
   unseed();
@@ -78,7 +78,7 @@ function assert(cond, msg) {
   st = await readStatus();
   console.log('IDLE status =', JSON.stringify(st));
   assert(becameIdle, '移除评审跑次后应回到「空闲」');
-  await page.screenshot({ path: OUT + '/chatstatus_idle.png' });
+  await shot(page, 'chatstatus_idle');
 
   assert(errors.length === 0, '无 console/page error（实际: ' + JSON.stringify(errors).slice(0, 300) + '）');
 

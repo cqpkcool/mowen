@@ -20,6 +20,7 @@
  * 用法：MERGE_PORT=18120 node e2e/merge_lifecycle.js
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 const PORT = process.env.MERGE_PORT || '18110';
 const BASE = 'http://127.0.0.1:' + PORT + '/';
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -173,7 +174,7 @@ async function firstCard(page) {
   out.finalEmpty = ((await text(page, '#committeeView')) || '').trim().slice(0, 80);
 
   out.jsErrors = errors;
-  await page.screenshot({ path: 'D:/dev/gencode/workspace/agent/grok/mowen-go-v/merge-lifecycle.png' }).catch(() => {});
+  await shot(page, 'merge-lifecycle');
   console.log('LIFECYCLE_RESULT=' + JSON.stringify(out, null, 2));
   await browser.close();
 

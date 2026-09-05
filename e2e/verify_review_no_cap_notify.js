@@ -16,6 +16,7 @@
  * 用法：PORT=18179 FAKE=http://127.0.0.1:18998 node e2e/verify_review_no_cap_notify.js
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 
 const PORT = process.env.PORT || '18179';
 const FAKE = process.env.FAKE || 'http://127.0.0.1:18998';
@@ -31,6 +32,7 @@ const results = [];
 function rec(id, name, ok, detail) {
   results.push({ id, name, ok });
   console.log((ok ? '  PASS  ' : '  FAIL  ') + id + '  ' + name + (detail ? '\n          → ' + detail : ''));
+  if (!ok) markFailure();
   return ok;
 }
 
@@ -162,7 +164,7 @@ async function selectWorker(page, name) {
     !hasCapNotice, // 终审通知才是问题源；评审员私审原话落库可查不算
     'hasCapNotice=' + hasCapNotice + ' (评审员原文按设计允许留在评审消息里)');
 
-  await page.screenshot({ path: 'D:/tmp/review_no_cap/review_no_cap.png' }).catch(() => {});
+  await shot(page, 'review_no_cap');
   await browser.close();
 
   const failed = results.filter((r) => !r.ok);

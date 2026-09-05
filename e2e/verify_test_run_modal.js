@@ -23,6 +23,7 @@
  * 前置：run_test_run_modal.sh 已起假模型端点（放行 CORS）+ 服务实例。
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 
 const PORT = process.env.PORT || '18163';
 const FAKE = process.env.FAKE || 'http://127.0.0.1:18998';
@@ -36,6 +37,7 @@ const results = [];
 function rec(id, name, ok, detail) {
   results.push({ id, name, ok });
   console.log((ok ? '  PASS  ' : '  FAIL  ') + id + ' ' + name + (detail ? '\n          → ' + detail : ''));
+  if (!ok) markFailure();
   return ok;
 }
 
@@ -361,7 +363,7 @@ async function selectWorker(page, name) {
   rec('C9b', '展开后能看到 choices / finish_reason 等完整响应结构',
     hasChoice, 'len=' + respText.length + ' head=' + JSON.stringify(respText.slice(0, 80)));
 
-  await page.screenshot({ path: 'D:/tmp/tr_test/tr_modal.png', fullPage: false }).catch(() => {});
+  await shot(page, 'tr_modal', { fullPage: false });
 
   // C11：恢复原始
   await page.evaluate(() => {
@@ -441,7 +443,7 @@ async function selectWorker(page, name) {
       && errExpanded.displays.every((d) => d === null || d === 'block' || d === 'flex' || d === '')),
     'total=' + errExpanded.total + ' opened=' + errExpanded.opened + ' displays=' + JSON.stringify(errExpanded.displays));
   // 顺手存一张错误态截图
-  await page.screenshot({ path: 'D:/tmp/tr_test/tr_modal_err.png', fullPage: false }).catch(() => {});
+  await shot(page, 'tr_modal_err', { fullPage: false });
 
   // C12：Esc 只关测试弹窗
   await page.keyboard.press('Escape');

@@ -364,6 +364,7 @@
                 <div class="wm-cat-item" data-cat="memory" data-panel="memory" onclick="switchWorkerCat('memory')">用户信息</div>
                 <div class="wm-cat-item" data-cat="runtime" data-panel="runtime" onclick="switchWorkerCat('runtime')">运行参数</div>
                 <div class="wm-cat-item" data-cat="capability" data-panel="capability" onclick="switchWorkerCat('capability')">能力</div>
+                <div class="wm-cat-item" data-cat="agentloop" data-panel="agentloop" onclick="switchWorkerCat('agentloop')">Agent Loop 画布</div>
             </div>
         </nav>
         <!-- 右侧：面板内容 -->
@@ -488,6 +489,16 @@
                             </div>
                         </div>
                     </div>
+                </div>
+
+                <!-- ═══ 面板：Agent Loop 画布 ═══ -->
+                <div class="wm-pane worker-config-panel" data-panel="agentloop">
+                    <div class="wm-pane-header">Agent Loop 画布</div>
+                    <div class="worker-form-hint">worker 的 agent loop 是「一对一画布属性」：创建 worker 时自动生成默认循环，可在此可视化编辑循环过程。画布节点连接样式与反思图一致，但多出 判定 / 分支 / 闸门 三类控制流节点，可改写默认 loop 流程（是否审视、是否校验、是否分叉、顺序如何）。</div>
+                    <div class="form-group">
+                        <button type="button" class="btn primary" id="btnOpenAgentLoop">打开 Agent Loop 画布编辑器</button>
+                    </div>
+                    <div class="worker-form-hint">需在保存 worker 之后编辑（画布按 worker id 寻址）。</div>
                 </div>
 
                 <!-- ═══ 面板：模型配置 ═══ -->
@@ -1228,5 +1239,6 @@
 
 <script src="app.js?v=20260827v1"></script>
 <script src="reflection.js?v=20260902v1"></script>
+<script src="agentloop.js?v=20260905v1"></script>
 </body>
 </html>

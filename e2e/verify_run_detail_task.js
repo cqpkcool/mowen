@@ -17,6 +17,7 @@
  * 用法：node e2e/verify_run_detail_task.js
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 
 const PORT = process.env.PORT || '18161';
 const FAKE = process.env.FAKE || 'http://127.0.0.1:18997';
@@ -31,6 +32,7 @@ const results = [];
 function rec(id, name, ok, detail) {
   results.push({ id, name, ok });
   console.log((ok ? '  PASS  ' : '  FAIL  ') + id + ' ' + name + (detail ? '\n          → ' + detail : ''));
+  if (!ok) markFailure();
   return ok;
 }
 
@@ -200,7 +202,7 @@ async function selectWorker(page, name) {
     !!(domRev && domRev.kv.some((s) => s.includes('评审反馈'))),
     domRev ? 'kv=' + JSON.stringify(domRev.kv) : '无 reviewer 跑次');
 
-  await page.screenshot({ path: 'D:/tmp/run_detail/run_detail.png' }).catch(() => {});
+  await shot(page, 'run_detail');
   await browser.close();
 
   const failed = results.filter((r) => !r.ok);

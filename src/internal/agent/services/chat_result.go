@@ -30,6 +30,9 @@ type ChatResult struct {
 	DurationMs int64
 	// TraceID 调用追踪 id。
 	TraceID string
+	// AgentLoopRunID 若本次对话是由 worker 的 agent loop 画布驱动的，则记录对应的运行 id；
+	// 为空表示走内置 loop（DefaultAgent.Run）。前端可据此跳转到画布的运行详情。
+	AgentLoopRunID string
 }
 
 // 结束原因常量。
@@ -70,5 +73,6 @@ func (r *ChatResult) ToJSON() jsonx.Object {
 	o.Put("usage", usage)
 	o.Put("durationMs", r.DurationMs)
 	o.Put("traceId", r.TraceID)
+	o.Put("agentLoopRunId", r.AgentLoopRunID)
 	return o
 }

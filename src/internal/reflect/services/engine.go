@@ -3,6 +3,7 @@ package services
 import (
 	"encoding/json"
 	"fmt"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/common"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
 	msvc "github.com/mowen/mowen-go/src/internal/memory/services"
 	"github.com/mowen/mowen-go/src/internal/reflect/dao"
 )
@@ -85,8 +87,37 @@ type ExecuteOptions struct {
 	// ChatSessionID 非空时，图跑在该聊天会话上（R-71：答案回流、上下文共享）；
 	// 为空则每分支新建独立会话。
 	ChatSessionID string
+	// CloneSessionID 非空且 ChatSessionID 为空时，主分支跑在「该会话的克隆」上：
+	// 继承 worker 刚跑完的上下文继续干活（反思接力 R-61），但不把接力的中间过程写回人的聊天记录。
+	CloneSessionID string
 	// Mode 覆盖图自身模式（智能模式判断失败降级为严格时由调用方传入 strict）。
 	Mode string
+	// OnProgress 可选回调：反思执行过程中在关键节点调用，用于将进度事件转发到主会话 SSE 总线，
+	// 让前端聊天窗体能实时展示自检过程内容（而非只显示 start/done 两帧）。
+	// eventType 为 "node_start" / "revise_done" / "judge_done" / "node_done" / "error"；
+	// data 携带节点信息、产出内容、判定结果等上下文。可为 nil（不转发进度）。
+	OnProgress func(eventType string, data jsonx.Object)
+	// StreamTarget 非空时，反思 agent loop 的流式帧（content/reasoning/tool_call 等）
+	// 会通过此函数发布到原始会话 SSE 总线，前端复用现有帧渲染管线实时展示完整自检过程
+	// （工具调用可折叠、内容逐字输出、推理过程等），而非仅显示进度标签。
+	// DB 层面中间轮次仍落在克隆会话上（不污染人的聊天记录）。
+	StreamTarget func(agentsvc.AgentEvent)
+}
+
+// WithProgressCallback 构造 ExecuteAfterWorker / Execute 的选项：注入进度回调。
+// 回调参数 eventType 为 "node_start" / "revise_done" / "judge_done" / "node_done" / "error"；
+// data 携带节点信息、产出内容、判定结果等上下文。
+func WithProgressCallback(cb func(eventType string, data jsonx.Object)) func(*ExecuteOptions) {
+	return func(o *ExecuteOptions) {
+		o.OnProgress = cb
+	}
+}
+
+// WithStreamTarget 构造选项：注入流式输出目标，让反思 agent loop 的帧发布到原始会话 SSE 总线。
+func WithStreamTarget(fn func(agentsvc.AgentEvent)) func(*ExecuteOptions) {
+	return func(o *ExecuteOptions) {
+		o.StreamTarget = fn
+	}
 }
 
 // runPlan 一次图运行的预计算产物（beginRun 算出，runGraph 消费）。
@@ -99,6 +130,9 @@ type runPlan struct {
 	skipSet       map[string]string
 	cancelCh      chan struct{}
 	chatSessionID string // 非空则主分支跑在聊天会话上（R-71）
+	cloneSessionID string // 非空（且 chatSessionID 为空）则主分支跑在该会话的克隆上（R-61 接力）
+	onProgress    func(eventType string, data jsonx.Object) // 进度回调（可为 nil）
+	streamTarget  func(agentsvc.AgentEvent)                // 流式输出目标（可为 nil；非空时 agent loop 帧发布到原始会话 SSE 总线）
 }
 
 // Execute 同步执行一次图运行（测试 / 直接调用）。返回最终运行记录。
@@ -236,18 +270,31 @@ func (e *Engine) beginRun(opts ExecuteOptions) (*dao.Run, *runPlan, error) {
 		return run, nil, nil
 	}
 
-	plan := &runPlan{graph: graph, host: host, nodes: nodes, edges: edges, mode: mode, skipSet: skipSet, cancelCh: cancelCh, chatSessionID: opts.ChatSessionID}
+	plan := &runPlan{graph: graph, host: host, nodes: nodes, edges: edges, mode: mode, skipSet: skipSet,
+		cancelCh: cancelCh, chatSessionID: opts.ChatSessionID, cloneSessionID: opts.CloneSessionID,
+		onProgress: opts.OnProgress, streamTarget: opts.StreamTarget}
 	return run, plan, nil
 }
 
 // runGraph 编排图执行主体（同步）。由 Execute 直接调，或 Submit 在 goroutine 内调。
-// 结束时清理 cancel 注册并收尾。
+// 结束时清理 cancel 注册并收尾。panic 安全：即使节点执行异常退出也会 finalizeRun 防止图状态卡在 running。
 func (e *Engine) runGraph(run *dao.Run, plan *runPlan) {
+	var abort string
+	finalized := false
 	defer func() {
+		if r := recover(); r != nil {
+			common.LogOf("ReflectEngine").Errorf("反思图运行异常退出 runID=%s: %v\n%s", run.ID, r, debug.Stack())
+			if abort == "" {
+				abort = dao.GraphStatusError
+			}
+		}
 		e.mu.Lock()
 		delete(e.cancel, run.ID)
 		delete(e.dynamicSkips, run.ID)
 		e.mu.Unlock()
+		if !finalized {
+			e.finalizeRun(run, plan.graph, abort, "", "")
+		}
 	}()
 
 	graph := plan.graph
@@ -260,7 +307,7 @@ func (e *Engine) runGraph(run *dao.Run, plan *runPlan) {
 	model := buildModel(graph, nodes, edges)
 	calls := 0
 	startTime := time.Now()
-	abort := ""
+	abort = ""
 	lastEndOutput := ""
 	// exhaustNode E5「用尽即停」时记录是哪一站用尽（R-36/A-37），供摘要如实标注。
 	exhaustNode := ""
@@ -279,8 +326,15 @@ func (e *Engine) runGraph(run *dao.Run, plan *runPlan) {
 	queue := make([]task, 0, 8)
 	starts := startNodes(model)
 	for i, sn := range starts {
-		sid := plan.chatSessionID
-		if sid == "" || i > 0 {
+		sid := ""
+		switch {
+		case i > 0:
+			sid = e.newSession(graph.WorkerID) // 其余开始节点各自独立会话（R-71）
+		case plan.chatSessionID != "":
+			sid = plan.chatSessionID // 直接跑在人的聊天会话上（R-71）
+		case plan.cloneSessionID != "":
+			sid = e.cloneSession(plan.cloneSessionID, graph.WorkerID) // 继承 worker 上下文接力（R-61）
+		default:
 			sid = e.newSession(graph.WorkerID)
 		}
 		queue = append(queue, task{nodeID: sn.ID, sessionID: sid, branchIndex: branchCounter, currentAnswer: ""})
@@ -298,7 +352,7 @@ func (e *Engine) runGraph(run *dao.Run, plan *runPlan) {
 		if node == nil {
 			continue
 		}
-		_, finish, answer := e.executeNode(run, graph, host, node, t.sessionID, t.branchIndex, t.currentAnswer, model, &calls, startTime, cancelCh, skipSet, &abort)
+		_, finish, answer := e.executeNode(run, plan, graph, host, node, t.sessionID, t.branchIndex, t.currentAnswer, model, &calls, startTime, cancelCh, skipSet, &abort)
 		if abort != "" {
 			break
 		}
@@ -327,6 +381,7 @@ func (e *Engine) runGraph(run *dao.Run, plan *runPlan) {
 		}
 	}
 
+	finalized = true
 	e.finalizeRun(run, graph, abort, lastEndOutput, exhaustNode)
 }
 
@@ -340,7 +395,7 @@ func nodeLabel(n *dao.Node) string {
 
 // executeNode 跑单个节点：干活 →（反思 → 改 → 再审视）→ 通过/带病交付/跳过/出错。
 // 返回刚落库的 NodeRun 与 finish 状态串；若需中止整图（出错/超限/取消）则写 *abort 并返回。
-func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker,
+func (e *Engine) executeNode(run *dao.Run, plan *runPlan, graph *dao.Graph, host *daosvc.Worker,
 	node *dao.Node, sessionID string, branchIndex int, currentAnswer string, model *graphModel,
 	calls *int, startTime time.Time, cancelCh chan struct{}, skipSet map[string]string, abort *string) (*dao.NodeRun, string, string) {
 
@@ -384,6 +439,26 @@ func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker
 	}
 	e.deps.NodeRuns.Create(nr)
 
+	// 进度回调：节点开始执行（让前端聊天窗体能展示自检过程）
+	nodeInfo := jsonx.NewObject()
+	nodeInfo.Put("nodeId", node.ID)
+	nodeInfo.Put("nodeLabel", nodeLabel(node))
+	nodeInfo.Put("nodeType", node.Type)
+	nodeInfo.Put("taskDesc", node.TaskDesc)
+	plan.emitProgress("node_start", nodeInfo)
+
+	// 辅助：节点结束时统一发 node_done（确保所有出口路径都不遗漏）
+	emitNodeDone := func(status string, output string) {
+		d := jsonx.NewObject()
+		d.Put("nodeId", node.ID)
+		d.Put("status", status)
+		d.Put("output", output)
+		if nr.ErrorMsg != "" {
+			d.Put("error", nr.ErrorMsg)
+		}
+		plan.emitProgress("node_done", d)
+	}
+
 	workCopy, workModel := e.phaseWorker(base, node, false)
 	workMode := node.WorkMode
 	if workMode == "" {
@@ -395,12 +470,13 @@ func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker
 
 	// 开始节点：宿主以自身配置产出初稿 v0（R-3）。不切修订人设、不判定。
 	if node.Type == dao.NodeTypeStart {
-		res := e.runPhase(sessionID, workCopy, workModel, workMode, run.Task, cancelCh, calls, startTime, abort)
+		res := e.runPhase(sessionID, workCopy, workModel, workMode, run.Task, cancelCh, calls, startTime, abort, plan.streamTarget)
 		if *abort != "" {
 			nr.Status = dao.NodeRunError
 			nr.ErrorMsg = "初稿阶段中止：" + *abort
 			nr.EndedAt = nowMs()
 			e.deps.NodeRuns.Update(nr)
+			emitNodeDone("error", "")
 			return nr, "error", ""
 		}
 		if !res.Success {
@@ -408,6 +484,7 @@ func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker
 			nr.ErrorMsg = "初稿阶段失败（E2）：" + res.Error
 			nr.EndedAt = nowMs()
 			e.deps.NodeRuns.Update(nr)
+			emitNodeDone("error", "")
 			*abort = dao.GraphStatusError
 			return nr, "error", ""
 		}
@@ -415,6 +492,7 @@ func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker
 		nr.Status = dao.NodeRunPassed
 		nr.EndedAt = nowMs()
 		e.deps.NodeRuns.Update(nr)
+		emitNodeDone("passed", res.Content)
 		return nr, "passed", res.Content
 	}
 
@@ -424,6 +502,7 @@ func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker
 		nr.Status = dao.NodeRunPassed
 		nr.EndedAt = nowMs()
 		e.deps.NodeRuns.Update(nr)
+		emitNodeDone("passed", currentAnswer)
 		return nr, "passed", currentAnswer
 	}
 
@@ -462,7 +541,7 @@ func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker
 		nr.Status = dao.NodeRunRevising
 		e.deps.NodeRuns.Update(nr)
 		reviseText := revisePrompt(node.TaskDesc)
-		rres := e.runPhase(sessionID, reviseCopy, reviseModel, workMode, reviseText, cancelCh, calls, startTime, abort)
+		rres := e.runPhase(sessionID, reviseCopy, reviseModel, workMode, reviseText, cancelCh, calls, startTime, abort, plan.streamTarget)
 		if *abort != "" {
 			nr.Status = dao.NodeRunError
 			nr.ErrorMsg = "修订阶段中止：" + *abort
@@ -482,11 +561,18 @@ func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker
 		nr.Output = answer
 		e.deps.NodeRuns.Update(nr)
 
+		// 进度回调：修订完成，输出本轮修订内容
+		revData := jsonx.NewObject()
+		revData.Put("nodeId", node.ID)
+		revData.Put("round", round)
+		revData.Put("content", rres.Content)
+		plan.emitProgress("revise_done", revData)
+
 		// 判定（可选闸门，同节点配置，R-20 第 3 步 / R-25）：够好 / 不够好。
 		nr.Status = dao.NodeRunJudging
 		e.deps.NodeRuns.Update(nr)
 		judgeText := judgePrompt(e.params.IssueLimit, passScore, maxRevs)
-		jres := e.runPhase(sessionID, reviseCopy, reviseModel, workMode, judgeText, cancelCh, calls, startTime, abort)
+		jres := e.runPhase(sessionID, reviseCopy, reviseModel, workMode, judgeText, cancelCh, calls, startTime, abort, plan.streamTarget)
 		if *abort != "" {
 			nr.Status = dao.NodeRunError
 			nr.ErrorMsg = "判定阶段中止：" + *abort
@@ -514,7 +600,7 @@ func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker
 					e.deps.NodeRuns.Update(nr)
 					return nr, "error", ""
 				}
-				rr := e.runPhase(sessionID, reviseCopy, reviseModel, workMode, judgeText, cancelCh, calls, startTime, abort)
+				rr := e.runPhase(sessionID, reviseCopy, reviseModel, workMode, judgeText, cancelCh, calls, startTime, abort, plan.streamTarget)
 				if *abort != "" {
 					nr.Status = dao.NodeRunError
 					nr.EndedAt = nowMs()
@@ -554,37 +640,73 @@ func (e *Engine) executeNode(run *dao.Run, graph *dao.Graph, host *daosvc.Worker
 			nr.Status = dao.NodeRunPassed
 			nr.EndedAt = nowMs()
 			e.deps.NodeRuns.Update(nr)
+			// 进度回调：判定通过
+			jData := jsonx.NewObject()
+			jData.Put("nodeId", node.ID)
+			jData.Put("round", round)
+			jData.Put("verdict", "pass")
+			jData.Put("score", judgment.Score)
+			plan.emitProgress("judge_done", jData)
+			doneData := jsonx.NewObject()
+			doneData.Put("nodeId", node.ID)
+			doneData.Put("status", "passed")
+			doneData.Put("output", answer)
+			plan.emitProgress("node_done", doneData)
 			return nr, "passed", answer
 		}
 		// 不够好 → 下一轮修订（仍在本节点 loop 内，R-20 第 3 步）。
+		// 进度回调：判定不够好，将继续修订
+		jDataFail := jsonx.NewObject()
+		jDataFail.Put("nodeId", node.ID)
+		jDataFail.Put("round", round)
+		jDataFail.Put("verdict", "fail")
+		jDataFail.Put("score", judgment.Score)
+		if len(judgment.Issues) > 0 {
+			jDataFail.Put("issues", strings.Join(judgment.Issues, "\n"))
+		}
+		plan.emitProgress("judge_done", jDataFail)
 	}
 	// 用尽 → 带病交付（R-20 第 4 步 / X-2）。
 	nr.MarkerBad = true
 	nr.Status = dao.NodeRunExhausted
 	nr.EndedAt = nowMs()
 	e.deps.NodeRuns.Update(nr)
+	exData := jsonx.NewObject()
+	exData.Put("nodeId", node.ID)
+	exData.Put("status", "exhausted")
+	exData.Put("output", answer)
+	plan.emitProgress("node_done", exData)
 	return nr, "exhausted", answer
 }
 
 // runPhase 调一次 agent（复用 worker loop），计入调用次数与取消/上限检查。
+// streamTarget 非空时启用流式输出：agent loop 的 content/reasoning/tool_call 等帧
+// 通过 streamTarget 发布到原始会话 SSE 总线，前端复用现有帧渲染管线实时展示完整自检过程。
 func (e *Engine) runPhase(sessionID string, w *daosvc.Worker, model cfg.ModelConfig, mode, userText string,
-	cancelCh chan struct{}, calls *int, startTime time.Time, abort *string) *agentsvc.ChatResult {
+	cancelCh chan struct{}, calls *int, startTime time.Time, abort *string,
+	streamTarget func(agentsvc.AgentEvent)) *agentsvc.ChatResult {
 	if r := e.mustAbort(cancelCh, calls, startTime); r != "" {
 		*abort = r
 		return &agentsvc.ChatResult{Success: false, Error: r}
 	}
 	sess := e.ensureSession(sessionID, w.ID)
 	req := &agentsvc.AgentRequest{
-		Worker:    w,
-		Session:   sess,
-		Model:     model,
-		Mode:      mode,
-		UserText:  userText,
-		Stream:    false,
+		Worker:        w,
+		Session:       sess,
+		Model:         model,
+		Mode:          mode,
+		UserText:      userText,
+		Stream:        streamTarget != nil,
 		UserPersisted: false,
 	}
 	*calls++
-	listener := newCancelListener(cancelCh)
+	var listener agentsvc.AgentListener = newCancelListener(cancelCh)
+	if streamTarget != nil {
+		listener = &reflectStreamListener{
+			publish:   streamTarget,
+			cancelled: listener.Cancelled,
+		}
+	}
 	res := e.deps.Agent.Run(req, listener)
 	if res == nil {
 		return &agentsvc.ChatResult{Success: false, Error: "agent 返回空结果"}
@@ -594,6 +716,14 @@ func (e *Engine) runPhase(sessionID string, w *daosvc.Worker, model cfg.ModelCon
 	}
 	return res
 }
+
+// reflectStreamListener 将反思 agent loop 的流式帧转发到指定发布函数（通常是原始会话 SSE 总线）。
+type reflectStreamListener struct {
+	publish   func(agentsvc.AgentEvent)
+	cancelled func() bool
+}
+func (l *reflectStreamListener) OnEvent(e agentsvc.AgentEvent) { l.publish(e) }
+func (l *reflectStreamListener) Cancelled() bool               { return l.cancelled() }
 
 // phaseWorker 按阶段构造 worker 副本与生效模型配置（R-12/R-13：只换 worker 既有配置项）。
 //
@@ -704,7 +834,7 @@ func (e *Engine) newSession(workerID string) string {
 }
 
 func (e *Engine) ensureSession(sessionID, workerID string) *daosvc.WorkerSession {
-	e.deps.Sessions.Ensure(sessionID, workerID, "反思运行会话", "assistant")
+	e.deps.Sessions.Ensure(sessionID, workerID, "反思运行会话", "reflect_scratch")
 	s, _ := e.deps.Sessions.FindByID(sessionID)
 	return s
 }
@@ -850,6 +980,43 @@ func (e *Engine) ExecuteForChat(workerID, chatSessionID, task string, cancelCh c
 	return run, true, nil
 }
 
+// ExecuteAfterWorker worker 跑完人的消息之后的反思接力（R-61）：从 worker 的聊天会话克隆上下文
+// 作为主分支会话，按图流程逐站把 worker 的配置切换成该节点的配置继续干活 —— 优化的是 worker 刚
+// 产出的上游结果，而不是另起一个执行体（X-1）。
+//
+// 返回 (run, mounted=true, nil) 表示已接力并跑完；(nil, false, nil) 表示无默认图 / 图不可用 /
+// 智能模式整图跳过，调用方应保持 worker 原有回复不动。
+// 取消信道由调用方提供（聊天「停止」时关闭，R-65）。
+func (e *Engine) ExecuteAfterWorker(workerID, fromSessionID, task string, cancelCh chan struct{}, opts ...func(*ExecuteOptions)) (*dao.Run, bool, error) {
+	g, err := e.DefaultGraphForChat(workerID)
+	if err != nil {
+		return nil, false, err
+	}
+	if g == nil {
+		return nil, false, nil
+	}
+	execOpts := ExecuteOptions{WorkerID: workerID, GraphID: g.ID, Task: task, CloneSessionID: fromSessionID}
+	for _, opt := range opts {
+		opt(&execOpts)
+	}
+	run, plan, berr := e.beginRun(execOpts)
+	if berr != nil {
+		if run != nil {
+			// E1 校验拒绝：图不可运行，本次不接力。
+			return nil, false, nil
+		}
+		return nil, false, berr
+	}
+	if plan == nil {
+		// 智能模式整图跳过（skipAll）：按 R-51 本次不接力。
+		return nil, false, nil
+	}
+	plan.cancelCh = cancelCh
+	e.takeOverCancel(run.ID, cancelCh)
+	e.runGraph(run, plan)
+	return run, true, nil
+}
+
 // takeOverCancel 把某运行当前生效的取消信道换成调用方提供的那个，并同步 runID 注册。
 //
 // beginRun 会为每次运行建一条内部信道并登记到 e.cancel；若后续（如聊天挂载）换成外部
@@ -861,6 +1028,13 @@ func (e *Engine) takeOverCancel(runID string, ch chan struct{}) {
 	e.mu.Unlock()
 }
 
+// emitProgress 安全调用进度回调（若为 nil 则静默跳过）。
+func (p *runPlan) emitProgress(eventType string, data jsonx.Object) {
+	if p.onProgress != nil {
+		p.onProgress(eventType, data)
+	}
+}
+
 // RunSummary 运行产出摘要（R-62/R-66）：供聊天回复折叠展示与兜底文案使用。
 type RunSummary struct {
 	RunID    string            `json:"runId"`
@@ -870,6 +1044,7 @@ type RunSummary struct {
 	Skipped  int               `json:"skipped"`
 	Exhausted int              `json:"exhausted"`
 	Errored  int               `json:"errored"`
+	Error    string            `json:"error"`
 	Summary  string            `json:"summary"`
 }
 
@@ -897,6 +1072,9 @@ func (e *Engine) Summarize(runID string) (*RunSummary, error) {
 				s.Exhausted++
 			case dao.NodeRunError:
 				s.Errored++
+				if s.Error == "" && nr.ErrorMsg != "" {
+					s.Error = nr.ErrorMsg
+				}
 			}
 		}
 	}

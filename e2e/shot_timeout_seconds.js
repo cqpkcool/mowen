@@ -1,9 +1,9 @@
 // 截图：评审员编辑器「运行参数」tab 的秒单位字段（只读，不保存任何改动）
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 const BASE = process.env.BASE || 'http://127.0.0.1:8080/';
 const API = BASE.replace(/\/$/, '') + '/api/ai';
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
-const OUT = process.env.OUT || 'e2e/timeout_seconds_reviewer.png';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function api(path) {
@@ -55,7 +55,7 @@ async function clickWhenReady(page, sel, tries = 60) {
   await page.fill('#rvmRetries', '2');
   await sleep(300);
   const box = await page.$('#modalReviewerAdd .modal-box') || (await page.$('#modalReviewerAdd'));
-  await box.screenshot({ path: OUT });
-  console.log('SHOT=' + OUT);
+  const shotPath = await shot(box, 'timeout_seconds_reviewer', { always: true });
+  console.log('SHOT=' + (shotPath || ''));
   await browser.close();
 })().catch((e) => { console.error('ERR ' + e.message); process.exit(2); });

@@ -11,6 +11,7 @@
  * 前置：假模型端点（REVIEW_SCRIPT=F1P）+ 服务实例已启动。
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 const PORT = process.env.PORT || '18191';
 const FAKE = 'http://127.0.0.1:' + (process.env.FAKE_PORT || '18995') + '/v1';
 const BASE = 'http://127.0.0.1:' + PORT + '/';
@@ -144,7 +145,7 @@ async function selectWorker(page, name) {
     pass,
   };
   console.log('REVIEW_BUSY_STATUS=' + JSON.stringify(out, null, 2));
-  await page.screenshot({ path: 'D:/tmp/busy_status/review_busy_status.png' }).catch(() => {});
+  await shot(page, 'review_busy_status');
   await browser.close();
   process.exit(pass ? 0 : 1);
 })().catch(e => { console.error('VERIFY_ERR', e); process.exit(1); });

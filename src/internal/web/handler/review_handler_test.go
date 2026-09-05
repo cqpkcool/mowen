@@ -27,6 +27,10 @@ import (
 // fakeAgent 同 impl 包：返回确定性评审结论，不依赖真实模型端点。
 type fakeAgent struct{ content string }
 
+func (f *fakeAgent) NewLoopSession(req *agentsvc.AgentRequest, l agentsvc.AgentListener, sessionID string) (agentsvc.LoopSession, error) {
+	return nil, nil
+}
+
 func (f *fakeAgent) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
 	return &agentsvc.ChatResult{
 		Content:       f.content,

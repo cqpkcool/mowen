@@ -4,6 +4,7 @@
  * 跑出来的员工（按 #workerList 第一项），直接打开其某条带 role=request 的跑次。
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 const PORT = process.env.PORT || '18162';
 const API = 'http://127.0.0.1:' + PORT + '/api/ai';
 const BASE = 'http://127.0.0.1:' + PORT + '/';
@@ -100,7 +101,7 @@ async function api(method, path, body) {
     }
   });
   await sleep(300);
-  await page.screenshot({ path: 'D:/tmp/jv_view/jv_view_open.png', fullPage: false });
+  await shot(page, 'jv_view_open', { fullPage: false, always: true });
   await browser.close();
   console.log('SHOT_OK');
 })().catch((e) => { console.error('SHOT_ERR', e); process.exit(1); });

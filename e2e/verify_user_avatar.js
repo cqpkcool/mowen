@@ -68,6 +68,7 @@ function wait(ms) { return new Promise((r) => setTimeout(r, ms)); }
   const NODE_PATH = 'C:/Users/alen/.workbuddy/binaries/node/workspace/node_modules';
   process.env.NODE_PATH = NODE_PATH;
   const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
   const browser = await chromium.launch({
     executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
     headless: true
@@ -87,10 +88,9 @@ function wait(ms) { return new Promise((r) => setTimeout(r, ms)); }
   await page.waitForSelector('.tmsg.user .who .who-avatar.user-avatar', { timeout: 15000 });
 
   // 截图
-  const shotPath = path.join(ROOT, 'e2e', 'user_avatar.png');
-  await page.screenshot({ path: shotPath, fullPage: false });
+  const savedShot = await shot(page, 'user_avatar', { fullPage: false });
   console.log('UI_VERIFY_PASS: user who-avatar rendered');
-  console.log('screenshot:', shotPath);
+  if (savedShot) console.log('screenshot:', savedShot);
 
   // 检查控制台错误
   const logs = await page.evaluate(() => {

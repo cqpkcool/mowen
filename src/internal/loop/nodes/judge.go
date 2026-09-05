@@ -1,0 +1,62 @@
+package nodes
+
+import (
+	"encoding/json"
+
+	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
+)
+
+// JudgeExecutor 判定节点：在独立临时会话上跑单次模型评估，产出 pass/score/issues。
+// 不污染主会话上下文；每个 eval 调用会计入 ctx.Calls。
+type JudgeExecutor struct{}
+
+func (e *JudgeExecutor) Type() string { return loopdao.LoopNodeJudge }
+
+func (e *JudgeExecutor) Execute(ctx *NodeContext) (string, string, error) {
+	return e.runEval(ctx, false)
+}
+
+func (e *JudgeExecutor) runEval(ctx *NodeContext, validate bool) (string, string, error) {
+	last := ctx.LastOutputVal()
+
+	// 构造独立 eval LoopSession。
+	evalID := "eval-" + ctx.Run.ID + "-" + ctx.Node.ID
+	evalReq := &agentsvc.AgentRequest{
+		Worker:  ctx.Host,
+		Session: ctx.Req.Session,
+		Model:   ctx.Req.Model,
+		Mode:    ctx.Req.Mode,
+		Stream:  false,
+	}
+	evalLS, err := ctx.Agent.NewLoopSession(evalReq, agentsvc.NOOP, evalID)
+	if err != nil {
+		ctx.MarkError(err.Error())
+		return "", "error", nil
+	}
+	defer evalLS.Close()
+
+	// eval 也是一次模型调用。
+	if ctx.Calls != nil {
+		*ctx.Calls++
+	}
+
+	resp, err := evalLS.ModelStep(judgePrompt(last))
+	if err != nil {
+		ctx.MarkError(err.Error())
+		return "", "error", nil
+	}
+
+	j := parseJudgment("")
+	if resp != nil {
+		j = parseJudgment(resp.Content)
+	}
+	ctx.SetLastJudge(j)
+
+	b, _ := json.Marshal(j)
+	ctx.NodeRun.JudgeJSON = string(b)
+	ctx.NodeRun.Output = last
+	ctx.MarkDone(last)
+	_ = validate
+	return last, "passed", nil
+}

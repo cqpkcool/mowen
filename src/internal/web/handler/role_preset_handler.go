@@ -11,13 +11,23 @@ import (
 // 对应 Java com.mowen.chatroom.web.handler.RolePresetHandler。
 type RolePresetHandler struct {
 	presets daosvc.IRolePresetDao
+	// owner 用于发布角色预设变更事件（SSE 驱动前端角色预设下拉框 / 维护面板即时刷新），
+	// 与 ReviewHandler 同构；为 nil（单测隔离）时静默跳过发布。
+	owner *WorkerHandler
 }
 
 // PRESET_PREFIXES 路由前缀。
 var PRESET_PREFIXES = []string{"/api/ai/role-presets"}
 
-func NewRolePresetHandler(presets daosvc.IRolePresetDao) *RolePresetHandler {
-	return &RolePresetHandler{presets: presets}
+func NewRolePresetHandler(presets daosvc.IRolePresetDao, owner *WorkerHandler) *RolePresetHandler {
+	return &RolePresetHandler{presets: presets, owner: owner}
+}
+
+// emit 发布角色预设变更事件（SSE 驱动前端刷新），owner 未注入时静默跳过。
+func (h *RolePresetHandler) emit() {
+	if h.owner != nil {
+		h.owner.PublishEvent(common.WebEvent{Type: common.EventRolePresets})
+	}
 }
 
 func (h *RolePresetHandler) Register(r *services.Router) {
@@ -59,6 +69,7 @@ func (h *RolePresetHandler) create(c *services.Ctx) error {
 		rethrow(err, "创建角色预设失败")
 	}
 	log.Info("创建角色预设 " + rp.ID + " / " + rp.Name)
+	h.emit()
 	c.Ok(rp.ToJSON())
 	return nil
 }
@@ -86,6 +97,7 @@ func (h *RolePresetHandler) update(c *services.Ctx) error {
 	if _, err := h.presets.Update(rp); err != nil {
 		rethrow(err, "更新角色预设失败")
 	}
+	h.emit()
 	c.Ok(rp.ToJSON())
 	return nil
 }
@@ -96,6 +108,7 @@ func (h *RolePresetHandler) remove(c *services.Ctx) error {
 		rethrow(err, "删除角色预设失败")
 	}
 	log.Info("删除角色预设 " + id)
+	h.emit()
 	c.OkEmpty()
 	return nil
 }

@@ -503,3 +503,99 @@ CREATE TABLE IF NOT EXISTS reflect_reflections (
 CREATE INDEX IF NOT EXISTS idx_rf_run ON reflect_reflections(run_id);
 CREATE INDEX IF NOT EXISTS idx_rf_noderun ON reflect_reflections(node_run_id);
 
+-- ============================================================================
+-- Worker Agent Loop 画布（AgentLoop）：worker 自身的一对一属性（每个 worker 有且只有一份），
+-- 描述该 worker「这一轮怎么干」。画布节点/连线样式与反思图一致，但多出判断/分支节点（judge/branch/validate）
+-- 用于控制流程。创建 worker 时自动 seeds 一份默认画布（start→model→branch→tools→end，tools→model 回环）。
+-- loop_type 记录该画布当前遵循的默认类型（standard/simple/reflection/plan-execute），切换类型即重 seeds 对应流程。
+-- 仅新增表，不改动任何既有表结构（向后兼容）。独立存储，不混入 reflect_* 表。
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS worker_agentloop (
+  worker_id       TEXT PRIMARY KEY,
+  enabled         INTEGER NOT NULL DEFAULT 1,
+  mode            TEXT NOT NULL DEFAULT 'strict',
+  max_iterations  INTEGER NOT NULL DEFAULT 0,
+  status          TEXT NOT NULL DEFAULT 'idle',
+  layout_version  INTEGER NOT NULL DEFAULT 0,
+  loop_type       TEXT NOT NULL DEFAULT 'standard',
+  updated_at      INTEGER NOT NULL,
+  CONSTRAINT fk_wal_worker FOREIGN KEY(worker_id) REFERENCES workers(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_wal_worker ON worker_agentloop(worker_id);
+
+CREATE TABLE IF NOT EXISTS agentloop_nodes (
+  id                      TEXT PRIMARY KEY,
+  worker_id               TEXT NOT NULL,
+  type                    TEXT NOT NULL DEFAULT 'model',
+  order_no                INTEGER NOT NULL DEFAULT 0,
+  task_desc               TEXT NOT NULL DEFAULT '',
+  work_model_json         TEXT NOT NULL DEFAULT '{}',
+  work_role               TEXT NOT NULL DEFAULT '',
+  work_system_prompt      TEXT NOT NULL DEFAULT '',
+  work_mode               TEXT NOT NULL DEFAULT '',
+  work_memory_config_json TEXT NOT NULL DEFAULT '{}',
+  work_config_json        TEXT NOT NULL DEFAULT '{}',
+  work_user_memory        TEXT NOT NULL DEFAULT '',
+  work_client_config      TEXT NOT NULL DEFAULT '',
+  enable_reflect          INTEGER NOT NULL DEFAULT 0,
+  reflect_role            TEXT NOT NULL DEFAULT '',
+  reflect_prompt          TEXT NOT NULL DEFAULT '',
+  reflect_model_json      TEXT NOT NULL DEFAULT '{}',
+  pass_score              INTEGER NOT NULL DEFAULT 80,
+  branch_cond_json        TEXT NOT NULL DEFAULT '{}',
+  pos_x                   INTEGER NOT NULL DEFAULT 0,
+  pos_y                   INTEGER NOT NULL DEFAULT 0,
+  created_at              INTEGER NOT NULL,
+  updated_at              INTEGER NOT NULL,
+  CONSTRAINT fk_aln_worker FOREIGN KEY(worker_id) REFERENCES worker_agentloop(worker_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_aln_worker ON agentloop_nodes(worker_id);
+
+CREATE TABLE IF NOT EXISTS agentloop_edges (
+  id          TEXT PRIMARY KEY,
+  worker_id   TEXT NOT NULL,
+  from_node   TEXT NOT NULL,
+  to_node     TEXT NOT NULL,
+  seq         INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL DEFAULT 0,
+  CONSTRAINT fk_ale_worker FOREIGN KEY(worker_id) REFERENCES worker_agentloop(worker_id) ON DELETE CASCADE,
+  CONSTRAINT fk_ale_from   FOREIGN KEY(from_node)  REFERENCES agentloop_nodes(id) ON DELETE CASCADE,
+  CONSTRAINT fk_ale_to     FOREIGN KEY(to_node)    REFERENCES agentloop_nodes(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_ale_worker ON agentloop_edges(worker_id);
+CREATE INDEX IF NOT EXISTS idx_ale_from  ON agentloop_edges(from_node);
+
+CREATE TABLE IF NOT EXISTS agentloop_runs (
+  id          TEXT PRIMARY KEY,
+  worker_id   TEXT NOT NULL,
+  task        TEXT NOT NULL DEFAULT '',
+  mode        TEXT NOT NULL DEFAULT 'strict',
+  status      TEXT NOT NULL DEFAULT 'running',
+  started_at  INTEGER NOT NULL DEFAULT 0,
+  ended_at    INTEGER NOT NULL DEFAULT 0,
+  total_calls INTEGER NOT NULL DEFAULT 0,
+  last_output TEXT NOT NULL DEFAULT '',
+  error_msg   TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL,
+  CONSTRAINT fk_alr_worker FOREIGN KEY(worker_id) REFERENCES worker_agentloop(worker_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_alr_worker ON agentloop_runs(worker_id);
+
+CREATE TABLE IF NOT EXISTS agentloop_node_runs (
+  id          TEXT PRIMARY KEY,
+  run_id      TEXT NOT NULL,
+  node_id     TEXT NOT NULL,
+  node_type   TEXT NOT NULL DEFAULT '',
+  session_id  TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL DEFAULT 'pending',
+  round       INTEGER NOT NULL DEFAULT 0,
+  started_at  INTEGER NOT NULL DEFAULT 0,
+  ended_at    INTEGER NOT NULL DEFAULT 0,
+  output      TEXT NOT NULL DEFAULT '',
+  judge_json  TEXT NOT NULL DEFAULT '{}',
+  error_msg   TEXT NOT NULL DEFAULT '',
+  CONSTRAINT fk_alnr_run FOREIGN KEY(run_id) REFERENCES agentloop_runs(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_alnr_run ON agentloop_node_runs(run_id);
+

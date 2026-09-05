@@ -79,4 +79,10 @@ const (
 	// REVIEW_ERROR 评审因模型/基础设施调用失败而终止：周期 errored 终态，绝不给 worker 发内容，
 	// 仅以本事件在聊天区留下一条「评审调用失败」系统提示（真实错误在委员会面板审批记录红字展示）。
 	REVIEW_ERROR = "review_error"
+	// REFLECT_START 反思接力开始（R-61）：worker 已按人给的消息干完活，接下来按反思图流程
+	// 逐站切换 worker 配置继续优化它刚产出的结果。承载 graphName，让「反思接力中」在聊天里可见。
+	REFLECT_START = "reflect_start"
+	// REFLECT_DONE 反思接力结束：承载 runId + status + 摘要 + 接力后的产出（content）。
+	// 未跑（无默认图 / 图不可用 / 整图跳过）时 status=skipped，聊天里如实说明。
+	REFLECT_DONE = "reflect_done"
 )

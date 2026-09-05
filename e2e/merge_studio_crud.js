@@ -20,6 +20,7 @@
  * 用法：MERGE_PORT=18120 node e2e/merge_studio_crud.js
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 const PORT = process.env.MERGE_PORT || '18110';
 const BASE = 'http://127.0.0.1:' + PORT + '/';
 const API = 'http://127.0.0.1:' + PORT + '/api/ai';
@@ -152,7 +153,7 @@ async function cardNames(page) {
   const after = await api('GET', base).catch(() => []);
   out.apiEmptyAfter = (after || []).length === 0;
 
-  await page.screenshot({ path: 'D:/dev/gencode/workspace/agent/grok/mowen-go-v/merge-studio-crud.png' }).catch(() => {});
+  await shot(page, 'merge-studio-crud');
   out.jsErrors = errors;
   console.log('CRUD_RESULT=' + JSON.stringify(out, null, 2));
   await browser.close();

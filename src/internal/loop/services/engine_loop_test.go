@@ -1,0 +1,129 @@
+package services_test
+
+import (
+	"strconv"
+	"testing"
+	"time"
+
+	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
+	"github.com/mowen/mowen-go/src/internal/client/model"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/dao/impl"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
+	"github.com/mowen/mowen-go/src/internal/loop/services"
+)
+
+// scriptedLS 受控 LoopSession：第 1 次 ModelStep 产出工具调用，第 2 次产出纯文本；记录调用序列。
+// 用于验证「画布真正驱动 agent loop」——而非把整轮循环甩给 DefaultAgent.Run。
+type scriptedLS struct {
+	calls []string
+	n     int
+}
+
+func (s *scriptedLS) ModelStep(userText string) (*model.ChatResponse, error) {
+	s.n++
+	s.calls = append(s.calls, "model#"+strconv.Itoa(s.n))
+	if s.n == 1 {
+		return &model.ChatResponse{Content: "让我查一下", ToolCalls: []model.ToolCall{{ID: "c1", Name: "search", Arguments: "{}"}}}, nil
+	}
+	return &model.ChatResponse{Content: "最终答案"}, nil
+}
+func (s *scriptedLS) ToolStep(calls []model.ToolCall) (bool, error) {
+	s.calls = append(s.calls, "tool#"+strconv.Itoa(len(calls)))
+	return false, nil
+}
+func (s *scriptedLS) SessionID() string { return "sess-test" }
+func (s *scriptedLS) Close()             {}
+
+type fakeAgentLoop struct{ ls agentsvc.LoopSession }
+
+func (a *fakeAgentLoop) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
+	return &agentsvc.ChatResult{Success: true}
+}
+func (a *fakeAgentLoop) NewLoopSession(req *agentsvc.AgentRequest, l agentsvc.AgentListener, sid string) (agentsvc.LoopSession, error) {
+	return a.ls, nil
+}
+
+type fakeWorkers struct {
+	daosvc.IWorkersDao
+	w *daosvc.Worker
+}
+
+func (f *fakeWorkers) FindByID(id string) (*daosvc.Worker, error) { return f.w, nil }
+
+type fakeSessions struct {
+	daosvc.IWorkerSessionDao
+}
+
+func (f *fakeSessions) Ensure(sid, wid, title, mode string) (*daosvc.WorkerSession, error) {
+	return &daosvc.WorkerSession{ID: sid, WorkerID: wid}, nil
+}
+func (f *fakeSessions) FindByID(sid string) (*daosvc.WorkerSession, error) {
+	return &daosvc.WorkerSession{ID: sid}, nil
+}
+
+// TestEngineDrivesCanvasLoop 验证：默认 agent loop 画布（start→model→branch→{tools,end}，tools→model 回环）
+// 被引擎按图真实驱动——model 被调用两次（首轮带工具调用→tools 节点执行→回环到 model→次轮无工具→end），
+// 而不是由某个节点一把跑完整个内置 loop。这正是「每个 worker 按自己的画布流程执行」的落点。
+func TestEngineDrivesCanvasLoop(t *testing.T) {
+	dir := t.TempDir()
+	// 用生产 DataStore 打开 DB（DSN 含 WAL + busy_timeout，单连接 + 全局互斥锁，
+	// 与运行期完全一致，避免裸 sql.Open 在单连接下死锁）。
+	ds, err := impl.NewDataStore(dir + "/app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	db := ds.DB()
+	// 测试绕过 Windows WAL -shm 单句柄锁在「纯 CPU 回环写（无 LLM 网络 I/O 间隔）」下的竞争死锁：
+	// 生产环境 MaxOpenConns(1) 因真实 LLM 调用天然插入 I/O 间隔而稳定；单元测试里受控 LoopSession
+	// 瞬时返回，需放开连接池让驱动可用多句柄规避该竞争。不影响被测引擎逻辑。
+	db.SetMaxOpenConns(4)
+
+	// worker_agentloop.worker_id 外键引用 workers.id，需先有父行。
+	wid := "w-test"
+	now := time.Now().UnixMilli()
+	if _, err := db.Exec(
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?)`,
+		wid, "test-worker", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	g, n, e, r, rn := loopdao.NewSqliteLoopDaos(db)
+	if err := loopdao.SeedDefaultAgentLoop(db, wid, loopdao.WorkerConfig{}); err != nil {
+		t.Fatal(err)
+	}
+
+	ls := &scriptedLS{}
+	agent := &fakeAgentLoop{ls: ls}
+	w := &daosvc.Worker{ID: wid, Name: "t", Mode: "assistant", ModelConfig: "{}"}
+	workers := &fakeWorkers{w: w}
+	sessions := &fakeSessions{}
+
+	eng := services.NewEngine(services.Deps{
+		Agent: agent, Workers: workers, Sessions: sessions,
+		Loops: g, Nodes: n, Edges: e, Runs: r, NodeRuns: rn,
+	}, services.DefaultParams())
+
+	run, err := eng.RunForWorker(wid, "任务", "", services.RunOptions{})
+	if err != nil {
+		t.Fatalf("RunForWorker error: %v", err)
+	}
+	if run.Status != loopdao.LoopStatusDone {
+		t.Fatalf("期望 run 完成(done)，实际=%s err=%s", run.Status, run.ErrorMsg)
+	}
+
+	// 关键断言：画布真正驱动了「模型↔工具」循环。
+	// 序列必须是 model#1 → tool#1 → model#2：首轮 model 产出工具调用，branch 路由到 tools 执行，
+	// 回环到 model 做次轮（无工具调用），branch 路由到 end。
+	want := []string{"model#1", "tool#1", "model#2"}
+	if len(ls.calls) != len(want) {
+		t.Fatalf("调用序列应为 %v，实际 %v", want, ls.calls)
+	}
+	for i := range want {
+		if ls.calls[i] != want[i] {
+			t.Fatalf("调用序列应为 %v，实际 %v（画布未真正驱动循环）", want, ls.calls)
+		}
+	}
+}

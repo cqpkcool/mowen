@@ -18,6 +18,7 @@
  * 用法：node e2e/verify_review_cur_task.js  （前置 server + fake 由 run_review_cur_task.sh 拉起）
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 
 const PORT = process.env.PORT || '18177';
 const FAKE = process.env.FAKE || 'http://127.0.0.1:18997';
@@ -33,6 +34,7 @@ const results = [];
 function rec(id, name, ok, detail) {
   results.push({ id, name, ok });
   console.log((ok ? '  PASS  ' : '  FAIL  ') + id + ' ' + name + (detail ? '\n          → ' + detail : ''));
+  if (!ok) markFailure();
   return ok;
 }
 
@@ -200,7 +202,7 @@ async function waitCycleApproved(page, wid, label) {
   rec('C7', '历史时间线含两次提交的标记文本', histText.includes(MARKER1) && histText.includes(MARKER2),
     '含A=' + histText.includes(MARKER1) + ' 含B=' + histText.includes(MARKER2));
 
-  await page.screenshot({ path: 'D:/tmp/review_curtask/cur_task.png' }).catch(() => {});
+  await shot(page, 'cur_task');
   await browser.close();
 
   const failed = results.filter((r) => !r.ok);

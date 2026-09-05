@@ -41,6 +41,8 @@ import (
 	revimpl "github.com/mowen/mowen-go/src/internal/reviewer/impl"
 	reflectdao "github.com/mowen/mowen-go/src/internal/reflect/dao"
 	reflectsvc "github.com/mowen/mowen-go/src/internal/reflect/services"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
+	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	"github.com/mowen/mowen-go/src/internal/web"
 	"github.com/mowen/mowen-go/src/internal/web/handler"
 	"github.com/mowen/mowen-go/src/internal/web/services"
@@ -71,7 +73,7 @@ func build(config cfg.ConfigService, dbPath string, port int) (*assembled, error
 	revDao, revRunDao, revMsgDao, revDecDao := revdao.NewSqliteReviewerDaos(factory.DB())
 
 	// 2) 工具注册表与 Agent
-	tools := tool.Create(config, factory.Workers, factory.ModelConfigs)
+	tools := tool.Create(config, factory.Workers, factory.ModelConfigs, factory.RolePresets)
 	ag := agent.Create(config, factory.Conversations, memory, tools)
 
 	// 反思模块独立数据层（深抽：src/internal/reflect，独立包 + 独立表，挂在员工下 X-5）。
@@ -90,6 +92,21 @@ func build(config cfg.ConfigService, dbPath string, port int) (*assembled, error
 		NodeRuns:    rfNodeRunDao,
 		Reflections: rfReflectionDao,
 	}, reflectsvc.DefaultParams())
+
+	// worker agent loop 画布独立数据层（深抽：src/internal/loop，独立包 + 独立表，1:1 挂在 worker 下）。
+	// 编排引擎复用 worker 的 agent loop（同反思引擎 X-1），按画布节点/连线驱动单轮内部流程，可成环。
+	loopAgentLoopDao, loopNodeDao, loopEdgeDao, loopRunDao, loopNodeRunDao := loopdao.NewSqliteLoopDaos(factory.DB())
+	loopEngine := loopsvc.NewEngine(loopsvc.Deps{
+		Agent:    ag,
+		Workers:  factory.Workers,
+		Sessions: factory.Sessions,
+		Config:   config,
+		Loops:    loopAgentLoopDao,
+		Nodes:    loopNodeDao,
+		Edges:    loopEdgeDao,
+		Runs:     loopRunDao,
+		NodeRuns: loopNodeRunDao,
+	}, loopsvc.DefaultParams())
 
 	// 3) 扩展：mcp / skill / debug（无配置时各自降级为空注册表，不阻断启动）
 	mcpReg := mcp.Start(config)
@@ -142,7 +159,14 @@ func build(config cfg.ConfigService, dbPath string, port int) (*assembled, error
 		ReflectNodeRuns:    rfNodeRunDao,
 		ReflectReflections: rfReflectionDao,
 		ReflectEngine:      rfEngine,
-		Ext:               web.OfExtensions(tools, mcpReg, skills, dbg),
+		// worker agent loop 画布（worker 自身的一对一属性，复用 worker 的 agent loop 驱动）。
+		LoopAgentLoops: loopAgentLoopDao,
+		LoopNodes:      loopNodeDao,
+		LoopEdges:      loopEdgeDao,
+		LoopRuns:       loopRunDao,
+		LoopNodeRuns:   loopNodeRunDao,
+		LoopEngine:     loopEngine,
+		Ext:            web.OfExtensions(tools, mcpReg, skills, dbg),
 		Port:              port,
 	})
 

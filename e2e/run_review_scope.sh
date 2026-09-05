@@ -56,6 +56,7 @@ trap cleanup EXIT
 
 echo "▶ 启动假模型端点 (REVIEW_SCRIPT_scope-reviewer=GREET) on :$FAKE_PORT"
 env PORT="$FAKE_PORT" \
+  CASSETTE_NAME=review_scope \
   'REVIEW_SCRIPT_scope-reviewer=GREET' \
   "$NODE_BIN" e2e/fake_llm_server.js >/tmp/review_scope_fake.log 2>&1 &
 FAKE_PID=$!

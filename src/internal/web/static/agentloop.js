@@ -1,0 +1,1076 @@
+// Agent Loop 画布前端：worker 的 agent loop 是「一对一画布属性」，复用反思图样式与交互，
+// 但节点类型多出 judge / branch / validate 三类用于控制流程的判定/分支/闸门节点。
+// 路由前缀：/api/ai/workers/:wid/agentloop（singular，无图列表、无 is_default）。
+// 复用 app.js 暴露的全局：api / esc / toast / fail / cmField / API_WORKER / selectWorker；
+// 画布样式复用 style.css 的 .rf-*（rf-cv-* / rf-cnode / rf-cport / rf-b-*）类。
+
+(function () {
+  'use strict';
+
+  // ---------- 状态 ----------
+  var _alWorkerId = '';
+  var _alLoop = null;       // 当前画布（含 nodes / edges）
+  var _alRuns = [];
+  var _alPollTimer = null;
+  // 复制/粘贴：剪贴板保存选中节点与“内部连线”快照。
+  var _alClipboard = null;
+  // 异步运行：当前正在运行的 run id（用于实时高亮 + 停止）。
+  var _alRunningRunId = null;
+  // 当前打开画布的上下文引用（cv/world/side/m 及运行相关闭包函数）。
+  // 顶层 alRunLoop/alPollRun 需要调用这些闭包函数来高亮节点/更新状态。
+  var _alCtx = null;
+  // 最近一次校验结果（在 updateSide 重建侧栏后重新渲染，避免被 innerHTML 覆盖）。
+  var _alLastValidation = null;
+
+  // 画布尺寸常量（与反思图一致）。
+  var RF_CV_W = 220, RF_CV_H = 90, RF_CV_PORT_Y = 45, RF_CV_MIN = 0.2, RF_CV_MAX = 2.0, RF_CV_GRID = 20;
+
+  // ---------- 小工具 ----------
+  function alWid() { return (typeof S !== 'undefined' && S && S.worker) ? S.worker.id : _alWorkerId; }
+  function alBase() { return API_WORKER + '/' + encodeURIComponent(alWid()) + '/agentloop'; }
+  // 画布弹窗内的 reloadCanvas（编辑/新建节点保存后刷新画布；弹窗关闭后引用仍在但无害）。
+  var _alCanvasReload = null;
+  // 对象/字符串统一转可编辑文本（对象 JSON 化，避免 textarea 显示 [object Object]）。
+  function jsTxt(v) {
+    if (v === null || v === undefined) return '';
+    if (typeof v === 'string') return v;
+    try { return JSON.stringify(v, null, 2); } catch (e) { return ''; }
+  }
+  function alFindNode(nid) { if (!_alLoop || !_alLoop.nodes) return null; for (var i = 0; i < _alLoop.nodes.length; i++) if (_alLoop.nodes[i].id === nid) return _alLoop.nodes[i]; return null; }
+  function alNodeName(nid) { var n = alFindNode(nid); if (!n) return nid; return alNodeLabel(n.type) + (n.taskDesc ? '·' + n.taskDesc : ''); }
+
+  var AL_STATUS_LABELS = { idle: '空闲', running: '运行中', done: '完成', aborted: '已取消', error: '出错', limit: '超限停止', skipped: '跳过', passed: '已通过' };
+  var AL_STATUS_CLASS = { running: 'st-run', done: 'st-ok', error: 'st-err', aborted: 'st-warn', limit: 'st-warn', skipped: 'st-warn', idle: '' };
+  function alStatusBadge(s) { var lbl = AL_STATUS_LABELS[s] || s; return '<span class="rf-badge ' + (AL_STATUS_CLASS[s] || '') + '">' + esc(lbl) + '</span>'; }
+  function alModeLabel(m) { return m === 'closed' ? '关闭' : '严格'; }
+  function alNodeLabel(t) {
+    return t === 'start' ? '开始' : t === 'model' ? '模型' : t === 'tools' ? '工具' :
+      t === 'judge' ? '判定' : t === 'branch' ? '分支' : t === 'validate' ? '闸门' : t === 'end' ? '结束' : t;
+  }
+  // 各节点类型的详细功能描述（渲染进节点编辑弹窗，帮助用户理解每个节点在 loop 中的职责）。
+  var NODE_DESCRIPTIONS = {
+    start: '循环入口。负责建立会话、注入用户消息，不调用任何模型。每个画布必须有且仅有一个 start 节点，作为 agent loop 的执行起点。',
+    model: '模型节点。调用 LLM 生成回复，复用 worker 的 agent loop 配置（模型 / 角色 / 系统提示词 / 工具）。执行单步模型调用：branch 节点会依据本次模型是否「请求工具调用」决定下一步走向（有工具则去 tools、否则去 end）。',
+    tools: '工具节点。执行模型上一步请求的工具调用，复用 worker 的 agent loop 配置，把执行结果回传给模型节点继续推理，从而形成 model→tools→model 的回环，直到模型不再请求工具。',
+    judge: '判定节点。对上一步产出做质量评判，产出 pass/fail、分数 score 与问题清单 issues；本身不调用主模型、只做评估。其结论供 branch 节点按 judge 结果路由（如通过→end，不通过→model 回环）。',
+    branch: '分支节点。自身不执行计算，仅按 branch_cond_json 的规则选择一条出边：规则按类型支持 judge(pass/fail)、score(分数线)、output(包含某串)、always；命中按顺序取首条，否则走 default 或首条边。',
+    validate: '校验闸门。等价于 judge + 通过/不通过语义，供 branch 路由；用于「通过则继续、不通过则拦截回环重做」的场景，比 judge 更强调二值判定。',
+    end: '循环出口。把上一节点（通常是模型或工具）的输出作为最终答案并停止 loop 执行。每个画布至少需要一个 end 节点作为终止点。'
+  };
+  function nodeDesc(t) { return NODE_DESCRIPTIONS[t] || ''; }
+  // 调色板节点顺序（多出 judge/branch/validate）。
+  var AL_PALETTE = ['start', 'model', 'tools', 'judge', 'branch', 'validate', 'end'];
+
+  // ---------- 加载 + 渲染 ----------
+  // 入口：从 worker 编辑面板调用，打开该 worker 的 agent loop 画布。
+  function openAgentLoopCanvas(wid) {
+    _alWorkerId = wid || alWid();
+    if (!_alWorkerId) { toast('请先选择或保存 worker', 'warn'); return; }
+    return api('GET', alBase()).then(function (loop) {
+      _alLoop = loop;
+      alRenderCanvasModal();
+      return loop;
+    }).catch(function (e) { toast((e && e.message) || '加载 agent loop 画布失败', 'err'); });
+  }
+  // 供 worker 面板按钮调用。
+  window.openAgentLoopCanvas = openAgentLoopCanvas;
+
+  // 供聊天响应联动：直接打开某 worker 的 agent loop 画布并定位到指定运行详情。
+  // runId 为空则仅打开画布。调用方（chat 响应）拿到 data.agentLoopRunId 后调用本函数即可跳转。
+  window.openAgentLoopRun = function (wid, runId) {
+    _alWorkerId = wid || alWid();
+    if (!_alWorkerId) { toast('请先选择或保存 worker', 'warn'); return Promise.resolve(); }
+    return openAgentLoopCanvas(_alWorkerId).then(function () {
+      if (runId) { alPollRun(runId); }
+      return undefined;
+    }).catch(function (e) { toast((e && e.message) || '打开 Agent Loop 画布失败', 'err'); });
+  };
+
+  // 切换 worker agentloop 的「默认类型」：清空手绘并重 seeds 对应模板图（不同模板 = 不同 agentloop）。
+  // 旧入口：现由画布工具栏「加载默认画布」弹窗统一处理；保留本函数供程序化调用。
+  function setAgentLoopType(wid, type) {
+    if (!wid) { toast('请先保存 worker', 'warn'); return Promise.resolve(); }
+    if (!confirm('切换默认类型会清空当前画布并重载为「' + type + '」对应的默认流程，确定？')) return Promise.resolve();
+    return api('POST', alBaseOf(wid) + '/reset', { type: type }).then(function (g) {
+      _alLoop = g;
+      if (typeof _alCanvasReload === 'function') { _alCanvasReload(); }
+      else if (typeof reloadCanvas === 'function') { reloadCanvas(); }
+      toast('已切换为「' + type + '」默认流程', 'ok');
+      return g;
+    }).catch(function (e) { toast((e && e.message) || '切换类型失败', 'err'); });
+  }
+  window.setAgentLoopType = setAgentLoopType;
+  function alBaseOf(wid) { return API_WORKER + '/' + encodeURIComponent(wid) + '/agentloop'; }
+
+  function alRender() {
+    // 简洁列表视图（可选）：这里直接走画布，故仅刷新画布侧栏。
+    if (_alLoop && _alLoop._modal) { /* 画布已开 */ }
+  }
+
+  // ---------- 画布弹窗 ----------
+  function alRenderCanvasModal() {
+    var loop = _alLoop;
+    var running = loop.status === 'running';
+    var m = alMakeModal('Worker Agent Loop 画布' + (loop.workerName ? '：' + loop.workerName : ''), '', '');
+    m.overlay.classList.add('rf-canvas-modal');
+
+    var footEl = m.overlay.querySelector('.modal-foot');
+    if (footEl && footEl.parentNode) footEl.parentNode.removeChild(footEl);
+
+    var cv = {
+      g: loop, scale: 1, tx: 20, ty: 20, mode: 'pan',
+      selNodes: {}, selEdges: {}, drag: null, pan: null, edge: null, marquee: null
+    };
+
+    // 调色板图标（PowerDesigner 风格：形状即语义）。
+    function palItem(type, svg) {
+      return '<div class="rf-cv-pal-item rf-' + type + '" draggable="true" data-nodetype="' + type + '" title="' + alNodeLabel(type) + '（拖到画布建节点）">' + svg + '</div>';
+    }
+    var icoCapsule = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 12h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+    var icoEllipse = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="10" ry="7" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+    var icoRRect = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="4" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+    var icoRect = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+    var icoHex = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="8,4 16,4 21,12 16,20 8,20 3,12" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+    var icoDiamond = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 L21 12 L12 21 L3 12 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+    var icoParallelogram = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="6,6 20,6 17,18 3,18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+
+    // 画布节点形状（PowerDesigner 风格，viewBox 0 0 220 90，与节点包围盒一致）。
+    // 端点（端口）统一在 y=45 的左右极值，连线计算 nodeIn/nodeOut 无需改动。
+    function alShapeSVG(type) {
+      switch (type) {
+        case 'start':    return '<rect x="6" y="12" width="208" height="66" rx="33" ry="33"/>';
+        case 'end':      return '<ellipse cx="110" cy="45" rx="96" ry="33"/>';
+        case 'model':    return '<rect x="6" y="12" width="208" height="66" rx="12" ry="12"/>';
+        case 'tools':    return '<rect x="6" y="12" width="208" height="66"/>';
+        case 'judge':    return '<polygon points="40,12 180,12 214,45 180,78 40,78 6,45"/>';
+        case 'branch':   return '<polygon points="110,8 214,45 110,82 6,45"/>';
+        case 'validate': return '<polygon points="34,12 214,12 186,78 6,78"/>';
+        default:         return '<rect x="6" y="12" width="208" height="66" rx="12" ry="12"/>';
+      }
+    }
+
+    var sideToggleIco = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">'
+      + '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/>'
+      + '<line x1="10" y1="2.5" x2="10" y2="13.5" stroke="currentColor" stroke-width="1.4"/></svg>';
+    m.body.innerHTML = ''
+      + '<div class="rf-cv-toolbar">'
+      + '<button class="btn tiny" data-cv="zoom-out">−</button>'
+      + '<span class="rf-cv-zoom" data-cv="zoomlabel">100%</span>'
+      + '<button class="btn tiny" data-cv="zoom-in">＋</button>'
+      + '<button class="btn tiny ghost" data-cv="reset">重置视图</button>'
+      + '<button class="btn tiny ghost" data-cv="auto-layout" title="自动布局（拓扑分层）">自动布局</button>'
+      + '<button class="btn tiny ghost" data-cv="validate" title="校验画布结构是否可运行">校验</button>'
+      // 操作按钮：按用户要求放到「重置视图」后面；运行在最后。
+      + (running ? '' : '<button class="btn tiny danger ghost" data-cv="del">删除选中</button>'
+        + '<button class="btn tiny ghost" data-cv="undo" title="撤销（Ctrl+Z）">撤销</button>'
+        + '<button class="btn tiny ghost" data-cv="redo" title="重做（Ctrl+Y）">重做</button>'
+        + '<button class="btn tiny ghost" data-cv="load-default" title="加载默认画布模板">加载默认画布</button>')
+      + '<button class="btn tiny ' + (cv.g.mode === 'closed' ? 'ghost' : 'primary') + '" data-cv="run">运行</button>'
+      // 运行态指示（异步运行期间显示 + 停止按钮）。
+      + '<span class="rf-run-status" data-cv="run-status" style="display:none">'
+      + '<span class="rf-spin"></span><span data-cv="run-status-text">运行中…</span>'
+      + '<button class="btn tiny danger ghost" data-cv="stop" title="停止当前运行">停止</button></span>'
+      // 侧栏开关（图1 小图标）放到运行按钮后面
+      + '<button class="btn tiny ghost rf-side-toggle" data-cv="side-toggle" title="显示/隐藏信息栏" aria-label="显示/隐藏信息栏">' + sideToggleIco + '</button>'
+      + '<span class="rf-sep"></span>'
+      + '<button class="btn tiny ' + (cv.mode === 'pan' ? 'primary' : 'ghost') + '" data-cv="mode-pan">平移</button>'
+      + '<button class="btn tiny ' + (cv.mode === 'select' ? 'primary' : 'ghost') + '" data-cv="mode-select">框选</button>'
+      + '</div>'
+      + (running ? '<div class="rf-cv-readonly">⚠ 运行中：只读，结构不可编辑（可平移 / 缩放 / 查看）</div>' : '')
+      + '<div class="rf-cv-body" data-cv="pane-canvas">'
+      + '  <div class="rf-cv-palette">'
+      + palItem('start', icoCapsule) + palItem('model', icoRRect) + palItem('tools', icoRect)
+      + palItem('judge', icoHex) + palItem('branch', icoDiamond) + palItem('validate', icoParallelogram)
+      + palItem('end', icoEllipse)
+      + '  </div>'
+      + '  <div class="rf-cv-viewport" data-cv="viewport">'
+      + '    <div class="rf-cv-world" data-cv="world">'
+      + '      <svg class="rf-cv-edges" data-cv="edges" width="8000" height="8000"></svg>'
+      + '    </div>'
+      + '    <div class="rf-cv-marquee" data-cv="marquee" style="display:none"></div>'
+      + '    <div class="rf-cv-grid" data-cv="grid">缩放 100%</div>'
+      + '  </div>'
+      + '  <div class="rf-cv-side" data-cv="side"></div>'
+      + '</div>';
+
+    var viewport = m.body.querySelector('[data-cv="viewport"]');
+    var world = m.body.querySelector('[data-cv="world"]');
+    var svg = m.body.querySelector('[data-cv="edges"]');
+    var marqueeEl = m.body.querySelector('[data-cv="marquee"]');
+    var side = m.body.querySelector('[data-cv="side"]');
+
+    function findNodeIn(nid) { var ns = cv.g.nodes || []; for (var i = 0; i < ns.length; i++) if (ns[i].id === nid) return ns[i]; return null; }
+    function nodeNameIn(nid) { var n = findNodeIn(nid); if (!n) return nid; return alNodeLabel(n.type) + (n.taskDesc ? '·' + n.taskDesc : ''); }
+    function nodeOut(n) { return { x: n.posX + RF_CV_W, y: n.posY + RF_CV_PORT_Y }; }
+    function nodeIn(n) { return { x: n.posX, y: n.posY + RF_CV_PORT_Y }; }
+    function edgePath(x1, y1, x2, y2) {
+      var dx = Math.max(40, Math.abs(x2 - x1) / 2);
+      return 'M' + x1 + ',' + y1 + ' C' + (x1 + dx) + ',' + y1 + ' ' + (x2 - dx) + ',' + y2 + ' ' + x2 + ',' + y2;
+    }
+    function snap(v) { return Math.round(v / RF_CV_GRID) * RF_CV_GRID; }
+
+    function applyTransform() {
+      world.style.transform = 'translate(' + cv.tx + 'px,' + cv.ty + 'px) scale(' + cv.scale + ')';
+      var pct = Math.round(cv.scale * 100);
+      var z = m.body.querySelector('[data-cv="zoomlabel"]'); if (z) z.textContent = pct + '%';
+      var grid = m.body.querySelector('[data-cv="grid"]'); if (grid) grid.textContent = '缩放 ' + pct + '%';
+    }
+    function screenToWorldX(cx) { var r = viewport.getBoundingClientRect(); return (cx - r.left - cv.tx) / cv.scale; }
+    function screenToWorldY(cy) { var r = viewport.getBoundingClientRect(); return (cy - r.top - cv.ty) / cv.scale; }
+
+    function renderEdges() {
+      while (svg.firstChild) svg.removeChild(svg.firstChild);
+      (cv.g.edges || []).forEach(function (e) {
+        var a = findNodeIn(e.fromNode), b = findNodeIn(e.toNode);
+        if (!a || !b) return;
+        var p1 = nodeOut(a), p2 = nodeIn(b);
+        var dx = p2.x - p1.x, dy = p2.y - p1.y;
+        var len = Math.sqrt(dx * dx + dy * dy) || 1;
+        var ux = dx / len, uy = dy / len;
+        // 终点退让：节点边缘回退 10px，让出 14px 端口圆点，箭头画在圆点之外清晰可见
+        // （不用 SVG marker：marker 定位在路径终点=端口圆点圆心，会被完全遮挡）
+        var ex = p2.x - ux * 10, ey = p2.y - uy * 10;
+        var d = edgePath(p1.x, p1.y, ex, ey);
+        // 命中路径：透明加粗、开启 stroke 命中（svg 容器本身 pointer-events:none），
+        // 使连线可点选（选中后 Delete / 「删除选中」删除）。
+        var hit = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        hit.setAttribute('d', d);
+        hit.setAttribute('class', 'rf-cv-edge-hit');
+        hit.setAttribute('data-eid', e.id);
+        svg.appendChild(hit);
+        var p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        p.setAttribute('d', d);
+        p.setAttribute('class', 'rf-cv-edge' + (cv.selEdges[e.id] ? ' rf-sel' : ''));
+        p.setAttribute('data-eid', e.id);
+        svg.appendChild(p);
+        // 显式三角箭头：沿连线方向，尖端指向目标节点（颜色跟随连线选中态）
+        if (len > 40) {
+          var tipX = ex + ux * 3, tipY = ey + uy * 3;
+          var bx = tipX - ux * 11, by = tipY - uy * 11;
+          var px = -uy, py = ux, half = 4.5;
+          var arrow = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+          arrow.setAttribute('points',
+            tipX + ',' + tipY + ' '
+            + (bx + px * half) + ',' + (by + py * half) + ' '
+            + (bx - px * half) + ',' + (by - py * half));
+          arrow.setAttribute('class', 'rf-cv-arrow' + (cv.selEdges[e.id] ? ' rf-sel' : ''));
+          arrow.setAttribute('data-eid', e.id);
+          svg.appendChild(arrow);
+        }
+      });
+    }
+    function renderNodes() {
+      Array.prototype.slice.call(world.querySelectorAll('.rf-cnode')).forEach(function (el) { el.parentNode.removeChild(el); });
+      (cv.g.nodes || []).forEach(function (n) {
+        var el = document.createElement('div');
+        el.className = 'rf-cnode rf-' + n.type + (cv.selNodes[n.id] ? ' rf-sel' : '');
+        el.style.left = n.posX + 'px'; el.style.top = n.posY + 'px';
+        el.setAttribute('data-nid', n.id);
+        var extra = '';
+        if (n.type === 'judge' || n.type === 'validate') {
+          extra = '<div class="rf-cjudge">通过分≥' + (n.passScore || 0) + (n.enableReflect ? ' · 带反思' : '') + '</div>';
+        } else if (n.type === 'branch') {
+          extra = '<div class="rf-cbranch">按条件分支' + (n.branchCond ? '' : '（默认首条边）') + '</div>';
+        }
+        el.innerHTML = '<svg class="rf-cshape" viewBox="0 0 220 90" preserveAspectRatio="none">' + alShapeSVG(n.type) + '</svg>'
+          + '<div class="rf-cbody">'
+          + '<div class="rf-ctitle"><span class="rf-badge rf-b-' + esc(n.type) + '">' + alNodeLabel(n.type) + '</span></div>'
+          + '<div class="rf-cdesc">' + esc(n.taskDesc || '') + '</div>'
+          + extra
+          + '</div>';
+        var pin = document.createElement('div'); pin.className = 'rf-cport rf-in'; pin.setAttribute('data-nid', n.id);
+        var pout = document.createElement('div'); pout.className = 'rf-cport rf-out'; pout.setAttribute('data-nid', n.id);
+        el.appendChild(pin); el.appendChild(pout);
+        world.appendChild(el);
+      });
+    }
+    function renderAll() { renderNodes(); renderEdges(); applyTransform(); updateSide(); }
+
+    function updateSide() {
+      var h = '<h4>画布</h4><div class="rf-meta">模式：' + alModeLabel(cv.g.mode) + ' · 循环上限：' + (cv.g.maxIterations || 0) + '（0=无限）</div>';
+      h += '<div class="rf-meta">节点 ' + (cv.g.nodes ? cv.g.nodes.length : 0) + ' · 连线 ' + (cv.g.edges ? cv.g.edges.length : 0) + '</div>';
+      var sn = Object.keys(cv.selNodes), se = Object.keys(cv.selEdges);
+      h += '<h4 style="margin-top:10px">选中</h4>';
+      if (!sn.length && !se.length) h += '<div class="rf-meta">未选中（点节点选中，Ctrl 多选）</div>';
+      sn.forEach(function (id) {
+        var n = findNodeIn(id); if (!n) return;
+        h += '<div class="rf-node" data-nid="' + esc(id) + '">'
+          + '<span class="rf-badge rf-b-' + esc(n.type) + '">' + alNodeLabel(n.type) + '</span> '
+          + '<span class="rf-ndesc">' + esc(n.taskDesc || '(无任务说明)') + '</span>'
+          + (running ? '' : ' <button class="btn tiny ghost" data-cv="edit-node" data-nid="' + esc(id) + '">编辑</button>') + '</div>';
+      });
+      se.forEach(function (id) {
+        var e = null; (cv.g.edges || []).forEach(function (x) { if (x.id === id) e = x; });
+        if (!e) return;
+        h += '<div class="rf-edge"><span class="rf-badge">' + esc(nodeNameIn(e.fromNode)) + ' → ' + esc(nodeNameIn(e.toNode)) + '</span>'
+          + (running ? '' : ' <button class="btn tiny danger ghost" data-cv="del-edge" data-eid="' + esc(id) + '">删除</button>') + '</div>';
+      });
+      side.innerHTML = h;
+      // 校验结果在 updateSide 重建 innerHTML 后重新挂回（持久显示直到下次校验）。
+      if (_alLastValidation !== null) renderValidationResult();
+    }
+    function renderValidationResult() {
+      var el = side.querySelector('[data-cv="validate-result"]');
+      if (!el) { el = document.createElement('div'); el.setAttribute('data-cv', 'validate-result'); el.className = 'rf-validate-result'; side.appendChild(el); }
+      var v = _alLastValidation || [];
+      if (!v.length) { el.innerHTML = '<div class="rf-meta rf-ok-text">✓ 画布结构校验通过</div>'; return; }
+      el.innerHTML = '<div class="rf-meta rf-err-text">✗ ' + v.length + ' 处问题：</div>'
+        + v.map(function (x) { return '<div class="rf-meta">· ' + esc(x.msg) + '</div>'; }).join('');
+    }
+
+    function updateSelVisual() {
+      world.querySelectorAll('.rf-cnode').forEach(function (el) {
+        var id = el.getAttribute('data-nid');
+        if (cv.selNodes[id]) el.classList.add('rf-sel'); else el.classList.remove('rf-sel');
+      });
+      svg.querySelectorAll('.rf-cv-edge, .rf-cv-arrow').forEach(function (el) {
+        var id = el.getAttribute('data-eid');
+        if (cv.selEdges[id]) el.classList.add('rf-sel'); else el.classList.remove('rf-sel');
+      });
+      updateSide();
+    }
+    function selectNode(nid, additive) {
+      if (!additive) { cv.selNodes = {}; cv.selEdges = {}; }
+      cv.selNodes[nid] = true; updateSelVisual();
+    }
+    function selectEdge(eid, additive) {
+      if (!additive) { cv.selNodes = {}; cv.selEdges = {}; }
+      cv.selEdges[eid] = true; updateSelVisual();
+    }
+
+    function reloadCanvas() {
+      api('GET', alBase()).then(function (g) { cv.g = g; _alLoop = g; renderAll(); }).catch(function (e) { toast((e && e.message) || '刷新画布失败', 'err'); });
+    }
+    function delEdgeLocal(eid) {
+      api('DELETE', alBase() + '/edges/' + encodeURIComponent(eid)).then(function () { delete cv.selEdges[eid]; reloadCanvas(); }).catch(function (e) { toast((e && e.message) || '删除连线失败', 'err'); });
+    }
+    function delNodeLocal(nid) {
+      api('DELETE', alBase() + '/nodes/' + encodeURIComponent(nid)).then(function () { delete cv.selNodes[nid]; reloadCanvas(); }).catch(function (e) { toast((e && e.message) || '删除节点失败', 'err'); });
+    }
+    // 连线合法性：只在拖拽时实时判定；后端保留重复边校验作为兜底。
+    function validateEdge(fromId, toId) {
+      if (!fromId || !toId) return { ok: false, reason: '未找到目标端口' };
+      if (fromId === toId) return { ok: false, reason: '不能连自己' };
+      var from = findNodeIn(fromId), to = findNodeIn(toId);
+      if (!from || !to) return { ok: false, reason: '节点不存在' };
+      // 流程语义：开始只能出，结束只能入。
+      if (to.type === 'start') return { ok: false, reason: '「开始」节点不能作为目标' };
+      if (from.type === 'end') return { ok: false, reason: '「结束」节点不能作为源' };
+      // 重复边
+      for (var i = 0; i < (cv.g.edges || []).length; i++) {
+        var e = cv.g.edges[i];
+        if (e.fromNode === fromId && e.toNode === toId) return { ok: false, reason: '两点间已有连线' };
+      }
+      return { ok: true };
+    }
+    function createEdgeLocal(from, to) {
+      // 乐观更新：让后续拖拽立即能感知到这条边，避免 reload 延迟导致重复边误判为合法。
+      cv.g.edges = cv.g.edges || [];
+      cv.g.edges.push({ id: '_pending_' + Date.now(), fromNode: from, toNode: to });
+      api('POST', alBase() + '/edges', { fromNode: from, toNode: to })
+        .then(function () { reloadCanvas(); })
+        .catch(function (e) {
+          // 失败时回滚乐观边
+          cv.g.edges = (cv.g.edges || []).filter(function (x) { return x.fromNode !== from || x.toNode !== to; });
+          toast((e && e.message) || '创建连线失败（可能被结构规则拒绝）', 'err');
+        });
+    }
+    // 批量保存坐标：一次拖拽多个节点只打一个请求（替代逐个 PUT）。
+    function persistPositions(ids) {
+      var positions = ids.map(function (nid) {
+        var n = findNodeIn(nid); return n ? { id: nid, posX: n.posX, posY: n.posY } : null;
+      }).filter(Boolean);
+      if (!positions.length) return;
+      api('PUT', alBase() + '/positions', { positions: positions })
+        .catch(function (e) { toast((e && e.message) || '保存坐标失败', 'err'); });
+    }
+
+    // ---- 撤销 / 重做（服务端快照：撤销栈由后端维护，避免前端脱敏配置回传覆盖真实 apiKey） ----
+    function undo() {
+      api('POST', alBase() + '/undo').then(function (g) {
+        cv.g = g; _alLoop = g; renderAll(); fitView();
+        toast('已撤销', 'ok');
+      }).catch(function (e) { toast((e && e.message) || '撤销失败', 'err'); });
+    }
+    function redo() {
+      api('POST', alBase() + '/redo').then(function (g) {
+        cv.g = g; _alLoop = g; renderAll(); fitView();
+        toast('已重做', 'ok');
+      }).catch(function (e) { toast((e && e.message) || '重做失败', 'err'); });
+    }
+
+    // ---- 复制 / 粘贴 ----
+    function copySelection() {
+      var sn = Object.keys(cv.selNodes);
+      if (!sn.length) { toast('请先选中要复制的节点', 'warn'); return; }
+      var idset = {}; sn.forEach(function (id) { idset[id] = true; });
+      var nodes = (cv.g.nodes || []).filter(function (n) { return idset[n.id]; })
+        .map(function (n) { return JSON.parse(JSON.stringify(n)); });
+      var edges = (cv.g.edges || []).filter(function (e) { return idset[e.fromNode] && idset[e.toNode]; })
+        .map(function (e) { return { fromNode: e.fromNode, toNode: e.toNode, seq: e.seq }; });
+      _alClipboard = { nodes: nodes, edges: edges };
+      toast('已复制 ' + nodes.length + ' 个节点', 'ok');
+    }
+    function pasteSelection() {
+      if (!_alClipboard || !_alClipboard.nodes.length) { toast('剪贴板为空（先选中节点按 Ctrl+C）', 'warn'); return; }
+      var idmap = {};
+      var chain = Promise.resolve();
+      _alClipboard.nodes.forEach(function (n) {
+        chain = chain.then(function () {
+          var payload = {
+            type: n.type, taskDesc: n.taskDesc || '', posX: (n.posX || 0) + 40, posY: (n.posY || 0) + 40,
+            workRole: n.workRole || '', workSystemPrompt: n.workSystemPrompt || '', workMode: n.workMode || '',
+            passScore: n.passScore || 0, branchCond: n.branchCond || '', enableReflect: !!n.enableReflect,
+            reflectRole: n.reflectRole || '', reflectPrompt: n.reflectPrompt || ''
+          };
+          return api('POST', alBase() + '/nodes', payload).then(function (cn) { idmap[n.id] = cn.id; });
+        });
+      });
+      chain.then(function () {
+        var echain = Promise.resolve();
+        _alClipboard.edges.forEach(function (e) {
+          echain = echain.then(function () {
+            if (!idmap[e.fromNode] || !idmap[e.toNode]) return;
+            return api('POST', alBase() + '/edges', { fromNode: idmap[e.fromNode], toNode: idmap[e.toNode] }).catch(function () {});
+          });
+        });
+        return echain;
+      }).then(function () {
+        reloadCanvas();
+        cv.selNodes = {}; Object.keys(idmap).forEach(function (k) { cv.selNodes[idmap[k]] = true; });
+        updateSelVisual();
+        toast('已粘贴 ' + Object.keys(idmap).length + ' 个节点', 'ok');
+      }).catch(function (e) { toast((e && e.message) || '粘贴失败', 'err'); });
+    }
+
+    // ---- 全选 ----
+    function selectAll() {
+      cv.selNodes = {}; (cv.g.nodes || []).forEach(function (n) { cv.selNodes[n.id] = true; });
+      cv.selEdges = {}; updateSelVisual();
+    }
+
+    // ---- 运行前校验（前端镜像后端 ValidateForRun，主动提示并高亮问题节点） ----
+    function validateLoop() {
+      var nodes = cv.g.nodes || [], edges = cv.g.edges || [];
+      var v = [];
+      if (!nodes.length) v.push({ code: 'V-LOOP-EMPTY', msg: '画布没有任何节点' });
+      var byID = {}, entry = '', hasEnd = false;
+      nodes.forEach(function (n) { byID[n.id] = n; if (n.type === 'start') entry = n.id; if (n.type === 'end') hasEnd = true; });
+      if (!entry) nodes.forEach(function (n) { if ((n.type === 'model' || n.type === 'tools') && !entry) entry = n.id; });
+      if (!entry) v.push({ code: 'V-LOOP-START', msg: '缺少入口节点（需要 start，或至少一个 model 节点）' });
+      if (!hasEnd) v.push({ code: 'V-LOOP-END', msg: '缺少 end 节点作为出口' });
+      var inDeg = {}; nodes.forEach(function (n) { inDeg[n.id] = 0; });
+      edges.forEach(function (e) { if (byID[e.toNode] !== undefined) inDeg[e.toNode]++; });
+      nodes.forEach(function (n) { if (n.id !== entry && inDeg[n.id] === 0) v.push({ code: 'V-LOOP-DANGLING', msg: '节点不可达（无入边）：' + alNodeLabel(n.type) }); });
+      var reachable = {};
+      if (entry && hasEnd) {
+        var adj = {}; edges.forEach(function (e) { if (byID[e.fromNode] !== undefined) (adj[e.fromNode] = adj[e.fromNode] || []).push(e.toNode); });
+        var stack = [entry], reach = false;
+        while (stack.length) {
+          var cur = stack.pop(); if (reachable[cur]) continue; reachable[cur] = true;
+          if (byID[cur] && byID[cur].type === 'end') { reach = true; break; }
+          (adj[cur] || []).forEach(function (x) { if (!reachable[x]) stack.push(x); });
+        }
+        if (!reach) v.push({ code: 'V-LOOP-REACH', msg: '从入口无法到达任何 end 节点（环中须有出口分支）' });
+      }
+      // 高亮：dangling + 不可达节点标红
+      world.querySelectorAll('.rf-cnode').forEach(function (el) { el.classList.remove('rf-invalid'); });
+      if (v.length) {
+        nodes.forEach(function (n) {
+          if (n.id !== entry && (inDeg[n.id] === 0 || (hasEnd && !reachable[n.id]))) {
+            var el = world.querySelector('.rf-cnode[data-nid="' + n.id + '"]'); if (el) el.classList.add('rf-invalid');
+          }
+        });
+      }
+      updateSideValidation(v);
+      if (v.length) toast('画布存在 ' + v.length + ' 处问题，已高亮', 'warn');
+      else toast('画布结构合法，可以运行', 'ok');
+    }
+    function updateSideValidation(v) {
+      _alLastValidation = v || [];
+      renderValidationResult();
+    }
+
+    // ---- 异步运行实时高亮 ----
+    function highlightRunNodes(d) {
+      // 每个节点取最新一次 nodeRun 的状态上色。
+      var last = {};
+      (d.nodeRuns || []).forEach(function (nr) { last[nr.nodeId] = nr.status; });
+      (cv.g.nodes || []).forEach(function (n) {
+        var el = world.querySelector('.rf-cnode[data-nid="' + n.id + '"]');
+        if (!el) return;
+        el.classList.remove('rf-run-running', 'rf-run-done', 'rf-run-error');
+        if (last[n.id] === 'running') el.classList.add('rf-run-running');
+        else if (last[n.id] === 'done') el.classList.add('rf-run-done');
+        else if (last[n.id] === 'error') el.classList.add('rf-run-error');
+      });
+    }
+    function clearRunHighlight() {
+      world.querySelectorAll('.rf-cnode').forEach(function (el) { el.classList.remove('rf-run-running', 'rf-run-done', 'rf-run-error'); });
+    }
+    function updateRunStatus(text, show) {
+      var box = m.body.querySelector('[data-cv="run-status"]');
+      if (!box) return;
+      box.style.display = show ? 'inline-flex' : 'none';
+      if (text) { var t = box.querySelector('[data-cv="run-status-text"]'); if (t) t.textContent = text; }
+    }
+    function alStopRun() {
+      if (!_alRunningRunId) return;
+      api('POST', alBase() + '/runs/' + encodeURIComponent(_alRunningRunId) + '/cancel')
+        .then(function () { toast('已发送停止信号', 'ok'); })
+        .catch(function (e) { toast((e && e.message) || '停止失败', 'err'); });
+    }
+    function deleteSelected() {
+      var se = Object.keys(cv.selEdges), sn = Object.keys(cv.selNodes);
+      if (!se.length && !sn.length) { toast('未选中任何节点或连线', 'warn'); return; }
+      var chain = Promise.resolve();
+      se.forEach(function (eid) { chain = chain.then(function () { return api('DELETE', alBase() + '/edges/' + encodeURIComponent(eid)).catch(function () {}); }); });
+      sn.forEach(function (nid) { chain = chain.then(function () { return api('DELETE', alBase() + '/nodes/' + encodeURIComponent(nid)).catch(function () {}); }); });
+      chain.then(function () { cv.selNodes = {}; cv.selEdges = {}; reloadCanvas(); }).catch(function () { reloadCanvas(); });
+    }
+    // 加载默认画布：弹出模板选择窗，选定后清空当前图并 seeds 对应默认流程。
+    function loadDefaultCanvas() {
+      api('GET', alBase() + '/templates').then(function (types) {
+        var items = (types || []).map(function (t) {
+          return '<div class="rf-looptype-card" data-type="' + esc(t.type) + '">'
+            + '<div class="rf-looptype-title">' + esc(t.label) + '</div>'
+            + '<div class="rf-looptype-desc">' + esc(t.description) + '</div>'
+            + '</div>';
+        }).join('');
+        if (!items) { toast('没有可用的默认模板', 'warn'); return; }
+        var m = alMakeModal('加载默认画布', '<div class="rf-looptype-grid">' + items + '</div>', '');
+        m.body.querySelectorAll('.rf-looptype-card').forEach(function (card) {
+          card.addEventListener('click', function () {
+            var type = this.getAttribute('data-type');
+            m.close();
+            doResetToType(type);
+          });
+        });
+      }).catch(function (e) { toast((e && e.message) || '加载模板列表失败', 'err'); });
+    }
+    function doResetToType(type) {
+      if (!confirm('确定加载「' + type + '」默认画布？当前节点与连线将清空。')) return;
+      api('POST', alBase() + '/reset', { type: type }).then(function (g) {
+        cv.g = g; _alLoop = g;
+        // 重置后必须再做一次自动布局：reset 接口返回的节点可能仍带 (0,0)，
+        // 自动布局按拓扑分层铺开，然后 fitView 居中显示。
+        autoLayout();
+        toast('已加载「' + type + '」默认画布', 'ok');
+      }).catch(function (e) { toast((e && e.message) || '加载默认画布失败', 'err'); });
+    }
+
+    function updateModeBtns() {
+      m.body.querySelector('[data-cv="mode-pan"]').className = 'btn tiny ' + (cv.mode === 'pan' ? 'primary' : 'ghost');
+      m.body.querySelector('[data-cv="mode-select"]').className = 'btn tiny ' + (cv.mode === 'select' ? 'primary' : 'ghost');
+    }
+    function zoomBy(factor, cx, cy) {
+      var r = viewport.getBoundingClientRect();
+      if (cx == null) { cx = r.left + r.width / 2; cy = r.top + r.height / 2; }
+      var wx = (cx - r.left - cv.tx) / cv.scale, wy = (cy - r.top - cv.ty) / cv.scale;
+      var ns = cv.scale * factor;
+      if (ns < RF_CV_MIN) ns = RF_CV_MIN; if (ns > RF_CV_MAX) ns = RF_CV_MAX;
+      cv.scale = ns; cv.tx = cx - r.left - wx * ns; cv.ty = cy - r.top - wy * ns;
+      applyTransform();
+    }
+    // 重置视图：自适应内容（把全部节点框进视口居中），而非拍回固定平移量——
+    // 后者常常与当前视图一致，看起来「没有任何效果」。
+    function fitView() {
+      var r = viewport.getBoundingClientRect();
+      var ns = cv.g.nodes || [];
+      if (!ns.length) { cv.scale = 1; cv.tx = 20; cv.ty = 20; applyTransform(); return; }
+      var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      ns.forEach(function (n) {
+        minX = Math.min(minX, n.posX); minY = Math.min(minY, n.posY);
+        maxX = Math.max(maxX, n.posX + RF_CV_W); maxY = Math.max(maxY, n.posY + RF_CV_H);
+      });
+      var pad = 40;
+      var w = Math.max(1, maxX - minX), h = Math.max(1, maxY - minY);
+      var s = Math.min((r.width - pad * 2) / w, (r.height - pad * 2) / h);
+      if (!isFinite(s) || s <= 0) s = 1;
+      s = Math.max(0.3, Math.min(RF_CV_MAX, s));
+      cv.scale = s;
+      cv.tx = (r.width - w * s) / 2 - minX * s;
+      cv.ty = (r.height - h * s) / 2 - minY * s;
+      applyTransform();
+    }
+
+    // 自动布局：委托后端 relayoutLoop，按拓扑分层重算全部节点坐标并持久化。
+    // 与「重置默认画布」共用同一套 LoopDefaultPositions 算法，保证前后端布局完全一致
+    // （避免前端 JS 布局与后端因回边切割方式不同而产生分歧）。
+    function autoLayout() {
+      api('POST', alBase() + '/relayout').then(function (g) {
+        cv.g = g; _alLoop = g; renderAll(); fitView();
+      }).catch(function (e) { toast((e && e.message) || '自动布局失败', 'err'); });
+    }
+
+    // ---- 交互 ----
+    function onDown(e) {
+      if (e.button !== 0) return;
+      var t = e.target;
+      var portOut = t.closest ? t.closest('.rf-cport.rf-out') : null;
+      var node = t.closest ? t.closest('.rf-cnode') : null;
+      if (!running && portOut) { startEdge(portOut.getAttribute('data-nid'), e); return; }
+      if (node) {
+        if (running) { selectNode(node.getAttribute('data-nid'), e.ctrlKey || e.metaKey); return; }
+        startNodeDrag(node.getAttribute('data-nid'), e); return;
+      }
+      // 连线命中层：点选连线（Ctrl 多选）；非编辑态下再按 Delete / 「删除选中」删除。
+      var edgeHit = t.closest ? t.closest('.rf-cv-edge-hit') : null;
+      if (edgeHit) {
+        selectEdge(edgeHit.getAttribute('data-eid'), e.ctrlKey || e.metaKey);
+        return;
+      }
+      if (cv.mode === 'select') { startMarquee(e); }
+      else { if (!e.ctrlKey && !e.metaKey) { cv.selNodes = {}; cv.selEdges = {}; updateSelVisual(); } startPan(e); }
+    }
+    function startNodeDrag(nid, e) {
+      var additive = e.ctrlKey || e.metaKey;
+      if (!cv.selNodes[nid]) { if (!additive) { cv.selNodes = {}; cv.selEdges = {}; } cv.selNodes[nid] = true; }
+      updateSelVisual();
+      var swx = screenToWorldX(e.clientX), swy = screenToWorldY(e.clientY);
+      var base = {};
+      Object.keys(cv.selNodes).forEach(function (id) { var n = findNodeIn(id); if (n) base[id] = { x: n.posX, y: n.posY }; });
+      cv.drag = { swx: swx, swy: swy, base: base, moved: false };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+      e.preventDefault();
+    }
+    function startPan(e) {
+      cv.pan = { sx: e.clientX, sy: e.clientY, tx: cv.tx, ty: cv.ty };
+      viewport.classList.add('rf-panning');
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    }
+    function startEdge(nid, e) {
+      var n = findNodeIn(nid); if (!n) return;
+      var p = nodeOut(n);
+      cv.edge = { from: nid, x1: p.x, y1: p.y, x2: p.x, y2: p.y, target: null };
+      viewport.classList.add('rf-edging');
+      var tp = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      tp.setAttribute('class', 'rf-cv-tmpedge'); tp.setAttribute('data-cv', 'tmpedge');
+      svg.appendChild(tp); cv.edge.el = tp;
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+      e.preventDefault();
+    }
+    function startMarquee(e) {
+      var r = viewport.getBoundingClientRect();
+      cv.marquee = { x0: e.clientX - r.left, y0: e.clientY - r.top, x1: e.clientX - r.left, y1: e.clientY - r.top };
+      marqueeEl.style.display = 'block';
+      marqueeEl.style.left = cv.marquee.x0 + 'px'; marqueeEl.style.top = cv.marquee.y0 + 'px';
+      marqueeEl.style.width = '0px'; marqueeEl.style.height = '0px';
+      if (!e.ctrlKey && !e.metaKey) { cv.selNodes = {}; cv.selEdges = {}; updateSelVisual(); }
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    }
+    function onMove(e) {
+      if (cv.drag) {
+        var wx = screenToWorldX(e.clientX), wy = screenToWorldY(e.clientY);
+        var dx = wx - cv.drag.swx, dy = wy - cv.drag.swy;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) cv.drag.moved = true;
+        Object.keys(cv.drag.base).forEach(function (nid) {
+          var b = cv.drag.base[nid]; var n = findNodeIn(nid); if (!n) return;
+          n.posX = snap(b.x + dx); n.posY = snap(b.y + dy);
+          var el = world.querySelector('.rf-cnode[data-nid="' + nid + '"]');
+          if (el) { el.style.left = n.posX + 'px'; el.style.top = n.posY + 'px'; }
+        });
+        renderEdges();
+      } else if (cv.pan) {
+        cv.tx = cv.pan.tx + (e.clientX - cv.pan.sx); cv.ty = cv.pan.ty + (e.clientY - cv.pan.sy); applyTransform();
+      } else if (cv.edge) {
+        cv.edge.x2 = screenToWorldX(e.clientX); cv.edge.y2 = screenToWorldY(e.clientY);
+        cv.edge.el.setAttribute('d', edgePath(cv.edge.x1, cv.edge.y1, cv.edge.x2, cv.edge.y2));
+        var el = document.elementFromPoint(e.clientX, e.clientY);
+        var pin = el && el.closest ? el.closest('.rf-cport.rf-in') : null;
+        var anyPort = el && el.closest ? el.closest('.rf-cport') : null;
+
+        // 清除上一次状态
+        world.querySelectorAll('.rf-cport').forEach(function (p) { p.classList.remove('rf-hot', 'rf-hot-ok', 'rf-hot-err'); });
+        cv.edge.el.classList.remove('rf-ok', 'rf-err');
+        viewport.classList.remove('rf-edge-ok', 'rf-edge-err');
+        cv.edge.target = null; cv.edge.reason = null;
+        if (pin) {
+          var toId = pin.getAttribute('data-nid');
+          var v = validateEdge(cv.edge.from, toId);
+          if (v.ok) {
+            cv.edge.target = toId;
+            pin.classList.add('rf-hot-ok');
+            cv.edge.el.classList.add('rf-ok');
+            viewport.classList.add('rf-edge-ok');
+          } else {
+            pin.classList.add('rf-hot-err');
+            cv.edge.el.classList.add('rf-err');
+            viewport.classList.add('rf-edge-err');
+            cv.edge.reason = v.reason;
+          }
+        } else if (anyPort) {
+          // 悬停在非输入端口（如 out→out）——给出明确反馈
+          anyPort.classList.add('rf-hot-err');
+          cv.edge.el.classList.add('rf-err');
+          viewport.classList.add('rf-edge-err');
+          cv.edge.reason = '请连接到目标节点的输入端口（左侧圆点）';
+        }
+      } else if (cv.marquee) {
+        var r = viewport.getBoundingClientRect();
+        cv.marquee.x1 = e.clientX - r.left; cv.marquee.y1 = e.clientY - r.top;
+        var x = Math.min(cv.marquee.x0, cv.marquee.x1), y = Math.min(cv.marquee.y0, cv.marquee.y1);
+        marqueeEl.style.left = x + 'px'; marqueeEl.style.top = y + 'px';
+        marqueeEl.style.width = Math.abs(cv.marquee.x1 - cv.marquee.x0) + 'px';
+        marqueeEl.style.height = Math.abs(cv.marquee.y1 - cv.marquee.y0) + 'px';
+      }
+    }
+    function onUp() {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      viewport.classList.remove('rf-panning', 'rf-edging');
+      world.querySelectorAll('.rf-cport').forEach(function (p) { p.classList.remove('rf-hot'); });
+      if (cv.drag) {
+        if (cv.drag.moved) {
+          persistPositions(Object.keys(cv.drag.base));
+        }
+        cv.drag = null;
+      } else       if (cv.edge) {
+        var tgt = cv.edge.target;
+        if (cv.edge.el && cv.edge.el.parentNode) cv.edge.el.parentNode.removeChild(cv.edge.el);
+        viewport.classList.remove('rf-edge-ok', 'rf-edge-err');
+        world.querySelectorAll('.rf-cport').forEach(function (p) { p.classList.remove('rf-hot', 'rf-hot-ok', 'rf-hot-err'); });
+        if (tgt) {
+          createEdgeLocal(cv.edge.from, tgt);
+        } else if (cv.edge.reason) {
+          toast(cv.edge.reason, 'warn');
+        }
+        cv.edge = null;
+      } else if (cv.marquee) {
+        finalizeMarquee(); marqueeEl.style.display = 'none'; cv.marquee = null;
+      } else if (cv.pan) { cv.pan = null; }
+    }
+    function finalizeMarquee() {
+      var x0 = Math.min(cv.marquee.x0, cv.marquee.x1), y0 = Math.min(cv.marquee.y0, cv.marquee.y1);
+      var x1 = Math.max(cv.marquee.x0, cv.marquee.x1), y1 = Math.max(cv.marquee.y0, cv.marquee.y1);
+      (cv.g.nodes || []).forEach(function (n) {
+        var cx = n.posX + RF_CV_W / 2, cy = n.posY + RF_CV_H / 2;
+        if (cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1) cv.selNodes[n.id] = true;
+      });
+      updateSelVisual();
+    }
+
+    // ---- DOM 事件绑定 ----
+    viewport.addEventListener('mousedown', onDown);
+    // 双击节点：直接弹出属性编辑（等价侧栏「编辑」按钮）。
+    viewport.addEventListener('dblclick', function (e) {
+      if (running) return;
+      var node = e.target.closest ? e.target.closest('.rf-cnode') : null;
+      if (!node) return;
+      var n = findNodeIn(node.getAttribute('data-nid'));
+      if (n) { e.preventDefault(); alOpenNodeModal(n); }
+    });
+    // Delete / Backspace：删除选中节点与连线（输入控件内不劫持；弹窗关闭后自动解绑）。
+    function onKeydown(e) {
+      if (!document.body.contains(m.overlay)) { document.removeEventListener('keydown', onKeydown); return; }
+      if (running) return;
+      var t = e.target;
+      var inField = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+      // Delete / Backspace：删除选中（输入框内不劫持）。
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (inField) return;
+        if (!Object.keys(cv.selNodes).length && !Object.keys(cv.selEdges).length) return;
+        e.preventDefault();
+        deleteSelected();
+        return;
+      }
+      // 快捷键：Ctrl/⌘ + Z/Y(重做)/C/V/A；无修饰键 F=适应视图。
+      if (e.ctrlKey || e.metaKey) {
+        var k = (e.key || '').toLowerCase();
+        if (k === 'z') { if (inField) return; e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+        if (k === 'y') { if (inField) return; e.preventDefault(); redo(); return; }
+        if (k === 'c' || k === 'x') { if (inField) return; if (Object.keys(cv.selNodes).length) { e.preventDefault(); copySelection(); } return; }
+        if (k === 'v') { if (inField) return; e.preventDefault(); pasteSelection(); return; }
+        if (k === 'a') { if (inField) return; e.preventDefault(); selectAll(); return; }
+        return;
+      }
+      if (e.key === 'f' || e.key === 'F') { if (inField) return; e.preventDefault(); fitView(); }
+    }
+    document.addEventListener('keydown', onKeydown);
+    viewport.addEventListener('wheel', function (e) { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1.1 : 1 / 1.1, e.clientX, e.clientY); }, { passive: false });
+    m.body.querySelector('.rf-cv-toolbar').addEventListener('click', function (e) {
+      var t = e.target.closest('[data-cv]'); if (!t) return;
+      var act = t.getAttribute('data-cv');
+      if (act === 'zoom-in') zoomBy(1.2);
+      else if (act === 'zoom-out') zoomBy(1 / 1.2);
+      else       if (act === 'reset') { fitView(); }
+      else if (act === 'auto-layout') { autoLayout(); toast('已自动布局', 'ok'); }
+      else if (act === 'validate') { validateLoop(); }
+      else if (act === 'stop') { alStopRun(); }
+      else if (act === 'side-toggle') { m.overlay.classList.toggle('side-hidden'); }
+      else if (act === 'mode-pan') { cv.mode = 'pan'; updateModeBtns(); }
+      else if (act === 'mode-select') { cv.mode = 'select'; updateModeBtns(); }
+      else if (act === 'del') deleteSelected();
+      else if (act === 'undo') undo();
+      else if (act === 'redo') redo();
+      else if (act === 'load-default') loadDefaultCanvas();
+      else if (act === 'run') alOpenRunModal();
+    });
+    m.body.querySelectorAll('.rf-cv-pal-item').forEach(function (item) {
+      item.addEventListener('dragstart', function (e) {
+        e.dataTransfer.setData('text/plain', item.getAttribute('data-nodetype'));
+        e.dataTransfer.effectAllowed = 'copy';
+      });
+    });
+    viewport.addEventListener('dragover', function (e) { if (running) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; viewport.classList.add('rf-dropping'); });
+    viewport.addEventListener('dragleave', function () { viewport.classList.remove('rf-dropping'); });
+    viewport.addEventListener('drop', function (e) {
+      viewport.classList.remove('rf-dropping');
+      if (running) return;
+      e.preventDefault();
+      var type = e.dataTransfer.getData('text/plain');
+      if (!type || AL_PALETTE.indexOf(type) < 0) return;
+      var wx = screenToWorldX(e.clientX), wy = screenToWorldY(e.clientY);
+      var posX = snap(wx - RF_CV_W / 2), posY = snap(wy - RF_CV_H / 2);
+      alOpenNodeModal({ type: type }, { posX: posX, posY: posY });
+    });
+    side.addEventListener('click', function (e) {
+      var t = e.target.closest('[data-cv]'); if (!t) return;
+      var act = t.getAttribute('data-cv');
+      if (act === 'edit-node') alOpenNodeModal(findNodeIn(t.getAttribute('data-nid')));
+      else if (act === 'del-edge') delEdgeLocal(t.getAttribute('data-eid'));
+    });
+
+    renderAll();
+    fitView();
+    _alCanvasReload = reloadCanvas;
+    // 暴露闭包上下文给顶层 alRunLoop/alPollRun（异步运行实时高亮用）。
+    _alCtx = {
+      cv: cv, world: world, side: side, m: m,
+      renderAll: renderAll, fitView: fitView, updateSelVisual: updateSelVisual,
+      reloadCanvas: reloadCanvas, findNodeIn: findNodeIn,
+      highlightRunNodes: highlightRunNodes, clearRunHighlight: clearRunHighlight,
+      updateRunStatus: updateRunStatus, alStopRun: alStopRun, validateLoop: validateLoop
+    };
+  }
+
+  // ---------- 节点表单 ----------
+  // 类型特定的配置字段（复用 worker 编辑器的 cmField 风格）。
+  function alOpenNodeModal(preset, pos) {
+    var editing = !!(preset && preset.id);
+    var n = preset || {};
+    if (!editing) {
+      // 新建节点：自动从当前 worker 复制对应配置信息到节点（角色/系统提示词/工作模式）。
+      // 模型配置不在前端预填——响应里的 modelConfig 已脱敏（apiKey 掩码），
+      // 回传会污染；服务端 createNode 会在字段为空时用 workers 表明文复制。
+      var w = (typeof S !== 'undefined' && S && S.worker) ? S.worker : null;
+      if (w) {
+        if (!n.workRole) n.workRole = w.role || '';
+        if (!n.workSystemPrompt) n.workSystemPrompt = w.systemPrompt || '';
+        if (!n.workMode) n.workMode = w.mode || '';
+      }
+    }
+    var type = n.type || 'model';
+    // 原始值快照：保存时只在用户真正改动时才回传（脱敏字段防写回）。
+    var origWorkModel = jsTxt(n.workModel);
+    var origBranchCond = jsTxt(n.branchCond);
+
+    var typeSel = '<div class="form-group"><label>节点类型</label><select id="alNodeType" class="input">';
+    AL_PALETTE.forEach(function (t) { typeSel += '<option value="' + t + '"' + (t === type ? ' selected' : '') + '>' + alNodeLabel(t) + '</option>'; });
+    typeSel += '</select></div>';
+
+    // 节点功能描述：随类型切换实时更新，帮助用户理解该节点在 loop 中的职责。
+    var descBox = '<div class="rf-node-desc" id="alNodeDesc"></div>';
+
+    var common = cmField('alNodeTask', '任务说明(taskDesc)', n.taskDesc || '');
+
+    // judge / validate：判定语义。
+    var judgeFields =
+      cmField('alPassScore', '通过分数线(0-100)', n.passScore || 0) +
+      '<div class="form-group"><label><input type="checkbox" id="alEnableReflect" ' + (n.enableReflect ? 'checked' : '') + '> 启用反思（换角色/模型再审）</label></div>' +
+      cmField('alReflectRole', '反思角色', n.reflectRole || '') +
+      '<div class="form-group"><label>反思提示词</label><textarea id="alReflectPrompt" class="input" rows="2">' + esc(n.reflectPrompt || '') + '</textarea></div>';
+
+    // branch：分支条件 JSON。
+    var branchFields = '<div class="form-group"><label>分支条件(JSON)</label><textarea id="alBranchCond" class="input" rows="6" placeholder=\'{"default":"<nodeId>","rules":[{"type":"judge","verdict":"pass","to":"<nodeId>"},{"type":"output","contains":"OK","to":"<nodeId>"}]}\'>' + esc(jsTxt(n.branchCond)) + '</textarea>' +
+      '<div class="rf-meta">规则 type：judge(pass/fail) / score(min) / output(contains) / always；命中按顺序取首条，否则走 default 或首条边。</div></div>';
+
+    // model / tools：worker 配置覆写。
+    var modelFields =
+      cmField('alWorkRole', '角色覆写', n.workRole || '') +
+      '<div class="form-group"><label>系统提示词覆写</label><textarea id="alWorkSystemPrompt" class="input" rows="2">' + esc(n.workSystemPrompt || '') + '</textarea></div>' +
+      cmField('alWorkMode', '工作模式(assistant/plan/ask)', n.workMode || '') +
+      '<div class="form-group"><label>模型配置(JSON，可选；留空则新建时自动复制 worker 的模型配置)</label><textarea id="alWorkModel" class="input" rows="3">' + esc(origWorkModel) + '</textarea></div>';
+
+    var body = typeSel + descBox + '<div id="alTypeFields">' + common + '</div>';
+    var m = alMakeModal(editing ? '编辑节点' : '新建节点', body, '保存');
+    m.overlay.classList.add('rf-node-modal');
+
+    function renderTypeFields() {
+      var t = m.body.querySelector('#alNodeType').value;
+      var wrap = m.body.querySelector('#alTypeFields');
+      var html = cmField('alNodeTask', '任务说明(taskDesc)', (wrap.querySelector('#alNodeTask') || {}).value || n.taskDesc || '');
+      if (t === 'judge' || t === 'validate') html += judgeFields;
+      else if (t === 'branch') html += branchFields;
+      else if (t === 'model' || t === 'tools') html += modelFields;
+      wrap.innerHTML = html;
+      // 同步更新节点功能描述。
+      var d = m.body.querySelector('#alNodeDesc');
+      if (d) d.textContent = nodeDesc(t);
+    }
+    m.body.querySelector('#alNodeType').addEventListener('change', renderTypeFields);
+    renderTypeFields();
+
+    m.saveBtn.addEventListener('click', function () {
+      var t = m.body.querySelector('#alNodeType').value;
+      var payload = { type: t, taskDesc: val(m, 'alNodeTask') };
+      if (pos) { payload.posX = pos.posX; payload.posY = pos.posY; }
+      if (t === 'judge' || t === 'validate') {
+        payload.passScore = parseInt(val(m, 'alPassScore'), 10) || 0;
+        payload.enableReflect = m.body.querySelector('#alEnableReflect').checked;
+        payload.reflectRole = val(m, 'alReflectRole');
+        payload.reflectPrompt = m.body.querySelector('#alReflectPrompt').value;
+      } else if (t === 'branch') {
+        var bc = m.body.querySelector('#alBranchCond').value;
+        if (bc !== origBranchCond) payload.branchCond = bc; // 未改动不回传（对象字段防 [object Object] 写回）
+      } else if (t === 'model' || t === 'tools') {
+        payload.workRole = val(m, 'alWorkRole');
+        payload.workSystemPrompt = m.body.querySelector('#alWorkSystemPrompt').value;
+        payload.workMode = val(m, 'alWorkMode');
+        var wm = m.body.querySelector('#alWorkModel').value;
+        if (wm !== origWorkModel) payload.workModel = wm; // 未改动不回传：响应里 apiKey 已脱敏，写回会污染真实配置
+      }
+      var req;
+      if (editing) req = api('PUT', alBase() + '/nodes/' + encodeURIComponent(n.id), payload);
+      else req = api('POST', alBase() + '/nodes', payload);
+      req.then(function () { m.close(); reloadAfterEdit(); }).catch(function (e) { toast((e && e.message) || '保存节点失败', 'err'); });
+    });
+    setTimeout(function () { var el = m.body.querySelector('#alNodeTask'); if (el) el.focus(); }, 30);
+  }
+
+  function reloadAfterEdit() {
+    // 画布若开着，立即重载重绘（否则新建/编辑节点后画布不刷新，要重开才能看到）。
+    if (typeof _alCanvasReload === 'function') { _alCanvasReload(); }
+    loadAgentLoopRuns().catch(function () {});
+  }
+
+  // ---------- 运行 ----------
+  // 注意：alRunLoop/alPollRun 是顶层函数（window.openAgentLoopRun 也会调用），
+  // 但运行时高亮/状态都依赖画布弹窗内的闭包函数。通过 _alCtx 桥接，避免直接引用闭包作用域。
+  function alOpenRunModal() {
+    var body = '<div class="form-group"><label>任务（task）</label><textarea id="alRunTask" class="input" rows="3" placeholder="描述本次要做的任务…"></textarea></div>';
+    var m = alMakeModal('运行 Agent Loop', body, '运行');
+    m.saveBtn.addEventListener('click', function () {
+      var task = m.body.querySelector('#alRunTask').value.trim();
+      if (!task) { toast('请先填写任务', 'warn'); return; }
+      m.close();
+      alRunLoop(task);
+    });
+  }
+  function alRunLoop(task) {
+    api('POST', alBase() + '/run', { task: task }).then(function (run) {
+      toast('已触发运行（后台执行，可随时停止）', 'ok');
+      alPollRun(run.id);
+    }).catch(function (e) {
+      // 后端校验未通过会返回错误：直接提示并打开校验面板。
+      toast((e && e.message) || '触发运行失败', 'err');
+      if (_alCtx && _alCtx.validateLoop) _alCtx.validateLoop();
+    });
+  }
+  function alPollRun(rid) {
+    if (!_alCtx) return;
+    var C = _alCtx;
+    _alRunningRunId = rid;
+    C.updateRunStatus('运行中…', true);
+    if (_alPollTimer) clearInterval(_alPollTimer);
+    _alPollTimer = setInterval(function () {
+      api('GET', alBase() + '/runs/' + encodeURIComponent(rid)).then(function (d) {
+        // 实时高亮当前已执行的节点。
+        C.highlightRunNodes(d);
+        if (d.status === 'running') return;
+        clearInterval(_alPollTimer); _alPollTimer = null;
+        _alRunningRunId = null; C.updateRunStatus('', false); C.clearRunHighlight();
+        alOpenRunDetail(d);
+        loadAgentLoopRuns().catch(function () {});
+      }).catch(function () {
+        clearInterval(_alPollTimer); _alPollTimer = null;
+        _alRunningRunId = null; C.updateRunStatus('', false); C.clearRunHighlight();
+      });
+    }, 800);
+  }
+  function alOpenRunDetail(d) {
+    var html = '';
+    html += '<div class="rf-run-head">';
+    html += '<div>任务：' + esc(d.task || '') + '</div>';
+    html += '<div>状态：' + alStatusBadge(d.status) + ' · 模式：' + esc(d.mode || '') + '</div>';
+    if (d.errorMsg) html += '<div class="rf-err">错误：' + esc(d.errorMsg) + '</div>';
+    html += '</div>';
+    if (d.lastOutput) html += '<details class="rf-detail" open><summary>最终产出</summary><pre>' + esc(d.lastOutput) + '</pre></details>';
+    html += '<div class="rf-sub-title">节点运行</div>';
+    var nrs = d.nodeRuns || [];
+    if (nrs.length) {
+      html += '<ul class="msg-list">';
+      nrs.forEach(function (nr) {
+        html += '<li class="msg-item"><div class="mtop"><span class="rf-badge rf-b-' + esc(nr.nodeType) + '">' + alNodeLabel(nr.nodeType) + '</span> ' + alStatusBadge(nr.status) + '</div>';
+        if (nr.judge) html += '<div class="mmeta">判定：' + esc(nr.judge) + '</div>';
+        if (nr.output) html += '<details class="rf-detail"><summary>输出</summary><pre>' + esc(nr.output) + '</pre></details>';
+        if (nr.errorMsg) html += '<div class="rf-err">' + esc(nr.errorMsg) + '</div>';
+        html += '</li>';
+      });
+      html += '</ul>';
+    } else html += '<div class="rf-empty">无节点运行</div>';
+    alMakeModal('运行详情', html, '');
+  }
+
+  function loadAgentLoopRuns() {
+    if (!alWid()) return Promise.resolve([]);
+    return api('GET', alBase() + '/runs').then(function (rs) { _alRuns = rs || []; return _alRuns; }).catch(function () { return []; });
+  }
+
+  // ---------- 通用模态框 ----------
+  function alMakeModal(title, bodyHtml, saveLabel) {
+    var overlay = document.createElement('div');
+    overlay.className = 'modal rf-modal';
+    overlay.innerHTML =
+      '<div class="modal-box wide">' +
+      '<div class="modal-head"><span class="rf-mtitle">' + esc(title) + '</span>' +
+      '<button class="x" type="button" data-al-close aria-label="关闭">×</button></div>' +
+      '<div class="modal-body">' + bodyHtml + '</div>' +
+      '<div class="modal-foot"><span class="spacer"></span>' +
+      (saveLabel ? '<button class="btn primary" data-al-save type="button">' + esc(saveLabel) + '</button>' : '') +
+      '<button class="btn ghost" data-al-close type="button">关闭</button></div>' +
+      '</div>';
+    document.body.appendChild(overlay);
+    function isTopModal(el) {
+      var nodes = document.body.children;
+      for (var i = nodes.length - 1; i >= 0; i--) { if (nodes[i] && nodes[i].classList && nodes[i].classList.contains('modal')) return nodes[i] === el; }
+      return false;
+    }
+    function close() { if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay); document.removeEventListener('keydown', onKey); }
+    function onKey(e) { if (e.key === 'Escape' && isTopModal(overlay)) close(); }
+    document.addEventListener('keydown', onKey);
+    overlay.addEventListener('click', function (e) { if (e.target === overlay && isTopModal(overlay)) close(); });
+    overlay.querySelectorAll('[data-al-close]').forEach(function (b) { b.addEventListener('click', close); });
+    return { overlay: overlay, body: overlay.querySelector('.modal-body'), close: close, saveBtn: overlay.querySelector('[data-al-save]') };
+  }
+
+  function val(m, id) { var el = m.body.querySelector('#' + id); return el ? el.value : ''; }
+
+  // ---------- 初始化 / SSE ----------
+  function alInit() {
+    // worker 编辑面板的「打开画布」按钮：需先保存 worker（按 id 寻址）。
+    var btn = document.getElementById('btnOpenAgentLoop');
+    if (btn && !btn._alBound) {
+      btn._alBound = true;
+      btn.addEventListener('click', function () {
+        var modal = document.getElementById('modalWorker');
+        var wid = modal ? modal.getAttribute('data-id') : '';
+        if (!wid) { toast('请先保存 worker 再编辑 Agent Loop 画布', 'warn'); return; }
+        openAgentLoopCanvas(wid);
+      });
+    }
+  }
+  // 供 app.js 的 SSE 分发调用：收到 agent_loops 事件时刷新（画布若开着则即时重绘，
+  // 使跨标签页 / 撤销重做 / 外部变更都能在打开的编辑器里同步看到）。
+  window.onAgentLoopsEvent = function (wid) {
+    if (wid && wid !== alWid()) return;
+    loadAgentLoopRuns().catch(function () {});
+    if (typeof _alCanvasReload === 'function') _alCanvasReload();
+  };
+
+  alInit();
+})();

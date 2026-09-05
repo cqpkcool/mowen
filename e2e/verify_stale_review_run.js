@@ -4,6 +4,7 @@
 //   - 点击该行：弹窗应显示「评审跑次不存在…」；stale 行应从 DOM 移除；toast 应提示已清理
 //   - 回归原行为对比 200/非 404：弹窗应显示后端原始错误信息，不动 DOM
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 const BASE = process.env.BASE || 'http://127.0.0.1:18161';
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 
@@ -157,7 +158,7 @@ const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
   log(toastShown, 'toast 提示「已被清理」');
 
   // ---- 8) 截图存档 ----
-  await page.screenshot({ path: 'e2e/stale_review_run_modal.png', fullPage: false });
+  await shot(page, 'stale_review_run_modal', { fullPage: false });
 
   // ---- 9) 反向：非 404 错误应保持原行为（显示后端 message，不动 DOM） ----
   // 把注入的行换成「指向会触发 500 的端点」需要 mock，这里用 page.route 拦截

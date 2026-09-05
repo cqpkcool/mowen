@@ -20,6 +20,7 @@
  * 用法：PORT=18175 FAKE=http://127.0.0.1:18996 node e2e/verify_review_switch_render.js
  */
 const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
 
 const PORT = process.env.PORT || '18175';
 const FAKE = process.env.FAKE || 'http://127.0.0.1:18996';
@@ -34,6 +35,7 @@ const results = [];
 function rec(id, name, ok, detail) {
   results.push({ id, name, ok });
   console.log((ok ? '  PASS  ' : '  FAIL  ') + id + ' ' + name + (detail ? '\n          → ' + detail : ''));
+  if (!ok) markFailure();
   return ok;
 }
 
@@ -181,7 +183,7 @@ async function sawFeedback(page) {
   rec('S3', '评审周期最终 approved（闭环完整跑通）', cycleStatus === 'approved',
     'cycle = ' + cycleStatus);
 
-  await page.screenshot({ path: 'D:/tmp/review_switch_render/review_switch_render.png' }).catch(() => {});
+  await shot(page, 'review_switch_render');
   await browser.close();
 
   rec('S4', '无前端 console / page 错误', errors.length === 0,
