@@ -64,6 +64,14 @@
   // 调色板节点顺序（多出 judge/branch/validate）。
   var AL_PALETTE = ['start', 'model', 'tools', 'judge', 'branch', 'validate', 'end'];
 
+  // 工具分组中文映射（与 app.js 的 GROUP_LABELS 保持一致）。
+  var TOOL_GROUP_LABELS = {
+    core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划',
+    worker: '管理', team: '团队', browser: '浏览器', studio: '工作室',
+    skill: '技能', mcp: 'MCP'
+  };
+  function alToolGroupLabel(g) { return TOOL_GROUP_LABELS[g] || g || '未分组'; }
+
   // 加载全局工具清单（缓存）。
   function alLoadTools() {
     if (_alToolsCache) return Promise.resolve(_alToolsCache);
@@ -1032,7 +1040,8 @@
       // 按 group 分组。
       var groups = {};
       tools.forEach(function (t) {
-        var g = t.group || '未分组';
+        var gRaw = t.group || '';
+        var g = gRaw || '未分组';
         if (!groups[g]) groups[g] = [];
         groups[g].push(t);
       });
@@ -1040,8 +1049,8 @@
       Object.keys(groups).sort().forEach(function (g) {
         var items = groups[g];
         var groupChecked = items.every(function (t) { return disabledSet[t.name]; });
-        html += '<div class="al-tool-group" data-group="' + esc(g) + '">' +
-          '<div class="al-tool-group-title"><label class="al-tool-checkbox"><input type="checkbox" class="al-tool-group-toggle"' + (groupChecked ? ' checked' : '') + '> <span>' + esc(g) + '</span></label></div>' +
+        html += '<div class="al-tool-group" data-group="' + esc(g) + '" data-group-label="' + esc(alToolGroupLabel(g)) + '">' +
+          '<div class="al-tool-group-title"><label class="al-tool-checkbox"><input type="checkbox" class="al-tool-group-toggle"' + (groupChecked ? ' checked' : '') + '> <span>' + esc(alToolGroupLabel(g)) + '</span></label></div>' +
           '<div class="al-tool-items">';
         items.forEach(function (t) {
           var checked = !!disabledSet[t.name];
@@ -1072,15 +1081,19 @@
       });
       m._workConfigRendered = true;
     }
-    alLoadTools().then(render).catch(function () { listEl.innerHTML = '<div class="al-tools-empty">加载工具清单失败</div>'; });
+    alLoadTools().then(render).catch(function (e) {
+      listEl.innerHTML = '<div class="al-tools-empty">加载工具清单失败' + (e && e.message ? '：' + e.message : '') + '</div>';
+    });
     // 搜索过滤。
     if (searchEl) {
       searchEl.addEventListener('input', function () {
         var kw = (searchEl.value || '').trim().toLowerCase();
         listEl.querySelectorAll('.al-tool-item').forEach(function (el) {
           var name = (el.querySelector('.al-tool-name').textContent || '').toLowerCase();
-          var group = (el.closest('.al-tool-group').getAttribute('data-group') || '').toLowerCase();
-          el.style.display = (!kw || name.indexOf(kw) !== -1 || group.indexOf(kw) !== -1) ? '' : 'none';
+          var groupEl = el.closest('.al-tool-group');
+          var group = (groupEl.getAttribute('data-group') || '').toLowerCase();
+          var groupLabel = (groupEl.getAttribute('data-group-label') || '').toLowerCase();
+          el.style.display = (!kw || name.indexOf(kw) !== -1 || group.indexOf(kw) !== -1 || groupLabel.indexOf(kw) !== -1) ? '' : 'none';
         });
       });
     }

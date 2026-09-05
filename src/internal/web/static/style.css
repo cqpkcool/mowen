@@ -4241,6 +4241,8 @@ input[type="number"] { -moz-appearance: textfield; }
 .rf-node-modal .modal-box { width: min(980px, 94vw); height: min(84vh, 820px); }
 .rf-node-modal .modal-body.wm-two-col { max-height: none; overflow: hidden; }
 .rf-node-modal .wm-cats, .rf-node-modal .wm-form { max-height: none; }
+/* Agent Loop 节点编辑弹窗：让 Tab 内容区占满剩余高度并独立滚动，避免长表单被截断 */
+.rf-node-modal .modal-body { display: flex; flex-direction: column; max-height: calc(min(84vh, 820px) - 130px); overflow: hidden; }
 /* 节点表单：两/三列紧凑栅格（模型表单、运行参数等） */
 .rf-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .rf-grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
@@ -4277,16 +4279,16 @@ input[type="number"] { -moz-appearance: textfield; }
 .al-hint { font-size: 11px; color: var(--text-dim); margin-top: 4px; line-height: 1.5; }
 
 /* Agent Loop 参数 Tab：禁用工具复选框 UI */
-.al-tools-list { display: flex; flex-direction: column; gap: 10px; max-height: 360px; overflow-y: auto; padding-right: 4px; }
+.al-tools-list { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; padding-right: 4px; }
 .al-tools-loading, .al-tools-empty { font-size: 12px; color: var(--text-dim); padding: 8px 0; }
-.al-tool-group { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.al-tool-group { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; flex-shrink: 0; }
 .al-tool-group-title { background: var(--panel-2); padding: 8px 10px; font-weight: 600; font-size: 12px; color: var(--text-strong); }
 .al-tool-group-title .al-tool-checkbox { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .al-tool-items { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 8px 10px; }
-.al-tool-item { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 4px; cursor: pointer; font-size: 12px; color: var(--text); overflow: hidden; }
+.al-tool-item { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 5px 6px; border-radius: 4px; cursor: pointer; font-size: 12px; line-height: 1.4; color: var(--text); overflow: hidden; }
 .al-tool-item:hover { background: var(--bg-2); }
 .al-tool-item input { flex: none; }
-.al-tool-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.al-tool-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 @media (max-width: 520px) {
   .al-tool-items { grid-template-columns: 1fr; }
 }
