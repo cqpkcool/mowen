@@ -979,7 +979,12 @@
     if (min !== undefined && min !== null) attrs += ' min="' + min + '"';
     if (step !== undefined && step !== null) attrs += ' step="' + step + '"';
     if (placeholder) attrs += ' placeholder="' + esc(placeholder) + '"';
-    return '<div class="form-group"><label>' + esc(label) + '</label><input id="' + id + '"' + attrs + ' value="' + esc(val !== undefined && val !== null ? val : '') + '"></div>';
+    var inputHtml = '<input id="' + id + '"' + attrs + ' value="' + esc(val !== undefined && val !== null ? val : '') + '">';
+    var btnsHtml = '<div class="al-number-btns">' +
+      '<button type="button" class="al-number-btn al-number-up" data-target="' + id + '" data-dir="1" tabindex="-1">&#9650;</button>' +
+      '<button type="button" class="al-number-btn al-number-down" data-target="' + id + '" data-dir="-1" tabindex="-1">&#9660;</button>' +
+      '</div>';
+    return '<div class="form-group"><label>' + esc(label) + '</label><div class="al-number-wrap">' + inputHtml + btnsHtml + '</div></div>';
   }
   function alSelectField(id, label, options, current, placeholder) {
     var html = '<div class="form-group"><label>' + esc(label) + '</label><select id="' + id + '" class="input">';
@@ -991,6 +996,29 @@
     });
     return html + '</select></div>';
   }
+  // 为 alNumberField 右侧自定义 ▲/▼ 按钮绑定步进事件。
+  function alBindNumberSteppers(m) {
+    if (!m.body) return;
+    m.body.addEventListener('click', function (e) {
+      var btn = e.target.closest('.al-number-btn'); if (!btn) return;
+      e.preventDefault();
+      var targetId = btn.getAttribute('data-target'); if (!targetId) return;
+      var input = m.body.querySelector('#' + targetId); if (!input) return;
+      var dir = parseInt(btn.getAttribute('data-dir') || '1', 10) || 1;
+      var step = parseFloat(input.step || '1') || 1;
+      var min = input.min !== '' ? parseFloat(input.min) : NaN;
+      var max = input.max !== '' ? parseFloat(input.max) : NaN;
+      var val = input.value === '' ? NaN : parseFloat(input.value);
+      if (isNaN(val)) val = isNaN(min) ? 0 : min;
+      var next = Math.round((val + dir * step) * 1e6) / 1e6;
+      if (!isNaN(min) && next < min) next = min;
+      if (!isNaN(max) && next > max) next = max;
+      input.value = next;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
   function alFillProviderSelect(m, id, current) {
     var sel = m.body.querySelector('#' + id); if (!sel) return;
     function fill(kinds) {
@@ -1396,6 +1424,7 @@
     var m = alMakeModal(editing ? '编辑节点' : '新建节点', body, '保存');
     m.overlay.classList.add('rf-node-modal');
     alBindTabs(m);
+    alBindNumberSteppers(m);
     alBindBranchCond(m, allNodes);
     m._workConfigOriginal = workCfgObj;
     alBindWorkConfig(m, workCfgObj, 'param', null);
