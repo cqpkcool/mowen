@@ -1109,14 +1109,20 @@
     if (prefix === 'skill') hint = '勾选表示在当前节点运行时禁用该技能；未勾选则继承 worker 配置。';
     else if (prefix === 'mcp') hint = '勾选表示在当前节点运行时禁用该 MCP 工具；未勾选则继承 worker 配置。';
     else hint = '勾选表示在当前节点运行时禁用该工具；未勾选则继承 worker 配置。';
+    var raw = prefix === 'param' ?
+      '<div class="al-section-title" style="margin-top:12px">其它运行参数</div>' +
+      '<div class="al-hint">可在此补充 tools/skills/mcp 之外的高级运行参数；上方三个 Tab 的勾选状态会覆盖对应 disabled 列表。</div>' +
+      alTextareaField('alWorkConfigRaw', 'workConfig JSON', '', 6) : '';
     return '<div class="form-group"><label>' + searchLabel + '</label><input type="text" id="alWorkToolsSearch_' + prefix + '" class="input" placeholder="输入名称 / 说明过滤…"></div>' +
       '<div class="al-hint">' + hint + '</div>' +
-      '<div id="alWorkToolsList_' + prefix + '" class="al-tools-list"><div class="al-tools-loading">加载工具清单…</div></div>';
+      '<div id="alWorkToolsList_' + prefix + '" class="al-tools-list"><div class="al-tools-loading">加载工具清单…</div></div>' +
+      raw;
   }
   function alBindWorkConfig(m, obj, prefix, scope) {
     var disabledSet = {};
-    var toolsObj = (obj || {}).tools || {};
-    (Array.isArray(toolsObj.disabled) ? toolsObj.disabled : []).forEach(function (n) { if (n) disabledSet[n] = true; });
+    var cfgKey = scope === 'skill' ? 'skills' : scope === 'mcp' ? 'mcp' : 'tools';
+    var sectionObj = ((obj || {})[cfgKey]) || {};
+    (Array.isArray(sectionObj.disabled) ? sectionObj.disabled : []).forEach(function (n) { if (n) disabledSet[n] = true; });
     var listEl = m.body.querySelector('#alWorkToolsList_' + prefix);
     var searchEl = m.body.querySelector('#alWorkToolsSearch_' + prefix);
     function render(tools) {
@@ -1235,21 +1241,47 @@
     }
   }
   function alReadWorkConfig(m) {
+    // 以「其它运行参数」JSON 为基座，再用三个 Tab 的勾选状态覆盖 tools/skills/mcp.disabled。
+    var rawObj = {};
+    var rawEl = m.body.querySelector('#alWorkConfigRaw');
+    if (rawEl) {
+      try {
+        var v = (rawEl.value || '').trim();
+        rawObj = v ? JSON.parse(v) : {};
+      } catch (e) {
+        rawObj = {};
+      }
+    }
+    if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) rawObj = {};
+
     // 若工具清单尚未渲染完成，保留原配置避免被覆盖。
     if (!m._workConfigRendered) {
-      var orig = (m._workConfigOriginal && m._workConfigOriginal.tools) || {};
-      if (Array.isArray(orig.disabled) && orig.disabled.length) return { tools: { disabled: orig.disabled.slice() } };
-      return {};
+      var orig = m._workConfigOriginal || {};
+      ['tools', 'skills', 'mcp'].forEach(function (k) {
+        if (orig[k] && Array.isArray(orig[k].disabled) && orig[k].disabled.length) rawObj[k] = { disabled: orig[k].disabled.slice() };
+      });
+      if (!Object.keys(rawObj).length) return {};
+      return rawObj;
     }
-    var list = [];
+
     ['param', 'skill', 'mcp'].forEach(function (p) {
+      var key = p === 'param' ? 'tools' : p === 'skill' ? 'skills' : 'mcp';
+      var list = [];
       m.body.querySelectorAll('#alWorkToolsList_' + p + ' .al-tool-checkbox-input:checked').forEach(function (cb) {
         var name = cb.getAttribute('data-tool-name') || cb.value;
         if (name) list.push(name);
       });
+      if (list.length) {
+        rawObj[key] = { disabled: list };
+      } else if (rawObj[key]) {
+        // 没有勾选时移除 disabled 列表，但保留该 key 的其它子参数。
+        if (rawObj[key].disabled !== undefined) delete rawObj[key].disabled;
+        if (!Object.keys(rawObj[key]).length) delete rawObj[key];
+      }
     });
-    if (!list.length) return {};
-    return { tools: { disabled: list } };
+
+    if (!Object.keys(rawObj).length) return {};
+    return rawObj;
   }
 
   // 分支条件结构化表单：default + 规则列表。
@@ -1444,6 +1476,8 @@
     alBindWorkConfig(m, workCfgObj, 'param', null);
     alBindWorkConfig(m, workCfgObj, 'skill', 'skill');
     alBindWorkConfig(m, workCfgObj, 'mcp', 'mcp');
+    var rawEl = m.body.querySelector('#alWorkConfigRaw');
+    if (rawEl) rawEl.value = jsTxt(workCfgObj);
     alFillProviderSelect(m, 'alWorkProvider', workModelObj.provider || '');
     alFillProviderSelect(m, 'alReflectProvider', reflectModelObj.provider || '');
 
