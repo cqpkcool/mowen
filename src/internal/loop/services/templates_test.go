@@ -198,4 +198,17 @@ func TestSeedCopiesWorkerConfig(t *testing.T) {
 	if planNode.WorkModelJSON != wc.ModelConfig {
 		t.Fatalf("plan-execute plan.WorkModelJSON=%q want %q (worker 模型应拷贝)", planNode.WorkModelJSON, wc.ModelConfig)
 	}
+
+	// 3) Apply 应把节点空 / 仅 "{}" 的 workConfig 视为未提供，仍拷贝 worker 配置。
+	//    修复：前端创建节点时若传入空对象，不应覆盖掉默认继承。
+	emptyNode := &loopdao.LoopNode{WorkConfigJSON: "{}"}
+	wc.Apply(emptyNode)
+	if emptyNode.WorkConfigJSON != wc.Config {
+		t.Fatalf("Apply 空 JSON workConfig 未继承 worker: got %q want %q", emptyNode.WorkConfigJSON, wc.Config)
+	}
+	nilNode := &loopdao.LoopNode{WorkConfigJSON: ""}
+	wc.Apply(nilNode)
+	if nilNode.WorkConfigJSON != wc.Config {
+		t.Fatalf("Apply 空串 workConfig 未继承 worker: got %q want %q", nilNode.WorkConfigJSON, wc.Config)
+	}
 }

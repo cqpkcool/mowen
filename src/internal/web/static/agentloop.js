@@ -1345,15 +1345,20 @@
   function alOpenNodeModal(preset, pos) {
     var editing = !!(preset && preset.id);
     var n = preset || {};
+    var w = (typeof S !== 'undefined' && S && S.worker) ? S.worker : null;
+    var workerConfig = (w && (w.config || w.worker_config)) || {};
     if (!editing) {
       // 新建节点：自动从当前 worker 复制对应配置信息到节点。
-      // 干活配置（角色/系统提示词/工作模式/模型）直接继承；反思配置默认等于干活配置，需要不同审查员时再改。
-      var w = (typeof S !== 'undefined' && S && S.worker) ? S.worker : null;
+      // 干活配置（角色/系统提示词/工作模式/模型/工具配置）直接继承；反思配置默认等于干活配置，需要不同审查员时再改。
       if (w) {
         if (!n.workRole) n.workRole = w.role || '';
         if (!n.workSystemPrompt) n.workSystemPrompt = w.systemPrompt || '';
         if (!n.workMode) n.workMode = w.mode || '';
         if (!n.workModel) n.workModel = w.modelConfig || {};
+        if (!n.workConfig) n.workConfig = JSON.parse(JSON.stringify(workerConfig));
+        if (!n.workMemoryConfig) n.workMemoryConfig = w.memoryConfig || {};
+        if (!n.workUserMemory) n.workUserMemory = w.userMemory || w.user_memory || '';
+        if (!n.workClientConfig) n.workClientConfig = w.clientConfig || w.client_config || '';
         if (!n.reflectRole) n.reflectRole = w.role || '';
         if (!n.reflectPrompt) n.reflectPrompt = w.systemPrompt || '';
         if (!n.reflectModel) n.reflectModel = w.modelConfig || {};
@@ -1362,7 +1367,11 @@
     var type = n.type || 'model';
     var workModelObj = alSafeObj(n.workModel);
     var workMemObj = alSafeObj(n.workMemoryConfig);
+    // 节点自身未配置运行参数时，回退到 worker 配置，确保编辑弹窗始终能看到继承状态。
     var workCfgObj = alSafeObj(n.workConfig);
+    if (workCfgObj && !Object.keys(workCfgObj).length && workerConfig && Object.keys(workerConfig).length) {
+      workCfgObj = JSON.parse(JSON.stringify(workerConfig));
+    }
     var reflectModelObj = alSafeObj(n.reflectModel);
     var branchCondObj = alSafeObj(n.branchCond);
     var allNodes = (_alLoop && _alLoop.nodes) || [];
@@ -1391,7 +1400,7 @@
       alTextareaField('alWorkClientConfig', '客户配置覆写', n.workClientConfig || '', 2);
 
     var paramTab =
-      '<div class="al-section-title">运行参数</div>' +
+      '<div class="al-section-title">工具配置</div>' +
       alWorkConfigFields('param', null);
 
     var skillTab =
@@ -1418,7 +1427,7 @@
       { id: 'role', label: '角色', html: roleTab },
       { id: 'model', label: '模型', html: modelTab },
       { id: 'memory', label: '记忆', html: memoryTab },
-      { id: 'param', label: '参数', html: paramTab },
+      { id: 'param', label: '工具', html: paramTab },
       { id: 'skill', label: '技能', html: skillTab },
       { id: 'mcp', label: 'MCP', html: mcpTab },
       { id: 'reflect', label: '反思', html: reflectTab },

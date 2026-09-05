@@ -93,7 +93,7 @@ func (wc WorkerConfig) Apply(n *LoopNode) {
 	if n.WorkMemoryConfigJSON == "" {
 		n.WorkMemoryConfigJSON = wc.MemoryConfig
 	}
-	if n.WorkConfigJSON == "" && !emptyJSONStr(wc.Config) {
+	if emptyJSONStr(n.WorkConfigJSON) && !emptyJSONStr(wc.Config) {
 		n.WorkConfigJSON = wc.Config
 	}
 	if n.WorkUserMemory == "" {
