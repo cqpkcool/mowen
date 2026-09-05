@@ -67,6 +67,10 @@ type WorkerConfig struct {
 	Config        string // JSON 对象字符串（worker 级运行参数覆盖，如 tools/skills/mcp.disabled）
 	UserMemory    string
 	ClientConfig  string
+	// 反思配置默认等于 worker 的干活配置（节点换角色/模型再审时再覆写）。
+	ReflectRole   string
+	ReflectPrompt string
+	ReflectModel  string // JSON 对象字符串
 }
 
 // Apply 把 worker 配置复制到节点的「干活配置」字段。
@@ -97,6 +101,16 @@ func (wc WorkerConfig) Apply(n *LoopNode) {
 	}
 	if n.WorkClientConfig == "" {
 		n.WorkClientConfig = wc.ClientConfig
+	}
+	// 反思配置默认继承 worker 的干活配置（角色/提示词/模型），节点可覆写。
+	if n.ReflectRole == "" {
+		n.ReflectRole = wc.ReflectRole
+	}
+	if n.ReflectPrompt == "" {
+		n.ReflectPrompt = wc.ReflectPrompt
+	}
+	if n.ReflectModelJSON == "" && !emptyJSONStr(wc.ReflectModel) {
+		n.ReflectModelJSON = wc.ReflectModel
 	}
 }
 

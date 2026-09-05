@@ -1346,12 +1346,17 @@
     var editing = !!(preset && preset.id);
     var n = preset || {};
     if (!editing) {
-      // 新建节点：自动从当前 worker 复制对应配置信息到节点（角色/系统提示词/工作模式）。
+      // 新建节点：自动从当前 worker 复制对应配置信息到节点。
+      // 干活配置（角色/系统提示词/工作模式/模型）直接继承；反思配置默认等于干活配置，需要不同审查员时再改。
       var w = (typeof S !== 'undefined' && S && S.worker) ? S.worker : null;
       if (w) {
         if (!n.workRole) n.workRole = w.role || '';
         if (!n.workSystemPrompt) n.workSystemPrompt = w.systemPrompt || '';
         if (!n.workMode) n.workMode = w.mode || '';
+        if (!n.workModel) n.workModel = w.modelConfig || {};
+        if (!n.reflectRole) n.reflectRole = w.role || '';
+        if (!n.reflectPrompt) n.reflectPrompt = w.systemPrompt || '';
+        if (!n.reflectModel) n.reflectModel = w.modelConfig || {};
       }
     }
     var type = n.type || 'model';

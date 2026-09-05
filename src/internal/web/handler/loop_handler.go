@@ -532,6 +532,10 @@ func (h *AgentLoopHandler) workerConfigOf(wid string) loopdao.WorkerConfig {
 		Config:       w.Config,
 		UserMemory:   w.UserMemory,
 		ClientConfig: w.ClientConfig,
+		// 反思配置默认等于 worker 自身的干活配置；节点可在弹窗里覆写。
+		ReflectRole:   w.Role,
+		ReflectPrompt: w.SystemPrompt,
+		ReflectModel:  w.ModelConfig,
 	}
 }
 
