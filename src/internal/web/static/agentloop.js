@@ -1068,22 +1068,26 @@
     var descBox = '<div class="rf-node-desc" id="alNodeDesc"></div>';
     var commonTab = typeSel + descBox + cmField('alNodeTask', '任务说明(taskDesc)', n.taskDesc || '');
 
-    var modelTab =
+    var roleTab =
       '<div class="al-section-title">角色与提示词</div>' +
       cmField('alWorkRole', '角色覆写(workRole)', n.workRole || '') +
       '<div class="form-group"><label>系统提示词覆写(workSystemPrompt)</label><textarea id="alWorkSystemPrompt" class="input" rows="2">' + esc(n.workSystemPrompt || '') + '</textarea></div>' +
-      cmField('alWorkMode', '工作模式(workMode)', n.workMode || '') +
+      cmField('alWorkMode', '工作模式(workMode)', n.workMode || '');
+
+    var modelTab =
       '<div class="al-section-title">模型调用配置</div>' +
       alModelConfigFields('alWork', workModelObj, !!(workModelObj && workModelObj.apiKeySet));
 
     var memoryTab =
       '<div class="al-section-title">记忆配置</div>' +
       alMemoryConfigFields(workMemObj) +
-      '<div class="al-section-title">运行参数</div>' +
-      alWorkConfigFields(workCfgObj) +
       '<div class="al-section-title">文本覆写</div>' +
       cmField('alWorkUserMemory', '用户记忆覆写', n.workUserMemory || '') +
       cmField('alWorkClientConfig', '客户配置覆写', n.workClientConfig || '');
+
+    var paramTab =
+      '<div class="al-section-title">运行参数</div>' +
+      alWorkConfigFields(workCfgObj);
 
     var reflectTab =
       cmField('alPassScore', '通过分数线(0-100)', n.passScore || 0, 'number') +
@@ -1098,8 +1102,10 @@
 
     var tabs = [
       { id: 'basic', label: '基础', html: commonTab, active: true },
+      { id: 'role', label: '角色', html: roleTab },
       { id: 'model', label: '模型', html: modelTab },
-      { id: 'memory', label: '记忆/参数', html: memoryTab },
+      { id: 'memory', label: '记忆', html: memoryTab },
+      { id: 'param', label: '参数', html: paramTab },
       { id: 'reflect', label: '反思', html: reflectTab },
       { id: 'branch', label: '分支', html: branchTab }
     ];
@@ -1114,7 +1120,7 @@
       var t = m.body.querySelector('#alNodeType').value;
       m.body.querySelector('#alNodeDesc').textContent = nodeDesc(t);
       var show = { basic: true };
-      if (t === 'model' || t === 'tools') { show.model = true; show.memory = true; }
+      if (t === 'model' || t === 'tools') { show.role = true; show.model = true; show.memory = true; show.param = true; }
       if (t === 'judge' || t === 'validate') { show.reflect = true; }
       if (t === 'branch') { show.branch = true; }
       m.body.querySelectorAll('.al-tab').forEach(function (tab) {

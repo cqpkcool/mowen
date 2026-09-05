@@ -4257,7 +4257,7 @@ input[type="number"] { -moz-appearance: textfield; }
 
 /* Agent Loop 节点编辑弹窗：Tab 分类配置 */
 .al-tabs { display: flex; flex-direction: column; height: 100%; }
-.al-tab-bar { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: -4px -14px 12px; padding: 0 14px; flex-shrink: 0; }
+.al-tab-bar { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--border); margin: -4px -14px 12px; padding: 0 14px; flex-shrink: 0; }
 .al-tab { padding: 8px 14px; font-size: 13px; color: var(--text-dim); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; user-select: none; transition: color .12s, border-color .12s; }
 .al-tab:hover { color: var(--text); }
 .al-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
