@@ -1098,20 +1098,20 @@
     return { window: windowSize };
   }
 
-  // 运行参数结构化表单（当前仅暴露 tools.disabled）：用工具清单复选框 UI 配置。
+  // 运行参数结构化表单：用工具清单复选框 UI 配置，勾选语义与 worker 能力面板一致（勾选=启用/继承 worker，取消勾选=节点禁用）。
   // prefix 区分不同 Tab（param/skill/mcp），scope 决定工具分组过滤：
-  //   null    -> 除「技能」「MCP」外的全部分组（参数 Tab）
+  //   null    -> 除「技能」「MCP」外的全部分组（工具 Tab）
   //   'skill' -> 仅技能分组
   //   'mcp'   -> 仅 MCP 分组
   function alWorkConfigFields(prefix, scope) {
     var searchLabel = prefix === 'skill' ? '搜索技能' : prefix === 'mcp' ? '搜索 MCP 工具' : '搜索工具';
     var hint;
-    if (prefix === 'skill') hint = '勾选表示在当前节点运行时禁用该技能；未勾选则继承 worker 配置。';
-    else if (prefix === 'mcp') hint = '勾选表示在当前节点运行时禁用该 MCP 工具；未勾选则继承 worker 配置。';
-    else hint = '勾选表示在当前节点运行时禁用该工具；未勾选则继承 worker 配置。';
+    if (prefix === 'skill') hint = '勾选=启用该技能（继承 worker）；取消勾选=在当前节点禁用该技能。';
+    else if (prefix === 'mcp') hint = '勾选=启用该 MCP 工具（继承 worker）；取消勾选=在当前节点禁用该 MCP 工具。';
+    else hint = '勾选=启用该工具（继承 worker）；取消勾选=在当前节点禁用该工具。';
     var raw = prefix === 'param' ?
       '<div class="al-section-title" style="margin-top:12px">其它运行参数</div>' +
-      '<div class="al-hint">可在此补充 tools/skills/mcp 之外的高级运行参数；上方三个 Tab 的勾选状态会覆盖对应 disabled 列表。</div>' +
+      '<div class="al-hint">可在此补充 tools/skills/mcp 之外的高级运行参数；上方三个 Tab 的取消勾选项会覆盖对应 disabled 列表。</div>' +
       alTextareaField('alWorkConfigRaw', 'workConfig JSON', '', 6) : '';
     return '<div class="form-group"><label>' + searchLabel + '</label><input type="text" id="alWorkToolsSearch_' + prefix + '" class="input" placeholder="输入名称 / 说明过滤…"></div>' +
       '<div class="al-hint">' + hint + '</div>' +
@@ -1149,7 +1149,7 @@
       var html = '';
       Object.keys(groups).sort(function (a, b) { return alToolGroupOrder(a) - alToolGroupOrder(b); }).forEach(function (g) {
         var items = groups[g];
-        var groupChecked = items.every(function (t) { return disabledSet[t.name]; });
+        var groupChecked = items.every(function (t) { return !disabledSet[t.name]; });
         html += '<div class="al-tool-group" data-group="' + esc(g) + '" data-group-label="' + esc(alToolGroupLabel(g)) + '" data-collapsed="0" data-user-collapsed="0">' +
           '<div class="al-tool-group-title" title="点击折叠/展开该分类">' +
             '<span class="al-tool-group-toggle-icon">▾</span>' +
@@ -1159,7 +1159,7 @@
           '</div>' +
           '<div class="al-tool-items">';
         items.forEach(function (t) {
-          var checked = !!disabledSet[t.name];
+          var checked = !disabledSet[t.name];
           html += '<label class="al-tool-item" title="' + esc(t.description || '') + '">' +
             '<input type="checkbox" class="al-tool-checkbox-input" value="' + esc(t.name) + '"' + (checked ? ' checked' : '') + ' data-tool-name="' + esc(t.name) + '">' +
             '<div class="al-tool-info">' +
@@ -1266,15 +1266,17 @@
 
     ['param', 'skill', 'mcp'].forEach(function (p) {
       var key = p === 'param' ? 'tools' : p === 'skill' ? 'skills' : 'mcp';
-      var list = [];
-      m.body.querySelectorAll('#alWorkToolsList_' + p + ' .al-tool-checkbox-input:checked').forEach(function (cb) {
+      var unchecked = [];
+      m.body.querySelectorAll('#alWorkToolsList_' + p + ' .al-tool-checkbox-input').forEach(function (cb) {
+        if (cb.checked) return;
         var name = cb.getAttribute('data-tool-name') || cb.value;
-        if (name) list.push(name);
+        if (name) unchecked.push(name);
       });
-      if (list.length) {
-        rawObj[key] = { disabled: list };
+      if (unchecked.length) {
+        rawObj[key] = rawObj[key] || {};
+        rawObj[key].disabled = unchecked;
       } else if (rawObj[key]) {
-        // 没有勾选时移除 disabled 列表，但保留该 key 的其它子参数。
+        // 全部勾选时移除 disabled 列表，但保留该 key 的其它子参数。
         if (rawObj[key].disabled !== undefined) delete rawObj[key].disabled;
         if (!Object.keys(rawObj[key]).length) delete rawObj[key];
       }
@@ -1378,7 +1380,7 @@
     var editing = !!(preset && preset.id);
     var n = preset || {};
     var w = (typeof S !== 'undefined' && S && S.worker) ? S.worker : null;
-    var workerConfig = (w && (w.config || w.worker_config)) || {};
+    var workerConfig = alSafeObj((w && (w.config || w.worker_config)) || {});
     if (!editing) {
       // 新建节点：自动从当前 worker 复制对应配置信息到节点。
       // 干活配置（角色/系统提示词/工作模式/模型/工具配置）直接继承；反思配置默认等于干活配置，需要不同审查员时再改。
