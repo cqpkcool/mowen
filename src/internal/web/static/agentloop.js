@@ -422,9 +422,9 @@
         var dx = p2.x - p1.x, dy = p2.y - p1.y;
         var len = Math.sqrt(dx * dx + dy * dy) || 1;
         var ux = dx / len, uy = dy / len;
-        // 终点退让：节点边缘回退 10px，让出 14px 端口圆点，箭头画在圆点之外清晰可见
-        // （不用 SVG marker：marker 定位在路径终点=端口圆点圆心，会被完全遮挡）
-        var ex = p2.x - ux * 10, ey = p2.y - uy * 10;
+        // 终点退让：线条停在节点边缘前 18px，留出一段开放空间画显式箭头，
+        // 避免箭头被节点卡片覆盖（节点 div 在 SVG 之后 append，会盖住 SVG）。
+        var ex = p2.x - ux * 18, ey = p2.y - uy * 18;
         var d = edgePath(p1.x, p1.y, ex, ey);
         // 每个边作为一个 group：便于统一处理 hover/选中态，且避免兄弟选择器误命中其它边。
         var group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
@@ -445,11 +445,12 @@
         p.setAttribute('class', 'rf-cv-edge');
         p.setAttribute('data-eid', e.id);
         group.appendChild(p);
-        // 显式三角箭头：沿连线方向，尖端指向目标节点（颜色跟随连线选中态）
+        // 显式三角箭头：尖端抵达目标节点边缘前 2px，基部在线条终点，
+        // 整体 arrow 长度 16px、宽度 14px，完全暴露在两节点之间的空隙中。
         if (len > 40) {
-          var tipX = ex + ux * 3, tipY = ey + uy * 3;
-          var bx = tipX - ux * 11, by = tipY - uy * 11;
-          var px = -uy, py = ux, half = 4.5;
+          var tipX = p2.x - ux * 2, tipY = p2.y - uy * 2;
+          var bx = ex, by = ey;
+          var px = -uy, py = ux, half = 7;
           var arrow = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
           arrow.setAttribute('points',
             tipX + ',' + tipY + ' '

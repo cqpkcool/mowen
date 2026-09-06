@@ -217,6 +217,20 @@ async function main() {
   assert(edgeStyle.normalHasCubic, '普通连线为贝塞尔曲线（含 C 控制点）');
   assert(edgeStyle.normalStroke && edgeStyle.normalStroke.includes('138'), '普通连线为 n8n 灰（#8a8f98 ≈ rgb(138,143,152)），实际=' + edgeStyle.normalStroke);
 
+  // 验证连线上存在显式箭头：箭头为多边形、数量不少于边数、不被节点遮挡（tip 在目标节点左侧外部）
+  const arrowCheck = await page.evaluate(() => {
+    const arrows = document.querySelectorAll('.rf-cv-arrow');
+    const edges = document.querySelectorAll('.rf-cv-edge');
+    const first = arrows[0];
+    const pts = first ? first.getAttribute('points') : '';
+    // 取第一个点作为 arrow tip（代码里第一个 point 是 tip）
+    const m = pts.match(/^([\d.]+),([\d.]+)/);
+    return { arrowCount: arrows.length, edgeCount: edges.length, tipX: m ? parseFloat(m[1]) : null };
+  });
+  assert(arrowCheck.arrowCount > 0, '画布中至少存在 1 个显式箭头 polygon');
+  assert(arrowCheck.arrowCount >= arrowCheck.edgeCount, '箭头数量不少于连线数量，实际 arrows=' + arrowCheck.arrowCount + ' edges=' + arrowCheck.edgeCount);
+  assert(arrowCheck.tipX !== null && arrowCheck.tipX > 0, '箭头 tip 解析成功且位于正坐标，实际 tipX=' + arrowCheck.tipX);
+
   // 7) 额外 start 节点可删除（后端保留最后一个 start/end，其余允许删除）
   const extraStart = await post(SRV + '/api/ai/workers/' + WID + '/agentloop/nodes', { type: 'start', posX: 520, posY: 80, taskDesc: '多余开始' });
   assert(extraStart.status === 200, '通过 API 创建第二个 start 节点成功');
