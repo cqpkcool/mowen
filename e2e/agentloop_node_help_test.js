@@ -302,10 +302,10 @@ async function main() {
   assert(tabVisible.skill !== true, 'model 节点不显示「技能」Tab（使用 worker 技能配置）');
   assert(tabVisible.mcp !== true, 'model 节点不显示「MCP」Tab（使用 worker MCP 配置）');
   assert(tabVisible.params !== true, 'model 节点不显示「参数」Tab（使用 worker 运行参数）');
-  assert(tabVisible.reflect !== true, 'model 节点不显示「反思」Tab');
+  assert(tabVisible.judge !== true, 'model 节点不显示「判定」Tab');
   assert(tabVisible.branch !== true, 'model 节点不显示「分支」Tab');
 
-  // 切换到 judge 类型，验证判定节点只保留「反思」Tab（不调用主模型，没有主模型配置）
+  // 切换到 judge 类型，验证判定节点只保留「判定」Tab（统一使用 worker 模型与提示词，不再有独立审查模型配置）
   await page.evaluate(() => {
     const sel = document.querySelector('.rf-node-modal #alNodeType');
     sel.value = 'judge';
@@ -317,7 +317,7 @@ async function main() {
     tabs.forEach((t) => { map[t.getAttribute('data-tab')] = !t.classList.contains('hidden'); });
     return map;
   });
-  assert(judgeTabVisible.reflect === true, 'judge 节点显示「反思」Tab');
+  assert(judgeTabVisible.judge === true, 'judge 节点显示「判定」Tab');
   assert(judgeTabVisible.model !== true, 'judge 节点不显示「模型」Tab（不调用主模型）');
   assert(judgeTabVisible.role !== true, 'judge 节点不显示「角色」Tab');
   assert(judgeTabVisible.param !== true, 'judge 节点不显示「工具」Tab');
@@ -325,6 +325,30 @@ async function main() {
   assert(judgeTabVisible.mcp !== true, 'judge 节点不显示「MCP」Tab');
   assert(judgeTabVisible.params !== true, 'judge 节点不显示「参数」Tab');
   assert(judgeTabVisible.branch !== true, 'judge 节点不显示「分支」Tab');
+  assert(judgeTabVisible.reflect !== true, 'judge 节点不再有「反思」Tab（已并入「判定」）');
+
+  // 断言判定 Tab 内不再存在独立审查模型配置字段（角色 / 提示词 / 模型 provider）
+  const judgeNoReflectCfg = await page.evaluate(() => {
+    const tab = document.querySelector('.rf-node-modal .al-tab-content[data-tab-panel="judge"]');
+    if (!tab) return { found: false, hasReflectRole: false, hasReflectPrompt: false, hasReflectModel: false };
+    const html = tab.innerHTML;
+    return {
+      found: true,
+      hasPassScore: !!tab.querySelector('#alPassScore'),
+      hasEnableReflect: !!tab.querySelector('#alEnableReflect'),
+      hasReflectRole: /alReflectRole/.test(html),
+      hasReflectPrompt: /alReflectPrompt/.test(html),
+      hasReflectModel: /alReflectProvider|alReflectModel/.test(html),
+      hintWorkerModel: /worker/i.test(html) && /模型/.test(html),
+    };
+  });
+  assert(judgeNoReflectCfg.found, 'judge 节点的「判定」Tab 面板存在');
+  assert(judgeNoReflectCfg.hasPassScore, '判定 Tab 含「通过分数线」字段 #alPassScore');
+  assert(judgeNoReflectCfg.hasEnableReflect, '判定 Tab 含「启用二次校验」开关 #alEnableReflect');
+  assert(!judgeNoReflectCfg.hasReflectRole, '判定 Tab 不再含独立「反思角色」字段');
+  assert(!judgeNoReflectCfg.hasReflectPrompt, '判定 Tab 不再含独立「反思提示词」字段');
+  assert(!judgeNoReflectCfg.hasReflectModel, '判定 Tab 不再含独立「审查模型 provider」字段');
+  assert(judgeNoReflectCfg.hintWorkerModel, '判定 Tab 提示统一使用 worker 模型与提示词');
   const judgeShot = path.join(REPO, 'tmp', 'node_help_e2e_judge.png');
   await page.screenshot({ path: judgeShot, fullPage: false });
   console.log('  截图(judge): ' + judgeShot);

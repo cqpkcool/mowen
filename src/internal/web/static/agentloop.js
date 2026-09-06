@@ -95,7 +95,7 @@
       code: 'src/internal/loop/nodes/judge.go → JudgeExecutor.Execute / runEval；判定词构造 judgePrompt(last)',
       inject: '回灌上游数据：读取上一节点写到 lastOutput 的产出文本，作为被评审对象。',
       produce: '产出：解析模型返回的判定词得到 Judgment{pass,score,issues}，应用节点通过阈值 passScore（>0 时分数不达标强行判不通过），写入 lastJudge 与 NodeRun.JudgeJSON；并把 lastOutput 透传。',
-      request: '组织请求：新建 eval LoopSession（eval-{runId}-{nodeId}），先 NodeReflectOverride 注入本判定节点的 反思提示词 / 反思模型，再向该会话 ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用。注意：判定节点不读取「模型」Tab 的主模型配置，审查模型请在「反思」Tab 配置。'
+      request: '组织请求：新建 eval LoopSession（eval-{runId}-{nodeId}）向该会话 ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用。判定阶段统一使用 worker 的模型与提示词（节点不再单独配置审查模型）；worker 基线含反思提示词 / 模型时一并随 NodeReflectOverride 注入。'
     },
     branch: {
       func: 'BranchExecutor.Execute(ctx)：控制流路由节点，自身不执行计算。把上一节点输出原样透传，真正的选边逻辑由引擎 runGraph 依据 branchCondJSON 完成。',
@@ -109,7 +109,7 @@
       code: 'src/internal/loop/nodes/validate.go → ValidateExecutor.Execute；判定复用 judge.go → runEval',
       inject: '回灌上游数据：同 judge，读取上一节点的 lastOutput 作为被校验对象。',
       produce: '产出：同 judge，写入 lastJudge / NodeRun.JudgeJSON，并把 lastOutput 透传；其 pass 结果供 branch 的 judge/fail 规则路由。',
-      request: '组织请求：与 judge 完全一致——独立 eval 会话 + NodeReflectOverride + ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用。不读取「模型」Tab 主模型配置，审查模型请在「反思」Tab 配置。'
+      request: '组织请求：与 judge 完全一致——独立 eval 会话 + ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用，判定阶段统一使用 worker 模型，节点不再单独配置审查模型。'
     },
     end: {
       func: 'EndExecutor.Execute(ctx)：循环出口节点。把上一节点（通常是 model 或 tools）的输出作为最终答案并停止 loop。',
@@ -675,8 +675,7 @@
           var payload = {
             type: n.type, taskDesc: n.taskDesc || '', posX: (n.posX || 0) + 40, posY: (n.posY || 0) + 40,
             workRole: n.workRole || '', workSystemPrompt: n.workSystemPrompt || '', workMode: n.workMode || '',
-            passScore: n.passScore || 0, branchCond: n.branchCond || '', enableReflect: !!n.enableReflect,
-            reflectRole: n.reflectRole || '', reflectPrompt: n.reflectPrompt || ''
+            passScore: n.passScore || 0, branchCond: n.branchCond || '', enableReflect: !!n.enableReflect
           };
           return api('POST', alBase() + '/nodes', payload).then(function (cn) { idmap[n.id] = cn.id; });
         });
@@ -1587,19 +1586,14 @@
     var w = (typeof S !== 'undefined' && S && S.worker) ? S.worker : null;
     var workerConfig = alSafeObj((w && (w.config || w.worker_config)) || {});
     if (!editing) {
-      // 新建节点：自动从当前 worker 复制可覆写的字段。
-      // 模型/工具/技能/MCP/运行参数统一使用 worker 配置，不在节点级别独立配置；
-      // 仅保留系统提示词/工作模式作为可选覆写；反思配置默认等于 worker，需要不同审查员时再改。
+      // 新建节点：模型/工具/技能/MCP/运行参数、以及判定的审查模型统一继承 worker 配置；
+      // 仅保留系统提示词/工作模式作为可选覆写。
       if (w) {
         if (!n.workSystemPrompt) n.workSystemPrompt = w.systemPrompt || '';
         if (!n.workMode) n.workMode = w.mode || '';
-        if (!n.reflectRole) n.reflectRole = w.role || '';
-        if (!n.reflectPrompt) n.reflectPrompt = w.systemPrompt || '';
-        if (!n.reflectModel) n.reflectModel = w.modelConfig || {};
       }
     }
     var type = n.type || 'model';
-    var reflectModelObj = alSafeObj(n.reflectModel);
     var branchCondObj = alSafeObj(n.branchCond);
     var allNodes = (_alLoop && _alLoop.nodes) || [];
 
@@ -1614,14 +1608,12 @@
       alTextareaField('alWorkSystemPrompt', '系统提示词覆写(workSystemPrompt)', n.workSystemPrompt || '', 2) +
       alSelectField('alWorkMode', '工作模式(workMode)', AL_WORK_MODE_OPTIONS, n.workMode || '', '继承 worker 默认');
 
-    var reflectTab =
+    var judgeTab =
+      '<div class="al-section-title">判定阈值</div>' +
       alNumberField('alPassScore', '通过分数线(0-100)', n.passScore || 0, 0, 1) +
-      '<div class="form-group"><label class="switch"><input type="checkbox" id="alEnableReflect" ' + (n.enableReflect ? 'checked' : '') + '> 启用反思（换角色/模型再审）</label></div>' +
-      '<div class="al-section-title">反思角色与提示词</div>' +
-      cmField('alReflectRole', '反思角色(reflectRole)', n.reflectRole || '') +
-      alTextareaField('alReflectPrompt', '反思提示词(reflectPrompt)', n.reflectPrompt || '', 2) +
-      '<div class="al-section-title">反思模型配置</div>' +
-      alModelConfigFields('alReflect', reflectModelObj, !!(reflectModelObj && reflectModelObj.apiKeySet));
+      '<div class="al-hint">0 表示完全听模型判定；>0 时模型虽判通过但分数不达标仍判不通过，驱动分支回环重生成。</div>' +
+      '<div class="form-group"><label class="switch"><input type="checkbox" id="alEnableReflect" ' + (n.enableReflect ? 'checked' : '') + '> 启用二次校验（基于 worker 模型复核）</label></div>' +
+      '<div class="al-hint">判定与模型 / 工具节点一样统一使用 worker 的模型与提示词，节点不再单独配置审查模型；原「反思角色 / 反思提示词 / 反思模型」独立配置已移除。</div>';
 
     var branchTab = alBranchCondFields(branchCondObj, allNodes);
 
@@ -1639,7 +1631,7 @@
     var tabs = [
       { id: 'basic', label: '基础', html: commonTab, active: true },
       { id: 'role', label: '角色', html: roleTab },
-      { id: 'reflect', label: '反思', html: reflectTab },
+      { id: 'judge', label: '判定', html: judgeTab },
       { id: 'branch', label: '分支', html: branchTab },
       { id: 'help', label: '帮助', html: '<div id="alNodeHelp"></div>' },
       { id: 'test', label: '测试', html: testTab }
@@ -1651,7 +1643,6 @@
     alBindTabs(m);
     alBindNumberSteppers(m);
     alBindBranchCond(m, allNodes);
-    alFillProviderSelect(m, 'alReflectProvider', reflectModelObj.provider || '');
 
     function updateTabs() {
       var t = m.body.querySelector('#alNodeType').value;
@@ -1661,7 +1652,7 @@
       if (t === 'model' || t === 'tools') {
         show.role = true;
       } else if (t === 'judge' || t === 'validate') {
-        show.reflect = true;
+        show.judge = true;
       } else if (t === 'branch') {
         show.branch = true;
       }
@@ -1721,9 +1712,6 @@
         payload.passScore = parseInt(val(m, 'alPassScore'), 10) || 0;
         var enableReflectEl = m.body.querySelector('#alEnableReflect');
         payload.enableReflect = enableReflectEl ? enableReflectEl.checked : false;
-        payload.reflectRole = val(m, 'alReflectRole');
-        payload.reflectPrompt = val(m, 'alReflectPrompt');
-        payload.reflectModel = JSON.stringify(alReadModelConfig(m, 'alReflect'));
       } else if (t === 'branch') {
         payload.branchCond = JSON.stringify(alReadBranchCond(m));
       }
