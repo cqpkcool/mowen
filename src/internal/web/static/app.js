@@ -4635,6 +4635,7 @@
     return api('GET', url).then(function (list) { renderSessionTasks(list || []); return list || []; });
   }
   function renderSessionTasks(list) {
+    S.sessionTasks = list || [];
     var ul = $('#sessionTaskList');
     if (!ul) return;
     ul.innerHTML = '';
@@ -4718,24 +4719,38 @@
     });
   }
 
-  /** 删除单条会话任务（含关联 messages / chat_log）。 */
+  /** 删除单条会话任务（含关联 messages / chat_log），带确认框。 */
   function deleteSessionTask(t) {
     if (!t.id || !S.worker) return;
     confirmDialog('删除任务「' + (t.userText || t.id).slice(0, 30) + '」？\n将同时删除该任务的关联消息记录。').then(function (ok) {
       if (!ok) return;
-      fetch(API + '/' + S.worker.id + '/session-tasks/' + t.id, { method: 'DELETE' })
-        .then(function (r) { return r.json(); })
-        .then(function (j) {
-          if (j.ok !== false) {
-            toast('已删除（消息 ' + (j.data && j.data.messages || 0) + ' 条）', 'ok');
-            loadHistory().catch(function () {});
-            loadSessionTasks().catch(function () {});
-          } else {
-            toast(j.message || '删除失败', 'err');
-          }
-        })
-        .catch(function () { toast('删除失败', 'err'); });
+      deleteSessionTaskById(t.id, false);
     });
+  }
+
+  /** 实际删除任务。silent=true 时不弹 toast，用于发送前批量清理。 */
+  function deleteSessionTaskById(taskId, silent) {
+    if (!taskId || !S.worker) return Promise.resolve();
+    return fetch(API + '/' + S.worker.id + '/session-tasks/' + taskId, { method: 'DELETE' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j.ok !== false) {
+          if (!silent) toast('已删除（消息 ' + (j.data && j.data.messages || 0) + ' 条）', 'ok');
+          loadHistory().catch(function () {});
+          loadSessionTasks().catch(function () {});
+        } else {
+          if (!silent) toast(j.message || '删除失败', 'err');
+        }
+      })
+      .catch(function () { if (!silent) toast('删除失败', 'err'); });
+  }
+
+  /** 发送前：删除当前会话所有非运行中任务（与 tdel-btn 删除逻辑一致）。 */
+  function deleteNonRunningSessionTasks() {
+    if (!S.worker || !S.sessionId) return Promise.resolve();
+    var tasks = (S.sessionTasks || []).filter(function (t) { return t.id && t.status !== 'running'; });
+    if (!tasks.length) return Promise.resolve();
+    return Promise.all(tasks.map(function (t) { return deleteSessionTaskById(t.id, true); }));
   }
 
   // ---- 任务产物查看（内联展开/收起）----
@@ -5660,11 +5675,15 @@
     $('#fPreset').addEventListener('change', function () { applyPreset($('#fPreset').value); });
 
     // 单按钮二合一：忙且无文本 → 停止；其余 → 发送（生成中带文本则排队，等效原发送逻辑）
+    // 发送前会先删除当前会话所有非运行中任务，避免旧任务/旧消息干扰重发（需求：先调用 tdel-btn 删除逻辑再重新发送）。
     $('#btnSend').addEventListener('click', function () {
       var ta = $('#chatInput');
       var hasText = ta && (ta.value || '').trim().length > 0;
-      if (S.busy && !hasText) stopChat();
-      else send();
+      if (S.busy && !hasText) {
+        stopChat();
+      } else {
+        deleteNonRunningSessionTasks().then(send).catch(send);
+      }
     });
     $('#btnAttach').addEventListener('click', function () {
       var fi = $('#fileAttach');
