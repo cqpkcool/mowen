@@ -184,6 +184,7 @@ func main() {
 // runServe 默认服务模式：启动监听后阻塞驻留，收到 SIGINT / SIGTERM 时优雅关闭。
 func runServe(args []string) {
 	config := cfg.CreateFromArgs(args)
+	common.SetLogDir(config.RootDir()) // 运行日志镜像到 <rootDir>/log/server.log（与 stdout 并存）
 	a, err := build(config, config.DBPath(), portOf(args, config.Port()))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "启动失败:", err)
@@ -210,6 +211,7 @@ func runServe(args []string) {
 
 	a.server.Stop() // onStop 钩子内会关闭 WorkerHandler 任务线程池
 	a.cleanup()
+	common.CloseLog() // 释放 <rootDir>/log/server.log 文件句柄
 	fmt.Println("[server] 已停止")
 }
 
