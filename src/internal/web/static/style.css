@@ -689,13 +689,15 @@ body {
 
 .wx-empty { padding: 20px 12px; font-size: 12px; color: var(--text-dim, #777); text-align: center; }
 
-/* ============ worker配置弹窗（左侧分类导航 + 右侧面板，对齐参考项目） ============ */
+/* ============ worker配置弹窗：横向 tab + wide modal-box 样式 ============ */
 .worker-config-modal {
-  width: 50%; height: 80%;
-  max-width: 96vw; max-height: 90vh;
+  width: min(980px, 94vw);
+  height: min(84vh, 820px);
+  max-width: 96vw;
+  max-height: 90vh;
   background: var(--panel, #2b2b2b);
   border: 1px solid var(--contrast-border, #323232);
-  border-radius: 6px;
+  border-radius: 10px;
   box-shadow: 0 14px 44px rgba(0,0,0,.5);
   display: flex; flex-direction: column;
   overflow: hidden;
@@ -705,27 +707,66 @@ body {
 .worker-config-modal[hidden] { display: none !important; }
 
 .worker-config-header {
-  height: 36px; flex: 0 0 36px;
+  height: 44px; flex: 0 0 44px;
   display: flex; align-items: center;
-  padding: 0 12px;
+  padding: 0 14px;
   background: var(--titlebar, #3c3f41);
   border-bottom: 1px solid var(--contrast-border, #323232);
 }
 .worker-config-title {
-  font-size: 13px; font-weight: 600;
+  font-size: 14px; font-weight: 600;
   color: var(--text-strong, #c8d0d8);
 }
 .worker-config-close {
   margin-left: auto;
-  width: 24px; height: 24px;
+  width: 28px; height: 28px;
   display: flex; align-items: center; justify-content: center;
   border: none; background: transparent;
-  color: var(--text-dim); font-size: 18px; line-height: 1;
+  color: var(--text-dim); font-size: 20px; line-height: 1;
   cursor: pointer; border-radius: 4px;
 }
 .worker-config-close:hover { background: rgba(255,255,255,.08); color: #fff; }
 
-.worker-config-body { flex: 1; overflow-y: auto; overflow-x: hidden; min-height: 0; }
+.worker-config-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 0 14px;
+}
+
+/* worker 弹窗横向 tab（复用节点编辑弹窗 .al-tab 视觉，类名独立避免耦合） */
+.worker-tab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  margin: 0 -14px 12px;
+  padding: 0 14px;
+  flex-shrink: 0;
+}
+.worker-tab {
+  padding: 8px 14px;
+  font-size: 13px;
+  color: var(--text-dim);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  user-select: none;
+  transition: color .12s, border-color .12s;
+}
+.worker-tab:hover { color: var(--text); }
+.worker-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+.worker-tab-panels {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.worker-tab-content { display: none; }
+.worker-tab-content.active { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 
 /* 员工类型表单：单页滚动，无侧栏 */
 .worker-config-main {
@@ -2940,53 +2981,12 @@ input[type="number"] { -moz-appearance: textfield; }
   min-width: 0;
 }
 .wm-cat-add input:focus { border-color: var(--accent); }
-.wm-form { display: flex; flex-direction: column; gap: 10px; min-width: 0; overflow-y: auto; max-height: calc(90vh - 120px); }
+.wm-form { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+/* worker 弹窗内 .wm-form 不自身滚动，由 .worker-tab-panels 滚动；全局配置弹窗仍沿用外层滚动 */
+.worker-config-body > .wm-form { overflow: hidden; height: 100%; }
 .wm-pane { display: none; }
 .wm-pane.active { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 
-/* ===== worker 弹窗：分类可折叠（替代左侧导航，点击标题栏展开/收起） ===== */
-.worker-config-body.wm-collapsible-cats {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding-right: 4px;
-}
-.worker-config-modal .wm-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-  border: 1px solid var(--border, #3a3c3f);
-  border-radius: 8px;
-  overflow: hidden;
-  background: var(--titlebar, #2b2b2b);
-}
-.worker-config-modal .wm-pane.collapsed > *:not(.wm-pane-header) { display: none; }
-.worker-config-modal .wm-pane-header {
-  margin: 0;
-  padding: 10px 12px;
-  cursor: pointer;
-  user-select: none;
-  background: var(--bg-2, #323232);
-  border-bottom: 1px solid var(--border, #3a3c3f);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.worker-config-modal .wm-pane-header:hover { background: var(--hover-bg, #3a3a3a); }
-.worker-config-modal .wm-pane-header::before {
-  content: '\25BE';
-  font-size: 10px;
-  color: var(--text-dim, #888);
-  transition: transform .15s ease;
-}
-.worker-config-modal .wm-pane.collapsed .wm-pane-header::before { transform: rotate(-90deg); }
-.worker-config-modal .wm-pane > *:not(.wm-pane-header) { padding-left: 12px; padding-right: 12px; }
-.worker-config-modal .wm-pane > *:not(.wm-pane-header):first-child { padding-top: 12px; }
-.worker-config-modal .wm-pane > *:not(.wm-pane-header):last-child { padding-bottom: 12px; }
 /* worker 弹窗录入字段：一行三列 */
 .worker-config-modal .worker-form-grid2 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 

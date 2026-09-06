@@ -1538,10 +1538,14 @@
     });
   }
 
-  /** 切换 worker 弹窗分类分区的展开/收起（点击面板标题栏触发）。 */
-  function toggleWorkerCat(cat) {
-    var sec = document.querySelector('#modalWorker .wm-pane[data-panel="' + cat + '"]');
-    if (sec) sec.classList.toggle('collapsed');
+  /** 切换 worker 弹窗顶部 tab（横向标签）。 */
+  function switchWorkerTab(tab) {
+    document.querySelectorAll('#modalWorker .worker-tab').forEach(function (it) {
+      it.classList.toggle('active', it.getAttribute('data-wtab') === tab);
+    });
+    document.querySelectorAll('#modalWorker .worker-tab-content').forEach(function (p) {
+      p.classList.toggle('active', p.getAttribute('data-wtab-panel') === tab);
+    });
   }
 
   /** 全局配置弹窗左侧分类导航切换。 */
@@ -1580,12 +1584,12 @@
     });
   }
 
-  /** modalWorker「运行参数」面板子导航切换（基本信息 / 调度与连接 / 对话模式 / 上下文与工具）。 */
+  /** modalWorker「运行参数」面板子导航切换（调度与连接 / 对话模式 / 上下文与工具 / 护栏与安全）。 */
   function switchWorkerRuntimeSub(sub) {
-    document.querySelectorAll('#modalWorker [data-panel="runtime"] .cap-sub-item').forEach(function (it) {
+    document.querySelectorAll('#modalWorker [data-wtab-panel="runtime"] .cap-sub-item').forEach(function (it) {
       it.classList.toggle('active', it.getAttribute('data-sub') === sub);
     });
-    document.querySelectorAll('#modalWorker [data-panel="runtime"] .cap-sub-pane').forEach(function (p) {
+    document.querySelectorAll('#modalWorker [data-wtab-panel="runtime"] .cap-sub-pane').forEach(function (p) {
       p.classList.toggle('active', p.getAttribute('data-sub') === sub);
     });
   }
@@ -1611,7 +1615,7 @@
   }
 
   // 暴露到 window 供 HTML inline onclick 使用
-  window.toggleWorkerCat = toggleWorkerCat;
+  window.switchWorkerTab = switchWorkerTab;
   window.switchGlobalCat = switchGlobalCat;
   window.switchCapSub = switchCapSub;
   window.switchRuntimeSub = switchRuntimeSub;
@@ -1775,7 +1779,8 @@
     $('#fConn').value = (src.connectTimeoutMs > 0) ? Math.round(src.connectTimeoutMs / 1000) : '';
     $('#fRetries').value = (src.maxRetries != null) ? src.maxRetries : '';
 
-    // 单页布局无需切换 tab，直接显示
+    // 默认显示「基本信息」tab
+    switchWorkerTab('basic');
     $('#modalWorker').removeAttribute('hidden');
     // 注入存储键小字（worker 模型配置 / workers.client_config JSON）
     applyCfgKeyHints(document.getElementById('modalWorker'), CFG_KEY_HINTS_WORKER);

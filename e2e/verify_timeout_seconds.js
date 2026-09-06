@@ -242,9 +242,9 @@ function check(name, ok, detail) {
   const wOpened = await clickWhenReady(page, '#btnEditEmployee');
   check('T7-a 员工编辑弹窗可打开', wOpened);
   await sleep(800);
-  // fTimeout 位于「模型配置」分类面板内，需先切过去（默认停在「基本信息」）
-  const wCatOk = await clickWhenReady(page, '#modalWorker .wm-cat-item[data-cat="model"]');
-  check('T7-a2 切到「模型配置」分类', wCatOk);
+  // fTimeout 位于「模型配置」tab 内，需先切过去（默认停在「基本信息」）
+  const wCatOk = await clickWhenReady(page, '#modalWorker .worker-tab[data-wtab="model"]');
+  check('T7-a2 切到「模型配置」tab', wCatOk);
   await sleep(400);
   const wInit = await page.evaluate(() => {
     const e = document.getElementById('fTimeout');
