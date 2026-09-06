@@ -167,6 +167,15 @@ function assert(cond, msg) {
     return firstItem.offsetWidth >= list.clientWidth * 0.85;
   });
   assert(toolItemFullWidth, '展开后工具项宽度应占列表宽度的 85% 以上');
+  const noInnerScrollbar = await page.evaluate(() => {
+    const list = document.querySelector('#toolsList');
+    if (!list) return false;
+    const style = getComputedStyle(list);
+    // 独立 tab 中能力列表应随内容自然展开，由外层 worker-tab-panels 滚动，
+    // 不应再出现内部嵌套滚动条导致展开项被截断。
+    return (style.overflowY === 'visible' || style.overflowY === 'clip') && (list.scrollHeight - list.clientHeight <= 1);
+  });
+  assert(noInnerScrollbar, '工具列表不应产生内部嵌套滚动条');
   const toolsShot = path.join(REPO, 'tmp', 'worker_modal_tools.png');
   await page.screenshot({ path: toolsShot, fullPage: false });
   console.log('  截图(工具): ' + toolsShot);

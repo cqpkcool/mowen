@@ -768,22 +768,22 @@ body {
 .worker-tab-content { display: none; }
 .worker-tab-content.active { display: flex; flex-direction: column; gap: 10px; min-width: 0; flex: 1; min-height: 0; overflow-y: auto; }
 
-/* 工具 / 技能 / MCP 独立 tab 面板：让能力列表占满剩余高度 */
-.cap-tab-panel.active > .form-group:last-child {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
+/* 工具 / 技能 / MCP 独立 tab 面板：列表自然展开，由外层 worker-tab-panels 统一滚动，
+   避免内部嵌套滚动条导致展开项被截断看不到。 */
+.cap-tab-panel.active {
+  flex: 0 0 auto;
+  min-height: auto;
+  overflow: visible;
 }
-.cap-tab-panel.active > .form-group:last-child > label,
-.cap-tab-panel.active > .form-group:last-child > .cap-tools-bar {
-  flex-shrink: 0;
+.cap-tab-panel.active > .form-group:last-child {
+  display: block;
 }
 .cap-tab-panel.active .cap-list {
-  flex: 1;
-  min-height: 0;
+  flex: none;
+  min-height: auto;
   max-height: none;
   width: 100%;
+  overflow: visible;
 }
 
 /* 员工类型表单：单页滚动，无侧栏 */
