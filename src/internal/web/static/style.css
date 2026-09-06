@@ -766,7 +766,25 @@ body {
   padding-right: 2px;
 }
 .worker-tab-content { display: none; }
-.worker-tab-content.active { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.worker-tab-content.active { display: flex; flex-direction: column; gap: 10px; min-width: 0; flex: 1; min-height: 0; overflow-y: auto; }
+
+/* 工具 / 技能 / MCP 独立 tab 面板：让能力列表占满剩余高度 */
+.cap-tab-panel.active > .form-group:last-child {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cap-tab-panel.active > .form-group:last-child > label,
+.cap-tab-panel.active > .form-group:last-child > .cap-tools-bar {
+  flex-shrink: 0;
+}
+.cap-tab-panel.active .cap-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  width: 100%;
+}
 
 /* 员工类型表单：单页滚动，无侧栏 */
 .worker-config-main {
@@ -853,7 +871,7 @@ body {
 .worker-check-label { font-size: 12px; color: var(--text-dim, #9aa0a6); }
 
 /* 能力面板（工具 / 技能 / MCP）列表 */
-.cap-list { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; max-height: 360px; min-height: 0; overflow-y: auto; border: 1px solid var(--input-border, #3a3c3f); border-radius: 8px; padding: 4px; background: var(--input-bg, #1d1f21); }
+.cap-list { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; max-height: 360px; min-height: 0; overflow-y: auto; border: 1px solid var(--input-border, #3a3c3f); border-radius: 8px; padding: 4px; background: var(--input-bg, #1d1f21); width: 100%; box-sizing: border-box; }
 .cap-list.cap-off { opacity: .5; filter: grayscale(1); }
 .cap-item { display: flex; align-items: flex-start; gap: 8px; padding: 7px 10px; border-radius: 6px; cursor: pointer; }
 .cap-item:hover { background: var(--hover-bg, #2a2c2f); }
@@ -888,7 +906,7 @@ body {
 .cap-tools-expand-all:hover { color: var(--text, #d7d9db); border-color: var(--text-dim, #777); }
 
 /* ── 按组折叠 ── */
-.cap-group { border: 1px solid var(--input-border, #3a3c3f); border-radius: 8px; margin-bottom: 6px; background: var(--input-bg, #1d1f21); overflow: hidden; min-height: 0; }
+.cap-group { border: 1px solid var(--input-border, #3a3c3f); border-radius: 8px; margin-bottom: 6px; background: var(--input-bg, #1d1f21); overflow: hidden; min-height: 0; width: 100%; box-sizing: border-box; }
 .cap-group-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; cursor: pointer; user-select: none; }
 .cap-group-head:hover { background: var(--hover-bg, #2a2c2f); }
 .cap-group-arrow { display: inline-block; width: 10px; color: var(--text-dim, #9aa0a6); font-size: 10px; transition: color .12s; }

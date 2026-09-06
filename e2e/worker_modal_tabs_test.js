@@ -150,6 +150,23 @@ function assert(cond, msg) {
     return p && p.classList.contains('active') && !!p.querySelector('#toolsList') && !!p.querySelector('#cap_tools_enabled');
   });
   assert(toolsVisible, '切换到「工具」tab 后，工具列表面板可见');
+
+  // 展开前两个分组并断言工具项正常占满宽度（布局回归）
+  await page.evaluate(() => {
+    const groups = document.querySelectorAll('#toolsList .cap-group-head');
+    groups.forEach((h) => {
+      const body = h.parentElement.querySelector('.cap-group-body');
+      if (body && body.classList.contains('cap-group-body-collapsed')) h.click();
+    });
+  });
+  await sleep(200);
+  const toolItemFullWidth = await page.evaluate(() => {
+    const list = document.querySelector('#toolsList');
+    const firstItem = list && list.querySelector('.cap-item');
+    if (!list || !firstItem) return false;
+    return firstItem.offsetWidth >= list.clientWidth * 0.85;
+  });
+  assert(toolItemFullWidth, '展开后工具项宽度应占列表宽度的 85% 以上');
   const toolsShot = path.join(REPO, 'tmp', 'worker_modal_tools.png');
   await page.screenshot({ path: toolsShot, fullPage: false });
   console.log('  截图(工具): ' + toolsShot);
