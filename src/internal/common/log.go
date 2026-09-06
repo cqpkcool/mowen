@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,7 +31,10 @@ var (
 	logFile      *os.File // 可选的文件镜像接收器（<rootDir>/log/server.log）
 	logCh        chan logEntry
 	logStop      chan struct{}
-	logDrained   chan struct{}
+	logFlushReq  chan chan struct{} // FlushLog 把「排空完成」信号 chan 发进来，writer 排空后关闭它
+	logExited    chan struct{}      // writer 协程退出信号（CloseLog 等待，确保文件句柄安全关闭）
+	logClosed    atomic.Bool        // writer 退出后置 true：此后 emit 改为同步直写，绝不丢失
+	logFlushOnce sync.Once
 	logCloseOnce sync.Once
 )
 
@@ -43,27 +47,39 @@ type logEntry struct {
 func init() {
 	logCh = make(chan logEntry, logBufSize)
 	logStop = make(chan struct{})
-	logDrained = make(chan struct{})
+	logFlushReq = make(chan chan struct{}, 1)
+	logExited = make(chan struct{})
 	go logWriter()
 }
 
-// logWriter 单消费者：从 channel 取出日志并写 stdout/stderr + 文件，保证顺序一致。
+// logWriter 单消费者：从 channel 取出日志并写 stdout/stderr + 文件镜像，保证顺序一致。
+//
+// 进程生命周期内常驻：FlushLog 仅请求「排空」而不退出，CloseLog 才发停止信号。
+// 这样 FlushLog 之后仍可继续写日志（不会投递进已无人消费的 channel 而静默丢失）。
 func logWriter() {
+	defer close(logExited)
 	for {
 		select {
 		case e := <-logCh:
 			writeEntry(e)
+		case done := <-logFlushReq:
+			drainLog()
+			close(done)
 		case <-logStop:
-			// 排空剩余日志后退出
-			for {
-				select {
-				case e := <-logCh:
-					writeEntry(e)
-				default:
-					close(logDrained)
-					return
-				}
-			}
+			drainLog()
+			return
+		}
+	}
+}
+
+// drainLog 排空 channel 中剩余日志（FlushLog / CloseLog 调用）。
+func drainLog() {
+	for {
+		select {
+		case e := <-logCh:
+			writeEntry(e)
+		default:
+			return
 		}
 	}
 }
@@ -105,22 +121,30 @@ func SetLogDir(rootDir string) {
 }
 
 // FlushLog 阻塞直到缓冲中的日志全部写出（进程退出前调用，确保不丢日志）。幂等。
+//
+// 仅请求 writer 排空，不退出 writer，故其后仍可继续写日志。
 func FlushLog() {
-	logCloseOnce.Do(func() {
-		close(logStop)
-		<-logDrained
+	logFlushOnce.Do(func() {
+		done := make(chan struct{})
+		logFlushReq <- done
+		<-done
 	})
 }
 
-// CloseLog 关闭日志镜像文件并 flush（进程退出时调用）。
+// CloseLog 关闭日志镜像文件并 flush（进程退出时调用）。幂等。
 func CloseLog() {
 	FlushLog()
-	logMu.Lock()
-	if logFile != nil {
-		_ = logFile.Close()
-		logFile = nil
-	}
-	logMu.Unlock()
+	logCloseOnce.Do(func() {
+		close(logStop)
+		<-logExited // 等 writer 退出，确保残余日志已落盘、文件句柄可安全关闭
+		logMu.Lock()
+		if logFile != nil {
+			_ = logFile.Close()
+			logFile = nil
+		}
+		logMu.Unlock()
+		logClosed.Store(true) // writer 已退出：此后 emit 同步直写，避免投递进无人消费的 channel 而丢失
+	})
 }
 
 // LogOf 以调用方简单类型名（Java 的 Class.getSimpleName）为 tag 创建 logger。
@@ -134,8 +158,13 @@ func (l *Log) line(level, msg string) string {
 }
 
 // emit 异步投递日志；channel 满时退化为同步直写，绝不阻塞调用方过久、也不丢弃。
+// 若 writer 已随 CloseLog 退出（logClosed），直接同步直写，避免投递进无人消费的 channel 而丢失。
 func (l *Log) emit(level, msg string) {
 	e := logEntry{toErr: level == "ERROR", text: l.line(level, msg)}
+	if logClosed.Load() {
+		writeEntry(e)
+		return
+	}
 	select {
 	case logCh <- e:
 	default:
