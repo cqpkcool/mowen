@@ -2125,6 +2125,17 @@
       wb.classList.toggle('has-review-team', !!S.currentStudio);
     }
     $('#chatWorkerName').textContent = S.worker ? (S.worker.name || S.worker.id) : '未选择 worker';
+    // 聊天头部「Agent Loop 画布」入口：仅当选中 worker 时显示，并绑定当前 worker id
+    var loopHeadBtn = $('#btnOpenAgentLoopChatHead');
+    if (loopHeadBtn) {
+      if (S.worker && S.worker.id) {
+        loopHeadBtn.hidden = false;
+        loopHeadBtn.setAttribute('data-worker-id', S.worker.id);
+      } else {
+        loopHeadBtn.hidden = true;
+        loopHeadBtn.removeAttribute('data-worker-id');
+      }
+    }
     // （已删）工作室标题 #chatStudioName：工作室合并进员工后 S.currentStudio 恒为 null，
     // 该 span 与其 .studio-only-head 样式一并从 index.html / style.css 删除，此处同步移除填充代码。
     // 实现者换绑 picker 已移除（1:1 映射，执行员工=当前选中员工）

@@ -1261,6 +1261,10 @@ input[type="number"] { -moz-appearance: textfield; }
 .status.busy { color: #F0C08A; background: rgba(204, 120, 50, .18); }
 .status.reviewing { color: #C9A8F0; background: rgba(150, 100, 220, .20); }
 .status.err { color: #F0A8A5; background: rgba(199, 84, 80, .18); }
+/* 聊天头部「Agent Loop 画布」入口：复用 .status.idle 药丸样式，但 reset button 默认外观 */
+#btnOpenAgentLoopChatHead { border: none; cursor: pointer; margin-left: 8px; font-family: inherit; line-height: 1.5; }
+#btnOpenAgentLoopChatHead:hover { background: var(--panel-3); color: var(--text); }
+#btnOpenAgentLoopChatHead[disabled], #btnOpenAgentLoopChatHead[hidden] { display: none; }
 
 .chat-body-wrap { flex: 1 1 auto; min-height: 0; min-width: 0; position: relative; display: flex; }
 .chat-body { flex: 1 1 auto; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: 14px 24px; min-height: 0; background: var(--editor-bg); }

@@ -1885,14 +1885,13 @@
 
   // ---------- 初始化 / SSE ----------
   function alInit() {
-    // worker 编辑面板的「打开画布」按钮：需先保存 worker（按 id 寻址）。
-    var btn = document.getElementById('btnOpenAgentLoop');
-    if (btn && !btn._alBound) {
-      btn._alBound = true;
-      btn.addEventListener('click', function () {
-        var modal = document.getElementById('modalWorker');
-        var wid = modal ? modal.getAttribute('data-id') : '';
-        if (!wid) { toast('请先保存 worker 再编辑 Agent Loop 画布', 'warn'); return; }
+    // 聊天头部「Agent Loop 画布」入口：始终使用当前选中的 worker id。
+    var headBtn = document.getElementById('btnOpenAgentLoopChatHead');
+    if (headBtn && !headBtn._alBound) {
+      headBtn._alBound = true;
+      headBtn.addEventListener('click', function () {
+        var wid = headBtn.getAttribute('data-worker-id');
+        if (!wid) { toast('请先选择 worker 再编辑 Agent Loop 画布', 'warn'); return; }
         openAgentLoopCanvas(wid);
       });
     }

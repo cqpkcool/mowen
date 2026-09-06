@@ -5,7 +5,8 @@
  *   - 启动 server.exe
  *   - Playwright 打开 SPA → 点击「新建 worker」打开弹窗
  *   - 断言：弹窗出现、顶部横向 tab 栏可见、默认显示「基本信息」tab
- *   - 依次切换 用户信息/运行参数/Agent Loop 画布/模型配置/能力 tab，断言对应面板内容可见
+ *   - 依次切换 用户信息/运行参数/模型配置/能力 tab，断言对应面板内容可见
+ *   - 断言聊天头部「Agent Loop 画布」入口仅当选中 worker 时出现
  *   - 截图保存
  */
 'use strict';
@@ -105,7 +106,7 @@ function assert(cond, msg) {
     return m && !m.hidden && getComputedStyle(m).display !== 'none';
   }), 'worker 编辑弹窗可见');
 
-  // 断言 tab 栏存在且包含 6 个 tab
+  // 断言 tab 栏存在且包含 5 个 tab（Agent Loop 画布入口已迁移到聊天头部）
   const tabs = await page.evaluate(() => {
     return Array.from(document.querySelectorAll('#modalWorker .worker-tab')).map((t) => ({
       key: t.getAttribute('data-wtab'),
@@ -113,13 +114,13 @@ function assert(cond, msg) {
       active: t.classList.contains('active'),
     }));
   });
-  assert(tabs.length === 6, '顶部 tab 栏包含 6 个 tab，实际=' + tabs.length);
+  assert(tabs.length === 5, '顶部 tab 栏包含 5 个 tab，实际=' + tabs.length);
   assert(tabs.find((t) => t.key === 'basic' && t.text === '基本信息'), '存在「基本信息」tab');
   assert(tabs.find((t) => t.key === 'memory' && t.text === '用户信息'), '存在「用户信息」tab');
   assert(tabs.find((t) => t.key === 'runtime' && t.text === '运行参数'), '存在「运行参数」tab');
-  assert(tabs.find((t) => t.key === 'agentloop' && t.text === 'Agent Loop 画布'), '存在「Agent Loop 画布」tab');
   assert(tabs.find((t) => t.key === 'model' && t.text === '模型配置'), '存在「模型配置」tab');
   assert(tabs.find((t) => t.key === 'capability' && t.text === '能力'), '存在「能力」tab');
+  assert(!tabs.find((t) => t.key === 'agentloop'), '不再存在「Agent Loop 画布」tab');
   assert(tabs.some((t) => t.active && t.key === 'basic'), '默认激活「基本信息」tab');
 
   // 断言基本信息面板可见，其它不可见
@@ -157,16 +158,45 @@ function assert(cond, msg) {
   });
   assert(runtimeVisible, '切换到「运行参数」tab 后，调度与连接子面板可见');
 
-  // 切换到 Agent Loop 画布 tab
-  await page.click('#modalWorker .worker-tab[data-wtab="agentloop"]');
+  // 关闭弹窗，新建并选中一个 worker，再断言入口出现且可打开画布
+  await page.click('#workerClose');
   await sleep(200);
-  const loopVisible = await page.evaluate(() => {
-    const p = document.querySelector('#modalWorker .worker-tab-content[data-wtab-panel="agentloop"]');
-    return p && p.classList.contains('active') && !!p.querySelector('#btnOpenAgentLoop');
-  });
-  assert(loopVisible, '切换到「Agent Loop 画布」tab 后，打开画布按钮可见');
+  const createRes = await req('POST', SRV + '/api/ai/workers', { name: 'tab-test-' + Date.now() });
+  if (createRes.status !== 200 && createRes.status !== 201) {
+    console.log('  create worker status=' + createRes.status + ' raw=' + createRes.raw);
+  }
+  assert(createRes.status === 200 || createRes.status === 201, '创建 worker 成功');
+  const wid = createRes.json && createRes.json.data && createRes.json.data.id;
+  assert(!!wid, '创建 worker 返回 id');
+  // 刷新页面以加载新 worker 列表（SSE 在 headless 下可能延迟）
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#workerList', { timeout: 10000 });
+  // 通过 UI 选中该 worker（点击左侧 worker 列表中对应项）
+  await page.waitForFunction((id) => {
+    const el = document.querySelector('#workerList .wx-item[data-id="' + id + '"]');
+    return !!el;
+  }, wid, { timeout: 10000 });
+  await page.click('#workerList .wx-item[data-id="' + wid + '"]');
+  await sleep(400);
+  assert(await page.evaluate(() => {
+    const b = document.getElementById('btnOpenAgentLoopChatHead');
+    return b && !b.hidden && b.textContent.includes('Agent Loop');
+  }), '选中 worker 后，聊天头部「Agent Loop 画布」入口可见且文本正确');
 
-  // 切换回基本信息
+  // 点击入口打开画布
+  await page.click('#btnOpenAgentLoopChatHead');
+  await page.waitForSelector('.rf-canvas-modal', { timeout: 10000 });
+  assert(await page.evaluate(() => {
+    return !!document.querySelector('.rf-canvas-modal');
+  }), '点击聊天头部入口可打开 Agent Loop 画布');
+
+  // 关闭画布，切换回 worker 弹窗的基本信息（重新打开弹窗并切回 basic 用于截图）
+  await page.click('.rf-canvas-modal .x');
+  await sleep(200);
+  await page.click('#btnEditEmployee');
+  await page.waitForSelector('#modalWorker:not([hidden])', { timeout: 10000 });
+  await page.click('#modalWorker .worker-tab[data-wtab="basic"]');
+  await sleep(200);
   await page.click('#modalWorker .worker-tab[data-wtab="basic"]');
   await sleep(200);
   assert(await page.evaluate(() => {

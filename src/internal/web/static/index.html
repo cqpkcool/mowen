@@ -100,6 +100,7 @@
       <div class="chat-title">
         <button id="btnEditEmployee" class="wx-avatar wx-avatar-sm worker-only-head" type="button" title="编辑员工配置"></button>
         <span id="chatWorkerName" class="worker-only-head">未选择 worker</span>
+        <button id="btnOpenAgentLoopChatHead" class="status idle" type="button" hidden>Agent Loop</button>
         <!-- 工作室视图的标题元素（#chatStudioName.studio-only-head）已删除：
              工作室已合并进员工模块，S.currentStudio 恒为 null，该元素永不显示（死标记）。
         <!-- 实现者换绑控件：仅当选中工作室时显示（复用 .chip + 下拉菜单样式，不另造界面）。
@@ -345,7 +346,6 @@
                     <div class="worker-tab active" data-wtab="basic" onclick="switchWorkerTab('basic')">基本信息</div>
                     <div class="worker-tab" data-wtab="memory" onclick="switchWorkerTab('memory')">用户信息</div>
                     <div class="worker-tab" data-wtab="runtime" onclick="switchWorkerTab('runtime')">运行参数</div>
-                    <div class="worker-tab" data-wtab="agentloop" onclick="switchWorkerTab('agentloop')">Agent Loop 画布</div>
                     <div class="worker-tab" data-wtab="model" onclick="switchWorkerTab('model')">模型配置</div>
                     <div class="worker-tab" data-wtab="capability" onclick="switchWorkerTab('capability')">能力</div>
                 </div>
@@ -463,15 +463,6 @@
                             </div>
                         </div>
                     </div>
-                </div>
-
-                <!-- ═══ 面板：Agent Loop 画布 ═══ -->
-                <div class="worker-tab-content" data-wtab-panel="agentloop">
-                    <div class="worker-form-hint">worker 的 agent loop 是「一对一画布属性」：创建 worker 时自动生成默认循环，可在此可视化编辑循环过程。画布包含开始 / 模型 / 工具 / 判定 / 分支 / 闸门 / 结束 等节点，可改写默认 loop 流程（是否审视、是否校验、是否分叉、顺序如何）。</div>
-                    <div class="form-group">
-                        <button type="button" class="btn primary" id="btnOpenAgentLoop">打开 Agent Loop 画布编辑器</button>
-                    </div>
-                    <div class="worker-form-hint">需在保存 worker 之后编辑（画布按 worker id 寻址）。</div>
                 </div>
 
                 <!-- ═══ 面板：模型配置 ═══ -->
