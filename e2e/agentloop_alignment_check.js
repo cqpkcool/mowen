@@ -76,7 +76,7 @@ async function runMeasurement(page, g) {
     const edges = args.edges, nodes = args.nodes, W = args.W, H = args.H, PORTY = args.PORTY;
     const nm = {}; nodes.forEach((n) => (nm[n.id] = n));
     const out = [];
-    document.querySelectorAll('.rf-cv-edge-group').forEach((grp) => {
+    document.querySelectorAll('.rf-cv-edges .rf-cv-edge-group').forEach((grp) => {
       const eid = grp.getAttribute('data-eid');
       const edge = edges.find((e) => e.id === eid);
       if (!edge) return;

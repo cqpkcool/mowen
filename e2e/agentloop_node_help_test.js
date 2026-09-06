@@ -231,6 +231,22 @@ async function main() {
   assert(arrowCheck.arrowCount >= arrowCheck.edgeCount, '箭头数量不少于连线数量，实际 arrows=' + arrowCheck.arrowCount + ' edges=' + arrowCheck.edgeCount);
   assert(arrowCheck.tipX !== null && arrowCheck.tipX > 0, '箭头 tip 解析成功且位于正坐标，实际 tipX=' + arrowCheck.tipX);
 
+  // 验证：双 SVG 分层正确——hit SVG(1) < 节点(3) < visible SVG(5)，
+  // 保证节点可交互、可见连线/箭头不被节点背景遮挡。
+  const zCheck = await page.evaluate(() => {
+    const hit = document.querySelector('.rf-cv-edges-hit');
+    const svg = document.querySelector('.rf-cv-edges');
+    const node = document.querySelector('.rf-cnode');
+    return {
+      hitZ: hit ? getComputedStyle(hit).zIndex : null,
+      svgZ: svg ? getComputedStyle(svg).zIndex : null,
+      nodeZ: node ? getComputedStyle(node).zIndex : null,
+    };
+  });
+  assert(zCheck.hitZ === '1' || zCheck.hitZ === '1px', '命中 SVG z-index 为 1，实际=' + zCheck.hitZ);
+  assert(zCheck.nodeZ === '3' || zCheck.nodeZ === '3px', '节点卡片 z-index 为 3，实际=' + zCheck.nodeZ);
+  assert(zCheck.svgZ === '5' || zCheck.svgZ === '5px', '可见 SVG z-index 为 5，实际=' + zCheck.svgZ);
+
   // 7) 额外 start 节点可删除（后端保留最后一个 start/end，其余允许删除）
   const extraStart = await post(SRV + '/api/ai/workers/' + WID + '/agentloop/nodes', { type: 'start', posX: 520, posY: 80, taskDesc: '多余开始' });
   assert(extraStart.status === 200, '通过 API 创建第二个 start 节点成功');

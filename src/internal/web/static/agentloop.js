@@ -380,6 +380,7 @@
       + '  </div>'
       + '  <div class="rf-cv-viewport" data-cv="viewport">'
       + '    <div class="rf-cv-world" data-cv="world">'
+      + '      <svg class="rf-cv-edges-hit" data-cv="edges-hit" width="8000" height="8000"></svg>'
       + '      <svg class="rf-cv-edges" data-cv="edges" width="8000" height="8000"></svg>'
       + '    </div>'
       + '    <div class="rf-cv-marquee" data-cv="marquee" style="display:none"></div>'
@@ -390,6 +391,7 @@
 
     var viewport = m.body.querySelector('[data-cv="viewport"]');
     var world = m.body.querySelector('[data-cv="world"]');
+    var svgHit = m.body.querySelector('[data-cv="edges-hit"]');
     var svg = m.body.querySelector('[data-cv="edges"]');
     var marqueeEl = m.body.querySelector('[data-cv="marquee"]');
     var side = m.body.querySelector('[data-cv="side"]');
@@ -414,6 +416,9 @@
     function screenToWorldY(cy) { var r = viewport.getBoundingClientRect(); return (cy - r.top - cv.ty) / cv.scale; }
 
     function renderEdges() {
+      // 双 SVG 分层：hit SVG（z-index:1）在节点下方，负责连线命中；
+      // visible SVG（z-index:5）在节点上方，负责可见连线/箭头/标签。
+      while (svgHit.firstChild) svgHit.removeChild(svgHit.firstChild);
       while (svg.firstChild) svg.removeChild(svg.firstChild);
       (cv.g.edges || []).forEach(function (e) {
         var a = findNodeIn(e.fromNode), b = findNodeIn(e.toNode);
@@ -422,31 +427,35 @@
         var dx = p2.x - p1.x, dy = p2.y - p1.y;
         var len = Math.sqrt(dx * dx + dy * dy) || 1;
         var ux = dx / len, uy = dy / len;
-        // 终点退让：线条停在节点边缘前 18px，留出一段开放空间画显式箭头，
-        // 避免箭头被节点卡片覆盖（节点 div 在 SVG 之后 append，会盖住 SVG）。
+        // 终点退让：线条停在节点边缘前 18px，留出一段开放空间画显式箭头。
         var ex = p2.x - ux * 18, ey = p2.y - uy * 18;
         var d = edgePath(p1.x, p1.y, ex, ey);
-        // 每个边作为一个 group：便于统一处理 hover/选中态，且避免兄弟选择器误命中其它边。
-        var group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
         var grpCls = 'rf-cv-edge-group' + (cv.selEdges[e.id] ? ' rf-sel' : '');
         if (a.type === 'branch') grpCls += ' rf-branch';
-        group.setAttribute('class', grpCls);
-        group.setAttribute('data-eid', e.id);
-        svg.appendChild(group);
-        // 命中路径：透明加粗、开启 stroke 命中（svg 容器本身 pointer-events:none），
-        // 使连线可点选（选中后 Delete / 「删除选中」删除）。
+
+        // 命中层（在节点下方）
+        var groupHit = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        groupHit.setAttribute('class', grpCls);
+        groupHit.setAttribute('data-eid', e.id);
+        svgHit.appendChild(groupHit);
         var hit = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         hit.setAttribute('d', d);
         hit.setAttribute('class', 'rf-cv-edge-hit');
         hit.setAttribute('data-eid', e.id);
-        group.appendChild(hit);
+        groupHit.appendChild(hit);
+
+        // 可见层（在节点上方）
+        var group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        group.setAttribute('class', grpCls);
+        group.setAttribute('data-eid', e.id);
+        svg.appendChild(group);
         var p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         p.setAttribute('d', d);
         p.setAttribute('class', 'rf-cv-edge');
         p.setAttribute('data-eid', e.id);
         group.appendChild(p);
         // 显式三角箭头：尖端抵达目标节点边缘前 2px，基部在线条终点，
-        // 整体 arrow 长度 16px、宽度 14px，完全暴露在两节点之间的空隙中。
+        // 长度 16px、宽度 14px；现在可见 SVG 在节点上方，不会被遮挡。
         if (len > 40) {
           var tipX = p2.x - ux * 2, tipY = p2.y - uy * 2;
           var bx = ex, by = ey;
@@ -460,7 +469,7 @@
           arrow.setAttribute('data-eid', e.id);
           group.appendChild(arrow);
         }
-        // 分支节点出边：在连线中点显示规则/默认走向，把 modal 里的目标信息映射到画布上。
+        // 分支节点出边标签
         if (a.type === 'branch') {
           var lbl = alBranchEdgeLabel(e, a, b);
           if (lbl) {
@@ -567,9 +576,11 @@
         var id = el.getAttribute('data-nid');
         if (cv.selNodes[id]) el.classList.add('rf-sel'); else el.classList.remove('rf-sel');
       });
-      svg.querySelectorAll('.rf-cv-edge-group').forEach(function (el) {
-        var id = el.getAttribute('data-eid');
-        if (cv.selEdges[id]) el.classList.add('rf-sel'); else el.classList.remove('rf-sel');
+      [svgHit, svg].forEach(function (s) {
+        s.querySelectorAll('.rf-cv-edge-group').forEach(function (el) {
+          var id = el.getAttribute('data-eid');
+          if (cv.selEdges[id]) el.classList.add('rf-sel'); else el.classList.remove('rf-sel');
+        });
       });
       updateSide();
     }

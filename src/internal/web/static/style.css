@@ -4435,7 +4435,8 @@ input[type="number"] { -moz-appearance: textfield; }
 .rf-cv-viewport.rf-edging.rf-edge-ok { cursor: copy; }
 .rf-cv-viewport.rf-edging.rf-edge-err { cursor: not-allowed; }
 .rf-cv-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
-.rf-cv-edges { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; }
+.rf-cv-edges-hit { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; z-index: 1; }
+.rf-cv-edges { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; z-index: 5; }
 /* n8n 风格连线：细灰（暗）贝塞尔，hover 提亮，选中 n8n 橙；分支边虚线 */
 .rf-cv-edge { fill: none; stroke: #8a8f98; stroke-width: 2; stroke-linecap: round; pointer-events: none; transition: stroke .15s ease; }
 .rf-cv-edge-group:hover .rf-cv-edge { stroke: #b9bec4; }
@@ -4445,7 +4446,7 @@ input[type="number"] { -moz-appearance: textfield; }
 .rf-cv-edge-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
 /* 显式三角箭头（agentloop 画布，随连线一起由 JS 画 polygon）：
    不用 SVG marker——marker 定位在路径终点=端口圆点圆心，会被 14px 端口圆点完全遮挡 */
-.rf-cv-arrow { fill: #8a8f98; stroke: none; transition: fill .15s ease; }
+.rf-cv-arrow { fill: #8a8f98; stroke: none; pointer-events: none; transition: fill .15s ease; }
 .rf-cv-edge-group:hover .rf-cv-arrow { fill: #b9bec4; }
 .rf-cv-edge-group.rf-sel .rf-cv-arrow { fill: #ff6d5a; }
 /* 分支节点出边标签：把规则/默认走向直接显示在连线上 */
@@ -4476,10 +4477,12 @@ input[type="number"] { -moz-appearance: textfield; }
 .rf-ok-text { color: #7dd186; }
 .rf-err-text { color: #f0a8a5; }
 
-/* 节点容器：n8n 风格圆角卡片（深色填充 + 细描边 + 阴影），端口/图标/文本叠加其上 */
+/* 节点容器：n8n 风格圆角卡片（深色填充 + 细描边 + 阴影），端口/图标/文本叠加其上。
+   z-index:3 使其位于 hit SVG(1) 之上、visible SVG(5) 之下，确保节点可交互、箭头不被遮挡。 */
 .rf-cnode { position: absolute; width: 224px; height: 88px; box-sizing: border-box;
   background: #2b2b2b; border: 1.5px solid rgba(255,255,255,.15); border-radius: 12px;
-  box-shadow: 0 2px 6px rgba(0,0,0,.30); padding: 0; cursor: move; user-select: none; overflow: visible; }
+  box-shadow: 0 2px 6px rgba(0,0,0,.30); padding: 0; cursor: move; user-select: none; overflow: visible;
+  z-index: 3; }
 /* 旧 PowerDesigner 形状 SVG 隐藏（已改为卡片） */
 .rf-cshape { display: none; }
 .rf-cnode.rf-sel { border-color: rgba(255,255,255,.55); box-shadow: 0 0 0 4px rgba(255,255,255,.18), 0 2px 8px rgba(0,0,0,.4); }
