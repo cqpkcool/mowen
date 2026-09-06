@@ -1564,16 +1564,6 @@
     });
   }
 
-  /** 能力面板内部子分类切换（工具 / 技能 / MCP）。 */
-  function switchCapSub(sub) {
-    document.querySelectorAll('#modalWorker .cap-sub-item').forEach(function (it) {
-      it.classList.toggle('active', it.getAttribute('data-sub') === sub);
-    });
-    document.querySelectorAll('#modalWorker .cap-sub-pane').forEach(function (p) {
-      p.classList.toggle('active', p.getAttribute('data-sub') === sub);
-    });
-  }
-
   /** 运行参数面板内部子分类切换（基本信息 / 调度连接 / 对话模式）。 */
   function switchRuntimeSub(sub) {
     document.querySelectorAll('#modalBasicInfo [data-panel="runtime"] .cap-sub-item').forEach(function (it) {
@@ -1617,7 +1607,6 @@
   // 暴露到 window 供 HTML inline onclick 使用
   window.switchWorkerTab = switchWorkerTab;
   window.switchGlobalCat = switchGlobalCat;
-  window.switchCapSub = switchCapSub;
   window.switchRuntimeSub = switchRuntimeSub;
   // 调试 / 测试 / e2e 入口
   window.openModelModal = openModelModal;

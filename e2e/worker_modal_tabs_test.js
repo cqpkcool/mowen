@@ -5,7 +5,7 @@
  *   - 启动 server.exe
  *   - Playwright 打开 SPA → 点击「新建 worker」打开弹窗
  *   - 断言：弹窗出现、顶部横向 tab 栏可见、默认显示「基本信息」tab
- *   - 依次切换 用户信息/运行参数/模型配置/能力 tab，断言对应面板内容可见
+ *   - 依次切换 用户信息/运行参数/模型配置/工具/技能/MCP tab，断言对应面板内容可见
  *   - 断言聊天头部「Agent Loop 画布」入口仅当选中 worker 时出现
  *   - 截图保存
  */
@@ -106,7 +106,7 @@ function assert(cond, msg) {
     return m && !m.hidden && getComputedStyle(m).display !== 'none';
   }), 'worker 编辑弹窗可见');
 
-  // 断言 tab 栏存在且包含 5 个 tab（Agent Loop 画布入口已迁移到聊天头部）
+  // 断言 tab 栏存在且包含 7 个 tab（Agent Loop 画布入口已迁移到聊天头部）
   const tabs = await page.evaluate(() => {
     return Array.from(document.querySelectorAll('#modalWorker .worker-tab')).map((t) => ({
       key: t.getAttribute('data-wtab'),
@@ -114,12 +114,15 @@ function assert(cond, msg) {
       active: t.classList.contains('active'),
     }));
   });
-  assert(tabs.length === 5, '顶部 tab 栏包含 5 个 tab，实际=' + tabs.length);
+  assert(tabs.length === 7, '顶部 tab 栏包含 7 个 tab，实际=' + tabs.length);
   assert(tabs.find((t) => t.key === 'basic' && t.text === '基本信息'), '存在「基本信息」tab');
   assert(tabs.find((t) => t.key === 'memory' && t.text === '用户信息'), '存在「用户信息」tab');
   assert(tabs.find((t) => t.key === 'runtime' && t.text === '运行参数'), '存在「运行参数」tab');
   assert(tabs.find((t) => t.key === 'model' && t.text === '模型配置'), '存在「模型配置」tab');
-  assert(tabs.find((t) => t.key === 'capability' && t.text === '能力'), '存在「能力」tab');
+  assert(tabs.find((t) => t.key === 'tools' && t.text === '工具'), '存在「工具」tab');
+  assert(tabs.find((t) => t.key === 'skills' && t.text === '技能'), '存在「技能」tab');
+  assert(tabs.find((t) => t.key === 'mcp' && t.text === 'MCP'), '存在「MCP」tab');
+  assert(!tabs.find((t) => t.key === 'capability'), '不再存在「能力」聚合 tab');
   assert(!tabs.find((t) => t.key === 'agentloop'), '不再存在「Agent Loop 画布」tab');
   assert(tabs.some((t) => t.active && t.key === 'basic'), '默认激活「基本信息」tab');
 
@@ -139,24 +142,41 @@ function assert(cond, msg) {
   });
   assert(modelVisible, '切换到「模型配置」tab 后，Provider / 超时（秒）字段可见');
 
-  // 切换到能力 tab，断言 tools/skills/mcp 子导航出现
-  await page.click('#modalWorker .worker-tab[data-wtab="capability"]');
+  // 切换到工具 tab，断言工具面板出现
+  await page.click('#modalWorker .worker-tab[data-wtab="tools"]');
   await sleep(200);
-  const capVisible = await page.evaluate(() => {
-    const p = document.querySelector('#modalWorker .worker-tab-content[data-wtab-panel="capability"]');
-    return p && p.classList.contains('active') &&
-           !!p.querySelector('#toolsList') && !!p.querySelector('#skillsList') && !!p.querySelector('#mcpList');
+  const toolsVisible = await page.evaluate(() => {
+    const p = document.querySelector('#modalWorker .worker-tab-content[data-wtab-panel="tools"]');
+    return p && p.classList.contains('active') && !!p.querySelector('#toolsList') && !!p.querySelector('#cap_tools_enabled');
   });
-  assert(capVisible, '切换到「能力」tab 后，工具/技能/MCP 子面板可见');
-  const capSubNavHorizontal = await page.evaluate(() => {
-    const nav = document.querySelector('#modalWorker [data-wtab-panel="capability"] .cap-sub-nav-horizontal');
-    const style = nav ? getComputedStyle(nav) : null;
-    return style ? (style.flexDirection === 'row') : false;
+  assert(toolsVisible, '切换到「工具」tab 后，工具列表面板可见');
+  const toolsShot = path.join(REPO, 'tmp', 'worker_modal_tools.png');
+  await page.screenshot({ path: toolsShot, fullPage: false });
+  console.log('  截图(工具): ' + toolsShot);
+
+  // 切换到技能 tab，断言技能面板出现
+  await page.click('#modalWorker .worker-tab[data-wtab="skills"]');
+  await sleep(200);
+  const skillsVisible = await page.evaluate(() => {
+    const p = document.querySelector('#modalWorker .worker-tab-content[data-wtab-panel="skills"]');
+    return p && p.classList.contains('active') && !!p.querySelector('#skillsList') && !!p.querySelector('#cap_skills_enabled');
   });
-  assert(capSubNavHorizontal, '能力 tab 的子导航为横向排列');
-  const capShot = path.join(REPO, 'tmp', 'worker_modal_capability.png');
-  await page.screenshot({ path: capShot, fullPage: false });
-  console.log('  截图(能力): ' + capShot);
+  assert(skillsVisible, '切换到「技能」tab 后，技能列表面板可见');
+  const skillsShot = path.join(REPO, 'tmp', 'worker_modal_skills.png');
+  await page.screenshot({ path: skillsShot, fullPage: false });
+  console.log('  截图(技能): ' + skillsShot);
+
+  // 切换到 MCP tab，断言 MCP 面板出现
+  await page.click('#modalWorker .worker-tab[data-wtab="mcp"]');
+  await sleep(200);
+  const mcpVisible = await page.evaluate(() => {
+    const p = document.querySelector('#modalWorker .worker-tab-content[data-wtab-panel="mcp"]');
+    return p && p.classList.contains('active') && !!p.querySelector('#mcpList') && !!p.querySelector('#cap_mcp_enabled');
+  });
+  assert(mcpVisible, '切换到「MCP」tab 后，MCP 列表面板可见');
+  const mcpShot = path.join(REPO, 'tmp', 'worker_modal_mcp.png');
+  await page.screenshot({ path: mcpShot, fullPage: false });
+  console.log('  截图(MCP): ' + mcpShot);
 
   // 切换到运行参数 tab，断言子 tab 可切换
   await page.click('#modalWorker .worker-tab[data-wtab="runtime"]');

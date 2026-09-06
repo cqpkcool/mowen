@@ -347,7 +347,9 @@
                     <div class="worker-tab" data-wtab="memory" onclick="switchWorkerTab('memory')">用户信息</div>
                     <div class="worker-tab" data-wtab="runtime" onclick="switchWorkerTab('runtime')">运行参数</div>
                     <div class="worker-tab" data-wtab="model" onclick="switchWorkerTab('model')">模型配置</div>
-                    <div class="worker-tab" data-wtab="capability" onclick="switchWorkerTab('capability')">能力</div>
+                    <div class="worker-tab" data-wtab="tools" onclick="switchWorkerTab('tools')">工具</div>
+                    <div class="worker-tab" data-wtab="skills" onclick="switchWorkerTab('skills')">技能</div>
+                    <div class="worker-tab" data-wtab="mcp" onclick="switchWorkerTab('mcp')">MCP</div>
                 </div>
                 <div class="worker-tab-panels">
 
@@ -559,64 +561,52 @@
                     </div>
                 </div>
 
-                <!-- ═══ 面板：能力（工具 / 技能 / MCP）═══ -->
-                <div class="worker-tab-content" data-wtab-panel="capability">
-                    <div class="cap-two-col cap-stack">
-                        <!-- 顶部：子分类导航（横向 tab） -->
-                        <nav class="cap-sub-nav cap-sub-nav-horizontal">
-                            <div class="cap-sub-item active" data-sub="tools" onclick="switchCapSub('tools')">工具</div>
-                            <div class="cap-sub-item" data-sub="skills" onclick="switchCapSub('skills')">技能</div>
-                            <div class="cap-sub-item" data-sub="mcp" onclick="switchCapSub('mcp')">MCP</div>
-                        </nav>
-                        <!-- 下方：子面板内容 -->
-                        <div class="cap-sub-body">
-                            <!-- 工具子面板 -->
-                            <div class="cap-sub-pane active" data-sub="tools">
-                                <div class="form-group">
-                                    <label class="worker-check">
-                                        <input type="checkbox" id="cap_tools_enabled" checked />
-                                        <span>启用工具（function calling）</span>
-                                    </label>
-                                    <div class="worker-form-hint">默认开启。关闭后该 worker 不调用任何 function 工具；下列工具可单独取消勾选以停用。</div>
-                                </div>
-                                <div class="form-group">
-                                    <label>可用工具（取消勾选可单独停用）</label>
-                                    <div class="cap-tools-bar">
-                                        <input type="text" class="cap-tools-search" placeholder="搜索工具…">
-                                        <button type="button" class="cap-tools-expand-all">全部展开</button>
-                                    </div>
-                                    <div id="toolsList" class="cap-list" data-tools-list="1"></div>
-                                </div>
-                            </div>
-                            <!-- 技能子面板 -->
-                            <div class="cap-sub-pane" data-sub="skills">
-                                <div class="form-group">
-                                    <label class="worker-check">
-                                        <input type="checkbox" id="cap_skills_enabled" checked />
-                                        <span>启用技能（skill）</span>
-                                    </label>
-                                    <div class="worker-form-hint">默认开启。关闭后该 worker 不加载任何技能；下列技能可单独取消勾选以停用。</div>
-                                </div>
-                                <div class="form-group">
-                                    <label>可用技能（取消勾选可单独停用）</label>
-                                    <div id="skillsList" class="cap-list"></div>
-                                </div>
-                            </div>
-                            <!-- MCP子面板 -->
-                            <div class="cap-sub-pane" data-sub="mcp">
-                                <div class="form-group">
-                                    <label class="worker-check">
-                                        <input type="checkbox" id="cap_mcp_enabled" checked />
-                                        <span>启用 MCP</span>
-                                    </label>
-                                    <div class="worker-form-hint">默认开启。关闭后该 worker 不连接任何 MCP 服务器；下列服务器可单独取消勾选以停用。</div>
-                                </div>
-                                <div class="form-group">
-                                    <label>已注册 MCP 服务器（取消勾选可单独停用）</label>
-                                    <div id="mcpList" class="cap-list"></div>
-                                </div>
-                            </div>
+                <!-- ═══ 面板：工具 ═══ -->
+                <div class="worker-tab-content" data-wtab-panel="tools">
+                    <div class="form-group">
+                        <label class="worker-check">
+                            <input type="checkbox" id="cap_tools_enabled" checked />
+                            <span>启用工具（function calling）</span>
+                        </label>
+                        <div class="worker-form-hint">默认开启。关闭后该 worker 不调用任何 function 工具；下列工具可单独取消勾选以停用。</div>
+                    </div>
+                    <div class="form-group">
+                        <label>可用工具（取消勾选可单独停用）</label>
+                        <div class="cap-tools-bar">
+                            <input type="text" class="cap-tools-search" placeholder="搜索工具…">
+                            <button type="button" class="cap-tools-expand-all">全部展开</button>
                         </div>
+                        <div id="toolsList" class="cap-list" data-tools-list="1"></div>
+                    </div>
+                </div>
+
+                <!-- ═══ 面板：技能 ═══ -->
+                <div class="worker-tab-content" data-wtab-panel="skills">
+                    <div class="form-group">
+                        <label class="worker-check">
+                            <input type="checkbox" id="cap_skills_enabled" checked />
+                            <span>启用技能（skill）</span>
+                        </label>
+                        <div class="worker-form-hint">默认开启。关闭后该 worker 不加载任何技能；下列技能可单独取消勾选以停用。</div>
+                    </div>
+                    <div class="form-group">
+                        <label>可用技能（取消勾选可单独停用）</label>
+                        <div id="skillsList" class="cap-list"></div>
+                    </div>
+                </div>
+
+                <!-- ═══ 面板：MCP ═══ -->
+                <div class="worker-tab-content" data-wtab-panel="mcp">
+                    <div class="form-group">
+                        <label class="worker-check">
+                            <input type="checkbox" id="cap_mcp_enabled" checked />
+                            <span>启用 MCP</span>
+                        </label>
+                        <div class="worker-form-hint">默认开启。关闭后该 worker 不连接任何 MCP 服务器；下列服务器可单独取消勾选以停用。</div>
+                    </div>
+                    <div class="form-group">
+                        <label>已注册 MCP 服务器（取消勾选可单独停用）</label>
+                        <div id="mcpList" class="cap-list"></div>
                     </div>
                 </div>
 
