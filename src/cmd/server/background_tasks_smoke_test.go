@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mowen/mowen-go/src/internal/app"
 	"github.com/mowen/mowen-go/src/internal/bg"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 )
@@ -27,24 +28,24 @@ func TestBackgroundTasksPanelEndpoints(t *testing.T) {
 	defer os.RemoveAll(tmp)
 
 	config := cfg.CreateFromArgs([]string{"--rootDir=" + tmp})
-	a, err := build(config, filepath.Join(tmp, "worker.db"), 0)
+	a, err := app.Build(config, filepath.Join(tmp, "worker.db"), 0)
 	if err != nil {
 		t.Fatalf("build 失败: %v", err)
 	}
-	if err := a.server.Start(); err != nil {
-		a.cleanup()
+	if err := a.Server.Start(); err != nil {
+		a.Cleanup()
 		t.Fatalf("服务启动失败: %v", err)
 	}
-	base := a.server.BaseURL()
-	defer func() { a.server.Stop(); a.cleanup() }()
+	base := a.Server.BaseURL()
+	defer func() { a.Server.Stop(); a.Cleanup() }()
 
 	client := &http.Client{Timeout: 30 * time.Second}
 
 	// 1) 创建一个 worker（面板挂靠 worker 模块）
-	code, body := httpCall(client, "POST", base+"/api/ai/workers",
+	code, body := app.HTTPCall(client, "POST", base+"/api/ai/workers",
 		fmt.Sprintf(`{"name":"bgtest-%d","system_prompt":"hi"}`, time.Now().UnixMilli()))
 	if code != 200 {
-		t.Fatalf("创建 worker 失败: %d %s", code, clip(body))
+		t.Fatalf("创建 worker 失败: %d %s", code, app.Clip(body))
 	}
 	var created struct {
 		Data struct {
@@ -70,9 +71,9 @@ func TestBackgroundTasksPanelEndpoints(t *testing.T) {
 	t.Logf("注入任务 A=%s B=%s", realProc.ID, portProc.ID)
 
 	// 3) 列表端点：应返回两个任务，且含 PID/端口/URL/状态
-	code, body = httpCall(client, "GET", base+"/api/ai/workers/"+wid+"/background-tasks", "")
+	code, body = app.HTTPCall(client, "GET", base+"/api/ai/workers/"+wid+"/background-tasks", "")
 	if code != 200 {
-		t.Fatalf("listTasks 失败: %d %s", code, clip(body))
+		t.Fatalf("listTasks 失败: %d %s", code, app.Clip(body))
 	}
 	var listResp struct {
 		Data struct {
@@ -141,10 +142,10 @@ func TestBackgroundTasksPanelEndpoints(t *testing.T) {
 
 	// 4) 输出端点：真实进程应已有输出（ping 会打印 Reply）。先等 1.5s 让首行 Reply 产出。
 	time.Sleep(1500 * time.Millisecond)
-	code, body = httpCall(client, "GET",
+	code, body = app.HTTPCall(client, "GET",
 		base+"/api/ai/workers/"+wid+"/background-tasks/"+realProc.ID+"/output", "")
 	if code != 200 {
-		t.Fatalf("getOutput 失败: %d %s", code, clip(body))
+		t.Fatalf("getOutput 失败: %d %s", code, app.Clip(body))
 	}
 	var outResp struct {
 		Data struct {
@@ -158,10 +159,10 @@ func TestBackgroundTasksPanelEndpoints(t *testing.T) {
 	t.Logf("任务 A 输出长度=%d", outResp.Data.Length)
 
 	// 5) 终止端点：kill 任务 A
-	code, body = httpCall(client, "POST",
+	code, body = app.HTTPCall(client, "POST",
 		base+"/api/ai/workers/"+wid+"/background-tasks/"+realProc.ID+"/kill", "")
 	if code != 200 {
-		t.Fatalf("killTask 失败: %d %s", code, clip(body))
+		t.Fatalf("killTask 失败: %d %s", code, app.Clip(body))
 	}
 	var killResp struct {
 		Data struct {
@@ -177,9 +178,9 @@ func TestBackgroundTasksPanelEndpoints(t *testing.T) {
 
 	// 6) 终止后再次列表：任务 A 应不再是 running（killed 或 done）
 	time.Sleep(400 * time.Millisecond)
-	code, body = httpCall(client, "GET", base+"/api/ai/workers/"+wid+"/background-tasks", "")
+	code, body = app.HTTPCall(client, "GET", base+"/api/ai/workers/"+wid+"/background-tasks", "")
 	if code != 200 {
-		t.Fatalf("listTasks(2) 失败: %d %s", code, clip(body))
+		t.Fatalf("listTasks(2) 失败: %d %s", code, app.Clip(body))
 	}
 	var list2 struct {
 		Data struct {
@@ -199,6 +200,6 @@ func TestBackgroundTasksPanelEndpoints(t *testing.T) {
 	}
 
 	// 7) 清理：kill 任务 B，避免残留监听进程
-	_, _ = httpCall(client, "POST",
+	_, _ = app.HTTPCall(client, "POST",
 		base+"/api/ai/workers/"+wid+"/background-tasks/"+portProc.ID+"/kill", "")
 }
