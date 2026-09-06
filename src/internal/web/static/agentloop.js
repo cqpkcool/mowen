@@ -81,14 +81,14 @@
       code: 'src/internal/loop/nodes/model.go → ModelExecutor.Execute；底层 src/internal/agent/impl/loop_session.go → ModelStep',
       inject: '回灌两处上游数据：① 首节点时把用户任务 task 作为 userText 注入（taskInjected 标记避免重复注入）；② 通过共享状态读取上一节点写入的 lastOutput / lastToolCalls / lastJudge（本次不消费，仅供上下文）。',
       produce: '产出：把模型返回文本写入 lastOutput，把模型请求的工具调用写入 lastToolCalls（供下一节点 tools 使用），并把文本写入 NodeRun.Output。',
-      request: '组织请求：先用 NodeModelOverride 把本节点的 系统提示词 / 模型 / 工作模式 / 工具禁用清单 注入 LoopSession，再由 ModelStep 内部调用 buildChatRequest 组装 messages（系统提示 + 会话历史 + userText）、tools、temperature 等，发给下游 LLM。'
+      request: '组织请求：模型 / 工具 / 技能 / MCP / 运行参数统一继承 worker 配置（worker.modelConfig / worker.config）；仅当本节点在「角色」Tab 覆写了系统提示词/工作模式时才会注入覆盖。ModelStep 内部调用 buildChatRequest 组装 messages（系统提示 + 会话历史 + userText）、tools、temperature 等，发给下游 LLM。'
     },
     tools: {
-      func: 'ToolsExecutor.Execute(ctx)：执行上一 model 节点产出的工具调用。先 ApplyNodeOverride 使工具阶段沿用本节点的模式/工具策略，再调用 LS.ToolStep(calls)。',
+      func: 'ToolsExecutor.Execute(ctx)：执行上一 model 节点产出的工具调用。先 ApplyNodeOverride 使工具阶段沿用 worker 配置，再调用 LS.ToolStep(calls)。',
       code: 'src/internal/loop/nodes/tools.go → ToolsExecutor.Execute；底层 src/internal/agent/impl/loop_session.go → ToolStep',
       inject: '回灌上游数据：直接读取上一 model 节点写入的 lastToolCalls（即模型请求的工具调用列表）；若为空则透传上一节点输出、不调用工具。',
       produce: '产出：工具执行结果被落库进会话历史（作为 tool 消息），随后由下一个 model 节点读取并继续推理；本节点把最新 lastOutput 透传下去。',
-      request: '组织请求：把 lastToolCalls 作为入参交给 LS.ToolStep，由底层 ToolContext 逐个执行工具并回写结果到 messages。不单独再调一次 LLM——LLM 调用发生在下一个 model 节点，因此工具节点不依赖「模型」Tab 配置。'
+      request: '组织请求：把 lastToolCalls 作为入参交给 LS.ToolStep，由底层 ToolContext 逐个执行工具并回写结果到 messages。不单独再调一次 LLM——LLM 调用发生在下一个 model 节点。工具 / 技能 / MCP / 运行参数统一继承 worker 配置，节点不再单独配置。'
     },
     judge: {
       func: 'JudgeExecutor.Execute(ctx) → runEval(ctx)：在「独立临时会话」上跑单次模型评估，产出 pass/score/issues。自己不污染主会话上下文。',
@@ -1587,25 +1587,18 @@
     var w = (typeof S !== 'undefined' && S && S.worker) ? S.worker : null;
     var workerConfig = alSafeObj((w && (w.config || w.worker_config)) || {});
     if (!editing) {
-      // 新建节点：自动从当前 worker 复制对应配置信息到节点。
-      // 干活配置（角色/系统提示词/工作模式/模型/工具配置）直接继承；反思配置默认等于干活配置，需要不同审查员时再改。
+      // 新建节点：自动从当前 worker 复制可覆写的字段。
+      // 模型/工具/技能/MCP/运行参数统一使用 worker 配置，不在节点级别独立配置；
+      // 仅保留系统提示词/工作模式作为可选覆写；反思配置默认等于 worker，需要不同审查员时再改。
       if (w) {
         if (!n.workSystemPrompt) n.workSystemPrompt = w.systemPrompt || '';
         if (!n.workMode) n.workMode = w.mode || '';
-        if (!n.workModel) n.workModel = w.modelConfig || {};
-        if (!n.workConfig) n.workConfig = JSON.parse(JSON.stringify(workerConfig));
         if (!n.reflectRole) n.reflectRole = w.role || '';
         if (!n.reflectPrompt) n.reflectPrompt = w.systemPrompt || '';
         if (!n.reflectModel) n.reflectModel = w.modelConfig || {};
       }
     }
     var type = n.type || 'model';
-    var workModelObj = alSafeObj(n.workModel);
-    // 节点自身未配置运行参数时，回退到 worker 配置，确保编辑弹窗始终能看到继承状态。
-    var workCfgObj = alSafeObj(n.workConfig);
-    if (workCfgObj && !Object.keys(workCfgObj).length && workerConfig && Object.keys(workerConfig).length) {
-      workCfgObj = JSON.parse(JSON.stringify(workerConfig));
-    }
     var reflectModelObj = alSafeObj(n.reflectModel);
     var branchCondObj = alSafeObj(n.branchCond);
     var allNodes = (_alLoop && _alLoop.nodes) || [];
@@ -1617,28 +1610,9 @@
 
     var roleTab =
       '<div class="al-section-title">角色与提示词</div>' +
+      '<div class="al-hint">模型 / 工具 / 技能 / MCP / 运行参数统一继承 worker 配置，不在节点单独配置。</div>' +
       alTextareaField('alWorkSystemPrompt', '系统提示词覆写(workSystemPrompt)', n.workSystemPrompt || '', 2) +
       alSelectField('alWorkMode', '工作模式(workMode)', AL_WORK_MODE_OPTIONS, n.workMode || '', '继承 worker 默认');
-
-    var modelTab =
-      '<div class="al-section-title">模型调用配置</div>' +
-      alModelConfigFields('alWork', workModelObj, !!(workModelObj && workModelObj.apiKeySet));
-
-    var paramTab =
-      '<div class="al-section-title">工具配置</div>' +
-      alWorkConfigFields('param', null);
-
-    var skillTab =
-      '<div class="al-section-title">技能配置</div>' +
-      alWorkConfigFields('skill', 'skill');
-
-    var mcpTab =
-      '<div class="al-section-title">MCP 配置</div>' +
-      alWorkConfigFields('mcp', 'mcp');
-
-    var paramsTab =
-      '<div class="al-section-title">运行参数</div>' +
-      alWorkConfigParamFieldsHTML();
 
     var reflectTab =
       alNumberField('alPassScore', '通过分数线(0-100)', n.passScore || 0, 0, 1) +
@@ -1665,11 +1639,6 @@
     var tabs = [
       { id: 'basic', label: '基础', html: commonTab, active: true },
       { id: 'role', label: '角色', html: roleTab },
-      { id: 'model', label: '模型', html: modelTab },
-      { id: 'param', label: '工具', html: paramTab },
-      { id: 'skill', label: '技能', html: skillTab },
-      { id: 'mcp', label: 'MCP', html: mcpTab },
-      { id: 'params', label: '参数', html: paramsTab },
       { id: 'reflect', label: '反思', html: reflectTab },
       { id: 'branch', label: '分支', html: branchTab },
       { id: 'help', label: '帮助', html: '<div id="alNodeHelp"></div>' },
@@ -1682,22 +1651,15 @@
     alBindTabs(m);
     alBindNumberSteppers(m);
     alBindBranchCond(m, allNodes);
-    m._workConfigOriginal = workCfgObj;
-    alBindWorkConfig(m, workCfgObj, 'param', null);
-    alBindWorkConfig(m, workCfgObj, 'skill', 'skill');
-    alBindWorkConfig(m, workCfgObj, 'mcp', 'mcp');
-    // 「参数」Tab：把 workConfig 中除 tools/skills/mcp 之外的运行参数做成友好表单（基于全局 schema）。
-    alBindWorkConfigParams(m, workCfgObj, workerConfig);
-    alFillProviderSelect(m, 'alWorkProvider', workModelObj.provider || '');
     alFillProviderSelect(m, 'alReflectProvider', reflectModelObj.provider || '');
 
     function updateTabs() {
       var t = m.body.querySelector('#alNodeType').value;
       var show = { basic: true, help: true, test: true };
-      if (t === 'model') {
-        show.role = true; show.model = true; show.param = true; show.skill = true; show.mcp = true; show.params = true;
-      } else if (t === 'tools') {
-        show.role = true; show.param = true; show.skill = true; show.mcp = true; show.params = true;
+      // 模型/工具节点仅保留「角色」Tab（系统提示词/工作模式可选覆写）；
+      // 模型/工具/技能/MCP/运行参数统一使用 worker 配置，不再提供节点级独立配置。
+      if (t === 'model' || t === 'tools') {
+        show.role = true;
       } else if (t === 'judge' || t === 'validate') {
         show.reflect = true;
       } else if (t === 'branch') {
@@ -1748,14 +1710,12 @@
       var t = m.body.querySelector('#alNodeType').value;
       var payload = { type: t, taskDesc: val(m, 'alNodeTask') };
       if (pos) { payload.posX = pos.posX; payload.posY = pos.posY; }
-      // 仅发送本节点类型实际消费过的字段；其余字段由服务端 copyWorkerConfig 从 worker 继承。
+      // 仅发送本节点类型实际消费过的字段。
+      // 模型/工具/技能/MCP/运行参数统一使用 worker 配置，节点级别不再独立保存；
+      // 仅保留系统提示词/工作模式作为可选覆写。
       if (t === 'model' || t === 'tools') {
         payload.workSystemPrompt = val(m, 'alWorkSystemPrompt');
         payload.workMode = val(m, 'alWorkMode');
-        payload.workConfig = JSON.stringify(alReadWorkConfig(m));
-      }
-      if (t === 'model') {
-        payload.workModel = JSON.stringify(alReadModelConfig(m, 'alWork'));
       }
       if (t === 'judge' || t === 'validate') {
         payload.passScore = parseInt(val(m, 'alPassScore'), 10) || 0;

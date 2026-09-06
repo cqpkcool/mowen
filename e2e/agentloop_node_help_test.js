@@ -294,13 +294,14 @@ async function main() {
   assert(tabVisible.help === true, 'help Tab 始终可见');
   assert(tabVisible.test === true, 'test Tab 始终可见');
 
-  // model 节点应展示的配置 Tab（调用主模型，需要角色/模型/工具/技能/MCP/参数）
+  // model 节点仅保留「角色」Tab（系统提示词/工作模式可选覆写）；
+  // 模型/工具/技能/MCP/运行参数统一使用 worker 配置，不在节点独立配置。
   assert(tabVisible.role === true, 'model 节点显示「角色」Tab');
-  assert(tabVisible.model === true, 'model 节点显示「模型」Tab');
-  assert(tabVisible.param === true, 'model 节点显示「工具」Tab');
-  assert(tabVisible.skill === true, 'model 节点显示「技能」Tab');
-  assert(tabVisible.mcp === true, 'model 节点显示「MCP」Tab');
-  assert(tabVisible.params === true, 'model 节点显示「参数」Tab');
+  assert(tabVisible.model !== true, 'model 节点不显示「模型」Tab（使用 worker 模型配置）');
+  assert(tabVisible.param !== true, 'model 节点不显示「工具」Tab（使用 worker 工具配置）');
+  assert(tabVisible.skill !== true, 'model 节点不显示「技能」Tab（使用 worker 技能配置）');
+  assert(tabVisible.mcp !== true, 'model 节点不显示「MCP」Tab（使用 worker MCP 配置）');
+  assert(tabVisible.params !== true, 'model 节点不显示「参数」Tab（使用 worker 运行参数）');
   assert(tabVisible.reflect !== true, 'model 节点不显示「反思」Tab');
   assert(tabVisible.branch !== true, 'model 节点不显示「分支」Tab');
 
