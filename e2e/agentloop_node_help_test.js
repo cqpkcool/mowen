@@ -147,11 +147,23 @@ async function main() {
   await page.waitForSelector('.rf-canvas-modal', { timeout: 10000 });
   assert(true, '画布弹窗已打开');
 
-  // 验证：显示/隐藏图标位于工具栏最右侧，不再在标题栏
-  const sideToggleInHead = await page.evaluate(() => !!document.querySelector('.rf-canvas-modal .modal-head .rf-side-toggle'));
-  const sideToggleInToolbar = await page.evaluate(() => !!document.querySelector('.rf-cv-toolbar [data-cv="side-toggle"]'));
-  assert(!sideToggleInHead, '显示/隐藏信息栏图标不再位于标题栏');
-  assert(sideToggleInToolbar, '显示/隐藏信息栏图标位于工具栏');
+  // 验证：显示/隐藏图标位于工具栏最右侧（推到右边缘），不再在标题栏
+  const sideTogglePos = await page.evaluate(() => {
+    const toolbar = document.querySelector('.rf-cv-toolbar');
+    const btn = document.querySelector('.rf-cv-toolbar [data-cv="side-toggle"]');
+    if (!toolbar || !btn) return null;
+    const tr = toolbar.getBoundingClientRect();
+    const br = btn.getBoundingClientRect();
+    return {
+      toolbarRight: tr.right,
+      btnRight: br.right,
+      gap: tr.right - br.right,
+      inHead: !!document.querySelector('.rf-canvas-modal .modal-head .rf-side-toggle')
+    };
+  });
+  assert(sideTogglePos, '显示/隐藏信息栏图标存在');
+  assert(!sideTogglePos.inHead, '显示/隐藏信息栏图标不再位于标题栏');
+  assert(sideTogglePos.gap <= 12, '显示/隐藏信息栏图标贴到工具栏最右端（gap=' + sideTogglePos.gap + 'px）');
 
   // 截图：画布标题栏 + 校验结果面板样式
   const canvasShot = path.join(REPO, 'tmp', 'node_help_e2e_canvas.png');

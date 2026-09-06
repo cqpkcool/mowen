@@ -4408,19 +4408,13 @@ input[type="number"] { -moz-appearance: textfield; }
 /* 底部 modal-foot 已移除（操作收进标题栏），隐藏兜底 */
 .rf-canvas-modal .modal-foot { display: none; }
 /* 标题栏信息栏开关（× 左侧图标按钮）：默认点亮，side-hidden 时隐藏右侧信息栏 */
-.rf-canvas-modal .modal-head .rf-side-toggle {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 24px; height: 24px; padding: 0; margin-right: 4px;
-  border: none; border-radius: 4px; background: transparent;
-  color: var(--text-dim); cursor: pointer;
-}
-.rf-canvas-modal .modal-head .rf-side-toggle:hover { background: rgba(255,255,255,.08); color: var(--text-strong); }
-.rf-canvas-modal .modal-head .rf-side-toggle svg { width: 14px; height: 14px; }
 .rf-canvas-modal.side-hidden .rf-cv-side { display: none; }
 .rf-cv-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); flex-wrap: wrap; background: var(--panel-1); }
 .rf-cv-toolbar .spacer { flex: 1; }
 .rf-cv-toolbar .rf-cv-zoom { color: var(--text-dim); font-size: 12px; min-width: 46px; text-align: center; }
 .rf-cv-toolbar .rf-sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; display: inline-block; }
+/* 侧栏显示/隐藏开关：推到 toolbar 最右端 */
+.rf-cv-toolbar .rf-side-toggle { margin-left: auto; }
 .rf-cv-body { display: flex; flex: 1; min-height: 0; }
 /* 节点工具栏=纯图标栏：大图标方形按钮竖排（无文字标签），对齐截图3布局 */
 .rf-cv-palette { width: 64px; flex: none; border-right: 1px solid var(--border); background: var(--panel-1); padding: 12px 8px; overflow: auto; user-select: none; display: flex; flex-direction: column; align-items: center; gap: 4px; }
