@@ -2,15 +2,12 @@ package app
 
 import (
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/mowen/mowen-go/src/internal/agent"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
@@ -24,6 +21,7 @@ import (
 	_ "github.com/mowen/mowen-go/src/internal/mcp/impl"
 	mem "github.com/mowen/mowen-go/src/internal/memory"
 	"github.com/mowen/mowen-go/src/internal/skill"
+	"github.com/mowen/mowen-go/src/internal/smoke"
 	"github.com/mowen/mowen-go/src/internal/tool"
 	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
 	revimpl "github.com/mowen/mowen-go/src/internal/reviewer/impl"
@@ -211,7 +209,9 @@ func (s *serverApp) RunServe(args []string) int {
 }
 
 // RunSmoke 冒烟模式：临时库 + 随机端口，验证核心 HTTP 接口后退出。
-// 对应 Java WebFactory.main：不触碰正式数据，随机端口避免冲突。
+//
+// 本方法只负责「装配 + 起停生命周期」，具体探针列表与 HTTP 调用委托给 internal/smoke 包，
+// 使组合根保持薄、自测细节不污染 app。对应 Java WebFactory.main 的临时库自检。
 func (s *serverApp) RunSmoke(args []string) error {
 	config := cfg.CreateFromArgs(args)
 	tmp, err := os.MkdirTemp("", "mowen-web-smoke")
@@ -228,37 +228,11 @@ func (s *serverApp) RunSmoke(args []string) error {
 		a.Cleanup()
 		return fmt.Errorf("服务启动失败: %w", err)
 	}
-	base := a.Server.BaseURL()
-	common.LogOf("Smoke").Infof("[smoke] 服务地址 = %s", base)
-
-	client := &http.Client{Timeout: 20 * time.Second}
-	checks := []struct {
-		method, path, payload string
-	}{
-		{"GET", "/", ""},
-		{"GET", "/api/health", ""},
-		{"GET", "/api/ai/config", ""},
-		{"GET", "/api/ai/config/providers", ""},
-		{"POST", "/api/ai/workers", fmt.Sprintf(`{"name":"web冒烟-%d","system_prompt":"你好"}`, time.Now().UnixMilli())},
-		{"GET", "/api/ai/workers", ""},
-		{"GET", "/api/ai/workers/xxx", ""},
-		{"GET", "/api/ai/role-presets", ""},
-		{"GET", "/api/tools", ""},
-		{"GET", "/api/mcp/servers", ""},
-		{"GET", "/api/mcp/tools", ""},
-		{"GET", "/api/skills", ""},
-		{"GET", "/api/skills/dirs", ""},
-		{"POST", "/api/skills/reload", "{}"},
-		{"GET", "/api/debug/probes", ""},
-		{"GET", "/api/debug/server", ""},
-		{"GET", "/api/debug/nope", ""},
-		{"GET", "/api/fs/workspace", ""},
+	if err := smoke.Run(a.Server.BaseURL()); err != nil {
+		a.Server.Stop()
+		a.Cleanup()
+		return err
 	}
-	for _, ck := range checks {
-		code, body := HTTPCall(client, ck.method, base+ck.path, ck.payload)
-		common.LogOf("Smoke").Infof("[smoke] %-4s %-26s -> %d %s", ck.method, ck.path, code, Clip(body))
-	}
-
 	a.Server.Stop()
 	a.Cleanup()
 	common.LogOf("Smoke").Info("[smoke] OK")
@@ -283,34 +257,3 @@ func portOf(args []string, fallback int) int {
 	return fallback
 }
 
-// HTTPCall 发一次 HTTP 请求，返回状态码与响应体。导出供冒烟测试复用（对应原 main.httpCall）。
-func HTTPCall(client *http.Client, method, url, payload string) (int, string) {
-	var body io.Reader
-	if payload != "" {
-		body = strings.NewReader(payload)
-	}
-	req, err := http.NewRequest(method, url, body)
-	if err != nil {
-		return 0, err.Error()
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err.Error()
-	}
-	defer resp.Body.Close()
-	buf, rerr := io.ReadAll(resp.Body)
-	if rerr != nil {
-		return resp.StatusCode, rerr.Error()
-	}
-	return resp.StatusCode, string(buf)
-}
-
-// Clip 截断过长字符串用于日志（对应 Java WebFactory.clip）。导出供冒烟测试复用。
-func Clip(s string) string {
-	r := []rune(strings.ReplaceAll(s, "\n", " "))
-	if len(r) <= 160 {
-		return string(r)
-	}
-	return string(r[:160]) + "…"
-}
