@@ -3004,8 +3004,11 @@ input[type="number"] { -moz-appearance: textfield; }
 }
 .wm-cat-add input:focus { border-color: var(--accent); }
 .wm-form { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-/* worker 弹窗内 .wm-form 不自身滚动，由 .worker-tab-panels 滚动；全局配置弹窗仍沿用外层滚动 */
-.worker-config-body > .wm-form { overflow: hidden; height: 100%; }
+/* worker 弹窗内 .wm-form → form.worker-form → .worker-tab-panels 整条链打通为有界 flex 列，
+   最终由 .worker-tab-panels 统一滚动；全局配置弹窗(.modal-body.wm-two-col)不受影响。 */
+.worker-config-body > .wm-form { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.worker-config-modal .worker-form { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.worker-config-modal .worker-form > .worker-tab-bar { flex-shrink: 0; }
 .wm-pane { display: none; }
 .wm-pane.active { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 
