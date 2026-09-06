@@ -111,6 +111,11 @@ func (t *windowsRunTerminalCmdTool) normalizeMkdir(cmd string, ctx *services.Too
 			hasP = true
 			continue
 		}
+		// 跳过 shell 命令分隔符/后台运行符，避免模型把 "mkdir src & tools & vendor"
+		// 中的 "&" 误当成目录名创建。
+		if tl == "&" || tl == "&&" || tl == "||" || tl == ";" || tl == "|" {
+			continue
+		}
 		dirs = append(dirs, tok)
 	}
 	if len(dirs) == 0 {
