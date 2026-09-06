@@ -561,14 +561,14 @@
 
                 <!-- ═══ 面板：能力（工具 / 技能 / MCP）═══ -->
                 <div class="worker-tab-content" data-wtab-panel="capability">
-                    <div class="cap-two-col">
-                        <!-- 左侧：子分类导航 -->
-                        <nav class="cap-sub-nav">
+                    <div class="cap-two-col cap-stack">
+                        <!-- 顶部：子分类导航（横向 tab） -->
+                        <nav class="cap-sub-nav cap-sub-nav-horizontal">
                             <div class="cap-sub-item active" data-sub="tools" onclick="switchCapSub('tools')">工具</div>
                             <div class="cap-sub-item" data-sub="skills" onclick="switchCapSub('skills')">技能</div>
                             <div class="cap-sub-item" data-sub="mcp" onclick="switchCapSub('mcp')">MCP</div>
                         </nav>
-                        <!-- 右侧：子面板内容 -->
+                        <!-- 下方：子面板内容 -->
                         <div class="cap-sub-body">
                             <!-- 工具子面板 -->
                             <div class="cap-sub-pane active" data-sub="tools">

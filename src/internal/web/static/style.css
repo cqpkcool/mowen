@@ -3013,10 +3013,22 @@ input[type="number"] { -moz-appearance: textfield; }
   flex: 1;
   min-height: 0;
 }
+/* 能力面板：子分类导航在顶部（横向 tab），内容在下 */
+.cap-two-col.cap-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
 .cap-sub-nav {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.cap-sub-nav-horizontal {
+  flex-direction: row;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 8px;
 }
 .cap-sub-item {
   padding: 7px 10px;
@@ -3033,6 +3045,11 @@ input[type="number"] { -moz-appearance: textfield; }
   border-color: var(--accent);
   color: var(--text-strong);
   font-weight: 600;
+}
+.cap-sub-nav-horizontal .cap-sub-item {
+  border-radius: 6px 6px 0 0;
+  padding: 8px 16px;
+  margin-bottom: -1px;
 }
 .cap-sub-body {
   display: flex;

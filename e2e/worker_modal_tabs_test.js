@@ -148,6 +148,15 @@ function assert(cond, msg) {
            !!p.querySelector('#toolsList') && !!p.querySelector('#skillsList') && !!p.querySelector('#mcpList');
   });
   assert(capVisible, '切换到「能力」tab 后，工具/技能/MCP 子面板可见');
+  const capSubNavHorizontal = await page.evaluate(() => {
+    const nav = document.querySelector('#modalWorker [data-wtab-panel="capability"] .cap-sub-nav-horizontal');
+    const style = nav ? getComputedStyle(nav) : null;
+    return style ? (style.flexDirection === 'row') : false;
+  });
+  assert(capSubNavHorizontal, '能力 tab 的子导航为横向排列');
+  const capShot = path.join(REPO, 'tmp', 'worker_modal_capability.png');
+  await page.screenshot({ path: capShot, fullPage: false });
+  console.log('  截图(能力): ' + capShot);
 
   // 切换到运行参数 tab，断言子 tab 可切换
   await page.click('#modalWorker .worker-tab[data-wtab="runtime"]');
