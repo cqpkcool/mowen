@@ -147,11 +147,11 @@ async function main() {
   await page.waitForSelector('.rf-canvas-modal', { timeout: 10000 });
   assert(true, '画布弹窗已打开');
 
-  // 验证：显示/隐藏图标已迁至标题栏（× 左侧），不再留在工具栏
+  // 验证：显示/隐藏图标位于工具栏最右侧，不再在标题栏
   const sideToggleInHead = await page.evaluate(() => !!document.querySelector('.rf-canvas-modal .modal-head .rf-side-toggle'));
   const sideToggleInToolbar = await page.evaluate(() => !!document.querySelector('.rf-cv-toolbar [data-cv="side-toggle"]'));
-  assert(sideToggleInHead, '显示/隐藏信息栏图标位于标题栏');
-  assert(!sideToggleInToolbar, '显示/隐藏信息栏图标不再位于工具栏');
+  assert(!sideToggleInHead, '显示/隐藏信息栏图标不再位于标题栏');
+  assert(sideToggleInToolbar, '显示/隐藏信息栏图标位于工具栏');
 
   // 截图：画布标题栏 + 校验结果面板样式
   const canvasShot = path.join(REPO, 'tmp', 'node_help_e2e_canvas.png');
@@ -170,6 +170,23 @@ async function main() {
   assert(!!validateStyle, '校验后右侧信息栏出现校验结果面板');
   assert(validateStyle.hasOk, '默认画布校验通过');
   assert(!/rgba\(255, 255, 255, 0\.4\)/.test(validateStyle.bg), '校验结果面板背景不再是浅灰 rgba(255,255,255,.4)，实际=' + validateStyle.bg);
+
+  // 7) 额外 start 节点可删除（后端保留最后一个 start/end，其余允许删除）
+  const extraStart = await post(SRV + '/api/ai/workers/' + WID + '/agentloop/nodes', { type: 'start', posX: 520, posY: 80, taskDesc: '多余开始' });
+  assert(extraStart.status === 200, '通过 API 创建第二个 start 节点成功');
+  const EXTRA_START_ID = extraStart.json.data.id;
+  assert(EXTRA_START_ID && EXTRA_START_ID.length > 0, '第二个 start 节点返回 id');
+  // 重新打开画布以加载新节点
+  await page.evaluate(() => { const m = document.querySelector('.rf-canvas-modal'); if (m && m.querySelector && m.querySelector('.x')) m.querySelector('.x').click(); });
+  await sleep(300);
+  await page.evaluate((wid) => window.openAgentLoopCanvas(wid), WID);
+  await page.waitForSelector('.rf-canvas-modal', { timeout: 10000 });
+  await page.waitForSelector('.rf-cnode[data-nid="' + EXTRA_START_ID + '"]', { timeout: 5000 });
+  await page.click('.rf-cnode[data-nid="' + EXTRA_START_ID + '"]');
+  await page.click('.rf-cv-toolbar [data-cv="del"]');
+  // 删除后 reloadCanvas，节点应消失
+  await page.waitForSelector('.rf-cnode[data-nid="' + EXTRA_START_ID + '"]', { timeout: 5000, state: 'detached' });
+  assert(true, '多余的 start 节点可被删除');
 
   // 侧栏「编辑节点」按钮打开 model 节点弹窗（优先）；否则双击画布节点兜底
   const editSel = '[data-cv="edit-node"][data-nid="' + MODEL_ID + '"]';

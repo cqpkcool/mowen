@@ -280,21 +280,6 @@
     var m = alMakeModal('Worker Agent Loop 画布' + (loop.workerName ? '：' + loop.workerName : ''), '', '');
     m.overlay.classList.add('rf-canvas-modal');
 
-    // 侧栏显示/隐藏图标放到标题栏（紧邻关闭按钮），与主样式一致。
-    var head = m.overlay.querySelector('.modal-head');
-    if (head) {
-      var sideToggleBtn = document.createElement('button');
-      sideToggleBtn.className = 'rf-side-toggle';
-      sideToggleBtn.setAttribute('type', 'button');
-      sideToggleBtn.setAttribute('title', '显示/隐藏信息栏');
-      sideToggleBtn.setAttribute('aria-label', '显示/隐藏信息栏');
-      sideToggleBtn.innerHTML = sideToggleIco;
-      sideToggleBtn.addEventListener('click', function () { m.overlay.classList.toggle('side-hidden'); });
-      var closeBtn = head.querySelector('.x');
-      if (closeBtn) head.insertBefore(sideToggleBtn, closeBtn);
-      else head.appendChild(sideToggleBtn);
-    }
-
     var footEl = m.overlay.querySelector('.modal-foot');
     if (footEl && footEl.parentNode) footEl.parentNode.removeChild(footEl);
 
@@ -384,6 +369,7 @@
       + '<span class="rf-sep"></span>'
       + '<button class="btn tiny ' + (cv.mode === 'pan' ? 'primary' : 'ghost') + '" data-cv="mode-pan">平移</button>'
       + '<button class="btn tiny ' + (cv.mode === 'select' ? 'primary' : 'ghost') + '" data-cv="mode-select">框选</button>'
+      + '<button class="btn tiny ghost rf-side-toggle" data-cv="side-toggle" title="显示/隐藏信息栏" aria-label="显示/隐藏信息栏">' + sideToggleIco + '</button>'
       + '</div>'
       + (running ? '<div class="rf-cv-readonly">⚠ 运行中：只读，结构不可编辑（可平移 / 缩放 / 查看）</div>' : '')
       + '<div class="rf-cv-body" data-cv="pane-canvas">'
@@ -1043,6 +1029,7 @@
       else if (act === 'stop') { alStopRun(); }
       else if (act === 'mode-pan') { cv.mode = 'pan'; updateModeBtns(); }
       else if (act === 'mode-select') { cv.mode = 'select'; updateModeBtns(); }
+      else if (act === 'side-toggle') { m.overlay.classList.toggle('side-hidden'); }
       else if (act === 'del') deleteSelected();
       else if (act === 'undo') undo();
       else if (act === 'redo') redo();

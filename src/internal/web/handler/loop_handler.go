@@ -766,7 +766,20 @@ func (h *AgentLoopHandler) deleteNode(c *services.Ctx) error {
 	}
 	h.pushUndo(wid)
 	if n.Type == loopdao.LoopNodeStart || n.Type == loopdao.LoopNodeEnd {
-		panic(common.ErrBadRequest("开始 / 结束节点不可删除"))
+		// 允许删除多余的开始 / 结束节点，但至少要保留一个，避免入口 / 出口被全部破坏。
+		all, err := h.nodes.ListByWorker(wid)
+		if err != nil {
+			rethrow(err, "查询节点失败")
+		}
+		count := 0
+		for _, node := range all {
+			if node.Type == n.Type {
+				count++
+			}
+		}
+		if count <= 1 {
+			panic(common.ErrBadRequest("必须保留至少一个" + n.Type + "节点"))
+		}
 	}
 	if err := h.nodes.Delete(nid); err != nil {
 		rethrow(err, "删除节点失败")
