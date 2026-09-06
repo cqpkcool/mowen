@@ -602,6 +602,7 @@
     tailSession: null, // 当前 tail 订阅的会话 id；切换/删除会话后据此判断是否需要重建订阅
     _tailGen: 0,      // 消费线程世代号：每次 openTail 自增，旧流回调据此跳过，避免覆盖新流状态
     _histGen: 0,      // loadHistory 请求世代号：仅最新请求的响应才渲染，防陈旧响应回退 DOM
+    _historyHadData: false,  // 最近一次 loadHistory 是否返回过非空数据（安全网据此区分"空会话正常"与"渲染失败异常"）
     pending: 0,       // 已提交尚未完成的任务数（含排队）；用于精确管理 busy 态，避免队列期间按钮误复位
     rolePresets: [],   // 角色预设列表（从 /api/ai/role-presets 加载）
     _rtSessionId: '',  // trace modal 当前关联的会话 ID（用于自动刷新逐轮追踪）
@@ -1506,13 +1507,22 @@
         // loadHistory 渲染完 DB 历史后才打开 SSE（此时 DOM 必定非空）
         return resumeStream();
       }).then(function () {
-        // 【终极安全网】多重保险：即使上述所有步骤都"成功"了但 DOM 仍为空
+        // 【终极安全网】仅当 loadHistory 已完成但 DOM 仍异常空白时重试。
+        // 防空会话误报：若最近一次 loadHistory 返回了空列表（新会话无消息），
+        // 则 DOM 空白是正常状态，不再重试。同时用 _histGen 世代守卫避免与
+        // SSE history 帧等后续 loadHistory 竞态导致冗余重试。
+        var snapGen = S._histGen;
+        var hadData = !!S._historyHadData;  // loadHistory 是否返回过非空数据
         var retries = [500, 1500, 3000];
         retries.forEach(function(delay) {
           setTimeout(function () {
+            // 世代已变或有新数据到达 → 更新路径已处理，跳过
+            if (snapGen !== S._histGen) return;
+            // 空会话（API 返回 []）→ DOM 空白属正常，不误报
+            if (!hadData) return;
             var body = $('#chatBody');
             if (body && body.children.length === 0 && S.worker) {
-              console.warn('[mowen] 安全网('+delay+'ms): 聊天区空白, 强制重试 loadHistory');
+              console.warn('[mowen] 安全网('+delay+'ms): 聊天区空白(历史非空), 强制重试 loadHistory');
               loadHistory().catch(function(e){console.error('[mowen] 安全网失败:', e&&e.message);});
             }
           }, delay);
@@ -2534,6 +2544,8 @@
         return;
       }
       renderHistory(list || []);
+      // 记录本次是否返回了非空数据（供安全网判断"空白是正常还是异常"）
+      S._historyHadData = (list || []).length > 0;
       // 安全网：如果 API 返回了数据但 DOM 仍为空，说明 renderMessage 可能静默失败
       var body = $('#chatBody');
       if ((list || []).length > 0 && body.children.length === 0) {
