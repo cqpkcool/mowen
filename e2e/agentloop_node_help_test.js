@@ -147,6 +147,30 @@ async function main() {
   await page.waitForSelector('.rf-canvas-modal', { timeout: 10000 });
   assert(true, '画布弹窗已打开');
 
+  // 验证：显示/隐藏图标已迁至标题栏（× 左侧），不再留在工具栏
+  const sideToggleInHead = await page.evaluate(() => !!document.querySelector('.rf-canvas-modal .modal-head .rf-side-toggle'));
+  const sideToggleInToolbar = await page.evaluate(() => !!document.querySelector('.rf-cv-toolbar [data-cv="side-toggle"]'));
+  assert(sideToggleInHead, '显示/隐藏信息栏图标位于标题栏');
+  assert(!sideToggleInToolbar, '显示/隐藏信息栏图标不再位于工具栏');
+
+  // 截图：画布标题栏 + 校验结果面板样式
+  const canvasShot = path.join(REPO, 'tmp', 'node_help_e2e_canvas.png');
+  await page.screenshot({ path: canvasShot, fullPage: false });
+  console.log('  截图(canvas): ' + canvasShot);
+
+  // 验证：校验结果面板使用深色主样式，不再是浅灰半透明
+  await page.click('.rf-cv-toolbar [data-cv="validate"]');
+  await page.waitForSelector('.rf-cv-side [data-cv="validate-result"]', { timeout: 5000 });
+  const validateStyle = await page.evaluate(() => {
+    const el = document.querySelector('.rf-cv-side [data-cv="validate-result"]');
+    if (!el) return null;
+    const s = getComputedStyle(el);
+    return { bg: s.backgroundColor, hasOk: /画布结构校验通过/.test(el.innerText) };
+  });
+  assert(!!validateStyle, '校验后右侧信息栏出现校验结果面板');
+  assert(validateStyle.hasOk, '默认画布校验通过');
+  assert(!/rgba\(255, 255, 255, 0\.4\)/.test(validateStyle.bg), '校验结果面板背景不再是浅灰 rgba(255,255,255,.4)，实际=' + validateStyle.bg);
+
   // 侧栏「编辑节点」按钮打开 model 节点弹窗（优先）；否则双击画布节点兜底
   const editSel = '[data-cv="edit-node"][data-nid="' + MODEL_ID + '"]';
   let opened = false;
