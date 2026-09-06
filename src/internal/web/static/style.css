@@ -3131,7 +3131,7 @@ input[type="number"] { -moz-appearance: textfield; }
 /* ---- 能力面板：内部子分类两栏 ---- */
 .cap-two-col {
   display: grid;
-  grid-template-columns: 80px minmax(0, 1fr);
+  grid-template-columns: 120px minmax(0, 1fr);
   gap: 12px;
   flex: 1;
   min-height: 0;
