@@ -4409,110 +4409,125 @@ input[type="number"] { -moz-appearance: textfield; }
 .rf-canvas-modal .modal-foot { display: none; }
 /* 标题栏信息栏开关（× 左侧图标按钮）：默认点亮，side-hidden 时隐藏右侧信息栏 */
 .rf-canvas-modal.side-hidden .rf-cv-side { display: none; }
-.rf-cv-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); flex-wrap: wrap; background: var(--panel-1); }
+/* n8n 强调色：画布与节点弹窗统一用 n8n 橙，区别于主程序 Darcula 蓝 */
+.rf-canvas-modal, .rf-node-modal { --accent: #ff6d5a; --accent-2: #ff8a7a; }
+.rf-cv-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,.10); flex-wrap: wrap; background: #222427; }
 .rf-cv-toolbar .spacer { flex: 1; }
 .rf-cv-toolbar .rf-cv-zoom { color: var(--text-dim); font-size: 12px; min-width: 46px; text-align: center; }
 .rf-cv-toolbar .rf-sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; display: inline-block; }
 /* 侧栏显示/隐藏开关：推到 toolbar 最右端 */
 .rf-cv-toolbar .rf-side-toggle { margin-left: auto; }
 .rf-cv-body { display: flex; flex: 1; min-height: 0; }
-/* 节点工具栏=纯图标栏：大图标方形按钮竖排（无文字标签），对齐截图3布局 */
-.rf-cv-palette { width: 64px; flex: none; border-right: 1px solid var(--border); background: var(--panel-1); padding: 12px 8px; overflow: auto; user-select: none; display: flex; flex-direction: column; align-items: center; gap: 4px; }
-.rf-cv-pal-item { display: flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--panel-2); cursor: grab; transition: border-color .12s, background .12s, transform .12s; }
-.rf-cv-pal-item:hover { border-color: var(--accent); background: var(--panel-3); }
+/* 节点工具栏=纯图标栏：n8n 风格方形按钮竖排（无文字标签） */
+.rf-cv-palette { width: 64px; flex: none; border-right: 1px solid rgba(255,255,255,.10); background: #222427; padding: 12px 8px; overflow: auto; user-select: none; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.rf-cv-pal-item { display: flex; align-items: center; justify-content: center; width: 46px; height: 46px; border-radius: 10px; border: 1px solid rgba(255,255,255,.10); background: #2b2b2b; cursor: grab; transition: border-color .12s, background .12s, transform .12s; }
+.rf-cv-pal-item:hover { border-color: rgba(255,255,255,.35); background: #34373b; }
 .rf-cv-pal-item:active { cursor: grabbing; transform: scale(.97); }
 .rf-cv-pal-item .rf-pal-ico { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; }
 .rf-cv-pal-item.rf-start { color: #E7C479; }
 .rf-cv-pal-item.rf-middle { color: #E7C479; }
 .rf-cv-pal-item.rf-end { color: #8FBDEF; }
 .rf-cv-viewport.rf-dropping { outline: 2px dashed var(--accent); outline-offset: -4px; }
-/* 画布无网格（用户要求去掉大网格）：纯色背景，由 applyTransform 不再同步 backgroundPosition/Size */
-.rf-cv-viewport { position: relative; flex: 1; overflow: hidden; background: var(--editor-bg); cursor: grab; }
+/* 画布无网格（用户要求去掉大网格）：n8n 暗色纯背景，由 applyTransform 不再同步 backgroundPosition/Size */
+.rf-cv-viewport { position: relative; flex: 1; overflow: hidden; background: #1b1b1b; cursor: grab; }
 .rf-cv-viewport.rf-panning { cursor: grabbing; }
 .rf-cv-viewport.rf-edging { cursor: crosshair; }
 .rf-cv-viewport.rf-edging.rf-edge-ok { cursor: copy; }
 .rf-cv-viewport.rf-edging.rf-edge-err { cursor: not-allowed; }
 .rf-cv-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
 .rf-cv-edges { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; }
-.rf-cv-edge { fill: none; stroke: var(--border-strong); stroke-width: 2; pointer-events: none; }
-.rf-cv-edge-group:hover .rf-cv-edge,
-.rf-cv-edge-group.rf-sel .rf-cv-edge { stroke: var(--accent); }
+/* n8n 风格连线：细灰（暗）贝塞尔，hover 提亮，选中 n8n 橙；分支边虚线 */
+.rf-cv-edge { fill: none; stroke: #8a8f98; stroke-width: 2; stroke-linecap: round; pointer-events: none; transition: stroke .15s ease; }
+.rf-cv-edge-group:hover .rf-cv-edge { stroke: #b9bec4; }
+.rf-cv-edge-group.rf-sel .rf-cv-edge { stroke: #ff6d5a; }
+.rf-cv-edge-group.rf-branch .rf-cv-edge { stroke-dasharray: 6 5; }
 /* 连线命中层：透明加粗路径，单独开启 stroke 命中，使连线可点选（容器仍 pointer-events:none） */
 .rf-cv-edge-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
 /* 显式三角箭头（agentloop 画布，随连线一起由 JS 画 polygon）：
    不用 SVG marker——marker 定位在路径终点=端口圆点圆心，会被 14px 端口圆点完全遮挡 */
-.rf-cv-arrow { fill: var(--border-strong); stroke: none; }
-.rf-cv-edge-group:hover .rf-cv-arrow,
-.rf-cv-edge-group.rf-sel .rf-cv-arrow { fill: var(--accent); }
+.rf-cv-arrow { fill: #8a8f98; stroke: none; transition: fill .15s ease; }
+.rf-cv-edge-group:hover .rf-cv-arrow { fill: #b9bec4; }
+.rf-cv-edge-group.rf-sel .rf-cv-arrow { fill: #ff6d5a; }
 /* 分支节点出边标签：把规则/默认走向直接显示在连线上 */
 .rf-cv-edge-label { pointer-events: none; }
-.rf-cv-edge-label-bg { fill: var(--bg-2); stroke: var(--border-strong); stroke-width: 1; }
-.rf-cv-edge-label-text { fill: var(--text); font-size: 11px; font-weight: 500; font-family: inherit; }
+.rf-cv-edge-label-bg { fill: #2b2b2b; stroke: #4a4d52; stroke-width: 1; }
+.rf-cv-edge-label-text { fill: #c8c8c8; font-size: 11px; font-weight: 500; font-family: inherit; }
 .rf-cv-edge-group:hover .rf-cv-edge-label-bg,
-.rf-cv-edge-group.rf-sel .rf-cv-edge-label-bg { stroke: var(--accent); }
-.rf-cv-tmpedge { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; }
-.rf-cv-tmpedge.rf-ok { stroke: var(--success); }
-.rf-cv-tmpedge.rf-err { stroke: var(--error); }
+.rf-cv-edge-group.rf-sel .rf-cv-edge-label-bg { stroke: #ff6d5a; }
+.rf-cv-tmpedge { fill: none; stroke: #ff6d5a; stroke-width: 2; stroke-dasharray: 5 4; }
+.rf-cv-tmpedge.rf-ok { stroke: #7dd186; }
+.rf-cv-tmpedge.rf-err { stroke: #d66868; }
 
-/* 运行实时高亮：节点按最近一次 nodeRun 状态上色 */
-.rf-cnode.rf-run-running { box-shadow: 0 0 0 3px var(--accent); }
-.rf-cnode.rf-run-running .rf-cshape { stroke: var(--accent); stroke-width: 3; fill: rgba(99,132,220,.20); }
-.rf-cnode.rf-run-done .rf-cshape { stroke: var(--success); stroke-width: 3; fill: rgba(125,196,138,.22); }
-.rf-cnode.rf-run-error .rf-cshape { stroke: var(--error); stroke-width: 3; fill: rgba(214,96,96,.20); }
+/* 运行实时高亮：节点按最近一次 nodeRun 状态描边（n8n 风格色） */
+.rf-cnode.rf-run-running { border-color: #ff6d5a !important; box-shadow: 0 0 0 3px rgba(255,109,90,.25); }
+.rf-cnode.rf-run-done { border-color: #7dd186 !important; box-shadow: 0 0 0 3px rgba(125,209,134,.25); }
+.rf-cnode.rf-run-error { border-color: #d66868 !important; box-shadow: 0 0 0 3px rgba(214,104,104,.25); }
 /* 运行前校验：不合法节点标红 */
-.rf-cnode.rf-invalid .rf-cshape { stroke: var(--error) !important; stroke-width: 3; }
+.rf-cnode.rf-invalid { border-color: #d66868 !important; box-shadow: 0 0 0 3px rgba(214,104,104,.25); }
 
 /* 运行态工具栏指示（异步运行期间显示 + 停止按钮） */
 .rf-run-status { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; padding: 2px 8px;
-  background: rgba(99,132,220,.12); border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text); font-size: 12px; }
-.rf-spin { width: 12px; height: 12px; border: 2px solid var(--accent); border-top-color: transparent; border-radius: 50%; animation: rf-spin .7s linear infinite; }
+  background: rgba(255,109,90,.12); border: 1px solid #4a4d52; border-radius: 6px; color: var(--text); font-size: 12px; }
+.rf-spin { width: 12px; height: 12px; border: 2px solid #ff6d5a; border-top-color: transparent; border-radius: 50%; animation: rf-spin .7s linear infinite; }
 @keyframes rf-spin { to { transform: rotate(360deg); } }
 
-/* 校验结果面板：深色主题，与主样式一致 */
-.rf-validate-result { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-2); }
-.rf-ok-text { color: var(--success); }
-.rf-err-text { color: var(--error); }
-/* 节点容器：透明外壳，形状由内部 .rf-cshape（SVG）承载，端口/文本叠加其上 */
-.rf-cnode { position: absolute; width: 220px; height: 90px; box-sizing: border-box; background: transparent; border: 0; border-radius: 0; padding: 0; cursor: move; user-select: none; }
-.rf-cshape { position: absolute; inset: 0; width: 100%; height: 100%; fill: rgba(143,189,239,.12); stroke: #8FBDEF; stroke-width: 2; filter: drop-shadow(0 2px 6px rgba(0,0,0,.20)); overflow: visible; }
-.rf-cnode.rf-start   .rf-cshape { fill: rgba(231,196,121,.15); stroke: #E7C479; }
-.rf-cnode.rf-end     .rf-cshape { fill: rgba(143,189,239,.15); stroke: #8FBDEF; }
-.rf-cnode.rf-model   .rf-cshape { fill: rgba(154,209,127,.15); stroke: #9AD17F; }
-.rf-cnode.rf-tools   .rf-cshape { fill: rgba(194,168,240,.15); stroke: #C2A8F0; }
-.rf-cnode.rf-judge   .rf-cshape { fill: rgba(240,168,165,.15); stroke: #F0A8A5; }
-.rf-cnode.rf-branch  .rf-cshape { fill: rgba(231,196,121,.15); stroke: #E7C479; }
-.rf-cnode.rf-validate .rf-cshape { fill: rgba(143,189,239,.15); stroke: #8FBDEF; }
-.rf-cnode.rf-sel .rf-cshape { stroke-width: 3; filter: drop-shadow(0 0 5px var(--accent)); }
-/* 居中文本层（不拦截拖拽） */
-.rf-cbody { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 2px 18px; pointer-events: none; z-index: 1; }
-.rf-cbody .rf-ctitle { justify-content: center; }
-.rf-cbody .rf-cdesc { font-size: 11px; margin-top: 3px; -webkit-line-clamp: 2; }
-.rf-cnode.rf-sel { outline: none; }
-.rf-cnode.rf-start, .rf-cnode.rf-end, .rf-cnode.rf-model, .rf-cnode.rf-tools, .rf-cnode.rf-judge, .rf-cnode.rf-branch, .rf-cnode.rf-validate { box-shadow: none; }
-.rf-cnode .rf-ctitle { font-size: 12px; font-weight: 600; color: var(--text-strong); display: flex; align-items: center; gap: 4px; }
-.rf-cnode .rf-cdesc { font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-box-orient: vertical; }
-.rf-cnode .rf-cref { font-size: 11px; color: #F0A8A5; margin-top: 3px; }
-.rf-cport { position: absolute; width: 14px; height: 14px; border-radius: 50%; background: var(--panel-1); border: 2px solid var(--border-strong); top: 38px; box-sizing: border-box; z-index: 2; }
-.rf-cport.rf-in { left: -8px; cursor: crosshair; }
-.rf-cport.rf-out { right: -8px; cursor: crosshair; }
-.rf-cport:hover, .rf-cport.rf-hot { background: var(--accent); border-color: var(--accent); }
-.rf-cport.rf-hot-ok { background: var(--success); border-color: var(--success); }
-.rf-cport.rf-hot-err { background: var(--error); border-color: var(--error); }
+/* 校验结果面板：n8n 风格深色 */
+.rf-validate-result { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: #2b2b2b; }
+.rf-ok-text { color: #7dd186; }
+.rf-err-text { color: #f0a8a5; }
+
+/* 节点容器：n8n 风格圆角卡片（深色填充 + 细描边 + 阴影），端口/图标/文本叠加其上 */
+.rf-cnode { position: absolute; width: 224px; height: 88px; box-sizing: border-box;
+  background: #2b2b2b; border: 1.5px solid rgba(255,255,255,.15); border-radius: 12px;
+  box-shadow: 0 2px 6px rgba(0,0,0,.30); padding: 0; cursor: move; user-select: none; overflow: visible; }
+/* 旧 PowerDesigner 形状 SVG 隐藏（已改为卡片） */
+.rf-cshape { display: none; }
+.rf-cnode.rf-sel { border-color: rgba(255,255,255,.55); box-shadow: 0 0 0 4px rgba(255,255,255,.18), 0 2px 8px rgba(0,0,0,.4); }
+.rf-cnode.rf-sel .rf-cicon { box-shadow: 0 0 0 2px rgba(255,255,255,.18); }
+/* n8n 卡片正文：左图标 + 右文字 */
+.rf-cbody { position: absolute; inset: 0; display: flex; flex-direction: row; align-items: center; gap: 10px;
+  padding: 0 14px 0 12px; pointer-events: none; z-index: 1; }
+.rf-cicon { flex: none; width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center; justify-content: center; color: #fff; }
+.rf-cicon .rf-pal-ico { width: 20px; height: 20px; }
+.rf-cnode.rf-start   .rf-cicon { background: rgba(255,109,90,.18); color: #ff8a7a; }
+.rf-cnode.rf-end     .rf-cicon { background: rgba(143,189,239,.18); color: #8fbdef; }
+.rf-cnode.rf-model   .rf-cicon { background: rgba(154,209,127,.18); color: #9ad17f; }
+.rf-cnode.rf-tools   .rf-cicon { background: rgba(194,168,240,.18); color: #c2a8f0; }
+.rf-cnode.rf-judge   .rf-cicon { background: rgba(240,168,165,.18); color: #f0a8a5; }
+.rf-cnode.rf-branch  .rf-cicon { background: rgba(231,196,121,.18); color: #e7c479; }
+.rf-cnode.rf-validate .rf-cicon { background: rgba(143,189,239,.18); color: #8fbdef; }
+.rf-ctext { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rf-ctitle { display: flex; align-items: center; }
+.rf-cdesc { font-size: 11px; color: var(--text-dim); line-height: 1.35; max-height: 2.6em; overflow: hidden;
+  -webkit-line-clamp: 2; -webkit-box-orient: vertical; display: -webkit-box; }
+.rf-cjudge { font-size: 11px; color: #e7c479; }
+.rf-cbranch { font-size: 11px; color: #8fbdef; }
+/* 端口：n8n 风小圆点（左输入 / 右输出），默认中性灰、hover/激活用 n8n 橙 */
+.rf-cport { position: absolute; width: 11px; height: 11px; border-radius: 50%; background: #2b2b2b; border: 2px solid rgba(255,255,255,.45); top: 50%; transform: translateY(-50%); box-sizing: border-box; z-index: 2; }
+.rf-cport.rf-in { left: -6px; cursor: crosshair; }
+.rf-cport.rf-out { right: -6px; cursor: crosshair; }
+.rf-cport:hover, .rf-cport.rf-hot { background: #ff6d5a; border-color: #ff6d5a; }
+.rf-cport.rf-hot-ok { background: #7dd186; border-color: #7dd186; }
+.rf-cport.rf-hot-err { background: #d66868; border-color: #d66868; }
 .rf-cv-group { position: absolute; border: 1.5px dashed var(--accent); border-radius: 12px; background: rgba(127,127,200,.06); pointer-events: none; }
 .rf-cv-group-label { position: absolute; top: -10px; left: 10px; font-size: 11px; color: var(--accent); background: var(--panel-1); padding: 0 4px; }
 .rf-cv-marquee { position: absolute; border: 1px solid var(--accent); background: rgba(127,127,200,.12); pointer-events: none; }
-.rf-cv-grid { position: absolute; left: 8px; bottom: 8px; font-size: 11px; color: var(--text-dim); background: var(--panel-1); padding: 2px 6px; border-radius: 6px; pointer-events: none; }
-.rf-cv-side { width: 250px; border-left: 1px solid var(--border); padding: 10px; overflow: auto; background: var(--panel-1); font-size: 12px; }
+.rf-cv-grid { position: absolute; left: 8px; bottom: 8px; font-size: 11px; color: var(--text-dim); background: #2b2b2b; padding: 2px 6px; border-radius: 6px; pointer-events: none; }
+.rf-cv-side { width: 250px; border-left: 1px solid rgba(255,255,255,.10); padding: 10px; overflow: auto; background: #222427; font-size: 12px; }
 .rf-cv-side h4 { margin: 0 0 6px; font-size: 12px; color: var(--text-dim); }
 .rf-cv-side .rf-ndesc { display: block; }
 .rf-cv-readonly { padding: 6px 10px; font-size: 12px; color: #E7C479; background: rgba(220,170,60,.12); }
 
 /* ───────────────────────── Agent Loop 画布（扩展控制流节点类型） ───────────────────────── */
+.rf-badge.rf-b-start { background: rgba(255,109,90,.18); color: #ff6d5a; }
+.rf-badge.rf-b-end { background: rgba(143,189,239,.18); color: #8fbdef; }
 .rf-badge.rf-b-model { background: rgba(80,135,60,.22); color: #9AD17F; }
 .rf-badge.rf-b-tools { background: rgba(120,90,200,.22); color: #C2A8F0; }
 .rf-badge.rf-b-judge { background: rgba(214,120,120,.22); color: #F0A8A5; }
 .rf-badge.rf-b-branch { background: rgba(220,170,60,.22); color: #E7C479; }
 .rf-badge.rf-b-validate { background: rgba(74,134,232,.22); color: #8FBDEF; }
+.rf-cv-pal-item.rf-start { color: #ff6d5a; }
+.rf-cv-pal-item.rf-end { color: #8fbdef; }
 .rf-cv-pal-item.rf-model { color: #9AD17F; }
 .rf-cv-pal-item.rf-tools { color: #C2A8F0; }
 .rf-cv-pal-item.rf-judge { color: #F0A8A5; }

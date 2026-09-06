@@ -30,7 +30,7 @@
   var _alConfigPromise = null;
 
   // 画布尺寸常量（与反思图一致）。
-  var RF_CV_W = 220, RF_CV_H = 90, RF_CV_PORT_Y = 45, RF_CV_MIN = 0.2, RF_CV_MAX = 2.0, RF_CV_GRID = 20;
+  var RF_CV_W = 224, RF_CV_H = 88, RF_CV_PORT_Y = 44, RF_CV_MIN = 0.2, RF_CV_MAX = 2.0, RF_CV_GRID = 20;
 
   // ---------- 小工具 ----------
   function alWid() { return (typeof S !== 'undefined' && S && S.worker) ? S.worker.id : _alWorkerId; }
@@ -428,7 +428,9 @@
         var d = edgePath(p1.x, p1.y, ex, ey);
         // 每个边作为一个 group：便于统一处理 hover/选中态，且避免兄弟选择器误命中其它边。
         var group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-        group.setAttribute('class', 'rf-cv-edge-group' + (cv.selEdges[e.id] ? ' rf-sel' : ''));
+        var grpCls = 'rf-cv-edge-group' + (cv.selEdges[e.id] ? ' rf-sel' : '');
+        if (a.type === 'branch') grpCls += ' rf-branch';
+        group.setAttribute('class', grpCls);
         group.setAttribute('data-eid', e.id);
         svg.appendChild(group);
         // 命中路径：透明加粗、开启 stroke 命中（svg 容器本身 pointer-events:none），
@@ -498,12 +500,14 @@
         } else if (n.type === 'branch') {
           extra = '<div class="rf-cbranch">按条件分支' + (n.branchCond ? '' : '（默认首条边）') + '</div>';
         }
-        el.innerHTML = '<svg class="rf-cshape" viewBox="0 0 220 90" preserveAspectRatio="none">' + alShapeSVG(n.type) + '</svg>'
-          + '<div class="rf-cbody">'
+        // n8n 风格卡片：左侧彩色图标徽标 + 右侧标签/说明，去掉原 PowerDesigner 形状 SVG。
+        el.innerHTML = '<div class="rf-cbody">'
+          + '<div class="rf-cicon rf-b-' + esc(n.type) + '" title="' + esc(alNodeLabel(n.type)) + '">' + alNodeIcon(n.type) + '</div>'
+          + '<div class="rf-ctext">'
           + '<div class="rf-ctitle"><span class="rf-badge rf-b-' + esc(n.type) + '">' + alNodeLabel(n.type) + '</span></div>'
           + '<div class="rf-cdesc">' + esc(n.taskDesc || '') + '</div>'
           + extra
-          + '</div>';
+          + '</div></div>';
         var pin = document.createElement('div'); pin.className = 'rf-cport rf-in'; pin.setAttribute('data-nid', n.id);
         var pout = document.createElement('div'); pout.className = 'rf-cport rf-out'; pout.setAttribute('data-nid', n.id);
         el.appendChild(pin); el.appendChild(pout);
@@ -534,6 +538,19 @@
       side.innerHTML = h;
       // 校验结果在 updateSide 重建 innerHTML 后重新挂回（持久显示直到下次校验）。
       if (_alLastValidation !== null) renderValidationResult();
+    }
+    // 节点图标（n8n 风格卡片左侧徽标，复用调色板图标形状）。
+    function alNodeIcon(t) {
+      switch (t) {
+        case 'start': return icoCapsule;
+        case 'end': return icoEllipse;
+        case 'model': return icoRRect;
+        case 'tools': return icoRect;
+        case 'judge': return icoHex;
+        case 'branch': return icoDiamond;
+        case 'validate': return icoParallelogram;
+        default: return icoRRect;
+      }
     }
     function renderValidationResult() {
       var el = side.querySelector('[data-cv="validate-result"]');

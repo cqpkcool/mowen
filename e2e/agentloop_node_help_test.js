@@ -183,6 +183,40 @@ async function main() {
   assert(validateStyle.hasOk, '默认画布校验通过');
   assert(!/rgba\(255, 255, 255, 0\.4\)/.test(validateStyle.bg), '校验结果面板背景不再是浅灰 rgba(255,255,255,.4)，实际=' + validateStyle.bg);
 
+  // 验证 n8n 风格画布节点：卡片化 + 左侧图标徽标 + 旧形状 SVG 隐藏
+  const n8nStyle = await page.evaluate(() => {
+    const node = document.querySelector('.rf-cnode.rf-model');
+    const shape = document.querySelector('.rf-cnode.rf-model .rf-cshape');
+    const icon = document.querySelector('.rf-cnode.rf-model .rf-cicon');
+    const card = document.querySelector('.rf-cnode.rf-start');
+    return {
+      nodeBg: node ? getComputedStyle(node).backgroundColor : null,
+      shapeDisplay: shape ? getComputedStyle(shape).display : null,
+      iconExists: !!icon,
+      iconBg: icon ? getComputedStyle(icon).backgroundColor : null,
+      borderRadius: card ? getComputedStyle(card).borderRadius : null,
+    };
+  });
+  assert(n8nStyle.nodeBg && n8nStyle.nodeBg.startsWith('rgb(43'), 'model 节点卡片背景为 n8n 深色 rgb(43,43,43)，实际=' + n8nStyle.nodeBg);
+  assert(n8nStyle.shapeDisplay === null, '旧 PowerDesigner 形状 SVG 已不存在于节点内，实际 display=' + n8nStyle.shapeDisplay);
+  assert(n8nStyle.iconExists, 'model 节点卡片包含左侧图标徽标 .rf-cicon');
+  assert(n8nStyle.borderRadius && n8nStyle.borderRadius.startsWith('12'), 'model 节点卡片圆角为 12px，实际=' + n8nStyle.borderRadius);
+
+  // 验证 n8n 风格连线：分支边为虚线，普通边为平滑贝塞尔（含 C 控制点）
+  const edgeStyle = await page.evaluate(() => {
+    const branchEdge = document.querySelector('.rf-cv-edge-group.rf-branch .rf-cv-edge');
+    const normalEdge = document.querySelector('.rf-cv-edge-group:not(.rf-branch) .rf-cv-edge');
+    return {
+      branchDash: branchEdge ? getComputedStyle(branchEdge).strokeDasharray : null,
+      normalHasCubic: normalEdge ? /C[\d.\-,\s]+/.test(normalEdge.getAttribute('d') || '') : false,
+      normalStroke: normalEdge ? getComputedStyle(normalEdge).stroke : null,
+    };
+  });
+  assert(!!edgeStyle.branchDash, '分支节点出边存在');
+  assert(edgeStyle.branchDash !== 'none', '分支连线为虚线（stroke-dasharray=' + edgeStyle.branchDash + '）');
+  assert(edgeStyle.normalHasCubic, '普通连线为贝塞尔曲线（含 C 控制点）');
+  assert(edgeStyle.normalStroke && edgeStyle.normalStroke.includes('138'), '普通连线为 n8n 灰（#8a8f98 ≈ rgb(138,143,152)），实际=' + edgeStyle.normalStroke);
+
   // 7) 额外 start 节点可删除（后端保留最后一个 start/end，其余允许删除）
   const extraStart = await post(SRV + '/api/ai/workers/' + WID + '/agentloop/nodes', { type: 'start', posX: 520, posY: 80, taskDesc: '多余开始' });
   assert(extraStart.status === 200, '通过 API 创建第二个 start 节点成功');
