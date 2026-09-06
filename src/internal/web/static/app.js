@@ -6049,8 +6049,14 @@
         var wm = (S.worker.modelConfig) || {};
         var picked = pickModelById(S.quickModelId);
         var reasoningEffort = S.quickReasoningEffort || '';
-        // 以 worker 自身配置为基座（独立副本），叠加本次选择；apiKey 始终保留（前端不回传明文）。
+        // 以 worker 自身配置为基座（独立副本），叠加本次选择。
+        // 关键：apiKey 绝对不能回传。S.worker.modelConfig 来自 API 出口脱敏对象，
+        // 若回传会把掩码串写回 DB；即使后端 mergeModelConfig 会识别 ****，
+        // 前端也不应承担此风险。快速选择器只改 model/reasoning，不应带 apiKey。
         var newMc = Object.assign({}, wm, { reasoningEffort: reasoningEffort });
+        delete newMc.apiKey;
+        delete newMc.api_key;
+        delete newMc.apikey;
         if (changedKey === 'model' || (changedKey === undefined && picked)) {
           // 兼容两种来源：
           //   modelConfigs 行: {id, name, provider, model, baseUrl, temperature, ...}

@@ -75,6 +75,9 @@ func (c *OpenAiCompatClient) Endpoint() string { return c.cfg.Endpoint() }
 // ------------------------------------------------------------ 非流式
 
 func (c *OpenAiCompatClient) Chat(req *model.ChatRequest) (*model.ChatResponse, error) {
+	if err := c.validateApiKey(); err != nil {
+		return nil, err
+	}
 	c.applyDefaults(req)
 	req.Stream = false
 	t0 := time.Now()
@@ -96,6 +99,9 @@ func (c *OpenAiCompatClient) Chat(req *model.ChatRequest) (*model.ChatResponse, 
 // ------------------------------------------------------------ 流式
 
 func (c *OpenAiCompatClient) ChatStream(req *model.ChatRequest, listener spi.StreamListener) (*model.ChatResponse, error) {
+	if err := c.validateApiKey(); err != nil {
+		return nil, err
+	}
 	c.applyDefaults(req)
 	req.Stream = true
 	if listener == nil {
@@ -145,6 +151,18 @@ func (c *OpenAiCompatClient) ListModels() (jsonx.Object, error) {
 }
 
 // ------------------------------------------------------------ 请求执行
+
+// validateApiKey 在发起请求前校验密钥状态：仅拦截掩码占位符（含 ****）这一被污染的非法状态，
+// 提前返回明确错误，替代原先静默 401（根因 #1 的最后一道防线）。
+// 注意：空串不拦截——无鉴权的本地服务（如本地 Ollama）本就合法，且单测依赖空 key 走真实 HTTP；
+// 空串交由网络层返回真实错误即可。
+func (c *OpenAiCompatClient) validateApiKey() error {
+	k := strings.TrimSpace(c.cfg.APIKey)
+	if strings.Contains(k, "****") {
+		return fmt.Errorf("API Key 已被掩码占位符覆盖（当前值为 %s，不是真实密钥）：请在员工设置 → 模型配置中重新填写真实 API Key", config.MaskKey(k))
+	}
+	return nil
+}
 
 func (c *OpenAiCompatClient) applyDefaults(req *model.ChatRequest) {
 	if req.Model == "" {
@@ -379,8 +397,8 @@ func isPrivateOrLoopback(host string) bool {
 // 只有超过 idleTimeoutMs 没收到任何数据才触发超时（在 readSSE 中逐行重置 deadline）。
 func (c *OpenAiCompatClient) newStreamingHTTPClient() *http.Client {
 	return &http.Client{
-		Timeout:   0,                    // 不限制总耗时
-		Transport: c.client.Transport,   // 复用同一 transport（连接池/TLS）
+		Timeout:   0,                  // 不限制总耗时
+		Transport: c.client.Transport, // 复用同一 transport（连接池/TLS）
 	}
 }
 

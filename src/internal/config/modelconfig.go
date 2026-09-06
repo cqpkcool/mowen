@@ -148,6 +148,12 @@ func MaskKey(key string) string {
 	return key[:4] + "****" + key[len(key)-4:]
 }
 
+// IsMaskedKey 判断一个字符串是否为掩码占位符（含 ****）。
+// 用于识别前端回传或 DB 中已被污染的 apiKey。
+func IsMaskedKey(key string) bool {
+	return strings.Contains(strings.TrimSpace(key), "****")
+}
+
 // String 便于日志（key 已掩码）。
 func (m ModelConfig) String() string {
 	return "ModelConfig{" + m.Provider + "/" + m.Model + " @ " + m.BaseURL + ", key=" + MaskKey(m.APIKey) + "}"

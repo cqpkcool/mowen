@@ -1,11 +1,14 @@
 package handler
 
 import (
+	"github.com/mowen/mowen-go/src/internal/common"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
+
+var wcrudLog = common.LogOf("WorkerCrudHandler")
 
 // WorkerCrudHandler worker（单聊）增删改查路由。
 // 对应 Java com.mowen.chatroom.web.handler.WorkerCrudHandler。
@@ -237,6 +240,11 @@ func (h *WorkerCrudHandler) effectiveVision(w *daosvc.Worker) bool {
 //   - 已独立的 worker → 以其自身存储为准。
 func (h *WorkerCrudHandler) resolveModelConfigBase(w *daosvc.Worker) jsonx.Object {
 	o := w.ModelConfigJSON()
+	// 若落库 apiKey 已被掩码占位符污染（旧 bug/外部导入），清空它，让后续合并/调用走缺省或重新配置。
+	if cfg.IsMaskedKey(o.Str("apiKey")) {
+		wcrudLog.Warnf("worker %s model_config.apiKey 为掩码占位符，更新时以空 key 为基座", w.ID)
+		o.Put("apiKey", "")
+	}
 	if o.IsEmpty() || o.Bool("inherit") {
 		if g, err := h.owner.modelConfigs.GetGlobalDefault(); err == nil && g != nil {
 			return g.ToModelConfig().ToJSON()
@@ -265,7 +273,13 @@ func mergeModelConfig(base, override jsonx.Object) jsonx.Object {
 		if ev := base.Get("apiKey"); ev != nil {
 			out.Put("apiKey", ev)
 		}
+	} else if s, ok := av.(string); ok && cfg.IsMaskedKey(s) {
+		// 掩码字串（前端 MaskKey 后的占位符）→ 视为「未修改」，保留 base 明文，
+		// 避免把掩码字符串当作真实 key 落库，导致后续所有调用 401（根因 #1 复发防护）。
+		if ev := base.Get("apiKey"); ev != nil {
+			out.Put("apiKey", ev)
+		}
 	}
-	// 否则使用 override 提供的 apiKey
+	// 否则使用 override 提供的真实 apiKey
 	return out
 }

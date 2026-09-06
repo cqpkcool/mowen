@@ -6,17 +6,17 @@ import (
 	"time"
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
-	cfg "github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/chat"
-	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/common"
+	cfg "github.com/mowen/mowen-go/src/internal/config"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	msvc "github.com/mowen/mowen-go/src/internal/memory/services"
-	"github.com/mowen/mowen-go/src/internal/jsonx"
-	"github.com/mowen/mowen-go/src/internal/web/services"
 	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
+	"github.com/mowen/mowen-go/src/internal/web/services"
 )
 
 // PREFIXES worker 路由前缀（历史别名 /api/ai/employees 已废弃移除）。
@@ -28,15 +28,15 @@ const MAX_TASKS_PER_WORKER = 50
 // WorkerHandler worker（单聊）HTTP 层入口与协调器，同时是 chat.ChatEngineOwner 的实现（桥接）。
 // 对应 Java com.mowen.chatroom.web.handler.WorkerHandler。
 type WorkerHandler struct {
-	config       cfg.ConfigService
-	modelConfigs daosvc.IModelConfigDao
-	workers      daosvc.IWorkersDao
-	sessions     daosvc.IWorkerSessionDao
-	conversations daosvc.IConversationDao
-	memory       msvc.MemoryStore
-	agent        agentsvc.Agent
-	cancels      *chat.CancelRegistry
-	tasks        daosvc.ITaskDao
+	config            cfg.ConfigService
+	modelConfigs      daosvc.IModelConfigDao
+	workers           daosvc.IWorkersDao
+	sessions          daosvc.IWorkerSessionDao
+	conversations     daosvc.IConversationDao
+	memory            msvc.MemoryStore
+	agent             agentsvc.Agent
+	cancels           *chat.CancelRegistry
+	tasks             daosvc.ITaskDao
 	cycles            daosvc.IReviewCycleDao
 	reviewerRuns      revdao.ReviewerRunDao
 	reviewerDecisions revdao.ReviewerDecisionDao
@@ -163,12 +163,29 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 		listener.OnEvent(agentsvc.NewAgentEvent(agentsvc.ERROR, jsonx.NewObject().Put("message", err.Error())))
 		return &agentsvc.ChatResult{Success: false, Error: err.Error(), SessionID: sid, AgentLoopRunID: runID}
 	}
+	if run.Status != loopdao.LoopStatusDone {
+		// loop 引擎异常结束（error / aborted / limit）但 err==nil → 透传 run.ErrorMsg，
+		// 并派发 ERROR 事件让 SSE 推到前端，避免 UI 静默「无回复」（根因 #2）。
+		msg := run.ErrorMsg
+		if msg == "" {
+			msg = "agent loop 运行未正常完成（status=" + run.Status + "）"
+		}
+		listener.OnEvent(agentsvc.NewAgentEvent(agentsvc.ERROR, jsonx.NewObject().Put("message", msg)))
+		return &agentsvc.ChatResult{
+			Success:        false,
+			Error:          msg,
+			Content:        run.LastOutput,
+			SessionID:      sid,
+			ExitCondition:  agentsvc.EXIT_STOP,
+			AgentLoopRunID: runID,
+		}
+	}
 	return &agentsvc.ChatResult{
-		Success:         run.Status == loopdao.LoopStatusDone,
-		Content:         run.LastOutput,
-		SessionID:       sid,
-		ExitCondition:   agentsvc.EXIT_STOP,
-		AgentLoopRunID:  runID,
+		Success:        true,
+		Content:        run.LastOutput,
+		SessionID:      sid,
+		ExitCondition:  agentsvc.EXIT_STOP,
+		AgentLoopRunID: runID,
 	}
 }
 
@@ -297,6 +314,12 @@ func (h *WorkerHandler) defaultModel() cfg.ModelConfig {
 // （独立化迁移前的行为不变）。
 func (h *WorkerHandler) workerModelConfig(w *daosvc.Worker) cfg.ModelConfig {
 	o := w.ModelConfigJSON()
+	// 如果落库值已被掩码占位符污染（如早期 bug 或外部导入），直接清空 key，
+	// 避免把 **** 当真实密钥发给模型客户端。用户会收到「模型未配置/401」并重新填写。
+	if cfg.IsMaskedKey(o.Str("apiKey")) {
+		log.Warnf("worker %s model_config.apiKey 为掩码占位符，已清空，请重新配置真实密钥", w.ID)
+		o.Put("apiKey", "")
+	}
 	if o.Has("inherit") || o.IsEmpty() {
 		// 历史数据：保留「合并默认配置」语义（含真实 apiKey）。
 		return h.defaultModel().Merge(o)
