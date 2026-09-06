@@ -52,7 +52,7 @@ func (h *ChatHandler) runSyncChat(w *daosvc.Worker, req *agentsvc.AgentRequest) 
 		h.owner.cancels.MarkDone(w.ID, sid)
 	}()
 	listener := &syncListener{
-		publish: func(e agentsvc.AgentEvent) { h.owner.bus.Publish(w.ID, sid, e) },
+		publish:   func(e agentsvc.AgentEvent) { h.owner.bus.Publish(w.ID, sid, e) },
 		cancelled: func() bool { return h.owner.cancels.Cancelled(w.ID, sid) },
 	}
 	r := h.owner.RunChat(w.ID, sid, req, listener)
@@ -215,4 +215,3 @@ func safeHistory(owner *WorkerHandler, sid string) (arr jsonx.Array, err error) 
 	arr = owner.historyJson(sid, 0, 0)
 	return
 }
-

@@ -33,7 +33,7 @@ func TestReviewerDao_CRUDAndWorker(t *testing.T) {
 	defer cleanup()
 
 	// 无工作室化：评审员直接归属员工（reviewers.worker_id），无需先建 studio。
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: "w-1", Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: "w-1", Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 
@@ -125,7 +125,7 @@ func TestReviewerRunMessageDecision(t *testing.T) {
 	defer cleanup()
 
 	// 无工作室化：运行历史按 worker_id 归属，无需先建 studio。
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: "w-1", Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: "w-1", Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 

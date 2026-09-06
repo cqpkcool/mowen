@@ -296,9 +296,14 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 		if node == nil {
 			break
 		}
-		output, _, finish := e.executeNode(run, loop, host, node, ls, req, task, &taskInjected, &calls, startTime, opts, &lastOutput, &lastJudge, &lastToolCalls)
+		output, nr, finish := e.executeNode(run, loop, host, node, ls, req, task, &taskInjected, &calls, startTime, opts, &lastOutput, &lastJudge, &lastToolCalls)
 		if finish == "error" {
 			abort = loopdao.LoopStatusError
+			// 把节点执行的真实失败原因落库到 run.ErrorMsg，
+			// 否则 RunChat 与前端只能看到 status=error 而拿不到原因（根因 #2）。
+			if nr != nil && nr.ErrorMsg != "" {
+				run.ErrorMsg = nr.ErrorMsg
+			}
 			break
 		}
 		if node.Type == loopdao.LoopNodeEnd {

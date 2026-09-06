@@ -213,9 +213,9 @@ func TestOpenAiCompatClient_StreamIdleTimeout_RealHTTP(t *testing.T) {
 	defer server.Close()
 
 	client := NewOpenAiCompatClient(config.ModelConfig{
-		Provider: "openai",
-		BaseURL:  server.URL,
-		Model:    "m",
+		Provider:  "openai",
+		BaseURL:   server.URL,
+		Model:     "m",
 		SseIdleMs: 800, // 流式空闲容忍 800ms（sseIdleMs 独立维度，对齐 grok-build idle_timeout_secs）
 	})
 	t0 := time.Now()

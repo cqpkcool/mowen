@@ -64,7 +64,7 @@ func (h *TestRequestHandler) do(c *services.Ctx) error {
 	payloadBytes, mErr := json.Marshal(payload)
 	if mErr != nil {
 		out.Put("ok", false)
-		out.Put("error", "请求体序列化失败：" + mErr.Error())
+		out.Put("error", "请求体序列化失败："+mErr.Error())
 		c.Ok(out)
 		return nil
 	}
@@ -72,7 +72,7 @@ func (h *TestRequestHandler) do(c *services.Ctx) error {
 	req, rErr := http.NewRequest("POST", rawURL, bytes.NewReader(payloadBytes))
 	if rErr != nil {
 		out.Put("ok", false)
-		out.Put("error", "构造请求失败：" + rErr.Error())
+		out.Put("error", "构造请求失败："+rErr.Error())
 		c.Ok(out)
 		return nil
 	}
@@ -80,7 +80,7 @@ func (h *TestRequestHandler) do(c *services.Ctx) error {
 	req.Header.Set("Accept", "application/json")
 	// 与 client/impl/openai_compat 一致：apiKey 只走 Authorization 头，绝不进 body。
 	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer " + apiKey)
+		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 
 	client := &http.Client{

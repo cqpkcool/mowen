@@ -36,9 +36,9 @@ func (h *FileHandler) register(r *services.Router) {
 	}
 }
 
-// fileCtxFor 构造 worker 工作目录沙箱（workingDir 空时退回全局 workspace）。
+// fileCtxFor 构造 worker 工作目录沙箱（workingDir 空时按 worker 名分配默认目录）。
 func (h *FileHandler) fileCtxFor(w *daosvc.Worker) *tsvc.ToolContext {
-	base := common.ResolveWorkingDir(w.WorkingDir, h.owner.config.Workspace())
+	base := common.ResolveWorkerWorkingDir(w.WorkingDir, w.Name, h.owner.config.Workspace())
 	return tsvc.Of(base)
 }
 

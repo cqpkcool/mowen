@@ -79,7 +79,7 @@ func hex32(v uint32) string {
 	const hex = "0123456789abcdef"
 	out := make([]byte, 8)
 	for i := 7; i >= 0; i-- {
-		out[i] = hex[v & 0xf]
+		out[i] = hex[v&0xf]
 		v >>= 4
 	}
 	return string(out)

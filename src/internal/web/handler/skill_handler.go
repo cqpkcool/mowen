@@ -5,8 +5,8 @@ import (
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	skill "github.com/mowen/mowen-go/src/internal/skill"
-	skillspi "github.com/mowen/mowen-go/src/internal/skill/spi"
 	"github.com/mowen/mowen-go/src/internal/skill/model"
+	skillspi "github.com/mowen/mowen-go/src/internal/skill/spi"
 	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )

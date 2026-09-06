@@ -876,13 +876,14 @@ func (f *firstTokenTimer) FirstTokenMs() int64 {
 
 // ------------------------------------------------------------ 内部
 
-// workingDirOf worker 的工作目录；未指定时退回全局 workspace。
+// workingDirOf worker 的工作目录；未指定时按 worker 名分配 ./.mowen/workspace/<拼音大写>。
 func (a *DefaultAgent) workingDirOf(w *daosvc.Worker) string {
-	var raw string
+	var raw, name string
 	if w != nil {
 		raw = w.WorkingDir
+		name = w.Name
 	}
-	return common.ResolveWorkingDir(raw, a.config.Workspace())
+	return common.ResolveWorkerWorkingDir(raw, name, a.config.Workspace())
 }
 
 // toolDisabledNames 从 worker.config 的 tools/skills/mcp.disabled 收集工具黑名单，

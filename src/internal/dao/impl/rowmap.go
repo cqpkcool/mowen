@@ -110,7 +110,6 @@ func mapWorker(rows *sql.Rows) (*services.Worker, error) {
 	w.Name = str(m, "name")
 	w.Role = str(m, "role")
 	w.SystemPrompt = str(m, "system_prompt")
-	w.Enabled = boolv(m, "enabled")
 	w.ModelConfig = str(m, "model_config")
 	w.ConfigDir = str(m, "config_dir")
 	w.WorkingDir = str(m, "working_dir")

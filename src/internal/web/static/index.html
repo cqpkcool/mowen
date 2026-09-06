@@ -406,20 +406,14 @@
                         <div class="worker-form-hint">留空将使用默认助手人设。</div>
                     </div>
                     <div class="form-group">
-                        <label class="worker-check">
-                            <input type="checkbox" id="fEnabled" checked />
-                            <span>启用该 worker（停用后不参与对话、不在列表中响应）</span>
-                        </label>
-                    </div>
-                    <div class="form-group">
                         <span class="form-group-label">工作目录</span>
                         <div class="wdir-wrap">
-                            <div id="fWorkingDirDisplay" class="wdir-display empty" title="">留空使用默认 workspace</div>
+                            <div id="fWorkingDirDisplay" class="wdir-display empty" title="">留空使用默认 .mowen/workspace/&lt;worker名称拼音大写&gt;</div>
                             <button type="button" class="btn" id="btnPickWorkingDir">选择目录</button>
                             <button type="button" class="btn ghost" id="btnClearWorkingDir" title="清除" disabled>清除</button>
                         </div>
                         <input id="fWorkingDir" type="hidden" />
-                        <div class="worker-form-hint">worker 执行文件操作、读写工作区时的默认路径。留空时系统自动分配。</div>
+                        <div class="worker-form-hint">worker 执行文件操作、读写工作区时的默认路径。留空时系统自动分配 .mowen/workspace/&lt;worker名称拼音大写&gt;。</div>
                     </div>
                 </div>
 

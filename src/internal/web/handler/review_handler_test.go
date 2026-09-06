@@ -123,7 +123,7 @@ func TestReviewHandler_CRUDCommitteeTrigger_E2E(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-http-pass"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 
@@ -213,7 +213,7 @@ func TestReviewHandler_ReviewerCRUD(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-revcrud"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 

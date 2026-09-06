@@ -4,8 +4,8 @@ import (
 	"strings"
 	"time"
 
-	clientmodel "github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/buildmessage"
+	clientmodel "github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
@@ -144,12 +144,12 @@ func (h *ReviewHandler) autoGenerateReviewers(c *services.Ctx) error {
 			SystemPrompt: prop.SystemPrompt,
 			// 直接复制绑定 worker 的 modelConfig：避免再依赖空的「全局默认」导致评审员
 			// 跑起来「未配置可用模型」报错。worker 没配时复制 "{}"，与手工评审员留空语义一致。
-			ModelConfig:  copyOrEmpty(worker.ModelConfig),
-			ToolConfig:   "{}",
-			WorkingDir:   worker.WorkingDir, // 直接继承执行员工目录
-			Enabled:      true,
-			CreatedAt:    now,
-			UpdatedAt:    now,
+			ModelConfig: copyOrEmpty(worker.ModelConfig),
+			ToolConfig:  "{}",
+			WorkingDir:  worker.WorkingDir, // 直接继承执行员工目录
+			Enabled:     true,
+			CreatedAt:   now,
+			UpdatedAt:   now,
 		}
 		createdRv, crErr := h.reviewers.Create(rv)
 		if crErr != nil {

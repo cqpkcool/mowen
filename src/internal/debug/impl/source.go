@@ -62,12 +62,8 @@ func (s *WorkerDebugSource) Health() jsonx.Object {
 	o.Put("maxLoopRounds", safeInt(func() int { return s.config.MaxLoopRounds() }))
 
 	ws := s.allWorkers()
-	enabledWorkers := 0
 	sessionTotal := 0
 	for _, w := range ws {
-		if w.Enabled {
-			enabledWorkers++
-		}
 		var c int
 		func() {
 			defer func() { _ = recover() }()
@@ -76,7 +72,7 @@ func (s *WorkerDebugSource) Health() jsonx.Object {
 		sessionTotal += c
 	}
 	o.Put("workerCount", len(ws))
-	o.Put("enabledWorkerCount", enabledWorkers)
+	o.Put("enabledWorkerCount", len(ws))
 	o.Put("sessionCount", sessionTotal)
 	o.Put("toolCount", len(s.Tools()))
 
@@ -128,7 +124,6 @@ func (s *WorkerDebugSource) Sessions() jsonx.Array {
 			}
 			o := sess.ToJSON()
 			o.Put("workerName", w.Name)
-			o.Put("workerEnabled", w.Enabled)
 			arr = append(arr, o)
 		}
 	}

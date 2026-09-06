@@ -195,7 +195,7 @@ func splitPieces(s string) []string {
 	n := (len(s) + size - 1) / size
 	out := make([]string, n)
 	for i := 0; i < n; i++ {
-		out[i] = s[i*size:minInt(len(s), (i+1)*size)]
+		out[i] = s[i*size : minInt(len(s), (i+1)*size)]
 	}
 	return out
 }

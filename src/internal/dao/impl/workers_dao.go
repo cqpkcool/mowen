@@ -9,7 +9,7 @@ import (
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 )
 
-const workersCols = "id,name,role,system_prompt,enabled,model_config,config_dir,working_dir,mode," +
+const workersCols = "id,name,role,system_prompt,model_config,config_dir,working_dir,mode," +
 	"memory_config,default_session_id,config,user_memory,client_config,created_at,updated_at"
 
 // WorkersDao 持久化层实现：workers 表。
@@ -33,8 +33,8 @@ func (d *WorkersDao) Create(w *services.Worker) (*services.Worker, error) {
 	w.Normalize()
 	err := d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
-			"INSERT INTO workers("+workersCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-			w.ID, w.Name, w.Role, w.SystemPrompt, boolToInt(w.Enabled), w.ModelConfig,
+			"INSERT INTO workers("+workersCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			w.ID, w.Name, w.Role, w.SystemPrompt, w.ModelConfig,
 			w.ConfigDir, w.WorkingDir, w.Mode, w.MemoryConfig, w.DefaultSessionID, w.Config,
 			w.UserMemory, w.ClientConfig, w.CreatedAt, w.UpdatedAt)
 		return e
@@ -135,10 +135,10 @@ func (d *WorkersDao) Update(w *services.Worker) (*services.Worker, error) {
 	var affected int64
 	err := d.ds.Exec(func(db *sql.DB) error {
 		res, e := db.Exec(
-			"UPDATE workers SET name=?,role=?,system_prompt=?,enabled=?,model_config=?,"+
+			"UPDATE workers SET name=?,role=?,system_prompt=?,model_config=?,"+
 				"config_dir=?,working_dir=?,mode=?,memory_config=?,default_session_id=?,config=?,user_memory=?,client_config=?,updated_at=? "+
 				"WHERE id=?",
-			w.Name, w.Role, w.SystemPrompt, boolToInt(w.Enabled), w.ModelConfig,
+			w.Name, w.Role, w.SystemPrompt, w.ModelConfig,
 			w.ConfigDir, w.WorkingDir, w.Mode, w.MemoryConfig, w.DefaultSessionID, w.Config,
 			w.UserMemory, w.ClientConfig, w.UpdatedAt, w.ID)
 		if e != nil {
@@ -174,27 +174,6 @@ func (d *WorkersDao) Delete(id string) error {
 		return common.ErrNotFound("worker 不存在: " + id)
 	}
 	return nil
-}
-
-// Toggle 切换启停，返回切换后的值。
-func (d *WorkersDao) Toggle(id string) (bool, error) {
-	w, err := d.FindByID(id)
-	if err != nil {
-		return false, err
-	}
-	if w == nil {
-		return false, common.ErrNotFound("worker 不存在: " + id)
-	}
-	target := !w.Enabled
-	err = d.ds.Exec(func(db *sql.DB) error {
-		_, e := db.Exec("UPDATE workers SET enabled=?, updated_at=? WHERE id=?",
-			boolToInt(target), time.Now().UnixMilli(), id)
-		return e
-	})
-	if err != nil {
-		return false, err
-	}
-	return target, nil
 }
 
 // UpdateDefaultSession 回写默认会话 id（首次对话惰性生成）。

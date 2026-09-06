@@ -182,7 +182,7 @@ func TestReviewCycle_AllPass_Approved(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-test-pass"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	seedReviewer(t, svc, workerID, "审查员A", 0, 3)
@@ -231,7 +231,7 @@ func TestReviewCycle_AllFail_Exhausted(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-test-fail"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	// maxRevisions=1：首轮不通过即达上限 → exhausted，不进入 ContinueTask 分支。
@@ -265,7 +265,7 @@ func TestReviewCycle_NoSubstanceFail_NoFeedbackToWorker(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-test-nosub"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	seedReviewer(t, svc, workerID, "审查员NS", 0, 1)
@@ -306,7 +306,7 @@ func TestReviewCycle_GenericVerdict_NoFeedbackToWorker(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-test-generic"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	seedReviewer(t, svc, workerID, "审查员G", 0, 1)
@@ -400,7 +400,7 @@ func TestReviewCycle_TerminalGuard_NoRerun(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-test-guard"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	seedReviewer(t, svc, workerID, "审查员C", 0, 3)
@@ -457,7 +457,7 @@ func TestCommittee_GroupsByRound(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-test-group"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	seedReviewer(t, svc, workerID, "审查员D", 0, 2)
@@ -602,7 +602,7 @@ func TestReviewCycle_FailThenContinueThenPass(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-test-loop"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	seedReviewer(t, svc, workerID, "审查员L", 0, 3)
@@ -690,7 +690,7 @@ func TestReviewCycle_ExhaustedAtCap(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-test-cap"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	seedReviewer(t, svc, workerID, "审查员C", 0, 2)
@@ -728,7 +728,7 @@ func TestReviewCycle_SerialReviewers_AllPass(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-test-serial-pass"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	seedReviewer(t, svc, workerID, "审查员A", 0, 3)
@@ -770,7 +770,7 @@ func TestReviewCycle_SerialReviewers_FirstFailsThenPassesThenNext(t *testing.T) 
 	defer cleanup()
 
 	workerID := "worker-test-serial-loop"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	seedReviewer(t, svc, workerID, "审查员A", 0, 3)
@@ -882,7 +882,7 @@ func TestOnWorkerTaskDone_AutoStartThenContinue(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-test-hook"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	seedReviewer(t, svc, workerID, "审查员H", 0, 3)
@@ -942,7 +942,7 @@ func TestOnWorkerTaskDone_UnboundWorkerSilent(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-unbound"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "自由员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "自由员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	// 该员工没有评审员
@@ -970,7 +970,7 @@ func TestOnWorkerTaskDone_TwoIndependentTasks(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-race"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "竞态员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "竞态员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	seedReviewer(t, svc, workerID, "审查员", 0, 3)
@@ -1010,7 +1010,7 @@ func TestReviewCycle_StaleReap_Errored(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-stale"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "滞留员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "滞留员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	seedReviewer(t, svc, workerID, "审查员A", 0, 3)
@@ -1070,7 +1070,7 @@ func TestReviewCycle_StagePersistAndRecover(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-recover"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "恢复员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "恢复员工" }); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	seedReviewer(t, svc, workerID, "审查员A", 0, 3)

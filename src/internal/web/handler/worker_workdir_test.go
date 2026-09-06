@@ -7,13 +7,13 @@ func TestWorkerDefaultWorkingDir(t *testing.T) {
 		name string
 		want string
 	}{
-		{"张三", "./workspace/ZHANGSAN"},
-		{"李四-dev", "./workspace/LISIDEV"},
-		{"Backend", "./workspace/BACKEND"},
-		{"张 三", "./workspace/ZHANGSAN"},     // 空格被移除
-		{"张3三", "./workspace/ZHANG3SAN"},    // 数字保留
-		{"★", "./workspace/WORKER"},          // 无字母数字 → 回落
-		{"", "./workspace/WORKER"},           // 空名 → 回落
+		{"张三", "./.mowen/workspace/ZHANGSAN"},
+		{"李四-dev", "./.mowen/workspace/LISIDEV"},
+		{"Backend", "./.mowen/workspace/BACKEND"},
+		{"张 三", "./.mowen/workspace/ZHANGSAN"},  // 空格被移除
+		{"张3三", "./.mowen/workspace/ZHANG3SAN"}, // 数字保留
+		{"★", "./.mowen/workspace/WORKER"},      // 无字母数字 → 回落
+		{"", "./.mowen/workspace/WORKER"},       // 空名 → 回落
 	}
 	for _, c := range cases {
 		got := WorkerDefaultWorkingDir(c.name)

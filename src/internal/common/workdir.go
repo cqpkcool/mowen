@@ -6,7 +6,10 @@ import (
 	"github.com/mozillazg/go-pinyin"
 )
 
-// WorkerDefaultWorkingDir 根据 worker 名推导默认工作目录：./workspace/<拼音大写字母>。
+// workerDefaultDirPrefix 留空工作目录的默认前缀：./.mowen/workspace/。
+const workerDefaultDirPrefix = "./.mowen/workspace/"
+
+// WorkerDefaultWorkingDir 根据 worker 名推导默认工作目录：./.mowen/workspace/<拼音大写字母>。
 //
 // 中文名转拼音（去声调）并大写；非中文字符仅保留字母/数字并大写，空白与标点等被移除。
 // 当拼音/清理后为空（如纯符号名）时回落到原名清理值，仍为空则回落到 "WORKER"。
@@ -21,7 +24,21 @@ func WorkerDefaultWorkingDir(name string) string {
 	if dir == "" {
 		dir = "WORKER"
 	}
-	return "./workspace/" + dir
+	return workerDefaultDirPrefix + dir
+}
+
+// ResolveWorkerWorkingDir worker 工作目录解析（留空即按 worker 名分配默认目录）：
+//   - raw 非空白 → ResolveWorkingDir 正常解析（相对/绝对均按原逻辑）
+//   - raw 空白   → 按 worker 名推导 ./.mowen/workspace/<拼音大写>（不再共享全局 workspace）
+//
+// name 为空（如调用方拿不到 worker）时 ResolveWorkingDir 内部回落 fallbackWorkspace。
+func ResolveWorkerWorkingDir(raw string, name string, fallbackWorkspace string) string {
+	if IsBlank(raw) {
+		if !IsBlank(name) {
+			raw = WorkerDefaultWorkingDir(name)
+		}
+	}
+	return ResolveWorkingDir(raw, fallbackWorkspace)
 }
 
 // pinyinUpperLetters 把字符串转成「拼音大写字母」：汉字转拼音大写，其余仅保留字母/数字并大写。

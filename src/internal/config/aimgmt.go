@@ -398,11 +398,11 @@ func normalizeWorkerDefaults(raw string) jsonx.Object {
 //
 // 约定：配置在磁盘与运行期均以「展示单位」存放（例如秒），需要毫秒时由消费侧 ×1000 换算。
 type field struct {
-	prop, name, typ  string
-	min, max         float64
-	group, label     string
-	unit             string
-	opts             []string
+	prop, name, typ string
+	min, max        float64
+	group, label    string
+	unit            string
+	opts            []string
 }
 
 var fields = []field{

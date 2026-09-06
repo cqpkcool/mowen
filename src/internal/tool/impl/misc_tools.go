@@ -178,7 +178,7 @@ func (t *createWorkerTool) Execute(args jsonx.Object, ctx *services.ToolContext)
 		mode = t.cfg.DefaultMode()
 	}
 	w.Mode = mode
-	// 工作目录未显式提供时，默认 ./workspace/<worker名拼音大写字母>，并自动创建。
+	// 工作目录未显式提供时，默认 ./.mowen/workspace/<worker名拼音大写字母>，并自动创建。
 	wd := args.Str("workingDir")
 	if common.IsBlank(wd) {
 		wd = common.WorkerDefaultWorkingDir(w.Name)
@@ -194,10 +194,8 @@ func (t *createWorkerTool) Execute(args jsonx.Object, ctx *services.ToolContext)
 	}
 	w.ModelConfig = mergeWorkerModelConfig(modelBase, modelIn).JSON()
 	w.MemoryConfig = jsonField(args.Get("memoryConfig"))
-	enabled := args.Get("enabled")
-	w.Enabled = enabled == nil || jsonx.ToBool(enabled)
 
-	// 自动创建工作目录（默认 ./workspace/<拼音> 或显式指定），不存在则建。
+	// 自动创建工作目录（默认 ./.mowen/workspace/<拼音> 或显式指定），不存在则建。
 	if !common.IsBlank(w.WorkingDir) {
 		fallback := ""
 		if t.cfg != nil {
@@ -212,11 +210,7 @@ func (t *createWorkerTool) Execute(args jsonx.Object, ctx *services.ToolContext)
 		}
 		return "创建失败：" + err.Error(), nil
 	}
-	statusNote := ""
-	if !created.Enabled {
-		statusNote = "，当前已停用"
-	}
-	return "已创建worker「" + created.Name + "」（id=" + created.ID + "，模式=" + created.Mode + statusNote +
+	return "已创建worker「" + created.Name + "」（id=" + created.ID + "，模式=" + created.Mode +
 		"）。可用 chat 接口 POST /api/ai/workers/" + created.ID + "/sessions 新建会话后让它接管任务。", nil
 }
 

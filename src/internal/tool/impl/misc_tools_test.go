@@ -48,7 +48,7 @@ func (f *fakeModelConfigDAO) SaveGlobalDefault(r *services.GlobalDefaultModelRow
 }
 
 // TestCreateWorkerTool_DefaultWorkdir 验证 AI 自主创建 worker 时，未传 workingDir
-// 也默认 ./workspace/<拼音大写> 并自动在磁盘创建目录。
+// 也默认 ./.mowen/workspace/<拼音大写> 并自动在磁盘创建目录。
 func TestCreateWorkerTool_DefaultWorkdir(t *testing.T) {
 	dao := &fakeWorkersDAO{}
 	tool := NewCreateWorkerTool(nil, dao, nil)
@@ -60,15 +60,15 @@ func TestCreateWorkerTool_DefaultWorkdir(t *testing.T) {
 	if dao.created == nil {
 		t.Fatal("worker 未创建")
 	}
-	const want = "./workspace/ZHANGSAN"
+	const want = "./.mowen/workspace/ZHANGSAN"
 	if dao.created.WorkingDir != want {
 		t.Fatalf("WorkingDir = %q, want %q", dao.created.WorkingDir, want)
 	}
-	abs, _ := filepath.Abs("./workspace/ZHANGSAN")
+	abs, _ := filepath.Abs("./.mowen/workspace/ZHANGSAN")
 	if _, statErr := os.Stat(abs); statErr != nil {
 		t.Fatalf("工作目录未自动创建: %v", statErr)
 	}
-	defer os.RemoveAll("./workspace")
+	defer os.RemoveAll("./.mowen/workspace")
 }
 
 // TestCreateWorkerTool_ExplicitWorkdir 验证显式指定 workingDir 时被原样采用（不被拼音默认覆盖）。

@@ -87,7 +87,7 @@ func TestClearReviewers_OK(t *testing.T) {
 	defer cleanup()
 
 	workerID := "w-clear"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
 		t.Fatalf("create worker: %v", err)
 	}
 
@@ -122,7 +122,7 @@ func TestClearReviewers_EmptyWorker(t *testing.T) {
 	defer cleanup()
 
 	workerID := "w-empty"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "空员工", Enabled: true}); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "空员工" }); err != nil {
 		t.Fatalf("create worker: %v", err)
 	}
 
@@ -158,7 +158,7 @@ func TestAutoGenerateReviewers_Success(t *testing.T) {
 	if _, err := factory.Workers.Create(&daosvc.Worker{
 		ID: workerID, Name: "前端开发", Role: "frontend dev",
 		SystemPrompt: "你是前端开发工程师，输出 React + TS 组件。",
-		Mode:         "assistant", Enabled: true,
+		Mode:         "assistant",
 		ModelConfig:  `{"provider":"openai","model":"Qwen3.6-35B-A3B-8bit","baseUrl":"http://x:80/v1","apiKey":"sk-test"}`,
 		WorkingDir:   "/data/frontend",
 	}); err != nil {
@@ -249,7 +249,7 @@ func TestAutoGenerateReviewers_ErrorMessageContainsExecutor(t *testing.T) {
 
 	workerID := "w-no-model"
 	if _, err := factory.Workers.Create(&daosvc.Worker{
-		ID: workerID, Name: "未配模型员工", Enabled: true,
+		ID: workerID, Name: "未配模型员工",
 		ModelConfig: "{}", // 关键：worker 自己的 modelConfig 是空的
 	}); err != nil {
 		t.Fatalf("create worker: %v", err)

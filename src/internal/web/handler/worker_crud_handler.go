@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"strings"
+
 	"github.com/mowen/mowen-go/src/internal/common"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
@@ -27,7 +29,6 @@ func (h *WorkerCrudHandler) register(r *services.Router) {
 		r.Get(p+"/:id", h.detail)
 		r.Put(p+"/:id", h.update)
 		r.Delete(p+"/:id", h.remove)
-		r.Post(p+"/:id/toggle", h.toggle)
 	}
 }
 
@@ -38,10 +39,9 @@ func (h *WorkerCrudHandler) create(c *services.Ctx) error {
 	w.Role = firstNonBlank(c.Str("role"), "assistant")
 	w.SystemPrompt = c.Str("systemPrompt", "system_prompt")
 	w.Mode = firstNonBlank(c.Str("mode"), h.owner.config.DefaultMode())
-	// 工作目录未显式提供时，默认 ./workspace/<worker名拼音大写字母>，并自动创建。
-	if has(b, "workingDir", "working_dir") {
-		w.WorkingDir = c.Str("workingDir", "working_dir")
-	} else {
+	// 工作目录未提供或留空时，默认 ./.mowen/workspace/<worker名拼音大写字母>，并自动创建。
+	w.WorkingDir = strings.TrimSpace(c.Str("workingDir", "working_dir"))
+	if w.WorkingDir == "" {
 		w.WorkingDir = WorkerDefaultWorkingDir(w.Name)
 	}
 	w.ConfigDir = c.Str("configDir", "config_dir")
@@ -58,9 +58,7 @@ func (h *WorkerCrudHandler) create(c *services.Ctx) error {
 	w.Config = jsonField(b, "config", "worker_config")
 	w.UserMemory = c.Str("userMemory", "user_memory")
 	w.ClientConfig = c.Str("clientConfig", "client_config")
-	enabled := b.Get("enabled")
-	w.Enabled = enabled == nil || toBool(enabled)
-	// 自动创建工作目录（默认 ./workspace/<拼音> 或显式指定），不存在则建。
+	// 自动创建工作目录（默认 ./.mowen/workspace/<拼音> 或显式指定），不存在则建。
 	ensureWorkerWorkingDir(h.owner, w.WorkingDir)
 	if _, err := h.owner.workers.Create(w); err != nil {
 		rethrow(err, "创建 worker 失败")
@@ -141,9 +139,6 @@ func (h *WorkerCrudHandler) update(c *services.Ctx) error {
 	if has(b, "clientConfig", "client_config") {
 		w.ClientConfig = c.Str("clientConfig", "client_config")
 	}
-	if b.Get("enabled") != nil {
-		w.Enabled = toBool(b.Get("enabled"))
-	}
 	if _, err := h.owner.workers.Update(w); err != nil {
 		rethrow(err, "更新 worker 失败")
 	}
@@ -179,18 +174,6 @@ func (h *WorkerCrudHandler) remove(c *services.Ctx) error {
 	}
 	log.Info("删除 worker " + wid + "（已停止任务、清理会话/记忆/tasks）")
 	c.OkEmpty()
-	return nil
-}
-
-func (h *WorkerCrudHandler) toggle(c *services.Ctx) error {
-	w := h.owner.mustWorker(c)
-	on, err := h.owner.workers.Toggle(w.ID)
-	if err != nil {
-		rethrow(err, "切换 worker 状态失败")
-	}
-	o := jsonx.NewObject()
-	o.Put("enabled", on)
-	c.Ok(o)
 	return nil
 }
 

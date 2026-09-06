@@ -15,7 +15,6 @@ type Worker struct {
 	Name          string `json:"name"`
 	Role          string `json:"role"`
 	SystemPrompt  string `json:"systemPrompt"`
-	Enabled       bool   `json:"enabled"`
 	ModelConfig   string `json:"modelConfig"` // JSON 对象字符串
 	ConfigDir     string `json:"configDir"`
 	WorkingDir    string `json:"workingDir"`
@@ -62,7 +61,7 @@ func (w *Worker) ConfigJSON() jsonx.Object {
 	return jsonx.NewObject()
 }
 
-// Normalize 空串字段补默认值（enabled 不在此处理，由调用方决定）。
+// Normalize 空串字段补默认值。
 func (w *Worker) Normalize() {
 	if w.Role == "" {
 		w.Role = "assistant"
@@ -89,7 +88,6 @@ func (w *Worker) ToJSON() jsonx.Object {
 	o.Put("role", w.Role)
 	o.Put("systemPrompt", w.SystemPrompt)
 	o.Put("system_prompt", w.SystemPrompt)
-	o.Put("enabled", w.Enabled)
 	// 脱敏出口：不得把含明文 apiKey 的原始 modelConfig 吐给前端
 	o.Put("modelConfig", w.SafeModelConfigJSON())
 	o.Put("model_config", w.SafeModelConfigJSON())
@@ -127,8 +125,6 @@ type IWorkersDao interface {
 	Update(w *Worker) (*Worker, error)
 	// Delete 物理删除；仍被外键引用时返回 WORKER_IN_USE；不存在返回 NOT_FOUND。
 	Delete(id string) error
-	// Toggle 切换启停，返回切换后的值。
-	Toggle(id string) (bool, error)
 	// UpdateDefaultSession 回写默认会话 id（首次对话惰性生成）。
 	UpdateDefaultSession(workerID, sessionID string) error
 }

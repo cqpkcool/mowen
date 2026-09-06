@@ -54,13 +54,17 @@ func NewDefaultReviewerRunService(reviewerDao dao.ReviewerDao, runDao dao.Review
 }
 
 // executorWorkingDir 解析 binding employee (workerID) 的 workingDir（评审员独立评审运行时回退链用）。
-// 解析失败 / 未传入 / worker 未配 workingDir → 返回空串（agent 层会再降级到 RootDir）。
+// 解析失败 / 未传入 → 返回空串（agent 层会再降级到 RootDir）；
+// worker 未配 workingDir → 按 worker 名分配默认目录（与员工 agent workingDirOf 对齐）。
 func (s *DefaultReviewerRunService) executorWorkingDir(workerID string) string {
 	if s.workerDao == nil || workerID == "" {
 		return ""
 	}
 	if w, err := s.workerDao.FindByID(workerID); err == nil && w != nil {
-		return strings.TrimSpace(w.WorkingDir)
+		if wd := strings.TrimSpace(w.WorkingDir); wd != "" {
+			return wd
+		}
+		return common.WorkerDefaultWorkingDir(w.Name)
 	}
 	return ""
 }

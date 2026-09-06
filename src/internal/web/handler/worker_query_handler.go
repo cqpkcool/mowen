@@ -354,10 +354,10 @@ func (h *WorkerQueryHandler) contextUsage(c *services.Ctx) error {
 	result.Put("totalTokens", maxTokens)
 	result.Put("usedTokens", usedTokens)
 	result.Put("maxTokens", maxTokens)
-	result.Put("sentTokens", usedTokens)       // 已存储 = 实际会发送（压缩后等量）
+	result.Put("sentTokens", usedTokens) // 已存储 = 实际会发送（压缩后等量）
 	result.Put("totalChars", totalChars)
 	result.Put("charBudget", h.owner.config.ContextCharBudget())
-	result.Put("autoCompressed", false)         // TODO: 对接自动压缩策略后改为动态值
+	result.Put("autoCompressed", false) // TODO: 对接自动压缩策略后改为动态值
 
 	// 构造各分类的文本预览（截断至 300 字符）
 	sysPreview := truncatePreview(w.SystemPrompt, 300)

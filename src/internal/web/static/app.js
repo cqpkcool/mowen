@@ -172,7 +172,6 @@
     'fName':               'workers.name (TEXT 列)',
     'fRole':               'workers.role (TEXT 列)',
     'fPrompt':             'workers.system_prompt (TEXT 列)',
-    'fEnabled':            'workers.enabled (BOOLEAN 列)',
     'fWorkingDir':         'workers.working_dir (TEXT 列)',
     // 默认工作模式（mode-pick 组，无 input id，整组共用）→ workers.mode
     // ── 模型配置面板（workers.model_config JSON 列；每个 worker 独立全量副本，不再继承全局） ──
@@ -711,11 +710,10 @@
     }
     bottom.appendChild(el('span', 'wx-preview', subText));
     var dotClass = 'wx-online';
-    if (!w.enabled) dotClass += ' off';
-    else if (w.busy) dotClass += ' busy';
+    if (w.busy) dotClass += ' busy';
     else dotClass += ' on';
     var dot = el('span', dotClass);
-    dot.title = !w.enabled ? '\u5df2\u7981\u7528' : (w.busy ? '\u8fd0\u884c\u4e2d' : '\u7a7a\u95f2');
+    dot.title = w.busy ? '\u8fd0\u884c\u4e2d' : '\u7a7a\u95f2';
     bottom.appendChild(dot);
     info.appendChild(bottom);
     li.appendChild(info);
@@ -1721,7 +1719,6 @@
     $('#fName').value = w ? (w.name || '') : '';
     $('#fRole').value = w ? (w.role || '') : '';
     $('#fPrompt').value = w ? (w.systemPrompt || '') : '';
-    $('#fEnabled').checked = (w && w.enabled === false) ? false : true;
     // 模式下拉：新建 worker 时默认取后端 config/info 的 defaultMode（避免前端硬编码 'assistant'）
     var curMode = (w && w.mode) ? w.mode : (S.info && S.info.defaultMode ? S.info.defaultMode : 'assistant');
     var fModeSel2 = document.getElementById('fMode');
@@ -1826,7 +1823,6 @@
       name: name,
       role: $('#fRole').value.trim() || undefined,
       mode: getSelectedMode(),
-      enabled: $('#fEnabled').checked,
       workingDir: $('#fWorkingDir').value.trim(),
       systemPrompt: $('#fPrompt').value,
       modelConfig: workerModelConfig(),
@@ -1862,7 +1858,7 @@
     var input = $('#fWorkingDir'), display = $('#fWorkingDirDisplay'), clearBtn = $('#btnClearWorkingDir');
     if (input) input.value = path || '';
     if (display) {
-      display.textContent = path || '留空使用默认 workspace';
+      display.textContent = path || '留空使用默认 .mowen/workspace/<worker名称拼音大写>';
       display.classList.toggle('empty', !path);
       display.title = path || '';
     }
