@@ -177,6 +177,47 @@ async function main() {
   assert(tabVisible.help === true, 'help Tab 始终可见');
   assert(tabVisible.test === true, 'test Tab 始终可见');
 
+  // model 节点应展示的配置 Tab（调用主模型，需要角色/模型/工具/技能/MCP/参数）
+  assert(tabVisible.role === true, 'model 节点显示「角色」Tab');
+  assert(tabVisible.model === true, 'model 节点显示「模型」Tab');
+  assert(tabVisible.param === true, 'model 节点显示「工具」Tab');
+  assert(tabVisible.skill === true, 'model 节点显示「技能」Tab');
+  assert(tabVisible.mcp === true, 'model 节点显示「MCP」Tab');
+  assert(tabVisible.params === true, 'model 节点显示「参数」Tab');
+  assert(tabVisible.reflect !== true, 'model 节点不显示「反思」Tab');
+  assert(tabVisible.branch !== true, 'model 节点不显示「分支」Tab');
+
+  // 切换到 judge 类型，验证判定节点只保留「反思」Tab（不调用主模型，没有主模型配置）
+  await page.evaluate(() => {
+    const sel = document.querySelector('.rf-node-modal #alNodeType');
+    sel.value = 'judge';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const judgeTabVisible = await page.evaluate(() => {
+    const tabs = Array.from(document.querySelectorAll('.rf-node-modal .al-tab'));
+    const map = {};
+    tabs.forEach((t) => { map[t.getAttribute('data-tab')] = !t.classList.contains('hidden'); });
+    return map;
+  });
+  assert(judgeTabVisible.reflect === true, 'judge 节点显示「反思」Tab');
+  assert(judgeTabVisible.model !== true, 'judge 节点不显示「模型」Tab（不调用主模型）');
+  assert(judgeTabVisible.role !== true, 'judge 节点不显示「角色」Tab');
+  assert(judgeTabVisible.param !== true, 'judge 节点不显示「工具」Tab');
+  assert(judgeTabVisible.skill !== true, 'judge 节点不显示「技能」Tab');
+  assert(judgeTabVisible.mcp !== true, 'judge 节点不显示「MCP」Tab');
+  assert(judgeTabVisible.params !== true, 'judge 节点不显示「参数」Tab');
+  assert(judgeTabVisible.branch !== true, 'judge 节点不显示「分支」Tab');
+  const judgeShot = path.join(REPO, 'tmp', 'node_help_e2e_judge.png');
+  await page.screenshot({ path: judgeShot, fullPage: false });
+  console.log('  截图(judge): ' + judgeShot);
+
+  // 切回 model 继续后续测试
+  await page.evaluate(() => {
+    const sel = document.querySelector('.rf-node-modal #alNodeType');
+    sel.value = 'model';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+
   // 断言 help 内容渲染
   const helpText = await page.evaluate(() => {
     const el = document.querySelector('.rf-node-modal #alNodeHelp');
@@ -214,6 +255,17 @@ async function main() {
   const shot = path.join(REPO, 'tmp', 'node_help_e2e_test.png');
   await page.screenshot({ path: shot, fullPage: false });
   console.log('  截图(test): ' + shot);
+
+  // 保存回归：在基础 Tab 修改 taskDesc 并保存，验证落库正常且没有误删节点类型相关字段。
+  await page.click('.rf-node-modal .al-tab[data-tab="basic"]');
+  const testTaskDesc = 'e2e-save-' + Date.now();
+  await page.fill('.rf-node-modal #alNodeTask', testTaskDesc);
+  await page.click('.rf-node-modal [data-al-save]');
+  await page.waitForFunction(() => !document.querySelector('.rf-node-modal'), { timeout: 10000 });
+  const loopAfterSave = await get(SRV + '/api/ai/workers/' + WID + '/agentloop');
+  assert(loopAfterSave.status === 200, '保存后 GET agentloop 200');
+  const savedNode = (loopAfterSave.json.data.nodes || []).find((n) => n.id === MODEL_ID);
+  assert(savedNode && savedNode.taskDesc === testTaskDesc && savedNode.type === 'model', '保存后 taskDesc 与 type 落库正确');
 
   await browser.close();
   console.log('\n== e2e PASS ==');

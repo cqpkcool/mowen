@@ -88,14 +88,14 @@
       code: 'src/internal/loop/nodes/tools.go → ToolsExecutor.Execute；底层 src/internal/agent/impl/loop_session.go → ToolStep',
       inject: '回灌上游数据：直接读取上一 model 节点写入的 lastToolCalls（即模型请求的工具调用列表）；若为空则透传上一节点输出、不调用工具。',
       produce: '产出：工具执行结果被落库进会话历史（作为 tool 消息），随后由下一个 model 节点读取并继续推理；本节点把最新 lastOutput 透传下去。',
-      request: '组织请求：把 lastToolCalls 作为入参交给 LS.ToolStep，由底层 ToolContext 逐个执行工具并回写结果到 messages。不单独再调一次 LLM——LLM 调用发生在下一个 model 节点。'
+      request: '组织请求：把 lastToolCalls 作为入参交给 LS.ToolStep，由底层 ToolContext 逐个执行工具并回写结果到 messages。不单独再调一次 LLM——LLM 调用发生在下一个 model 节点，因此工具节点不依赖「模型」Tab 配置。'
     },
     judge: {
       func: 'JudgeExecutor.Execute(ctx) → runEval(ctx)：在「独立临时会话」上跑单次模型评估，产出 pass/score/issues。自己不污染主会话上下文。',
       code: 'src/internal/loop/nodes/judge.go → JudgeExecutor.Execute / runEval；判定词构造 judgePrompt(last)',
       inject: '回灌上游数据：读取上一节点写到 lastOutput 的产出文本，作为被评审对象。',
       produce: '产出：解析模型返回的判定词得到 Judgment{pass,score,issues}，应用节点通过阈值 passScore（>0 时分数不达标强行判不通过），写入 lastJudge 与 NodeRun.JudgeJSON；并把 lastOutput 透传。',
-      request: '组织请求：新建 eval LoopSession（eval-{runId}-{nodeId}），先 NodeReflectOverride 注入本判定节点的 反思提示词 / 反思模型，再向该会话 ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用。'
+      request: '组织请求：新建 eval LoopSession（eval-{runId}-{nodeId}），先 NodeReflectOverride 注入本判定节点的 反思提示词 / 反思模型，再向该会话 ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用。注意：判定节点不读取「模型」Tab 的主模型配置，审查模型请在「反思」Tab 配置。'
     },
     branch: {
       func: 'BranchExecutor.Execute(ctx)：控制流路由节点，自身不执行计算。把上一节点输出原样透传，真正的选边逻辑由引擎 runGraph 依据 branchCondJSON 完成。',
@@ -109,7 +109,7 @@
       code: 'src/internal/loop/nodes/validate.go → ValidateExecutor.Execute；判定复用 judge.go → runEval',
       inject: '回灌上游数据：同 judge，读取上一节点的 lastOutput 作为被校验对象。',
       produce: '产出：同 judge，写入 lastJudge / NodeRun.JudgeJSON，并把 lastOutput 透传；其 pass 结果供 branch 的 judge/fail 规则路由。',
-      request: '组织请求：与 judge 完全一致——独立 eval 会话 + NodeReflectOverride + ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用。'
+      request: '组织请求：与 judge 完全一致——独立 eval 会话 + NodeReflectOverride + ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用。不读取「模型」Tab 主模型配置，审查模型请在「反思」Tab 配置。'
     },
     end: {
       func: 'EndExecutor.Execute(ctx)：循环出口节点。把上一节点（通常是 model 或 tools）的输出作为最终答案并停止 loop。',
@@ -1215,20 +1215,6 @@
     return o;
   }
 
-  // 记忆配置结构化表单（当前仅暴露 window）。
-  function alMemoryConfigFields(obj) {
-    obj = obj || {};
-    return '<div class="rf-grid-2">' +
-        alNumberField('alMemWindow', '记忆窗口大小(window)', obj.window, 0, 1) +
-      '</div>' +
-      '<div class="al-hint">记忆窗口：保留最近多少轮对话作为上下文，0 或留空表示继承 worker 默认。</div>';
-  }
-  function alReadMemoryConfig(m) {
-    var windowSize = parseInt(val(m, 'alMemWindow'), 10);
-    if (isNaN(windowSize) || windowSize <= 0) return {};
-    return { window: windowSize };
-  }
-
   // 运行参数结构化表单：用工具清单复选框 UI 配置，勾选语义与 worker 能力面板一致（勾选=启用/继承 worker，取消勾选=节点禁用）。
   // prefix 区分不同 Tab（param/skill/mcp），scope 决定工具分组过滤：
   //   null    -> 除「技能」「MCP」外的全部分组（工具 Tab）
@@ -1576,14 +1562,10 @@
       // 新建节点：自动从当前 worker 复制对应配置信息到节点。
       // 干活配置（角色/系统提示词/工作模式/模型/工具配置）直接继承；反思配置默认等于干活配置，需要不同审查员时再改。
       if (w) {
-        if (!n.workRole) n.workRole = w.role || '';
         if (!n.workSystemPrompt) n.workSystemPrompt = w.systemPrompt || '';
         if (!n.workMode) n.workMode = w.mode || '';
         if (!n.workModel) n.workModel = w.modelConfig || {};
         if (!n.workConfig) n.workConfig = JSON.parse(JSON.stringify(workerConfig));
-        if (!n.workMemoryConfig) n.workMemoryConfig = w.memoryConfig || {};
-        if (!n.workUserMemory) n.workUserMemory = w.userMemory || w.user_memory || '';
-        if (!n.workClientConfig) n.workClientConfig = w.clientConfig || w.client_config || '';
         if (!n.reflectRole) n.reflectRole = w.role || '';
         if (!n.reflectPrompt) n.reflectPrompt = w.systemPrompt || '';
         if (!n.reflectModel) n.reflectModel = w.modelConfig || {};
@@ -1591,7 +1573,6 @@
     }
     var type = n.type || 'model';
     var workModelObj = alSafeObj(n.workModel);
-    var workMemObj = alSafeObj(n.workMemoryConfig);
     // 节点自身未配置运行参数时，回退到 worker 配置，确保编辑弹窗始终能看到继承状态。
     var workCfgObj = alSafeObj(n.workConfig);
     if (workCfgObj && !Object.keys(workCfgObj).length && workerConfig && Object.keys(workerConfig).length) {
@@ -1608,20 +1589,12 @@
 
     var roleTab =
       '<div class="al-section-title">角色与提示词</div>' +
-      cmField('alWorkRole', '角色覆写(workRole)', n.workRole || '') +
       alTextareaField('alWorkSystemPrompt', '系统提示词覆写(workSystemPrompt)', n.workSystemPrompt || '', 2) +
       alSelectField('alWorkMode', '工作模式(workMode)', AL_WORK_MODE_OPTIONS, n.workMode || '', '继承 worker 默认');
 
     var modelTab =
       '<div class="al-section-title">模型调用配置</div>' +
       alModelConfigFields('alWork', workModelObj, !!(workModelObj && workModelObj.apiKeySet));
-
-    var memoryTab =
-      '<div class="al-section-title">记忆配置</div>' +
-      alMemoryConfigFields(workMemObj) +
-      '<div class="al-section-title">文本覆写</div>' +
-      alTextareaField('alWorkUserMemory', '用户记忆覆写', n.workUserMemory || '', 2) +
-      alTextareaField('alWorkClientConfig', '客户配置覆写', n.workClientConfig || '', 2);
 
     var paramTab =
       '<div class="al-section-title">工具配置</div>' +
@@ -1665,7 +1638,6 @@
       { id: 'basic', label: '基础', html: commonTab, active: true },
       { id: 'role', label: '角色', html: roleTab },
       { id: 'model', label: '模型', html: modelTab },
-      { id: 'memory', label: '记忆', html: memoryTab },
       { id: 'param', label: '工具', html: paramTab },
       { id: 'skill', label: '技能', html: skillTab },
       { id: 'mcp', label: 'MCP', html: mcpTab },
@@ -1694,11 +1666,15 @@
     function updateTabs() {
       var t = m.body.querySelector('#alNodeType').value;
       var show = { basic: true, help: true, test: true };
-      if (t === 'model' || t === 'tools' || t === 'judge' || t === 'validate') {
-        show.role = true; show.model = true; show.memory = true; show.param = true; show.skill = true; show.mcp = true; show.params = true;
-        if (t === 'judge' || t === 'validate') show.reflect = true;
+      if (t === 'model') {
+        show.role = true; show.model = true; show.param = true; show.skill = true; show.mcp = true; show.params = true;
+      } else if (t === 'tools') {
+        show.role = true; show.param = true; show.skill = true; show.mcp = true; show.params = true;
+      } else if (t === 'judge' || t === 'validate') {
+        show.reflect = true;
+      } else if (t === 'branch') {
+        show.branch = true;
       }
-      if (t === 'branch') { show.branch = true; }
       m.body.querySelectorAll('.al-tab').forEach(function (tab) {
         var id = tab.getAttribute('data-tab');
         tab.classList.toggle('hidden', !show[id]);
@@ -1744,21 +1720,21 @@
       var t = m.body.querySelector('#alNodeType').value;
       var payload = { type: t, taskDesc: val(m, 'alNodeTask') };
       if (pos) { payload.posX = pos.posX; payload.posY = pos.posY; }
-      if (t === 'model' || t === 'tools' || t === 'judge' || t === 'validate') {
-        payload.workRole = val(m, 'alWorkRole');
-        payload.workSystemPrompt = m.body.querySelector('#alWorkSystemPrompt').value;
+      // 仅发送本节点类型实际消费过的字段；其余字段由服务端 copyWorkerConfig 从 worker 继承。
+      if (t === 'model' || t === 'tools') {
+        payload.workSystemPrompt = val(m, 'alWorkSystemPrompt');
         payload.workMode = val(m, 'alWorkMode');
-        payload.workModel = JSON.stringify(alReadModelConfig(m, 'alWork'));
-        payload.workMemoryConfig = JSON.stringify(alReadMemoryConfig(m));
         payload.workConfig = JSON.stringify(alReadWorkConfig(m));
-        payload.workUserMemory = m.body.querySelector('#alWorkUserMemory').value;
-        payload.workClientConfig = m.body.querySelector('#alWorkClientConfig').value;
+      }
+      if (t === 'model') {
+        payload.workModel = JSON.stringify(alReadModelConfig(m, 'alWork'));
       }
       if (t === 'judge' || t === 'validate') {
         payload.passScore = parseInt(val(m, 'alPassScore'), 10) || 0;
-        payload.enableReflect = m.body.querySelector('#alEnableReflect').checked;
+        var enableReflectEl = m.body.querySelector('#alEnableReflect');
+        payload.enableReflect = enableReflectEl ? enableReflectEl.checked : false;
         payload.reflectRole = val(m, 'alReflectRole');
-        payload.reflectPrompt = m.body.querySelector('#alReflectPrompt').value;
+        payload.reflectPrompt = val(m, 'alReflectPrompt');
         payload.reflectModel = JSON.stringify(alReadModelConfig(m, 'alReflect'));
       } else if (t === 'branch') {
         payload.branchCond = JSON.stringify(alReadBranchCond(m));
