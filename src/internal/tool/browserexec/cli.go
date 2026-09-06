@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/mowen/mowen-go/src/internal/common"
 )
 
 // Find 定位可执行的 browser_exec 运行时。
@@ -107,7 +109,7 @@ func ProvisionChromium(cfg *BrowserExecConfig) bool {
 	}
 	pw := cfg.PlaywrightDir()
 	if pw == "" {
-		fmt.Fprintln(os.Stderr, "[browser_exec] 自动下载失败：playwrightDir 为空")
+		common.LogOf("BrowserExec").Error("[browser_exec] 自动下载失败：playwrightDir 为空")
 		return false
 	}
 	var cmdArgs []string
@@ -117,7 +119,7 @@ func ProvisionChromium(cfg *BrowserExecConfig) bool {
 	} else {
 		uvx := which("uvx")
 		if uvx == "" {
-			fmt.Fprintln(os.Stderr, "[browser_exec] 自动下载失败：未找到 venv python 与 uvx")
+			common.LogOf("BrowserExec").Error("[browser_exec] 自动下载失败：未找到 venv python 与 uvx")
 			return false
 		}
 		cmdArgs = []string{uvx, "--with", "browser-use", "python", "-m", "playwright", "install", "chromium"}
@@ -133,9 +135,9 @@ func ProvisionChromium(cfg *BrowserExecConfig) bool {
 	ecmd.Env = osEnviron(merged)
 	ecmd.Stdout = os.Stdout
 	ecmd.Stderr = os.Stderr
-	fmt.Fprintf(os.Stdout, "[browser_exec] 本地 Chromium 缺失，开始自动下载到 %s ...\n", pw)
+	common.LogOf("BrowserExec").Infof("[browser_exec] 本地 Chromium 缺失，开始自动下载到 %s ...", pw)
 	if err := ecmd.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "[browser_exec] 自动下载异常: %v\n", err)
+		common.LogOf("BrowserExec").Errorf("[browser_exec] 自动下载异常: %v", err)
 		return false
 	}
 	return cfg.HasLocalChromium()

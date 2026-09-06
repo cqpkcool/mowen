@@ -1,10 +1,9 @@
 package debug
 
 import (
-	"fmt"
 	"io"
-	"os"
 
+	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/debug/impl"
@@ -55,25 +54,23 @@ func Start(config config.ConfigService,
 // 由调用方先准备好 config / tools（其余 DAO / MCP / Skill 可传 nil 降级），打印探针清单并逐个冒烟。
 // 若要完整等价 main，请在宿主服务中先构造 config / tools 再调用本函数。
 func Smoke(ext spi.DebugExtension, out io.Writer) {
-	if out == nil {
-		out = os.Stdout
-	}
-	fmt.Fprintf(out, "[smoke] enabled = %v，探针 %d 个\n", ext.Enabled(), ext.Count())
+	log := common.LogOf("Debug")
+	log.Infof("[smoke] enabled = %v，探针 %d 个", ext.Enabled(), ext.Count())
 	for _, p := range ext.All() {
 		m := p.Meta()
 		if m.ArgHint != "" {
-			fmt.Fprintf(out, "[smoke]   探针 %s [%s] %s（入参: %s）\n", m.Name, m.Kind.String(), m.Description, m.ArgHint)
+			log.Infof("[smoke]   探针 %s [%s] %s（入参: %s）", m.Name, m.Kind.String(), m.Description, m.ArgHint)
 		} else {
-			fmt.Fprintf(out, "[smoke]   探针 %s [%s] %s\n", m.Name, m.Kind.String(), m.Description)
+			log.Infof("[smoke]   探针 %s [%s] %s", m.Name, m.Kind.String(), m.Description)
 		}
 	}
-	fmt.Fprintf(out, "[smoke] server   -> %s\n", clip(ext.Dispatch("server", nil).JSON()))
-	fmt.Fprintf(out, "[smoke] tools    -> %s\n", clip(ext.Dispatch("tools", nil).JSON()))
-	fmt.Fprintf(out, "[smoke] sessions -> %s\n", clip(ext.Dispatch("sessions", nil).JSON()))
-	fmt.Fprintf(out, "[smoke] echo     -> %s\n", clip(ext.Dispatch("echo", nil).JSON()))
-	fmt.Fprintf(out, "[smoke] 未知探针  -> %s\n", clip(ext.Dispatch("no-such-probe", nil).JSON()))
+	log.Infof("[smoke] server   -> %s", clip(ext.Dispatch("server", nil).JSON()))
+	log.Infof("[smoke] tools    -> %s", clip(ext.Dispatch("tools", nil).JSON()))
+	log.Infof("[smoke] sessions -> %s", clip(ext.Dispatch("sessions", nil).JSON()))
+	log.Infof("[smoke] echo     -> %s", clip(ext.Dispatch("echo", nil).JSON()))
+	log.Infof("[smoke] 未知探针  -> %s", clip(ext.Dispatch("no-such-probe", nil).JSON()))
 	ext.Stop()
-	fmt.Fprintln(out, "[smoke] OK")
+	log.Info("[smoke] OK")
 }
 
 // clip 截断过长输出（用于冒烟日志可读性）。对应 Java DebugFactory.clip。

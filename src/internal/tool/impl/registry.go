@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/tool/services"
 )
@@ -37,7 +38,7 @@ func (r *DefaultToolRegistry) Register(tool services.Tool) {
 	}
 	if !nameRe.MatchString(tool.Name()) {
 		// 工具名不合法，忽略
-		fmt.Println("[warn] 工具名不合法，已忽略: " + tool.Name())
+		common.LogOf("ToolRegistry").Warnf("[warn] 工具名不合法，已忽略: %s", tool.Name())
 		return
 	}
 	r.mu.Lock()
@@ -82,7 +83,7 @@ func (r *DefaultToolRegistry) ReplaceGroup(group string, tools []services.Tool) 
 				continue
 			}
 			if t.Group() != group {
-				fmt.Println("[warn] 工具 " + t.Name() + " 的分组是 " + t.Group() + "，与目标分组 " + group + " 不符，已忽略")
+				common.LogOf("ToolRegistry").Warnf("[warn] 工具 %s 的分组是 %s，与目标分组 %s 不符，已忽略", t.Name(), t.Group(), group)
 				continue
 			}
 			r.tools[t.Name()] = t

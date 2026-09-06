@@ -173,9 +173,11 @@ func main() {
 
 	if smoke {
 		if err := runSmoke(rest); err != nil {
-			fmt.Fprintln(os.Stderr, "[smoke] 失败:", err)
+			common.LogOf("Smoke").Errorf("[smoke] 失败: %v", err)
+			common.FlushLog()
 			os.Exit(1)
 		}
+		common.FlushLog()
 		return
 	}
 	runServe(rest)
@@ -187,32 +189,32 @@ func runServe(args []string) {
 	common.SetLogDir(config.RootDir()) // 运行日志镜像到 <rootDir>/log/server.log（与 stdout 并存）
 	a, err := build(config, config.DBPath(), portOf(args, config.Port()))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "启动失败:", err)
+		common.LogOf("Server").Errorf("启动失败: %v", err)
 		os.Exit(1)
 	}
 
 	// Start 是非阻塞的：端口绑定失败立即返回，成功后 BaseURL() 已可用
 	if err := a.server.Start(); err != nil {
 		a.cleanup()
-		fmt.Fprintln(os.Stderr, "启动失败:", err)
+		common.LogOf("Server").Errorf("启动失败: %v", err)
 		os.Exit(1)
 	}
 	// 重启续跑：把上次进程遗留的 pending / running 任务重新排入队列
 	a.worker.ResumeAll()
 
-	fmt.Println("[server] 数据根目录 =", config.RootDir())
-	fmt.Println("[server] 服务地址   =", a.server.BaseURL())
+	common.LogOf("Server").Infof("[server] 数据根目录 = %s", config.RootDir())
+	common.LogOf("Server").Infof("[server] 服务地址   = %s", a.server.BaseURL())
 
 	// 阻塞驻留，等待停止信号
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
-	fmt.Println("[server] 收到停止信号，正在关闭...")
+	common.LogOf("Server").Info("[server] 收到停止信号，正在关闭...")
 
 	a.server.Stop() // onStop 钩子内会关闭 WorkerHandler 任务线程池
 	a.cleanup()
-	common.CloseLog() // 释放 <rootDir>/log/server.log 文件句柄
-	fmt.Println("[server] 已停止")
+	common.LogOf("Server").Info("[server] 已停止")
+	common.CloseLog() // 释放 <rootDir>/log/server.log 文件句柄并 flush 缓冲
 }
 
 // portOf 解析 --port=<n> / --port <n>，缺省回落到配置端口。
@@ -252,7 +254,7 @@ func runSmoke(args []string) error {
 		return fmt.Errorf("服务启动失败: %w", err)
 	}
 	base := a.server.BaseURL()
-	fmt.Println("[smoke] 服务地址 =", base)
+	common.LogOf("Smoke").Infof("[smoke] 服务地址 = %s", base)
 
 	client := &http.Client{Timeout: 20 * time.Second}
 	checks := []struct {
@@ -279,12 +281,12 @@ func runSmoke(args []string) error {
 	}
 	for _, ck := range checks {
 		code, body := httpCall(client, ck.method, base+ck.path, ck.payload)
-		fmt.Printf("[smoke] %-4s %-26s -> %d %s\n", ck.method, ck.path, code, clip(body))
+		common.LogOf("Smoke").Infof("[smoke] %-4s %-26s -> %d %s", ck.method, ck.path, code, clip(body))
 	}
 
 	a.server.Stop()
 	a.cleanup()
-	fmt.Println("[smoke] OK")
+	common.LogOf("Smoke").Info("[smoke] OK")
 	return nil
 }
 
