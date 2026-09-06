@@ -406,7 +406,7 @@
                         <div class="worker-form-hint">留空将使用默认助手人设。</div>
                     </div>
                     <div class="form-group">
-                        <span class="form-group-label">工作目录</span>
+                        <label for="fWorkingDir">工作目录</label>
                         <div class="wdir-wrap">
                             <div id="fWorkingDirDisplay" class="wdir-display empty" title="">留空使用默认 .mowen/workspace/&lt;worker名称拼音大写&gt;</div>
                             <button type="button" class="btn" id="btnPickWorkingDir">选择目录</button>
@@ -464,12 +464,12 @@
                 <!-- ═══ 面板：模型配置 ═══ -->
                 <div class="worker-tab-content" data-wtab-panel="model">
                     <div class="form-group">
-                        <label>模型配置</label>
+                        <div class="form-group-label">模型配置</div>
                         <div class="worker-form-hint">新建 worker 时以「默认配置」全量填充，每个 worker 独立保存、互不干扰。</div>
                     </div>
                     <div id="modelFields">
                         <div class="form-group" id="modelPresetRow" style="display:none">
-                            <label>预设选择</label>
+                        <div class="form-group-label">预设选择</div>
                             <button type="button" id="btnPickModelPreset" class="btn small">从模型配置值表中选择</button>
                         </div>
                         <div class="worker-form-grid2">
@@ -513,7 +513,7 @@
                             </label>
                         </div>
                         <div class="form-group">
-                            <label class="worker-check">
+                            <label for="fReasoning" class="worker-check">
                                 <span>推理强度（留空继承全局）</span>
                                 <select id="fReasoning" class="cfg-select">
                                     <option value="">（不指定）</option>
@@ -565,7 +565,7 @@
                         <div class="worker-form-hint">默认开启。关闭后该 worker 不调用任何 function 工具；下列工具可单独取消勾选以停用。</div>
                     </div>
                     <div class="form-group">
-                        <label>可用工具（取消勾选可单独停用）</label>
+                        <div class="form-group-label">可用工具（取消勾选可单独停用）</div>
                         <div class="cap-tools-bar">
                             <input type="text" class="cap-tools-search" placeholder="搜索工具…">
                             <button type="button" class="cap-tools-expand-all">全部展开</button>
@@ -584,7 +584,7 @@
                         <div class="worker-form-hint">默认开启。关闭后该 worker 不加载任何技能；下列技能可单独取消勾选以停用。</div>
                     </div>
                     <div class="form-group">
-                        <label>可用技能（取消勾选可单独停用）</label>
+                        <div class="form-group-label">可用技能（取消勾选可单独停用）</div>
                         <div id="skillsList" class="cap-list"></div>
                     </div>
                 </div>
@@ -599,7 +599,7 @@
                         <div class="worker-form-hint">默认开启。关闭后该 worker 不连接任何 MCP 服务器；下列服务器可单独取消勾选以停用。</div>
                     </div>
                     <div class="form-group">
-                        <label>已注册 MCP 服务器（取消勾选可单独停用）</label>
+                        <div class="form-group-label">已注册 MCP 服务器（取消勾选可单独停用）</div>
                         <div id="mcpList" class="cap-list"></div>
                     </div>
                 </div>
@@ -622,22 +622,22 @@
   <div class="modal-box">
     <div class="modal-head"><span>全局默认模型</span><button class="x" data-close>×</button></div>
     <div class="modal-body">
-      <label>预设
+      <label for="fPreset">预设
         <select id="fPreset"></select>
       </label>
-      <label>provider
+      <label for="fProvider">provider
         <select id="fProvider"></select>
       </label>
-      <label>model <input id="fModel" type="text" placeholder="Qwen3.6-35B-A3B-8bit"></label>
-      <label>baseUrl <input id="fBaseUrl" type="text" placeholder="http://host:port/v1"></label>
-      <label>apiKey <input id="fApiKey" type="text" placeholder="留空表示不修改"></label>
+      <label for="fModel">model <input id="fModel" type="text" placeholder="Qwen3.6-35B-A3B-8bit"></label>
+      <label for="fBaseUrl">baseUrl <input id="fBaseUrl" type="text" placeholder="http://host:port/v1"></label>
+      <label for="fApiKey">apiKey <input id="fApiKey" type="text" placeholder="留空表示不修改"></label>
       <div class="grid2">
-        <label>temperature <input id="fTemp" type="number" step="0.1" min="0" max="2"></label>
-        <label>maxTokens <input id="fMaxTokens" type="number" min="1"></label>
+        <label for="fTemp">temperature <input id="fTemp" type="number" step="0.1" min="0" max="2"></label>
+        <label for="fMaxTokens">maxTokens <input id="fMaxTokens" type="number" min="1"></label>
       </div>
-      <label class="switch inline"><input type="checkbox" id="fThinking"><span>thinking（推理模式）</span></label>
-      <label class="switch inline"><input type="checkbox" id="fGlobalStream" checked> <span>流式输出（默认）</span></label>
-      <label class="cfg-inline">推理强度
+      <label for="fThinking" class="switch inline"><input type="checkbox" id="fThinking"><span>thinking（推理模式）</span></label>
+      <label for="fGlobalStream" class="switch inline"><input type="checkbox" id="fGlobalStream" checked> <span>流式输出（默认）</span></label>
+      <label for="mReasoning" class="cfg-inline">推理强度
         <select id="mReasoning" class="cfg-select">
           <option value="">（不指定）</option>
           <option value="minimal">最小</option>
@@ -650,9 +650,9 @@
       <!-- 超时参数：统一以「秒」为单位（后端按毫秒存储，JS 换算）。
            注意用 m* 前缀——本弹窗的 f* 字段与员工弹窗 id 重复，新增字段绝不能再用 f*。 -->
       <div class="grid2 grid3">
-        <label>超时（秒） <input id="mTimeout" type="number" min="1" step="1" placeholder="120"></label>
-        <label>连接超时（秒） <input id="mConn" type="number" min="1" step="1" placeholder="8"></label>
-        <label>失败重试次数 <input id="mRetries" type="number" min="0" max="5" step="1" placeholder="1"></label>
+        <label for="mTimeout">超时（秒） <input id="mTimeout" type="number" min="1" step="1" placeholder="120"></label>
+        <label for="mConn">连接超时（秒） <input id="mConn" type="number" min="1" step="1" placeholder="8"></label>
+        <label for="mRetries">失败重试次数 <input id="mRetries" type="number" min="0" max="5" step="1" placeholder="1"></label>
       </div>
       <div id="probeResult" class="probe"></div>
     </div>
@@ -828,7 +828,7 @@
           <input id="rpFRole" type="text" placeholder="例如：数据分析 / 运维" maxlength="40" />
         </div>
         <div class="form-group">
-          <label>工作模式</label>
+          <div class="form-group-label">工作模式</div>
           <div class="worker-form-mode-row" id="rpFModeRow">
             <div class="mode-pick" data-mode="assistant">助理</div>
             <div class="mode-pick" data-mode="plan">计划</div>
@@ -990,7 +990,7 @@
           <div class="wm-pane-header">模型配置</div>
           <div class="maint-form-subtitle">全局默认模型（新 worker 未单独设置模型时继承）</div>
           <div class="form-group" id="globalModelPresetRow">
-            <label>预设选择</label>
+            <div class="form-group-label">预设选择</div>
             <button type="button" id="btnPickGlobalModelPreset" class="btn small">从模型配置值表中选择</button>
           </div>
           <div class="worker-form-grid2">
@@ -1088,7 +1088,7 @@
                   <div class="worker-form-hint">默认开启。关闭后新 worker 不调用任何 function 工具；下列工具可单独取消勾选以停用。</div>
                 </div>
                 <div class="form-group">
-                  <label>可用工具（取消勾选可单独停用）</label>
+                  <div class="form-group-label">可用工具（取消勾选可单独停用）</div>
                   <div class="cap-tools-bar">
                     <input type="text" class="cap-tools-search" placeholder="搜索工具…">
                     <button type="button" class="cap-tools-expand-all">全部展开</button>
@@ -1106,7 +1106,7 @@
                   <div class="worker-form-hint">默认开启。关闭后新 worker 不加载任何技能；下列技能可单独取消勾选以停用。</div>
                 </div>
                 <div class="form-group">
-                  <label>可用技能（取消勾选可单独停用）</label>
+                  <div class="form-group-label">可用技能（取消勾选可单独停用）</div>
                   <div id="gSkillsList" class="cap-list"></div>
                 </div>
               </div>
@@ -1120,7 +1120,7 @@
                   <div class="worker-form-hint">默认开启。关闭后新 worker 不连接任何 MCP 服务器；下列服务器可单独取消勾选以停用。</div>
                 </div>
                 <div class="form-group">
-                  <label>已注册 MCP 服务器（取消勾选可单独停用）</label>
+                  <div class="form-group-label">已注册 MCP 服务器（取消勾选可单独停用）</div>
                   <div id="gMcpList" class="cap-list"></div>
                 </div>
               </div>
