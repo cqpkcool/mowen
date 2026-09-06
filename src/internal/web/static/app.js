@@ -4115,6 +4115,16 @@
     return $('#traceModal') && $('#traceModal').classList.contains('active') ? (S._rtSessionId || '') : '';
   }
 
+  // round 事件后延迟刷新逐轮追踪面板（等后端 recordRoundTrace 落库）。
+  // 防抖：连续 round 帧只保留最后一次；modal 未打开时静默跳过。
+  function scheduleRtRefresh() {
+    if (_rtRefreshTimer) { clearTimeout(_rtRefreshTimer); _rtRefreshTimer = null; }
+    _rtRefreshTimer = setTimeout(function () {
+      _rtRefreshTimer = null;
+      if (_rtSessionId()) { loadRoundTraces(S._rtSessionId, S._rtTraceId, S._rtTaskId); }
+    }, _RT_REFRESH_DELAY);
+  }
+
   // 打开「逐轮明细」modal。
   // 唯一公开入口：顶部工具栏按钮（sessionId 视角）+ 任务列表每行的「明细」按钮（taskId 视角）。
   // 行为：
