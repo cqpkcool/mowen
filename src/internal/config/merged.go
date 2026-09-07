@@ -185,7 +185,13 @@ func (m *mergedConfig) ContextCharBudget() int {
 }
 
 func (m *mergedConfig) ContextTokenBudget() int {
-	return m.oi("contextTokenBudget", m.base.ContextTokenBudget())
+	// worker 显式设 contextTokenBudget 时优先；否则按「worker 生效的 contextCharBudget / 4」推导，
+	// 使 worker 级 contextCharBudget 覆盖也能缩小 token 预算（默认 token 模式，tokenBudget>0）。
+	// 注意不可回退 m.base.ContextTokenBudget() —— 那会忽略 worker 覆盖，使 worker 预算形同虚设。
+	if v := m.oi("contextTokenBudget", -1); v > 0 {
+		return v
+	}
+	return m.ContextCharBudget() / 4
 }
 
 func (m *mergedConfig) ContextMaxTokens() int {

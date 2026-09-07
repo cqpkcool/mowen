@@ -12,6 +12,9 @@ const (
 	TaskCancelled = "cancelled"
 	// TaskStopped 用户主动「停止」中断（未完成、非异常结束）。
 	TaskStopped = "stopped"
+	// TaskFailed 异常结束（模型调用失败 / 节点错误等非用户停止、非正常完成）。
+	// 与 done 严格区分：失败任务不进评审流水线、不被 stopped 覆写。
+	TaskFailed = "failed"
 )
 
 // TaskRow 持久化任务记录（会话消息提交的「任务表」实体）。
@@ -25,7 +28,7 @@ type TaskRow struct {
 	UserText  string `json:"userText"`
 	ImagesJS  string `json:"imagesJson"` // 随消息上传的图片引用（JSONArray 字符串）
 	Mode      string `json:"mode"`       // agent / ask / plan
-	Status    string `json:"status"`     // pending / running / done / cancelled / stopped
+	Status    string `json:"status"`     // pending / running / done / failed / cancelled / stopped
 	Seq       int    `json:"seq"`
 	CreatedAt int64  `json:"createdAt"`
 	StartedAt int64  `json:"startedAt"`
@@ -105,6 +108,9 @@ type ITaskDao interface {
 	MarkStoppedBySession(workerID, sessionID string)
 	// MarkStoppedByID 单条任务置为 stopped（运行循环取消时精确置位）。
 	MarkStoppedByID(id string)
+	// MarkFailed 单条任务置为 failed（异常结束：模型调用失败 / 节点错误等）。
+	// 不覆写已终态（done/cancelled/failed/stopped）的任务。
+	MarkFailed(id string)
 	// DeleteBySession 物理删除某会话的全部任务记录（不论状态）。
 	DeleteBySession(workerID, sessionID string)
 	// DeleteByWorker 物理删除某 worker 的全部任务记录（不论状态）。

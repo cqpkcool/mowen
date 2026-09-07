@@ -184,3 +184,69 @@ func TestChatSessionManager_QueueFullAndDup(t *testing.T) {
 		t.Fatalf("提交返回非法码 %d", code)
 	}
 }
+
+// failAgent 模拟异常结束（模型调用失败 / 节点错误）：下发 ERROR 且 Success=false。
+type failAgent struct{ stubAgent }
+
+func (failAgent) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
+	l.OnEvent(agentsvc.NewAgentEvent(agentsvc.ERROR, func() jsonx.Object {
+		o := jsonx.NewObject()
+		o.Put("message", "boom: connection refused")
+		return o
+	}()))
+	return &agentsvc.ChatResult{
+		Success:       false,
+		ExitCondition: agentsvc.EXIT_ERROR,
+		SessionID:     req.SessionID(),
+		Error:         "boom: connection refused",
+	}
+}
+
+// TestChatSessionManager_FailedTaskNotDone 验证：异常结束（Success=false）的任务置为 failed
+// 而非 done，且 failed 不被 MarkStoppedBySession / MarkStoppedByID 覆写。
+func TestChatSessionManager_FailedTaskNotDone(t *testing.T) {
+	owner, f, closeFn := newTestOwner(t)
+	defer closeFn()
+	owner.agent = failAgent{} // 换成必失败 agent
+	if _, err := f.Sessions.Ensure("s1", "w1", "t", "assistant"); err != nil {
+		t.Fatalf("Ensure session: %v", err)
+	}
+	bus := &SessionOutputBus{}
+	mgr := NewChatSessionManager(owner, bus, 2)
+	mgr.ResumeAll()
+
+	w := &daosvc.Worker{ID: "w1", Name: "w", SystemPrompt: "x", WorkingDir: t.TempDir()}
+	code := mgr.Submit(w, &agentsvc.AgentRequest{Worker: w, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "hi", Mode: "agent"})
+	if code != SubmitOK {
+		t.Fatalf("Submit 应返回 SubmitOK，实际 %d", code)
+	}
+
+	// 轮询等待任务落到终态（drain 异步执行）
+	deadline := time.Now().Add(5 * time.Second)
+	var task *daosvc.TaskRow
+	for time.Now().Before(deadline) {
+		tasks := f.Tasks.ListBySession("w1", "s1")
+		if len(tasks) > 0 && tasks[0].Status != daosvc.TaskPending && tasks[0].Status != daosvc.TaskRunning {
+			task = tasks[0]
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if task == nil {
+		t.Fatalf("任务未在 5s 内到达终态")
+	}
+	if task.Status != daosvc.TaskFailed {
+		t.Fatalf("异常结束的任务应为 failed，实际 %q", task.Status)
+	}
+
+	// failed 是终态：停止 / 清队列不得覆写
+	f.Tasks.MarkStoppedBySession("w1", "s1")
+	f.Tasks.MarkStoppedByID(task.ID)
+	got, err := f.Tasks.FindByID(task.ID)
+	if err != nil || got == nil {
+		t.Fatalf("FindByID: %v", err)
+	}
+	if got.Status != daosvc.TaskFailed {
+		t.Fatalf("failed 不应被 stopped 覆写，实际 %q", got.Status)
+	}
+}

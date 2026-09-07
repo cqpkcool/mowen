@@ -8,11 +8,13 @@ import (
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/agent/guard"
 	"github.com/mowen/mowen-go/src/internal/buildmessage"
+	"github.com/mowen/mowen-go/src/internal/compression"
 	"github.com/mowen/mowen-go/src/internal/client/impl"
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/client/spi"
 	"github.com/mowen/mowen-go/src/internal/common"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
 
@@ -42,6 +44,9 @@ type loopSessionState struct {
 	pausedTools map[string]bool
 	round      int
 	maxRounds  int
+	// retryMax 模型调用失败重试次数：worker 生效配置（全局默认叠加 workers.config 覆盖），
+	// 会话创建时解析一次。0 也合法（不重试）；负值回退全局默认。
+	retryMax int
 	lastTruncated bool
 	preLoopCount  int
 	// lastReq 最近一次 ModelStep 组装出的模型请求（供可观测/测试探针读取，如 agent loop 的节点测试功能）。
@@ -83,6 +88,10 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 	}
 	toolSpecs := a.tools.SpecsWithPolicy(policy)
 
+	// 重试次数取 worker 生效配置（全局默认叠加 workers.config["modelRetryCount"] 覆盖），
+	// 使 worker 弹窗里配置的「模型调用失败重试次数」对 agent loop 真正生效，而非恒用全局值。
+	retryMax := resolveRetryMax(a.config, req.Worker)
+
 	client, err := impl.Create(req.Model)
 	if err != nil {
 		return nil, err
@@ -91,8 +100,10 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 		a.conversationDao, bgpkg.Instance(), o.Cancelled)
 
 	// 消息上下文：从会话历史构建（不含系统提示，由 buildmessage 在 BuildRequest 时注入）。
+	// 上下文预算取 worker 生效值（全局默认叠加 workers.config 覆盖），与 Agent.Run 主循环路径对齐。
+	effCfg := resolveContextConfig(a.config, req.Worker)
 	history := a.memory.LoadContext(sessionID)
-	messages, _, berr := a.builder.BuildContext(buildmessage.Request{
+	messages, rpt, berr := a.builder.BuildContext(buildmessage.Request{
 		SystemPrompt: req.Worker.SystemPrompt,
 		History:      history,
 		Model: buildmessage.ModelSpec{
@@ -105,15 +116,17 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 			SupportsImages:  req.Model.ImageURLEnabled,
 			Stream:          req.Stream,
 		},
-		CharBudget:    a.config.ContextCharBudget(),
-		TokenBudget:   a.config.ContextTokenBudget(),
-		HeadProtect:   a.config.ContextHeadProtect(),
-		TailRatio:     a.config.ContextTailRatio(),
-		ToolResultMax: a.config.ContextToolResultMaxChars(),
+		CharBudget:    effCfg.ContextCharBudget(),
+		TokenBudget:   effCfg.ContextTokenBudget(),
+		HeadProtect:   effCfg.ContextHeadProtect(),
+		TailRatio:     effCfg.ContextTailRatio(),
+		ToolResultMax: effCfg.ContextToolResultMaxChars(),
 	})
 	if berr != nil {
 		return nil, common.ErrBadRequest("上下文构建失败：" + berr.Error())
 	}
+	// 写入会话级压缩快照，供 /context-usage 面板回填真实的「自动压缩 N 次 / 本次折叠丢弃」信息。
+	compression.Record(sessionID, rpt, effCfg.ContextCharBudget())
 
 	return &loopSessionState{
 		agent:      a,
@@ -132,6 +145,7 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 		textLoop:   guard.NewTextLoopDetector(a.config.StagnationThreshold(), a.config.StagnationFeedbackAt(), a.config.StagnationFeedback()),
 		pausedTools:  map[string]bool{},
 		maxRounds:   maxIntLocal(1, a.config.MaxLoopRounds()),
+		retryMax:    retryMax,
 		preLoopCount: len(messages),
 		baseModel:       req.Model,
 		baseMode:        req.Mode,
@@ -267,9 +281,13 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 }
 
 // callModelWithRetry 对模型调用做有限次重试，仅针对「瞬时可重试」错误。
-// 用户取消、鉴权 4xx 等确定性错误直接返回，不重试。重试次数取 ModelRetryCount（默认 2，即最多 3 次尝试）。
+// 用户取消、鉴权 4xx 等确定性错误直接返回，不重试。
+// 重试次数取 worker 生效配置（retryMax，会话创建时由全局默认叠加 workers.config["modelRetryCount"] 解析）。
 func (s *loopSessionState) callModelWithRetry(cr *model.ChatRequest) (*model.ChatResponse, error) {
-	maxRetry := s.agent.config.ModelRetryCount()
+	maxRetry := s.retryMax
+	if maxRetry < 0 {
+		maxRetry = s.agent.config.ModelRetryCount()
+	}
 	var lastErr error
 	for attempt := 0; attempt <= maxRetry; attempt++ {
 		if s.out.Cancelled() {
@@ -290,6 +308,10 @@ func (s *loopSessionState) callModelWithRetry(cr *model.ChatRequest) (*model.Cha
 			resp, err = s.agent.callSync(s.client, cr, s.out)
 		}
 		if err == nil {
+			// 录制 LLM 采样（与 Agent.Run 路径的 recordSampling 对齐），供 /context-usage 面板
+			// 取真实 prompt_tokens 作为「实际发送量」（sentSource=usage）。此前 loop 引擎不写
+			// sampling 表，导致走画布的会话只能回退到估算值。
+			s.agent.recordSampling(s.result, s.req, cr, resp, s.req.Stream, 0)
 			return resp, nil
 		}
 		lastErr = err
@@ -301,6 +323,37 @@ func (s *loopSessionState) callModelWithRetry(cr *model.ChatRequest) (*model.Cha
 		s.agent.dbg.Event(s.sessionID, "model_retry", "attempt", attempt+1, "max", maxRetry, "err", err.Error())
 	}
 	return nil, lastErr
+}
+
+// resolveRetryMax 解析「模型调用失败重试次数」的 worker 生效值：
+// 全局默认（ai.agent.modelRetryCount）叠加 workers.config["modelRetryCount"] 覆盖。
+// worker 为 nil 时返回全局值。两处调用点：loop 引擎（callModelWithRetry）与 Agent.Run 主循环。
+func resolveRetryMax(base cfg.ConfigService, w *daosvc.Worker) int {
+	if base == nil {
+		return 0
+	}
+	if w != nil {
+		return cfg.NewMergedConfig(base, w.ConfigJSON()).ModelRetryCount()
+	}
+	return base.ModelRetryCount()
+}
+
+// resolveContextConfig 解析「上下文预算相关运行期参数」的 worker 生效值：
+// 以全局默认配置（ai.context.*）为基底，叠加 workers.config 覆盖（contextCharBudget /
+// contextMaxTokens / contextTokenBudget / contextHeadProtect / contextTailRatio /
+// contextToolResultMaxChars），使 worker 弹窗里配置的上下文预算对普通对话与 agent loop
+// 真正生效，而非恒用全局值。worker 为 nil 时回落全局。
+//
+// 全局热更新（PUT /api/ai/config 就地改写 aiManagementConfig.props，不替换指针）对基底实时生效——
+// mergedConfig 每次调用都实时读 base，不缓存任何值。两处调用点：prepareContext 与 NewLoopSession。
+func resolveContextConfig(base cfg.ConfigService, w *daosvc.Worker) cfg.ConfigService {
+	if base == nil {
+		return base
+	}
+	if w != nil {
+		return cfg.NewMergedConfig(base, w.ConfigJSON())
+	}
+	return base
 }
 
 // isRetryableModelError 判断模型调用错误是否值得重试。
@@ -326,6 +379,11 @@ func isRetryableModelError(err error) bool {
 		"connection reset", "broken pipe", "i/o timeout",
 		"EOF", "503", "502", "504", "429",
 		"deadline",
+		// 连接建立类瞬时错误（2026-09-07）：推理服务重启/抖动窗口。
+		// Windows: "connectex: No connection could be made because the target machine actively refused it."
+		// Linux:   "connect: connection refused" / "no such host" / "network is unreachable"
+		"refused", "no connection could be made", "connectex",
+		"no such host", "network is unreachable", "connection aborted",
 	} {
 		if strings.Contains(msg, k) {
 			return true

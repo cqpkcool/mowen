@@ -24,8 +24,20 @@ type Compactor interface {
 	Compact(history []model.ChatMessage, req Request) ([]model.ChatMessage, *Report)
 }
 
-// defaultTokenEstimator 默认 token 估算：~4 字符/token（对齐 opencode Token.estimate 的 4 字符/token）。
-func defaultTokenEstimator(s string) int { return (len(s) + 3) / 4 }
+// EstimateTokens 统一 token 估算（全项目唯一口径，面板与压缩器共用，2026-09-07 起）。
+//
+// 此前三套系数并存：面板 rune/2.5、压缩器字节/4、sizeOfMessage 退化分支裸 len()——数字互相对不上。
+// 现统一为「字节/4」单一启发式（len(string) 是字节数）：ASCII 下字节=字符 → 与历史 len/4 一致，
+// 中文按 3 字节/字计（≈0.75 token/字，保守方向）；hermes 同样用 char/4 量级，保持一致。
+// 这是压缩器既有口径，因而压缩触发行为完全不变；面板改为调用本函数即与压缩器对齐。
+// 注：中文 token 数为近似（真实 tokenizer 约 1 token/字），但为保持 ASCII 既有契约（len/4=50@200字）
+// 与压缩行为稳定，不单独放大中文系数——面板「实际发送」主指标已由真实 usage 驱动（见 worker_query_handler）。
+func EstimateTokens(s string) int {
+	return (len(s) + 3) / 4
+}
+
+// defaultTokenEstimator 默认 token 估算：统一口径见 EstimateTokens。
+func defaultTokenEstimator(s string) int { return EstimateTokens(s) }
 
 // DefaultCompactor 默认压缩引擎（从 memory.BuildDetailed 移植为独立、provider 无关实现，
 // 并补齐 grok-build 最优压缩的两块：token 预算 + 可再摘要链）。
@@ -193,9 +205,9 @@ func (c *DefaultCompactor) sizeOfMessage(m model.ChatMessage) int {
 		}
 		return s
 	}
-	s := len(m.Content)
+	s := EstimateTokens(m.Content)
 	for _, tc := range m.ToolCalls {
-		s += len(tc.Arguments) + 32
+		s += EstimateTokens(tc.Arguments) + 32
 	}
 	return s
 }

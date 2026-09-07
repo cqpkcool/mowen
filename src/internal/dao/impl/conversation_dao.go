@@ -613,6 +613,59 @@ func (d *ConversationDao) MaxSamplingSeq(sessionID string) int {
 	return n
 }
 
+// UpsertCompression 写入/更新会话级上下文压缩快照。会话父行不存在时静默跳过（对话主链路健壮性优先）。
+func (d *ConversationDao) UpsertCompression(c *services.ContextCompression) {
+	if c == nil || c.SessionID == "" {
+		return
+	}
+	if !d.sessionExists(c.SessionID) {
+		d.log.Warn("跳过 context_compression 落库：会话父行不存在 sessionId=" + c.SessionID)
+		return
+	}
+	if c.LastAt == 0 {
+		c.LastAt = time.Now().UnixMilli()
+	}
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		_, e := db.Exec(
+			"INSERT INTO context_compression(session_id,compressed,count,last_dropped,last_shrunk,"+
+				"last_compacted,last_estimated_chars,last_budget_chars,last_at) "+
+				"VALUES(?,?,?,?,?,?,?,?,?) "+
+				"ON CONFLICT(session_id) DO UPDATE SET "+
+				"compressed=excluded.compressed,count=excluded.count,last_dropped=excluded.last_dropped,"+
+				"last_shrunk=excluded.last_shrunk,last_compacted=excluded.last_compacted,"+
+				"last_estimated_chars=excluded.last_estimated_chars,last_budget_chars=excluded.last_budget_chars,"+
+				"last_at=excluded.last_at",
+			c.SessionID, boolToInt(c.Compressed), c.Count, c.LastDropped, c.LastShrunk,
+			c.LastCompacted, c.LastEstimatedChars, c.LastBudgetChars, c.LastAt)
+		return e
+	})
+}
+
+// GetCompression 读取会话级上下文压缩快照，无记录时返回 nil。
+func (d *ConversationDao) GetCompression(sessionID string) *services.ContextCompression {
+	if sessionID == "" {
+		return nil
+	}
+	var c services.ContextCompression
+	c.SessionID = sessionID
+	found := false
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		e := db.QueryRow(
+			"SELECT compressed,count,last_dropped,last_shrunk,last_compacted,"+
+				"last_estimated_chars,last_budget_chars,last_at FROM context_compression WHERE session_id=?",
+			sessionID).Scan(&c.Compressed, &c.Count, &c.LastDropped, &c.LastShrunk,
+			&c.LastCompacted, &c.LastEstimatedChars, &c.LastBudgetChars, &c.LastAt)
+		if e == nil {
+			found = true
+		}
+		return nil
+	})
+	if !found {
+		return nil
+	}
+	return &c
+}
+
 // AppendRoundTrace 追加一条逐轮调用追踪记录（始终记录，不受采样日志开关控制）。
 func (d *ConversationDao) AppendRoundTrace(t *services.RoundTrace) {
 	if !d.sessionExists(t.SessionID) {

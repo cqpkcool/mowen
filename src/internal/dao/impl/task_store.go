@@ -210,11 +210,12 @@ func (d *TaskStore) CancelPending(workerID, sessionID string) {
 }
 
 // MarkStoppedBySession 把该会话「未完成且非异常结束」的任务置为 stopped。
+// failed（异常结束）保持原状，不被 stopped 覆写。
 func (d *TaskStore) MarkStoppedBySession(workerID, sessionID string) {
 	_ = d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
 			"UPDATE tasks SET status='stopped', finished_at=? "+
-				"WHERE worker_id=? AND session_id=? AND status NOT IN ('done','cancelled')",
+				"WHERE worker_id=? AND session_id=? AND status NOT IN ('done','cancelled','failed')",
 			time.Now().UnixMilli(), workerID, sessionID)
 		return e
 	})
@@ -225,7 +226,19 @@ func (d *TaskStore) MarkStoppedByID(id string) {
 	_ = d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
 			"UPDATE tasks SET status='stopped', finished_at=? "+
-				"WHERE id=? AND status NOT IN ('done','cancelled')",
+				"WHERE id=? AND status NOT IN ('done','cancelled','failed')",
+			time.Now().UnixMilli(), id)
+		return e
+	})
+}
+
+// MarkFailed 单条任务置为 failed（异常结束：模型调用失败 / 节点错误等非用户停止、非正常完成）。
+// 不覆写已终态（done/cancelled/failed/stopped）的任务。
+func (d *TaskStore) MarkFailed(id string) {
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		_, e := db.Exec(
+			"UPDATE tasks SET status='failed', finished_at=? "+
+				"WHERE id=? AND status NOT IN ('done','cancelled','failed','stopped')",
 			time.Now().UnixMilli(), id)
 		return e
 	})

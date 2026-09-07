@@ -22,6 +22,7 @@ import (
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/agent/guard"
 	"github.com/mowen/mowen-go/src/internal/buildmessage"
+	"github.com/mowen/mowen-go/src/internal/compression"
 	"github.com/mowen/mowen-go/src/internal/client/impl"
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/client/spi"
@@ -164,6 +165,8 @@ func (a *DefaultAgent) prepareContext(req *agentsvc.AgentRequest, sessionID stri
 		history = append(history, model.UserMessage(req.UserText))
 	}
 	// 最优 buildmessage 算法：压缩 + 归一化（系统提示在每轮 BuildRequest 时由会话级缓存注入）。
+	// 上下文预算取 worker 生效值（全局默认叠加 workers.config 覆盖），使 worker 弹窗的上下文预算配置真正生效。
+	effCfg := resolveContextConfig(a.config, req.Worker)
 	messages, rpt, berr := a.builder.BuildContext(buildmessage.Request{
 		SystemPrompt: req.Worker.SystemPrompt,
 		History:      history,
@@ -177,27 +180,29 @@ func (a *DefaultAgent) prepareContext(req *agentsvc.AgentRequest, sessionID stri
 			SupportsImages:  req.Model.ImageURLEnabled,
 			Stream:          req.Stream,
 		},
-		CharBudget:    a.config.ContextCharBudget(),
-		TokenBudget:   a.config.ContextTokenBudget(),
-		HeadProtect:   a.config.ContextHeadProtect(),
-		TailRatio:     a.config.ContextTailRatio(),
-		ToolResultMax: a.config.ContextToolResultMaxChars(),
+		CharBudget:    effCfg.ContextCharBudget(),
+		TokenBudget:   effCfg.ContextTokenBudget(),
+		HeadProtect:   effCfg.ContextHeadProtect(),
+		TailRatio:     effCfg.ContextTailRatio(),
+		ToolResultMax: effCfg.ContextToolResultMaxChars(),
 	})
 	if berr != nil {
 		return nil, common.ErrBadRequest("上下文构建失败：" + berr.Error())
 	}
 	if rpt.Truncated {
 		sizeUnit := "字符"
-		budget := a.config.ContextCharBudget()
-		if a.config.ContextTokenBudget() > 0 {
+		budget := effCfg.ContextCharBudget()
+		if effCfg.ContextTokenBudget() > 0 {
 			sizeUnit = "token"
-			budget = a.config.ContextTokenBudget()
+			budget = effCfg.ContextTokenBudget()
 		}
 		log.Info("上下文压缩：保留=" + strconv.Itoa(rpt.Kept) + " 丢弃=" + strconv.Itoa(rpt.Dropped) +
 			" 工具折叠=" + strconv.Itoa(rpt.ToolResultsShrunk) + " 工具去重=" + strconv.Itoa(rpt.ToolResultsDeduped) +
 			" 摘要折叠=" + strconv.Itoa(rpt.Compacted) + " 孤儿工具对修复=" + strconv.Itoa(rpt.OrphanToolPairsFixed) +
 			" 估算尺寸=" + strconv.Itoa(rpt.EstimatedChars) + sizeUnit + " / 预算=" + strconv.Itoa(budget))
 	}
+	// 写入会话级压缩快照，供 /context-usage 面板回填真实的「自动压缩 N 次 / 本次折叠丢弃」信息。
+	compression.Record(sessionID, rpt, effCfg.ContextCharBudget())
 	return messages, nil
 }
 
@@ -227,7 +232,8 @@ func (a *DefaultAgent) runAgentLoop(req *agentsvc.AgentRequest, result *agentsvc
 	toolSpecs := a.tools.SpecsWithPolicy(policy)
 
 	maxRounds := maxIntLocal(1, a.config.MaxLoopRounds())
-	modelRetryCount := a.config.ModelRetryCount()
+	// 重试次数取 worker 生效配置（全局默认叠加 workers.config["modelRetryCount"]），与 loop 引擎路径对齐。
+	modelRetryCount := resolveRetryMax(a.config, req.Worker)
 	errCount := 0           // 本轮连续模型调用失败次数
 	var lastErr *roundOutcome // 保留首次错误详情，用于最终终止文案
 	fingerprints := map[string]int{}

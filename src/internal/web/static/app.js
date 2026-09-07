@@ -932,12 +932,27 @@
     var autoCompressed = d.autoCompressed;
     var cats = d.categories || [];
     var totalChars = d.totalChars || 0;
+    var sentSource = d.sentSource || 'estimate';
+    var comp = d.compression || {};
+
+    // 压缩文案：有真实压缩次数时展示「自动压缩 N 次 · 本次折叠/丢弃明细」，否则「未触发」。
+    var compText = '自动压缩未触发';
+    if (autoCompressed && comp.count) {
+      compText = '自动压缩 ' + comp.count + ' 次';
+      var parts = [];
+      if (comp.lastCompacted) parts.push('摘要折叠 ' + comp.lastCompacted);
+      if (comp.lastDropped) parts.push('丢弃 ' + comp.lastDropped);
+      if (comp.lastShrunk) parts.push('工具折叠 ' + comp.lastShrunk);
+      if (parts.length) compText += ' · 本次' + parts.join(' / ');
+    }
 
     var html = '<div class="ctx-total">';
     html += '<div class="ctx-pct">' + sentPct + '%</div>';
-    html += '<div class="ctx-pct-detail">实际发送 ' + fmtChars(sentTok) + '/' + fmtChars(maxTok) + ' tokens（压缩后）</div>';
+    var srcLabel = sentSource === 'usage' ? '真实用量'
+      : (sentSource === 'compression' ? '压缩后估算' : '未压缩估算（存储）');
+    html += '<div class="ctx-pct-detail">实际发送 ' + fmtChars(sentTok) + '/' + fmtChars(maxTok) + ' tokens（' + srcLabel + '）</div>';
     html += '<div class="ctx-bar-wrap"><div class="ctx-bar-fill ' + level + '" style="width:' + Math.min(sentPct, 100) + '%"></div></div>';
-    html += '<div class="ctx-sub-detail">已存储 ' + fmtChars(usedTok) + ' tokens · 自动压缩' + (autoCompressed ? '已生效' : '未触发') + '</div>';
+    html += '<div class="ctx-sub-detail">已存储 ' + fmtChars(usedTok) + ' tokens · ' + compText + '</div>';
     html += '</div>';
 
     // 分类列表 —— 各分类 pct 统一与 maxTokens 容量上限比（分母 = maxTokens × 2.5 字符），
@@ -2243,6 +2258,9 @@
   var _tailLastChunk = 0;        // 内容流最近一次收到分块的时间戳（看门狗判活依据）
   var _tailWatchdogStarted = false;
   var TAIL_WATCHDOG_MS = 20000;  // 假死阈值：>4× 服务端 5s keepalive 未收到任何分块即判定假死并重连
+  var _streamDropCount = 0;      // 连续断流次数（pump 意外结束或看门狗超时均累加），用于限制最大自动重连次数
+  var MAX_STREAM_RETRIES = 5;    // 最大自动重连次数，超出后放弃并恢复空闲（避免网络彻底故障时无限重连）
+  var _stopRequested = false;    // 用户是否已点「停止」：为 true 时禁止自动重连拉起 busy 态（防停止后重连复活）
   function startTailWatchdog() {
     if (_tailWatchdogStarted) return;
     _tailWatchdogStarted = true;
@@ -2251,10 +2269,28 @@
       if (!S.tail || !S.busy) { _tailLastChunk = Date.now(); return; }
       if (Date.now() - _tailLastChunk > TAIL_WATCHDOG_MS) {
         console.warn('[openTail] 内容流 ' + TAIL_WATCHDOG_MS + 'ms 无分块，疑似假死，自动重连以补全漏收帧');
-        abortTail();
-        resumeStream();
+        tryAutoReconnect('watchdog超时');
       }
     }, 5000);
+  }
+
+  /** 流意外断开时的自动重连逻辑（pump 结束 + 看门狗超时 共用）。
+   *  仅当仍 busy 且未超限且用户未点停止时才重连；否则安全回落到空闲态。
+   *  reason 仅用于日志区分触发来源。 */
+  function tryAutoReconnect(reason) {
+    if (_stopRequested) {
+      console.warn('[autoReconnect] 已请求停止，跳过重连 (' + reason + ')');
+      return;
+    }
+    _streamDropCount++;
+    if (_streamDropCount > MAX_STREAM_RETRIES) {
+      console.warn('[autoReconnect] 已达最大重连次数 (' + MAX_STREAM_RETRIES + ')，放弃重连并恢复空闲 (' + reason + ')');
+      if (S.busy) { S.pending = 0; setBusy(false); S.live = null; pendingToolCards = {}; }
+      return;
+    }
+    console.warn('[autoReconnect] 第 ' + _streamDropCount + ' 次重连 (' + reason + ')');
+    abortTail();
+    resumeStream();
   }
 
   // ---------------------------------------------------------- 全局任务状态流
@@ -2413,6 +2449,8 @@
     if (!S.worker) return Promise.resolve();
     S.tailAbort = new AbortController();
     S.tailSession = S.sessionId;
+    _streamDropCount = 0;   // 新连接尝试：重置断流计数（用户显式操作或自动重连都走这里）
+    // 注意：_stopRequested 不在此处重置——只有用户主动发消息才清停止标记
     var gen = ++S._tailGen;
     var url = API + '/' + S.worker.id + '/chat/stream';
     return fetch(url, {
@@ -2451,15 +2489,18 @@
       _tailLastChunk = Date.now(); // 新连接：时间戳续期，避免看门狗在首帧到达前误判假死
       // pump 独立运行：订阅已登记，本 Promise 立即 resolve 以便生产者提交。
       // SSE 结束时与 DB 历史对账：即使续连期间个别 DONE 帧被错过，DOM 最终也与权威历史一致（不丢消息）。
-      // 安全网：若 SSE 结束时仍 busy（DONE 帧丢失/被吞），强制复位状态避免按钮卡红。
+      // 【修复】pump 意外结束时若仍 busy，不再直接 setBusy(false)（旧逻辑假设流结束=任务完成，但长时间运行
+      // 的任务会因网络/节流导致 SSE 断开，后端仍在跑）。改为尝试自动重连（tryAutoReconnect），让新连接从服务端获取真实状态：
+      //   - 服务端仍在生产 → 新流带 reset 帧 → onReset() → setBusy(true) ✓
+      //   - 服务端已完成 → 新流返回非 SSE → loadHistory + 保持空闲 ✓
+      // 仅当重连次数超限才放弃并恢复空闲（tryAutoReconnect 内部处理）。
       pump(S.tail).then(function () {
         if (gen !== S._tailGen) return; // A2：旧流已失效，跳过回调，避免覆盖新流状态
         S.tail = null;
         if (S.busy) {
           // 安全网：SSE 流意外结束时，若有未完成的 live 内容先收尾
           if (S.live && S.live.text) finishLive(null);
-          S.pending = 0; setBusy(false); S.live = null; pendingToolCards = {};
-          _lastDoneTs = Date.now(); // pump 结束也标记 done 时间（流断开=任务结束）
+          tryAutoReconnect('pump正常结束仍busy');
         }
         loadHistory().catch(function (e) { console.error('[pump] loadHistory error:', e && e.message); });
       }).catch(function (err) {
@@ -2469,8 +2510,7 @@
         S.tail = null;
         if (S.busy) {
           if (S.live && S.live.text) finishLive(null);
-          S.pending = 0; setBusy(false); S.live = null; pendingToolCards = {};
-          _lastDoneTs = Date.now(); // pump 异常结束同样标记
+          tryAutoReconnect('pump异常结束仍busy');
         }
         loadHistory().catch(function (e) { console.error('[pump] loadHistory error:', e && e.message); });
       });
@@ -2495,6 +2535,8 @@
    */
   function resetChatState() {
     abortTail();
+    _stopRequested = false;  // 切换会话/员工：清除停止标记
+    _streamDropCount = 0;
     S.busy = false;
     S.pending = 0;
     S.live = null;
@@ -2515,6 +2557,7 @@
    */
   function resumeStream() {
     S._resuming = true;  // 标记「刷新/切会话后的续连」，onReset 据此自动拉起「正在执行」面板
+    _stopRequested = false;  // 刷新/续连：用户主动操作，清除停止标记
     return openTail();
   }
 
@@ -3381,6 +3424,8 @@
 
   /** 非流式：同步 /chat，保持原逻辑。 */
   function submitSync(payload) {
+    _stopRequested = false;  // 用户主动发消息：清除停止标记
+    _streamDropCount = 0;
     setBusy(true);
     S.pending = (S.pending || 0) + 1;
     api('POST', API + '/' + S.worker.id + '/chat', payload).then(function (data) {
@@ -3412,6 +3457,8 @@
 
   /** 流式：先确保消费线程已订阅，再 POST 入队；输出由消费线程从出站总线渲染。 */
   function submitStreaming(payload) {
+    _stopRequested = false;  // 用户主动发消息：清除停止标记，允许新的 SSE 连接正常工作
+    _streamDropCount = 0;     // 重置断流计数
     setBusy(true);
     S.pending = (S.pending || 0) + 1;
     // 【修复】Producer 先于 Consumer：旧逻辑 ensureTail() 在 api() 之前执行，
@@ -3907,6 +3954,7 @@
   function onReset() {
     var wasResuming = S._resuming;   // 本次是否是「刷新/切会话后的续连」
     S._resuming = false;
+    _streamDropCount = 0;           // 收到 reset 帧：重连成功且服务端确在生产，重置断流计数
     setBusy(true);                  // 复用标准 busy 入口：更新 worker 列表动画 + 启动轮询
     console.log('[mowen] onReset: wasResuming=', wasResuming, '不清空DOM(重构后)');
     // 【重构】不再主动清空 DOM！
@@ -4366,6 +4414,9 @@
   function doStopSession(sid, silent) {
     if (!S.worker) return;
     S.pending = 0;
+    _stopRequested = true;   // 标记「已请求停止」：禁止自动重连拉回 busy 态（防停止后重连复活）
+    _streamDropCount = MAX_STREAM_RETRIES; // 达到上限，阻止后续自动重连
+    abortTail();             // 断开当前 tail：防止看门狗/重连在停止生效前重新连上 SSE 并收到 reset 帧恢复 busy
     if (sid === S.sessionId) setBusy(false);
     api('POST', API + '/' + S.worker.id + '/stop-task', { sessionId: sid || '' })
       .then(function () { if (!silent) toast('已请求停止'); })
@@ -4779,8 +4830,8 @@
       var depth = depthOfTask(t);
       if (depth > 0) li.style.marginLeft = (depth * 18) + 'px';
       // 状态徽章
-      var statusMap = { pending: '排队中', running: '执行中', done: '已完成', cancelled: '已取消', stopped: '已停止', reviewing: '审核中', revising: '修订中' };
-      var statusCls = { pending: 'queue', running: 'running', done: 'done', cancelled: 'cancelled', stopped: 'stopped', reviewing: 'reviewing', revising: 'revising' };
+      var statusMap = { pending: '排队中', running: '执行中', done: '已完成', failed: '失败', cancelled: '已取消', stopped: '已停止', reviewing: '审核中', revising: '修订中' };
+      var statusCls = { pending: 'queue', running: 'running', done: 'done', failed: 'failed', cancelled: 'cancelled', stopped: 'stopped', reviewing: 'reviewing', revising: 'revising' };
       var top = el('div', 'mtop');
       // 若任务已被工作室接审，优先显示评审周期状态，避免员工任务「已完成」被误解为整个流程结束。
       var effectiveStatus = (t.reviewCycleStatus === 'reviewing' || t.reviewCycleStatus === 'revising') ? t.reviewCycleStatus : t.status;

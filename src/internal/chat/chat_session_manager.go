@@ -260,6 +260,11 @@ func (m *ChatSessionManager) runReviewChain(key, workerID, sid string) {
 		if m.taskDoneCb != nil {
 			ib := m.getInbox(key)
 			if ib != nil && ib.lastTaskID != "" {
+			// 异常结束（failed）的任务不进评审流水线：中断的半成品没有评审价值，
+			// 且评审 FAIL 续改闭环会基于残缺产物派生修订子任务，放大错误。
+			if t, _ := m.owner.Tasks().FindByID(ib.lastTaskID); t != nil && t.Status == daosvc.TaskFailed {
+				log.Info("任务异常结束，跳过评审 worker=" + workerID + " session=" + sid + " task=" + ib.lastTaskID)
+			} else {
 			outcome := m.taskDoneCb(workerID, sid, ib.lastTaskID)
 			// 阶段级可见：评审钩子返回了结论摘要 → 下发 review_done / review_error（终态结论）。
 			// review_start 已由评审服务在「评审真正开始前」下发（见 ReviewServiceImpl.emitReviewStart），
@@ -276,6 +281,7 @@ func (m *ChatSessionManager) runReviewChain(key, workerID, sid string) {
 					evName = agentsvc.REVIEW_ERROR
 				}
 				m.bus.Publish(workerID, sid, agentsvc.NewAgentEvent(evName, doneData))
+			}
 			}
 			}
 		}
@@ -356,6 +362,7 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 	key := keyOf(workerID, sid)
 	ib := m.getInbox(key)
 	done := false
+	runFailed := false // 异常结束（模型调用失败/节点错误/panic）→ 任务置 failed 而非 done
 	defer func() {
 		if r := recover(); r != nil {
 			// agent 契约上不抛异常，这里仅兜底，保证总线一定收尾
@@ -363,11 +370,14 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 			o := jsonx.NewObject()
 			o.Put("message", fmt.Sprintf("%v", r))
 			m.bus.Publish(workerID, sid, agentsvc.NewAgentEvent(agentsvc.ERROR, o))
+			runFailed = true
 		}
-		// 被「停止」信号中断 → 置 stopped；否则正常完成 → done。
+		// 收尾状态判定：用户停止 → stopped（最高优先）；异常结束 → failed；正常 → done。
 		// 必须在 cancels().MarkDone 清标记之前判定。
 		if m.owner.Cancels().Cancelled(workerID, sid) {
 			m.owner.Tasks().MarkStoppedByID(task.ID)
+		} else if runFailed {
+			m.owner.Tasks().MarkFailed(task.ID)
 		} else {
 			m.owner.Tasks().MarkDone(task.ID)
 		}
@@ -422,6 +432,7 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 	}
 	r := m.owner.RunChat(workerID, sid, req, m.busListener(workerID, sid, &done, task.Source == "reviewer", userDoneCountPtr, task.ID))
 	if !r.Success {
+		runFailed = true
 		log.Warn("会话任务未成功 worker=" + workerID + " session=" + sid + " error=" + r.Error)
 	}
 }

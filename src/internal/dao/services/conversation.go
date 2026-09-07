@@ -256,6 +256,22 @@ func (s *SamplingLog) ToJSON() jsonx.Object {
 	return o
 }
 
+// ContextCompression 会话级上下文压缩快照（持久化，进程重启不丢）。
+// 每次 BuildContext 截断时由 compression.Record 落库，供 /context-usage 面板展示
+// 「自动压缩 N 次 / 压缩后体量」。LastEstimatedChars 为该次压缩后上下文尺寸
+// （token 模式为 token 数、字符模式为字符数），即「实际发送体量」的可靠来源。
+type ContextCompression struct {
+	SessionID        string `json:"sessionId"`
+	Compressed       bool   `json:"compressed"`
+	Count            int    `json:"count"`
+	LastDropped      int    `json:"lastDropped"`
+	LastShrunk       int    `json:"lastShrunk"`
+	LastCompacted    int    `json:"lastCompacted"`
+	LastEstimatedChars int  `json:"lastEstimatedChars"`
+	LastBudgetChars  int    `json:"lastBudgetChars"`
+	LastAt           int64  `json:"lastAt"`
+}
+
 // IConversationDao 持久化层契约：会话子表 messages / chat_log / call_trace / todos。
 //
 // 所有写入都做「父行存在性」前置校验：会话可能在对话进行中被删除，此时静默跳过而不是抛外键异常
@@ -307,6 +323,10 @@ type IConversationDao interface {
 	AppendSampling(s *SamplingLog)
 	ListSampling(sessionID string, limit int) ([]*SamplingLog, error)
 	MaxSamplingSeq(sessionID string) int
+	// UpsertCompression 写入/更新会话级上下文压缩快照（会话父行不存在时静默跳过）。
+	UpsertCompression(c *ContextCompression)
+	// GetCompression 读取会话级上下文压缩快照，无记录时返回 nil。
+	GetCompression(sessionID string) *ContextCompression
 	// UpdateLastAssistantContent 原地替换某会话最后一条 assistant 消息的内容（不新增行）。
 	// 返回 true 表示找到并更新了；false 表示该会话无 assistant 消息，静默跳过。
 	UpdateLastAssistantContent(sessionID, content string) bool

@@ -4,6 +4,7 @@ package dao
 import (
 	"database/sql"
 
+	"github.com/mowen/mowen-go/src/internal/compression"
 	"github.com/mowen/mowen-go/src/internal/dao/impl"
 	"github.com/mowen/mowen-go/src/internal/dao/services"
 )
@@ -43,6 +44,38 @@ func NewFactory(dbPath string) (*Factory, error) {
 	// 幂等播种内置数据
 	f.RolePresets.EnsureBuiltIns()
 	f.ModelConfigs.EnsureBuiltIns()
+	// 压缩快照持久化接线：Record 落 context_compression 表，Get 优先读库（跨重启耐久）。
+	compression.SetPersister(
+		func(sessionID string, s *compression.Snapshot) {
+			f.Conversations.UpsertCompression(&services.ContextCompression{
+				SessionID:         sessionID,
+				Compressed:        s.Compressed,
+				Count:             s.Count,
+				LastDropped:       s.LastDropped,
+				LastShrunk:        s.LastShrunk,
+				LastCompacted:     s.LastCompacted,
+				LastEstimatedChars: s.LastEstimatedChars,
+				LastBudgetChars:   s.LastBudgetChars,
+				LastAt:            s.LastAt,
+			})
+		},
+		func(sessionID string) *compression.Snapshot {
+			c := f.Conversations.GetCompression(sessionID)
+			if c == nil {
+				return nil
+			}
+			return &compression.Snapshot{
+				Compressed:         c.Compressed,
+				Count:              c.Count,
+				LastDropped:        c.LastDropped,
+				LastShrunk:         c.LastShrunk,
+				LastCompacted:      c.LastCompacted,
+				LastEstimatedChars: c.LastEstimatedChars,
+				LastBudgetChars:    c.LastBudgetChars,
+				LastAt:             c.LastAt,
+			}
+		},
+	)
 	return f, nil
 }
 

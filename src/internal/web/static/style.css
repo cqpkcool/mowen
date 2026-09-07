@@ -2936,6 +2936,9 @@ input[type="number"] { -moz-appearance: textfield; }
 .task-row .mrole.done {
   background: rgba(80,135,60,.15); color: #7cb87a;
 }
+.task-row .mrole.failed {
+  background: rgba(220,80,60,.28); color: #ff9c8f; border: 1px solid rgba(220,80,60,.35);
+}
 .task-row .mrole.cancelled {
   background: rgba(140,140,140,.18); color: #aaa;
 }

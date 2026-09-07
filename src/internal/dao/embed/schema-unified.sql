@@ -152,6 +152,21 @@ CREATE TABLE IF NOT EXISTS sampling (
 CREATE INDEX IF NOT EXISTS idx_sampling_session ON sampling(session_id);
 CREATE INDEX IF NOT EXISTS idx_sampling_seq     ON sampling(session_id, seq);
 
+-- 会话级上下文压缩快照（持久化，进程重启不丢；供 /context-usage 面板回填真实的
+-- 「自动压缩 N 次 / 压缩后体量」。每次 BuildContext 截断时由 compression.Record 落库）。
+CREATE TABLE IF NOT EXISTS context_compression (
+  session_id          TEXT PRIMARY KEY,
+  compressed          INTEGER NOT NULL DEFAULT 0,
+  count               INTEGER NOT NULL DEFAULT 0,
+  last_dropped        INTEGER NOT NULL DEFAULT 0,
+  last_shrunk         INTEGER NOT NULL DEFAULT 0,
+  last_compacted      INTEGER NOT NULL DEFAULT 0,
+  last_estimated_chars INTEGER NOT NULL DEFAULT 0,
+  last_budget_chars   INTEGER NOT NULL DEFAULT 0,
+  last_at             INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_context_compression_session ON context_compression(session_id);
+
 CREATE TABLE IF NOT EXISTS role_presets (
   id              TEXT PRIMARY KEY,
   name            TEXT NOT NULL UNIQUE,

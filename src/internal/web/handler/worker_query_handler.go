@@ -5,7 +5,10 @@ import (
 	"strings"
 
 	"github.com/mowen/mowen-go/src/internal/common"
+	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/buildmessage"
+	"github.com/mowen/mowen-go/src/internal/compression"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 	"unicode/utf8"
@@ -339,10 +342,16 @@ func (h *WorkerQueryHandler) todos(c *services.Ctx) error {
 
 func (h *WorkerQueryHandler) contextUsage(c *services.Ctx) error {
 	w := h.owner.mustWorker(c)
+	sid := c.QOr("sessionId", c.Q("session_id"))
+	if isBlank(sid) {
+		sid = h.owner.defaultSessionId(w)
+	}
 	// 使用 RuneCountInString 计算字符数（非字节），中英文统一按「字符」计量
 	sysChars := utf8.RuneCountInString(w.SystemPrompt)
 	list, _ := h.owner.conversations.ListByWorker(w.ID, 500)
 	msgChars := 0
+	// 已存储（全量历史）估算：与压缩器/面板统一口径（buildmessage.EstimateTokens），仅作「已存储」副指标。
+	storedTokens := buildmessage.EstimateTokens(w.SystemPrompt)
 	var lastMsgContent string
 	for _, m := range list {
 		content := m.Content
@@ -350,20 +359,42 @@ func (h *WorkerQueryHandler) contextUsage(c *services.Ctx) error {
 			continue
 		}
 		msgChars += utf8.RuneCountInString(content)
+		storedTokens += buildmessage.EstimateTokens(content)
 		lastMsgContent = content // 保留最后一条用于 preview
 		if len(m.ToolCalls) > 0 {
-			msgChars += utf8.RuneCountInString(m.ToolCalls) * 2
+			tc := utf8.RuneCountInString(m.ToolCalls)
+			msgChars += tc * 2
+			storedTokens += buildmessage.EstimateTokens(m.ToolCalls) * 2
 		}
 	}
 	skillChars := utf8.RuneCountInString(w.UserMemory)
+	storedTokens += buildmessage.EstimateTokens(w.UserMemory)
 	totalChars := maxInt(sysChars+msgChars+skillChars, 1)
-	maxTokens := h.owner.config.ContextMaxTokens()
-	charToToken := 2.5
-	usedTokens := int(float64(totalChars) / charToToken)
+	// 模型上下文窗口（ai.context.maxTokens）：取 worker 生效值（全局默认叠加 workers.config 覆盖），
+	// 使面板分母与 prepareContext / NewLoopSession 实际使用的预算口径一致。
+	effCfg := cfg.NewMergedConfig(h.owner.config, w.ConfigJSON())
+	maxTokens := effCfg.ContextMaxTokens() // 模型上下文窗口（ai.context.maxTokens）
+
+	// R1: 分子优先真实 usage（最近一次采样上报的 promptTokens），无采样记录时回退为全量存储历史估算。
+	sentTokens, sentSource := h.resolveSentTokens(sid, w)
+
+	// R3/R4: 压缩状态来自会话级持久化快照（context_compression 表，跨重启耐久）。
+	// autoCompressed=是否曾生效；compression 携带次数与明细。
+	snap := compression.Get(sid)
+
+	// 真实采样缺失时，若本会话曾压缩，则以「压缩后体量（LastEstimatedChars）」作为实际发送估算，
+	// 避免把全量存储历史（未压缩）误当成实际发送、造成「发了 300K 却未压缩」的假象。
+	// LastEstimatedChars 在 token 模式即为 token 数（与 maxTokens 同单位），可直接比对窗口。
+	if sentSource == "estimate" && snap != nil && snap.Count > 0 && snap.LastEstimatedChars > 0 {
+		sentTokens = snap.LastEstimatedChars
+		sentSource = "compression"
+	}
+
 	toolChars := int(float64(msgChars) * 0.3)
 	msgCharsNet := maxInt(msgChars-toolChars, 0)
 	// 各分类占比统一与「容量上限」比：分母 = maxTokens × charToToken（字符口径，与 totalChars 同单位）。
 	// 这样每项显示的是「占用 maxTokens 容量的百分比」，而非「在已用内容中的占比」。
+	charToToken := 2.5
 	maxChars := int(float64(maxTokens) * charToToken)
 	if maxChars <= 0 {
 		maxChars = totalChars // 兜底：容量上限异常时退回已用字符，避免除零
@@ -371,12 +402,15 @@ func (h *WorkerQueryHandler) contextUsage(c *services.Ctx) error {
 
 	result := jsonx.NewObject()
 	result.Put("totalTokens", maxTokens)
-	result.Put("usedTokens", usedTokens)
+	result.Put("usedTokens", storedTokens) // 已存储（全量历史估算）
 	result.Put("maxTokens", maxTokens)
-	result.Put("sentTokens", usedTokens) // 已存储 = 实际会发送（压缩后等量）
+	result.Put("sentTokens", sentTokens) // 实际发送（真实 usage > 压缩后估算 > 未压缩存储估算）
+	result.Put("sentSource", sentSource) // "usage" | "compression" | "estimate"
 	result.Put("totalChars", totalChars)
-	result.Put("charBudget", h.owner.config.ContextCharBudget())
-	result.Put("autoCompressed", false) // TODO: 对接自动压缩策略后改为动态值
+	result.Put("charBudget", effCfg.ContextCharBudget())
+
+	result.Put("autoCompressed", snap.Count > 0)
+	result.Put("compression", compressionToJSON(snap))
 
 	// 构造各分类的文本预览（截断至 300 字符）
 	sysPreview := truncatePreview(w.SystemPrompt, 300)
@@ -397,6 +431,39 @@ func (h *WorkerQueryHandler) contextUsage(c *services.Ctx) error {
 	result.Put("categories", cats)
 	c.Ok(result)
 	return nil
+}
+
+// resolveSentTokens 计算「实际发送量」：优先取该会话最近一次采样上报的 promptTokens（真实 usage，
+// 与 provider 计费一致），无采样记录时回退为「系统提示 + 会话历史」的统一口径估算（下一次请求大小）。
+// 返回 (tokens, source)，source ∈ {"usage","estimate"}，供前端标注数据来源。
+func (h *WorkerQueryHandler) resolveSentTokens(sid string, w *daosvc.Worker) (int, string) {
+	if samples, err := h.owner.conversations.ListSampling(sid, 1); err == nil && len(samples) > 0 && samples[0].PromptTokens > 0 {
+		return samples[0].PromptTokens, "usage"
+	}
+	est := buildmessage.EstimateTokens(w.SystemPrompt)
+	if msgs, err := h.owner.conversations.ListHistory(sid, 0, 0); err == nil {
+		for _, m := range msgs {
+			est += buildmessage.EstimateTokens(m.Content)
+			if len(m.ToolCalls) > 0 {
+				est += buildmessage.EstimateTokens(m.ToolCalls) * 2
+			}
+		}
+	}
+	return est, "estimate"
+}
+
+// compressionToJSON 将会话压缩快照转对外 JSON（次数 + 最近一次明细）。
+func compressionToJSON(s *compression.Snapshot) jsonx.Object {
+	o := jsonx.NewObject()
+	o.Put("compressed", s.Compressed)
+	o.Put("count", s.Count)
+	o.Put("lastDropped", s.LastDropped)
+	o.Put("lastShrunk", s.LastShrunk)
+	o.Put("lastCompacted", s.LastCompacted)
+	o.Put("lastEstimatedChars", s.LastEstimatedChars)
+	o.Put("lastBudgetChars", s.LastBudgetChars)
+	o.Put("lastAt", s.LastAt)
+	return o
 }
 
 func category(name, label, color string, chars, total int, pctChars int, source string) jsonx.Object {
