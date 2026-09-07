@@ -451,43 +451,62 @@ func (a *DefaultAgent) handleToolCalls(req *agentsvc.AgentRequest, result *agent
 	pausedTools map[string]bool, round int) *roundOutcome {
 
 	o := &roundOutcome{}
+	// 诊断日志统一 tag：AgentLoop（与引擎层 run:start / run:exit 同 tag，便于 grep 一条 run 的完整链路）。
+	loopLog := common.LogOf("AgentLoop")
+	wid := ""
+	if req != nil && req.Worker != nil {
+		wid = req.Worker.ID
+	}
 	// 温和终止：被暂停的工具数达到此上限仍无法推进，判定真卡死 → 硬终止（安全兜底）
 	const pauseLimit = 3
 	// 累计本轮回话中需要回传给 LLM 的非致命告警（在工具循环结束后统一追加）。
 	feedback := []string{}
 	for _, tc := range toolCalls {
 		if out.Cancelled() {
+			// 诊断：用户取消触发的终止。
+			loopLog.Infof("[loop:guard] worker=%s session=%s reason=cancelled(用户取消) 终止本轮", wid, result.SessionID)
 			o.Exit = agentsvc.EXIT_CANCELLED
 			o.Cancelled = true
 			break
 		}
 		// 温和终止：已被暂停的工具不再执行，直接返回「已暂停」结果，避免重入停滞死循环
 		if pausedTools[tc.Name] {
+			loopLog.Infof("[loop:skip-paused] worker=%s session=%s tool=%s (已被暂停，本轮跳过执行)", wid, result.SessionID, tc.Name)
 			tip := "工具「" + tc.Name + "」因连续产出相同结果已被暂停，本轮跳过执行，请改用其他工具或直接给出结论。"
 			*messages = append(*messages, model.ToolMessage(tc.ID, tc.Name, tip))
 			a.memory.AppendTool(result.SessionID, tc.ID, tc.Name, tip)
 			continue
 		}
-		key := tc.Fingerprint()
-		fingerprints[key]++
-		seen := fingerprints[key]
-		if seen >= a.config.LoopThreshold() {
-			tip := "检测到重复调用「" + tc.Name + "」" + strconv.Itoa(seen) + " 次，已终止以避免打转。"
-			a.notice(result.SessionID, out, tip)
-			*messages = append(*messages, model.ToolMessage(tc.ID, tc.Name, tip))
-			a.memory.AppendTool(result.SessionID, tc.ID, tc.Name, tip)
-			o.Exit = agentsvc.EXIT_LOOP_DETECTED
-			o.Looped = true
-			break
-		}
-		r := a.execTool(result, out, ctx, messages, tc)
-		// 工具语义：只读/幂等工具相同结果属正常，交给 StagnationDetector 豁免；变更型才计入停滞
+		// 工具语义（只读/幂等 vs 变更型），用于决定「重复调用」是否构成打转。
+		// 只读/幂等工具（如 browser_exec、网页读取）重复调用属正常重试，不应硬终止本轮。
 		t := a.tools.Get(tc.Name)
 		sem := tsvc.MUTATING
 		if t != nil {
 			sem = t.Semantics()
 		}
-		// 停滞护栏：使用 StagnationDetector 判定（签名含参数指纹+输出）。
+		key := tc.Fingerprint()
+		fingerprints[key]++
+		seen := fingerprints[key]
+		if seen >= a.config.LoopThreshold() {
+			if sem == tsvc.READ_ONLY {
+				// 只读/幂等工具重复调用：跳过硬终止，照常执行该工具调用。
+				// 停滞护栏已对只读工具豁免，循环收敛交给引擎自身的调用/时长上限，避免把
+				// 浏览器类重试误判为「打转」而把整个 agent loop 中断。
+			} else {
+				// 诊断：变更型工具被以相同参数重复调用达到阈值 → 指纹硬护栏触发，终止本轮。
+				loopLog.Warnf("[loop:guard] worker=%s session=%s reason=loop_detected(工具重复调用达护栏阈值) tool=%s count=%d threshold=%d fp=%s",
+					wid, result.SessionID, tc.Name, seen, a.config.LoopThreshold(), key)
+				tip := "检测到重复调用「" + tc.Name + "」" + strconv.Itoa(seen) + " 次，已终止以避免打转。"
+				a.notice(result.SessionID, out, tip)
+				*messages = append(*messages, model.ToolMessage(tc.ID, tc.Name, tip))
+				a.memory.AppendTool(result.SessionID, tc.ID, tc.Name, tip)
+				o.Exit = agentsvc.EXIT_LOOP_DETECTED
+				o.Looped = true
+				break
+			}
+		}
+		r := a.execTool(result, out, ctx, messages, tc)
+		// 停滞护栏：使用 StagnationDetector 判定（签名含参数指纹+输出）。只读工具已在上游豁免。
 		v := stagnation.Observe(tc, r, sem)
 
 		// streak=2（首次检测到工具重复）：渲染前端可见告警（含工具/参数/输出预览），不再只写后端日志
@@ -500,6 +519,9 @@ func (a *DefaultAgent) handleToolCalls(req *agentsvc.AgentRequest, result *agent
 		if v.Stagnated {
 			// 温和终止：优先「暂停该工具 + 给模型一次换路机会」，而非直接杀掉整个任务
 			if guard.ShouldHardTerminateOnStagnation(len(pausedTools), pauseLimit) {
+				// 诊断：多个工具已被暂停仍无法推进 → 停滞硬终止。
+				loopLog.Warnf("[loop:guard] worker=%s session=%s reason=stagnation(工具连续相同结果停滞,硬终止) tool=%s streak=%d paused=%d",
+					wid, result.SessionID, tc.Name, v.Streak, len(pausedTools))
 				tip := "⛔ 工具停滞已终止：检测到连续 " + strconv.Itoa(v.Streak) + " 次工具「" + tc.Name +
 					"」产出完全相同的结果，且已有多个工具被暂停仍无法推进，已终止本轮。"
 				out.OnEvent(agentsvc.Of(agentsvc.STAGNATION_ABORT, "message", tip, "tool", tc.Name, "streak", v.Streak))
@@ -512,6 +534,8 @@ func (a *DefaultAgent) handleToolCalls(req *agentsvc.AgentRequest, result *agent
 			}
 			// 暂停该工具 + 注入换路提示，continue 给模型下一轮恢复机会（不终止任务）
 			pausedTools[tc.Name] = true
+			loopLog.Infof("[loop:stagnation-paused] worker=%s session=%s tool=%s streak=%d paused=%d (暂停该工具，给模型一次换路机会)",
+				wid, result.SessionID, tc.Name, v.Streak, len(pausedTools))
 			pauseTip := "⏸️ 工具「" + tc.Name + "」已暂时禁用：检测到连续 " + strconv.Itoa(v.Streak) +
 				" 次调用产出完全相同的结果，已给模型一次换路机会（已暂停 " + strconv.Itoa(len(pausedTools)) + " 个工具）。"
 			out.OnEvent(agentsvc.Of(agentsvc.STAGNATION_PAUSED, "message", pauseTip, "tool", tc.Name, "streak", v.Streak))

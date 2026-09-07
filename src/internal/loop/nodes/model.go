@@ -26,10 +26,17 @@ func (e *ModelExecutor) Execute(ctx *NodeContext) (string, string, error) {
 		*ctx.Calls++
 	}
 
-	// 注入本节点配置覆盖（workSystemPrompt/workModel/workMode/workConfig），使节点改动真正影响运行。
-	ctx.ApplyNodeOverride(NodeModelOverride(ctx.Node))
+	// 注入本节点配置覆盖（workSystemPrompt/workMode/workConfig），使节点改动真正影响运行。
+	// 注意：模型不做节点级覆盖——model/tools 节点始终使用 worker 当前生效模型（见 NodeModelOverride 文档）。
+	ctx.ApplyNodeOverride(NodeModelOverride(ctx.Node, ctx.Req.Model))
 
 	resp, err := ctx.LS.ModelStep(userText)
+	// 详细日志：记录本次模型调用「提交给 LLM 的参数」（覆盖后的生效配置 + 本步注入的用户文本）
+	// 与「返回的参数」（回复内容/工具调用/结束原因/用量）。请求在 ModelStep 内部组装，故在调用后读取。
+	if exp, ok := ctx.LS.(lastRequestExposer); ok {
+		logModelSubmit("model", ctx.Node, ctx.Run, userText, exp.LastRequest())
+	}
+	logModelReturn("model", ctx.Node, ctx.Run, resp, err)
 	if err != nil {
 		ctx.MarkError(err.Error())
 		return "", "error", nil

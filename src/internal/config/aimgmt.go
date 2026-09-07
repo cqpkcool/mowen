@@ -304,6 +304,14 @@ func (c *aiManagementConfig) SseIdleMs() int64 {
 	return c.numLong("ai.sse.idleMs", parseLong(defaultOf("ai.sse.idleMs")))
 }
 
+// WireIdleMs 上游 LLM 流式「线路静默」看门狗超时（毫秒）。独立于 SseIdleMs：
+// 只关心「整条连接是否彻底无字节」，用于收尸真正死掉的连接（TCP 半开 / 代理卡死 /
+// 对端崩溃但连接未断）——这类连接不发心跳，内容感知空闲超时也永远不触发。
+// 默认 900000ms（15min），应 >= SseIdleMs 的 3 倍。
+func (c *aiManagementConfig) WireIdleMs() int64 {
+	return c.numLong("ai.sse.wireIdleMs", 900000)
+}
+
 func (c *aiManagementConfig) ContextCharBudget() int {
 	return c.num("ai.context.charBudget", parseInt(defaultOf("ai.context.charBudget")))
 }
@@ -409,6 +417,7 @@ var fields = []field{
 	{"ai.queue.maxPerSession", "queueMaxPerSession", "int", 1, 10000, "调度与连接", "单会话入站队列上限", "条", nil},
 	{"ai.queue.evictIdleMs", "queueEvictIdleMs", "long", 1, 3600, "调度与连接", "空闲回收阈值", "秒", nil},
 	{"ai.sse.idleMs", "sseIdleMs", "long", 1, 600, "调度与连接", "SSE 空闲保活时长", "秒", nil},
+	{"ai.sse.wireIdleMs", "wireIdleMs", "long", 60000, 3600000, "调度与连接", "上游流式线路静默看门狗超时", "毫秒", nil},
 	{"ai.agent.loopThreshold", "loopThreshold", "int", 2, 100, "护栏与安全", "重复调用打转阈值", "次", nil},
 	{"ai.agent.stagnationThreshold", "stagnationThreshold", "int", 2, 100, "护栏与安全", "停滞检测阈值", "次", nil},
 	{"ai.agent.toolOutputLimit", "toolOutputLimit", "int", 200, 500000, "护栏与安全", "工具结果回喂上限", "字符", nil},
@@ -578,7 +587,7 @@ func (c *aiManagementConfig) renderUserFile() string {
 		"ai.agent.stagnationFeedback", "ai.agent.stagnationFeedbackAt",
 		"ai.agent.resumeMaxWaitMs", "ai.agent.resumePollMs",
 		"ai.queue.maxPerSession", "ai.queue.evictIdleMs",
-		"ai.sse.idleMs", "ai.context.charBudget", "ai.context.maxTokens",
+		"ai.sse.idleMs", "ai.sse.wireIdleMs", "ai.context.charBudget", "ai.context.maxTokens",
 		"ai.context.headProtect", "ai.context.tailRatio", "ai.context.toolResultMaxChars",
 		"ai.tool.readFile.maxLines", "ai.tool.readFile.maxLineLen",
 		"ai.skill.maxNameLen", "ai.skill.maxDescLen",

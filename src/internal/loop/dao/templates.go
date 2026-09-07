@@ -34,6 +34,28 @@ func LoopTemplateTypes() []LoopTypeMeta {
 	}
 }
 
+// plannerLegacyPrompt 旧版「规划者」节点默认提示词（过薄，模型易把用户需求原样复述成计划开头）。
+// 仅用于 NodeModelOverride 识别「旧种子」并在运行时追加「禁止复述」约束，避免存量 worker 仍需手动改画布。
+const plannerLegacyPrompt = "先产出可执行的步骤计划，再进入工具执行阶段。"
+
+// PlannerAntiEchoMarker 标记词：提示词已含此标记即视为已带「禁止复述」约束，不再重复追加。
+const PlannerAntiEchoMarker = "禁止复述"
+
+// plannerSystemPrompt 规划者节点的系统提示词（新 seeds 直接采用）。
+// 关键约束：禁止把用户的原始需求原文复述/照搬成计划开头——否则聊天区看起来像「模型把我的话当回复吐出来」。
+func plannerSystemPrompt() string {
+	return "先产出可执行的步骤计划，再进入工具执行阶段。\n\n" +
+		"约束：禁止复述或改写用户的原始需求原文——不要以「用户要求…」「根据您的需求…」「你需要…」这类句式开头，" +
+		"也绝不要把用户的原话照搬进计划。直接给出结构化、可执行的步骤计划，聚焦「要做什么 / 按什么顺序 / 产出什么」。" +
+		"计划确定后可调用 todo_write 记录任务清单。"
+}
+
+// PlannerAntiEchoSuffix 运行时给旧版规划者节点追加的「禁止复述」约束（与 plannerSystemPrompt 的约束同源）。
+func PlannerAntiEchoSuffix() string {
+	return "\n\n约束：禁止复述或改写用户的原始需求原文——不要以「用户要求…」「根据您的需求…」「你需要…」这类句式开头，" +
+		"也绝不要把用户的原话照搬进计划。直接给出结构化、可执行的步骤计划。"
+}
+
 // IsValidLoopType 类型是否受支持；未知类型一律回退 standard。
 func IsValidLoopType(t string) bool {
 	switch t {
@@ -320,7 +342,7 @@ func seedPlanExec(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Work
 	}
 	plan := newLoopNode(workerID, LoopNodeModel, "规划", 2)
 	plan.WorkRole = "规划者"
-	plan.WorkSystemPrompt = "先产出可执行的步骤计划，再进入工具执行阶段。"
+	plan.WorkSystemPrompt = plannerSystemPrompt()
 	wc.Apply(plan) // 仅补 worker 的模型/记忆等未显式设置的配置（角色/提示词保留模板值）
 	if _, err := nodes.Create(plan); err != nil {
 		return err

@@ -248,7 +248,7 @@ func TestReadSSE_ContentAwareIdleTimeout(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			defer client.Close()
-			done <- readSSE(client, acc, int(idle.Milliseconds()), nil)
+			done <- readSSE(client, acc, int(idle.Milliseconds()), 0, nil)
 		}()
 		go func() {
 			time.Sleep(idle + 200*time.Millisecond) // 首字节延迟 > idle，期间 pipe 为空
@@ -280,7 +280,7 @@ func TestReadSSE_ContentAwareIdleTimeout(t *testing.T) {
 		t0 := time.Now()
 		go func() {
 			defer client.Close()
-			done <- readSSE(client, acc, int(idle.Milliseconds()), nil)
+			done <- readSSE(client, acc, int(idle.Milliseconds()), 0, nil)
 		}()
 		go func() {
 			writeChunk := func(s string) { server.Write([]byte("data: " + s + "\n\n")) }
@@ -314,7 +314,7 @@ func TestReadSSE_ContentAwareIdleTimeout(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			defer client.Close()
-			done <- readSSE(client, acc, int(idle.Milliseconds()), nil)
+			done <- readSSE(client, acc, int(idle.Milliseconds()), 0, nil)
 		}()
 		go func() {
 			time.Sleep(idle + 200*time.Millisecond)
@@ -330,6 +330,37 @@ func TestReadSSE_ContentAwareIdleTimeout(t *testing.T) {
 			}
 		case <-time.After(3 * time.Second):
 			t.Fatalf("readSSE 未在预期内返回")
+		}
+	})
+
+	// 场景4：整条连接彻底静默（无任何字节）时，独立的「线路静默」看门狗应触发
+	// "wire idle timeout"。此处 content idle 设得很大（1s）、wire 设得很小（300ms），
+	// 因此应是 wire 看门狗先到期——证明两时钟相互独立、且真死连接会被收尸，
+	// 而非等到 content idle（1s）才超时（那时早已挂起过久）。
+	t.Run("wire_silent_times_out", func(t *testing.T) {
+		acc := newStreamAccumulator(spi.NopStreamListener{})
+		server, client := net.Pipe()
+		idle := 1000 * time.Millisecond
+		wire := 300 * time.Millisecond
+		done := make(chan error, 1)
+		go func() {
+			defer client.Close()
+			done <- readSSE(client, acc, int(idle.Milliseconds()), int(wire.Milliseconds()), nil)
+		}()
+		go func() {
+			time.Sleep(wire + 400*time.Millisecond) // 期间 pipe 完全静默，无任何字节
+			server.Close()
+		}()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatalf("期望 wire idle timeout 错误，但 readSSE 返回 nil（真死连接未被收尸）")
+			}
+			if !strings.Contains(err.Error(), "wire idle timeout") {
+				t.Fatalf("期望 wire idle timeout 错误，got: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("readSSE 未在预期内返回（wire 看门狗未生效）")
 		}
 	})
 }

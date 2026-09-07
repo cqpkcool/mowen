@@ -1,7 +1,9 @@
 package impl
 
 import (
+	"strconv"
 	"strings"
+	"time"
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/agent/guard"
@@ -237,16 +239,10 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 		return nil, berr
 	}
 	s.lastReq = cr
-	var (
-		resp *model.ChatResponse
-		err  error
-	)
-	if s.req.Stream {
-		ft := newFirstTokenTimer(adapt(s.out))
-		resp, err = s.client.ChatStream(cr, ft)
-	} else {
-		resp, err = s.agent.callSync(s.client, cr, s.out)
-	}
+	// 模型调用对「瞬时失败」做有限次重试（与 Agent.Run 的 ModelRetryCount 对齐）：
+	// 一次模型瞬时卡顿（只发 keepalive 不吐 token / 网络抖动 / 5xx）不应把长达数十分钟的多步
+	// agent loop 整轮打挂。用户取消、鉴权 4xx 等确定性错误不重试。
+	resp, err := s.callModelWithRetry(cr)
 	if err != nil {
 		return nil, err
 	}
@@ -270,21 +266,91 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 	return resp, nil
 }
 
+// callModelWithRetry 对模型调用做有限次重试，仅针对「瞬时可重试」错误。
+// 用户取消、鉴权 4xx 等确定性错误直接返回，不重试。重试次数取 ModelRetryCount（默认 2，即最多 3 次尝试）。
+func (s *loopSessionState) callModelWithRetry(cr *model.ChatRequest) (*model.ChatResponse, error) {
+	maxRetry := s.agent.config.ModelRetryCount()
+	var lastErr error
+	for attempt := 0; attempt <= maxRetry; attempt++ {
+		if s.out.Cancelled() {
+			return nil, common.ErrBadRequest("用户已取消")
+		}
+		if attempt > 0 {
+			// 退避：第 1 次重试前等 1s，第 2 次前等 2s，避免对仍卡死的上游疯狂重试。
+			time.Sleep(time.Duration(attempt) * time.Second)
+		}
+		var (
+			resp *model.ChatResponse
+			err  error
+		)
+		if s.req.Stream {
+			ft := newFirstTokenTimer(adapt(s.out))
+			resp, err = s.client.ChatStream(cr, ft)
+		} else {
+			resp, err = s.agent.callSync(s.client, cr, s.out)
+		}
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+		if !isRetryableModelError(err) {
+			return nil, err
+		}
+		tip := "⚠️ 第 " + strconv.Itoa(attempt+1) + " 次模型调用失败（" + err.Error() + "），正在重试（" + strconv.Itoa(attempt) + "/" + strconv.Itoa(maxRetry) + "）…"
+		s.agent.notice(s.sessionID, s.out, tip)
+		s.agent.dbg.Event(s.sessionID, "model_retry", "attempt", attempt+1, "max", maxRetry, "err", err.Error())
+	}
+	return nil, lastErr
+}
+
+// isRetryableModelError 判断模型调用错误是否值得重试。
+// 仅「瞬时类」错误重试：网络抖动、5xx、限流；
+// 空闲超时（模型假活 / 线路静默）、用户取消、鉴权/参数 4xx 等不重试。
+func isRetryableModelError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "用户已取消") || strings.Contains(msg, "context canceled") {
+		return false
+	}
+	if strings.Contains(msg, "401") || strings.Contains(msg, "403") || strings.Contains(msg, "400") {
+		return false
+	}
+	// 空闲超时（内容感知 / 线路静默）：属「模型长时间未产出任何内容」，重试不会让它突然吐字，
+	// 只会按 3×阈值 造成数十分钟挂起；直接判死，由 WireIdleMs 看门狗兜底真正死连接。
+	if strings.Contains(msg, "stream idle timeout") || strings.Contains(msg, "stream wire idle timeout") {
+		return false
+	}
+	for _, k := range []string{
+		"connection reset", "broken pipe", "i/o timeout",
+		"EOF", "503", "502", "504", "429",
+		"deadline",
+	} {
+		if strings.Contains(msg, k) {
+			return true
+		}
+	}
+	return false
+}
+
 // ToolStep 执行给定工具调用（通常来自上一次 ModelStep 的响应），落库工具结果。
 // 实现 agentsvc.LoopSession。返回 stop=true 表示应终止本轮（停滞/取消）。
-func (s *loopSessionState) ToolStep(calls []model.ToolCall) (bool, error) {
+func (s *loopSessionState) ToolStep(calls []model.ToolCall) (bool, string, error) {
 	if len(calls) == 0 {
-		return false, nil
+		return false, "", nil
 	}
 	o := s.agent.handleToolCalls(s.req, s.result, s.out, s.ctx, &s.messages, calls,
 		s.fingerprints, s.stagnation, s.pausedTools, s.round)
 	if o.Cancelled {
-		return true, nil
+		return true, agentsvc.EXIT_CANCELLED, nil
 	}
 	if o.Looped {
-		return true, nil
+		// o.Exit 为具体终止原因（EXIT_LOOP_DETECTED / EXIT_STAGNATION），透传给上层，
+		// 让引擎退出行与 server.log 能直接判定「agent loop 因何中断」。
+		return true, o.Exit, nil
 	}
-	return false, nil
+	return false, "", nil
 }
 
 // SessionID 底层会话 id。

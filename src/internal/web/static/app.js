@@ -2586,10 +2586,14 @@
     var body = $('#chatBody');
     var pendingText = (S._pendingSubmit.content || '').trim();
     if (!pendingText) { S._pendingSubmit = null; return; }
-    // 检查当前 DOM 中是否已有相同内容的用户气泡（history 可能已包含）
+    // 检查当前 DOM 中是否已有用户气泡（history 可能已包含）。
+    // 双向子串匹配：历史版本可能被归一化/截断，取较短串在较长串中查找。
     var bubbles = body.querySelectorAll('.tmsg.user .bubble');
     for (var i = 0; i < bubbles.length; i++) {
-      if (bubbles[i].textContent.trim().indexOf(pendingText) >= 0) {
+      var bt = (bubbles[i].textContent || '').trim();
+      var shorter = pendingText.length <= bt.length ? pendingText : bt;
+      var longer = pendingText.length <= bt.length ? bt : pendingText;
+      if (longer.indexOf(shorter) >= 0 || shorter.length > 20 && longer.indexOf(shorter.slice(0, 20)) >= 0) {
         S._pendingSubmit = null;  // 已在 history 中，无需恢复
         return;
       }
@@ -2736,12 +2740,41 @@
     return wrap;
   }
 
+  /** 统计 todo_write 参数里的任务项数（解析失败返回 0）。 */
+  function countTodos(argsStr) {
+    try {
+      var o = JSON.parse(argsStr);
+      if (o && Array.isArray(o.todos)) return o.todos.length;
+      if (o && Array.isArray(o.arguments) && o.arguments[0] && Array.isArray(o.arguments[0].todos)) {
+        return o.arguments[0].todos.length;
+      }
+    } catch (e) {}
+    return 0;
+  }
+
+  /**
+   * todo_write 是「任务清单」工具：完整清单已在左侧「AI自主规划列表」dock 面板持久展示，
+   * 不应再把整张 todos JSON 当成模型回复刷进聊天区（否则看起来像「模型把我的规划内容当回复吐出来了」）。
+   * 聊天区只给一行极简提示，点击展开也只说明去 dock 看，避免污染对话流。
+   */
+  function appendTodoWriteCard(wrap, argsStr) {
+    var n = countTodos(argsStr);
+    var card = el('div', 'toolcard');
+    var th = el('div', 'th');
+    th.appendChild(el('span', 'tname', 'todo_write'));
+    card.appendChild(th);
+    card.appendChild(el('div', 'ttext', '已规划 ' + n + ' 项任务 · 完整清单见左侧「AI自主规划列表」'));
+    wrap.appendChild(buildCollapsibleInline('📋 已规划 ' + n + ' 项任务', card, 'todo_write'));
+  }
+
   /** 为本轮请求的工具调用渲染折叠行（默认纯文本，点击展开卡片）。 */
   function appendToolCallCards(wrap, toolCalls) {
     toolCalls.forEach(function (tc) {
       var fn = tc['function'] || {};
       var name = fn.name || tc.name || 'tool';
       var argsStr = fn.arguments || '';
+      // todo_write 走极简渲染（见 appendTodoWriteCard），不把完整 todos JSON 刷进聊天区
+      if (name === 'todo_write') { appendTodoWriteCard(wrap, argsStr); return; }
       // 生成摘要文本
       var summary = buildToolSummary(name, argsStr);
       var fullCard = buildToolCard(name, argsStr, null, '调用');
@@ -4048,17 +4081,70 @@
     return false;
   }
 
+  /** 当前 DOM 中是否已存在与给定文本相同的用户气泡（用于去重，避免重复渲染）。 */
+  function domHasUserBubble(text) {
+    if (!text) return false;
+    var bubbles = document.querySelectorAll('#chatBody .tmsg.user .bubble');
+    for (var i = 0; i < bubbles.length; i++) {
+      if ((bubbles[i].textContent || '').indexOf(text) >= 0) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 渲染一条「用户」气泡（不含本地暂存逻辑）。
+   * isLocal=true 表示本地点击发送（需写入 S._pendingSubmit 供续连恢复）；
+   * isLocal=false 表示来自服务端 user_msg 帧（续连/系统代发的自规划任务），仅渲染、不污染暂存态。
+   */
+  function renderUserBubble(m, isLocal) {
+    var content = normalizeContent(m.content || '');
+    if (!content && !(m.images && m.images.length) && !(m.attachments && m.attachments.length)) return;
+    var wrap = renderMessage({
+      role: 'user',
+      content: m.content || '',
+      images: m.images || [],
+      attachments: m.attachments || [],
+      createdAt: m.createdAt || Date.now(),
+      kind: 'submit'
+    });
+    wrap.classList.add('msg-submit');
+    wrap.setAttribute('data-kind', 'submit');
+    if (m.taskId) wrap.setAttribute('data-task-id', m.taskId);
+    $('#chatBody').appendChild(wrap);
+    S.live = null;   // 用户消息自成一笔，不并入助手 live 气泡
+    if (isLocal) {
+      S._pendingSubmit = {
+        content: m.content, images: m.images, attachments: m.attachments,
+        createdAt: m.createdAt, sessionId: S.sessionId
+      };
+    }
+    ChatScroll.scroll();
+  }
+
   function onUserMsgFrame(data) {
     var m = data && data.message ? data.message : null;
     if (!m) return;
-    if ((m.source || 'user') !== 'reviewer') return;
+    var isReviewer = (m.source || 'user') === 'reviewer';
+    var content = normalizeContent(m.content || '');
+
+    // 我发的消息：本地点击发送（send 路径）通常已渲染。
+    // 若 S._pendingSubmit 存在说明本地刚发过，由 renderHistory/maybeRestorePendingSubmit 接管，
+    // 本帧不再渲染（避免与历史重建/恢复路径产生重复气泡）。
+    if (!isReviewer) {
+      if (!content) return;
+      if (S._pendingSubmit && S._pendingSubmit.sessionId === S.sessionId) return;
+      if (domHasUserBubble(content)) return;  // 已渲染则跳过，避免重复
+      renderUserBubble(m, false);
+      return;
+    }
+
     var taskId = m.taskId || '';
     if (taskId && _renderedReviewerTasks[taskId]) return;
     // 同源+同内容兜底去重：看门狗重连后 reset+history 已重建本气泡，缓冲重放再发时按内容跳过。
-    var contentKey = (m.sourceName || '') + '\u0001' + normalizeContent(m.content || '');
+    var contentKey = (m.sourceName || '') + '\u0001' + content;
     if (_renderedReviewerContent[contentKey]) return;
     // 跨重连 DOM 兜底：history 帧已渲染同内容气泡（且重置了内存去重表），重放再发时按 DOM 存在性跳过。
-    if (domHasReviewerFeedback(taskId, normalizeContent(m.content || ''))) return;
+    if (domHasReviewerFeedback(taskId, content)) return;
     if (taskId) _renderedReviewerTasks[taskId] = true;
     _renderedReviewerContent[contentKey] = true;
     var body = $('#chatBody');
@@ -4086,7 +4172,8 @@
     th.appendChild(el('span', 'tname', d.name || 'tool'));
     th.appendChild(el('span', 'tstate', '执行中…'));
     card.appendChild(th);
-    if (d.args) card.appendChild(pre('targs', typeof d.args === 'string' ? d.args : JSON.stringify(d.args)));
+    // todo_write 参数即完整 todos JSON，已在「AI自主规划列表」dock 展示，聊天区不展开刷屏（仍显示结果行）。
+    if (d.args && (d.name || '') !== 'todo_write') card.appendChild(pre('targs', typeof d.args === 'string' ? d.args : JSON.stringify(d.args)));
     body.appendChild(card);
     pendingToolCards[d.id || d.name] = card;
     // 工具执行后模型还会继续输出：结束当前气泡，后续 delta 建新气泡
@@ -4233,6 +4320,15 @@
     }
     // 以服务端 history 为准重渲染，保证刷新前后一致
     if (d && d.history && d.history.length) renderHistory(d.history);
+    // 运行失败：把错误明确渲染到聊天区。DONE 帧的 renderHistory 会把 onError 已加的错误气泡冲掉，
+    // 这里在重渲染之后重建一次，确保用户一定看得到报错原因。
+    if (d && d.success === false && d.error) {
+      var errMsg = d.error;
+      // 去重：移除可能被 onError 已添加的同类气泡，避免重复
+      var prevErr = document.querySelectorAll('#chatBody > .tmsg.error');
+      for (var i = 0; i < prevErr.length; i++) prevErr[i].remove();
+      appendError(errMsg);
+    }
     if (d && d.success === false) toast('对话未成功：' + (d.error || d.exitCondition || '未知原因'), 'err');
     else if (d && d.exitCondition && d.exitCondition !== 'stop') toast('结束原因：' + d.exitCondition);
     S.live = null;
@@ -4710,6 +4806,14 @@
         toggleTaskArtifacts(t.id, li, artBtn);
       });
       btns.appendChild(artBtn);
+      // 运行统计按钮
+      var statsBtn = el('button', 'pdel-btn stats-btn', '\uD83D\uDCC8'); // 📈 运行统计
+      statsBtn.title = '查看该任务的运行统计（耗时 / 模型调用 / 步数 / 步骤轨迹）';
+      statsBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        toggleTaskStats(t.id, li, statsBtn);
+      });
+      btns.appendChild(statsBtn);
       // 删除按钮
       var delBtn = el('button', 'pdel-btn tdel-btn', '\u00D7'); // ×
       delBtn.title = '删除该任务及其关联消息';
@@ -4819,6 +4923,103 @@
       .catch(function () {
         if (panel.isConnected) panel.innerHTML = '<span class="art-err">\u52A0\u8F7D\u5931\u8D25</span>';
       });
+  }
+
+  // 任务运行统计：点击任务行「📈」按钮，展开/收起该次运行的摘要与步骤轨迹。
+  // 数据由后端 /api/ai/workers/:wid/tasks/:tid/run-stats 聚合（agentloop_runs + agentloop_node_runs + chat_log）。
+  function toggleTaskStats(taskId, rowEl, btnEl) {
+    if (!S.worker) { toast('\u8BF7\u5148\u9009\u62E9 worker', 'warn'); return; }
+    var existing = rowEl.querySelector('.task-stats-panel');
+    if (existing) {
+      existing.remove();
+      btnEl.classList.remove('active');
+      return;
+    }
+    var panel = el('div', 'task-stats-panel');
+    panel.innerHTML = '<span class="ts-loading">\u52A0\u8F7D\u4E2D\u2026</span>';
+    rowEl.appendChild(panel);
+    btnEl.classList.add('active');
+    var url = API + '/' + encodeURIComponent(S.worker.id) + '/tasks/' + encodeURIComponent(taskId) + '/run-stats';
+    api('GET', url).then(function (j) {
+      if (!panel.isConnected) return;
+      if (!j) { panel.innerHTML = '<span class="ts-err">\u65E0\u6570\u636E</span>'; return; }
+      renderTaskStats(panel, j);
+    }).catch(function (e) {
+      if (panel.isConnected) panel.innerHTML = '<span class="ts-err">\u52A0\u8F7D\u5931\u8D25\uFF1A' + esc(String(e && e.message || e)) + '</span>';
+    });
+  }
+
+  // 渲染运行统计面板：上方摘要网格，下方步骤轨迹表格。
+  function renderTaskStats(panel, j) {
+    panel.innerHTML = '';
+    var sum = j.summary || {};
+    // 摘要网格
+    var grid = el('div', 'ts-grid');
+    function kv(k, v, cls) {
+      var cell = el('div', 'ts-cell' + (cls ? ' ' + cls : ''));
+      cell.appendChild(el('span', 'ts-k', k));
+      cell.appendChild(el('span', 'ts-v', v == null || v === '' ? '\u2014' : String(v)));
+      return cell;
+    }
+    var dur = sum.durationMs ? (sum.durationMs / 1000) : 0;
+    var durStr = dur >= 60 ? (Math.floor(dur / 60) + '\u5206' + (dur % 60 ? (dur % 60) + '\u79D2' : '')) : (dur + '\u79D2');
+    grid.appendChild(kv('\u5F00\u59CB', sum.startTime ? fmtTime(sum.startTime) : ''));
+    grid.appendChild(kv('\u7ED3\u675F', sum.endTime ? fmtTime(sum.endTime) : ''));
+    grid.appendChild(kv('\u603B\u8017\u65F6', durStr));
+    grid.appendChild(kv('\u72B6\u6001', sum.status || ''));
+    grid.appendChild(kv('\u9000\u51FA\u539F\u56E0', sum.exitReason || '', sum.exitReason ? 'ts-err-cell' : ''));
+    grid.appendChild(kv('\u6A21\u578B\u8C03\u7528', sum.modelCalls != null ? sum.modelCalls + ' \u6B21' : ''));
+    grid.appendChild(kv('\u5B8C\u6210\u6B65\u6570', sum.steps != null ? sum.steps + ' \u6B65' : ''));
+    grid.appendChild(kv('\u4F7F\u7528\u6A21\u578B', sum.model || ''));
+    panel.appendChild(grid);
+    // 步骤轨迹
+    var traj = j.stepTrajectory || [];
+    var msgs = j.messages || [];
+    if (traj.length === 0 && msgs.length === 0) {
+      panel.appendChild(el('div', 'ts-empty', j.hasRun ? '\uFF08\u65E0\u8282\u70B9\u8FD0\u884C\u8BB0\u5F55\uFF09' : '\uFF08\u8BE5\u4EFB\u52A1\u672A\u8D70\u5F15\u64CD\u753B\u5E03\uFF0C\u4EE5 chat_log \u63A8\u5BFC\uFF09'));
+    }
+    if (traj.length > 0) {
+      var tbl = el('table', 'ts-traj');
+      var thead = el('thead');
+      thead.innerHTML = '<tr><th>#</th><th>\u8282\u70B9</th><th>\u72B6\u6001</th><th>\u8017\u65F6</th><th>\u4EA7\u51FA\u9884\u89C8</th></tr>';
+      tbl.appendChild(thead);
+      var tbody = el('tbody');
+      traj.forEach(function (nr, i) {
+        var tr = el('tr');
+        var stepDur = (nr.endedAt && nr.startedAt && nr.endedAt > nr.startedAt) ? Math.round((nr.endedAt - nr.startedAt) / 1000) + '\u79D2' : '\u2014';
+        var out = nr.output || '';
+        if (out.length > 80) out = out.slice(0, 80) + '\u2026';
+        tr.innerHTML = '<td>' + (i + 1) + '</td>' +
+          '<td>' + esc(nr.nodeType || '') + '</td>' +
+          '<td>' + esc(nr.status || '') + '</td>' +
+          '<td>' + esc(stepDur) + '</td>' +
+          '<td class="ts-out">' + esc(out) + '</td>';
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+      var cap = el('div', 'ts-cap', '\u6B65\u9AA4\u8F68\u8FF9\uff08' + traj.length + ' \u4E2A\u8282\u70B9\u8FD0\u884C\uff09');
+      panel.appendChild(cap);
+      panel.appendChild(tbl);
+    } else if (msgs.length > 0) {
+      // 无 run：用 chat_log 时间线作为轨迹兜底
+      var mtbl = el('table', 'ts-traj');
+      var mhead = el('thead');
+      mhead.innerHTML = '<tr><th>#</th><th>\u89D2\u8272</th><th>\u65F6\u95F4</th><th>\u9884\u89C8</th></tr>';
+      mtbl.appendChild(mhead);
+      var mbody = el('tbody');
+      msgs.forEach(function (m, i) {
+        var tr = el('tr');
+        tr.innerHTML = '<td>' + (i + 1) + '</td>' +
+          '<td>' + esc(m.role || '') + '</td>' +
+          '<td>' + esc(m.createdAt ? fmtTime(m.createdAt) : '') + '</td>' +
+          '<td class="ts-out">' + esc(m.preview || '') + '</td>';
+        mbody.appendChild(tr);
+      });
+      mtbl.appendChild(mbody);
+      var mcap = el('div', 'ts-cap', 'chat_log \u8BB0\u5F55\uff08' + msgs.length + ' \u6761\uff0C\u65E0\u5F15\u64CD\u753B\u5E03 run\uff09');
+      panel.appendChild(mcap);
+      panel.appendChild(mtbl);
+    }
   }
 
   function loadTodos() {
@@ -5264,7 +5465,7 @@
       S.kinds = r[2] || [];
       renderModelBadge();
       // 预设下拉从 model_configs 数据表取（不含自定义项）
-      ['#fPreset', '#gPreset'].forEach(function (selId) {
+      ['#gmPreset', '#gPreset'].forEach(function (selId) {
         var sel = document.getElementById(selId);
         if (!sel) return;
         sel.innerHTML = '';
@@ -5319,25 +5520,25 @@
 
   function fillModelModal() {
     var m = S.model || {};
-    fillProviderSelect($('#fProvider'), m.provider || '');
-    $('#fModel').value = m.model || '';
-    $('#fBaseUrl').value = m.baseUrl || '';
-    $('#fApiKey').value = '';
-    $('#fApiKey').placeholder = m.apiKeySet ? ('已配置 ' + (m.apiKey || '****') + '（留空不修改）') : '未配置';
-    $('#fTemp').value = m.temperature !== undefined ? m.temperature : 0.7;
-    $('#fMaxTokens').value = m.maxTokens || 100000;
-    $('#fThinking').checked = !!m.thinking;
+    fillProviderSelect($('#gmProvider'), m.provider || '');
+    $('#gmModel').value = m.model || '';
+    $('#gmBaseUrl').value = m.baseUrl || '';
+    $('#gmApiKey').value = '';
+    $('#gmApiKey').placeholder = m.apiKeySet ? ('已配置 ' + (m.apiKey || '****') + '（留空不修改）') : '未配置';
+    $('#gmTemp').value = m.temperature !== undefined ? m.temperature : 0.7;
+    $('#gmMaxTokens').value = m.maxTokens || 100000;
+    $('#gmThinking').checked = !!m.thinking;
     $('#mReasoning').value = m.reasoningEffort || '';
     // 超时参数：后端存毫秒，界面统一「秒」（留空 = 继承内置默认）
     $('#mTimeout').value = (m.timeoutMs > 0) ? Math.round(m.timeoutMs / 1000) : '';
     $('#mConn').value = (m.connectTimeoutMs > 0) ? Math.round(m.connectTimeoutMs / 1000) : '';
     $('#mRetries').value = (m.maxRetries != null) ? m.maxRetries : '';
-    $('#fGlobalStream').checked = getGlobalStreamPref();
+    $('#gmGlobalStream').checked = getGlobalStreamPref();
     $('#probeResult').textContent = '';
     $('#probeResult').className = 'probe';
     // 预设下拉无「当前默认」概念：默认选中第一个选项即可（用户点「选择」才拷贝字段）
     var defaultId = '';
-    var sel = $('#fPreset');
+    var sel = $('#gmPreset');
     // 先确保该 id 对应的 option 存在（防御性）
     var found = false;
     for (var j = 0; j < sel.options.length; j++) {
@@ -5350,15 +5551,15 @@
 
   function modelForm() {
     var o = {
-      provider: $('#fProvider').value.trim(),
-      model: $('#fModel').value.trim(),
-      baseUrl: $('#fBaseUrl').value.trim(),
-      temperature: Number($('#fTemp').value),
-      maxTokens: Number($('#fMaxTokens').value),
-      thinking: $('#fThinking').checked,
+      provider: $('#gmProvider').value.trim(),
+      model: $('#gmModel').value.trim(),
+      baseUrl: $('#gmBaseUrl').value.trim(),
+      temperature: Number($('#gmTemp').value),
+      maxTokens: Number($('#gmMaxTokens').value),
+      thinking: $('#gmThinking').checked,
       reasoningEffort: $('#mReasoning').value || undefined
     };
-    var k = $('#fApiKey').value.trim();
+    var k = $('#gmApiKey').value.trim();
     if (k) o.apiKey = k;
     // 超时参数：界面以「秒」为单位，落库统一毫秒（留空 = 继承内置默认，不下发该键）
     var gmToMs = function (sel) {
@@ -5380,7 +5581,7 @@
   }
 
   function saveModel() {
-    localStorage.setItem(LS_GLOBAL_STREAM, $('#fGlobalStream').checked ? '1' : '0');
+    localStorage.setItem(LS_GLOBAL_STREAM, $('#gmGlobalStream').checked ? '1' : '0');
     api('PUT', '/api/ai/config/model', modelForm()).then(function () {
       hide('#modalModel');
       toast('模型配置已保存', 'ok');
@@ -5690,7 +5891,7 @@
     $('#btnProbe').addEventListener('click', probeModel);
     var btnProbeGlobal = $('#btnProbeGlobal');
     if (btnProbeGlobal) btnProbeGlobal.addEventListener('click', probeGlobalModel);
-    $('#fPreset').addEventListener('change', function () { applyPreset($('#fPreset').value); });
+    $('#gmPreset').addEventListener('change', function () { applyPreset($('#gmPreset').value); });
 
     // 单按钮二合一：忙且无文本 → 停止；其余 → 发送（生成中带文本则排队，等效原发送逻辑）
     // 发送前会先删除当前会话所有非运行中任务，避免旧任务/旧消息干扰重发（需求：先调用 tdel-btn 删除逻辑再重新发送）。

@@ -11,5 +11,5 @@ type ValidateExecutor struct {
 func (e *ValidateExecutor) Type() string { return loopdao.LoopNodeValidate }
 
 func (e *ValidateExecutor) Execute(ctx *NodeContext) (string, string, error) {
-	return e.runEval(ctx, true)
+	return e.runEval(ctx, "validate")
 }

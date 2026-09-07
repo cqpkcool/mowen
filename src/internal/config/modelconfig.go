@@ -43,9 +43,15 @@ type ModelConfig struct {
 	Thinking         bool
 	// SseIdleMs 流式请求的「内容感知空闲超时」（毫秒）。独立于 TimeoutMs：
 	// 非流式用 TimeoutMs 作总耗时上限；流式用 SseIdleMs 判定「多久没收到真实内容分片」算超时
-	// （对齐 grok-build 的 last_content_chunk_at 内容感知 idle 超时，默认 300s）。
-	// 0 表示未配置 → 回退 TimeoutMs → 再兜底 300000。
+	// （对齐 grok-build 的 last_content_chunk_at 内容感知 idle 超时，默认 900s / 15min）。
+	// 0 表示未配置 → 回退 900000（15min）。该值应足够大以容忍模型长思考 / 长工具结果，
+	// 真正「连接假活（只发心跳不吐字）」由 WireIdleMs 线路静默看门狗兜底。
 	SseIdleMs int
+	// WireIdleMs 流式「线路静默」看门狗超时（毫秒），与 SseIdleMs（内容感知空闲）相互独立。
+	// 只关心「整条连接是否彻底无字节」：keepalive / 注释行 / 空行都算有字节、会续命；
+	// 仅当完全无字节持续超时才判定死连接（TCP 半开 / 代理卡死 / 对端崩溃但连接未断）。
+	// 默认 0 → 调用方回退 max(sseIdleMs*3, 900000)，即不小于 15min。
+	WireIdleMs int
 	// ImageURLEnabled 不支持 vision 的本地后端应关闭，图片退化为文本占位符。
 	ImageURLEnabled bool
 	// ReasoningEffort 推理强度（minimal/low/medium/high/maximum），空串表示「不指定 / 继承」。
@@ -103,6 +109,7 @@ func (m ModelConfig) Merge(override jsonx.Object) ModelConfig {
 	c.ConnectTimeoutMs = pickPositive(override, c.ConnectTimeoutMs, "connectTimeoutMs", "connect_timeout_ms")
 	c.MaxRetries = pickPositive(override, c.MaxRetries, "maxRetries", "max_retries")
 	c.SseIdleMs = pickPositive(override, c.SseIdleMs, "sseIdleMs", "sse_idle_ms")
+	c.WireIdleMs = pickPositive(override, c.WireIdleMs, "wireIdleMs", "wire_idle_ms")
 	c.Thinking = pickBool(override, c.Thinking, "thinking")
 	c.ImageURLEnabled = pickBool(override, c.ImageURLEnabled, "imageUrlEnabled", "image_url_enabled")
 	// 空串视为「不指定」，保留默认（与 provider/model 的继承语义一致）
@@ -131,6 +138,7 @@ func (m ModelConfig) ToJSON() jsonx.Object {
 	o.Put("connectTimeoutMs", m.ConnectTimeoutMs)
 	o.Put("maxRetries", m.MaxRetries)
 	o.Put("sseIdleMs", m.SseIdleMs)
+	o.Put("wireIdleMs", m.WireIdleMs)
 	o.Put("thinking", m.Thinking)
 	o.Put("imageUrlEnabled", m.ImageURLEnabled)
 	o.Put("reasoningEffort", m.ReasoningEffort)

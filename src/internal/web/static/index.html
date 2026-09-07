@@ -567,7 +567,7 @@
                     <div class="form-group">
                         <div class="form-group-label">可用工具（取消勾选可单独停用）</div>
                         <div class="cap-tools-bar">
-                            <input type="text" class="cap-tools-search" placeholder="搜索工具…">
+                            <input type="text" class="cap-tools-search" name="cap_tools_search" placeholder="搜索工具…">
                             <button type="button" class="cap-tools-expand-all">全部展开</button>
                         </div>
                         <div id="toolsList" class="cap-list" data-tools-list="1"></div>
@@ -622,21 +622,21 @@
   <div class="modal-box">
     <div class="modal-head"><span>全局默认模型</span><button class="x" data-close>×</button></div>
     <div class="modal-body">
-      <label for="fPreset">预设
-        <select id="fPreset"></select>
+      <label for="gmPreset">预设
+        <select id="gmPreset"></select>
       </label>
-      <label for="fProvider">provider
-        <select id="fProvider"></select>
+      <label for="gmProvider">provider
+        <select id="gmProvider"></select>
       </label>
-      <label for="fModel">model <input id="fModel" type="text" placeholder="Qwen3.6-35B-A3B-8bit"></label>
-      <label for="fBaseUrl">baseUrl <input id="fBaseUrl" type="text" placeholder="http://host:port/v1"></label>
-      <label for="fApiKey">apiKey <input id="fApiKey" type="text" placeholder="留空表示不修改"></label>
+      <label for="gmModel">model <input id="gmModel" type="text" placeholder="Qwen3.6-35B-A3B-8bit"></label>
+      <label for="gmBaseUrl">baseUrl <input id="gmBaseUrl" type="text" placeholder="http://host:port/v1"></label>
+      <label for="gmApiKey">apiKey <input id="gmApiKey" type="text" placeholder="留空表示不修改"></label>
       <div class="grid2">
-        <label for="fTemp">temperature <input id="fTemp" type="number" step="0.1" min="0" max="2"></label>
-        <label for="fMaxTokens">maxTokens <input id="fMaxTokens" type="number" min="1"></label>
+        <label for="gmTemp">temperature <input id="gmTemp" type="number" step="0.1" min="0" max="2"></label>
+        <label for="gmMaxTokens">maxTokens <input id="gmMaxTokens" type="number" min="1"></label>
       </div>
-      <label for="fThinking" class="switch inline"><input type="checkbox" id="fThinking"><span>thinking（推理模式）</span></label>
-      <label for="fGlobalStream" class="switch inline"><input type="checkbox" id="fGlobalStream" checked> <span>流式输出（默认）</span></label>
+      <label for="gmThinking" class="switch inline"><input type="checkbox" id="gmThinking"><span>thinking（推理模式）</span></label>
+      <label for="gmGlobalStream" class="switch inline"><input type="checkbox" id="gmGlobalStream" checked> <span>流式输出（默认）</span></label>
       <label for="mReasoning" class="cfg-inline">推理强度
         <select id="mReasoning" class="cfg-select">
           <option value="">（不指定）</option>
@@ -648,7 +648,7 @@
         </select>
       </label>
       <!-- 超时参数：统一以「秒」为单位（后端按毫秒存储，JS 换算）。
-           注意用 m* 前缀——本弹窗的 f* 字段与员工弹窗 id 重复，新增字段绝不能再用 f*。 -->
+           本弹窗字段统一使用 gm* 前缀（global model），避免与员工弹窗的 f* id 冲突。 -->
       <div class="grid2 grid3">
         <label for="mTimeout">超时（秒） <input id="mTimeout" type="number" min="1" step="1" placeholder="120"></label>
         <label for="mConn">连接超时（秒） <input id="mConn" type="number" min="1" step="1" placeholder="8"></label>
@@ -1090,7 +1090,7 @@
                 <div class="form-group">
                   <div class="form-group-label">可用工具（取消勾选可单独停用）</div>
                   <div class="cap-tools-bar">
-                    <input type="text" class="cap-tools-search" placeholder="搜索工具…">
+                    <input type="text" class="cap-tools-search" name="g_cap_tools_search" placeholder="搜索工具…">
                     <button type="button" class="cap-tools-expand-all">全部展开</button>
                   </div>
                   <div id="gToolsList" class="cap-list" data-tools-list="1"></div>
@@ -1186,7 +1186,7 @@
 
 <div id="toasts" class="toasts"></div>
 
-<script src="app.js?v=20260907v1"></script>
+<script src="app.js?v=20260907v6"></script>
 <script src="agentloop.js?v=20260905v1"></script>
 </body>
 </html>

@@ -31,7 +31,7 @@ type Params struct {
 
 // DefaultParams 默认参数。
 func DefaultParams() Params {
-	return Params{CallLimit: 60, TimeLimitMs: 20 * 60 * 1000, RunRetention: 20}
+	return Params{CallLimit: 1000, TimeLimitMs: 24 * 60 * 60 * 1000, RunRetention: 20}
 }
 
 // RunOptions agent loop 运行的可选附加项。
@@ -281,21 +281,44 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 		nodeCap = loop.MaxIterations * 8
 	}
 
+	// 详细日志：记录本轮 agent loop 运行起点，便于事后从 server.log 还原「走了哪些节点、为何退出」。
+	common.LogOf("AgentLoop").Infof("[run:start] worker=%s run=%s mode=%s task(%d字) nodes=%d edges=%d entry=%s nodeCap=%d",
+		run.WorkerID, run.ID, loop.Mode, len([]rune(task)), len(nodes), len(edges), entry, nodeCap)
+
 	for cur != "" {
 		if r := e.mustAbort(opts.CancelCh, &calls, startTime); r != "" {
+			// 退出条件：用户取消 / 调用次数或时长超限。区分具体是哪种上限，便于事后判断。
+			reason := "limit"
+			switch {
+			case r == loopdao.LoopStatusAborted:
+				reason = "abort(用户取消)"
+			case e.params.CallLimit > 0 && calls >= e.params.CallLimit:
+				reason = fmt.Sprintf("limit(调用次数超限 calls=%d>=%d)", calls, e.params.CallLimit)
+			default:
+				reason = fmt.Sprintf("limit(时长超限 time>=%dms)", e.params.TimeLimitMs)
+			}
+			common.LogOf("AgentLoop").Infof("[run:exit] worker=%s run=%s reason=%s calls=%d 耗时=%s",
+				run.WorkerID, run.ID, reason, calls, time.Since(startTime).Round(time.Millisecond))
 			abort = r
 			break
 		}
 		execCount++
 		if execCount > nodeCap {
+			// 退出条件：节点执行次数超过上限（疑似画布成环未收敛）。
+			common.LogOf("AgentLoop").Errorf("[run:exit] worker=%s run=%s reason=nodeCap(疑似画布成环未收敛) execCount=%d > cap=%d",
+				run.WorkerID, run.ID, execCount, nodeCap)
 			abort = loopdao.LoopStatusLimit
 			run.ErrorMsg = "运行节点执行次数超过上限（疑似画布成环未收敛）"
 			break
 		}
 		node := nodeByID[cur]
 		if node == nil {
+			// 退出条件：当前指针指向的节点已不存在（数据不一致）。
+			common.LogOf("AgentLoop").Errorf("[run:exit] worker=%s run=%s reason=nodeNotFound cur=%s", run.WorkerID, run.ID, cur)
 			break
 		}
+		// 详细日志：进入某节点执行。
+		common.LogOf("AgentLoop").Infof("[node:enter] worker=%s run=%s step=%d node=%s(%s)", run.WorkerID, run.ID, execCount, node.ID, node.Type)
 		output, nr, finish := e.executeNode(run, loop, host, node, ls, req, task, &taskInjected, &calls, startTime, opts, &lastOutput, &lastJudge, &lastToolCalls)
 		if finish == "error" {
 			abort = loopdao.LoopStatusError
@@ -304,13 +327,30 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 			if nr != nil && nr.ErrorMsg != "" {
 				run.ErrorMsg = nr.ErrorMsg
 			}
+			// 退出条件：节点执行失败。
+			common.LogOf("AgentLoop").Errorf("[run:exit] worker=%s run=%s reason=nodeError node=%s(%s) err=%s",
+				run.WorkerID, run.ID, node.ID, node.Type, run.ErrorMsg)
+			break
+		}
+		if finish == "stopped" {
+			// 退出条件：工具护栏（重复调用/停滞/取消）触发的停止。属「正常终止」而非运行错误，
+			// 标记 loop 为 aborted（带具体原因，已透传自 ToolStep 的 EXIT_*），避免一次工具护栏
+			// 把整个 agent loop 判死（status=error）。具体原因见 run.ErrorMsg（及 handleToolCalls 的 [loop:guard] 行）。
+			abort = loopdao.LoopStatusAborted
+			if nr != nil && nr.ErrorMsg != "" {
+				run.ErrorMsg = nr.ErrorMsg
+			}
+			common.LogOf("AgentLoop").Infof("[run:exit] worker=%s run=%s reason=stopped(护栏/取消终止) node=%s(%s) cause=%s",
+				run.WorkerID, run.ID, node.ID, node.Type, run.ErrorMsg)
 			break
 		}
 		if node.Type == loopdao.LoopNodeEnd {
-			// 抵达结束节点：整轮 agent loop 完成。
+			// 退出条件：抵达结束节点，整轮 agent loop 正常完成。
 			if output != "" {
 				lastEndOutput = output
 			}
+			common.LogOf("AgentLoop").Infof("[run:exit] worker=%s run=%s reason=end(正常完成) finalOutput(%d字) calls=%d 耗时=%s",
+				run.WorkerID, run.ID, len([]rune(lastEndOutput)), calls, time.Since(startTime).Round(time.Millisecond))
 			break
 		}
 		// 路由下游（按节点类型决定）。
@@ -345,6 +385,14 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 				next = ed.ToNode
 				break
 			}
+		}
+		// 详细日志：记录分支/路由选择结果（供排查「为何走到某个节点、回环是否收敛」）。
+		if next != "" {
+			common.LogOf("AgentLoop").Infof("[route] worker=%s run=%s from=%s(%s) -> next=%s(%s)",
+				run.WorkerID, run.ID, node.ID, node.Type, next, nodeByID[next].Type)
+		} else {
+			common.LogOf("AgentLoop").Infof("[route] worker=%s run=%s from=%s(%s) -> next=(无合法出边，本轮结束)",
+				run.WorkerID, run.ID, node.ID, node.Type)
 		}
 		cur = next
 	}

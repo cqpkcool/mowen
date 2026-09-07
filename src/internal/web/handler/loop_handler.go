@@ -77,6 +77,8 @@ func (h *AgentLoopHandler) Register(r *services.Router) {
 	r.Get(p+"/runs", h.listRuns)
 	r.Get(p+"/runs/:rid", h.runDetail)
 	r.Delete(p+"/runs/:rid", h.deleteRun)
+	// 任务运行统计：通过 agentloop_runs / agentloop_node_runs / chat_log 三表聚合某任务的运行摘要与步骤轨迹。
+	r.Get(WORKER_LOOP_PREFIX+"/:workerId/tasks/:taskId/run-stats", h.getTaskRunStats)
 	// 撤销 / 重做（服务端快照，保护真实模型配置不被脱敏回传覆盖）。
 	r.Post(p+"/undo", h.undoLoop)
 	r.Post(p+"/redo", h.redoLoop)
@@ -993,5 +995,158 @@ func (h *AgentLoopHandler) deleteRun(c *services.Ctx) error {
 	}
 	h.owner.PublishEvent(common.WebEvent{Type: common.EventAgentLoops, WorkerID: wid})
 	c.OkEmpty()
+	return nil
+}
+
+// getTaskRunStats 通过 agentloop_runs / agentloop_node_runs / chat_log 三表，聚合某任务的一次运行摘要与步骤轨迹。
+//
+// 关联策略（兼容「未落 task_id 的历史 run」与「经引擎的新 run」）：
+//   - 优先按 worker_id + run.started_at 时间窗（任务创建时刻 ±2min）匹配：run 的 started_at 即 runOne 开始处理该任务的时刻，
+//     与 tasks.created_at 毫秒级一致（已用真实数据验证）。
+//   - 兜底按 run.task 文本与任务 user_text 完全相等匹配（worker 内唯一长文本，碰撞概率极低）。
+//
+// 指标口径：
+//   - 模型调用次数 = model 类型节点运行数（每个 model 节点执行 = 一次 LLM 调用）。
+//   - 完成步数 = 非 pending 的节点运行总数（每个节点执行 = 一步）。
+//   - 使用模型 = worker 当前生效模型配置（引擎修复后 model 节点恒跟随 worker，故即实际所用模型）。
+//   - 无 run（如内置 loop 路径未走引擎）→ 全部指标改由 chat_log 推导，保证「用 chat_log 统计」的诉求成立。
+func (h *AgentLoopHandler) getTaskRunStats(c *services.Ctx) error {
+	wid := c.Param("workerId")
+	tid := c.Param("taskId")
+
+	task, err := h.owner.Tasks().FindByID(tid)
+	if err != nil {
+		rethrow(err, "查询任务失败")
+	}
+
+	result := jsonx.NewObject()
+	result.Put("taskId", tid)
+	result.Put("workerId", wid)
+
+	summary := jsonx.NewObject()
+	stepArr := jsonx.NewArray()
+	msgArr := jsonx.NewArray()
+	hasRun := false
+
+	// 1) 关联 run：worker_id + 时间窗优先，run.task 文本兜底。
+	var run *loopdao.LoopRun
+	if task != nil && task.WorkerID == wid {
+		runs, rerr := h.runs.ListByWorker(wid)
+		if rerr == nil {
+			for _, r := range runs {
+				if r.StartedAt >= task.CreatedAt-120000 && r.StartedAt <= task.CreatedAt+120000 {
+					run = r
+					break
+				}
+			}
+		}
+		if run == nil {
+			for _, r := range runs {
+				if strings.TrimSpace(r.Task) == strings.TrimSpace(task.UserText) {
+					run = r
+					break
+				}
+			}
+		}
+	}
+
+	// 2) worker 当前生效模型（用于「使用模型」）。
+	model := ""
+	if w, werr := h.owner.WorkersDao().FindByID(wid); werr == nil && w != nil {
+		mc := cfg.DefaultModelConfig().Merge(w.ModelConfigJSON())
+		model = mc.Model
+	}
+
+	// 3) 步骤轨迹 + 计数（来自 agentloop_node_runs）。
+	var startTime, endTime int64
+	modelCalls, steps := 0, 0
+	if run != nil {
+		hasRun = true
+		startTime = run.StartedAt
+		endTime = run.EndedAt
+		nrs, nerr := h.nodeRuns.ListByRun(run.ID)
+		if nerr == nil {
+			for _, nr := range nrs {
+				if nr.Status == "pending" {
+					continue
+				}
+				steps++
+				if nr.NodeType == "model" {
+					modelCalls++
+				}
+				stepArr.Add(nr.ToJSON())
+			}
+		}
+	}
+
+	// 4) chat_log 时间线（兜底推导 + 交叉验证「用 chat_log 统计」）。
+	var chatFirst, chatLast int64
+	msgRoles := make([]string, 0, 8)
+	if task != nil && task.SessionID != "" {
+		if msgs, merr := h.owner.Conversations().ListChatLogByTask(task.SessionID, tid); merr == nil {
+			for _, m := range msgs {
+				preview := m.Content
+				if len(preview) > 160 {
+					preview = preview[:160] + "…"
+				}
+				o := jsonx.NewObject()
+				o.Put("role", m.Role)
+				o.Put("createdAt", m.CreatedAt)
+				o.Put("preview", preview)
+				msgArr.Add(o)
+				msgRoles = append(msgRoles, m.Role)
+				if chatFirst == 0 || m.CreatedAt < chatFirst {
+					chatFirst = m.CreatedAt
+				}
+				if m.CreatedAt > chatLast {
+					chatLast = m.CreatedAt
+				}
+			}
+		}
+	}
+
+	// 5) 无 run 路径（内置 loop 未走引擎）：用 chat_log 推导指标。
+	if !hasRun {
+		startTime = chatFirst
+		endTime = chatLast
+		for _, role := range msgRoles {
+			switch role {
+			case "assistant":
+				modelCalls++
+				steps++
+			case "tool":
+				steps++
+			}
+		}
+	}
+
+	durationMs := int64(0)
+	if startTime > 0 && endTime > startTime {
+		durationMs = endTime - startTime
+	}
+
+	runID, status, exitReason := "", "", ""
+	if run != nil {
+		runID = run.ID
+		status = run.Status
+		exitReason = run.ErrorMsg
+	}
+
+	summary.Put("runId", runID)
+	summary.Put("startTime", startTime)
+	summary.Put("endTime", endTime)
+	summary.Put("durationMs", durationMs)
+	summary.Put("status", status)
+	summary.Put("exitReason", exitReason)
+	summary.Put("modelCalls", modelCalls)
+	summary.Put("steps", steps)
+	summary.Put("model", model)
+
+	result.Put("hasRun", hasRun)
+	result.Put("summary", summary)
+	result.Put("stepTrajectory", stepArr)
+	result.Put("messages", msgArr)
+
+	c.Ok(result)
 	return nil
 }

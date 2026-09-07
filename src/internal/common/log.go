@@ -150,9 +150,6 @@ func CloseLog() {
 // LogOf 以调用方简单类型名（Java 的 Class.getSimpleName）为 tag 创建 logger。
 func LogOf(tag string) *Log { return &Log{tag: tag} }
 
-// Out 供 main / 冒烟脚本直接打印非日志文本。
-func Out() *os.File { return os.Stdout }
-
 func (l *Log) line(level, msg string) string {
 	return time.Now().Format("15:04:05.000") + " " + level + " [" + l.tag + "] " + msg
 }

@@ -24,14 +24,16 @@ type Agent interface {
 //
 // 约定：
 //   - ModelStep 调用模型一次并落库 assistant，返回响应（可能携带工具调用）；userText 非空时先追加为用户消息。
-//   - ToolStep 执行给定工具调用并落库结果；返回 (stop, err)，stop=true 表示应终止本轮（停滞/取消）。
-//   - 引擎用 ModelStep 返回的 tool calls 决定向 tools 节点还是 end 节点路由，从而把「模型↔工具」循环交给画布。
+//   - ToolStep 执行给定工具调用并落库结果；返回 (stop, reason, err)：stop=true 表示应终止本轮
+	//     （停滞/取消），reason 为终止原因常量（EXIT_*，见 chat_result.go），供上层日志判定中断原因。
+	//   - 引擎用 ModelStep 返回的 tool calls 决定向 tools 节点还是 end 节点路由，从而把「模型↔工具」循环交给画布。
 type LoopSession interface {
 	// ModelStep 单轮模型调用（不执行工具）。userText 非空时先作为用户消息追加进会话。
 	ModelStep(userText string) (*model.ChatResponse, error)
 	// ToolStep 执行给定工具调用（通常来自上一次 ModelStep 的响应），落库工具结果。
-	// 返回 stop=true 表示应终止本轮（停滞/取消）。
-	ToolStep(calls []model.ToolCall) (stop bool, err error)
+	// 返回 (stop, reason, err)：stop=true 表示应终止本轮（停滞/取消）；reason 为终止原因常量
+	// （EXIT_LOOP_DETECTED / EXIT_STAGNATION / EXIT_CANCELLED / ""），供上层日志判定中断原因。
+	ToolStep(calls []model.ToolCall) (stop bool, reason string, err error)
 	// SessionID 底层会话 id。
 	SessionID() string
 	// Close 释放资源（客户端、工具上下文等）。

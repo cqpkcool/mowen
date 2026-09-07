@@ -14,10 +14,10 @@ type JudgeExecutor struct{}
 func (e *JudgeExecutor) Type() string { return loopdao.LoopNodeJudge }
 
 func (e *JudgeExecutor) Execute(ctx *NodeContext) (string, string, error) {
-	return e.runEval(ctx, false)
+	return e.runEval(ctx, "judge")
 }
 
-func (e *JudgeExecutor) runEval(ctx *NodeContext, validate bool) (string, string, error) {
+func (e *JudgeExecutor) runEval(ctx *NodeContext, phase string) (string, string, error) {
 	last := ctx.LastOutputVal()
 
 	// 构造独立 eval LoopSession。
@@ -38,7 +38,7 @@ func (e *JudgeExecutor) runEval(ctx *NodeContext, validate bool) (string, string
 
 	// 注入本判定节点的配置覆盖（reflectPrompt/reflectModel），使判定阶段使用独立的提示词与模型。
 	if nc, ok := evalLS.(nodeConfigurable); ok {
-		nc.ApplyNodeOverride(NodeReflectOverride(ctx.Node))
+		nc.ApplyNodeOverride(NodeReflectOverride(ctx.Node, ctx.Req.Model))
 	}
 
 	// eval 也是一次模型调用。
@@ -46,7 +46,12 @@ func (e *JudgeExecutor) runEval(ctx *NodeContext, validate bool) (string, string
 		*ctx.Calls++
 	}
 
+	// 详细日志：记录 eval 评估「提交给 LLM 的参数」（独立评估会话 + 判定提示）与「返回参数」。
+	if exp, ok := evalLS.(lastRequestExposer); ok {
+		logModelSubmit(phase, ctx.Node, ctx.Run, judgePrompt(last), exp.LastRequest())
+	}
 	resp, err := evalLS.ModelStep(judgePrompt(last))
+	logModelReturn(phase, ctx.Node, ctx.Run, resp, err)
 	if err != nil {
 		ctx.MarkError(err.Error())
 		return "", "error", nil
@@ -61,11 +66,12 @@ func (e *JudgeExecutor) runEval(ctx *NodeContext, validate bool) (string, string
 	// 默认模板 seeds 出的判定节点即为 0，因此本改动对既有一切行为零影响。
 	applyPassScore(ctx.Node, j)
 	ctx.SetLastJudge(j)
+	// 详细日志：记录 judge/validate 判定结果（pass/score/issues），供排查分支回环为何触发。
+	logJudgeReturn(ctx.Node, ctx.Run, phase, j, nil)
 
 	b, _ := json.Marshal(j)
 	ctx.NodeRun.JudgeJSON = string(b)
 	ctx.NodeRun.Output = last
 	ctx.MarkDone(last)
-	_ = validate
 	return last, "passed", nil
 }

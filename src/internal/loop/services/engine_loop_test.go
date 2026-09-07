@@ -28,9 +28,9 @@ func (s *scriptedLS) ModelStep(userText string) (*model.ChatResponse, error) {
 	}
 	return &model.ChatResponse{Content: "最终答案"}, nil
 }
-func (s *scriptedLS) ToolStep(calls []model.ToolCall) (bool, error) {
+func (s *scriptedLS) ToolStep(calls []model.ToolCall) (bool, string, error) {
 	s.calls = append(s.calls, "tool#"+strconv.Itoa(len(calls)))
-	return false, nil
+	return false, "", nil
 }
 func (s *scriptedLS) SessionID() string { return "sess-test" }
 func (s *scriptedLS) Close()             {}
@@ -125,5 +125,77 @@ func TestEngineDrivesCanvasLoop(t *testing.T) {
 		if ls.calls[i] != want[i] {
 			t.Fatalf("调用序列应为 %v，实际 %v（画布未真正驱动循环）", want, ls.calls)
 		}
+	}
+}
+
+// stoppingLS 受控 LoopSession：ModelStep 首轮产出工具调用，ToolStep 直接返回 stop=true，
+// 模拟「工具护栏（重复调用/停滞/取消）触发终止」的底层信号。
+type stoppingLS struct {
+	calls []string
+	n     int
+}
+
+func (s *stoppingLS) ModelStep(userText string) (*model.ChatResponse, error) {
+	s.n++
+	s.calls = append(s.calls, "model#"+strconv.Itoa(s.n))
+	return &model.ChatResponse{Content: "让我查一下", ToolCalls: []model.ToolCall{{ID: "c1", Name: "search", Arguments: "{}"}}}, nil
+}
+func (s *stoppingLS) ToolStep(calls []model.ToolCall) (bool, string, error) {
+	s.calls = append(s.calls, "tool#stop")
+	return true, "loop_detected", nil // 模拟护栏触发停止（透传 EXIT 原因）
+}
+func (s *stoppingLS) SessionID() string { return "sess-stop" }
+func (s *stoppingLS) Close()             {}
+
+// TestEngineToolStopIsCleanAbort 验证：工具护栏触发 stop 时，整轮 agent loop 以「干净终止」
+// （status=aborted，带原因）收尾，而不会被判死为 status=error。修复前 tools 节点把 stop 当成
+// 运行错误，导致一次工具护栏就把整个 agent loop 中断（status=error）。
+func TestEngineToolStopIsCleanAbort(t *testing.T) {
+	dir := t.TempDir()
+	ds, err := impl.NewDataStore(dir + "/app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	db := ds.DB()
+	db.SetMaxOpenConns(4)
+
+	wid := "w-stop"
+	now := time.Now().UnixMilli()
+	if _, err := db.Exec(
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?)`,
+		wid, "test-worker", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	g, n, e, r, rn := loopdao.NewSqliteLoopDaos(db)
+	if err := loopdao.SeedDefaultAgentLoop(db, wid, loopdao.WorkerConfig{}); err != nil {
+		t.Fatal(err)
+	}
+
+	ls := &stoppingLS{}
+	agent := &fakeAgentLoop{ls: ls}
+	w := &daosvc.Worker{ID: wid, Name: "t", Mode: "assistant", ModelConfig: "{}"}
+	workers := &fakeWorkers{w: w}
+	sessions := &fakeSessions{}
+
+	eng := services.NewEngine(services.Deps{
+		Agent: agent, Workers: workers, Sessions: sessions,
+		Loops: g, Nodes: n, Edges: e, Runs: r, NodeRuns: rn,
+	}, services.DefaultParams())
+
+	run, err := eng.RunForWorker(wid, "任务", "", services.RunOptions{})
+	if err != nil {
+		t.Fatalf("RunForWorker error: %v", err)
+	}
+	if run.Status == loopdao.LoopStatusError {
+		t.Fatalf("工具护栏 stop 不应被判死为 error，实际 status=%s err=%s", run.Status, run.ErrorMsg)
+	}
+	if run.Status != loopdao.LoopStatusAborted {
+		t.Fatalf("期望 run 干净终止(aborted)，实际=%s err=%s", run.Status, run.ErrorMsg)
+	}
+	if run.ErrorMsg == "" {
+		t.Fatalf("干净终止应保留原因（工具执行触发停滞/取消，已终止），实际 ErrorMsg 为空")
 	}
 }

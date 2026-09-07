@@ -326,9 +326,19 @@ func (c *OpenAiCompatClient) postJson(url, payload string, stream bool, acc *str
 	// 配了 120s timeoutMs 的 worker 在模型思考 >120s 时被误杀。
 	idleTo := c.cfg.SseIdleMs
 	if idleTo <= 0 {
-		idleTo = 300000 // 兜底 300s 无内容超时（grok-build 默认值）
+		idleTo = 900000 // 兜底 900s（15min）无内容超时：容忍模型长思考 / 长工具结果，避免误杀多步长任务
 	}
-	if err := readSSE(resp.Body, acc, idleTo, cancel); err != nil {
+	// 线路静默看门狗：只要线路仍有任何字节（含 keepalive 心跳）就续命；仅当「整条连接
+	// 彻底无字节」持续超时才判定死连接（TCP 半开 / 代理卡死 / 对端崩溃但连接未断）。
+	// 默认 >= 内容超时 *3 且不低于 900s，避免误杀正常长思考；worker 可经 wireIdleMs 覆盖。
+	wireTo := c.cfg.WireIdleMs
+	if wireTo <= 0 {
+		wireTo = idleTo * 3
+		if wireTo < 900000 {
+			wireTo = 900000
+		}
+	}
+	if err := readSSE(resp.Body, acc, idleTo, wireTo, cancel); err != nil {
 		return "", err
 	}
 	return "", nil
@@ -404,19 +414,27 @@ func (c *OpenAiCompatClient) newStreamingHTTPClient() *http.Client {
 
 // readSSE 逐行读取 SSE；listener.Cancelled() 为 true 时立刻中断。
 //
-// idleTimeoutMs: 流式空闲超时（毫秒），采用「内容感知」语义（对齐 grok-build 的
-// last_content_chunk_at 内容感知 idle 超时）：只有收到真实内容分片时才刷新空闲计时，
+// idleTimeoutMs: 流式「内容感知」空闲超时（毫秒）。只有收到真实内容分片时才刷新空闲计时，
 // keepalive 心跳 / 空 data / 纯 role / usage 不刷新。这样模型若只发心跳而不吐 token，
 // 超过 idleTimeoutMs 仍会判定超时（避免「假活」连接无限挂起）。
 //
-// cancel: 内容感知空闲超时的「后备」中断手段。当底层读取对象不支持 SetReadDeadline
-// （真实 HTTP 的 *http.body 即如此，其 deadlineSetter 恒为 nil）时，readSSE 启动一个
-// 定时器 goroutine，检测到内容感知空闲超时后调用 cancel 中断底层 HTTP 读取。
-// 对于支持 SetReadDeadline 的连接（net.Conn / net.Pipe），优先使用 deadline 机制，
-// 定时器不启动。cancel 可为 nil（此时仅依赖 SetReadDeadline 路径，典型于单测）。
+// wireIdleTimeoutMs: 流式「线路静默」看门狗超时（毫秒），与内容感知超时相互独立、并行计时。
+// 只要线路上仍有任何字节流过（含 keepalive 心跳、注释行、空行），就刷新该计时；
+// 仅当「整条连接彻底无字节」持续超过该值时才判定超时。用于兜底真正死掉的连接
+// （如 TCP 半开、代理卡死、对端已崩溃但连接未断）——这类连接不会发心跳，
+// 内容感知超时也永远不触发（因为压根没有分片），需要单独的、更宽松的线路静默看门狗收尸。
+// wireIdleTimeoutMs 通常应 >= idleTimeoutMs 的 3 倍（默认 900000ms / 15min），
+// 以免在「内容感知超时」仍在合理范围时被误杀。
 //
-// 失败返回包含 "idle timeout" 的错误；设为 0 表示不启用空闲超时（由 http.Client.Timeout 控制总耗时）。
-func readSSE(in io.ReadCloser, acc *streamAccumulator, idleTimeoutMs int, cancel context.CancelFunc) error {
+// cancel: 超时的「后备」中断手段（内容感知 / 线路静默任一触发都会用）。当底层读取对象不支持
+// SetReadDeadline（真实 HTTP 的 *http.body 即如此，其 deadlineSetter 恒为 nil）时，readSSE
+// 启动定时器 goroutine，检测到任一时钟超时后调用 cancel 中断底层 HTTP 读取。
+// 对于支持 SetReadDeadline 的连接（net.Conn / net.Pipe），优先使用 deadline 机制，定时器不启动。
+// cancel 可为 nil（此时仅依赖 SetReadDeadline 路径，典型于单测）。
+//
+// 失败返回包含 "idle timeout"（内容感知）或 "wire idle timeout"（线路静默）的错误；
+// 任一超时为 0 表示不启用对应时钟（由 http.Client.Timeout 控制总耗时）。
+func readSSE(in io.ReadCloser, acc *streamAccumulator, idleTimeoutMs int, wireIdleTimeoutMs int, cancel context.CancelFunc) error {
 	r := bufio.NewReader(in)
 	// 尝试获取底层连接以设置读 deadline（net.Conn 等支持 SetReadDeadline 的类型）。
 	var deadlineSetter interface {
@@ -431,29 +449,58 @@ func readSSE(in io.ReadCloser, acc *streamAccumulator, idleTimeoutMs int, cancel
 	touch := func() { mu.Lock(); lastContentAt = time.Now(); mu.Unlock() }
 	peek := func() time.Time { mu.Lock(); defer mu.Unlock(); return lastContentAt }
 
-	var idleTimedOut int32 // 由后备定时器置位；readSSE 返回前据此区分「内容感知空闲超时」与其他错误
+	lastBytesAt := time.Now()
+	touchBytes := func() { mu.Lock(); lastBytesAt = time.Now(); mu.Unlock() }
+	peekBytes := func() time.Time { mu.Lock(); defer mu.Unlock(); return lastBytesAt }
+
+	var idleTimedOut int32 // 内容感知空闲超时置位；readSSE 返回前据此区分超时类型
+	var wireTimedOut int32 // 线路静默看门狗超时置位
 	done := make(chan struct{})
 	defer close(done)
 
-	// 后备机制：底层不支持 SetReadDeadline（真实 HTTP 流式场景）时，用定时器监控
-	// 内容感知空闲计时，超时则 cancel 中断底层 HTTP 读取，使 ReadString 返回错误。
-	if deadlineSetter == nil && idleTimeoutMs > 0 && cancel != nil {
-		go func() {
-			ticker := time.NewTicker(time.Duration(idleTimeoutMs/2) * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-done:
-					return
-				case <-ticker.C:
-					if time.Since(peek()) >= time.Duration(idleTimeoutMs)*time.Millisecond {
-						atomic.StoreInt32(&idleTimedOut, 1)
-						cancel()
+	// 后备机制：底层不支持 SetReadDeadline（真实 HTTP 流式场景）时，启动定时器 goroutine
+	// 监控两个时钟，任一超时则 cancel 中断底层 HTTP 读取，使 ReadString 返回错误。
+	if deadlineSetter == nil {
+		if idleTimeoutMs > 0 && cancel != nil {
+			go func() {
+				ticker := time.NewTicker(time.Duration(idleTimeoutMs/2) * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-done:
 						return
+					case <-ticker.C:
+						if time.Since(peek()) >= time.Duration(idleTimeoutMs)*time.Millisecond {
+							atomic.StoreInt32(&idleTimedOut, 1)
+							cancel()
+							return
+						}
 					}
 				}
+			}()
+		}
+		if wireIdleTimeoutMs > 0 && cancel != nil {
+			wireTick := wireIdleTimeoutMs / 2
+			if wireTick > 30000 {
+				wireTick = 30000 // 看门狗粒度上限 30s，避免长超时下的无效高频 tick
 			}
-		}()
+			go func() {
+				ticker := time.NewTicker(time.Duration(wireTick) * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-done:
+						return
+					case <-ticker.C:
+						if time.Since(peekBytes()) >= time.Duration(wireIdleTimeoutMs)*time.Millisecond {
+							atomic.StoreInt32(&wireTimedOut, 1)
+							cancel()
+							return
+						}
+					}
+				}
+			}()
+		}
 	}
 
 	for {
@@ -461,13 +508,28 @@ func readSSE(in io.ReadCloser, acc *streamAccumulator, idleTimeoutMs int, cancel
 			log.Info("用户取消，中断读流")
 			return nil
 		}
-		// 以「上次真实内容时间 + idle」作为 deadline，而非 now+idle。
-		// 这样 keepalive 心跳不会推后 deadline，只有真实内容才会。
-		if deadlineSetter != nil && idleTimeoutMs > 0 {
-			_ = deadlineSetter.SetReadDeadline(peek().Add(time.Duration(idleTimeoutMs) * time.Millisecond))
+		// 以「内容 / 线路」两个时钟中较早的 deadline 作为读 deadline：
+		// - 内容时钟：上次真实内容时间 + idle（keepalive 不推后）
+		// - 线路时钟：上次任何字节时间 + wire（keepalive 会推后）
+		// 取两者更早者，确保任一时钟到期都能中断底层读取。
+		if deadlineSetter != nil {
+			var dl time.Time
+			if idleTimeoutMs > 0 {
+				dl = peek().Add(time.Duration(idleTimeoutMs) * time.Millisecond)
+			}
+			if wireIdleTimeoutMs > 0 {
+				wdl := peekBytes().Add(time.Duration(wireIdleTimeoutMs) * time.Millisecond)
+				if idleTimeoutMs <= 0 || wdl.Before(dl) {
+					dl = wdl
+				}
+			}
+			if !dl.IsZero() {
+				_ = deadlineSetter.SetReadDeadline(dl)
+			}
 		}
 		line, err := r.ReadString('\n')
 		if len(line) > 0 {
+			touchBytes() // 任何字节流过都刷新「线路静默」时钟（含 keepalive / 注释行 / 空行）
 			trimmed := strings.TrimRight(line, "\r\n")
 			if strings.HasPrefix(trimmed, "data:") {
 				payload := strings.TrimSpace(trimmed[len("data:"):])
@@ -496,13 +558,26 @@ func readSSE(in io.ReadCloser, acc *streamAccumulator, idleTimeoutMs int, cancel
 			if err == io.EOF {
 				return nil
 			}
-			// 内容感知空闲超时（后备定时器触发 cancel 中断）：统一返回 idle timeout 错误
+			// 后备定时器触发的超时：依据置位区分是内容感知还是线路静默
 			if atomic.LoadInt32(&idleTimedOut) == 1 {
 				since := time.Since(peek()).Milliseconds()
 				return fmt.Errorf("stream idle timeout: no content chunk received for %dms (last content %dms ago; model may be sending keepalives only — consider increasing worker's sseIdleMs or timeoutMs)", idleTimeoutMs, since)
 			}
-			// SetReadDeadline 路径的超时（支持该接口的连接）
+			if atomic.LoadInt32(&wireTimedOut) == 1 {
+				since := time.Since(peekBytes()).Milliseconds()
+				return fmt.Errorf("stream wire idle timeout: no bytes received for %dms (last bytes %dms ago; connection may be dead — no keepalive either; check network/proxy or increase worker's wireIdleMs)", wireIdleTimeoutMs, since)
+			}
+			// SetReadDeadline 路径的超时（支持该接口的连接）：区分哪个时钟到期
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				if idleTimeoutMs > 0 && time.Since(peek()) >= time.Duration(idleTimeoutMs)*time.Millisecond {
+					since := time.Since(peek()).Milliseconds()
+					return fmt.Errorf("stream idle timeout: no content chunk received for %dms (last content %dms ago; model may be sending keepalives only — consider increasing worker's sseIdleMs or timeoutMs)", idleTimeoutMs, since)
+				}
+				if wireIdleTimeoutMs > 0 && time.Since(peekBytes()) >= time.Duration(wireIdleTimeoutMs)*time.Millisecond {
+					since := time.Since(peekBytes()).Milliseconds()
+					return fmt.Errorf("stream wire idle timeout: no bytes received for %dms (last bytes %dms ago; connection may be dead — no keepalive either; check network/proxy or increase worker's wireIdleMs)", wireIdleTimeoutMs, since)
+				}
+				// 落到此处说明 deadline 因边界抖动触发且两个时钟都未明确超界，保守按内容感知处理
 				since := time.Since(peek()).Milliseconds()
 				return fmt.Errorf("stream idle timeout: no content chunk received for %dms (last content %dms ago; model may be sending keepalives only — consider increasing worker's sseIdleMs or timeoutMs)", idleTimeoutMs, since)
 			}

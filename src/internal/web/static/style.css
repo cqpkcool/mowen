@@ -1943,6 +1943,7 @@ input[type="number"] { -moz-appearance: textfield; }
 .toolcard.fail .tstatus { color: #F0A8A5; }
 .toolcard pre { margin: 0; padding: 8px 10px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow: auto; color: var(--editor-text); }
 .toolcard .tjson { background: rgba(0,0,0,0.15); border-radius: 4px; }
+.toolcard .ttext { padding: 8px 10px; font-size: 12px; color: var(--text-secondary); white-space: pre-wrap; word-break: break-all; }
 .toolcard .rtext {
   padding: 8px 12px;
   font-size: 12px;
@@ -2842,8 +2843,68 @@ input[type="number"] { -moz-appearance: textfield; }
 .task-artifacts-panel .art-file-item:hover { background: var(--panel-2, rgba(255,255,255,.04)); }
 .task-artifacts-panel .art-file-icon { flex: 0 0 auto; font-size: 12px; }
 .task-artifacts-panel .art-file-name { color: var(--text-primary, #ccc); }
-/* 第二行：时间 */
-.pending-row .mbottom {
+
+/* 任务运行统计展开面板 */
+.task-stats-panel {
+  padding: 8px 8px 8px 26px;
+  border-top: 1px solid var(--border, rgba(255,255,255,.06));
+  font-size: 12px;
+  animation: artFadeIn .15s ease-out;
+}
+.task-stats-panel .ts-loading,
+.task-stats-panel .ts-err,
+.task-stats-panel .ts-empty { color: var(--text-dim, #888); font-style: italic; }
+.task-stats-panel .ts-err { color: #e88; }
+.task-stats-panel .ts-grid {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  gap: 4px 14px;
+  margin-bottom: 6px;
+}
+.task-stats-panel .ts-cell {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+.task-stats-panel .ts-k { color: var(--text-dim, #888); flex: 0 0 auto; }
+.task-stats-panel .ts-v {
+  color: var(--text-primary, #ccc);
+  font-family: var(--mono-font, 'Cascadia Code', 'Fira Code', Consolas, monospace);
+  font-size: 11.5px;
+  word-break: break-all;
+}
+.task-stats-panel .ts-cell.ts-err-cell .ts-v { color: #e88; }
+.task-stats-panel .ts-cap {
+  color: var(--text-dim, #888);
+  font-size: 11px;
+  margin: 4px 0 3px;
+}
+.task-stats-panel .ts-traj {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.task-stats-panel .ts-traj th,
+.task-stats-panel .ts-traj td {
+  text-align: left;
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border, rgba(255,255,255,.05));
+  vertical-align: top;
+}
+.task-stats-panel .ts-traj th { color: var(--text-dim, #888); font-weight: 600; }
+.task-stats-panel .ts-traj td.ts-out {
+  color: var(--text-primary, #ccc);
+  max-width: 360px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: var(--mono-font, 'Cascadia Code', 'Fira Code', Consolas, monospace);
+  font-size: 11px;
+}
+.task-stats-panel .ts-traj tr:hover { background: var(--panel-2, rgba(255,255,255,.04)); }
+.task-row .stats-btn:hover { background: rgba(108,196,138,.22); color: #7CD69A; }
+.task-row .stats-btn.active { background: rgba(108,196,138,.28); color: #8FE0AC; }
+
   display: flex;
   align-items: center;
   padding-left: 0;

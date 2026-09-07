@@ -35,7 +35,7 @@ func NewBrowserExecTool() *BrowserExecTool {
 				"工作目录跨调用保留（但 Python 变量不保留）；长任务应拆分多次、把中间结果追加到工作区文件。"+
 				"首行以 # 注释可作为步骤说明。"+
 				"何时用：需要真实浏览器访问网页、抓取页面内容、自动化交互、保存截图等场景。",
-			false, "browser",
+			true, "browser",
 			services.Schema(services.Obj(
 				"code", services.Str("要执行的 Python 代码（逐字传给浏览器运行时，用 print() 取回数据）。首行 # 注释作为步骤说明。"),
 				"session", services.Str("命名浏览器会话（设置 BU_NAME）；省略则用默认本地会话/后端。"),

@@ -1214,6 +1214,7 @@
         alNumberField(p + 'TimeoutMs', '总超时(ms)', obj.timeoutMs, 1, 1) +
         alNumberField(p + 'ConnectTimeoutMs', '连接超时(ms)', obj.connectTimeoutMs, 1, 1) +
         alNumberField(p + 'SseIdleMs', '流式空闲超时(ms)', obj.sseIdleMs, 1, 1) +
+        alNumberField(p + 'WireIdleMs', '线路静默看门狗(ms)', obj.wireIdleMs, 1, 1) +
       '</div>' +
       '<div class="rf-grid-2">' +
         '<div class="form-group"><label class="switch"><input type="checkbox" id="' + p + 'Thinking" ' + (obj.thinking ? 'checked' : '') + '> 启用推理(thinking)</label></div>' +
@@ -1236,6 +1237,7 @@
     var connectTimeoutMs = intVal('ConnectTimeoutMs'); if (connectTimeoutMs !== undefined) o.connectTimeoutMs = connectTimeoutMs;
     var maxRetries = intVal('MaxRetries'); if (maxRetries !== undefined) o.maxRetries = maxRetries;
     var sseIdleMs = intVal('SseIdleMs'); if (sseIdleMs !== undefined) o.sseIdleMs = sseIdleMs;
+    var wireIdleMs = intVal('WireIdleMs'); if (wireIdleMs !== undefined) o.wireIdleMs = wireIdleMs;
     var thinkingEl = m.body.querySelector('#' + p + 'Thinking'); if (thinkingEl) o.thinking = thinkingEl.checked;
     var imageEl = m.body.querySelector('#' + p + 'ImageUrlEnabled'); if (imageEl) o.imageUrlEnabled = imageEl.checked;
     var reasoningEffort = (m.body.querySelector('#' + p + 'ReasoningEffort') || {}).value.trim(); if (reasoningEffort) o.reasoningEffort = reasoningEffort;

@@ -62,6 +62,7 @@ type ConfigService interface {
 
 	// ---------------------------------------------------- SSE
 	SseIdleMs() int64
+	WireIdleMs() int64
 
 	// ---------------------------------------------------- 上下文 / 工具 / 技能
 	ContextCharBudget() int

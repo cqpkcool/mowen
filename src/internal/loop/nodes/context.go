@@ -137,6 +137,16 @@ func (c *NodeContext) MarkError(errMsg string) {
 	}
 }
 
+// MarkStopped 将 NodeRun 标记为「被护栏/取消干净终止」：这是正常停止，不是运行错误。
+// 用于工具执行触发停滞/取消（stop）时，让引擎以 aborted 收尾而非以 error 判死整轮 agent loop。
+func (c *NodeContext) MarkStopped(reason string) {
+	c.NodeRun.Status = loopdao.LoopStatusAborted
+	c.NodeRun.ErrorMsg = reason
+	if c.NowMs != nil {
+		c.NodeRun.EndedAt = c.NowMs()
+	}
+}
+
 // IsCancelled 非阻塞检查是否收到取消信号。
 func (c *NodeContext) IsCancelled() bool {
 	select {

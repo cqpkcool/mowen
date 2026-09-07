@@ -176,6 +176,10 @@ func (m *mergedConfig) SseIdleMs() int64 {
 	return m.ol("sseIdleMs", m.base.SseIdleMs())
 }
 
+func (m *mergedConfig) WireIdleMs() int64 {
+	return m.ol("wireIdleMs", m.base.WireIdleMs())
+}
+
 func (m *mergedConfig) ContextCharBudget() int {
 	return m.oi("contextCharBudget", m.base.ContextCharBudget())
 }

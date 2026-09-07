@@ -45,7 +45,7 @@ func (r *testRecorder) AddModel(userText string, req *model.ChatRequest, resp *m
 	r.steps[r.currentNode] = append(r.steps[r.currentNode], &traceStep{Kind: "model", UserText: userText, Request: req, Response: resp, Err: err})
 }
 
-func (r *testRecorder) AddTool(calls []model.ToolCall, stop bool, err error) {
+func (r *testRecorder) AddTool(calls []model.ToolCall, stop bool, reason string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.steps == nil {
@@ -88,10 +88,10 @@ func (t *tracingSession) ModelStep(userText string) (*model.ChatResponse, error)
 	return resp, err
 }
 
-func (t *tracingSession) ToolStep(calls []model.ToolCall) (bool, error) {
-	stop, err := t.inner.ToolStep(calls)
-	t.rec.AddTool(calls, stop, err)
-	return stop, err
+func (t *tracingSession) ToolStep(calls []model.ToolCall) (bool, string, error) {
+	stop, reason, err := t.inner.ToolStep(calls)
+	t.rec.AddTool(calls, stop, reason, err)
+	return stop, reason, err
 }
 
 func (t *tracingSession) SessionID() string { return t.inner.SessionID() }
