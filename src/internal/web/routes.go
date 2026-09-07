@@ -73,6 +73,7 @@ var RouteTable = []RouteDef{
 	{"GET", "/api/ai/workers/:id/session-tasks", "worker"},
 	{"DELETE", "/api/ai/workers/:id/session-tasks/:taskId", "worker"},
 	{"GET", "/api/ai/workers/:id/session-tasks/:taskId/artifacts", "worker"},
+	{"GET", "/api/ai/workers/:workerId/tasks/:taskId/run-stats", "agentloop"},
 	{"GET", "/api/ai/workers/:id/chat-history", "worker"},
 	{"POST", "/api/ai/workers/:id/clear-context", "worker"},
 	{"GET", "/api/ai/workers/:id/round-traces", "worker"},

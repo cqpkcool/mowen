@@ -282,9 +282,9 @@ func (d *sqliteLoopRunDao) Create(r *LoopRun) (*LoopRun, error) {
 	}
 	r.CreatedAt = loopNowMs()
 	_, err := d.db.Exec(`INSERT INTO agentloop_runs
-		(id, worker_id, task, mode, status, started_at, ended_at, total_calls, last_output, error_msg, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		r.ID, r.WorkerID, r.Task, r.Mode, r.Status, r.StartedAt, r.EndedAt, r.TotalCalls, r.LastOutput, r.ErrorMsg, r.CreatedAt)
+		(id, worker_id, task, mode, status, started_at, ended_at, total_calls, last_output, error_msg, created_at, task_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		r.ID, r.WorkerID, r.Task, r.Mode, r.Status, r.StartedAt, r.EndedAt, r.TotalCalls, r.LastOutput, r.ErrorMsg, r.CreatedAt, r.TaskID)
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +292,7 @@ func (d *sqliteLoopRunDao) Create(r *LoopRun) (*LoopRun, error) {
 }
 
 func (d *sqliteLoopRunDao) FindByID(id string) (*LoopRun, error) {
-	row := d.db.QueryRow(`SELECT id, worker_id, task, mode, status, started_at, ended_at, total_calls, last_output, error_msg, created_at
+	row := d.db.QueryRow(`SELECT id, worker_id, task, mode, status, started_at, ended_at, total_calls, last_output, error_msg, created_at, task_id
 		FROM agentloop_runs WHERE id=?`, id)
 	return scanLoopRun(row)
 }
@@ -330,6 +330,28 @@ func (d *sqliteLoopRunDao) Delete(id string) error {
 	return err
 }
 
+// DeleteByTaskID 级联清理某任务关联的运行记录（节点运行随外键 ON DELETE CASCADE 自动删除）。
+func (d *sqliteLoopRunDao) DeleteByTaskID(taskID string) (int, error) {
+	res, err := d.db.Exec(`DELETE FROM agentloop_runs WHERE task_id=?`, taskID)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// DeleteBySessionID 级联清理某会话关联的运行记录：按 node_runs.session_id 反查 run_id 后删除
+// （节点运行随外键级联删除）。覆盖「清空会话」中手动运行产生的 run（其 task_id 为空）。
+func (d *sqliteLoopRunDao) DeleteBySessionID(sessionID string) (int, error) {
+	res, err := d.db.Exec(`DELETE FROM agentloop_runs WHERE id IN
+		(SELECT DISTINCT run_id FROM agentloop_node_runs WHERE session_id=?)`, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 func (d *sqliteLoopRunDao) Prune(workerID string, keep int) (int, error) {
 	if keep < 0 {
 		keep = 0
@@ -345,7 +367,7 @@ func (d *sqliteLoopRunDao) Prune(workerID string, keep int) (int, error) {
 
 func scanLoopRun(s scanner) (*LoopRun, error) {
 	r := &LoopRun{}
-	err := s.Scan(&r.ID, &r.WorkerID, &r.Task, &r.Mode, &r.Status, &r.StartedAt, &r.EndedAt, &r.TotalCalls, &r.LastOutput, &r.ErrorMsg, &r.CreatedAt)
+	err := s.Scan(&r.ID, &r.WorkerID, &r.Task, &r.Mode, &r.Status, &r.StartedAt, &r.EndedAt, &r.TotalCalls, &r.LastOutput, &r.ErrorMsg, &r.CreatedAt, &r.TaskID)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil

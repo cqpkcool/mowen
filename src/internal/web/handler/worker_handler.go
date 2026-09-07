@@ -149,6 +149,7 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 		Attachments:   req.Attachments,
 		UserPersisted: req.UserPersisted,
 		Stream:        req.Stream, // 透传聊天流式偏好：引擎据此走 ChatStream 逐 token 推送
+		TaskID:        req.TaskID, // 透传任务 id：引擎写入 LoopRun.TaskID，供删除任务/清空会话级联清理
 	})
 	close(done)
 	if err == loopsvc.ErrLoopDisabled {
@@ -295,6 +296,7 @@ func (h *WorkerHandler) RequestFromTask(task *daosvc.TaskRow) *agentsvc.AgentReq
 		Model:    modelCfg,
 		Mode:     firstNonBlank(task.Mode, firstNonBlank(s.Mode, w.Mode, h.workerConfig(w).DefaultMode())),
 		Stream:   true,
+		TaskID:   task.ID,
 	}
 	return req
 }

@@ -165,6 +165,9 @@ func (ds *DataStore) migrate() error {
 	// v22：评审员逐轮明细补「请求端点 URL」（每次提交给大模型的 url = <baseUrl>/chat/completions），
 	// 供委员会历史明细展示「提交给大模型的 url」维度（同一跑次各轮复用同一端点）。
 	ds.ensureColumn("reviewer_runs", "request_url", "TEXT NOT NULL DEFAULT ''")
+	// v23：agentloop_runs 补 task_id 列，使「删除任务 / 清空会话」能精确级联清理运行记录
+	// （node_runs 随外键 ON DELETE CASCADE 自动删除），避免孤儿数据残留。
+	ds.ensureColumn("agentloop_runs", "task_id", "TEXT NOT NULL DEFAULT ''")
 	// v17：tasks.parent_task_id / tasks.source —— 评审「反馈回写→员工修订」闭环的任务链与来源区分（需求第八节）。
 	// parent_task_id 指向上一轮任务（根任务为空串）；source 区分 user(用户原始提交) 与 reviewer(评审反馈子任务)。
 	ds.ensureColumn("tasks", "parent_task_id", "TEXT NOT NULL DEFAULT ''")

@@ -48,6 +48,9 @@ type RunOptions struct {
 	// Stream 聊天主链路的流式偏好（逐 token SSE）。由 RunChat 从聊天请求透传；
 	// 手动画布运行不传（false），保持非流式一次性输出。
 	Stream bool
+	// TaskID 触发本次运行的任务 id（聊天主链路由 RequestFromTask 注入），
+	// 写入 LoopRun.TaskID，使「删除任务 / 清空会话」能精确级联清理运行记录，避免孤儿数据残留。
+	TaskID string
 }
 
 // publishListener 把 agent 事件转发到外部 publish 回调；聊天主链路用它把节点事件推到 SSE 总线。
@@ -181,7 +184,7 @@ func (e *Engine) startRun(workerID, task, chatSessionID string, opts RunOptions,
 		return nil, err
 	}
 
-	run := &loopdao.LoopRun{WorkerID: workerID, Task: task, Mode: loop.Mode, Status: loopdao.LoopStatusRunning}
+	run := &loopdao.LoopRun{WorkerID: workerID, Task: task, TaskID: opts.TaskID, Mode: loop.Mode, Status: loopdao.LoopStatusRunning}
 	run.StartedAt, run.CreatedAt = nowMs(), nowMs()
 	if _, err = e.deps.Runs.Create(run); err != nil {
 		ls.Close()
@@ -213,6 +216,24 @@ func (e *Engine) startRun(workerID, task, chatSessionID string, opts RunOptions,
 		execute()
 	}()
 	return run, nil
+}
+
+// DeleteRunsByTaskID 级联清理某任务关联的运行记录（节点运行随外键 ON DELETE CASCADE 自动删除）。
+// 供「删除任务 / 清空会话」调用；loopEngine 为 nil 时调用方已跳过，这里再判一次空防御。
+func (e *Engine) DeleteRunsByTaskID(taskID string) (int, error) {
+	if e == nil || e.deps.Runs == nil {
+		return 0, nil
+	}
+	return e.deps.Runs.DeleteByTaskID(taskID)
+}
+
+// DeleteRunsBySessionID 级联清理某会话关联的运行记录（含手动运行产生的 run，其 task_id 为空）。
+// 按 node_runs.session_id 反查 run_id 后删除（节点运行随外键级联删除）。
+func (e *Engine) DeleteRunsBySessionID(sessionID string) (int, error) {
+	if e == nil || e.deps.Runs == nil {
+		return 0, nil
+	}
+	return e.deps.Runs.DeleteBySessionID(sessionID)
 }
 
 // runGraph 编排执行主体。panic 安全：即使节点异常退出也 finalizeRun，避免画布卡在 running。

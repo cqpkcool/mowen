@@ -144,6 +144,12 @@ func (h *WorkerQueryHandler) deleteSessionTask(c *services.Ctx) error {
 	}
 	tDel, mDel, cDel := h.owner.tasks.DeleteByID(taskId)
 	sid := c.Str("sessionId", "session_id")
+	// 级联清理：删除任务时一并删除其关联的 agentloop 运行记录（节点运行随外键级联）。
+	if h.owner.loopEngine != nil {
+		if n, derr := h.owner.loopEngine.DeleteRunsByTaskID(taskId); derr == nil && n > 0 {
+			log.Info("级联删除 agentloop 运行记录 task=" + taskId + " runs=" + itoa(n))
+		}
+	}
 	h.owner.PublishEvent(common.WebEvent{Type: common.EventSessionTasks, WorkerID: w.ID, SessionID: sid})
 	log.Info("删除会话任务 id=" + taskId + " worker=" + w.ID +
 		" task=" + itoa(tDel) + " msg=" + itoa(mDel) + " chatlog=" + itoa(cDel))
@@ -256,6 +262,19 @@ func (h *WorkerQueryHandler) clear(c *services.Ctx) error {
 	h.owner.cancels.Cancel(sid)
 	h.owner.tasks.CancelPending(w.ID, sid)
 	h.owner.memory.Clear(sid)
+	// 级联清理：清空会话时一并删除关联的 agentloop 运行记录。
+	// 任务产生的 run 按 task_id 逐个删除；手动运行产生的 run（task_id 为空）按 node_runs.session_id 删除。
+	taskList := h.owner.tasks.ListBySession(w.ID, sid)
+	if h.owner.loopEngine != nil {
+		for _, t := range taskList {
+			if n, derr := h.owner.loopEngine.DeleteRunsByTaskID(t.ID); derr == nil && n > 0 {
+				log.Info("级联删除 agentloop 运行记录 task=" + t.ID + " runs=" + itoa(n))
+			}
+		}
+		if n, derr := h.owner.loopEngine.DeleteRunsBySessionID(sid); derr == nil && n > 0 {
+			log.Info("级联删除 agentloop 运行记录(按会话) sid=" + sid + " runs=" + itoa(n))
+		}
+	}
 	h.owner.tasks.DeleteBySession(w.ID, sid)
 	// 联动清理该会话关联的审批历史（reviewer_runs / reviewer_decisions），
 	// 避免会话已清空后时间线仍残留本轮评审记录。

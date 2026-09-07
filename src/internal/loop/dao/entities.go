@@ -205,6 +205,7 @@ type LoopRun struct {
 	ID         string `json:"id"`
 	WorkerID   string `json:"workerId"`
 	Task       string `json:"task"`
+	TaskID     string `json:"taskId"`
 	Mode       string `json:"mode"`
 	Status     string `json:"status"`
 	StartedAt  int64  `json:"startedAt"`
@@ -234,6 +235,8 @@ func (r *LoopRun) ToJSON() jsonx.Object {
 	o.Put("last_output", r.LastOutput)
 	o.Put("errorMsg", r.ErrorMsg)
 	o.Put("error_msg", r.ErrorMsg)
+	o.Put("taskId", r.TaskID)
+	o.Put("task_id", r.TaskID)
 	o.Put("createdAt", r.CreatedAt)
 	o.Put("created_at", r.CreatedAt)
 	return o
@@ -323,6 +326,12 @@ type LoopRunDao interface {
 	ListByWorker(workerID string) ([]*LoopRun, error)
 	Update(r *LoopRun) (*LoopRun, error)
 	Delete(id string) error
+	// DeleteByTaskID 删除某任务关联的全部运行记录（节点运行随外键级联删除）。
+	// 用于「删除任务 / 清空会话」时彻底清理 agentloop 运行记录，避免孤儿数据残留。
+	DeleteByTaskID(taskID string) (int, error)
+	// DeleteBySessionID 删除某会话关联的全部运行记录：按 node_runs.session_id 反查 run_id 后删除
+	// （节点运行随外键级联删除）。可覆盖「清空会话」中手动运行产生的 run（其无 task_id）。
+	DeleteBySessionID(sessionID string) (int, error)
 	// Prune 仅保留每 worker 最近 keep 次运行记录，超出按时间淘汰（节点运行随外键级联删除）。
 	Prune(workerID string, keep int) (int, error)
 }

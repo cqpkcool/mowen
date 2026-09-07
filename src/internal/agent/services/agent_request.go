@@ -34,6 +34,9 @@ type AgentRequest struct {
 	Stream bool
 	// UserPersisted 用户消息是否已由调度器在提交时落库：为 true 时 agent 内不再重复 appendUser，避免重复。
 	UserPersisted bool
+	// TaskID 触发本次运行的任务 id（由调度器 RequestFromTask 注入），透传至 agent loop 引擎写入
+	// LoopRun.TaskID，使「删除任务 / 清空会话」能精确级联清理运行记录。手动运行无任务，留空。
+	TaskID string
 	// Internal 内部评审 agent 标记：为 true 表示本次运行来自工作室评审委员会（模拟人），
 	// 而非正常用户提交。agent 内部据此决定是否计入正常统计 / 状态快照，且评审数据独立落 studio_review_* 表。
 	Internal bool

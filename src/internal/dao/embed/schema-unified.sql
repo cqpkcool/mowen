@@ -435,6 +435,7 @@ CREATE TABLE IF NOT EXISTS agentloop_runs (
   last_output TEXT NOT NULL DEFAULT '',
   error_msg   TEXT NOT NULL DEFAULT '',
   created_at  INTEGER NOT NULL,
+  task_id     TEXT NOT NULL DEFAULT '',
   CONSTRAINT fk_alr_worker FOREIGN KEY(worker_id) REFERENCES worker_agentloop(worker_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_alr_worker ON agentloop_runs(worker_id);
