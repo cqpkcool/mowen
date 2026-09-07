@@ -2851,6 +2851,8 @@ input[type="number"] { -moz-appearance: textfield; }
   font-size: 12px;
   animation: artFadeIn .15s ease-out;
 }
+/* 弹窗模式下去掉内联面板专用的左边距与分隔线 */
+#taskStatsModal .task-stats-panel { padding-left: 8px; border-top: none; }
 .task-stats-panel .ts-loading,
 .task-stats-panel .ts-err,
 .task-stats-panel .ts-empty { color: var(--text-dim, #888); font-style: italic; }
@@ -2905,11 +2907,14 @@ input[type="number"] { -moz-appearance: textfield; }
 .task-row .stats-btn:hover { background: rgba(108,196,138,.22); color: #7CD69A; }
 .task-row .stats-btn.active { background: rgba(108,196,138,.28); color: #8FE0AC; }
 
+/* 任务统计弹窗底部提示 */
+.ts-modal-hint {
   display: flex;
   align-items: center;
   padding-left: 0;
   font-size: 11px;
   color: var(--text-dim);
+}
 }
 
 /* 会话任务行（全部状态） */

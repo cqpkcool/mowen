@@ -4929,23 +4929,20 @@
   // 数据由后端 /api/ai/workers/:wid/tasks/:tid/run-stats 聚合（agentloop_runs + agentloop_node_runs + chat_log）。
   function toggleTaskStats(taskId, rowEl, btnEl) {
     if (!S.worker) { toast('\u8BF7\u5148\u9009\u62E9 worker', 'warn'); return; }
-    var existing = rowEl.querySelector('.task-stats-panel');
-    if (existing) {
-      existing.remove();
-      btnEl.classList.remove('active');
-      return;
-    }
-    var panel = el('div', 'task-stats-panel');
-    panel.innerHTML = '<span class="ts-loading">\u52A0\u8F7D\u4E2D\u2026</span>';
-    rowEl.appendChild(panel);
-    btnEl.classList.add('active');
+    var modal = $('#taskStatsModal');
+    var body = $('#taskStatsBody');
+    if (!modal || !body) { toast('\u7EDF\u8BA1\u5F39\u7A97\u672A\u5C31\u7EEA', 'err'); return; }
+    var taskLabel = (rowEl && rowEl.querySelector('.mpreview')) ? rowEl.querySelector('.mpreview').textContent : '';
+    $('#taskStatsTitle').textContent = '\u4EFB\u52A1\u8FD0\u884C\u7EDF\u8BA1' + (taskLabel ? ' · ' + taskLabel.slice(0, 24) : '');
+    body.innerHTML = '<span class="ts-loading">\u52A0\u8F7D\u4E2D\u2026</span>';
+    modal.hidden = false; // 打开弹窗（close 由全局 data-close / Esc 处理）
     var url = API + '/' + encodeURIComponent(S.worker.id) + '/tasks/' + encodeURIComponent(taskId) + '/run-stats';
     api('GET', url).then(function (j) {
-      if (!panel.isConnected) return;
-      if (!j) { panel.innerHTML = '<span class="ts-err">\u65E0\u6570\u636E</span>'; return; }
-      renderTaskStats(panel, j);
+      if (modal.hidden) return; // 用户已关闭弹窗
+      if (!j) { body.innerHTML = '<span class="ts-err">\u65E0\u6570\u636E</span>'; return; }
+      renderTaskStats(body, j);
     }).catch(function (e) {
-      if (panel.isConnected) panel.innerHTML = '<span class="ts-err">\u52A0\u8F7D\u5931\u8D25\uFF1A' + esc(String(e && e.message || e)) + '</span>';
+      if (!modal.hidden) body.innerHTML = '<span class="ts-err">\u52A0\u8F7D\u5931\u8D25\uFF1A' + esc(String(e && e.message || e)) + '</span>';
     });
   }
 
