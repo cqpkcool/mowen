@@ -27,6 +27,7 @@ func TestRouteTableSync(t *testing.T) {
 	handler.NewFsHandler(nil).Register(router)
 	handler.NewUploadHandler(nil).Register(router)
 	handler.NewRolePresetHandler(nil, wh).Register(router)
+	handler.NewTeamHandler(nil, nil, nil).Register(router)
 	handler.NewReviewHandler(nil, wh, nil, nil, nil, nil).Register(router)
 	handler.NewMcpHandler(nil, nil, nil).Register(router)
 	handler.NewSkillHandler(nil, nil, nil).Register(router)

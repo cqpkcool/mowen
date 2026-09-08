@@ -472,3 +472,27 @@ CREATE TABLE IF NOT EXISTS agentloop_node_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_alnr_run ON agentloop_node_runs(run_id);
 
+CREATE TABLE IF NOT EXISTS teams (
+  id                TEXT PRIMARY KEY NOT NULL CHECK(id <> ''),
+  name              TEXT NOT NULL UNIQUE,
+  description       TEXT,
+  system_prompt     TEXT,
+  manager_worker_id TEXT,
+  created_at        INTEGER NOT NULL,
+  updated_at        INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS team_members (
+  team_id     TEXT NOT NULL,
+  worker_id   TEXT NOT NULL,
+  role_in_team TEXT,
+  priority    INTEGER NOT NULL DEFAULT 0,
+  joined_at   INTEGER NOT NULL,
+  PRIMARY KEY (team_id, worker_id),
+  CONSTRAINT fk_tm_team   FOREIGN KEY(team_id)  REFERENCES teams(id)   ON DELETE CASCADE,
+  CONSTRAINT fk_tm_worker FOREIGN KEY(worker_id) REFERENCES workers(id) ON DELETE RESTRICT
+);
+
+CREATE INDEX IF NOT EXISTS idx_tm_team   ON team_members(team_id);
+CREATE INDEX IF NOT EXISTS idx_tm_worker ON team_members(worker_id);
+

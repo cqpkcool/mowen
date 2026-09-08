@@ -21,6 +21,8 @@ type Factory struct {
 	Cycles        services.IReviewCycleDao
 	Verdicts      services.IReviewVerdictDao
 	Artifacts     services.IReviewArtifactDao
+	Teams         services.ITeamDao
+	TeamMembers   services.ITeamMemberDao
 }
 
 // NewFactory 打开数据库并装配全部 DAO，确保内置种子（角色预设 / 模型配置）已初始化。
@@ -40,6 +42,8 @@ func NewFactory(dbPath string) (*Factory, error) {
 		Cycles:        impl.NewReviewCycleDao(store),
 		Verdicts:      impl.NewReviewVerdictDao(store),
 		Artifacts:     impl.NewReviewArtifactDao(store),
+		Teams:         impl.NewTeamDao(store),
+		TeamMembers:   impl.NewTeamMemberDao(store),
 	}
 	// 幂等播种内置数据
 	f.RolePresets.EnsureBuiltIns()

@@ -157,6 +157,17 @@ var RouteTable = []RouteDef{
 	{"POST", "/api/ai/role-presets/:id/delete", "role_preset"},
 	{"DELETE", "/api/ai/role-presets/:id", "role_preset"},
 
+	// ───────────────────────── team：团队 CRUD + 成员管理（Phase 1）
+	{"GET", "/api/ai/teams", "team"},
+	{"POST", "/api/ai/teams", "team"},
+	{"GET", "/api/ai/teams/:id", "team"},
+	{"PUT", "/api/ai/teams/:id", "team"},
+	{"DELETE", "/api/ai/teams/:id", "team"},
+	{"GET", "/api/ai/teams/:id/members", "team"},
+	{"POST", "/api/ai/teams/:id/members", "team"},
+	{"DELETE", "/api/ai/teams/:id/members/:workerId", "team"},
+	{"PUT", "/api/ai/teams/:id/manager", "team"},
+
 	// ───────────────────────── mcp：扩展（条件注册，tool 注册表非空时）
 	{"GET", "/api/mcp/servers", "mcp"},
 	{"GET", "/api/mcp/tools", "mcp"},

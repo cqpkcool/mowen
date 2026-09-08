@@ -5017,3 +5017,49 @@ input[type="number"] { -moz-appearance: textfield; }
   border: 1px solid rgba(80,140,210,.35); border-radius: 12px; user-select: none;
 }
 .al-run-chip:hover { background: rgba(80,140,210,.22); color: #BcdAFF; }
+
+/* ============================================================ 团队管理面板（复用 .ct- 骨架） */
+#teamModal [hidden] { display: none !important; }
+#teamEditorModal, #teamMemberModal { z-index: 10010; }
+#teamModal .team-list { display: flex; flex-direction: column; gap: 4px; }
+#teamModal .team-card {
+  padding: 10px 12px; border-radius: 6px; cursor: pointer;
+  display: grid; grid-template-columns: 1fr auto; grid-template-areas: "name count" "desc desc";
+  gap: 3px 8px; border: 1px solid transparent; border-left: 3px solid transparent;
+  transition: background .12s, border-color .12s;
+}
+#teamModal .team-card:hover { background: rgba(255,255,255,.06); }
+#teamModal .team-card.active {
+  background: rgba(74,134,232,.18); border-color: var(--accent, #4A86E8);
+  border-left-color: var(--accent, #4A86E8); box-shadow: inset 3px 0 0 var(--accent, #4A86E8);
+}
+#teamModal .team-card .team-card-name { grid-area: name; font-size: 13px; font-weight: 600; color: var(--text-strong, #fff); word-break: break-all; }
+#teamModal .team-card .team-card-count { grid-area: count; font-size: 10px; padding: 1px 6px; border-radius: 999px; background: rgba(80,135,60,.18); color: var(--success, #6a8759); align-self: center; }
+#teamModal .team-card .team-card-desc { grid-area: desc; font-size: 11px; color: var(--text-dim, #808080); line-height: 1.4; max-height: 2.8em; overflow: hidden; }
+#teamModal .team-empty { padding: 16px; font-size: 13px; color: var(--text-dim, #808080); text-align: center; }
+
+#teamModal .team-detail { display: flex; flex-direction: column; gap: 16px; max-width: 760px; width: 100%; margin: 0 auto; }
+#teamModal .team-detail-head { display: flex; flex-direction: column; gap: 6px; }
+#teamModal .team-name { margin: 0; font-size: 18px; font-weight: 700; color: var(--text-strong, #fff); word-break: break-all; }
+#teamModal .team-desc { font-size: 13px; color: var(--text, #a9b7c6); line-height: 1.6; }
+#teamModal .team-meta { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border, #313335); border-radius: 8px; padding: 12px 14px; background: var(--bg, #2b2b2b); }
+#teamModal .team-meta-row { display: flex; gap: 12px; font-size: 13px; }
+#teamModal .team-meta-k { flex-shrink: 0; width: 76px; color: var(--text-dim, #808080); }
+#teamModal .team-meta-v { color: var(--text, #a9b7c6); white-space: pre-wrap; word-break: break-all; }
+#teamModal .team-actions-row { display: flex; gap: 10px; }
+#teamModal .team-members-head { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border, #313335); padding-bottom: 8px; }
+#teamModal .team-members-title { font-size: 14px; font-weight: 600; color: var(--text-strong, #fff); }
+#teamModal .team-members { display: flex; flex-direction: column; gap: 6px; }
+#teamModal .team-member {
+  display: grid; grid-template-columns: 1fr auto auto auto; gap: 10px; align-items: center;
+  padding: 9px 12px; border: 1px solid var(--border, #313335); border-radius: 6px; background: var(--bg, #2b2b2b);
+}
+#teamModal .team-member .tm-name { font-size: 13px; font-weight: 600; color: var(--text-strong, #fff); }
+#teamModal .team-member .tm-role { font-size: 11px; color: var(--accent, #4A86E8); }
+#teamModal .team-member .tm-prio { font-size: 11px; color: var(--text-dim, #808080); }
+#teamModal .team-member .tm-remove { cursor: pointer; color: var(--text-dim, #808080); border: none; background: transparent; font-size: 14px; padding: 2px 6px; border-radius: 4px; }
+#teamModal .team-member .tm-remove:hover { color: var(--red, #f47b7b); background: rgba(255,255,255,.06); }
+#teamModal .team-members-empty { font-size: 12px; color: var(--text-dim, #808080); padding: 8px 2px; }
+#teamModal .modal-btn.sm { padding: 4px 12px; font-size: 12px; }
+#teamModal .modal-btn-danger { background: rgba(244,123,123,.12); color: var(--red, #f47b7b); border-color: rgba(244,123,123,.35); }
+#teamModal .modal-btn-danger:hover { background: rgba(244,123,123,.2); color: var(--red, #f47b7b); }

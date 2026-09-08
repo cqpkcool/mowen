@@ -116,6 +116,8 @@ func Build(config cfg.ConfigService, dbPath string, port int) (*Assembly, error)
 		Cycles:        factory.Cycles,
 		Verdicts:      factory.Verdicts,
 		Artifacts:     factory.Artifacts,
+		Teams:        factory.Teams,
+		TeamMembers:  factory.TeamMembers,
 		// 评审员独立存储 DAO 与调度服务（委员会面板 + worker 完成钩子串行评审）。
 		Reviewers:         revDao,
 		ReviewerRuns:      revRunDao,

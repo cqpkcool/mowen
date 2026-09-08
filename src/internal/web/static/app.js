@@ -5888,6 +5888,7 @@
     $('#tsMenuModelTable').addEventListener('click', openModelTableModal);
     $('#tsMenuBasicInfo').addEventListener('click', openGlobalConfigModal);
     $('#tsMenuFullScreenTest').addEventListener('click', openCapabilityTestModal);
+    $('#tsMenuTeams').addEventListener('click', openTeamModal);
     // 弹窗内左侧分类导航：点击切换右侧面板（worker 弹窗已改为标题栏折叠，无需此绑定）
     document.querySelectorAll('#biSidebar .wm-cat-item').forEach(function (it) {
       it.addEventListener('click', function () { switchGlobalCat(it.getAttribute('data-cat')); });
@@ -6581,6 +6582,7 @@
     initTestRunModal();
     initReviewHistoryModal();
     initCapabilityTestModal();
+    initTeamModal();
     ChatScroll.init();
 
     bindModals();
@@ -6650,6 +6652,265 @@
     document.addEventListener('keydown', function (e) {
       if (!m.classList.contains('active')) return;
       if (e.key === 'Escape') { e.preventDefault(); closeCapabilityTestModal(); }
+    });
+  }
+
+  // ---------------------------------------------------------- 团队管理（Phase 1：团队 CRUD + 成员管理）
+  // 移植自 mowen-chatroom 的「团队」概念；mowen-go 的 worker（员工）即其 AIEmployee，
+  // 故 team_members 直接引用 workers 表中的 worker。前端复用 .ct- 侧栏骨架。
+  var teamListData = [];     // 全部团队（Summary）
+  var selectedTeamId = null; // 当前选中的团队 id
+  var workerCache = [];      // 员工列表缓存（id/name），供 manager 与成员下拉使用
+
+  function openTeamModal() {
+    closeTsMenu();
+    $('#teamModal').classList.add('active');
+    loadWorkersForSelect().then(loadTeams).catch(loadTeams);
+  }
+  function closeTeamModal() { $('#teamModal').classList.remove('active'); }
+
+  function loadWorkersForSelect() {
+    return api('GET', '/api/ai/workers').then(function (list) {
+      workerCache = (list || []);
+    }).catch(function () { workerCache = []; });
+  }
+  function workerName(id) {
+    for (var i = 0; i < workerCache.length; i++) if (workerCache[i].id === id) return workerCache[i].name;
+    return id || '（未设置）';
+  }
+
+  function loadTeams() {
+    api('GET', '/api/ai/teams').then(function (list) {
+      teamListData = (list || []);
+      renderTeamList(teamListData);
+      if (selectedTeamId) {
+        var still = teamListData.some(function (t) { return t.id === selectedTeamId; });
+        if (still) selectTeam(selectedTeamId); else { selectedTeamId = null; showTeamEmpty(); }
+      }
+    }).catch(function (e) {
+      $('#teamEmpty').hidden = false;
+      $('#teamEmpty').textContent = '加载失败：' + ((e && e.message) ? e.message : '请求错误');
+      $('#teamList').innerHTML = '';
+    });
+  }
+
+  function renderTeamList(list) {
+    var box = $('#teamList');
+    box.innerHTML = '';
+    var q = ($('#teamSearch').value || '').trim().toLowerCase();
+    var filtered = list.filter(function (t) {
+      if (!q) return true;
+      return (t.name || '').toLowerCase().indexOf(q) >= 0 || (t.description || '').toLowerCase().indexOf(q) >= 0;
+    });
+    $('#teamEmpty').hidden = filtered.length > 0;
+    if (!filtered.length) return;
+    filtered.forEach(function (t) {
+      var card = document.createElement('div');
+      card.className = 'team-card' + (t.id === selectedTeamId ? ' active' : '');
+      card.setAttribute('data-id', t.id);
+      card.innerHTML =
+        '<span class="team-card-name">' + esc(t.name) + '</span>' +
+        '<span class="team-card-count"></span>' +
+        '<span class="team-card-desc">' + esc(t.description || '') + '</span>';
+      card.addEventListener('click', function () { selectTeam(t.id); });
+      box.appendChild(card);
+    });
+    refreshTeamMemberCounts();
+  }
+
+  // 每个团队卡片右上角的成员数需要一次 members 计数；为减少请求，仅在列表渲染后并发拉取。
+  function refreshTeamMemberCounts() {
+    var cards = $('#teamList').querySelectorAll('.team-card');
+    cards.forEach(function (card) {
+      var id = card.getAttribute('data-id');
+      api('GET', '/api/ai/teams/' + encodeURIComponent(id) + '/members').then(function (ms) {
+        var n = (ms || []).length;
+        var c = card.querySelector('.team-card-count');
+        if (c) c.textContent = n + ' 成员';
+      }).catch(function () { /* 静默 */ });
+    });
+  }
+
+  function showTeamEmpty() {
+    $('#teamDetail').hidden = true;
+    $('#teamDetailEmpty').hidden = false;
+  }
+
+  function selectTeam(id) {
+    selectedTeamId = id;
+    $('#teamList').querySelectorAll('.team-card').forEach(function (c) {
+      c.classList.toggle('active', c.getAttribute('data-id') === id);
+    });
+    api('GET', '/api/ai/teams/' + encodeURIComponent(id)).then(function (team) {
+      return api('GET', '/api/ai/teams/' + encodeURIComponent(id) + '/members').then(function (members) {
+        renderTeamDetail(team, members || []);
+      });
+    }).catch(function (e) {
+      toast('加载团队详情失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
+    });
+  }
+
+  function renderTeamDetail(team, members) {
+    $('#teamDetailEmpty').hidden = true;
+    $('#teamDetail').hidden = false;
+    setText('#teamName', team.name || '');
+    setText('#teamDesc', team.description || '（无描述）');
+    setText('#teamSystemPrompt', team.systemPrompt || '（无）');
+    setText('#teamManager', team.managerWorkerId ? workerName(team.managerWorkerId) : '（未设置）');
+    setText('#teamMemberCount', String(members.length));
+
+    var mb = $('#teamMembers');
+    mb.innerHTML = '';
+    if (!members.length) {
+      var empty = document.createElement('div');
+      empty.className = 'team-members-empty';
+      empty.textContent = '还没有成员，点「+ 添加成员」把员工加入团队。';
+      mb.appendChild(empty);
+      return;
+    }
+    members.forEach(function (m) {
+      var row = document.createElement('div');
+      row.className = 'team-member';
+      var name = m.workerName || workerName(m.workerId);
+      row.innerHTML =
+        '<span class="tm-name">' + esc(name) + '</span>' +
+        '<span class="tm-role">' + esc(m.roleInTeam || '') + '</span>' +
+        '<span class="tm-prio">优先级 ' + esc(String(m.priority)) + '</span>' +
+        '<button class="tm-remove" title="移除成员">✕</button>';
+      row.querySelector('.tm-remove').addEventListener('click', function () { removeMember(team.id, m.workerId); });
+      mb.appendChild(row);
+    });
+  }
+
+  // ---- 新建 / 编辑团队 ----
+  function openTeamEditor(existing) {
+    $('#teamEditorTitle').textContent = existing ? '编辑团队' : '新建团队';
+    $('#teamNameInput').value = existing ? (existing.name || '') : '';
+    $('#teamDescInput').value = existing ? (existing.description || '') : '';
+    $('#teamSystemPromptInput').value = existing ? (existing.systemPrompt || '') : '';
+    var sel = $('#teamManagerInput');
+    sel.innerHTML = '<option value="">（不指定）</option>';
+    workerCache.forEach(function (w) {
+      var o = document.createElement('option');
+      o.value = w.id; o.textContent = w.name;
+      if (existing && existing.managerWorkerId === w.id) o.selected = true;
+      sel.appendChild(o);
+    });
+    $('#teamEditorModal').hidden = false;
+  }
+
+  function saveTeam() {
+    var name = ($('#teamNameInput').value || '').trim();
+    if (!name) { toast('团队名称不能为空', 'error'); return; }
+    var payload = {
+      name: name,
+      description: ($('#teamDescInput').value || '').trim(),
+      systemPrompt: $('#teamSystemPromptInput').value || '',
+      managerWorkerId: $('#teamManagerInput').value || ''
+    };
+    var existing = teamListData.filter(function (t) { return t.id === selectedTeamId; })[0];
+    var p = existing ? api('PUT', '/api/ai/teams/' + encodeURIComponent(existing.id), payload)
+                     : api('POST', '/api/ai/teams', payload);
+    p.then(function (team) {
+      $('#teamEditorModal').hidden = true;
+      toast(existing ? '团队已更新' : '团队已创建', 'ok');
+      loadTeams();
+      if (team && team.id) selectTeam(team.id);
+    }).catch(function (e) {
+      toast('保存失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
+    });
+  }
+
+  function deleteTeam(id) {
+    confirmDialog('确定删除该团队？成员关系将一并清理（员工本身不会被删除）。').then(function (ok) {
+      if (!ok) return;
+      api('DELETE', '/api/ai/teams/' + encodeURIComponent(id)).then(function () {
+        if (selectedTeamId === id) { selectedTeamId = null; showTeamEmpty(); }
+        toast('团队已删除', 'ok');
+        loadTeams();
+      }).catch(function (e) {
+        toast('删除失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
+      });
+    });
+  }
+
+  // ---- 添加成员 ----
+  function openAddMember() {
+    if (!selectedTeamId) { toast('请先选择一个团队', 'error'); return; }
+    api('GET', '/api/ai/teams/' + encodeURIComponent(selectedTeamId) + '/members').then(function (ms) {
+      var inTeam = {};
+      (ms || []).forEach(function (m) { inTeam[m.workerId] = true; });
+      var sel = $('#tmWorkerInput');
+      sel.innerHTML = '';
+      var avail = workerCache.filter(function (w) { return !inTeam[w.id]; });
+      if (!avail.length) {
+        var o = document.createElement('option'); o.value = ''; o.textContent = '（无可用员工）'; sel.appendChild(o);
+      }
+      avail.forEach(function (w) {
+        var o = document.createElement('option'); o.value = w.id; o.textContent = w.name; sel.appendChild(o);
+      });
+      $('#tmRoleInput').value = '';
+      $('#tmPriorityInput').value = '0';
+      $('#teamMemberModal').hidden = false;
+    }).catch(function (e) {
+      toast('加载成员失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
+    });
+  }
+
+  function saveMember() {
+    var wid = $('#tmWorkerInput').value;
+    if (!wid) { toast('请选择员工', 'error'); return; }
+    var payload = {
+      workerId: wid,
+      roleInTeam: ($('#tmRoleInput').value || '').trim(),
+      priority: parseInt($('#tmPriorityInput').value || '0', 10) || 0
+    };
+    api('POST', '/api/ai/teams/' + encodeURIComponent(selectedTeamId) + '/members', payload).then(function () {
+      $('#teamMemberModal').hidden = true;
+      toast('成员已添加', 'ok');
+      selectTeam(selectedTeamId);
+    }).catch(function (e) {
+      toast('添加失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
+    });
+  }
+
+  function removeMember(teamId, workerId) {
+    api('DELETE', '/api/ai/teams/' + encodeURIComponent(teamId) + '/members/' + encodeURIComponent(workerId)).then(function () {
+      toast('成员已移除', 'ok');
+      selectTeam(teamId);
+    }).catch(function (e) {
+      toast('移除失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
+    });
+  }
+
+  function initTeamModal() {
+    var m = $('#teamModal');
+    if (!m) return;
+    m.addEventListener('click', function (e) {
+      if (e.target.id === 'teamModal') closeTeamModal();
+    });
+    $('#teamClose').addEventListener('click', closeTeamModal);
+    $('#teamNewBtn').addEventListener('click', function () { openTeamEditor(null); });
+    $('#teamEditBtn').addEventListener('click', function () {
+      var t = teamListData.filter(function (x) { return x.id === selectedTeamId; })[0];
+      if (t) openTeamEditor(t);
+    });
+    $('#teamDeleteBtn').addEventListener('click', function () { if (selectedTeamId) deleteTeam(selectedTeamId); });
+    $('#teamAddMemberBtn').addEventListener('click', openAddMember);
+    $('#teamSearch').addEventListener('input', function () { renderTeamList(teamListData); });
+    $('#teamSaveBtn').addEventListener('click', saveTeam);
+    $('#tmSaveBtn').addEventListener('click', saveMember);
+    // 编辑器 / 成员弹窗：data-close + 遮罩点击关闭
+    ['teamEditorModal', 'teamMemberModal'].forEach(function (mid) {
+      var mm = $('#' + mid);
+      if (!mm) return;
+      mm.addEventListener('click', function (e) {
+        if (e.target.id === mid || (e.target.hasAttribute && e.target.hasAttribute('data-close'))) mm.hidden = true;
+      });
+    });
+    document.addEventListener('keydown', function (e) {
+      if (!m.classList.contains('active')) return;
+      if (e.key === 'Escape') { e.preventDefault(); closeTeamModal(); }
     });
   }
 
@@ -6796,7 +7057,7 @@
     var bodies = list ? list.querySelectorAll('.cap-group-body') : [];
     var collapsedCount = list ? list.querySelectorAll('.cap-group-body-collapsed').length : 0;
     var allExpanded = bodies.length > 0 && collapsedCount === 0;
-    btn.textContent = allExpanded ? '全部折叠' : '全部展开';
+    btn.textContent = allExpanded ? '全部收缩' : '全部展开';
   }
 
   function bindCapabilityBar() {
@@ -6818,7 +7079,7 @@
         if (!list) return;
         var anyCollapsed = list.querySelectorAll('.cap-group-body-collapsed').length > 0;
         var expand = anyCollapsed;
-        expandAllBtn.textContent = expand ? '全部折叠' : '全部展开';
+        expandAllBtn.textContent = expand ? '全部收缩' : '全部展开';
         list.querySelectorAll('.cap-group-body').forEach(function (b) {
           if (expand) b.classList.remove('cap-group-body-collapsed');
           else b.classList.add('cap-group-body-collapsed');
@@ -7869,7 +8130,7 @@
     items.forEach(function (it) { c.appendChild(buildCapItem(it, state, key)); });
   }
 
-  /** 同步"全部展开/折叠"按钮文案：当且仅当所有分组都已展开时显示"全部折叠"，否则"全部展开"。 */
+  /** 同步"全部展开/收缩"按钮文案：当且仅当所有分组都已展开时显示"全部收缩"，否则"全部展开"。 */
   function syncExpandAllBtn(c) {
     if (!c) return;
     var bar = c.previousElementSibling;
@@ -7878,7 +8139,7 @@
     var bodies = c.querySelectorAll('.cap-group-body');
     var collapsedCount = c.querySelectorAll('.cap-group-body-collapsed').length;
     var allExpanded = bodies.length > 0 && collapsedCount === 0;
-    btn.textContent = allExpanded ? '全部折叠' : '全部展开';
+    btn.textContent = allExpanded ? '全部收缩' : '全部展开';
   }
 
   /** 渲染"工具"面板：按 group 折叠 + 顶部搜索 + 全部展开按钮。
@@ -7972,9 +8233,9 @@
       expandAllBtn.addEventListener('click', function () {
         var bodies = c.querySelectorAll('.cap-group-body');
         var anyCollapsed = bodies.length > 0 && c.querySelectorAll('.cap-group-body-collapsed').length > 0;
-        // 语义：还有折叠的 → 展开全部；已全部展开 → 折叠全部。按钮文字随动作切换，绝不反转。
+        // 语义：还有折叠的 → 展开全部；已全部展开 → 收缩全部。按钮文字随动作切换，绝不反转。
         var expand = anyCollapsed;
-        expandAllBtn.textContent = expand ? '全部折叠' : '全部展开';
+        expandAllBtn.textContent = expand ? '全部收缩' : '全部展开';
         c.querySelectorAll('.cap-group-body').forEach(function (b) {
           if (expand) b.classList.remove('cap-group-body-collapsed');
           else b.classList.add('cap-group-body-collapsed');

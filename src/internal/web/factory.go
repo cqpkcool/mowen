@@ -85,6 +85,10 @@ type Deps struct {
 	Verdicts daosvc.IReviewVerdictDao
 	// Artifacts 评审产物（员工最后一轮输出快照）DAO。
 	Artifacts daosvc.IReviewArtifactDao
+	// Teams 团队 DAO（/api/ai/teams 系列路由）。
+	Teams daosvc.ITeamDao
+	// TeamMembers 团队成员（worker）关系 DAO。
+	TeamMembers daosvc.ITeamMemberDao
 	// Reviewers 评审员本体 DAO（深抽：独立包 src/internal/reviewer，委员会面板用）。
 	Reviewers revdao.ReviewerDao
 	// ReviewerRuns 评审跑次 DAO（委员会「历史」面板用）。
@@ -160,6 +164,11 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	// RolePresetHandler: 角色预设 CRUD API
 	if d.RolePresets != nil {
 		handler.NewRolePresetHandler(d.RolePresets, workerHandler).Register(router)
+	}
+
+	// TeamHandler: 团队 CRUD + 成员管理（Phase 1；团队编排/manager 派发留待 Phase 2）。
+	if d.Teams != nil && d.TeamMembers != nil {
+		handler.NewTeamHandler(d.Teams, d.TeamMembers, d.Workers).Register(router)
 	}
 
 	// ReviewHandler: 评审委员会 API（CRUD + 委员会监控 + 手动触发）。

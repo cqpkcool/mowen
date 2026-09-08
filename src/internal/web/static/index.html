@@ -73,6 +73,10 @@
         <svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5h3M3 1.5v3M13 1.5h-3M13 1.5v3M3 14.5h3M3 14.5v-3M13 14.5h-3M13 14.5v-3"/></svg>
         <span>工具</span>
       </div>
+      <div class="ctx-item" id="tsMenuTeams" title="团队管理：创建团队、添加成员（员工）、设置 manager">
+        <svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="5.5" r="2.2"/><circle cx="11" cy="6.5" r="1.7"/><path d="M2 13c0-1.8 1.6-3 3.5-3S9 11.2 9 13"/><path d="M9.5 13c0-1.4 1.1-2.4 2.5-2.4S14.5 11.6 14.5 13"/></svg>
+        <span>团队</span>
+      </div>
     </div>
   </nav>
 
@@ -870,6 +874,87 @@
           <div class="ct-result-meta" id="ctResultMeta"></div>
         </div>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- ========================= 弹窗：团队管理 ========================= -->
+<div class="fullscreen-modal" id="teamModal">
+  <div class="modal-header">
+    <div class="header-left">
+      <span class="fm-title">团队</span>
+      <span class="fm-sub" id="teamSub">创建团队、添加成员（员工）、设置 manager，复用员工能力编排协作</span>
+    </div>
+    <div class="header-actions">
+      <button class="modal-btn modal-btn-primary" id="teamNewBtn" type="button">+ 新建团队</button>
+      <span class="close-btn" id="teamClose" title="关闭">✕</span>
+    </div>
+  </div>
+  <div class="modal-body ct-layout active">
+    <!-- 左侧：团队列表 -->
+    <div class="ct-sidebar team-sidebar">
+      <div class="ct-tools-bar">
+        <input type="text" class="ct-tools-search" id="teamSearch" placeholder="搜索团队…">
+      </div>
+      <div class="ct-list team-list" id="teamList"></div>
+      <div class="empty team-empty" id="teamEmpty" hidden>还没有团队，点「+ 新建团队」创建一个。</div>
+    </div>
+    <!-- 右侧：团队详情 -->
+    <div class="ct-panel team-panel">
+      <div class="ct-empty" id="teamDetailEmpty">从左侧选择一个团队查看详情</div>
+      <div class="team-detail" id="teamDetail" hidden>
+        <div class="team-detail-head">
+          <h3 class="team-name" id="teamName"></h3>
+          <div class="team-desc" id="teamDesc"></div>
+        </div>
+        <div class="team-meta">
+          <div class="team-meta-row"><span class="team-meta-k">系统提示</span><span class="team-meta-v" id="teamSystemPrompt"></span></div>
+          <div class="team-meta-row"><span class="team-meta-k">Manager</span><span class="team-meta-v" id="teamManager"></span></div>
+          <div class="team-meta-row"><span class="team-meta-k">成员数</span><span class="team-meta-v" id="teamMemberCount"></span></div>
+        </div>
+        <div class="team-actions-row">
+          <button class="modal-btn modal-btn-ghost" id="teamEditBtn" type="button">编辑</button>
+          <button class="modal-btn modal-btn-danger" id="teamDeleteBtn" type="button">删除</button>
+        </div>
+        <div class="team-members-head">
+          <span class="team-members-title">成员</span>
+          <button class="modal-btn modal-btn-primary sm" id="teamAddMemberBtn" type="button">+ 添加成员</button>
+        </div>
+        <div class="team-members" id="teamMembers"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗：新建/编辑团队 -->
+<div class="modal" id="teamEditorModal" hidden>
+  <div class="modal-box">
+    <div class="modal-head"><span id="teamEditorTitle">新建团队</span><button class="x" data-close>×</button></div>
+    <div class="modal-body">
+      <label class="field"><span>名称 *</span><input id="teamNameInput" type="text" maxlength="120" placeholder="团队名称"></label>
+      <label class="field"><span>描述</span><input id="teamDescInput" type="text" maxlength="400" placeholder="一句话说明团队用途"></label>
+      <label class="field"><span>系统提示</span><textarea id="teamSystemPromptInput" rows="4" placeholder="团队共享的系统提示（可选）"></textarea></label>
+      <label class="field"><span>Manager（员工）</span><select id="teamManagerInput"></select></label>
+    </div>
+    <div class="modal-foot">
+      <button class="modal-btn modal-btn-ghost" data-close type="button">取消</button>
+      <button class="modal-btn modal-btn-primary" id="teamSaveBtn" type="button">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗：添加成员 -->
+<div class="modal" id="teamMemberModal" hidden>
+  <div class="modal-box">
+    <div class="modal-head"><span>添加成员</span><button class="x" data-close>×</button></div>
+    <div class="modal-body">
+      <label class="field"><span>员工 *</span><select id="tmWorkerInput"></select></label>
+      <label class="field"><span>团队内角色</span><input id="tmRoleInput" type="text" maxlength="120" placeholder="如 lead / dev / reviewer"></label>
+      <label class="field"><span>优先级</span><input id="tmPriorityInput" type="number" value="0" min="0"></label>
+    </div>
+    <div class="modal-foot">
+      <button class="modal-btn modal-btn-ghost" data-close type="button">取消</button>
+      <button class="modal-btn modal-btn-primary" id="tmSaveBtn" type="button">添加</button>
     </div>
   </div>
 </div>
