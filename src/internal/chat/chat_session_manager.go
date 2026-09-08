@@ -381,6 +381,10 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 		} else {
 			m.owner.Tasks().MarkDone(task.ID)
 		}
+		// 终态即标记 finalized：保证热重连重放（SubscribeAndReplayFrom）跳过本任务已落库事件，
+		// 避免主任务助手气泡在评审子任务仍生产时被重复流式（P1-1 修 R-1）。
+		// 覆盖 agent 未显式下发 DONE（走兜底说明分支）导致 adapter.OnEvent 未标记 finalized 的路径。
+		m.bus.MarkTaskFinalized(workerID, sid, task.ID)
 		m.emit(common.WebEvent{Type: common.EventSessionTasks, WorkerID: workerID, SessionID: sid})
 		if !done {
 			// 兜底：agent 未显式下发 DONE 时，由这里按任务来源 hold 一个完成信号。

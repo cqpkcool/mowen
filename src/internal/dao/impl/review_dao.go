@@ -161,6 +161,21 @@ func (d *ReviewCycleDao) ListByWorker(workerID string) ([]*services.ReviewCycle,
 	return out, nil
 }
 
+// HasActiveCycle 该员工是否有进行中的评审周期（reviewing/revising 视为活跃）。
+// 单聚合 COUNT 查询；status 终态集合固定，IN 列表安全。
+func (d *ReviewCycleDao) HasActiveCycle(workerID string) (bool, error) {
+	var n int
+	err := d.ds.Exec(func(db *sql.DB) error {
+		return db.QueryRow(
+			"SELECT COUNT(1) FROM studio_review_cycles WHERE worker_id=? AND status IN ('reviewing','revising')",
+			workerID).Scan(&n)
+	})
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // DeleteByID 级联删除：先删裁决与产物，再删周期本身。
 func (d *ReviewCycleDao) DeleteByID(id string) error {
 	return d.ds.Exec(func(db *sql.DB) error {

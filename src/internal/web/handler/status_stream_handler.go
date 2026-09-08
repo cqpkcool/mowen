@@ -266,6 +266,14 @@ func (h *StatusStreamHandler) pushSnapshotWith(sse *services.Sse, wid string, li
 				reviewing = active
 			}
 		}
+		// 评审同步跑完时 reviewer_runs 仅有瞬时 running 行（创建与置 done 在同一次调用内原子完成），
+		// 状态流在「运行中」窗口内收不到 reviewing=true；改看评审周期态（reviewing/revising）兜底，
+		// 使「审核中…」在评审活跃期稳定出现（chatstatus_review_cycle S2）。
+		if !reviewing && h.owner.cycles != nil {
+			if active, err := h.owner.cycles.HasActiveCycle(w.ID); err == nil && active {
+				reviewing = true
+			}
+		}
 		o.Put("reviewing", reviewing)
 		o.Put("running", len(run))
 		o.Put("pending", len(pend))

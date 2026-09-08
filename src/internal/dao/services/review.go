@@ -122,6 +122,9 @@ type IReviewCycleDao interface {
 	ListStale(cutoffMs int64, statuses ...string) ([]*ReviewCycle, error)
 	// ListByWorker 列出某员工全部周期（按 created_at 倒序）。
 	ListByWorker(workerID string) ([]*ReviewCycle, error)
+	// HasActiveCycle 该员工是否存在「进行中」的评审周期（reviewing/revising 视为活跃），
+	// 用于全局状态流把「busy」细分为「审核中」（评审同步跑完时 reviewer_runs 瞬时无活跃行，需看周期态）。
+	HasActiveCycle(workerID string) (bool, error)
 	// DeleteByID 级联删除：先删 studio_review_verdicts / studio_review_artifacts，再删周期本身。
 	DeleteByID(id string) error
 	// DeleteRound 精准删某 round 的裁决；剩余裁决若为空则级联删 cycle，否则把 cycle.round 回退到 MAX(verdict.round)。

@@ -16,8 +16,8 @@
  *   I6  正向证据：员工侧确实收到了 reviewer 发起的续改任务（source='reviewer'）
  *       —— 排除「压根没把反馈发回员工，所以当然不泄露」的假通过
  *
- * 【架构迁移 2026-08-31】评审员直接挂员工，不再建工作室；评审由 agent loop 自动拉起。
- *   studio_id 仍需反查：studio_id IN (SELECT id FROM studios WHERE executor_worker_id=?)
+ * 【架构迁移 2026-08-31】评审员直接挂员工（worker_id 归属），不再建工作室（studios 表已删）；
+ *   评审由 agent loop 自动拉起。reviewer_runs.worker_id 在建 run 时由业务写入，直接按它归属。
  *
  * 前置：
  *   1) 假模型端点（默认 18991）已运行，且按 model 给剧本：
@@ -157,7 +157,7 @@ const hits = (text) => LEAK_MARKS.filter((m) => String(text || '').includes(m));
   // --- 反向证据：评审真的跑了（否则「不泄露」是空断言）---
   const revMsgs = sql(
     "SELECT m.content FROM reviewer_messages m JOIN reviewer_runs rr ON m.run_id=rr.id " +
-    "WHERE rr.studio_id IN (SELECT id FROM studios WHERE executor_worker_id='" + w.id + "')"
+    "WHERE rr.worker_id = '" + w.id + "'"
   );
   const withVerdict = revMsgs.filter((x) => String(x.content || '').includes('VERDICT:')).length;
   R('I5', '反向证据：评审确实执行（reviewer_messages 含 VERDICT 的消息 > 0）',

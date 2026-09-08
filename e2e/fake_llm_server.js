@@ -363,11 +363,11 @@ const server = http.createServer((req, res) => {
       script = (process.env['REVIEW_SCRIPT_' + model]) || process.env.REVIEW_SCRIPT || 'FP';
     } else if (isReflectGen || isReflectSmart) {
       key = isReflectGen ? 'reflect-gen' : 'reflect-smart';
-      calls[key] = (calls[key] || 0) + 1;
+      calls[key] = (calls[key] || 0) + 1; n = calls[key];
     } else if (isReflectionCall(payload)) {
-      key = 'reflect-call'; calls[key] = (calls[key] || 0) + 1;
+      key = 'reflect-call'; calls[key] = (calls[key] || 0) + 1; n = calls[key];
     } else {
-      key = 'worker'; calls[key] = (calls[key] || 0) + 1;
+      key = 'worker'; calls[key] = (calls[key] || 0) + 1; n = calls[key];
     }
     log.push({ ts: Date.now(), model, n, stream: !!payload.stream, hasTools: Array.isArray(payload.tools) && payload.tools.length > 0, refl: isReflectGen ? 'gen' : isReflectSmart ? 'smart' : '' });
 

@@ -13,6 +13,7 @@ NODE_BIN="${NODE_BIN:-C:/Users/alen/.workbuddy/binaries/node/versions/22.22.2-2/
 NODE_PATH="${NODE_PATH:-C:/Users/alen/.workbuddy/binaries/node/workspace/node_modules}"
 export NODE_PATH
 SERVER_BIN="${SERVER_BIN:-mowen-go-test.exe}"
+export SERVER_BIN
 
 # 所有 SELF-START 套件（不含外部依赖的 merge_suite）
 SELF_SUITES=(

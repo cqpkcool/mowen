@@ -144,13 +144,13 @@ function isBlocked(names) {
 
 /**
  * 该员工的全部评审跑次（按开始时间升序）。
- * 工作室由服务在首次评审时按 executor_worker_id 自动 ensure，故这里用子查询反查 studio。
+ * 评审直接按 worker_id 归属（无工作室容器，studios 表已删），故直接按 worker_id 过滤。
  */
 function fetchRuns(workerId) {
   return sql(
     "SELECT rr.round AS round, rr.started_at AS started_at, COALESCE(rv.name, rr.reviewer_id) AS reviewer " +
     "FROM reviewer_runs rr LEFT JOIN reviewers rv ON rv.id = rr.reviewer_id " +
-    "WHERE rr.studio_id IN (SELECT id FROM studios WHERE executor_worker_id='" + workerId + "') " +
+    "WHERE rr.worker_id = '" + workerId + "' " +
     "ORDER BY rr.started_at, rr.rowid"
   );
 }

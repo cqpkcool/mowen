@@ -18,7 +18,7 @@ PORT="${PORT:-18177}"
 NODE_BIN="${NODE_BIN:-C:/Users/alen/.workbuddy/binaries/node/versions/22.22.2-2/node.exe}"
 NODE_PATH="${NODE_PATH:-C:/Users/alen/.workbuddy/binaries/node/workspace/node_modules}"
 export NODE_PATH
-SERVER_BIN="${SERVER_BIN:-bin/server_real.exe}"
+SERVER_BIN="${SERVER_BIN:-mowen-go-test.exe}"
 ROOTDIR="${ROOTDIR:-D:/tmp/review_curtask_$(date +%y%m%d_%H%M%S)_$$}"
 # 【坑】不要用「固定目录 + rm -rf」清库：safe-delete 会拦截批量删除（>50 文件需按 turn 确认，
 # 且 genie-trash 在密集连跑套件时会 "Some operations were aborted" 直接 FAIL_CLOSED）。

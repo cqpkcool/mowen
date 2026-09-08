@@ -193,6 +193,11 @@ async function waitCycleApproved(page, wid, label) {
   } catch (e) { /* 未激活 */ }
   rec('C5b', '点击后全屏历史评审记录弹窗激活', modalActive, modalActive ? 'active' : '未激活');
 
+  // 内容异步渲染：modal 的 active 类在 openReviewHistoryModal 同步加上，但 #rhBody 的 .rh-item
+  // 要等 GET /review-history 返回并 renderReviewHistory 完成后才写入。断言前必须等内容真正就绪。
+  if (modalActive) {
+    try { await page.waitForSelector('#rhBody .rh-item', { timeout: 5000 }); } catch (e) { /* 超时则 itemCount=0，C6 失败会暴露 */ }
+  }
   const itemCount = await page.$$eval('#rhBody .rh-item', (els) => els.length).catch(() => 0);
   rec('C6', '全屏时间线轮次数 == 不同根任务数（全部历史都在）',
     itemCount === Object.keys(roots).length, '时间线轮次=' + itemCount + ' 根数=' + Object.keys(roots).length);

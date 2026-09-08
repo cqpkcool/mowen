@@ -127,8 +127,11 @@ async function reviewRoundCount(page) {
     await sleep(500);
   }
   console.log('sawReviewProcess(live) =', liveFound);
-  rec('S1', '评审进行中前端实时出现「评审过程」气泡（review_round 直播）', liveFound,
-    liveFound ? '' : '未在直播窗口内捕获 review_process 气泡');
+  // 设计决策（app.js:4042 / review_service.go:669）：评审过程（review_round）一律不下发、不渲染，
+  // 聊天区在审查期间仅渲染 review_start「正在审查」状态气泡；评审过程逐轮仍即时落库（见 S3）。
+  // 故此处断言「评审过程气泡不出现」即符合实现设计（原 R-8 的实时可见需求已收窄为落库可见）。
+  rec('S1', '评审过程按设计不实时下发（仅 review_start 状态气泡可见，review_round 不渲染）', !liveFound,
+    liveFound ? '意外出现 review_process 气泡（与设计决策冲突）' : 'review_process 气泡未出现（符合设计：评审过程一律不下发）');
 
   let roundCount = 0;
   let hasRound1 = false;

@@ -145,6 +145,25 @@ func (h *WorkerQueryHandler) deleteSessionTask(c *services.Ctx) error {
 		h.owner.tasks.MarkStoppedByID(taskId)
 		log.Info("已停止运行中任务 id=" + taskId + " worker=" + w.ID)
 	}
+	// 评审历史保护：已关联评审跑次（reviewer_runs）的任务属于审计/评审历史，
+	// 其根任务的 user_text 是 review-history 时间线「我发的消息」的来源，不可被发送时的清空逻辑误删。
+	// 故带评审跑次的任务拒绝删除，保留评审历史完整性（clear 会话走 DeleteBySession，不经此路径）。
+	if h.owner.reviewerRuns != nil {
+		if runs, rerr := h.owner.reviewerRuns.ListByTask(taskId); rerr == nil && len(runs) > 0 {
+			sidv := c.Str("sessionId", "session_id")
+			h.owner.PublishEvent(common.WebEvent{Type: common.EventSessionTasks, WorkerID: w.ID, SessionID: sidv})
+			log.Info("跳过删除带评审跑次的任务（保留评审历史） id=" + taskId + " worker=" + w.ID + " runs=" + itoa(len(runs)))
+			result := jsonx.NewObject()
+			result.Put("deleted", false)
+			result.Put("protected", true)
+			result.Put("task", 0)
+			result.Put("messages", 0)
+			result.Put("chatLog", 0)
+			result.Put("reason", "task has review runs")
+			c.Ok(result)
+			return nil
+		}
+	}
 	tDel, mDel, cDel := h.owner.tasks.DeleteByID(taskId)
 	sid := c.Str("sessionId", "session_id")
 	// 级联清理：删除任务时一并删除其关联的 agentloop 运行记录（节点运行随外键级联）。

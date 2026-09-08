@@ -132,7 +132,7 @@ async function selectWorker(page, name) {
     await sleep(1800);
     errNoteText = await page.evaluate(() => {
       const b = document.querySelector('#rrBody');
-      return b ? String(b.textContent || '').slice(0, 400) : '(no #rrBody)';
+      return b ? String(b.textContent || '') : '(no #rrBody)';
     });
   } else {
     errNoteText = '(no fail run item)';

@@ -147,7 +147,15 @@ function rec(id, name, ok, detail) {
   // 折叠态下 querySelectorAll 仍能取到 .task-row（元素在 DOM 里，只是不可见），
   // 断言会「通过」但其实验的是隐藏 DOM，且 #btnReloadPending 因 offsetParent 为 null 点不到。
   // 故断言前必须显式展开 pending 面板，并把「面板确实可见」本身做成断言 A0。
-  const pendingOpened = await clickWhenReady(page, '.dock-acc-header[data-toggle="pending"]');
+  // 展开待处理面板（幂等：仅当尚未展开时才点击，避免 onReset 在续连时强制展开 pending 后
+  // 一次多余点击把它又收起，导致 A0 的 visible=false）。
+  const pendingOpened = await page.evaluate(() => {
+    const sec = document.querySelector('.dock-acc-section[data-acc="pending"]');
+    const header = document.querySelector('.dock-acc-header[data-toggle="pending"]');
+    if (!header) return false;
+    if (sec && sec.classList.contains('collapsed')) { header.click(); }
+    return true;
+  });
   await sleep(400);
   const pendingVisible = await page.evaluate(() => {
     const ul = document.getElementById('sessionTaskList');
