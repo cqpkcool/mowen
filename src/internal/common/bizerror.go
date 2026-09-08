@@ -57,9 +57,9 @@ func ErrBadRequest(msg string) *BizError { return NewBizError(CodeBadRequest, ms
 // ErrEmptyMessage 消息内容为空。
 func ErrEmptyMessage() *BizError { return NewBizError(CodeEmptyMessage, "消息内容为空") }
 
-// ErrDuplicateName worker 名称重复。
+// ErrDuplicateName 名称重复（通用，不限于 worker）。
 func ErrDuplicateName(name string) *BizError {
-	return NewBizError(CodeDuplicateName, "worker 名称已存在: "+name)
+	return NewBizError(CodeDuplicateName, "名称已存在: "+name)
 }
 
 // ErrInUse worker 仍被外键引用。
