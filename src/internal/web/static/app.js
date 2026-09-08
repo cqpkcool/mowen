@@ -6618,34 +6618,10 @@
     closeTsMenu();
     $('#capabilityTestModal').classList.add('active');
     loadCapabilityTools();
-    requestFullscreen();
   }
 
   function closeCapabilityTestModal() {
     $('#capabilityTestModal').classList.remove('active');
-    exitFullscreen();
-  }
-
-  function requestFullscreen() {
-    var el = document.documentElement;
-    var fn = el.requestFullscreen || el.webkitRequestFullscreen || el.msRequestFullscreen;
-    if (fn) fn.call(el).catch(function () {});
-  }
-
-  function exitFullscreen() {
-    if (!isFullscreen()) return;
-    var d = document;
-    var fn = d.exitFullscreen || d.webkitExitFullscreen || d.msExitFullscreen;
-    if (fn) fn.call(d).catch(function () {});
-  }
-
-  function isFullscreen() {
-    return !!(document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement);
-  }
-
-  function onFullscreenChange() {
-    var m = $('#capabilityTestModal');
-    if (m && !isFullscreen() && m.classList.contains('active')) m.classList.remove('active');
   }
 
   function initCapabilityTestModal() {
@@ -6666,15 +6642,23 @@
       if (!m.classList.contains('active')) return;
       if (e.key === 'Escape') { e.preventDefault(); closeCapabilityTestModal(); }
     });
-    document.addEventListener('fullscreenchange', onFullscreenChange);
-    document.addEventListener('webkitfullscreenchange', onFullscreenChange);
   }
 
-  // 全屏能力自检：左侧侧边栏列出 工具/技能/MCP，点击某项在右侧弹出测试窗体
+  // 能力自检：左侧侧边栏按 group 折叠列出 工具/技能/MCP，点击某项在右侧弹出测试窗体
   // （功能描述 + 预填 demo 参数 + 测试按钮），点击测试经 /api/tools/execute 执行实际功能。
   var capTools = [];        // 全部工具（含 function / skill / mcp 三类）
   var capSelected = null;   // 当前选中 {name, group}
   var currentCapTab = 'tools';
+  var capCollapsedGroups = {}; // tab -> Set(group)
+
+  function capGroupLabel(g) {
+    var map = {
+      core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划',
+      worker: '管理', team: '团队', browser: 'browser', studio: 'studio',
+      skill: '技能', mcp: 'MCP', nuphus: 'nuphus', media: 'media'
+    };
+    return map[g] || g || '其他';
+  }
 
   function loadCapabilityTools() {
     capTools = [];
@@ -6710,6 +6694,7 @@
     if (m) m.querySelectorAll('.ct-tab').forEach(function (b) {
       b.classList.toggle('active', b.getAttribute('data-cattab') === tab);
     });
+    var s = $('#ctSearch'); if (s) s.value = '';
     renderCapabilityList(tab);
   }
 
@@ -6721,19 +6706,118 @@
       if (tab === 'mcp') return t.group === 'mcp';
       return t.group !== 'skill' && t.group !== 'mcp';
     });
-    if (!items.length) { setCapabilityListStatus('该分类暂无工具'); return; }
+
+    var s = $('#ctSearch');
+    var q = (s && s.value || '').trim().toLowerCase();
+    if (q) {
+      items = items.filter(function (t) {
+        var gLabel = capGroupLabel(t.group);
+        var blob = ((t.name || '') + ' ' + (t.description || '') + ' ' + gLabel).toLowerCase();
+        return blob.indexOf(q) !== -1;
+      });
+    }
+
+    if (!items.length) { setCapabilityListStatus(q ? '没有匹配的工具' : '该分类暂无工具'); syncCapExpandAllBtn(); return; }
+
+    if (!capCollapsedGroups[tab]) capCollapsedGroups[tab] = new Set();
+    var collapsedSet = capCollapsedGroups[tab];
+
     list.innerHTML = '';
+    var groups = {};
+    var order = [];
     items.forEach(function (t) {
-      var item = document.createElement('div');
-      item.className = 'ct-list-item';
-      item.setAttribute('data-name', t.name);
-      item.setAttribute('data-group', t.group);
-      item.innerHTML =
-        '<span class="ct-li-name">' + escHtml(t.name) + '</span>' +
-        '<span class="ct-li-desc">' + escHtml(t.description || '') + '</span>' +
-        (t.readOnly ? '<span class="ct-li-ro">只读</span>' : '');
-      list.appendChild(item);
+      var g = t.group || 'misc';
+      if (!groups[g]) { groups[g] = []; order.push(g); }
+      groups[g].push(t);
     });
+
+    order.forEach(function (g) {
+      var gItems = groups[g];
+      var groupRow = el('div', 'cap-group');
+      groupRow.setAttribute('data-g', g);
+      var header = el('div', 'cap-group-head');
+      var collapsed = collapsedSet.has(g);
+      var arrow = el('span', 'cap-group-arrow', collapsed ? '▸' : '▾');
+      header.appendChild(arrow);
+      header.appendChild(el('span', 'cap-group-name', capGroupLabel(g)));
+      header.appendChild(el('span', 'cap-group-count', String(gItems.length)));
+      groupRow.appendChild(header);
+      var body = el('div', 'cap-group-body' + (collapsed ? ' cap-group-body-collapsed' : ''));
+      gItems.forEach(function (t) {
+        var item = el('div', 'ct-list-item');
+        item.setAttribute('data-name', t.name);
+        item.setAttribute('data-group', t.group);
+        item.innerHTML =
+          '<span class="ct-li-name">' + escHtml(t.name) + '</span>' +
+          '<span class="ct-li-desc">' + escHtml(t.description || '') + '</span>' +
+          (t.readOnly ? '<span class="ct-li-ro">只读</span>' : '');
+        body.appendChild(item);
+      });
+      header.addEventListener('click', function () {
+        var nowCollapsed = body.classList.contains('cap-group-body-collapsed');
+        if (nowCollapsed) {
+          body.classList.remove('cap-group-body-collapsed');
+          collapsedSet.delete(g);
+          arrow.textContent = '▾';
+        } else {
+          body.classList.add('cap-group-body-collapsed');
+          collapsedSet.add(g);
+          arrow.textContent = '▸';
+        }
+        syncCapExpandAllBtn();
+      });
+      groupRow.appendChild(body);
+      list.appendChild(groupRow);
+    });
+
+    syncCapExpandAllBtn();
+    bindCapabilityBar();
+  }
+
+  function syncCapExpandAllBtn() {
+    var btn = $('#ctExpandAll');
+    if (!btn) return;
+    var list = $('#ctList');
+    var bodies = list ? list.querySelectorAll('.cap-group-body') : [];
+    var collapsedCount = list ? list.querySelectorAll('.cap-group-body-collapsed').length : 0;
+    var allExpanded = bodies.length > 0 && collapsedCount === 0;
+    btn.textContent = allExpanded ? '全部折叠' : '全部展开';
+  }
+
+  function bindCapabilityBar() {
+    var bar = $('#ctSearch') && $('#ctSearch').parentElement;
+    if (!bar || bar.__capBind) return;
+    bar.__capBind = true;
+    var searchInput = $('#ctSearch');
+    var expandAllBtn = $('#ctExpandAll');
+    if (searchInput) {
+      searchInput.addEventListener('input', function () {
+        renderCapabilityList(currentCapTab);
+        var ni = $('#ctSearch');
+        if (ni) { ni.focus(); var v = ni.value; ni.setSelectionRange(v.length, v.length); }
+      });
+    }
+    if (expandAllBtn) {
+      expandAllBtn.addEventListener('click', function () {
+        var list = $('#ctList');
+        if (!list) return;
+        var anyCollapsed = list.querySelectorAll('.cap-group-body-collapsed').length > 0;
+        var expand = anyCollapsed;
+        expandAllBtn.textContent = expand ? '全部折叠' : '全部展开';
+        list.querySelectorAll('.cap-group-body').forEach(function (b) {
+          if (expand) b.classList.remove('cap-group-body-collapsed');
+          else b.classList.add('cap-group-body-collapsed');
+        });
+        list.querySelectorAll('.cap-group-arrow').forEach(function (a) { a.textContent = expand ? '▾' : '▸'; });
+        var set = capCollapsedGroups[currentCapTab];
+        if (!set) set = capCollapsedGroups[currentCapTab] = new Set();
+        if (expand) {
+          set.clear();
+        } else {
+          list.querySelectorAll('.cap-group').forEach(function (grp) { set.add(grp.getAttribute('data-g')); });
+        }
+      });
+    }
   }
 
   function setCapabilityListStatus(msg) {
