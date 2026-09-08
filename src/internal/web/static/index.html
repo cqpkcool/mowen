@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title> AI 工作台</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f6feb'/%3E%3Ctext x='16' y='22' font-size='16' text-anchor='middle' fill='white' font-family='sans-serif'%3EM%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=20260908v3">
+<link rel="stylesheet" href="style.css?v=20260908v4">
 <script>
   /* 首屏前应用左右栏保存宽度，避免加载后重排闪烁 */
   (function () {
@@ -831,16 +831,41 @@
           <h3 class="ct-detail-name" id="ctDetailName"></h3>
           <div class="ct-detail-desc" id="ctDetailDesc"></div>
         </div>
-        <div class="ct-form-group">
-          <label>参数（demo 数据，JSON）</label>
-          <textarea id="ctArgs" class="ct-args" spellcheck="false"></textarea>
+
+        <div class="ct-params-card">
+          <div class="ct-params-header">
+            <span class="ct-params-title">参数</span>
+            <div class="ct-params-toggle">
+              <button type="button" class="ct-mode-btn active" data-mode="form">表单</button>
+              <button type="button" class="ct-mode-btn" data-mode="json">JSON</button>
+            </div>
+          </div>
+          <div class="ct-params-body">
+            <div class="ct-form-mode" id="ctFormMode"></div>
+            <div class="ct-json-mode" id="ctJsonMode" hidden>
+              <div class="ct-json-toolbar">
+                <button type="button" class="ct-json-action" id="ctFormatArgs">格式化</button>
+                <button type="button" class="ct-json-action" id="ctResetJson">重置 demo</button>
+              </div>
+              <textarea id="ctArgs" class="ct-args" spellcheck="false"></textarea>
+            </div>
+          </div>
         </div>
+
         <div class="ct-actions-row">
-          <button class="modal-btn modal-btn-primary" id="ctRunOne" type="button">测试</button>
+          <button class="modal-btn modal-btn-primary" id="ctRunOne" type="button">
+            <span class="ct-spinner" id="ctRunSpinner" hidden></span>
+            <span class="ct-btn-text">测试</span>
+          </button>
+          <button class="modal-btn modal-btn-ghost" id="ctResetArgs" type="button">重置参数</button>
           <span class="ct-result-status" id="ctResultStatus"></span>
         </div>
+
         <div class="ct-result" id="ctResult" hidden>
-          <div class="ct-result-label">执行结果</div>
+          <div class="ct-result-header">
+            <span class="ct-result-label" id="ctResultLabel">执行结果</span>
+            <button type="button" class="ct-copy-btn" id="ctCopyResult">复制</button>
+          </div>
           <pre class="ct-result-body" id="ctResultBody"></pre>
           <div class="ct-result-meta" id="ctResultMeta"></div>
         </div>
@@ -1258,7 +1283,7 @@
 
 <div id="toasts" class="toasts"></div>
 
-<script src="app.js?v=20260908v2"></script>
+<script src="app.js?v=20260908v4"></script>
 <script src="agentloop.js?v=20260905v1"></script>
 </body>
 </html>

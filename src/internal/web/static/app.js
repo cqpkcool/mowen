@@ -6627,7 +6627,14 @@
   function initCapabilityTestModal() {
     var m = $('#capabilityTestModal');
     if (!m) return;
-    m.addEventListener('click', function (e) { if (e.target.id === 'capabilityTestModal') closeCapabilityTestModal(); });
+    m.addEventListener('click', function (e) {
+      if (e.target.id === 'capabilityTestModal') closeCapabilityTestModal();
+      var modeBtn = e.target.closest('.ct-mode-btn');
+      if (modeBtn) setCapMode(modeBtn.getAttribute('data-mode'));
+      if (e.target.id === 'ctFormatArgs') formatCapArgs();
+      if (e.target.id === 'ctResetJson' || e.target.id === 'ctResetArgs') resetCapArgs();
+      if (e.target.id === 'ctCopyResult') copyCapResult();
+    });
     var c = $('#ctClose'); if (c) c.addEventListener('click', closeCapabilityTestModal);
     m.querySelectorAll('.ct-tab').forEach(function (tab) {
       tab.addEventListener('click', function () { switchCapabilityTab(tab.getAttribute('data-cattab')); });
@@ -6638,6 +6645,8 @@
       if (item) selectCapabilityTool(item.getAttribute('data-name'), item.getAttribute('data-group'));
     });
     var run = $('#ctRunOne'); if (run) run.addEventListener('click', runSelectedCapabilityTool);
+    var ta = $('#ctArgs');
+    if (ta) ta.addEventListener('input', function () { if (capMode === 'json') syncJsonToForm(false); });
     document.addEventListener('keydown', function (e) {
       if (!m.classList.contains('active')) return;
       if (e.key === 'Escape') { e.preventDefault(); closeCapabilityTestModal(); }
@@ -6648,13 +6657,16 @@
   // （功能描述 + 预填 demo 参数 + 测试按钮），点击测试经 /api/tools/execute 执行实际功能。
   var capTools = [];        // 全部工具（含 function / skill / mcp 三类）
   var capSelected = null;   // 当前选中 {name, group}
+  var capCurrentTool = null; // 当前选中的工具对象
   var currentCapTab = 'tools';
   var capCollapsedGroups = {}; // tab -> Set(group)
+  var capMode = 'form';     // 'form' | 'json'
+  var capDemoArgs = {};     // 原始 demo 参数，用于重置
 
   function capGroupLabel(g) {
     var map = {
       core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划',
-      worker: '管理', team: '团队', browser: 'browser', studio: 'studio',
+      worker: '管理', team: '团队', browser: '浏览器', studio: 'studio',
       skill: '技能', mcp: 'MCP', nuphus: 'nuphus', media: 'media'
     };
     return map[g] || g || '其他';
@@ -6686,6 +6698,8 @@
   function switchCapabilityTab(tab) {
     currentCapTab = tab;
     capSelected = null;
+    capCurrentTool = null;
+    capMode = 'form';
     var empty = $('#ctEmpty'); if (empty) empty.hidden = false;
     var detail = $('#ctDetail'); if (detail) detail.hidden = true;
     var res = $('#ctResult'); if (res) res.hidden = true;
@@ -6695,6 +6709,7 @@
       b.classList.toggle('active', b.getAttribute('data-cattab') === tab);
     });
     var s = $('#ctSearch'); if (s) s.value = '';
+    setCapMode('form', true);
     renderCapabilityList(tab);
   }
 
@@ -6830,13 +6845,17 @@
     var tool = null;
     for (var i = 0; i < capTools.length; i++) { if (capTools[i].name === name) { tool = capTools[i]; break; } }
     if (!tool) return;
+    capCurrentTool = tool;
     var empty = $('#ctEmpty'); if (empty) empty.hidden = true;
     var detail = $('#ctDetail'); if (detail) detail.hidden = false;
     setText('#ctDetailGroup', groupLabel(group));
     setText('#ctDetailName', tool.name);
     setText('#ctDetailDesc', tool.description || '（无描述）');
     var args = genDemoArgs(tool.parameters);
-    var ta = $('#ctArgs'); if (ta) ta.value = JSON.stringify(args, null, 2);
+    capDemoArgs = JSON.parse(JSON.stringify(args));
+    var ta = $('#ctArgs');
+    if (ta) ta.value = JSON.stringify(args, null, 2);
+    renderSchemaForm(tool.parameters, args);
     var res = $('#ctResult'); if (res) res.hidden = true;
     setText('#ctResultStatus', '');
     var list = $('#ctList');
@@ -6868,6 +6887,205 @@
     return out;
   }
 
+  function setCapMode(mode, silent) {
+    if (mode !== 'form' && mode !== 'json') return;
+    capMode = mode;
+    var formBox = $('#ctFormMode');
+    var jsonBox = $('#ctJsonMode');
+    if (formBox) formBox.hidden = (mode !== 'form');
+    if (jsonBox) jsonBox.hidden = (mode !== 'json');
+    var m = $('#capabilityTestModal');
+    if (m) m.querySelectorAll('.ct-mode-btn').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-mode') === mode);
+    });
+    if (!silent) {
+      if (mode === 'form') syncJsonToForm(true);
+      else syncFormToJson();
+    }
+  }
+
+  function renderSchemaForm(schema, args) {
+    var box = $('#ctFormMode');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!schema || !schema.properties || Object.keys(schema.properties).length === 0) {
+      box.innerHTML = '<div class="ct-field-hint">该工具无参数，可直接点击测试。</div>';
+      return;
+    }
+    var required = new Set((schema.required || []));
+    Object.keys(schema.properties).forEach(function (key) {
+      var p = schema.properties[key];
+      var val = args && args[key];
+      var field = buildCapField(key, p, val, required.has(key));
+      box.appendChild(field);
+    });
+  }
+
+  function buildCapField(key, p, val, isRequired) {
+    var type = (p && p.type) || 'string';
+    var desc = (p && p.description) || '';
+    var enums = (p && p.enum) || [];
+    var wrap = el('div', 'ct-form-field');
+    var label = el('label', 'ct-field-label', key);
+    if (isRequired) {
+      var req = el('span', 'ct-field-required', '*');
+      label.appendChild(req);
+    }
+    wrap.appendChild(label);
+
+    var control;
+    if (type === 'boolean') {
+      var checkLabel = el('label', 'ct-field-check');
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'ct-field-checkbox';
+      cb.setAttribute('data-key', key);
+      cb.checked = !!val;
+      checkLabel.appendChild(cb);
+      checkLabel.appendChild(el('span', '', desc || '启用'));
+      control = checkLabel;
+    } else if (type === 'integer' || type === 'number') {
+      var num = document.createElement('input');
+      num.type = 'number';
+      num.className = 'ct-field-input';
+      num.setAttribute('data-key', key);
+      num.value = (val === undefined || val === null) ? '' : String(val);
+      if (type === 'integer') num.step = '1';
+      control = num;
+    } else if (enums && enums.length) {
+      var sel = document.createElement('select');
+      sel.className = 'ct-field-select';
+      sel.setAttribute('data-key', key);
+      var placeholder = el('option', '', '-- 请选择 --');
+      placeholder.value = '';
+      sel.appendChild(placeholder);
+      enums.forEach(function (opt) {
+        var o = el('option', '', String(opt));
+        o.value = String(opt);
+        if (val !== undefined && String(val) === String(opt)) o.selected = true;
+        sel.appendChild(o);
+      });
+      control = sel;
+    } else if (isTextareaProp(key, type, desc)) {
+      var ta = document.createElement('textarea');
+      ta.className = 'ct-field-textarea';
+      ta.setAttribute('data-key', key);
+      ta.rows = 3;
+      ta.value = (val === undefined || val === null) ? '' : String(val);
+      control = ta;
+    } else if (type === 'array' || type === 'object') {
+      var jta = document.createElement('textarea');
+      jta.className = 'ct-field-textarea';
+      jta.setAttribute('data-key', key);
+      jta.setAttribute('data-json', '1');
+      jta.rows = 3;
+      jta.value = JSON.stringify(val === undefined ? (type === 'array' ? [] : {}) : val, null, 2);
+      control = jta;
+    } else {
+      var inp = document.createElement('input');
+      inp.type = 'text';
+      inp.className = 'ct-field-input';
+      inp.setAttribute('data-key', key);
+      inp.value = (val === undefined || val === null) ? '' : String(val);
+      if (p && p.placeholder) inp.placeholder = p.placeholder;
+      control = inp;
+    }
+
+    wrap.appendChild(control);
+    if (desc) {
+      wrap.appendChild(el('div', 'ct-field-hint', desc));
+    }
+
+    control.addEventListener('input', syncFormToJson);
+    control.addEventListener('change', syncFormToJson);
+    return wrap;
+  }
+
+  function isTextareaProp(key, type, desc) {
+    if (type !== 'string') return false;
+    var hints = ['content', 'code', 'script', 'prompt', 'text', 'json', 'html', 'query', 'body', 'message', 'sql', 'yaml', 'markdown'];
+    var low = (key + ' ' + (desc || '')).toLowerCase();
+    return hints.some(function (h) { return low.indexOf(h) !== -1; });
+  }
+
+  function collectFormArgs() {
+    var out = {};
+    var m = $('#ctFormMode');
+    if (!m) return out;
+    m.querySelectorAll('[data-key]').forEach(function (ctrl) {
+      var key = ctrl.getAttribute('data-key');
+      var type = ctrl.getAttribute('type');
+      var isJson = ctrl.getAttribute('data-json') === '1';
+      if (ctrl.tagName === 'INPUT' && type === 'checkbox') {
+        out[key] = ctrl.checked;
+      } else if (ctrl.tagName === 'INPUT' && type === 'number') {
+        var v = ctrl.value.trim();
+        if (v === '') out[key] = 0;
+        else {
+          var n = Number(v);
+          out[key] = isNaN(n) ? v : n;
+        }
+      } else if (isJson) {
+        try {
+          out[key] = JSON.parse(ctrl.value || '{}');
+        } catch (e) {
+          out[key] = {};
+        }
+      } else {
+        out[key] = ctrl.value;
+      }
+    });
+    return out;
+  }
+
+  function syncFormToJson() {
+    var args = collectFormArgs();
+    var ta = $('#ctArgs');
+    if (ta) ta.value = JSON.stringify(args, null, 2);
+  }
+
+  function syncJsonToForm(tryRender) {
+    var ta = $('#ctArgs');
+    if (!ta) return;
+    try {
+      var args = JSON.parse(ta.value || '{}');
+      if (args === null || typeof args !== 'object' || Array.isArray(args)) args = {};
+      if (tryRender && capCurrentTool) renderSchemaForm(capCurrentTool.parameters, args);
+    } catch (e) {
+      // JSON 编辑时可能暂时不合法，不回写表单
+    }
+  }
+
+  function formatCapArgs() {
+    var ta = $('#ctArgs');
+    if (!ta) return;
+    try {
+      var obj = JSON.parse(ta.value || '{}');
+      ta.value = JSON.stringify(obj, null, 2);
+      syncJsonToForm(true);
+    } catch (e) {
+      setText('#ctResultStatus', 'JSON 格式错误');
+    }
+  }
+
+  function resetCapArgs() {
+    if (!capCurrentTool) return;
+    capDemoArgs = genDemoArgs(capCurrentTool.parameters);
+    var ta = $('#ctArgs');
+    if (ta) ta.value = JSON.stringify(capDemoArgs, null, 2);
+    renderSchemaForm(capCurrentTool.parameters, capDemoArgs);
+    setText('#ctResultStatus', '');
+  }
+
+  function setCapRunning(running) {
+    var btn = $('#ctRunOne');
+    var spin = $('#ctRunSpinner');
+    var txt = btn ? btn.querySelector('.ct-btn-text') : null;
+    if (btn) btn.disabled = !!running;
+    if (spin) spin.hidden = !running;
+    if (txt) txt.textContent = running ? '执行中' : '测试';
+  }
+
   function runSelectedCapabilityTool() {
     if (!capSelected) { setText('#ctResultStatus', '请先选择一项'); return; }
     var ta = $('#ctArgs');
@@ -6883,19 +7101,32 @@
         return;
       }
     }
+    setCapRunning(true);
     setText('#ctResultStatus', '执行中…');
+    setCapStatusClass('running');
     var res = $('#ctResult'); if (res) res.hidden = true;
     api('POST', '/api/tools/execute', { name: capSelected.name, args: args }).then(function (d) {
       var ok = !!(d && d.ok);
       var result = (d && d.result != null) ? String(d.result) : '';
       var dur = (d && d.durationMs != null) ? d.durationMs : 0;
+      setCapRunning(false);
       setText('#ctResultStatus', ok ? '执行成功' : '执行失败');
+      setCapStatusClass(ok ? 'ok' : 'err');
       showCapResult(ok, result, ok ? '' : result, dur);
     }).catch(function (e) {
+      setCapRunning(false);
       var msg = (e && e.message) ? e.message : '请求失败';
       setText('#ctResultStatus', '请求失败');
+      setCapStatusClass('err');
       showCapResult(false, '', msg, 0);
     });
+  }
+
+  function setCapStatusClass(kind) {
+    var s = $('#ctResultStatus');
+    if (!s) return;
+    s.classList.remove('ok', 'err');
+    if (kind === 'ok' || kind === 'err') s.classList.add(kind);
   }
 
   function showCapResult(ok, result, errMsg, dur) {
@@ -6905,6 +7136,41 @@
     res.classList.toggle('err', !ok);
     setText('#ctResultBody', ok ? result : errMsg);
     setText('#ctResultMeta', '耗时 ' + dur + ' ms');
+    var label = $('#ctResultLabel');
+    if (label) label.textContent = ok ? '执行成功' : '执行失败';
+  }
+
+  function copyCapResult() {
+    var body = $('#ctResultBody');
+    if (!body) return;
+    var text = body.textContent || '';
+    if (!text) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        var btn = $('#ctCopyResult');
+        if (btn) { btn.textContent = '已复制'; btn.classList.add('copied'); setTimeout(function () { btn.textContent = '复制'; btn.classList.remove('copied'); }, 1500); }
+        toast('已复制到剪贴板', 'ok');
+      }).catch(function () { fallbackCopy(text); });
+    } else {
+      fallbackCopy(text);
+    }
+  }
+
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed'; ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      var btn = $('#ctCopyResult');
+      if (btn) { btn.textContent = '已复制'; btn.classList.add('copied'); setTimeout(function () { btn.textContent = '复制'; btn.classList.remove('copied'); }, 1500); }
+      toast('已复制到剪贴板', 'ok');
+    } catch (e) {
+      toast('复制失败', 'err');
+    }
+    document.body.removeChild(ta);
   }
 
   function setText(sel, txt) {
