@@ -56,6 +56,32 @@ func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfig
 	if bet := browserexec.NewBrowserExecTool(); bet.IsAvailable() {
 		reg.Register(bet)
 	}
+	// ── 媒体处理工具（PDF / 图像 / 视频 / 音频 / 文档 转文本）──
+	// 视频/音频走 ffmpeg；图像用标准库 image + golang.org/x/image；
+	// PDF 用 pdfcpu + ledongthuc/pdf；文档(docx/pptx/xlsx)用标准库 OOXML 解析（零依赖）。
+	reg.Register(impl.NewPdfMergeTool())
+	reg.Register(impl.NewPdfCompressTool())
+	reg.Register(impl.NewPdfPageCountTool())
+	reg.Register(impl.NewPdfExtractTextTool())
+	reg.Register(impl.NewPdfImagesToPdfTool())
+	reg.Register(impl.NewPdfExtractPagesTool())
+	reg.Register(impl.NewPdfRotateTool())
+	reg.Register(impl.NewImageCompressTool())
+	reg.Register(impl.NewImageConvertTool())
+	reg.Register(impl.NewImageResizeTool())
+	reg.Register(impl.NewImageInfoTool())
+	reg.Register(impl.NewImageStitchTool())
+	reg.Register(impl.NewImageCompressBatchTool())
+	reg.Register(impl.NewImageResizeBatchTool())
+	reg.Register(impl.NewImageConvertBatchTool())
+	reg.Register(impl.NewVideoCompressTool())
+	reg.Register(impl.NewVideoExtractAudioTool())
+	reg.Register(impl.NewVideoExtractFramesTool())
+	reg.Register(impl.NewVideoInfoTool())
+	reg.Register(impl.NewVideoToGifTool())
+	reg.Register(impl.NewVideoCutTool())
+	reg.Register(impl.NewAudioConvertTool())
+	reg.Register(impl.NewDocExtractTextTool())
 	// 仅 e2e 护栏验证（配合 MOWEN_MOCK_LOOP 环境变量）注册测试工具，正常路径不暴露
 	if os.Getenv("MOWEN_MOCK_LOOP") != "" {
 		reg.Register(impl.NewMockEchoTool())
