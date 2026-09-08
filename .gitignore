@@ -22,6 +22,9 @@ verify-no-trigger.js
 # ---------- Test artifacts ----------
 *.png
 *.log
+e2e_out/
+server.exe~
+mowen-go-test.exe~
 
 # ---------- OS ----------
 .DS_Store

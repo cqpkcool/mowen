@@ -6743,8 +6743,12 @@
     setText('#teamName', team.name || '');
     setText('#teamDesc', team.description || '（无描述）');
     setText('#teamSystemPrompt', team.systemPrompt || '（无）');
-    setText('#teamManager', team.managerWorkerId ? workerName(team.managerWorkerId) : '（未设置）');
+    var mgrSpan = $('#teamManager');
+    mgrSpan.textContent = team.managerWorkerId ? workerName(team.managerWorkerId) : '（未设置）';
+    mgrSpan.setAttribute('data-manager-id', team.managerWorkerId || '');
     setText('#teamMemberCount', String(members.length));
+    var chatBtn = $('#teamChatBtn');
+    if (chatBtn) chatBtn.disabled = !team.managerWorkerId;
 
     var mb = $('#teamMembers');
     mb.innerHTML = '';
@@ -6920,6 +6924,13 @@
     });
     $('#teamDeleteBtn').addEventListener('click', function () { if (selectedTeamId) deleteTeam(selectedTeamId); });
     $('#teamAddMemberBtn').addEventListener('click', function () { openAddMember(null); });
+    $('#teamChatBtn').addEventListener('click', function () {
+      var mgrId = $('#teamManager').getAttribute('data-manager-id');
+      if (!mgrId) { toast('该团队尚未设置 Manager，无法开始团队对话', 'error'); return; }
+      var m = $('#teamModal');
+      if (m) m.classList.remove('active');
+      if (window.selectWorker) window.selectWorker(mgrId);
+    });
     $('#teamSearch').addEventListener('input', function () { renderTeamList(teamListData); });
     $('#teamSaveBtn').addEventListener('click', saveTeam);
     $('#tmSaveBtn').addEventListener('click', saveMember);

@@ -97,6 +97,25 @@ function assert(cond, msg) {
   assert(managerMeta === workerName, 'manager meta 应更新为员工名，实际: ' + managerMeta);
   assert(badgeCount === 1, '设为 manager 后应出现 1 个 badge，实际: ' + badgeCount);
 
+  // 与团队对话：关闭团队面板并切换到 manager worker
+  await page.click('#teamChatBtn');
+  await page.waitForTimeout(1200);
+  const afterChat = await page.evaluate(() => {
+    var m = document.getElementById('teamModal');
+    return {
+      modalActive: m ? m.classList.contains('active') : null,
+      chatHeader: document.getElementById('chatHeaderText') ? document.getElementById('chatHeaderText').textContent : (document.querySelector('.chat-title') ? document.querySelector('.chat-title').textContent : '(none)')
+    };
+  });
+  assert(afterChat.modalActive === false, '点击与团队对话后团队面板应关闭');
+  assert(afterChat.chatHeader.indexOf(workerName) >= 0, '聊天标题应包含 manager 员工名，实际: ' + afterChat.chatHeader);
+
+  // 重新打开团队面板继续后续清理
+  await page.click('#tsMenuBtn');
+  await page.waitForTimeout(300);
+  await page.click('#tsMenuTeams');
+  await page.waitForTimeout(1200);
+
   // 移除成员
   await page.click('#teamMembers .tm-remove');
   await page.waitForTimeout(700);
