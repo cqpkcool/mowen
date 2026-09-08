@@ -9,6 +9,7 @@ import (
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/tool/browserexec"
 	"github.com/mowen/mowen-go/src/internal/tool/impl"
+	"github.com/mowen/mowen-go/src/internal/tool/nuphus"
 	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
 )
 
@@ -82,6 +83,10 @@ func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfig
 	reg.Register(impl.NewVideoCutTool())
 	reg.Register(impl.NewAudioConvertTool())
 	reg.Register(impl.NewDocExtractTextTool())
+	// ── nuphus 桌面/浏览器工具（15 桌面 + 23 浏览器，共 38）──
+	// 纯 Go 实现：桌面走 lxn/win + kbinani/screenshot，浏览器走 chromedp，
+	// 视觉/perceive 走 BYOK 视觉模型 HTTP。不再依赖任何外部执行文件，始终注册。
+	nuphus.Register(reg)
 	// 仅 e2e 护栏验证（配合 MOWEN_MOCK_LOOP 环境变量）注册测试工具，正常路径不暴露
 	if os.Getenv("MOWEN_MOCK_LOOP") != "" {
 		reg.Register(impl.NewMockEchoTool())

@@ -5883,10 +5883,11 @@
         var b = $('#tsMenuBtn'); if (b) b.classList.remove('active');
       }
     });
-    // 更多功能：三个维护入口
+    // 更多功能：三个维护入口 + 全屏能力自检
     $('#tsMenuRolePresets').addEventListener('click', openRolePresetsModal);
     $('#tsMenuModelTable').addEventListener('click', openModelTableModal);
     $('#tsMenuBasicInfo').addEventListener('click', openGlobalConfigModal);
+    $('#tsMenuFullScreenTest').addEventListener('click', openCapabilityTestModal);
     // 弹窗内左侧分类导航：点击切换右侧面板（worker 弹窗已改为标题栏折叠，无需此绑定）
     document.querySelectorAll('#biSidebar .wm-cat-item').forEach(function (it) {
       it.addEventListener('click', function () { switchGlobalCat(it.getAttribute('data-cat')); });
@@ -6579,6 +6580,7 @@
     initReviewerRunModal();
     initTestRunModal();
     initReviewHistoryModal();
+    initCapabilityTestModal();
     ChatScroll.init();
 
     bindModals();
@@ -6609,6 +6611,220 @@
   function closeTsMenu() {
     var p = $('#tsMenuPopup'); if (p) p.style.display = 'none';
     var b = $('#tsMenuBtn'); if (b) b.classList.remove('active');
+  }
+
+  // ---------------------------------------------------------- 全屏能力自检（function calling / MCP / Skill）
+  function openCapabilityTestModal() {
+    closeTsMenu();
+    $('#capabilityTestModal').classList.add('active');
+    loadCapabilityTools();
+    requestFullscreen();
+  }
+
+  function closeCapabilityTestModal() {
+    $('#capabilityTestModal').classList.remove('active');
+    exitFullscreen();
+  }
+
+  function requestFullscreen() {
+    var el = document.documentElement;
+    var fn = el.requestFullscreen || el.webkitRequestFullscreen || el.msRequestFullscreen;
+    if (fn) fn.call(el).catch(function () {});
+  }
+
+  function exitFullscreen() {
+    if (!isFullscreen()) return;
+    var d = document;
+    var fn = d.exitFullscreen || d.webkitExitFullscreen || d.msExitFullscreen;
+    if (fn) fn.call(d).catch(function () {});
+  }
+
+  function isFullscreen() {
+    return !!(document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement);
+  }
+
+  function onFullscreenChange() {
+    var m = $('#capabilityTestModal');
+    if (m && !isFullscreen() && m.classList.contains('active')) m.classList.remove('active');
+  }
+
+  function initCapabilityTestModal() {
+    var m = $('#capabilityTestModal');
+    if (!m) return;
+    m.addEventListener('click', function (e) { if (e.target.id === 'capabilityTestModal') closeCapabilityTestModal(); });
+    var c = $('#ctClose'); if (c) c.addEventListener('click', closeCapabilityTestModal);
+    m.querySelectorAll('.ct-tab').forEach(function (tab) {
+      tab.addEventListener('click', function () { switchCapabilityTab(tab.getAttribute('data-cattab')); });
+    });
+    var list = $('#ctList');
+    if (list) list.addEventListener('click', function (e) {
+      var item = e.target.closest('.ct-list-item');
+      if (item) selectCapabilityTool(item.getAttribute('data-name'), item.getAttribute('data-group'));
+    });
+    var run = $('#ctRunOne'); if (run) run.addEventListener('click', runSelectedCapabilityTool);
+    document.addEventListener('keydown', function (e) {
+      if (!m.classList.contains('active')) return;
+      if (e.key === 'Escape') { e.preventDefault(); closeCapabilityTestModal(); }
+    });
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+  }
+
+  // 全屏能力自检：左侧侧边栏列出 工具/技能/MCP，点击某项在右侧弹出测试窗体
+  // （功能描述 + 预填 demo 参数 + 测试按钮），点击测试经 /api/tools/execute 执行实际功能。
+  var capTools = [];        // 全部工具（含 function / skill / mcp 三类）
+  var capSelected = null;   // 当前选中 {name, group}
+  var currentCapTab = 'tools';
+
+  function loadCapabilityTools() {
+    capTools = [];
+    setCapabilityListStatus('加载中…');
+    api('GET', '/api/tools').then(function (d) {
+      capTools = (d && d.tools) || [];
+      refreshCapabilityTabCounts();
+      switchCapabilityTab(currentCapTab);
+    }).catch(function (e) {
+      setCapabilityListStatus('加载失败：' + ((e && e.message) ? e.message : '请求错误'));
+    });
+  }
+
+  function refreshCapabilityTabCounts() {
+    var counts = { tools: 0, skills: 0, mcp: 0 };
+    capTools.forEach(function (t) {
+      var g = (t.group === 'skill') ? 'skills' : (t.group === 'mcp') ? 'mcp' : 'tools';
+      counts[g]++;
+    });
+    setText('#ctTabTools', counts.tools);
+    setText('#ctTabSkills', counts.skills);
+    setText('#ctTabMcp', counts.mcp);
+  }
+
+  function switchCapabilityTab(tab) {
+    currentCapTab = tab;
+    capSelected = null;
+    var empty = $('#ctEmpty'); if (empty) empty.hidden = false;
+    var detail = $('#ctDetail'); if (detail) detail.hidden = true;
+    var res = $('#ctResult'); if (res) res.hidden = true;
+    setText('#ctResultStatus', '');
+    var m = $('#capabilityTestModal');
+    if (m) m.querySelectorAll('.ct-tab').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-cattab') === tab);
+    });
+    renderCapabilityList(tab);
+  }
+
+  function renderCapabilityList(tab) {
+    var list = $('#ctList');
+    if (!list) return;
+    var items = capTools.filter(function (t) {
+      if (tab === 'skills') return t.group === 'skill';
+      if (tab === 'mcp') return t.group === 'mcp';
+      return t.group !== 'skill' && t.group !== 'mcp';
+    });
+    if (!items.length) { setCapabilityListStatus('该分类暂无工具'); return; }
+    list.innerHTML = '';
+    items.forEach(function (t) {
+      var item = document.createElement('div');
+      item.className = 'ct-list-item';
+      item.setAttribute('data-name', t.name);
+      item.setAttribute('data-group', t.group);
+      item.innerHTML =
+        '<span class="ct-li-name">' + escHtml(t.name) + '</span>' +
+        '<span class="ct-li-desc">' + escHtml(t.description || '') + '</span>' +
+        (t.readOnly ? '<span class="ct-li-ro">只读</span>' : '');
+      list.appendChild(item);
+    });
+  }
+
+  function setCapabilityListStatus(msg) {
+    var list = $('#ctList');
+    if (list) list.innerHTML = '<div class="ct-list-empty">' + escHtml(msg) + '</div>';
+  }
+
+  function selectCapabilityTool(name, group) {
+    capSelected = { name: name, group: group };
+    var tool = null;
+    for (var i = 0; i < capTools.length; i++) { if (capTools[i].name === name) { tool = capTools[i]; break; } }
+    if (!tool) return;
+    var empty = $('#ctEmpty'); if (empty) empty.hidden = true;
+    var detail = $('#ctDetail'); if (detail) detail.hidden = false;
+    setText('#ctDetailGroup', groupLabel(group));
+    setText('#ctDetailName', tool.name);
+    setText('#ctDetailDesc', tool.description || '（无描述）');
+    var args = genDemoArgs(tool.parameters);
+    var ta = $('#ctArgs'); if (ta) ta.value = JSON.stringify(args, null, 2);
+    var res = $('#ctResult'); if (res) res.hidden = true;
+    setText('#ctResultStatus', '');
+    var list = $('#ctList');
+    if (list) list.querySelectorAll('.ct-list-item').forEach(function (el) {
+      el.classList.toggle('active', el.getAttribute('data-name') === name);
+    });
+  }
+
+  function groupLabel(group) {
+    if (group === 'skill') return '技能';
+    if (group === 'mcp') return 'MCP';
+    return '工具';
+  }
+
+  // 依据 parameters JSON Schema 生成预填 demo 参数（按类型给占位值）。
+  function genDemoArgs(schema) {
+    if (!schema || !schema.properties) return {};
+    var out = {};
+    var props = schema.properties;
+    Object.keys(props).forEach(function (key) {
+      var p = props[key];
+      var type = (p && p.type) || 'string';
+      if (type === 'integer' || type === 'number') out[key] = 0;
+      else if (type === 'boolean') out[key] = false;
+      else if (type === 'array') out[key] = [];
+      else if (type === 'object') out[key] = {};
+      else out[key] = '';
+    });
+    return out;
+  }
+
+  function runSelectedCapabilityTool() {
+    if (!capSelected) { setText('#ctResultStatus', '请先选择一项'); return; }
+    var ta = $('#ctArgs');
+    var raw = ta ? ta.value : '';
+    var args = {};
+    if (raw && raw.trim()) {
+      try {
+        args = JSON.parse(raw);
+        if (args === null || typeof args !== 'object' || Array.isArray(args)) args = {};
+      } catch (err) {
+        setText('#ctResultStatus', '参数 JSON 解析失败');
+        showCapResult(false, '', '参数 JSON 解析失败：' + err.message, 0);
+        return;
+      }
+    }
+    setText('#ctResultStatus', '执行中…');
+    var res = $('#ctResult'); if (res) res.hidden = true;
+    api('POST', '/api/tools/execute', { name: capSelected.name, args: args }).then(function (d) {
+      var ok = !!(d && d.ok);
+      var result = (d && d.result != null) ? String(d.result) : '';
+      var dur = (d && d.durationMs != null) ? d.durationMs : 0;
+      setText('#ctResultStatus', ok ? '执行成功' : '执行失败');
+      showCapResult(ok, result, ok ? '' : result, dur);
+    }).catch(function (e) {
+      var msg = (e && e.message) ? e.message : '请求失败';
+      setText('#ctResultStatus', '请求失败');
+      showCapResult(false, '', msg, 0);
+    });
+  }
+
+  function showCapResult(ok, result, errMsg, dur) {
+    var res = $('#ctResult'); if (!res) return;
+    res.hidden = false;
+    res.classList.toggle('ok', ok);
+    res.classList.toggle('err', !ok);
+    setText('#ctResultBody', ok ? result : errMsg);
+    setText('#ctResultMeta', '耗时 ' + dur + ' ms');
+  }
+
+  function setText(sel, txt) {
+    var el = $(sel); if (el) el.textContent = (txt == null ? '' : String(txt));
   }
 
   function openRolePresetsModal() {

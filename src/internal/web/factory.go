@@ -1,6 +1,7 @@
 package web
 
 import (
+	"strings"
 	"time"
 
 	agentsvc 	"github.com/mowen/mowen-go/src/internal/agent/services"
@@ -262,7 +263,8 @@ func registerExtensions(router *services.Router, config cfg.ConfigService, ext E
 		log.Infof("已挂载 /api/skills/* （技能 %d 个）", ext.Skills.Count())
 	}
 	if tools != nil {
-		// 全局工具清单（function 工具）：供 worker 配置弹窗的「工具」面板展示与逐项开关
+		// 全局工具清单（function / skill / mcp 三类工具全部汇入同一注册表，按 group 区分）：
+		// 供全屏能力自检面板的左侧侧边栏展示，并携带 parameters schema 以便前端预填 demo 表单。
 		router.Get("/api/tools", func(c *services.Ctx) error {
 			arr := jsonx.NewArray()
 			for _, t := range tools.List() {
@@ -270,12 +272,37 @@ func registerExtensions(router *services.Router, config cfg.ConfigService, ext E
 					Put("name", t.Name()).
 					Put("group", t.Group()).
 					Put("description", t.Description()).
-					Put("readOnly", t.ReadOnly()))
+					Put("readOnly", t.ReadOnly()).
+					Put("parameters", t.Parameters()))
 			}
 			c.Ok(jsonx.NewObject().Put("count", arr.Size()).Put("tools", arr))
 			return nil
 		})
-		log.Infof("已挂载 /api/tools     （工具 %d 个）", len(tools.List()))
+
+		// 全屏能力自检：按 name 实际执行某个工具（function / skill / mcp 桥接均可），
+		// 返回执行结果文本或错误。用于「点击测试执行实际功能」而非仅校验注册/可达性。
+		// 走注册表 Invoke：自动处理「未知工具」「panic」「执行失败」，并以文本回给调用方。
+		router.Post("/api/tools/execute", func(c *services.Ctx) error {
+			name := c.Str("name")
+			if strings.TrimSpace(name) == "" {
+				c.Fail(400, common.CodeBadRequest, "缺少参数: name")
+				return nil
+			}
+			args := c.Json("args")
+			if args == nil {
+				args = jsonx.NewObject()
+			}
+			ctx := tsvc.Of(config.Workspace())
+			res := tools.Invoke(name, args, ctx)
+			c.Ok(jsonx.NewObject().
+				Put("ok", res.Ok).
+				Put("executed", true).
+				Put("name", res.Name).
+				Put("result", res.Output).
+				Put("durationMs", res.DurationMs))
+			return nil
+		})
+		log.Infof("已挂载 /api/tools + /api/tools/execute（工具 %d 个）", len(tools.List()))
 	}
 	if ext.Debug != nil {
 		handler.NewDebugHandler(ext.Debug).Register(router)
