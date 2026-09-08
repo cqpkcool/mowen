@@ -10,6 +10,7 @@ type Team struct {
 	Description     string `json:"description"`
 	SystemPrompt    string `json:"systemPrompt"`
 	ManagerWorkerID string `json:"managerWorkerId"`
+	MemberCount     int    `json:"memberCount"` // 非 DB 字段，由列表查询聚合
 	CreatedAt       int64  `json:"createdAt"`
 	UpdatedAt       int64  `json:"updatedAt"`
 }
@@ -37,6 +38,8 @@ func (t *Team) Summary() jsonx.Object {
 	o.Put("description", t.Description)
 	o.Put("managerWorkerId", t.ManagerWorkerID)
 	o.Put("manager_worker_id", t.ManagerWorkerID)
+	o.Put("memberCount", t.MemberCount)
+	o.Put("member_count", t.MemberCount)
 	o.Put("createdAt", t.CreatedAt)
 	o.Put("updatedAt", t.UpdatedAt)
 	return o

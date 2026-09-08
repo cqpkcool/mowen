@@ -58,13 +58,13 @@ func (d *TeamDao) FindByID(id string) *services.Team {
 func (d *TeamDao) FindAll() []*services.Team {
 	var out []*services.Team
 	err := d.ds.Exec(func(db *sql.DB) error {
-		rows, e := db.Query("SELECT " + teamCols + " FROM teams ORDER BY created_at DESC")
+		rows, e := db.Query("SELECT " + teamCols + ", (SELECT COUNT(*) FROM team_members tm WHERE tm.team_id = t.id) AS member_count FROM teams t ORDER BY t.created_at DESC")
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
-			t, e2 := mapTeam(rows)
+			t, e2 := mapTeamWithCount(rows)
 			if e2 != nil {
 				return e2
 			}
@@ -170,6 +170,15 @@ func (d *TeamDao) queryTeam(query string, args ...any) *services.Team {
 func mapTeam(rows *sql.Rows) (*services.Team, error) {
 	var t services.Team
 	err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.SystemPrompt, &t.ManagerWorkerID, &t.CreatedAt, &t.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func mapTeamWithCount(rows *sql.Rows) (*services.Team, error) {
+	var t services.Team
+	err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.SystemPrompt, &t.ManagerWorkerID, &t.CreatedAt, &t.UpdatedAt, &t.MemberCount)
 	if err != nil {
 		return nil, err
 	}

@@ -88,6 +88,9 @@ func TestTeamHandler_CRUD(t *testing.T) {
 	if len(list) != 1 {
 		t.Fatalf("团队列表应有 1 条，实际 %d", len(list))
 	}
+	if int(list[0].(map[string]any)["memberCount"].(float64)) != 0 {
+		t.Fatalf("新建团队成员数应为 0，实际 %+v", list[0])
+	}
 
 	// 获取详情
 	code, resp = teamDoReq(t, router, "GET", "/api/ai/teams/"+id, "")
@@ -140,6 +143,13 @@ func TestTeamHandler_Members(t *testing.T) {
 	code, resp = teamDoReq(t, router, "POST", "/api/ai/teams/"+id+"/members", `{"workerId":"`+wid2+`","roleInTeam":"dev","priority":5}`)
 	if code != 200 || !respOk(resp) {
 		t.Fatalf("添加成员2失败 code=%d resp=%+v", code, resp)
+	}
+
+	// 列表中的 memberCount 应聚合为 2
+	code, resp = teamDoReq(t, router, "GET", "/api/ai/teams", "")
+	list := respDataArray(resp)
+	if len(list) != 1 || int(list[0].(map[string]any)["memberCount"].(float64)) != 2 {
+		t.Fatalf("团队列表成员数应为 2，实际 %+v", list)
 	}
 
 	// 列出成员

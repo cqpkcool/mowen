@@ -6711,24 +6711,10 @@
       card.setAttribute('data-id', t.id);
       card.innerHTML =
         '<span class="team-card-name">' + esc(t.name) + '</span>' +
-        '<span class="team-card-count"></span>' +
+        '<span class="team-card-count">' + esc(String(t.memberCount || 0)) + ' 成员</span>' +
         '<span class="team-card-desc">' + esc(t.description || '') + '</span>';
       card.addEventListener('click', function () { selectTeam(t.id); });
       box.appendChild(card);
-    });
-    refreshTeamMemberCounts();
-  }
-
-  // 每个团队卡片右上角的成员数需要一次 members 计数；为减少请求，仅在列表渲染后并发拉取。
-  function refreshTeamMemberCounts() {
-    var cards = $('#teamList').querySelectorAll('.team-card');
-    cards.forEach(function (card) {
-      var id = card.getAttribute('data-id');
-      api('GET', '/api/ai/teams/' + encodeURIComponent(id) + '/members').then(function (ms) {
-        var n = (ms || []).length;
-        var c = card.querySelector('.team-card-count');
-        if (c) c.textContent = n + ' 成员';
-      }).catch(function () { /* 静默 */ });
     });
   }
 
@@ -6904,6 +6890,7 @@
       teamEditingMember = null;
       toast(editing ? '成员已更新' : '成员已添加', 'ok');
       selectTeam(selectedTeamId);
+      loadTeams();
     }).catch(function (e) {
       toast((editing ? '更新' : '添加') + '失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
     });
@@ -6913,6 +6900,7 @@
     api('DELETE', '/api/ai/teams/' + encodeURIComponent(teamId) + '/members/' + encodeURIComponent(workerId)).then(function () {
       toast('成员已移除', 'ok');
       selectTeam(teamId);
+      loadTeams();
     }).catch(function (e) {
       toast('移除失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
     });
