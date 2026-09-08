@@ -206,6 +206,9 @@ func (c *OpenAiCompatClient) withRetry(stop func() bool, call func() (string, er
 		}
 	}
 	var lastErr error
+	// done 用于通知 stopWait 探针：withRetry 已结束（成功/失败/4xx），避免 goroutine 泄漏。
+	done := make(chan struct{})
+	defer close(done)
 	for i := 0; i < attempts; i++ {
 		if i > 0 && stop != nil && stop() {
 			return "", errors.New("模型调用已取消")
@@ -228,7 +231,7 @@ func (c *OpenAiCompatClient) withRetry(stop func() bool, call func() (string, er
 			}
 			select {
 			case <-time.After(backoff):
-			case <-c.stopWait(stop):
+			case <-c.stopWait(stop, done):
 				return "", errors.New("模型调用已取消")
 			}
 		}
@@ -240,8 +243,8 @@ func (c *OpenAiCompatClient) withRetry(stop func() bool, call func() (string, er
 }
 
 // stopWait 把 stop 探测包装成 channel，便于与退避计时器一起 select。
-// stop 为 nil 时返回永不就绪的 channel。
-func (c *OpenAiCompatClient) stopWait(stop func() bool) <-chan struct{} {
+// stop 为 nil 或 withRetry 已结束时（done 关闭），探针 goroutine 会立即退出，避免泄漏。
+func (c *OpenAiCompatClient) stopWait(stop func() bool, done <-chan struct{}) <-chan struct{} {
 	ch := make(chan struct{})
 	if stop == nil {
 		return ch
@@ -253,10 +256,15 @@ func (c *OpenAiCompatClient) stopWait(stop func() bool) <-chan struct{} {
 	go func() {
 		ticker := time.NewTicker(150 * time.Millisecond)
 		defer ticker.Stop()
-		for range ticker.C {
-			if stop() {
-				close(ch)
+		for {
+			select {
+			case <-done:
 				return
+			case <-ticker.C:
+				if stop() {
+					close(ch)
+					return
+				}
 			}
 		}
 	}()

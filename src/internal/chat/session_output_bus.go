@@ -169,6 +169,7 @@ func (b *SessionOutputBus) StartProducing(workerID, sessionID string) bool {
 }
 
 // EndProducing 结束生产：置非生产并清空缓冲（已完成的会话以数据库 history 为准，无需保留旧缓冲）。
+// 同时清空 finalized 映射，避免长会话反复生产-结束后该映射无限增长。
 func (b *SessionOutputBus) EndProducing(workerID, sessionID string) {
 	sb := b.get(workerID, sessionID)
 	if sb == nil {
@@ -178,6 +179,7 @@ func (b *SessionOutputBus) EndProducing(workerID, sessionID string) {
 	defer sb.mu.Unlock()
 	sb.producing = false
 	sb.buffer = nil
+	sb.finalized = nil
 }
 
 // Publish 发布一个事件：仅在生产窗口内追加缓冲并广播给所有订阅者。
