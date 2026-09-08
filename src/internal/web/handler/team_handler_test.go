@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/dao"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/web/services"
@@ -199,6 +200,114 @@ func TestTeamHandler_SetManager(t *testing.T) {
 	got := respDataMap(resp)
 	if got["managerWorkerId"] != wid {
 		t.Fatalf("manager 设置未生效: %+v", got)
+	}
+}
+
+// TestTeamHandler_AutoManager 设计文档 §7 验收标准 3/4：
+//   - 首个加入的成员自动成为 manager；
+//   - 已有 manager 时新增成员不夺权；
+//   - 移除 manager 后自动推举剩余 priority 最高者；
+//   - 移除最后一名成员后 manager 置空。
+func TestTeamHandler_AutoManager(t *testing.T) {
+	router, factory, cleanup := newTestTeamRouter(t)
+	defer cleanup()
+
+	lead := createTestWorker(t, factory, "auto-lead")   // priority 10
+	senior := createTestWorker(t, factory, "auto-mid")  // priority 8
+	junior := createTestWorker(t, factory, "auto-juni") // priority 1
+
+	code, resp := teamDoReq(t, router, "POST", "/api/ai/teams", `{"name":"team-auto"}`)
+	if code != 200 || !respOk(resp) {
+		t.Fatalf("创建团队失败: %+v", resp)
+	}
+	id := respDataMap(resp)["id"].(string)
+	managerOf := func() string {
+		_, r := teamDoReq(t, router, "GET", "/api/ai/teams/"+id, "")
+		m, _ := respDataMap(r)["managerWorkerId"].(string)
+		return m
+	}
+
+	// 1) 首个成员自动成为 manager
+	code, resp = teamDoReq(t, router, "POST", "/api/ai/teams/"+id+"/members", `{"workerId":"`+junior+`","priority":1}`)
+	if code != 200 || !respOk(resp) {
+		t.Fatalf("添加成员失败 code=%d resp=%+v", code, resp)
+	}
+	if got := managerOf(); got != junior {
+		t.Fatalf("首个成员应自动成为 manager，实际 %q", got)
+	}
+
+	// 2) 后续更高 priority 成员加入不动 manager（已有 manager 不自动夺权）
+	teamDoReq(t, router, "POST", "/api/ai/teams/"+id+"/members", `{"workerId":"`+lead+`","priority":10}`)
+	teamDoReq(t, router, "POST", "/api/ai/teams/"+id+"/members", `{"workerId":"`+senior+`","priority":8}`)
+	if got := managerOf(); got != junior {
+		t.Fatalf("已有 manager 时新增成员不应改 manager，实际 %q", got)
+	}
+
+	// 3) 移除 manager 后自动推举剩余 priority 最高者（lead=10）
+	code, resp = teamDoReq(t, router, "DELETE", "/api/ai/teams/"+id+"/members/"+junior, "")
+	if code != 200 || !respOk(resp) {
+		t.Fatalf("移除 manager 失败 code=%d resp=%+v", code, resp)
+	}
+	if got := managerOf(); got != lead {
+		t.Fatalf("移除 manager 后应推举 priority 最高者 %s，实际 %q", lead, got)
+	}
+
+	// 4) 再移除 manager 推举次高者（senior=8）
+	teamDoReq(t, router, "DELETE", "/api/ai/teams/"+id+"/members/"+lead, "")
+	if got := managerOf(); got != senior {
+		t.Fatalf("应推举次高 priority %s，实际 %q", senior, got)
+	}
+
+	// 5) 移除最后一名成员后 manager 置空
+	teamDoReq(t, router, "DELETE", "/api/ai/teams/"+id+"/members/"+senior, "")
+	if got := managerOf(); got != "" {
+		t.Fatalf("无成员时 manager 应置空，实际 %q", got)
+	}
+}
+
+// TestWorkerHandler_TeamRefGuard 设计文档 §7 验收标准 5：
+// 被团队引用的 worker 不允许删除（RESTRICT），且错误是可读的业务错误而非裸 SQLite 报错。
+func TestWorkerHandler_TeamRefGuard(t *testing.T) {
+	_, factory, cleanup := newTestTeamRouter(t)
+	defer cleanup()
+
+	wid := createTestWorker(t, factory, "ref-worker")
+	team := &daosvc.Team{Name: "team-ref"}
+	team, err := factory.Teams.Create(team)
+	if err != nil {
+		t.Fatalf("创建团队失败: %v", err)
+	}
+
+	// 未装配 teamMembers 时退化为不预检（不误伤未启用团队模块的场景）
+	bare := &WorkerHandler{}
+	if err := bare.checkWorkerNotInTeam(wid); err != nil {
+		t.Fatalf("未装配 teamMembers 时应跳过预检，实际返回 %v", err)
+	}
+
+	h := &WorkerHandler{teamMembers: factory.TeamMembers}
+
+	// 未被引用 → 放行
+	if err := h.checkWorkerNotInTeam(wid); err != nil {
+		t.Fatalf("未被团队引用时应放行，实际返回 %v", err)
+	}
+
+	// 加入团队后 → 拦截
+	factory.TeamMembers.Save(&daosvc.TeamMember{TeamID: team.ID, WorkerID: wid, Priority: 1})
+	err = h.checkWorkerNotInTeam(wid)
+	if err == nil {
+		t.Fatal("被团队引用时应拦下删除")
+	}
+	if common.AsBizError(err) == nil {
+		t.Fatalf("应返回业务错误，实际 %T: %v", err, err)
+	}
+	if !strings.Contains(err.Error(), "请先从团队中移除") {
+		t.Fatalf("错误文案应可操作，实际: %v", err)
+	}
+
+	// 移除成员后 → 重新放行
+	factory.TeamMembers.Delete(team.ID, wid)
+	if err := h.checkWorkerNotInTeam(wid); err != nil {
+		t.Fatalf("移除成员后应放行，实际返回 %v", err)
 	}
 }
 

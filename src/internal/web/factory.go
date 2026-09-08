@@ -149,6 +149,8 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	}
 	workerHandler := handler.NewWorkerHandler(bus, d.Config, d.ModelConfigs, d.Workers, d.Sessions,
 		d.Conversations, d.Memory, d.Agent, d.Tasks, d.Cycles, d.ReviewerRuns, d.ReviewerDecisions, d.Reviewers, events)
+	// 注入团队成员关系 DAO：worker 删除前预检「仍属于某团队」的 RESTRICT 引用，给出可读错误。
+	workerHandler.SetTeamMembers(d.TeamMembers)
 	workerHandler.Register(router)
 
 	// ConfigHandler: AI 配置相关 API（Provider 列表、模型配置 CRUD、连通性探测）

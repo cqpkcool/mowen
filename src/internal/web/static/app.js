@@ -6764,6 +6764,7 @@
       row.className = 'team-member';
       var name = m.workerName || workerName(m.workerId);
       var isManager = team.managerWorkerId === m.workerId;
+      row.setAttribute('data-worker-id', m.workerId);
       row.innerHTML =
         '<span class="tm-name">' + esc(name) + (isManager ? ' <span class="tm-manager-badge">manager</span>' : '') + '</span>' +
         '<span class="tm-role">' + esc(m.roleInTeam || '') + '</span>' +

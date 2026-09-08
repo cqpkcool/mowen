@@ -146,9 +146,12 @@ func (h *TeamHandler) listMembers(c *services.Ctx) error {
 }
 
 // addMember 新增或更新成员（ON CONFLICT(team_id,worker_id) DO UPDATE）。
+//
+// 自动推举（设计文档 §7 验收标准 3）：团队尚无 manager 时，首个加入的成员自动成为 manager。
+// 已有 manager 的成员变更不动 manager，避免无声夺权。
 func (h *TeamHandler) addMember(c *services.Ctx) error {
 	teamID := c.Param("id")
-	h.mustTeam(teamID)
+	t := h.mustTeam(teamID)
 	workerID := c.Require("workerId", "workerId", "worker_id")
 	h.mustWorker(workerID)
 	b := c.Body()
@@ -159,26 +162,63 @@ func (h *TeamHandler) addMember(c *services.Ctx) error {
 		Priority:   b.Int("priority"),
 	}
 	h.members.Save(m)
+	if promoted, err := h.promoteFirstMember(t); err != nil {
+		rethrow(err, "设置团队 manager 失败")
+	} else if promoted {
+		teamLog.Info("首个成员自动成为 manager " + teamID + " -> " + workerID)
+	}
 	teamLog.Info("团队成员变更 " + teamID + " / " + workerID)
 	c.Ok(m.ToJSON())
 	return nil
 }
 
-// removeMember 移除成员（若该 worker 恰是团队 manager，则同步清空 manager_worker_id 保持引用完整）。
+// removeMember 移除成员。
+//
+// 自动继任（设计文档 §7 验收标准 4）：被移除者正是 manager 时，自动推举剩余成员中
+// priority 最高者接任（同优先级按加入时间升序，与 ListByTeam 排序一致）；
+// 已无剩余成员则 manager 置空。
 func (h *TeamHandler) removeMember(c *services.Ctx) error {
 	teamID := c.Param("id")
 	workerID := c.Param("workerId")
 	h.mustTeam(teamID)
 	h.members.Delete(teamID, workerID)
 	if t := h.teams.FindByID(teamID); t != nil && t.ManagerWorkerID == workerID {
-		t.ManagerWorkerID = ""
+		t.ManagerWorkerID = h.electManager(teamID)
 		if _, err := h.teams.Update(t); err != nil {
-			rethrow(err, "清空团队 manager 失败")
+			rethrow(err, "重选团队 manager 失败")
 		}
+		teamLog.Info("manager 继任 " + teamID + " -> " + t.ManagerWorkerID)
 	}
 	teamLog.Info("移除团队成员 " + teamID + " / " + workerID)
 	c.OkEmpty()
 	return nil
+}
+
+// promoteFirstMember 团队无 manager 时把当前首个成员（priority 最高、最早加入）扶正。
+// 返回是否发生了扶正。
+func (h *TeamHandler) promoteFirstMember(t *daosvc.Team) (bool, error) {
+	if t == nil || t.ManagerWorkerID != "" {
+		return false, nil
+	}
+	next := h.electManager(t.ID)
+	if next == "" {
+		return false, nil
+	}
+	t.ManagerWorkerID = next
+	if _, err := h.teams.Update(t); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// electManager 在团队现有成员中选出接任者：priority 降序、同优先级 joined_at 升序；
+// 无成员返回空串（表示 manager 置空）。
+func (h *TeamHandler) electManager(teamID string) string {
+	ms := h.members.ListByTeam(teamID)
+	if len(ms) == 0 {
+		return ""
+	}
+	return ms[0].WorkerID
 }
 
 // setManager 设置 / 取消团队 manager（managerWorkerId 可置空以取消）。

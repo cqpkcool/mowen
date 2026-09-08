@@ -2,6 +2,7 @@ package handler
 
 import (
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,6 +52,30 @@ type WorkerHandler struct {
 
 	// chatHandler 对话 handler（由 Register 构造并持有）。
 	chatHandler *ChatHandler
+
+	// teamMembers 团队成员（worker）关系 DAO，仅用于 worker 删除前的引用预检。
+	// 可为 nil（未装配团队模块时跳过预检，退化为 SQLite 外键 RESTRICT 报错）。
+	teamMembers daosvc.ITeamMemberDao
+}
+
+// SetTeamMembers 注入团队成员关系 DAO，使 worker 删除前能预检「是否仍属于某团队」。
+// 由 factory 在装配点调用；不调用即退化为不预检。
+func (h *WorkerHandler) SetTeamMembers(d daosvc.ITeamMemberDao) { h.teamMembers = d }
+
+// checkWorkerNotInTeam 预检 worker 是否仍是某团队成员。
+//
+// team_members.worker_id 对 workers(id) 是 ON DELETE RESTRICT，直接删只会撞 SQLite 的
+// "FOREIGN KEY constraint failed"（前端不可读）。这里提前拦下并返回可操作的业务错误：
+// 既不级联删团队（设计文档 §7 验收标准 5），也不把裸数据库错误抛给用户。
+// teamMembers 未装配（团队模块未启用）或 worker 未被任何团队引用时返回 nil。
+func (h *WorkerHandler) checkWorkerNotInTeam(wid string) error {
+	if h.teamMembers == nil || wid == "" {
+		return nil
+	}
+	if n := len(h.teamMembers.ListByWorker(wid)); n > 0 {
+		return common.ErrInUse("该 worker 仍属于 " + strconv.Itoa(n) + " 个团队，请先从团队中移除后再删除")
+	}
+	return nil
 }
 
 var _ chat.ChatEngineOwner = (*WorkerHandler)(nil)

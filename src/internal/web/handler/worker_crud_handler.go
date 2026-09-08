@@ -152,6 +152,12 @@ func (h *WorkerCrudHandler) update(c *services.Ctx) error {
 func (h *WorkerCrudHandler) remove(c *services.Ctx) error {
 	w := h.owner.mustWorker(c)
 	wid := w.ID
+	// 0) 引用预检：team_members.worker_id 对 workers(id) 是 ON DELETE RESTRICT，
+	//    直接删只会撞 SQLite 的 "FOREIGN KEY constraint failed"（不可读）。这里提前拦下并给出可操作提示，
+	//    既不级联删团队（设计文档 §7 验收标准 5），也不让前端看到裸数据库错误。
+	if err := h.owner.checkWorkerNotInTeam(wid); err != nil {
+		panic(err)
+	}
 	// 1) 停止该 worker 下所有会话的运行中任务
 	sessions, err := h.owner.sessions.ListByWorker(wid)
 	if err != nil {
