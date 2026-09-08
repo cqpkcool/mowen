@@ -46,7 +46,7 @@ func NewReadFileTool(cfg config.ConfigService) *readFileTool {
 }
 
 func (t *readFileTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
-	p, err := ctx.Resolve(args.Str("target_file"))
+	p, err := ctx.Resolve(pickStr(args, pathKeys...))
 	if err != nil {
 		return "", err
 	}
@@ -117,7 +117,7 @@ func NewWriteFileTool() *writeFileTool {
 }
 
 func (t *writeFileTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
-	path := args.Str("file_path")
+	path := pickStr(args, pathKeys...)
 	if strings.TrimSpace(path) == "" {
 		return "file_path 不能为空", nil
 	}
@@ -125,7 +125,11 @@ func (t *writeFileTool) Execute(args jsonx.Object, ctx *services.ToolContext) (s
 	if err != nil {
 		return "", err
 	}
-	content := args.Str("content")
+	// 目录被当成文件写：给出可操作的提示而不是抛出底层错误。
+	if fileIsDir(p) {
+		return "这是一个已存在的目录，不能当文件写入: " + ctx.Rel(p) + "（如需创建文件请用 create_paths 指定 type=file）", nil
+	}
+	content := pickStr(args, contentKeys...)
 	existed := fileExists(p)
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		return "写入文件失败: " + err.Error() + " —— " + ctx.Rel(p), nil
@@ -160,7 +164,7 @@ func NewListDirTool() *listDirTool {
 }
 
 func (t *listDirTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
-	raw := args.Str("target_directory")
+	raw := pickStr(args, dirKeys...)
 	var dir string
 	if raw == "" {
 		dir = ctx.WorkingDir()
@@ -269,15 +273,13 @@ func NewGrepTool() *grepTool {
 }
 
 func (t *grepTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
-	patternStr := args.Str("pattern")
+	patternStr := pickStr(args, "pattern", "regex", "query", "keyword")
 	if patternStr == "" {
 		return "pattern 不能为空", nil
 	}
-	rawPath := args.Str("path")
-	var root string
-	if rawPath == "" {
-		root = ctx.WorkingDir()
-	} else {
+	// path 缺省即工作区根；传了就解析（别名兜底：path / dir / directory / target / root）。
+	root := ctx.WorkingDir()
+	if rawPath := pickStr(args, "path", "dir", "directory", "target", "root", "target_directory"); rawPath != "" {
 		r, err := ctx.Resolve(rawPath)
 		if err != nil {
 			return "", err
@@ -395,7 +397,7 @@ func NewSearchReplaceTool() *searchReplaceTool {
 }
 
 func (t *searchReplaceTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
-	path := args.Str("file_path")
+	path := pickStr(args, pathKeys...)
 	if strings.TrimSpace(path) == "" {
 		return "file_path 不能为空", nil
 	}
@@ -406,8 +408,8 @@ func (t *searchReplaceTool) Execute(args jsonx.Object, ctx *services.ToolContext
 	if !fileIsRegular(p) {
 		return "文件不存在: " + ctx.Rel(p), nil
 	}
-	oldStr := args.Str("old_string")
-	newStr := args.Str("new_string")
+	oldStr := pickStr(args, "old_string", "oldString", "old", "search", "find", "from")
+	newStr := pickStr(args, "new_string", "newString", "new", "replace", "replacement", "to")
 	if oldStr == "" {
 		return "old_string 不能为空", nil
 	}
@@ -485,6 +487,33 @@ func (t *searchReplaceTool) Execute(args jsonx.Object, ctx *services.ToolContext
 	}
 	return fmt.Sprintf("已修改 %s，替换 %d 处（匹配策略：%s）。", ctx.Rel(p), replaced, strategy), nil
 }
+
+// ------------------------------------------------------------ 参数别名容错（跨平台 / 跨模型通用）
+
+// pickStr 从多个候选键里取首个非空白的值。
+//
+// 不同模型对同一个参数偏好的命名差异很大（target_file / file_path / filePath / path…），
+// 只认一个名字会让一次笔误变成整轮任务失败。统一在这里做别名兜底。
+//
+// 注意：只判断是否空白，不裁剪返回值——content / old_string 这类内容参数的
+// 首尾空白是有意义的，裁掉会改坏文件内容。
+func pickStr(args jsonx.Object, keys ...string) string {
+	for _, k := range keys {
+		if v := args.Str(k); strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// pathKeys 路径类参数的常见别名（由具体到宽泛）。
+var pathKeys = []string{"target_file", "file_path", "filePath", "filename", "file_name", "path", "target", "name", "file"}
+
+// dirKeys 目录类参数的常见别名。
+var dirKeys = []string{"target_directory", "target_dir", "directory", "dir", "folder", "path", "target"}
+
+// contentKeys 内容类参数的常见别名。
+var contentKeys = []string{"content", "text", "body", "data", "code", "source", "value"}
 
 // ------------------------------------------------------------ 文件辅助
 

@@ -85,7 +85,23 @@ func main() {
 		jsonx.NewObject().Put("target_file", "sweep_a.txt"),
 		"HELLO SWEEP")
 
-	// 6. run_terminal_cmd 前台
+	// 5c. create_paths：批量建目录 + 文件（尾斜杠目录 / Windows 反斜杠 / 对象条目带内容 / 点文件）
+	batch := jsonx.Array{
+		"sweep_batch/deep/nested/",
+		`sweep_batch\deep\nested\file_a.txt`,
+		jsonx.NewObject().Put("path", "sweep_batch/Makefile").Put("type", "file").Put("content", "sweep-batch-token\n"),
+		"sweep_batch/.env",
+	}
+	check("create_paths", jsonx.NewObject().Put("paths", batch), "新建 4")
+	// 5d. 幂等：同一批再跑一次应全部跳过而不是报错
+	check("create_paths", jsonx.NewObject().Put("paths", batch), "跳过 4")
+	// 5e. 对象条目的 content 确实落盘（无扩展名也按 type=file 建成了文件）
+	check("read_file", jsonx.NewObject().Put("target_file", "sweep_batch/Makefile"), "sweep-batch-token")
+	// 5f. 越界条目必须被拒，且不影响同批合法条目
+	check("create_paths",
+		jsonx.NewObject().Put("paths", jsonx.StrArray([]string{"../sweep_escape.txt", "sweep_batch/ok.txt"})),
+		"失败 1")
+
 	check("run_terminal_cmd",
 		jsonx.NewObject().Put("command", "echo sweep-terminal-ok").Put("description", "sweep test"),
 		"sweep-terminal-ok")

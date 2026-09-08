@@ -121,6 +121,15 @@ func (t *windowsRunTerminalCmdTool) normalizeMkdir(cmd string, ctx *services.Too
 	if len(dirs) == 0 {
 		return "", false
 	}
+	// 回归修复（2026-09-08）：复合命令如 "mkdir -p vendor & curl -sL -o vendor/x.js URL"
+	// 中 "&" 后面是下一条真实命令（curl 及其 -sL/-o 开关、路径、URL），绝不能当目录名。
+	// 只要存在任何「不像纯目录名」的 token（- 开头的开关、含 / \ : 的路径/URL 等），
+	// 就放弃接管，把整条命令交回 cmd.exe 原样执行（normalizeMkdirSwitches 会先剥掉 -p）。
+	for _, tok := range dirs {
+		if !isPlainDirName(tok) {
+			return "", false
+		}
+	}
 	var sb strings.Builder
 	for _, raw := range dirs {
 		abs, err := ctx.Resolve(raw)
@@ -151,6 +160,37 @@ func normalizeMkdirSwitches(cmd string) string {
 	}
 	s := mkdirPRe.ReplaceAllString(cmd, "$1$2")
 	return mkdirSpRe.ReplaceAllString(s, "$1 ")
+}
+
+// isPlainDirName 判断 token 是否像一个「纯目录名」——而不是开关、路径或 URL。
+//
+// 【红线】模型常把 "mkdir -p vendor & curl -sL -o vendor/three.module.js https://..."
+// 写成一条命令。"&" 之后是另一条真实命令，其 token（curl / -sL / -o / URL）一旦被当成
+// 目录名，就会在工作区建出 "curl/"、"-o/"、"-sL/" 这类垃圾目录，而真正的 curl 从未执行
+// （曾导致 vendor/three.module.js 被建成目录、下载始终失败）。
+// 因此：只要出现任何「不像纯目录名」的 token，normalizeMkdir 就整体放弃接管。
+func isPlainDirName(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	// 开关：-p / --parents / /p 之外的任意 - 或 / 开头都视为开关或绝对路径
+	if strings.HasPrefix(tok, "-") || strings.HasPrefix(tok, "/") {
+		return false
+	}
+	if strings.Contains(tok, "://") {
+		return false
+	}
+	for _, c := range tok {
+		// 路径分隔符 / 盘符冒号 / shell 通配符与重定向 / 控制字符 → 都不是纯目录名
+		switch c {
+		case '/', '\\', ':', '*', '?', '"', '\'', '<', '>', '|':
+			return false
+		}
+		if c < 32 {
+			return false
+		}
+	}
+	return true
 }
 
 func containsShellOperator(cmd string) bool {
