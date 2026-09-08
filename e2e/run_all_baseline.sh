@@ -37,6 +37,7 @@ SELF_SUITES=(
   run_review_process_live.sh
   run_review_switch_render.sh
   run_chatstatus_review_cycle.sh
+  run_team.sh
 )
 
 PASS=()
