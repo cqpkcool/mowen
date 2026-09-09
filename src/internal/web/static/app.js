@@ -7092,6 +7092,7 @@
   var capCurrentTool = null; // 当前选中的工具对象
   var currentCapTab = 'tools';
   var capCollapsedGroups = {}; // tab -> Set(group)
+  var capCollapsedGroupsInited = {}; // tab -> bool（首次渲染后设为 true，避免每次都重置折叠态）
   var capMode = 'form';     // 'form' | 'json'
   var capDemoArgs = {};     // 原始 demo 参数，用于重置
 
@@ -7177,6 +7178,12 @@
       if (!groups[g]) { groups[g] = []; order.push(g); }
       groups[g].push(t);
     });
+
+    // 首次渲染本 tab 时默认全部折叠；后续保留用户展开/收缩偏好
+    if (!capCollapsedGroupsInited[tab]) {
+      order.forEach(function (g) { collapsedSet.add(g); });
+      capCollapsedGroupsInited[tab] = true;
+    }
 
     order.forEach(function (g) {
       var gItems = groups[g];
@@ -7303,28 +7310,99 @@
   }
 
   // 依据 parameters JSON Schema 生成预填 demo 参数。
-  // 优先采用 schema 里声明在参数上的 default（由工具定义提供、单一事实来源），
-  // 没有 default 时再按类型给占位值（0 / false / [] / {} / ''）。
-  function genDemoArgs(schema) {
-    if (!schema || !schema.properties) return {};
-    var out = {};
-    var props = schema.properties;
-    Object.keys(props).forEach(function (key) {
-      var p = props[key];
-      // 工具在 schema 上声明了 default：直接深拷贝作为预填值，
-      // 这样用户打开测试界面就能看到可改的样例数据，只需改路径 / 加一个测试目录即可。
-      if (p && p.default !== undefined && p.default !== null) {
-        out[key] = JSON.parse(JSON.stringify(p.default));
-        return;
+  // 依据 parameters JSON Schema 生成预填 demo 参数。
+  // 优先级：schema 显式 default > 枚举首值 > 参数名启发式默认值 > 类型兜底占位值。
+  // 对象/数组递归填充，因此所有 function calling 工具打开时都会有可改的默认测试数据。
+  function genDemoArgs(schema, key) {
+    if (!schema) return '';
+    if (schema.default !== undefined && schema.default !== null) {
+      return JSON.parse(JSON.stringify(schema.default));
+    }
+    var type = schema.type || 'string';
+    // 参数名启发式优先（覆盖 object/array 的递归，如 modelConfig / todos）
+    var h = heuristicDefault(key, type, schema);
+    if (h !== undefined) return h;
+    if (type === 'object') {
+      if (schema.properties) {
+        var out = {};
+        Object.keys(schema.properties).forEach(function (k) {
+          out[k] = genDemoArgs(schema.properties[k], k);
+        });
+        return out;
       }
-      var type = (p && p.type) || 'string';
-      if (type === 'integer' || type === 'number') out[key] = 0;
-      else if (type === 'boolean') out[key] = false;
-      else if (type === 'array') out[key] = [];
-      else if (type === 'object') out[key] = {};
-      else out[key] = '';
-    });
-    return out;
+      return {};
+    }
+    if (type === 'array') {
+      if (schema.items) return [genDemoArgs(schema.items, key)];
+      return [];
+    }
+    if (type === 'integer' || type === 'number') return 0;
+    if (type === 'boolean') return false;
+    if (type === 'string' && schema.enum && schema.enum.length) return schema.enum[0];
+    return '';
+  }
+
+  // 常见参数名启发式默认值表；未命中时回退类型占位，保证所有 function calling 参数都有值。
+  function heuristicDefault(key, type, schema) {
+    if (!key) return undefined;
+    if (type === 'string' && schema && schema.enum && schema.enum.length) return schema.enum[0];
+
+    if (/^(target_file|file_path|path|file|target)$/i.test(key)) return 'test.txt';
+    if (/^(target_directory|directory|dir|folder|target_dir)$/i.test(key)) return 'test_dir';
+    if (key === 'content') return 'Hello, World!\n';
+
+    if (key === 'command') return 'echo hello';
+    if (key === 'description') return '测试命令';
+
+    if (/^(query|search|keyword|q)$/i.test(key)) return 'test query';
+    if (key === 'url') return 'https://example.com';
+    if (/^(selector|xpath|css_selector)$/i.test(key)) return 'body';
+    if (/^(text|input_text)$/i.test(key)) return '测试文本';
+
+    if (key === 'name') return 'test_name';
+    if (key === 'title') return '测试标题';
+    if (key === 'status') return 'pending';
+    if (key === 'type') return 'file';
+
+    if (key === 'depth') return 1;
+    if (/^(limit|page_size|per_page|max_results)$/i.test(key)) return 100;
+    if (/^(offset|page|skip|start)$/i.test(key)) return 1;
+
+    if (key === 'run_in_background') return false;
+    if (key === 'timeout') return 120;
+    if (key === 'enabled') return true;
+    if (key === 'readOnly') return false;
+
+    if (key === 'role') return 'assistant';
+    if (key === 'systemPrompt') return '你是一个乐于助人的 AI 助手。';
+    if (key === 'workingDir') return '.';
+    if (key === 'configDir') return './config';
+
+    if (key === 'provider') return 'openai';
+    if (key === 'model') return 'gpt-4o';
+    if (key === 'baseUrl') return 'https://api.openai.com/v1';
+    if (key === 'apiKey') return 'sk-...';
+    if (key === 'temperature') return 0.7;
+    if (key === 'maxTokens') return 2000;
+    if (key === 'thinking') return false;
+    if (key === 'reasoningEffort') return 'low';
+    if (key === 'imageURLEnabled') return true;
+
+    if (key === 'activeForm') return '测试中';
+    if (key === 'prompt') return '请描述这张图片的内容';
+
+    if (key === 'modelConfig') {
+      return {
+        provider: 'openai',
+        model: 'gpt-4o',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-...',
+        temperature: 0.7,
+        maxTokens: 2000
+      };
+    }
+
+    return undefined;
   }
 
   function setCapMode(mode, silent) {

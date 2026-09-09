@@ -1,0 +1,196 @@
+/**
+ * e2e：能力自检（测试界面）默认折叠 + 全工具默认测试数据验证
+ *
+ * 需求：① 打开能力自检时所有分组默认折叠；② 任意 function calling 工具都有默认测试数据。
+ *
+ * 断言：
+ *   B1  能力自检弹窗可打开
+ *   B2  工具列表加载成功
+ *   B3  默认所有分组 body 带 cap-group-body-collapsed（折叠态）
+ *   B4  「全部展开」按钮文案为「全部展开」
+ *   B5  点击「全部展开」后所有分组 body 不再折叠
+ *   B6  read_file 预填：target_file="test.txt"、offset=1、limit=100
+ *   B7  run_terminal_cmd 预填：command="echo hello"、description="测试命令"、timeout=120、run_in_background=false
+ *   B8  create_worker 预填：name="test_name"、role="assistant"、systemPrompt 非空、modelConfig.provider="openai"
+ *   B9  todo_write 预填：todos 为数组且第 0 项 title="测试标题"、status="pending"
+ *   B10 无 JS 运行时错误
+ */
+const { chromium } = require('playwright');
+const { shot, markFailure } = require('./lib/visual.js');
+
+const PORT = process.env.PORT || '18199';
+const BASE = 'http://127.0.0.1:' + PORT + '/';
+const API = 'http://127.0.0.1:' + PORT + '/api/ai';
+const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const results = [];
+function rec(id, name, ok, detail) {
+  results.push({ id, name, ok });
+  console.log((ok ? '  PASS  ' : '  FAIL  ') + id + ' ' + name + (detail ? '\n          → ' + detail : ''));
+  if (!ok) markFailure();
+  return ok;
+}
+
+async function api(method, path, body) {
+  const res = await fetch(API + path, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch (e) {}
+  if (!res.ok || (json && json.ok === false)) {
+    throw new Error(method + ' ' + path + ' → HTTP ' + res.status + ': ' + text.slice(0, 300));
+  }
+  return json && json.data !== undefined ? json.data : json;
+}
+
+(async () => {
+  const RUNID = Math.random().toString(36).slice(2, 8);
+  const worker = await api('POST', '/workers', {
+    name: 'Cap折叠测试-' + RUNID, role: 'assistant', mode: 'agent',
+    workingDir: 'D:/tmp/cap_test/ws',
+    systemPrompt: '你是一名开发员工。',
+    modelConfig: {
+      provider: 'openai', model: 'noop', baseUrl: 'http://127.0.0.1:1/v1',
+      apiKey: 'sk-fake', temperature: 0.1, maxTokens: 2048, timeoutMs: 30000, sseIdleMs: 20000, maxRetries: 0,
+    },
+  });
+  console.log('worker =', worker.id);
+
+  const browser = await chromium.launch({
+    executablePath: CHROME, headless: true,
+    args: ['--no-sandbox', '--no-proxy-server'], proxy: { server: 'direct://' },
+  });
+  const ctx = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('console', (m) => { if (m.type() === 'error') { const t = m.text(); if (!/Failed to load resource/i.test(t)) errors.push('CONSOLE: ' + t); } });
+  page.on('pageerror', (e) => errors.push('PAGEERROR: ' + e.message));
+  page.on('dialog', async (d) => { await d.accept(); });
+
+  await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#workerList .wx-item', { timeout: 15000 });
+
+  await page.evaluate((wid) => {
+    const m = document.getElementById('modalWorker');
+    if (m) m.setAttribute('data-id', wid);
+    const b = document.getElementById('btnWorkerToolTest');
+    if (b) b.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  }, worker.id);
+  await sleep(1000);
+
+  // B1
+  const modalActive = await page.evaluate(() => document.getElementById('capabilityTestModal').classList.contains('active'));
+  rec('B1', '能力自检弹窗可打开（active）', modalActive, 'active=' + modalActive);
+
+  // B2
+  let hasTools = false;
+  for (let i = 0; i < 40; i++) {
+    hasTools = await page.evaluate(() => !!document.querySelector('#ctList .ct-list-item'));
+    if (hasTools) break;
+    await sleep(300);
+  }
+  rec('B2', '工具列表加载成功', hasTools, 'listItems=' + hasTools);
+
+  // B3 / B4
+  const collapsedState = await page.evaluate(() => {
+    const bodies = document.querySelectorAll('#ctList .cap-group-body');
+    const collapsed = document.querySelectorAll('#ctList .cap-group-body.cap-group-body-collapsed');
+    const btn = document.getElementById('ctExpandAll');
+    return {
+      total: bodies.length,
+      collapsed: collapsed.length,
+      btnText: btn ? btn.textContent.trim() : 'N/A',
+    };
+  });
+  rec('B3', '默认所有分组折叠（body 带 cap-group-body-collapsed）',
+    collapsedState.total > 0 && collapsedState.total === collapsedState.collapsed,
+    JSON.stringify(collapsedState));
+  rec('B4', '「全部展开」按钮初始文案为「全部展开」',
+    collapsedState.btnText === '全部展开',
+    'btnText=' + collapsedState.btnText);
+
+  // B5：点击全部展开，验证所有 body 不再折叠
+  await page.evaluate(() => {
+    const btn = document.getElementById('ctExpandAll');
+    if (btn) btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  await sleep(400);
+  const expandedState = await page.evaluate(() => {
+    const bodies = document.querySelectorAll('#ctList .cap-group-body');
+    const collapsed = document.querySelectorAll('#ctList .cap-group-body.cap-group-body-collapsed');
+    return { total: bodies.length, collapsed: collapsed.length };
+  });
+  rec('B5', '点击「全部展开」后所有分组展开',
+    expandedState.total > 0 && expandedState.collapsed === 0,
+    JSON.stringify(expandedState));
+
+  async function selectTool(name) {
+    await page.evaluate((n) => {
+      const item = document.querySelector('#ctList .ct-list-item[data-name="' + n + '"]');
+      if (!item) return;
+      const grpBody = item.closest('.cap-group-body');
+      if (grpBody && grpBody.classList.contains('cap-group-body-collapsed')) {
+        grpBody.classList.remove('cap-group-body-collapsed');
+      }
+      item.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    }, name);
+    await sleep(400);
+  }
+
+  async function readArgs() {
+    return await page.evaluate(() => {
+      const ta = document.getElementById('ctArgs');
+      const jsonText = ta ? ta.value : '';
+      let parsed = null, err = '';
+      try { parsed = JSON.parse(jsonText); } catch (e) { err = e.message; }
+      return { jsonText, parsed, err };
+    });
+  }
+
+  // B6：read_file
+  await selectTool('read_file');
+  const r = await readArgs();
+  rec('B6', 'read_file 预填 target_file="test.txt"、offset=1、limit=100',
+    !r.err && r.parsed && r.parsed.target_file === 'test.txt' && r.parsed.offset === 1 && r.parsed.limit === 100,
+    r.err ? r.err : JSON.stringify(r.parsed));
+
+  // B7：run_terminal_cmd
+  await selectTool('run_terminal_cmd');
+  const t = await readArgs();
+  rec('B7', 'run_terminal_cmd 预填 command="echo hello"、description="测试命令"、timeout=120、run_in_background=false',
+    !t.err && t.parsed && t.parsed.command === 'echo hello' && t.parsed.description === '测试命令'
+      && t.parsed.timeout === 120 && t.parsed.run_in_background === false,
+    t.err ? t.err : JSON.stringify(t.parsed));
+
+  // B8：create_worker
+  await selectTool('create_worker');
+  const c = await readArgs();
+  rec('B8', 'create_worker 预填 name="test_name"、role="assistant"、systemPrompt 非空、modelConfig.provider="openai"',
+    !c.err && c.parsed && c.parsed.name === 'test_name' && c.parsed.role === 'assistant'
+      && !!c.parsed.systemPrompt && c.parsed.modelConfig && c.parsed.modelConfig.provider === 'openai',
+    c.err ? c.err : JSON.stringify(c.parsed));
+
+  // B9：todo_write
+  await selectTool('todo_write');
+  const td = await readArgs();
+  const todo0 = td.parsed && Array.isArray(td.parsed.todos) && td.parsed.todos[0];
+  rec('B9', 'todo_write 预填 todos[0].title="测试标题"、status="pending"',
+    !td.err && todo0 && todo0.title === '测试标题' && todo0.status === 'pending',
+    td.err ? td.err : JSON.stringify(td.parsed));
+
+  await shot(page, 'cap_collapsed_and_defaults', { fullPage: false });
+  rec('B10', '无 JS 运行时错误', errors.length === 0, JSON.stringify(errors));
+
+  const failed = results.filter((r) => !r.ok);
+  console.log('\nJS_ERRORS=' + JSON.stringify(errors));
+  console.log(failed.length === 0
+    ? 'CAP_COLLAPSED_DEFAULTS_OK  ' + results.length + ' PASS / 0 FAIL'
+    : 'CAP_COLLAPSED_DEFAULTS_FAIL  ' + (results.length - failed.length) + ' PASS / ' + failed.length + ' FAIL：'
+        + failed.map((f) => f.id).join(','));
+  await browser.close();
+  process.exit(failed.length === 0 ? 0 : 1);
+})().catch((e) => { console.error('VERIFY_ERR', e); process.exit(1); });
