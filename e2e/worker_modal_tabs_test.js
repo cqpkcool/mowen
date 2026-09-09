@@ -180,6 +180,24 @@ function assert(cond, msg) {
   await page.screenshot({ path: toolsShot, fullPage: false });
   console.log('  截图(工具): ' + toolsShot);
 
+  // 工具测试入口已从左侧「更多」菜单移入「工具」页签（启用工具复选框之后）
+  assert(await page.evaluate(() => !document.getElementById('tsMenuFullScreenTest')), '左侧「更多」菜单不再有「工具」自检入口');
+  const toolTestEntry = await page.evaluate(() => {
+    const panel = document.querySelector('#modalWorker .worker-tab-content[data-wtab-panel="tools"]');
+    const btn = panel && panel.querySelector('#btnWorkerToolTest');
+    if (!btn) return null;
+    const cb = panel.querySelector('#cap_tools_enabled');
+    // DOM 顺序：按钮必须位于「启用工具」复选框之后
+    return !!(cb && (cb.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING));
+  });
+  assert(toolTestEntry, '「工具」页签中工具测试入口位于「启用工具」复选框之后');
+  await page.click('#btnWorkerToolTest');
+  await page.waitForSelector('#capabilityTestModal.active', { timeout: 10000 });
+  assert(await page.evaluate(() => document.getElementById('capabilityTestModal').classList.contains('active')), '点击工具测试入口可打开能力自检弹窗');
+  await page.click('#ctClose');
+  await sleep(200);
+  assert(await page.evaluate(() => !document.getElementById('capabilityTestModal').classList.contains('active')), '关闭能力自检弹窗正常');
+
   // 切换到技能 tab，断言技能面板出现
   await page.click('#modalWorker .worker-tab[data-wtab="skills"]');
   await sleep(200);
@@ -258,6 +276,29 @@ function assert(cond, msg) {
     const p = document.querySelector('#modalWorker .worker-tab-content[data-wtab-panel="basic"]');
     return p && p.classList.contains('active');
   }), '切换回「基本信息」tab 后面板可见');
+
+  // 工具测试执行须携带当前 worker id（后端按 worker 工作目录执行）
+  await page.click('#modalWorker .worker-tab[data-wtab="tools"]');
+  await sleep(200);
+  let execPayload = null;
+  page.on('request', (r) => {
+    if (r.url().includes('/api/tools/execute')) execPayload = r.postData();
+  });
+  await page.click('#btnWorkerToolTest');
+  await page.waitForSelector('#capabilityTestModal.active', { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelectorAll('#ctList .ct-list-item').length > 0, { timeout: 15000 });
+  // 选一个只读核心工具（list_dir）实测，避免 demo 参数触发写副作用
+  await page.fill('#ctSearch', 'list_dir');
+  await sleep(300);
+  await page.click('#ctList .ct-list-item');
+  await page.click('#ctRunOne');
+  for (let i = 0; i < 20 && !execPayload; i++) await sleep(200);
+  assert(!!execPayload, '点击测试后发出了 /api/tools/execute 请求');
+  const payloadObj = JSON.parse(execPayload || '{}');
+  assert(payloadObj.name === 'list_dir', '实测工具为 list_dir，实际=' + payloadObj.name);
+  assert(payloadObj.workerId === wid, 'execute 请求携带当前 worker id，实际=' + payloadObj.workerId);
+  await page.click('#ctClose');
+  await sleep(200);
 
   // 截图保存
   const shot = path.join(REPO, 'tmp', 'worker_modal_tabs.png');
