@@ -16,7 +16,9 @@
  *   B10 grep 预填：pattern="TODO|FIXME"、glob="**\/*.go"、path="test.txt"
  *   B11 list_tasks 的 session_id 为下拉列表，且选项从数据库会话加载
  *   B13 video_to_gif 预填 input_path="input.mp4"、output_path="output.gif"、fps=10、scale=480
- *   B14 image_compress 预填 input_path="input.png"、output_path="output.png"、quality=82
+ *   B14 image_compress 预填 input_path="test_dir/input.jpg"、output_path="test_dir/image_compress/out.png"、quality=82
+ *   B18 image_stitch 预填 input_paths=["test_dir/input1.jpg","test_dir/input2.jpg"]、output_path="test_dir/image_stitch/out.png"
+ *   B19 image_info 预填 path="test_dir/input.jpg"
  *   B15 pdf_merge 预填 input_paths=["input1.pdf","input2.pdf"]、output_path="output.pdf"
  *   B16 media 拆分为 视频/图片/文档，nuphus 拆分为 浏览器/桌面
  *   B17 标题栏按 topbar 样式（.ct-topbar、40px、关闭为 app-icon 按钮）
@@ -249,10 +251,26 @@ async function api(method, path, body) {
   // B14：image_compress
   await selectTool('image_compress');
   const ic = await readArgs();
-  rec('B14', 'image_compress 预填 input_path="input.png"、output_path="output.png"、quality=82',
-    !ic.err && ic.parsed && ic.parsed.input_path === 'input.png'
-      && ic.parsed.output_path === 'output.png' && ic.parsed.quality === 82,
+  rec('B14', 'image_compress 预填 input_path="test_dir/input.jpg"、output_path="test_dir/image_compress/out.png"、quality=82',
+    !ic.err && ic.parsed && ic.parsed.input_path === 'test_dir/input.jpg'
+      && ic.parsed.output_path === 'test_dir/image_compress/out.png' && ic.parsed.quality === 82,
     ic.err ? ic.err : JSON.stringify(ic.parsed));
+
+  // B18：image_stitch 批量输入与输出目录约定
+  await selectTool('image_stitch');
+  const is = await readArgs();
+  rec('B18', 'image_stitch 预填 input_paths=["test_dir/input1.jpg","test_dir/input2.jpg"]、output_path="test_dir/image_stitch/out.png"',
+    !is.err && is.parsed && Array.isArray(is.parsed.input_paths)
+      && is.parsed.input_paths[0] === 'test_dir/input1.jpg' && is.parsed.input_paths[1] === 'test_dir/input2.jpg'
+      && is.parsed.output_path === 'test_dir/image_stitch/out.png',
+    is.err ? is.err : JSON.stringify(is.parsed));
+
+  // B19：image_info 的 path 也走 test_dir/input.jpg
+  await selectTool('image_info');
+  const ii = await readArgs();
+  rec('B19', 'image_info 预填 path="test_dir/input.jpg"',
+    !ii.err && ii.parsed && ii.parsed.path === 'test_dir/input.jpg',
+    ii.err ? ii.err : JSON.stringify(ii.parsed));
 
   // B15：pdf_merge（数组路径与上下文感知输出扩展名）
   await selectTool('pdf_merge');

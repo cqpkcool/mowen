@@ -7367,26 +7367,35 @@
     if (type === 'string' && schema && schema.enum && schema.enum.length) return schema.enum[0];
 
     // 媒体/文档工具上下文感知路径（输出扩展名需匹配工具要求，避免触发扩展名校验失败）
+    // 图片类工具（image_*，不含 images_to_pdf 这类产物为 pdf 的工具）统一走 demo 目录约定：
+    //   输入 test_dir/input.jpg（批量为 input1.jpg / input2.jpg）、输出 test_dir/<工具名>/out.png。
+    var isImageTool = t.indexOf('image') !== -1 && t.indexOf('pdf') === -1 && t.indexOf('video') === -1;
+    var imgIn = function (suffix) { return 'test_dir/input' + (suffix || '') + '.jpg'; };
+    var imgOut = function (ext) { return 'test_dir/' + (t || 'output') + '/out.' + (ext || 'png'); };
+
     if (key === 'path') {
+      if (isImageTool) return imgIn();
       if (t.indexOf('video') !== -1 || t.indexOf('audio') !== -1) return 'input.mp4';
       if (t.indexOf('pdf') !== -1) return 'input.pdf';
-      if (t.indexOf('image') !== -1 || t.indexOf('gif') !== -1) return 'input.png';
       if (t.indexOf('doc') !== -1) return 'input.docx';
       return 'test.txt';
     }
     if (/^input_path$/i.test(key)) {
+      if (isImageTool) return imgIn();
       if (t.indexOf('video') !== -1 || t.indexOf('audio') !== -1) return 'input.mp4';
       if (t.indexOf('pdf') !== -1) return 'input.pdf';
-      if (t.indexOf('image') !== -1 || t.indexOf('gif') !== -1) return 'input.png';
       if (t.indexOf('doc') !== -1) return 'input.docx';
       return 'input.txt';
     }
     if (/^input_paths$/i.test(key)) {
+      if (t.indexOf('images_to_pdf') !== -1) return [imgIn('1'), imgIn('2')];
+      if (isImageTool) return [imgIn('1'), imgIn('2')];
       if (t.indexOf('pdf') !== -1) return ['input1.pdf', 'input2.pdf'];
       if (t.indexOf('image') !== -1 || t.indexOf('gif') !== -1 || /stitch|resize|compress|convert/.test(t)) return ['input1.png', 'input2.png'];
       return ['input1.txt', 'input2.txt'];
     }
     if (/^output_path$/i.test(key)) {
+      if (isImageTool) return imgOut('png');
       if (t.indexOf('gif') !== -1) return 'output.gif';
       if (t.indexOf('audio') !== -1 || t.indexOf('video_extract_audio') !== -1) return 'output.mp3';
       if (t.indexOf('video') !== -1) return 'output.mp4';
@@ -7394,7 +7403,7 @@
       if (t.indexOf('pdf') !== -1) return 'output.pdf';
       return 'output.txt';
     }
-    if (/^output_dir$/i.test(key)) return 'output_dir';
+    if (/^output_dir$/i.test(key)) return isImageTool ? 'test_dir/' + (t || 'output') : 'output_dir';
 
     // 媒体处理常用数值/枚举参数
     if (key === 'fps') return 10;
