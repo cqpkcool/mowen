@@ -20,15 +20,17 @@ type ToolDef struct {
 // ToolHandler 工具实际执行体：由模型传入的参数 + 工具上下文，返回给模型的文本。
 type ToolHandler func(args jsonx.Object, ctx *services.ToolContext) (string, error)
 
-// defs 全部 38 个工具（15 桌面 + 23 浏览器），与参考文档 TOOLS.zh-CN.md 的 tools/list 对齐。
+// defs 全部 41 个工具（16 桌面 + 23 浏览器 + 2 本地 AI 引擎：image_ocr / semantic_search），
+// 与参考文档 TOOLS.zh-CN.md 的 tools/list 对齐。
 //
-// 只读集合（11 个，对应文档 readOnlyHint=true）：desktop_screen_size /
+// 只读集合（12 个，对应文档 readOnlyHint=true）：desktop_screen_size /
 // desktop_windows_list / desktop_window_info / desktop_vision / desktop_perceive /
-// browser_snapshot / browser_extract / browser_cookies_get / browser_list_tabs /
-// browser_list_downloads / browser_wait_for。其余 27 个为变更型（destructiveHint）。
+// desktop_ocr / browser_snapshot / browser_extract / browser_cookies_get /
+// browser_list_tabs / browser_list_downloads / browser_wait_for。其余 27 个为变更型（destructiveHint）。
 //
 // 实现均为纯 Go：桌面走 golang.org/x/sys/windows 的 Win32 绑定 + kbinani/screenshot；
-// 浏览器走 chromedp（常驻系统 Chrome）；视觉/perceive 走 BYOK 视觉模型 HTTP。不再依赖任何外部执行文件。
+// 浏览器走 chromedp（常驻系统 Chrome）；视觉/perceive 走本地 AI 引擎（engine 包，
+// 默认 BYOK 视觉模型兜底，cgo 构建且模型就绪时走本地 PP-OCRv4）。不再依赖任何外部执行文件。
 var defs = []ToolDef{
 	// ───────────────────────── 桌面工具（15） ─────────────────────────
 	{
@@ -123,12 +125,21 @@ var defs = []ToolDef{
 	},
 	{
 		Name:     "desktop_perceive",
-		Desc:     "用视觉模型对截图做 OCR + UI 元素定位（返回 id/kind/text/rect/center/confidence 的 JSON 数组）。未传 path 时先截全屏；需配置视觉模型。",
+		Desc:     "用本地 AI 引擎（engine.NewOcrEngine：本地 PP-OCRv4 → BYOK 视觉兜底 → 桩）对截图做 OCR 文本识别，返回 id/kind/text/rect/center/confidence 的 JSON 数组（kind 恒为 text）。未传 path 时先截全屏。",
 		ReadOnly: true,
 		Schema: services.Schema(services.Obj(
-			"path", services.Str("图片文件路径（PNG）；不传则先截全屏"),
+			"path", services.Str("图片文件路径（PNG/JPG/GIF）；不传则先截全屏"),
 		)),
 		Handler: desktopPerceive,
+	},
+	{
+		Name:     "desktop_ocr",
+		Desc:     "调用本地 AI 引擎（PP-OCRv4 / BYOK 视觉兜底）从图像识别文本块，返回每个文本块 text/rect/confidence；引擎名称随环境自动选择。未传 path 时先截全屏。",
+		ReadOnly: true,
+		Schema: services.Schema(services.Obj(
+			"path", services.Str("图片文件路径（PNG/JPG/GIF）；不传则先截全屏"),
+		)),
+		Handler: desktopOcr,
 	},
 	{
 		Name:     "desktop_mouse",
@@ -399,5 +410,32 @@ var defs = []ToolDef{
 			"index", services.Num("来自 browser_list_tabs 的标签页索引"),
 		), "index"),
 		Handler: browserSwitchTab,
+	},
+
+	// ───────────────────────── 本地 AI 引擎（2） ─────────────────────────
+	{
+		Name:     "image_ocr",
+		Desc:     "用本地 AI 引擎（PP-OCRv4）从图片识别文字，返回整段文本 text 与结构化文本块 blocks（text/rect/confidence）；未传 path 时先截全屏。引擎缺失时自动回退到 BYOK 视觉模型或桩。",
+		ReadOnly: true,
+		Schema: services.Schema(services.Obj(
+			"path", services.Str("图片文件路径（PNG/JPG/GIF）；不传则先截全屏"),
+		)),
+		Handler: imageOcr,
+	},
+	{
+		Name:     "semantic_search",
+		Desc:     "用语义向量（bge-small-zh）做语义检索：把 query 与候选文本做余弦相似度排序，返回最相关片段。两种用法二选一：① 传 scope（工作区内文件/目录路径），自动分块索引其中的文本文件；② 传 texts 数组（每项含 id 与 text），在给定片段内检索。limit 控制返回条数（默认 5）。依赖 bge 嵌入模型（.mowen/models 下的 bge-small-zh.onnx + vocab.txt）。",
+		ReadOnly: true,
+		Schema: services.Schema(services.Obj(
+			"query", services.Str("要检索的查询文本"),
+			"scope", services.Str("工作区内要检索的文件或目录路径（与 texts 二选一）"),
+			"texts", services.Arr("内联候选文本数组，每项 {id, text}（与 scope 二选一）",
+				services.Obj(
+					"id", services.Str("片段标识（可选，缺省自动编号）"),
+					"text", services.Str("候选文本片段"),
+				)),
+			"limit", services.Num("返回的最相似结果条数（默认 5，上限 50）"),
+		), "query"),
+		Handler: semanticSearch,
 	},
 }

@@ -9,8 +9,8 @@ import (
 )
 
 func TestToolsCount(t *testing.T) {
-	if got := Count(); got != 38 {
-		t.Fatalf("期望 38 个工具，实际 %d", got)
+	if got := Count(); got != 41 {
+		t.Fatalf("期望 41 个工具（16 桌面 + 23 浏览器 + 2 本地 AI 引擎），实际 %d", got)
 	}
 	ro := 0
 	for _, d := range defs {
@@ -27,8 +27,8 @@ func TestToolsCount(t *testing.T) {
 			ro++
 		}
 	}
-	if ro != 11 {
-		t.Fatalf("期望 11 个只读工具，实际 %d", ro)
+	if ro != 14 {
+		t.Fatalf("期望 14 个只读工具（含 image_ocr / semantic_search），实际 %d", ro)
 	}
 }
 

@@ -20,7 +20,7 @@ func groupOf(name string) string {
 	}
 }
 
-// Tools 由 38 条工具定义构建全部 nuphus 工具实例。
+// Tools 由 39 条工具定义构建全部 nuphus 工具实例。
 //
 // 纯 Go 实现：桌面工具走 golang.org/x/sys/windows 的 Win32 绑定 + kbinani/screenshot，
 // 浏览器工具走 chromedp（常驻系统 Chrome，见 manager.go 的 browserMgr 单例）。

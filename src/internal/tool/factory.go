@@ -84,9 +84,9 @@ func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfig
 	reg.Register(impl.NewVideoCutTool())
 	reg.Register(impl.NewAudioConvertTool())
 	reg.Register(impl.NewDocExtractTextTool())
-	// ── nuphus 桌面/浏览器工具（15 桌面 + 23 浏览器，共 38）──
+	// ── nuphus 桌面/浏览器工具（16 桌面 + 23 浏览器，共 39）──
 	// 纯 Go 实现：桌面走 lxn/win + kbinani/screenshot，浏览器走 chromedp，
-	// 视觉/perceive 走 BYOK 视觉模型 HTTP。不再依赖任何外部执行文件，始终注册。
+	// 视觉/perceive 走本地 AI 引擎（engine 包：BYOK 视觉兜底 / 本地 PP-OCRv4）。不再依赖外部执行文件，始终注册。
 	nuphus.Register(reg)
 	// 仅 e2e 护栏验证（配合 MOWEN_MOCK_LOOP 环境变量）注册测试工具，正常路径不暴露
 	if os.Getenv("MOWEN_MOCK_LOOP") != "" {

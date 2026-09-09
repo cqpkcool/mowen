@@ -6,6 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
 	"image/png"
 	"io"
 	"net/http"
@@ -14,6 +17,10 @@ import (
 	"time"
 
 	"github.com/kbinani/screenshot"
+	"github.com/mowen/mowen-go/src/internal/engine"
+	// 触发 engine/onnx 包在 CGO 构建下的 init() 注册（本地 PP-OCRv4 / BGE 引擎）。
+	// CGO 禁用构建下该子包仅编译非 cgo 文件，不会注册，工厂自动降级到 BYOK/桩。
+	_ "github.com/mowen/mowen-go/src/internal/engine/onnx"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/tool/services"
 )
@@ -77,6 +84,27 @@ func imageB64FromPathOrScreen(path string) (string, error) {
 		return "", err
 	}
 	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
+}
+
+// loadImage 读取图片文件（PNG/JPG/GIF）或截全屏，返回 image.Image，
+// 供本地 OCR 引擎（engine.OcrEngine.Recognize）消费。
+func loadImage(path string) (image.Image, error) {
+	if path == "" {
+		img, err := screenshot.CaptureDisplay(0)
+		if err != nil {
+			return nil, fmt.Errorf("截屏失败: %w", err)
+		}
+		return img, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取图片失败: %w", err)
+	}
+	img, _, err := image.Decode(bytes.NewReader(b))
+	if err != nil {
+		return nil, fmt.Errorf("解码图片失败（支持 PNG/JPG/GIF）: %w", err)
+	}
+	return img, nil
 }
 
 // callVision 把一张图片 + prompt 发给视觉模型，返回模型文本。
@@ -192,29 +220,66 @@ func desktopVision(args jsonx.Object, ctx *services.ToolContext) (string, error)
 	return jsonx.NewObject().Put("description", text).JSON(), nil
 }
 
-// desktopPerceive 用视觉模型对截图做 OCR + 元素定位（纯 Go：截图 + BYOK 视觉模型）。
-// 要求模型返回 JSON 数组，元素含 id/kind/text/rect{x,y,w,h}/center{x,y}/confidence。
+// desktopPerceive 用本地 AI 引擎（engine.NewOcrEngine）对截图做 OCR 文本识别。
+//
+// 引擎选型由工厂决定：本地 PP-OCRv4（cgo ONNX 且模型就绪）→ BYOK 视觉兜底 → 桩（空结果）。
+// 输出与既有结构兼容：id/kind/text/rect/center/confidence 的 JSON 数组（kind 恒为 text）。
+// 这正是 engine 包被实际调用的接线点——不再直接走 vision.go 自己的 BYOK HTTP 逻辑。
 func desktopPerceive(args jsonx.Object, ctx *services.ToolContext) (string, error) {
-	imageB64, err := imageB64FromPathOrScreen(args.Str("path"))
+	img, err := loadImage(args.Str("path"))
 	if err != nil {
 		return "", err
 	}
-	cfg := loadVisionConfig()
-	prompt := "对这张截图做 UI 元素检测，仅输出一个 JSON 数组（不要额外文字），" +
-		"每个元素形如 {\"id\":0,\"kind\":\"button|input|text|icon\",\"text\":\"...\",\"rect\":{\"x\":0,\"y\":0,\"w\":0,\"h\":0}," +
-		"\"center\":{\"x\":0,\"y\":0},\"confidence\":0.9}。kind=text 表示可读文字，button/input 表示可交互控件，icon 表示图标。"
-	raw, err := cfg.callVision(context.Background(), imageB64, prompt)
+	ocr := engine.NewOcrEngine()
+	blocks, err := ocr.Recognize(img)
 	if err != nil {
 		return "", err
 	}
-	// 从模型文本中尽力提取 JSON 数组
-	elements := extractJSONArray(raw)
+	elements := jsonx.NewArray()
+	for i, b := range blocks {
+		elements.Add(jsonx.NewObject().
+			Put("id", i).
+			Put("kind", "text").
+			Put("text", b.Text).
+			Put("rect", jsonx.NewObject().Put("x", b.X).Put("y", b.Y).Put("w", b.W).Put("h", b.H)).
+			Put("center", jsonx.NewObject().Put("x", b.X+b.W/2).Put("y", b.Y+b.H/2)).
+			Put("confidence", b.Confidence))
+	}
 	out := jsonx.NewObject()
+	out.Put("engine", ocr.Name())
+	out.Put("engine_available", ocr.Available())
 	out.Put("elements", elements)
 	out.Put("count", elements.Size())
 	out.Put("ocr_count", elements.Size())
 	out.Put("yolo_available", false)
-	out.Put("note", "desktop_perceive 以视觉模型 OCR 兜底实现（非本地 PaddleOCR），坐标由模型估计。")
+	out.Put("note", "desktop_perceive 已接入 engine.NewOcrEngine()：本地 PP-OCRv4 就绪时走本地 OCR，否则回退 BYOK 视觉模型，再否则桩（空结果）。")
+	return out.JSON(), nil
+}
+
+// desktopOcr 显式调用本地 AI 引擎做 OCR，返回文本块（text+rect+confidence）。
+// 这是 engine.OcrEngine 被实际调用的标准入口，便于能力自检与局部测试。
+func desktopOcr(args jsonx.Object, ctx *services.ToolContext) (string, error) {
+	img, err := loadImage(args.Str("path"))
+	if err != nil {
+		return "", err
+	}
+	ocr := engine.NewOcrEngine()
+	blocks, err := ocr.Recognize(img)
+	if err != nil {
+		return "", err
+	}
+	arr := jsonx.NewArray()
+	for _, b := range blocks {
+		arr.Add(jsonx.NewObject().
+			Put("text", b.Text).
+			Put("rect", jsonx.NewObject().Put("x", b.X).Put("y", b.Y).Put("w", b.W).Put("h", b.H)).
+			Put("confidence", b.Confidence))
+	}
+	out := jsonx.NewObject()
+	out.Put("engine", ocr.Name())
+	out.Put("engine_available", ocr.Available())
+	out.Put("count", len(blocks))
+	out.Put("blocks", arr)
 	return out.JSON(), nil
 }
 
@@ -241,23 +306,4 @@ func atoiSafe(s string) int {
 		return 0
 	}
 	return n
-}
-
-// extractJSONArray 从模型可能夹带说明文字的回复中尽力提取 JSON 数组。
-func extractJSONArray(raw string) jsonx.Array {
-	arr := jsonx.NewArray()
-	start := strings.Index(raw, "[")
-	end := strings.LastIndex(raw, "]")
-	if start < 0 || end <= start {
-		return arr
-	}
-	slice := raw[start : end+1]
-	parsed := jsonx.ParseArray(slice)
-	if parsed == nil {
-		return arr
-	}
-	for _, v := range parsed {
-		arr.Add(v)
-	}
-	return arr
 }

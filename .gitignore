@@ -1,6 +1,8 @@
 # ---------- Build artifacts ----------
 bin/
 build_tmp/
+.build/
+test_dir/
 *.exe
 
 # ---------- IDE ----------
