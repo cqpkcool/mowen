@@ -1,6 +1,7 @@
 package nuphus
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mowen/mowen-go/src/internal/jsonx"
@@ -38,8 +39,16 @@ func TestToolSpecShape(t *testing.T) {
 		if fn == nil {
 			t.Fatalf("工具 %s 的 spec 缺少 function 字段", tool.Name())
 		}
-		if tool.Group() != "nuphus" {
-			t.Fatalf("工具 %s 分组应为 nuphus，实际 %s", tool.Name(), tool.Group())
+		g := tool.Group()
+		want := "nuphus"
+		switch {
+		case strings.HasPrefix(tool.Name(), "browser_"):
+			want = "nuphus_browser"
+		case strings.HasPrefix(tool.Name(), "desktop_"):
+			want = "nuphus_desktop"
+		}
+		if g != want {
+			t.Fatalf("工具 %s 分组应为 %s，实际 %s", tool.Name(), want, g)
 		}
 	}
 }

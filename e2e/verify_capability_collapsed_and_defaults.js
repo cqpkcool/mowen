@@ -18,6 +18,7 @@
  *   B13 video_to_gif 预填 input_path="input.mp4"、output_path="output.gif"、fps=10、scale=480
  *   B14 image_compress 预填 input_path="input.png"、output_path="output.png"、quality=82
  *   B15 pdf_merge 预填 input_paths=["input1.pdf","input2.pdf"]、output_path="output.pdf"
+ *   B16 media 拆分为 视频/图片/文档，nuphus 拆分为 浏览器/桌面
  *   B12 无 JS 运行时错误
  */
 const { chromium } = require('playwright');
@@ -134,12 +135,13 @@ async function api(method, path, body) {
     expandedState.total > 0 && expandedState.collapsed === 0,
     JSON.stringify(expandedState));
 
-  // B16：media 组按 视频/图片/文档 拆分展示
+  // B16：media 组按 视频/图片/文档、nuphus 组按 浏览器/桌面 拆分展示
   const groupNames = await page.evaluate(() =>
     Array.from(document.querySelectorAll('#ctList .cap-group-name')).map((n) => n.textContent.trim()));
-  rec('B16', 'media 拆分为 视频/图片/文档 三组（不再有 media 组）',
+  rec('B16', 'media 拆分为 视频/图片/文档、nuphus 拆分为 浏览器/桌面（不再有 media/nuphus 组）',
     groupNames.includes('视频') && groupNames.includes('图片') && groupNames.includes('文档')
-      && !groupNames.includes('media'),
+      && groupNames.includes('浏览器') && groupNames.includes('桌面')
+      && !groupNames.includes('media') && !groupNames.includes('nuphus'),
     JSON.stringify(groupNames));
 
   async function selectTool(name) {

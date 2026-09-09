@@ -1,10 +1,24 @@
 package nuphus
 
 import (
+	"strings"
+
 	"github.com/mowen/mowen-go/src/internal/tool/services"
 )
 
 // ----------------------------------------------------------------- 工厂类
+
+// groupOf 按工具名前缀拆分 nuphus 分组：浏览器 / 桌面（能力自检侧栏分类展示用）。
+func groupOf(name string) string {
+	switch {
+	case strings.HasPrefix(name, "browser_"):
+		return "nuphus_browser"
+	case strings.HasPrefix(name, "desktop_"):
+		return "nuphus_desktop"
+	default:
+		return "nuphus"
+	}
+}
 
 // Tools 由 38 条工具定义构建全部 nuphus 工具实例。
 //
@@ -16,7 +30,7 @@ func Tools() []services.Tool {
 	for i := range defs {
 		d := &defs[i]
 		out = append(out, &nuphusTool{
-			BaseTool: services.NewBaseTool(d.Name, d.Desc, d.ReadOnly, "nuphus", d.Schema),
+			BaseTool: services.NewBaseTool(d.Name, d.Desc, d.ReadOnly, groupOf(d.Name), d.Schema),
 			def:      d,
 		})
 	}
