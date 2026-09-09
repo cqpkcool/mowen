@@ -7117,7 +7117,8 @@
     var map = {
       core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划',
       worker: '管理', team: '团队', browser: '浏览器', studio: 'studio',
-      skill: '技能', mcp: 'MCP', nuphus: 'nuphus', media: 'media'
+      skill: '技能', mcp: 'MCP', nuphus: 'nuphus',
+      media_video: '视频', media_image: '图片', media_doc: '文档', media: 'media'
     };
     return map[g] || g || '其他';
   }
@@ -8442,7 +8443,7 @@
   }
 
   // 分组标签中文映射（按 group 字段值映射成截图里的可读名称）
-  var GROUP_LABELS = { core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划', worker: '管理', team: '团队', browser: 'browser', studio: 'studio', skill: '技能', mcp: 'MCP' };
+  var GROUP_LABELS = { core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划', worker: '管理', team: '团队', browser: 'browser', studio: 'studio', skill: '技能', mcp: 'MCP', media_video: '视频', media_image: '图片', media_doc: '文档' };
 
   /** 构造一条 cap-item 行（label + checkbox + 名称 + group badge + 只读 + 描述）。 */
   function buildCapItem(it, state, key) {

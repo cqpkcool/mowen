@@ -25,7 +25,7 @@ func NewPdfMergeTool() *pdfMergeTool {
 	return &pdfMergeTool{BaseTool: services.NewBaseTool("pdf_merge",
 		"合并多个 PDF 文件为一个。输入 input_paths（PDF 路径数组），输出 output_path（.pdf）。"+
 			"按数组顺序拼接页面，保留各页原有内容。",
-		false, "media",
+		false, "media_doc",
 		services.Schema(services.Obj(
 			"input_paths", services.Arr("要合并的 PDF 路径数组，按期望顺序", services.Str("PDF 文件路径")),
 			"output_path", services.Str("合并结果输出路径（.pdf）"),
@@ -72,7 +72,7 @@ type pdfCompressTool struct{ *services.BaseTool }
 func NewPdfCompressTool() *pdfCompressTool {
 	return &pdfCompressTool{BaseTool: services.NewBaseTool("pdf_compress",
 		"压缩 / 优化 PDF：清理未引用对象、重压缩流，减小体积。输入 input_path，输出 output_path（.pdf）。",
-		false, "media",
+		false, "media_doc",
 		services.Schema(services.Obj(
 			"input_path", services.Str("待压缩 PDF 路径"),
 			"output_path", services.Str("压缩结果输出路径（.pdf）"),
@@ -119,7 +119,7 @@ type pdfPageCountTool struct{ *services.BaseTool }
 func NewPdfPageCountTool() *pdfPageCountTool {
 	return &pdfPageCountTool{BaseTool: services.NewBaseTool("pdf_page_count",
 		"获取 PDF 文件页数。输入 path（PDF 路径），返回 pages。",
-		true, "media",
+		true, "media_doc",
 		services.Schema(services.Obj(
 			"path", services.Str("PDF 文件路径"),
 		), "path"))}
@@ -154,7 +154,7 @@ type pdfExtractTextTool struct{ *services.BaseTool }
 func NewPdfExtractTextTool() *pdfExtractTextTool {
 	return &pdfExtractTextTool{BaseTool: services.NewBaseTool("pdf_extract_text",
 		"提取 PDF 文本内容。输入 path，可选 max_pages（默认全本）。返回逐页文本；扫描件（无文本层）可能为空。",
-		true, "media",
+		true, "media_doc",
 		services.Schema(services.Obj(
 			"path", services.Str("PDF 文件路径"),
 			"max_pages", services.Num("最多提取页数，默认全部"),
@@ -208,7 +208,7 @@ func NewPdfImagesToPdfTool() *pdfImagesToPdfTool {
 	return &pdfImagesToPdfTool{BaseTool: services.NewBaseTool("pdf_images_to_pdf",
 		"把多张图片（png/jpg/bmp/gif/webp/tiff）各作为一页合成为一个 PDF。"+
 			"输入 input_paths（图片路径数组），输出 output_path（.pdf）。",
-		false, "media",
+		false, "media_doc",
 		services.Schema(services.Obj(
 			"input_paths", services.Arr("要合成的图片路径数组", services.Str("图片路径")),
 			"output_path", services.Str("输出 PDF 路径（.pdf）"),
@@ -267,7 +267,7 @@ type pdfExtractPagesTool struct{ *services.BaseTool }
 func NewPdfExtractPagesTool() *pdfExtractPagesTool {
 	return &pdfExtractPagesTool{BaseTool: services.NewBaseTool("pdf_extract_pages",
 		"从 PDF 抽取指定页（1-based 页码数组）合成新 PDF。输入 input_path、pages（页码数组），输出 output_path（.pdf）。",
-		false, "media",
+		false, "media_doc",
 		services.Schema(services.Obj(
 			"input_path", services.Str("源 PDF 路径"),
 			"pages", services.Arr("要抽取的页码数组（1-based），如 [1,3,5]", services.Num("页码")),
@@ -362,7 +362,7 @@ type pdfRotateTool struct{ *services.BaseTool }
 func NewPdfRotateTool() *pdfRotateTool {
 	return &pdfRotateTool{BaseTool: services.NewBaseTool("pdf_rotate",
 		"旋转 PDF 页面（顺时针 90/180/270 度）。输入 input_path、degrees，可选 pages（默认全部页）。输出 output_path（.pdf）。",
-		false, "media",
+		false, "media_doc",
 		services.Schema(services.Obj(
 			"input_path", services.Str("源 PDF 路径"),
 			"degrees", services.Num("旋转角度：90 / 180 / 270"),

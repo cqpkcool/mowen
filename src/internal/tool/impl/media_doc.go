@@ -21,7 +21,7 @@ func NewDocExtractTextTool() *docExtractTextTool {
 	return &docExtractTextTool{BaseTool: services.NewBaseTool("doc_extract_text",
 		"提取文档纯文本：支持 docx / pptx / xlsx（Open XML，标准库解析）与 pdf（纯 Go 文本层提取；扫描件可能为空）。"+
 			"输入 path，返回提取文本。旧版二进制格式（.doc/.ppt/.xls）不支持。",
-		true, "media",
+		true, "media_doc",
 		services.Schema(services.Obj(
 			"path", services.Str("文档路径（docx/pptx/xlsx/pdf）"),
 			"max_chars", services.Num("最多返回字符数，默认全本（超长截断）"),

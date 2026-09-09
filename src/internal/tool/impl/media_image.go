@@ -123,7 +123,7 @@ type imageCompressTool struct{ *services.BaseTool }
 func NewImageCompressTool() *imageCompressTool {
 	return &imageCompressTool{BaseTool: services.NewBaseTool("image_compress",
 		"压缩图片：可选最大宽/高（保纵横比缩放）+ 质量（JPEG 生效，1-100，默认 82；PNG 走最佳压缩）。输出格式随扩展名推断。",
-		false, "media",
+		false, "media_image",
 		services.Schema(services.Obj(
 			"input_path", services.Str("输入图片路径"),
 			"output_path", services.Str("输出图片路径（png/jpg/jpeg/gif/bmp/tiff）"),
@@ -174,7 +174,7 @@ type imageConvertTool struct{ *services.BaseTool }
 func NewImageConvertTool() *imageConvertTool {
 	return &imageConvertTool{BaseTool: services.NewBaseTool("image_convert",
 		"图片格式转换：输出格式由 output_path 扩展名决定（png/jpg/jpeg/gif/bmp/tiff）。JPEG 默认质量 90。",
-		false, "media",
+		false, "media_image",
 		services.Schema(services.Obj(
 			"input_path", services.Str("输入图片路径"),
 			"output_path", services.Str("输出图片路径（决定目标格式）"),
@@ -215,7 +215,7 @@ type imageResizeTool struct{ *services.BaseTool }
 func NewImageResizeTool() *imageResizeTool {
 	return &imageResizeTool{BaseTool: services.NewBaseTool("image_resize",
 		"缩放图片：在目标 width×height 框内保纵横比缩放（不放大）。输出格式随扩展名推断。",
-		false, "media",
+		false, "media_image",
 		services.Schema(services.Obj(
 			"input_path", services.Str("输入图片路径"),
 			"output_path", services.Str("输出图片路径"),
@@ -268,7 +268,7 @@ type imageInfoTool struct{ *services.BaseTool }
 func NewImageInfoTool() *imageInfoTool {
 	return &imageInfoTool{BaseTool: services.NewBaseTool("image_info",
 		"获取图片信息：尺寸、格式、文件大小。输入 path。",
-		true, "media",
+		true, "media_image",
 		services.Schema(services.Obj(
 			"path", services.Str("图片路径"),
 		), "path"))}
@@ -300,7 +300,7 @@ type imageStitchTool struct{ *services.BaseTool }
 func NewImageStitchTool() *imageStitchTool {
 	return &imageStitchTool{BaseTool: services.NewBaseTool("image_stitch",
 		"拼接多张图片为一张：direction=horizontal（横向，统一高度）或 vertical（纵向，统一宽度）。输出格式随扩展名推断。",
-		false, "media",
+		false, "media_image",
 		services.Schema(services.Obj(
 			"input_paths", services.Arr("要拼接的图片路径数组", services.Str("图片路径")),
 			"output_path", services.Str("输出图片路径"),
@@ -440,7 +440,7 @@ type imageCompressBatchTool struct{ *services.BaseTool }
 func NewImageCompressBatchTool() *imageCompressBatchTool {
 	return &imageCompressBatchTool{BaseTool: services.NewBaseTool("image_compress_batch",
 		"批量压缩图片：多张输入写入 output_dir，每张保存为 原名-out.原扩展名。可选 max_width/max_height/quality。",
-		false, "media",
+		false, "media_image",
 		services.Schema(services.Obj(
 			"input_paths", services.Arr("要压缩的图片路径数组", services.Str("图片路径")),
 			"output_dir", services.Str("输出目录"),
@@ -507,7 +507,7 @@ type imageResizeBatchTool struct{ *services.BaseTool }
 func NewImageResizeBatchTool() *imageResizeBatchTool {
 	return &imageResizeBatchTool{BaseTool: services.NewBaseTool("image_resize_batch",
 		"批量缩放图片：多张输入写入 output_dir，每张保存为 原名-out.原扩展名。width/height 为目标框（保纵横比，不放大）。",
-		false, "media",
+		false, "media_image",
 		services.Schema(services.Obj(
 			"input_paths", services.Arr("要缩放的图片路径数组", services.Str("图片路径")),
 			"output_dir", services.Str("输出目录"),
@@ -574,7 +574,7 @@ type imageConvertBatchTool struct{ *services.BaseTool }
 func NewImageConvertBatchTool() *imageConvertBatchTool {
 	return &imageConvertBatchTool{BaseTool: services.NewBaseTool("image_convert_batch",
 		"批量格式转换：多张输入写入 output_dir，统一转为 format（png/jpg/jpeg/gif/bmp/tiff）。",
-		false, "media",
+		false, "media_image",
 		services.Schema(services.Obj(
 			"input_paths", services.Arr("要转换的图片路径数组", services.Str("图片路径")),
 			"output_dir", services.Str("输出目录"),

@@ -134,6 +134,14 @@ async function api(method, path, body) {
     expandedState.total > 0 && expandedState.collapsed === 0,
     JSON.stringify(expandedState));
 
+  // B16：media 组按 视频/图片/文档 拆分展示
+  const groupNames = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('#ctList .cap-group-name')).map((n) => n.textContent.trim()));
+  rec('B16', 'media 拆分为 视频/图片/文档 三组（不再有 media 组）',
+    groupNames.includes('视频') && groupNames.includes('图片') && groupNames.includes('文档')
+      && !groupNames.includes('media'),
+    JSON.stringify(groupNames));
+
   async function selectTool(name) {
     await page.evaluate((n) => {
       const item = document.querySelector('#ctList .ct-list-item[data-name="' + n + '"]');

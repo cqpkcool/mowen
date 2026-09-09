@@ -26,7 +26,7 @@ type videoCompressTool struct{ *services.BaseTool }
 func NewVideoCompressTool() *videoCompressTool {
 	return &videoCompressTool{BaseTool: services.NewBaseTool("video_compress",
 		"压缩视频：libx264 重编码。quality 可选 low/medium/high（默认 medium）。输入 input_path，输出 output_path（视频格式）。",
-		false, "media",
+		false, "media_video",
 		services.Schema(services.Obj(
 			"input_path", services.Str("输入视频路径"),
 			"output_path", services.Str("输出视频路径"),
@@ -80,7 +80,7 @@ type videoExtractAudioTool struct{ *services.BaseTool }
 func NewVideoExtractAudioTool() *videoExtractAudioTool {
 	return &videoExtractAudioTool{BaseTool: services.NewBaseTool("video_extract_audio",
 		"从视频（或音频）提取音轨。format 可选 mp3（默认）/ wav。输入 input_path，输出 output_path。",
-		false, "media",
+		false, "media_video",
 		services.Schema(services.Obj(
 			"input_path", services.Str("输入视频/音频路径"),
 			"output_path", services.Str("输出音频路径（mp3/wav）"),
@@ -127,7 +127,7 @@ type videoExtractFramesTool struct{ *services.BaseTool }
 func NewVideoExtractFramesTool() *videoExtractFramesTool {
 	return &videoExtractFramesTool{BaseTool: services.NewBaseTool("video_extract_frames",
 		"从视频按固定间隔抽帧，输出为图片序列 frame_0001.jpg。输入 input_path，输出目录 output_dir，可选 interval_secs（默认 1）。",
-		false, "media",
+		false, "media_video",
 		services.Schema(services.Obj(
 			"input_path", services.Str("输入视频路径"),
 			"output_dir", services.Str("输出目录（帧图片）"),
@@ -190,7 +190,7 @@ type videoInfoTool struct{ *services.BaseTool }
 func NewVideoInfoTool() *videoInfoTool {
 	return &videoInfoTool{BaseTool: services.NewBaseTool("video_info",
 		"获取视频信息：时长、编码、分辨率、音轨编码。输入 path。",
-		true, "media",
+		true, "media_video",
 		services.Schema(services.Obj(
 			"path", services.Str("视频文件路径"),
 		), "path"))}
@@ -254,7 +254,7 @@ type videoToGifTool struct{ *services.BaseTool }
 func NewVideoToGifTool() *videoToGifTool {
 	return &videoToGifTool{BaseTool: services.NewBaseTool("video_to_gif",
 		"将视频转为 GIF（palettegen 调色板两段式，色彩保留更好）。输入 input_path，输出 output_path（.gif），可选 fps（1-30，默认 10）、scale（输出宽度，16-2000，默认 480）。",
-		false, "media",
+		false, "media_video",
 		services.Schema(services.Obj(
 			"input_path", services.Str("输入视频路径"),
 			"output_path", services.Str("输出 GIF 路径（.gif）"),
@@ -323,7 +323,7 @@ type videoCutTool struct{ *services.BaseTool }
 func NewVideoCutTool() *videoCutTool {
 	return &videoCutTool{BaseTool: services.NewBaseTool("video_cut",
 		"截取视频片段：快速 seek + 流复制（不重编码，速度快）。输入 input_path，输出 output_path，可选 start_sec（默认 0）、end_sec（到末尾）。",
-		false, "media",
+		false, "media_video",
 		services.Schema(services.Obj(
 			"input_path", services.Str("输入视频路径"),
 			"output_path", services.Str("输出视频路径"),
@@ -384,7 +384,7 @@ type audioConvertTool struct{ *services.BaseTool }
 func NewAudioConvertTool() *audioConvertTool {
 	return &audioConvertTool{BaseTool: services.NewBaseTool("audio_convert",
 		"音频格式转换（也可输入视频，自动提取音轨）。输出扩展名决定编码：mp3/libmp3lame、wav/pcm_s16le、m4a/aac、flac/flac。可选 bitrate（如 192k，mp3/m4a 生效）。",
-		false, "media",
+		false, "media_video",
 		services.Schema(services.Obj(
 			"input_path", services.Str("输入音频/视频路径"),
 			"output_path", services.Str("输出音频路径（mp3/wav/m4a/flac）"),
