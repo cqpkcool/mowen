@@ -4264,6 +4264,32 @@ input[type="number"] { -moz-appearance: textfield; }
 #capabilityTestModal .fm-sub { margin-left: 12px; font-size: 12px; color: var(--text-dim, #9aa0a6); }
 #capabilityTestModal [hidden] { display: none !important; }
 
+/* 能力自检标题栏：复用 topbar 样式（高度 / 底色 / 分隔线 / 品牌排版 / 图标按钮） */
+#capabilityTestModal .ct-topbar {
+  height: 40px;
+  flex: 0 0 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px;
+  background: var(--titlebar);
+  border-bottom: 1px solid var(--stroke);
+  color: var(--titlebar-text);
+  font-size: 13px;
+}
+#capabilityTestModal .ct-topbar .tb-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
+#capabilityTestModal .ct-topbar .tb-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+#capabilityTestModal .ct-topbar .brand { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+#capabilityTestModal .ct-topbar .brand .title { font-weight: 600; font-size: 13px; color: var(--text-strong); letter-spacing: .3px; flex-shrink: 0; }
+#capabilityTestModal .ct-topbar .brand .sub {
+  font-size: 11px; color: var(--text-dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 关闭按钮：topbar 的 app-icon 形态 */
+#capabilityTestModal .ct-close { width: 26px; height: 26px; }
+#capabilityTestModal .ct-close .i-svg { width: 16px; height: 16px; }
+#capabilityTestModal .ct-close:hover { background: rgba(255, 255, 255, .08); color: var(--red, #f47b7b); border-color: var(--red, #f47b7b); }
+
 .ct-layout {
   display: flex; flex-direction: row; gap: 0;
   flex: 1 1 auto; min-width: 0; min-height: 0;

@@ -803,15 +803,19 @@
 
 <!-- ========================= 弹窗：全屏能力自检（工具 / 技能 / MCP，点击测试执行实际功能） ========================= -->
 <div class="fullscreen-modal" id="capabilityTestModal">
-  <div class="modal-header">
-    <div class="header-left">
-      <span class="fm-title">能力自检</span>
-      <span class="fm-sub" id="ctSub">点击左侧 工具 / 技能 / MCP 项，右侧弹出测试窗体（功能描述 + demo 参数 + 测试按钮），点击测试执行实际功能</span>
+  <header class="modal-header ct-topbar">
+    <div class="tb-left">
+      <div class="brand">
+        <span class="title">能力自检</span>
+        <span class="sub" id="ctSub">点击左侧 工具 / 技能 / MCP 项，右侧弹出测试窗体（功能描述 + demo 参数 + 测试按钮），点击测试执行实际功能</span>
+      </div>
     </div>
-    <div class="header-actions">
-      <span class="close-btn" id="ctClose" title="关闭">✕</span>
+    <div class="tb-right">
+      <button type="button" class="app-icon ct-close" id="ctClose" title="关闭" aria-label="关闭">
+        <svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+      </button>
     </div>
-  </div>
+  </header>
   <div class="modal-body ct-layout active">
     <!-- 左侧侧边栏：工具 / 技能 / MCP 三个分组 -->
     <div class="ct-sidebar">

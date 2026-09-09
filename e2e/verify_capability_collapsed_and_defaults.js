@@ -19,6 +19,7 @@
  *   B14 image_compress 预填 input_path="input.png"、output_path="output.png"、quality=82
  *   B15 pdf_merge 预填 input_paths=["input1.pdf","input2.pdf"]、output_path="output.pdf"
  *   B16 media 拆分为 视频/图片/文档，nuphus 拆分为 浏览器/桌面
+ *   B17 标题栏按 topbar 样式（.ct-topbar、40px、关闭为 app-icon 按钮）
  *   B12 无 JS 运行时错误
  */
 const { chromium } = require('playwright');
@@ -134,6 +135,21 @@ async function api(method, path, body) {
   rec('B5', '点击「全部展开」后所有分组展开',
     expandedState.total > 0 && expandedState.collapsed === 0,
     JSON.stringify(expandedState));
+
+  // B17：标题栏按 topbar 样式（ct-topbar + 40px + 关闭为 app-icon 按钮）
+  const headerInfo = await page.evaluate(() => {
+    const h = document.querySelector('#capabilityTestModal .ct-topbar');
+    const c = document.getElementById('ctClose');
+    return {
+      hasTopbar: !!h,
+      height: h ? Math.round(h.getBoundingClientRect().height) : -1,
+      closeTag: c ? c.tagName : 'N/A',
+      closeIsAppIcon: !!(c && c.classList.contains('app-icon')),
+    };
+  });
+  rec('B17', '能力自检标题栏为 topbar 形态（.ct-topbar、40px、关闭为 app-icon 按钮）',
+    headerInfo.hasTopbar && headerInfo.height === 40 && headerInfo.closeTag === 'BUTTON' && headerInfo.closeIsAppIcon,
+    JSON.stringify(headerInfo));
 
   // B16：media 组按 视频/图片/文档、nuphus 组按 浏览器/桌面 拆分展示
   const groupNames = await page.evaluate(() =>
