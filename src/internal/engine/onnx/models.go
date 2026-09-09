@@ -10,27 +10,27 @@ import (
 
 // resolveModelsDir 解析已存在的模型目录（只读，不创建）。优先级：
 //  1. 环境变量 NUPHUS_MODELS_DIR（最高优先级，便于覆盖）
-//  2. 项目本地目录 ./.mowen/models（运行时态，随仓库/工作区管理，优先于系统目录）
-//  3. 用户数据目录 data_dir/Nuphus/models（降级兜底）
-//  4. exe 相对 desktop/models、cwd 相对 desktop/models（兼容 nuphus 旧布局）
+//  2. 项目本地目录 .mowen/models：从 cwd 向上回溯查找（兼容 go run ./src/cmd/server、
+//     从 IDE 子目录启动、二进制在根目录或 .build/ 等多种启动方式）
+//  3. 项目本地目录 .mowen/models：从 exe 目录向上回溯查找
+//  4. 用户数据目录 data_dir/Nuphus/models（降级兜底）
+//  5. exe/cwd 相对 desktop/models（兼容 nuphus 旧布局）
 func resolveModelsDir() (string, error) {
 	if dir := os.Getenv("NUPHUS_MODELS_DIR"); dir != "" {
 		if _, err := os.Stat(dir); err == nil {
 			return dir, nil
 		}
 	}
-	// 项目本地 .mowen/models：cwd 直接命中（server 从项目根启动），
-	// 以及 exe 回溯到项目根（二进制常落在 .build/ 下）。
+	// 从 cwd 向上回溯，直到根目录，查找 .mowen/models。
 	if cwd, err := os.Getwd(); err == nil {
-		local := filepath.Join(cwd, ".mowen", "models")
-		if _, err := os.Stat(local); err == nil {
-			return local, nil
+		if d := findModelsDirUpward(cwd); d != "" {
+			return d, nil
 		}
 	}
+	// 从 exe 目录向上回溯；可覆盖「二进制在项目根」或「二进制在 .build/ 子目录」两种情况。
 	if exe, err := os.Executable(); err == nil {
-		local := filepath.Join(filepath.Dir(exe), "..", ".mowen", "models")
-		if _, err := os.Stat(local); err == nil {
-			return local, nil
+		if d := findModelsDirUpward(filepath.Dir(exe)); d != "" {
+			return d, nil
 		}
 	}
 	if data := userDataModelsDir(); data != "" {
@@ -60,6 +60,24 @@ func resolveModelsDir() (string, error) {
 		}
 	}
 	return "", fmt.Errorf("未找到模型目录，请设置 NUPHUS_MODELS_DIR 或把模型放到 ./.mowen/models")
+}
+
+// findModelsDirUpward 从 start 目录向上回溯，查找存在的 .mowen/models 目录。
+// 最多回溯 8 层，防止在异常深的目录结构中浪费 IO。
+func findModelsDirUpward(start string) string {
+	cur := filepath.Clean(start)
+	for i := 0; i < 8; i++ {
+		candidate := filepath.Join(cur, ".mowen", "models")
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			return candidate
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return ""
 }
 
 // LocalModelsDir 返回项目本地模型目录（./.mowen/models）。
