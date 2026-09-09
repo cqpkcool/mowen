@@ -6635,11 +6635,27 @@
     setText('#ctSub', wid
       ? '点击左侧 工具 / 技能 / MCP 项开始测试；测试以当前 worker 的工作目录执行'
       : '点击左侧 工具 / 技能 / MCP 项，右侧弹出测试窗体（功能描述 + demo 参数 + 测试按钮），点击测试执行实际功能');
+    capDynamicOptions = {};
+    if (wid) loadCapDynamicOptions(wid);
     loadCapabilityTools();
   }
 
   function closeCapabilityTestModal() {
     $('#capabilityTestModal').classList.remove('active');
+  }
+
+  // 加载能力自检所需的动态下拉数据（如 session_id 下拉列表）。
+  function loadCapDynamicOptions(wid) {
+    if (!wid) return;
+    api('GET', API + '/' + encodeURIComponent(wid) + '/sessions')
+      .then(function (data) {
+        if (Array.isArray(data)) {
+          capDynamicOptions.sessions = data;
+          // 若当前已渲染的表单包含 session_id 下拉，刷新之
+          if (capCurrentTool) renderSchemaForm(capCurrentTool.parameters, collectFormArgs());
+        }
+      })
+      .catch(function (e) { console.warn('loadCapDynamicOptions failed', e); });
   }
 
   function initCapabilityTestModal() {
@@ -7095,6 +7111,7 @@
   var capCollapsedGroupsInited = {}; // tab -> bool（首次渲染后设为 true，避免每次都重置折叠态）
   var capMode = 'form';     // 'form' | 'json'
   var capDemoArgs = {};     // 原始 demo 参数，用于重置
+  var capDynamicOptions = {}; // 动态下拉选项缓存：{ sessions: [...] }
 
   function capGroupLabel(g) {
     var map = {
@@ -7486,6 +7503,29 @@
         sel.appendChild(o);
       });
       control = sel;
+    } else if (p && p['x-source'] === 'sessions') {
+      var ssel = document.createElement('select');
+      ssel.className = 'ct-field-select';
+      ssel.setAttribute('data-key', key);
+      ssel.setAttribute('data-x-source', 'sessions');
+      var emptyOpt = el('option', '', '当前会话（留空）');
+      emptyOpt.value = '';
+      ssel.appendChild(emptyOpt);
+      var sessions = capDynamicOptions.sessions || [];
+      if (!sessions.length) {
+        var loadingOpt = el('option', '', '（会话列表加载中…）');
+        loadingOpt.value = '';
+        ssel.appendChild(loadingOpt);
+      }
+      sessions.forEach(function (s) {
+        var label = (s.title || s.id || '');
+        if (s.id && s.title && s.title !== s.id) label += ' (' + s.id.slice(0, 8) + '...)';
+        var o = el('option', '', label);
+        o.value = s.id || '';
+        if (val !== undefined && String(val) === String(s.id || '')) o.selected = true;
+        ssel.appendChild(o);
+      });
+      control = ssel;
     } else if (isTextareaProp(key, type, desc)) {
       var ta = document.createElement('textarea');
       ta.className = 'ct-field-textarea';

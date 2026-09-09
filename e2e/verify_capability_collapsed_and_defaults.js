@@ -14,7 +14,8 @@
  *   B8  create_worker 预填：name="test_name"、role="assistant"、systemPrompt 非空、modelConfig.provider="openai"
  *   B9  todo_write 预填：todos 为数组且第 0 项 title="测试标题"、status="pending"
  *   B10 grep 预填：pattern="TODO|FIXME"、glob="**\/*.go"、path="test.txt"
- *   B11 无 JS 运行时错误
+ *   B11 list_tasks 的 session_id 为下拉列表，且选项从数据库会话加载
+ *   B12 无 JS 运行时错误
  */
 const { chromium } = require('playwright');
 const { shot, markFailure } = require('./lib/visual.js');
@@ -59,7 +60,8 @@ async function api(method, path, body) {
       apiKey: 'sk-fake', temperature: 0.1, maxTokens: 2048, timeoutMs: 30000, sseIdleMs: 20000, maxRetries: 0,
     },
   });
-  console.log('worker =', worker.id);
+  const session = await api('POST', '/workers/' + worker.id + '/sessions', { title: 'Cap测试会话-' + RUNID });
+  console.log('worker =', worker.id, 'session =', session.id);
 
   const browser = await chromium.launch({
     executablePath: CHROME, headless: true,
@@ -191,8 +193,24 @@ async function api(method, path, body) {
       && g.parsed.glob === '**/*.go' && g.parsed.path === 'test.txt',
     g.err ? g.err : JSON.stringify(g.parsed));
 
+  // B11：list_tasks 的 session_id 应从数据库加载为下拉列表
+  await selectTool('list_tasks');
+  const sessionSelectInfo = await page.evaluate(() => {
+    const sel = document.querySelector('#ctFormMode select[data-key="session_id"]');
+    const opts = sel ? Array.from(sel.options).map(function (o) { return { value: o.value, text: o.text }; }) : [];
+    return {
+      isSelect: !!sel,
+      xsource: sel ? sel.getAttribute('data-x-source') : null,
+      optionCount: opts.length,
+      hasCreatedOption: opts.some(function (o) { return o.text.indexOf('Cap测试会话') !== -1; }),
+    };
+  });
+  rec('B11', 'list_tasks 的 session_id 为下拉列表且从数据库加载会话',
+    sessionSelectInfo.isSelect && sessionSelectInfo.xsource === 'sessions' && sessionSelectInfo.hasCreatedOption,
+    JSON.stringify(sessionSelectInfo));
+
   await shot(page, 'cap_collapsed_and_defaults', { fullPage: false });
-  rec('B11', '无 JS 运行时错误', errors.length === 0, JSON.stringify(errors));
+  rec('B12', '无 JS 运行时错误', errors.length === 0, JSON.stringify(errors));
 
   const failed = results.filter((r) => !r.ok);
   console.log('\nJS_ERRORS=' + JSON.stringify(errors));

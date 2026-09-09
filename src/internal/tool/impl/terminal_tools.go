@@ -341,7 +341,7 @@ func NewListTasksTool() *listTasksTool {
 		"列出当前（或指定）会话的后台任务，含 task_id、命令、状态、PID、端口、运行时长。用于确认长运行服务是否仍在运行。",
 		true, "shell",
 		services.Schema(services.Obj(
-			"session_id", services.Str("可选，目标会话 id；缺省为当前会话"),
+			"session_id", services.Str("可选，目标会话 id；缺省为当前会话").Put("x-source", "sessions"),
 		)))}
 }
 
