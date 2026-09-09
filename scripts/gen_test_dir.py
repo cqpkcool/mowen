@@ -16,7 +16,7 @@
 生成内容：
   input.jpg / input1.jpg / input2.jpg / input.png  图片（ffmpeg，缺失时退化为最小 JPEG）
   input.mp4                                        3 秒测试视频（含 440Hz 音轨）
-  input.pdf / input1.pdf / input2.pdf              2 页 PDF（手写最小 PDF）
+  input.pdf / input1.pdf / input2.pdf              中文 2 页 PDF（无头 Chrome 打印；失败退化英文手写版）
   input.docx                                       最小 docx（zip）
   input.txt / test.txt                             文本 "Hello, World!"
   demo_dir/                                        create_dirs 演示目录
@@ -115,6 +115,52 @@ def gen_video(d, ff):
     ])
 
 
+def find_chrome():
+    env = os.environ.get("CHROME")
+    if env and os.path.isfile(env):
+        return env
+    for p in (r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+              r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+              os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")):
+        if os.path.isfile(p):
+            return p
+    return shutil.which("chrome") or shutil.which("msedge")
+
+
+CH_PDF_HTML = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+body { font-family: "Microsoft YaHei", "SimSun", sans-serif; font-size: 14pt; margin: 48pt; }
+h1 { font-size: 20pt; }
+.br { page-break-after: always; }
+</style></head><body>
+<div class="br">
+<h1>中文 PDF 测试文档（第 1 页）</h1>
+<p>你好，世界！这是一份用于能力自检的中文测试 PDF。</p>
+<p>萌窝（mowen）是一个 AI Agent 可视化编辑器，支持 agent loop 画布与 function calling 工具测试。</p>
+<p>本页包含常用汉字、全角标点与英文混排：Hello, World! 2026-09-09。</p>
+</div>
+<h1>中文 PDF 测试文档（第 2 页）</h1>
+<p>第二页用于验证逐页提取：页码分隔、max_pages 截断等场景。</p>
+<p>春眠不觉晓，处处闻啼鸟。夜来风雨声，花落知多少。</p>
+<p>床前明月光，疑是地上霜。举头望明月，低头思故乡。</p>
+</body></html>"""
+
+
+def gen_pdf_chrome(d, chrome):
+    """用无头 Chrome 打印 HTML 生成含中文的 PDF（字体内嵌 + ToUnicode，提取库可正确解码）。"""
+    html = os.path.join(d, "_gen_pdf.html")
+    out = os.path.join(d, "input.pdf")
+    with open(html, "w", encoding="utf-8") as f:
+        f.write(CH_PDF_HTML)
+    r = subprocess.run([chrome, "--headless=new", "--disable-gpu", "--no-sandbox",
+                        "--no-pdf-header-footer",
+                        "--print-to-pdf=" + out, "file:///" + html.replace("\\", "/")],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    os.remove(html)
+    if r.returncode != 0 or not os.path.isfile(out) or os.path.getsize(out) < 500:
+        raise RuntimeError(r.stderr.decode("utf-8", "replace").strip() or "Chrome 打印 PDF 失败")
+
+
 def build_pdf(pages):
     """手写最小合法 PDF（多页，页面含一行文字）。"""
     objs = []           # 1-based 对象体
@@ -148,10 +194,20 @@ def build_pdf(pages):
 
 
 def gen_docs(d):
-    # PDF：2 页，另复制两份供 pdf_merge 使用
-    pdf = build_pdf(["MOWEN TEST PDF - PAGE 1", "MOWEN TEST PDF - PAGE 2"])
-    for n in ("input.pdf", "input1.pdf", "input2.pdf"):
-        open(os.path.join(d, n), "wb").write(pdf)
+    # PDF：中文内容用无头 Chrome 打印（Helvetica 手写版中文会乱码/无法提取），
+    # 失败时退化为英文手写版。另复制两份供 pdf_merge 使用。
+    chrome = find_chrome()
+    try:
+        if chrome:
+            gen_pdf_chrome(d, chrome)
+        else:
+            raise RuntimeError("未找到 Chrome/Edge")
+    except Exception as e:
+        print("  ! Chrome 生成中文 PDF 失败（%s），退化为英文手写 PDF" % e)
+        pdf = build_pdf(["MOWEN TEST PDF - PAGE 1", "MOWEN TEST PDF - PAGE 2"])
+        open(os.path.join(d, "input.pdf"), "wb").write(pdf)
+    for n in ("input1.pdf", "input2.pdf"):
+        shutil.copyfile(os.path.join(d, "input.pdf"), os.path.join(d, n))
 
     # 最小 docx
     ct = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
