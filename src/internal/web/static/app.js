@@ -7366,44 +7366,50 @@
     var t = (toolName || '').toLowerCase();
     if (type === 'string' && schema && schema.enum && schema.enum.length) return schema.enum[0];
 
-    // 媒体/文档工具上下文感知路径（输出扩展名需匹配工具要求，避免触发扩展名校验失败）
-    // 图片类工具（image_*，不含 images_to_pdf 这类产物为 pdf 的工具）统一走 demo 目录约定：
-    //   输入 test_dir/input.jpg（批量为 input1.jpg / input2.jpg）、输出 test_dir/<工具名>/out.png。
+    // ---- demo 测试数据目录约定（所有 function calling 工具统一）----
+    //   输入文件：test_dir/input<序号>.<扩展名>（扩展名按工具类型推导）
+    //   输出文件：test_dir/<工具名>/out.<扩展名>
+    //   输入目录：test_dir       输出目录：test_dir/<工具名>
+    // 媒体/文档工具额外做上下文感知（输出扩展名需匹配工具白名单，避免触发扩展名校验失败）。
+    var fn = (t || 'output');
+    var inF = function (ext, suffix) { return 'test_dir/input' + (suffix || '') + '.' + (ext || 'txt'); };
+    var outF = function (ext) { return 'test_dir/' + fn + '/out.' + (ext || 'txt'); };
+    var outD = function () { return 'test_dir/' + fn; };
     var isImageTool = t.indexOf('image') !== -1 && t.indexOf('pdf') === -1 && t.indexOf('video') === -1;
-    var imgIn = function (suffix) { return 'test_dir/input' + (suffix || '') + '.jpg'; };
-    var imgOut = function (ext) { return 'test_dir/' + (t || 'output') + '/out.' + (ext || 'png'); };
+    var isVideoTool = t.indexOf('video') !== -1 || t.indexOf('audio') !== -1;
 
     if (key === 'path') {
-      if (isImageTool) return imgIn();
-      if (t.indexOf('video') !== -1 || t.indexOf('audio') !== -1) return 'input.mp4';
-      if (t.indexOf('pdf') !== -1) return 'input.pdf';
-      if (t.indexOf('doc') !== -1) return 'input.docx';
-      return 'test.txt';
+      if (isImageTool) return inF('jpg');
+      if (isVideoTool) return inF('mp4');
+      if (t.indexOf('pdf') !== -1) return inF('pdf');
+      if (t.indexOf('doc') !== -1) return inF('docx');
+      return inF('txt');
     }
     if (/^input_path$/i.test(key)) {
-      if (isImageTool) return imgIn();
-      if (t.indexOf('video') !== -1 || t.indexOf('audio') !== -1) return 'input.mp4';
-      if (t.indexOf('pdf') !== -1) return 'input.pdf';
-      if (t.indexOf('doc') !== -1) return 'input.docx';
-      return 'input.txt';
+      if (isImageTool) return inF('jpg');
+      if (isVideoTool) return inF('mp4');
+      if (t.indexOf('pdf') !== -1) return inF('pdf');
+      if (t.indexOf('doc') !== -1) return inF('docx');
+      return inF('txt');
     }
     if (/^input_paths$/i.test(key)) {
-      if (t.indexOf('images_to_pdf') !== -1) return [imgIn('1'), imgIn('2')];
-      if (isImageTool) return [imgIn('1'), imgIn('2')];
-      if (t.indexOf('pdf') !== -1) return ['input1.pdf', 'input2.pdf'];
-      if (t.indexOf('image') !== -1 || t.indexOf('gif') !== -1 || /stitch|resize|compress|convert/.test(t)) return ['input1.png', 'input2.png'];
-      return ['input1.txt', 'input2.txt'];
+      if (t.indexOf('images_to_pdf') !== -1 || isImageTool) return [inF('jpg', '1'), inF('jpg', '2')];
+      if (t.indexOf('pdf') !== -1) return [inF('pdf', '1'), inF('pdf', '2')];
+      if (isVideoTool) return [inF('mp4', '1'), inF('mp4', '2')];
+      return [inF('txt', '1'), inF('txt', '2')];
     }
-    if (/^output_path$/i.test(key)) {
-      if (isImageTool) return imgOut('png');
-      if (t.indexOf('gif') !== -1) return 'output.gif';
-      if (t.indexOf('audio') !== -1 || t.indexOf('video_extract_audio') !== -1) return 'output.mp3';
-      if (t.indexOf('video') !== -1) return 'output.mp4';
-      if (t.indexOf('image') !== -1) return 'output.png';
-      if (t.indexOf('pdf') !== -1) return 'output.pdf';
-      return 'output.txt';
+    // 通用输出文件参数：output_path / output_file / dest / destination / new_path / to_path
+    if (/^(output_path|output_file|dest|destination|new_path|to_path)$/i.test(key)) {
+      if (t.indexOf('gif') !== -1) return outF('gif');
+      if (t.indexOf('audio') !== -1 || t.indexOf('video_extract_audio') !== -1) return outF('mp3');
+      if (isImageTool) return outF('png');
+      if (t.indexOf('pdf') !== -1) return outF('pdf');
+      if (isVideoTool) return outF('mp4');
+      if (t.indexOf('doc') !== -1) return outF('docx');
+      return outF('txt');
     }
-    if (/^output_dir$/i.test(key)) return isImageTool ? 'test_dir/' + (t || 'output') : 'output_dir';
+    // 通用输出目录参数
+    if (/^(output_dir|out_dir|dest_dir|destination_dir)$/i.test(key)) return outD();
 
     // 媒体处理常用数值/枚举参数
     if (key === 'fps') return 10;
@@ -7432,9 +7438,14 @@
       return 'mp4';
     }
 
-    if (/^(target_file|file_path|path|file|target)$/i.test(key)) return 'test.txt';
-    if (/^(target_directory|directory|dir|folder|target_dir)$/i.test(key)) return 'test_dir';
+    // 通用输入文件 / 目录参数：一律落在 test_dir 下
+    if (/^(target_file|file_path|filepath|path|file|target|source|source_path|src_path|old_path|filename)$/i.test(key)) return inF('txt');
+    if (/^(target_directory|directory|dir|folder|target_dir|source_dir|src_dir|input_dir)$/i.test(key)) return 'test_dir';
+    // 注：create_dirs / create_files 的 paths 数组由 schema 自带 default（test_dir/sub1...）提供，
+    // 遵循「schema 显式 default 优先」，此处不再重复约定。
     if (key === 'content') return 'Hello, World!\n';
+    if (key === 'old_string') return 'Hello, World!';
+    if (key === 'new_string') return 'Hello, Mowen!';
 
     if (key === 'command') return 'echo hello';
     if (key === 'description') return '测试命令';

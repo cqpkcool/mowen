@@ -9,17 +9,20 @@
  *   B3  默认所有分组 body 带 cap-group-body-collapsed（折叠态）
  *   B4  「全部展开」按钮文案为「全部展开」
  *   B5  点击「全部展开」后所有分组 body 不再折叠
- *   B6  read_file 预填：target_file="test.txt"、offset=1、limit=100
+ *   B6  read_file 预填：target_file="test_dir/input.txt"、offset=1、limit=100
  *   B7  run_terminal_cmd 预填：command="echo hello"、description="测试命令"、timeout=120、run_in_background=false
  *   B8  create_worker 预填：name="test_name"、role="assistant"、systemPrompt 非空、modelConfig.provider="openai"
  *   B9  todo_write 预填：todos 为数组且第 0 项 title="测试标题"、status="pending"
- *   B10 grep 预填：pattern="TODO|FIXME"、glob="**\/*.go"、path="test.txt"
+ *   B10 grep 预填：pattern="TODO|FIXME"、glob="**\/*.go"、path="test_dir/input.txt"
  *   B11 list_tasks 的 session_id 为下拉列表，且选项从数据库会话加载
- *   B13 video_to_gif 预填 input_path="input.mp4"、output_path="output.gif"、fps=10、scale=480
+ *   B13 video_to_gif 预填 input_path="test_dir/input.mp4"、output_path="test_dir/video_to_gif/out.gif"、fps=10、scale=480
  *   B14 image_compress 预填 input_path="test_dir/input.jpg"、output_path="test_dir/image_compress/out.png"、quality=82
  *   B18 image_stitch 预填 input_paths=["test_dir/input1.jpg","test_dir/input2.jpg"]、output_path="test_dir/image_stitch/out.png"
  *   B19 image_info 预填 path="test_dir/input.jpg"
- *   B15 pdf_merge 预填 input_paths=["input1.pdf","input2.pdf"]、output_path="output.pdf"
+ *   B20 create_dirs 预填 paths=["test_dir/sub1","test_dir/sub2"]（schema default）
+ *   B22 create_files 预填 paths=["test_dir/a.txt","test_dir/b.txt"]（schema default）
+ *   B21 write_file 预填 file_path="test_dir/input.txt"、content="Hello, World!"
+ *   B15 pdf_merge 预填 input_paths=["test_dir/input1.pdf","test_dir/input2.pdf"]、output_path="test_dir/pdf_merge/out.pdf"
  *   B16 media 拆分为 视频/图片/文档，nuphus 拆分为 浏览器/桌面
  *   B17 标题栏按 topbar 样式（.ct-topbar、40px、关闭为 app-icon 按钮）
  *   B12 无 JS 运行时错误
@@ -188,8 +191,8 @@ async function api(method, path, body) {
   // B6：read_file
   await selectTool('read_file');
   const r = await readArgs();
-  rec('B6', 'read_file 预填 target_file="test.txt"、offset=1、limit=100',
-    !r.err && r.parsed && r.parsed.target_file === 'test.txt' && r.parsed.offset === 1 && r.parsed.limit === 100,
+  rec('B6', 'read_file 预填 target_file="test_dir/input.txt"、offset=1、limit=100',
+    !r.err && r.parsed && r.parsed.target_file === 'test_dir/input.txt' && r.parsed.offset === 1 && r.parsed.limit === 100,
     r.err ? r.err : JSON.stringify(r.parsed));
 
   // B7：run_terminal_cmd
@@ -219,9 +222,9 @@ async function api(method, path, body) {
   // B10：grep（截图中 pattern 为空导致失败，现在必须有 demo pattern）
   await selectTool('grep');
   const g = await readArgs();
-  rec('B10', 'grep 预填 pattern="TODO|FIXME"、glob="**/*.go"、path="test.txt"',
+  rec('B10', 'grep 预填 pattern="TODO|FIXME"、glob="**/*.go"、path="test_dir/input.txt"',
     !g.err && g.parsed && g.parsed.pattern === 'TODO|FIXME'
-      && g.parsed.glob === '**/*.go' && g.parsed.path === 'test.txt',
+      && g.parsed.glob === '**/*.go' && g.parsed.path === 'test_dir/input.txt',
     g.err ? g.err : JSON.stringify(g.parsed));
 
   // B11：list_tasks 的 session_id 应从数据库加载为下拉列表
@@ -243,9 +246,9 @@ async function api(method, path, body) {
   // B13：video_to_gif（媒体工具上下文感知默认路径与数值）
   await selectTool('video_to_gif');
   const vg = await readArgs();
-  rec('B13', 'video_to_gif 预填 input_path="input.mp4"、output_path="output.gif"、fps=10、scale=480',
-    !vg.err && vg.parsed && vg.parsed.input_path === 'input.mp4'
-      && vg.parsed.output_path === 'output.gif' && vg.parsed.fps === 10 && vg.parsed.scale === 480,
+  rec('B13', 'video_to_gif 预填 input_path="test_dir/input.mp4"、output_path="test_dir/video_to_gif/out.gif"、fps=10、scale=480',
+    !vg.err && vg.parsed && vg.parsed.input_path === 'test_dir/input.mp4'
+      && vg.parsed.output_path === 'test_dir/video_to_gif/out.gif' && vg.parsed.fps === 10 && vg.parsed.scale === 480,
     vg.err ? vg.err : JSON.stringify(vg.parsed));
 
   // B14：image_compress
@@ -272,13 +275,34 @@ async function api(method, path, body) {
     !ii.err && ii.parsed && ii.parsed.path === 'test_dir/input.jpg',
     ii.err ? ii.err : JSON.stringify(ii.parsed));
 
+  // B20：create_dirs / create_files 的 paths 也走 test_dir 约定
+  await selectTool('create_dirs');
+  const cd = await readArgs();
+  rec('B20', 'create_dirs 预填 paths=["test_dir/sub1","test_dir/sub2"]（schema default）',
+    !cd.err && cd.parsed && Array.isArray(cd.parsed.paths) && cd.parsed.paths[0] === 'test_dir/sub1',
+    cd.err ? cd.err : JSON.stringify(cd.parsed));
+
+  await selectTool('create_files');
+  const cf = await readArgs();
+  rec('B22', 'create_files 预填 paths=["test_dir/a.txt","test_dir/b.txt"]（schema default）',
+    !cf.err && cf.parsed && Array.isArray(cf.parsed.paths) && cf.parsed.paths[0] === 'test_dir/a.txt',
+    cf.err ? cf.err : JSON.stringify(cf.parsed));
+
+  // B21：write_file / edit_file 的路径与内容 demo
+  await selectTool('write_file');
+  const wf = await readArgs();
+  rec('B21', 'write_file 预填 file_path="test_dir/input.txt"、content="Hello, World!"',
+    !wf.err && wf.parsed && wf.parsed.file_path === 'test_dir/input.txt'
+      && String(wf.parsed.content).indexOf('Hello, World!') === 0,
+    wf.err ? wf.err : JSON.stringify(wf.parsed));
+
   // B15：pdf_merge（数组路径与上下文感知输出扩展名）
   await selectTool('pdf_merge');
   const pm = await readArgs();
-  rec('B15', 'pdf_merge 预填 input_paths=["input1.pdf","input2.pdf"]、output_path="output.pdf"',
+  rec('B15', 'pdf_merge 预填 input_paths=["test_dir/input1.pdf","test_dir/input2.pdf"]、output_path="test_dir/pdf_merge/out.pdf"',
     !pm.err && pm.parsed && Array.isArray(pm.parsed.input_paths)
-      && pm.parsed.input_paths.length === 2 && pm.parsed.input_paths[0] === 'input1.pdf'
-      && pm.parsed.output_path === 'output.pdf',
+      && pm.parsed.input_paths.length === 2 && pm.parsed.input_paths[0] === 'test_dir/input1.pdf'
+      && pm.parsed.output_path === 'test_dir/pdf_merge/out.pdf',
     pm.err ? pm.err : JSON.stringify(pm.parsed));
 
   await shot(page, 'cap_collapsed_and_defaults', { fullPage: false });

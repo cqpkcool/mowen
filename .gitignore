@@ -11,6 +11,13 @@ build_tmp/
 tmp/
 workspace/
 .mowen/
+# 以仓库根为数据目录启动 server 时产生的运行时文件
+config.properties
+worker.db
+worker.db-shm
+worker.db-wal
+*.db-shm
+*.db-wal
 
 # ---------- Local data & unrelated subprojects ----------
 racing-game/
