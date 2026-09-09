@@ -418,10 +418,11 @@ func (f *fakeSummarizer) Summarize(m []model.ChatMessage) string {
 	return "NEW SUMMARY"
 }
 
-// TestDefaultCompactor_ReSummaryChain 验证：
-//  1. 既有 [历史摘要] 旧摘要被回喂给摘要器（可再摘要链）；
-//  2. 中段 user 查询被抽离为 <user_queries> 块保留，防止元数据雪崩；
-//  3. 输出仅含一条 [历史摘要] 消息（旧摘要被消费而非重复）。
+// TestDefaultCompactor_ReSummaryChain 验证（P3 语义）：
+//  1. 摘要器输入仅含原始中段 feed，旧摘要不再回喂（避免「摘要的摘要」链式退化）；
+//  2. 旧摘要以原文形式原样保留在输出摘要块中；
+//  3. 中段 user 查询被抽离为 <user_queries> 块保留，防止元数据雪崩；
+//  4. 输出仅含一条 [历史摘要] 消息，内含旧摘要原文 + 新摘要 + <user_queries>。
 func TestDefaultCompactor_ReSummaryChain(t *testing.T) {
 	sum := &fakeSummarizer{}
 	hist := []model.ChatMessage{
@@ -446,7 +447,7 @@ func TestDefaultCompactor_ReSummaryChain(t *testing.T) {
 	if !rpt.Truncated || rpt.Compacted == 0 {
 		t.Fatalf("应触发摘要折叠，Compacted=%d", rpt.Compacted)
 	}
-	// 摘要器输入应包含旧摘要（作为 system 消息）与 feed（a-mid），但不含 user 查询
+	// P3：摘要器输入应只含原始中段 feed（a-mid），不含旧摘要（旧摘要原样保留、不再二次摘要），不含 user 查询
 	foundOld, foundFeed, foundQueryInInput := false, false, false
 	for _, m := range sum.in {
 		if m.Role == model.RoleSystem && strings.Contains(m.Content, "OLD SUMMARY") {
@@ -459,8 +460,8 @@ func TestDefaultCompactor_ReSummaryChain(t *testing.T) {
 			foundQueryInInput = true
 		}
 	}
-	if !foundOld {
-		t.Fatal("摘要器输入应回喂旧摘要（可再摘要链）")
+	if foundOld {
+		t.Fatal("P3：旧摘要不应进入摘要器输入（仅摘要原始中段，旧摘要原样保留）")
 	}
 	if !foundFeed {
 		t.Fatal("摘要器输入应包含中段 feed（a-mid）")
@@ -491,8 +492,8 @@ func TestDefaultCompactor_ReSummaryChain(t *testing.T) {
 			t.Fatalf("user 查询 %q 应保留在 <user_queries> 块中", q)
 		}
 	}
-	if strings.Contains(summaryContent, "OLD SUMMARY") {
-		t.Fatal("旧摘要不应以原文形式残留在输出（应被摘要器合并进新摘要）")
+	if !strings.Contains(summaryContent, "OLD SUMMARY") {
+		t.Fatal("旧摘要应以原文形式保留在输出摘要块中（P3：原样并入，不二次摘要）")
 	}
 }
 

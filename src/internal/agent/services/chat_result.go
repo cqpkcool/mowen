@@ -33,6 +33,10 @@ type ChatResult struct {
 	// AgentLoopRunID 若本次对话是由 worker 的 agent loop 画布驱动的，则记录对应的运行 id；
 	// 为空表示走内置 loop（DefaultAgent.Run）。前端可据此跳转到画布的运行详情。
 	AgentLoopRunID string
+	// CompactCount 本次 Run 请求内「运行期压缩」次数（不含启动时的首次 BuildContext），可观测用（P5）。
+	CompactCount int
+	// CompactReasons 本次运行内压缩触发原因分布（overBudget / periodic / overBudget+periodic）。
+	CompactReasons map[string]int
 }
 
 // 结束原因常量。
@@ -74,5 +78,13 @@ func (r *ChatResult) ToJSON() jsonx.Object {
 	o.Put("durationMs", r.DurationMs)
 	o.Put("traceId", r.TraceID)
 	o.Put("agentLoopRunId", r.AgentLoopRunID)
+	o.Put("compactCount", r.CompactCount)
+	if len(r.CompactReasons) > 0 {
+		rc := jsonx.NewObject()
+		for k, v := range r.CompactReasons {
+			rc.Put(k, v)
+		}
+		o.Put("compactReasons", rc)
+	}
 	return o
 }

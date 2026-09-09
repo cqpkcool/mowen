@@ -38,8 +38,9 @@ func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfig
 	reg := impl.NewDefaultToolRegistry()
 	reg.Register(impl.NewReadFileTool(config))
 	reg.Register(impl.NewWriteFileTool())
-	// create_paths 必须在 write_file 之后注册：批量建目录/文件，参数就是路径数组。
-	reg.Register(impl.NewCreatePathsTool())
+	// create_dirs / create_files 必须在 write_file 之后注册：批量建目录 / 空文件，参数都是路径数组（不含 content）。
+	reg.Register(impl.NewCreateDirsTool())
+	reg.Register(impl.NewCreateFilesTool())
 	reg.Register(impl.NewListDirTool())
 	reg.Register(impl.NewGrepTool())
 	reg.Register(impl.NewSearchReplaceTool())

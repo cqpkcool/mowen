@@ -935,7 +935,7 @@
     var sentSource = d.sentSource || 'estimate';
     var comp = d.compression || {};
 
-    // 压缩文案：有真实压缩次数时展示「自动压缩 N 次 · 本次折叠/丢弃明细」，否则「未触发」。
+    // 压缩文案：有真实压缩次数时展示「自动压缩 N 次 · 本次折叠/丢弃明细 · 触发(原因分布)」，否则「未触发」。
     var compText = '自动压缩未触发';
     if (autoCompressed && comp.count) {
       compText = '自动压缩 ' + comp.count + ' 次';
@@ -944,6 +944,14 @@
       if (comp.lastDropped) parts.push('丢弃 ' + comp.lastDropped);
       if (comp.lastShrunk) parts.push('工具折叠 ' + comp.lastShrunk);
       if (parts.length) compText += ' · 本次' + parts.join(' / ');
+      // P5：触发原因分布（overBudget / periodic / overBudget+periodic）。
+      if (comp.reasons && typeof comp.reasons === 'object') {
+        var rs = [];
+        for (var rk in comp.reasons) {
+          if (Object.prototype.hasOwnProperty.call(comp.reasons, rk)) rs.push(rk + '×' + comp.reasons[rk]);
+        }
+        if (rs.length) compText += ' · 触发(' + rs.join(' / ') + ')';
+      }
     }
 
     var html = '<div class="ctx-total">';
@@ -5883,12 +5891,14 @@
         var b = $('#tsMenuBtn'); if (b) b.classList.remove('active');
       }
     });
-    // 更多功能：三个维护入口 + 全屏能力自检
+    // 更多功能：维护入口（工具自检入口已移入 worker 编辑弹窗「工具」页签）
     $('#tsMenuRolePresets').addEventListener('click', openRolePresetsModal);
     $('#tsMenuModelTable').addEventListener('click', openModelTableModal);
     $('#tsMenuBasicInfo').addEventListener('click', openGlobalConfigModal);
-    $('#tsMenuFullScreenTest').addEventListener('click', openCapabilityTestModal);
     $('#tsMenuTeams').addEventListener('click', openTeamModal);
+    // worker 弹窗「工具」页签：工具测试入口（以该 worker 的工作目录实测工具 / 技能 / MCP）
+    var btnToolTest = $('#btnWorkerToolTest');
+    if (btnToolTest) btnToolTest.addEventListener('click', openCapabilityTestModal);
     // 弹窗内左侧分类导航：点击切换右侧面板（worker 弹窗已改为标题栏折叠，无需此绑定）
     document.querySelectorAll('#biSidebar .wm-cat-item').forEach(function (it) {
       it.addEventListener('click', function () { switchGlobalCat(it.getAttribute('data-cat')); });
@@ -6619,6 +6629,12 @@
   function openCapabilityTestModal() {
     closeTsMenu();
     $('#capabilityTestModal').classList.add('active');
+    // 从 worker 弹窗打开时提示测试以该 worker 的工作目录执行；否则为全局工作区。
+    var wm = document.getElementById('modalWorker');
+    var wid = wm ? (wm.getAttribute('data-id') || '') : '';
+    setText('#ctSub', wid
+      ? '点击左侧 工具 / 技能 / MCP 项开始测试；测试以当前 worker 的工作目录执行'
+      : '点击左侧 工具 / 技能 / MCP 项，右侧弹出测试窗体（功能描述 + demo 参数 + 测试按钮），点击测试执行实际功能');
     loadCapabilityTools();
   }
 
@@ -7286,13 +7302,21 @@
     return '工具';
   }
 
-  // 依据 parameters JSON Schema 生成预填 demo 参数（按类型给占位值）。
+  // 依据 parameters JSON Schema 生成预填 demo 参数。
+  // 优先采用 schema 里声明在参数上的 default（由工具定义提供、单一事实来源），
+  // 没有 default 时再按类型给占位值（0 / false / [] / {} / ''）。
   function genDemoArgs(schema) {
     if (!schema || !schema.properties) return {};
     var out = {};
     var props = schema.properties;
     Object.keys(props).forEach(function (key) {
       var p = props[key];
+      // 工具在 schema 上声明了 default：直接深拷贝作为预填值，
+      // 这样用户打开测试界面就能看到可改的样例数据，只需改路径 / 加一个测试目录即可。
+      if (p && p.default !== undefined && p.default !== null) {
+        out[key] = JSON.parse(JSON.stringify(p.default));
+        return;
+      }
       var type = (p && p.type) || 'string';
       if (type === 'integer' || type === 'number') out[key] = 0;
       else if (type === 'boolean') out[key] = false;
@@ -7521,7 +7545,11 @@
     setText('#ctResultStatus', '执行中…');
     setCapStatusClass('running');
     var res = $('#ctResult'); if (res) res.hidden = true;
-    api('POST', '/api/tools/execute', { name: capSelected.name, args: args }).then(function (d) {
+    // 工具测试以「当前编辑 worker 的工作目录」执行：携带 workerId，由后端按 worker 解析工作目录
+    // （未保存的新 worker 无 id，退回全局工作区，与旧行为一致）。
+    var workerModal = document.getElementById('modalWorker');
+    var workerId = workerModal ? (workerModal.getAttribute('data-id') || '') : '';
+    api('POST', '/api/tools/execute', { name: capSelected.name, args: args, workerId: workerId }).then(function (d) {
       var ok = !!(d && d.ok);
       var result = (d && d.result != null) ? String(d.result) : '';
       var dur = (d && d.durationMs != null) ? d.durationMs : 0;

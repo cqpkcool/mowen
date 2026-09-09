@@ -81,7 +81,11 @@ func (a *DefaultAgent) Run(req *agentsvc.AgentRequest, listener agentsvc.AgentLi
 	result.TraceID = common.IDTrace()
 	a.dbg.Event(result.SessionID, "run_start", "traceId", result.TraceID)
 
-	messages, perr := a.prepareContext(req, result.SessionID)
+	// 运行期压缩共享状态与语义摘要钩子（与 loop 路径共用，消除 F2 路径不一致）。
+	effCfg := resolveContextConfig(a.config, req.Worker)
+	summarizer := newLLMSummarizer(a, req)
+	cs := newCompactState(effCfg)
+	messages, perr := a.prepareContext(req, result.SessionID, summarizer)
 	if perr != nil {
 		a.handleRunError(result, out, perr)
 		a.finalizeResult(result, req, messages, start, out)
@@ -91,7 +95,7 @@ func (a *DefaultAgent) Run(req *agentsvc.AgentRequest, listener agentsvc.AgentLi
 	content := &strings.Builder{}
 	reasoning := &strings.Builder{}
 
-	exit, runErr := a.runAgentLoop(req, result, out, &messages, content, reasoning)
+	exit, runErr := a.runAgentLoop(req, result, out, &messages, content, reasoning, cs, summarizer)
 	if runErr != nil {
 		a.handleRunError(result, out, runErr)
 	}
@@ -111,6 +115,16 @@ func (a *DefaultAgent) Run(req *agentsvc.AgentRequest, listener agentsvc.AgentLi
 	result.Success = true
 	result.Content = strings.TrimSpace(content.String())
 	result.Reasoning = strings.TrimSpace(reasoning.String())
+	// P5 可观测：把本次 Run 的运行期压缩次数与触发原因分布写入结果（等价文档所述 ChatResult.Meta），
+	// 供 API 消费方 / SSE 结果读取，便于验证 P0~P2 效果。
+	result.CompactCount = cs.compactCount
+	if len(cs.reasons) > 0 {
+		m := make(map[string]int, len(cs.reasons))
+		for k, v := range cs.reasons {
+			m[k] = v
+		}
+		result.CompactReasons = m
+	}
 	a.finalizeResult(result, req, messages, start, out)
 	return result
 }
@@ -142,7 +156,7 @@ func runErrStr(o *roundOutcome) string {
 }
 
 // prepareContext 校验请求完整性、按需落库用户输入，并组装模型上下文（messages）。
-func (a *DefaultAgent) prepareContext(req *agentsvc.AgentRequest, sessionID string) ([]model.ChatMessage, error) {
+func (a *DefaultAgent) prepareContext(req *agentsvc.AgentRequest, sessionID string, summarizer buildmessage.Summarizer) ([]model.ChatMessage, error) {
 	if req == nil || req.Worker == nil || req.Session == nil {
 		return nil, common.ErrBadRequest("对话请求不完整：worker 或 session 缺失")
 	}
@@ -185,6 +199,7 @@ func (a *DefaultAgent) prepareContext(req *agentsvc.AgentRequest, sessionID stri
 		HeadProtect:   effCfg.ContextHeadProtect(),
 		TailRatio:     effCfg.ContextTailRatio(),
 		ToolResultMax: effCfg.ContextToolResultMaxChars(),
+		Summarizer:    summarizer,
 	})
 	if berr != nil {
 		return nil, common.ErrBadRequest("上下文构建失败：" + berr.Error())
@@ -208,7 +223,8 @@ func (a *DefaultAgent) prepareContext(req *agentsvc.AgentRequest, sessionID stri
 
 // runAgentLoop 跑完整的「模型回复 → 工具执行 → 回喂」多轮循环，返回结束原因（exit condition）。
 func (a *DefaultAgent) runAgentLoop(req *agentsvc.AgentRequest, result *agentsvc.ChatResult, out agentsvc.AgentListener,
-	messages *[]model.ChatMessage, content, reasoning *strings.Builder) (string, error) {
+	messages *[]model.ChatMessage, content, reasoning *strings.Builder,
+	cs *compactState, summarizer buildmessage.Summarizer) (string, error) {
 	client, err := impl.Create(req.Model)
 	if err != nil {
 		return agentsvc.EXIT_ERROR, err
@@ -253,7 +269,7 @@ func (a *DefaultAgent) runAgentLoop(req *agentsvc.AgentRequest, result *agentsvc
 
 	for round := 1; round <= maxRounds; round++ {
 		o := a.runRound(req, result, out, client, ctx, toolSpecs, messages, content, reasoning,
-			fingerprints, &lastTruncated, stagnation, textLoop, pausedTools, maxRounds, round, preLoopCount)
+			fingerprints, &lastTruncated, stagnation, textLoop, pausedTools, maxRounds, round, &preLoopCount, cs, summarizer)
 		if o.Cancelled || o.Looped || o.Stop {
 			return o.Exit, nil
 		}
@@ -316,7 +332,8 @@ func (a *DefaultAgent) runRound(req *agentsvc.AgentRequest, result *agentsvc.Cha
 	messages *[]model.ChatMessage, content, reasoning *strings.Builder,
 	fingerprints map[string]int, lastTruncated *bool,
 	stagnation *guard.StagnationDetector, textLoop *guard.TextLoopDetector,
-	pausedTools map[string]bool, maxRounds, round, preLoopCount int) *roundOutcome {
+	pausedTools map[string]bool, maxRounds, round int, preLoopCount *int,
+	cs *compactState, summarizer buildmessage.Summarizer) *roundOutcome {
 
 	o := &roundOutcome{}
 	if out.Cancelled() {
@@ -327,6 +344,9 @@ func (a *DefaultAgent) runRound(req *agentsvc.AgentRequest, result *agentsvc.Cha
 	result.Rounds = round
 	out.OnEvent(agentsvc.Of(agentsvc.ROUND, "round", round, "max", maxRounds))
 	a.dbg.Event(result.SessionID, "round_start", "loop_index", round, "max", maxRounds)
+
+	// 长任务上下文护栏：进入模型调用前，运行期按需重跑一次压缩（与 loop 路径共用同一实现，消除 F2 路径不一致）。
+	a.maybeCompactContext(cs, round, messages, req.Worker.SystemPrompt, req, out, result.SessionID, preLoopCount, summarizer)
 
 	cr, berr := a.buildChatRequest(req, req.Worker.SystemPrompt, *messages, toolSpecs)
 	if berr != nil {
@@ -358,7 +378,7 @@ func (a *DefaultAgent) runRound(req *agentsvc.AgentRequest, result *agentsvc.Cha
 		tv = textLoop.Observe(resp.Content, resp.Reasoning)
 	}
 	// 逐轮追踪：模型返回后落库（始终记录，不受采样日志开关控制）
-	a.recordRoundTrace(req, result, round, preLoopCount, *messages, cr, resp, tv, loopPrev, out)
+	a.recordRoundTrace(req, result, round, *preLoopCount, *messages, cr, resp, tv, loopPrev, out)
 	return a.processResponse(req, result, out, ctx, messages, content, reasoning,
 		fingerprints, lastTruncated, maxRounds, round, resp, tv, stagnation, pausedTools)
 }

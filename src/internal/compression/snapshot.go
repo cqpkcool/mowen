@@ -29,6 +29,7 @@ type Snapshot struct {
 	LastEstimatedChars int   // 最近一次压缩后的上下文体量
 	LastBudgetChars    int   // 最近一次使用的上下文预算
 	LastAt             int64 // 最近一次记录时间（Unix 毫秒）
+	Reasons            map[string]int // 压缩触发原因分布（overBudget / periodic / overBudget+periodic），仅 Truncated 时累加
 }
 
 var (
@@ -48,11 +49,14 @@ func SetPersister(save func(sessionID string, s *Snapshot), load func(sessionID 
 
 // Record 记录一次 BuildContext 的压缩结果。
 //
+// reason 为可选参数（变长），传入本次压缩的触发原因（overBudget / periodic / overBudget+periodic），
+// 用于 P5 面板展示「原因分布」。仅当 rpt.Truncated 时累加 reason，与 Count 口径一致。
+//
 // 语义（与面板口径严格一致）：
 //   - 每次调用都刷新 LastAt / LastBudgetChars / LastEstimatedChars（压缩预算与体量是「当下」值）
 //   - 仅当 rpt.Truncated 为真时才 Count++ 并刷新 Dropped/Shrunk/Compacted 明细
 //   - sessionID 为空或 rpt 为 nil 时静默忽略（压缩明细是旁路指标，绝不能影响主链路）
-func Record(sessionID string, rpt *buildmessage.Report, budgetChars int) {
+func Record(sessionID string, rpt *buildmessage.Report, budgetChars int, reason ...string) {
 	if sessionID == "" || rpt == nil {
 		return
 	}
@@ -69,6 +73,12 @@ func Record(sessionID string, rpt *buildmessage.Report, budgetChars int) {
 		snap.LastDropped = rpt.Dropped
 		snap.LastShrunk = rpt.ToolResultsShrunk
 		snap.LastCompacted = rpt.Compacted
+		if len(reason) > 0 && reason[0] != "" {
+			if snap.Reasons == nil {
+				snap.Reasons = map[string]int{}
+			}
+			snap.Reasons[reason[0]]++
+		}
 	}
 	snap.Compressed = snap.Count > 0
 	snaps[sessionID] = snap

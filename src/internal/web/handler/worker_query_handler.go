@@ -471,7 +471,7 @@ func (h *WorkerQueryHandler) resolveSentTokens(sid string, w *daosvc.Worker) (in
 	return est, "estimate"
 }
 
-// compressionToJSON 将会话压缩快照转对外 JSON（次数 + 最近一次明细）。
+// compressionToJSON 将会话压缩快照转对外 JSON（次数 + 最近一次明细 + 触发原因分布）。
 func compressionToJSON(s *compression.Snapshot) jsonx.Object {
 	o := jsonx.NewObject()
 	o.Put("compressed", s.Compressed)
@@ -482,6 +482,13 @@ func compressionToJSON(s *compression.Snapshot) jsonx.Object {
 	o.Put("lastEstimatedChars", s.LastEstimatedChars)
 	o.Put("lastBudgetChars", s.LastBudgetChars)
 	o.Put("lastAt", s.LastAt)
+	if len(s.Reasons) > 0 {
+		ro := jsonx.NewObject()
+		for k, v := range s.Reasons {
+			ro.Put(k, v)
+		}
+		o.Put("reasons", ro)
+	}
 	return o
 }
 

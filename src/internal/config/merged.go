@@ -210,6 +210,18 @@ func (m *mergedConfig) ContextToolResultMaxChars() int {
 	return m.oi("contextToolResultMaxChars", m.base.ContextToolResultMaxChars())
 }
 
+func (m *mergedConfig) ContextCompactEvery() int {
+	return m.oi("contextCompactEvery", m.base.ContextCompactEvery())
+}
+
+func (m *mergedConfig) ContextCompactTriggerPercent() float64 {
+	return m.of("contextCompactTriggerPercent", m.base.ContextCompactTriggerPercent())
+}
+
+func (m *mergedConfig) ContextCompactMinSavedTokens() int {
+	return m.oi("contextCompactMinSavedTokens", m.base.ContextCompactMinSavedTokens())
+}
+
 func (m *mergedConfig) ToolReadFileMaxLines() int {
 	return m.oi("toolReadFileMaxLines", m.base.ToolReadFileMaxLines())
 }

@@ -58,6 +58,13 @@ type loopSessionState struct {
 	effConfig       jsonx.Object
 	baseModel       cfg.ModelConfig
 	baseMode        string
+	// ctxCfg 生效的上下文预算配置（全局默认叠加 workers.config 覆盖）。
+	// 长任务运行期压缩需复用同一套预算，避免与会话启动时的首次压缩口径不一致。
+	ctxCfg cfg.ConfigService
+	// cs 运行期压缩的可复用状态与配置（loop 会话与 Agent.Run 主循环共用，见 context_compact.go）。
+	cs *compactState
+	// summarizer 语义压缩钩子（可选）；nil 时退化为纯结构压缩。
+	summarizer buildmessage.Summarizer
 }
 
 // NewLoopSession 开启一次画布可控的 agent 运行会话（实现 agentsvc.LoopSession）。
@@ -102,6 +109,8 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 	// 消息上下文：从会话历史构建（不含系统提示，由 buildmessage 在 BuildRequest 时注入）。
 	// 上下文预算取 worker 生效值（全局默认叠加 workers.config 覆盖），与 Agent.Run 主循环路径对齐。
 	effCfg := resolveContextConfig(a.config, req.Worker)
+	// 语义压缩钩子：用模型自身对中段做摘要（P0）。构造失败返回 nil，压缩器退化为纯结构压缩。
+	summarizer := newLLMSummarizer(a, req)
 	history := a.memory.LoadContext(sessionID)
 	messages, rpt, berr := a.builder.BuildContext(buildmessage.Request{
 		SystemPrompt: req.Worker.SystemPrompt,
@@ -121,6 +130,7 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 		HeadProtect:   effCfg.ContextHeadProtect(),
 		TailRatio:     effCfg.ContextTailRatio(),
 		ToolResultMax: effCfg.ContextToolResultMaxChars(),
+		Summarizer:    summarizer,
 	})
 	if berr != nil {
 		return nil, common.ErrBadRequest("上下文构建失败：" + berr.Error())
@@ -150,7 +160,22 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 		baseModel:       req.Model,
 		baseMode:        req.Mode,
 		effSystemPrompt: req.Worker.SystemPrompt,
+		ctxCfg:      effCfg,
+		cs:          newCompactState(effCfg),
+		summarizer:  summarizer,
 	}, nil
+}
+
+// resolveCompactEvery 解析「长任务上下文压缩间隔」的 worker 生效值（轮）。
+// 0 或负 = 关闭定期压缩，仅按预算触发。config 为 nil 时返回 0（关闭）。
+func resolveCompactEvery(c cfg.ConfigService) int {
+	if c == nil {
+		return 0
+	}
+	if n := c.ContextCompactEvery(); n > 0 {
+		return n
+	}
+	return 0
 }
 
 // ApplyNodeOverride 注入当前画布节点的配置覆盖（系统提示词 / 模型 / 模式 / 工具禁用清单），
@@ -248,6 +273,10 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 	s.out.OnEvent(agentsvc.Of(agentsvc.ROUND, "round", s.round, "max", s.maxRounds))
 	s.agent.dbg.Event(s.sessionID, "round_start", "loop_index", s.round, "max", s.maxRounds)
 
+	// 长任务上下文护栏：进入模型调用前，按需对循环内累积的消息重跑一次压缩。
+	// 见 maybeCompactContext 注释（历史上 loop 路径只在会话启动时压缩一次）。
+	s.maybeCompactContext()
+
 	cr, berr := s.agent.buildChatRequest(s.req, s.effSystemPrompt, s.messages, s.toolSpecs)
 	if berr != nil {
 		return nil, berr
@@ -278,6 +307,38 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 		s.agent.notice(s.sessionID, s.out, tip)
 	}
 	return resp, nil
+}
+
+// maybeCompactContext 长任务上下文护栏：每轮模型调用前，按需对循环内累积的消息重跑一次压缩。
+//
+// 背景（2026-09-09 事故复盘）：loop 路径此前只在会话启动时 BuildContext 一次，之后每轮
+// 仅 append 消息 + BuildRequest（BuildRequest 按设计「无压缩」）。一次 62 步的长任务跑下来
+// 上下文涨到单请求约 97k tokens，最终上游网关报错、整轮失败；短任务无感，长任务必踩。
+// 本方法把「压缩」从「每会话一次」提升为「每会话一次 + 运行期按需多次」。
+//
+// 触发条件（满足任一即压，避免只靠估算触发而估算口径本身有偏差）：
+//  1. 定期：compactEvery>0 且距上次压缩已过 N 轮（默认 8）——保证长任务必定周期性瘦身；
+//  2. 超阈值：当前消息估算 token 数 > 预算 × 触发阈值（默认 0.85，即留出 ~15% reserve 余量，
+//     避免逼近窗口上限才压——对齐 grok-build 85% + pi/opencode reserve 思想）。
+//
+// 两道护栏（2026-09-09 续优化，闭环文档第 139/154 行所列差距）：
+//   - 冷却：上次压缩「省不足阈值」视为无意义，冷却一个周期再试，避免预算过小/必保项过多时每轮空转 BuildContext；
+//   - 最小节省阈值（minCompactable）：压缩后节省 token 不足 minSavedTokens（默认 2000）即放弃本次压缩，
+//     不写 DB、不扰动消息、不通知——对齐 grok-build min_compactable_tokens 思想，防抖动与无谓扰动。
+//
+// 安全性：
+//   - 压缩点在「上一轮工具结果已回喂、本轮模型调用尚未发出」这一安全边界上，不存在悬空的
+//     assistant tool_calls；compactor 亦保证工具组原子（不拆散 call/result）。
+//   - 只改内存中的 s.messages，不动已落库的会话历史，DB 侧零副作用。
+//   - 任何失败（builder 报错 / 压完为空）一律放弃并维持原消息，绝不打断主流程。
+func (s *loopSessionState) maybeCompactContext() {
+	// 委托给 DefaultAgent 级共享实现，与 Agent.Run 主循环共用同一套触发/冷却/最小节省护栏（消除 F2 路径不一致）。
+	s.agent.maybeCompactContext(s.cs, s.round, &s.messages, s.effSystemPrompt, s.req, s.out, s.sessionID, &s.preLoopCount, s.summarizer)
+}
+
+// contextBuildRequest 组装一次「运行期压缩」所需的 buildmessage 请求（委托共享实现，见 context_compact.go）。
+func (s *loopSessionState) contextBuildRequest() buildmessage.Request {
+	return s.agent.contextBuildRequest(s.ctxCfg, s.effSystemPrompt, s.messages, s.req, s.summarizer)
 }
 
 // callModelWithRetry 对模型调用做有限次重试，仅针对「瞬时可重试」错误。

@@ -50,6 +50,9 @@ func (c *stubConfig) ContextMaxTokens() int      { return 0 }
 func (c *stubConfig) ContextHeadProtect() int    { return 0 }
 func (c *stubConfig) ContextTailRatio() int      { return 0 }
 func (c *stubConfig) ContextToolResultMaxChars() int { return 0 }
+func (c *stubConfig) ContextCompactEvery() int       { return 0 }
+func (c *stubConfig) ContextCompactTriggerPercent() float64 { return 0.85 }
+func (c *stubConfig) ContextCompactMinSavedTokens() int { return 0 }
 func (c *stubConfig) ToolReadFileMaxLines() int  { return 0 }
 func (c *stubConfig) ToolReadFileMaxLineLen() int { return 0 }
 func (c *stubConfig) SkillMaxNameLen() int       { return 0 }

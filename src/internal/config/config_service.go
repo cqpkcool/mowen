@@ -71,6 +71,14 @@ type ConfigService interface {
 	ContextHeadProtect() int
 	ContextTailRatio() int
 	ContextToolResultMaxChars() int
+	// ContextCompactEvery agent loop 长任务上下文压缩间隔（每 N 轮强制压缩一次；0=仅按预算触发）。
+	ContextCompactEvery() int
+	// ContextCompactTriggerPercent 运行期压缩的百分比触发阈值（0-1）：估算 token 超过「预算×阈值」即触发，
+	// 显式留出 reserve headroom，避免临门一脚才压（对齐 grok-build 85% + pi/opencode reserve 思想）。
+	ContextCompactTriggerPercent() float64
+	// ContextCompactMinSavedTokens 最小节省阈值：压缩后节省 token 不足该值视为无意义压缩，放弃本次压缩，
+	// 防抖动与无谓扰动（对齐 grok-build min_compactable_tokens 思想）。
+	ContextCompactMinSavedTokens() int
 	ToolReadFileMaxLines() int
 	ToolReadFileMaxLineLen() int
 	SkillMaxNameLen() int

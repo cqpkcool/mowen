@@ -94,6 +94,31 @@ func TestRecordIgnoresNil(t *testing.T) {
 	}
 }
 
+// TestRecordReasons P5：触发原因分布仅在 Truncated 时累加，未截断不污染分布。
+func TestRecordReasons(t *testing.T) {
+	reset()
+	defer reset()
+	// 两次 overBudget 触发、一次 periodic 触发（均截断）→ 分布应为 overBudget×2 / periodic×1
+	Record("s6", &buildmessage.Report{Truncated: true, Dropped: 1, EstimatedChars: 8000}, 48000, "overBudget")
+	Record("s6", &buildmessage.Report{Truncated: true, Dropped: 2, EstimatedChars: 7000}, 48000, "overBudget")
+	Record("s6", &buildmessage.Report{Truncated: true, Dropped: 3, EstimatedChars: 6000}, 48000, "periodic")
+	// 未截断：只刷新体量，不应累加任何原因
+	Record("s6", &buildmessage.Report{EstimatedChars: 5000}, 48000, "overBudget")
+	got := Get("s6")
+	if got.Count != 3 {
+		t.Fatalf("截断计数应为 3，got %d", got.Count)
+	}
+	if got.Reasons["overBudget"] != 2 || got.Reasons["periodic"] != 1 {
+		t.Fatalf("原因分布不符: %+v", got.Reasons)
+	}
+	// 变长参数缺省时 Reasons 保持为空（兼容既有调用点）
+	reset()
+	Record("s7", &buildmessage.Report{Truncated: true, EstimatedChars: 4000}, 48000)
+	if Get("s7").Reasons != nil {
+		t.Fatalf("未传原因时 Reasons 应为 nil，got %+v", Get("s7").Reasons)
+	}
+}
+
 // TestPersister 持久化钩子：Record 落库、Get 未命中内存时回源。
 func TestPersister(t *testing.T) {
 	reset()

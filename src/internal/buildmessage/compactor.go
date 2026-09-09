@@ -27,17 +27,68 @@ type Compactor interface {
 // EstimateTokens 统一 token 估算（全项目唯一口径，面板与压缩器共用，2026-09-07 起）。
 //
 // 此前三套系数并存：面板 rune/2.5、压缩器字节/4、sizeOfMessage 退化分支裸 len()——数字互相对不上。
-// 现统一为「字节/4」单一启发式（len(string) 是字节数）：ASCII 下字节=字符 → 与历史 len/4 一致，
-// 中文按 3 字节/字计（≈0.75 token/字，保守方向）；hermes 同样用 char/4 量级，保持一致。
-// 这是压缩器既有口径，因而压缩触发行为完全不变；面板改为调用本函数即与压缩器对齐。
-// 注：中文 token 数为近似（真实 tokenizer 约 1 token/字），但为保持 ASCII 既有契约（len/4=50@200字）
-// 与压缩行为稳定，不单独放大中文系数——面板「实际发送」主指标已由真实 usage 驱动（见 worker_query_handler）。
+// 现统一为分字符估算（P2，2026-09-09 优化）：ASCII≈0.25 token/字、CJK（中日韩表意/音节/全角）≈1.0 token/字、
+// 其他 Unicode（标点/emoji/全角符号等）≈0.5 token/字。
+//
+// 为何改字节/4 启发式：len/4 把 3 字节/汉字算成 0.75 token，而真实 tokenizer 约 1 token/字——
+// 长任务中文占比高时估算系统性低估约 33%，导致压缩触发点滞后、真实占用更早逼近窗口上限
+// （2026-09-09 事故同源的「估算偏差」类风险）。分字符估算与 tiktoken 量级一致，且不引入外部依赖。
+// 契约保持：ASCII 200 字→50 token、3 汉字→3 token（见 TestEstimateTokensSingleSource）。
 func EstimateTokens(s string) int {
-	return (len(s) + 3) / 4
+	if s == "" {
+		return 0
+	}
+	var t float64
+	for _, r := range s {
+		switch {
+		case r < 0x80: // ASCII：4 字≈1 token
+			t += 0.25
+		case isCJK(r): // 中日韩等：约 1 token/字
+			t += 1.0
+		default: // 其他 Unicode（标点/emoji/全角符号）：约 0.5 token
+			t += 0.5
+		}
+	}
+	return int(t)
+}
+
+// isCJK 判断是否为中日韩等表意/音节/全角文字（真实 tokenizer 约 1 token/字）。
+// 覆盖：CJK 符号/标点/统一表意文字/扩展 A、朝鲜文音节、日文平假名/片假名、全角字符。
+func isCJK(r rune) bool {
+	return r >= 0x3000 && r <= 0x9FFF ||
+		r >= 0xAC00 && r <= 0xD7AF ||
+		r >= 0x3040 && r <= 0x30FF ||
+		r >= 0xFF00 && r <= 0xFFEF
 }
 
 // defaultTokenEstimator 默认 token 估算：统一口径见 EstimateTokens。
 func defaultTokenEstimator(s string) int { return EstimateTokens(s) }
+
+// estimateMessageTokens 单条消息的 token 估算（全项目唯一口径，供压缩器与 loop 长任务护栏共用）。
+//
+// 计入三块实际进入 prompt 的载荷：正文 Content、工具调用参数 ToolCalls.Arguments（+ 固定开销）、
+// 以及原生推理链 Reasoning。
+//
+// Reasoning 此前被完全漏算（2026-09-09 修复）：thinking/reasoning 模型在长任务里思维链可达十万字符量级，
+// 且 DeepSeek 系要求原样回传。漏算导致「估算 9k < 预算 48k」而实际 prompt 已近 97k tokens，
+// 压缩永远不触发——这正是长任务上下文无上限增长的直接成因。
+func estimateMessageTokens(m model.ChatMessage) int {
+	s := EstimateTokens(m.Content) + EstimateTokens(m.Reasoning)
+	for _, tc := range m.ToolCalls {
+		s += EstimateTokens(tc.Arguments) + 32
+	}
+	return s
+}
+
+// EstimateMessagesTokens 消息列表 token 估算（estimateMessageTokens 求和）。
+// loop 引擎用它判断「当前上下文是否已超预算」，与压缩器内部口径完全一致。
+func EstimateMessagesTokens(ms []model.ChatMessage) int {
+	s := 0
+	for _, m := range ms {
+		s += estimateMessageTokens(m)
+	}
+	return s
+}
 
 // DefaultCompactor 默认压缩引擎（从 memory.BuildDetailed 移植为独立、provider 无关实现，
 // 并补齐 grok-build 最优压缩的两块：token 预算 + 可再摘要链）。
@@ -134,23 +185,22 @@ func (c *DefaultCompactor) Compact(history []model.ChatMessage, req Request) ([]
 	// 5) 中段处理：工具结果瘦身 + 去重 + 可再摘要链（grok-build separate_prior_user_queries）
 	middle := append([]model.ChatMessage(nil), src[headEnd:tailStart]...)
 
-	// 可再摘要链：抽取既有 [历史摘要] 回喂 LLM 再摘要；抽取 user 消息作为 <user_queries> 保留块。
+	// 抽取既有 [历史摘要]（原样保留）、user 查询（保留为 <user_queries> 块）、以及待摘要的 feed（中段其余）。
 	priorSummaries, userQueries, feed := splitForResummary(middle)
 	if req.ToolResultMax > 0 {
 		shrinkToolResults(feed, req.ToolResultMax, r)
 	}
 
 	var summaryMsg []model.ChatMessage
-	if req.Summarizer != nil && (len(feed)+len(priorSummaries)) >= 2 {
-		// 把旧摘要 + 当前中段一起回喂，得到「摘要的摘要」（可再摘要链）
-		sumIn := make([]model.ChatMessage, 0, len(priorSummaries)+len(feed))
-		for _, s := range priorSummaries {
-			sumIn = append(sumIn, model.SystemMessage(s))
-		}
-		sumIn = append(sumIn, feed...)
-		summary := req.Summarizer.Summarize(sumIn)
+	if req.Summarizer != nil && len(feed) >= 1 {
+		// P3：仅把「原始中段 feed」送摘要器，旧摘要块原样保留、不参与二次摘要——
+		// 避免「摘要的摘要」链式退化（摘要癌），且每次只凝练本轮新增内容，质量稳定。
+		summary := req.Summarizer.Summarize(feed)
 		if summary != "" {
-			content := "[历史摘要]\n" + summary
+			// 旧摘要块按原样并入，新摘要追加其后；<user_queries> 单独保留防雪崩。
+			parts := append([]string{}, priorSummaries...)
+			parts = append(parts, summary)
+			content := "[历史摘要]\n" + strings.Join(parts, "\n\n")
 			if len(userQueries) > 0 {
 				content += "\n\n<user_queries>\n" + strings.Join(userQueries, "\n") + "\n</user_queries>"
 			}
@@ -158,7 +208,7 @@ func (c *DefaultCompactor) Compact(history []model.ChatMessage, req Request) ([]
 			r.Compacted = len(middle)
 			middle = []model.ChatMessage{} // 中段已被摘要折叠
 		}
-		// summary==""（摘要器未产出）→ 不摘要，middle 保持原样（含 user/prior，assembly 照常使用）
+		// summary==""（摘要器未产出/失败）→ 不摘要，middle 保持原样（含 user/prior，assembly 照常使用）
 	}
 
 	// 6) 组装 head + 摘要 + 中段 + tail
@@ -196,20 +246,17 @@ func (c *DefaultCompactor) sizer(_ bool) func([]model.ChatMessage) int {
 	}
 }
 
-// sizeOfMessage 单条消息尺寸：token 模式用 TokenEstimator（含 tool 参数 + 固定开销），字符模式数字符。
+// sizeOfMessage 单条消息尺寸：有自定义估算器时用它（含 tool 参数 + 推理链 + 固定开销），
+// 否则用统一口径 estimateMessageTokens。二者口径一致，仅估算器可替换（测试注入）。
 func (c *DefaultCompactor) sizeOfMessage(m model.ChatMessage) int {
 	if c.tokenEstimator != nil {
-		s := c.tokenEstimator(m.Content)
+		s := c.tokenEstimator(m.Content) + c.tokenEstimator(m.Reasoning)
 		for _, tc := range m.ToolCalls {
 			s += c.tokenEstimator(tc.Arguments) + 32
 		}
 		return s
 	}
-	s := EstimateTokens(m.Content)
-	for _, tc := range m.ToolCalls {
-		s += EstimateTokens(tc.Arguments) + 32
-	}
-	return s
+	return estimateMessageTokens(m)
 }
 
 // splitForResummary 抽取既有摘要与用户查询，返回 (旧摘要文本, 用户查询文本, 待摘要中段)。
@@ -232,7 +279,11 @@ func splitForResummary(middle []model.ChatMessage) (prior []string, queries []st
 // ------------------------------------------------------------ 中段工具结果瘦身
 
 func shrinkToolResults(middle []model.ChatMessage, maxChars int, r *Report) {
-	seen := map[string]bool{}
+	// P4：去重由「全局 set」改为「仅与上一条工具结果比较」的近邻去重。
+	// 全局去重在「不同意图但结果恰好相同」时会误删（如两次返回同一文件全文），近邻去重只合并连续重复，
+	// 更贴合真实场景（同一次轮询连续返回相同数据），不会误伤跨段的不同结果。
+	var prevKey string
+	have := false
 	for i := range middle {
 		m := middle[i]
 		if m.Role != model.RoleTool {
@@ -240,12 +291,13 @@ func shrinkToolResults(middle []model.ChatMessage, maxChars int, r *Report) {
 		}
 		content := m.Content
 		key := safeName(m.Name) + "\x00" + content
-		if content != "" && seen[key] {
+		if have && key == prevKey {
 			middle[i] = model.ToolMessage(m.ToolCallID, m.Name, "[tool="+safeName(m.Name)+"] 与上文重复，已省略")
 			r.ToolResultsDeduped++
 			continue
 		}
-		seen[key] = true
+		prevKey = key
+		have = true
 		if len(content) > maxChars {
 			middle[i] = model.ToolMessage(m.ToolCallID, m.Name,
 				fmt.Sprintf("[tool=%s] 结果已折叠（原始 %d 字符）", safeName(m.Name), len(content)))

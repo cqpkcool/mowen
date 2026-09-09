@@ -338,6 +338,25 @@ func (c *aiManagementConfig) ContextToolResultMaxChars() int {
 	return c.num("ai.context.toolResultMaxChars", parseInt(defaultOf("ai.context.toolResultMaxChars")))
 }
 
+// ContextCompactEvery agent loop 长任务上下文压缩节奏：每 N 轮模型调用强制重跑一次压缩
+// （0 或负 = 关闭，仅按预算触发）。默认 8。
+func (c *aiManagementConfig) ContextCompactEvery() int {
+	return c.num("ai.context.compactEvery", parseInt(defaultOf("ai.context.compactEvery")))
+}
+
+// ContextCompactTriggerPercent 运行期压缩触发阈值（百分比 0-1）。默认 0.85。
+// 估算 token 超过「预算 × 该阈值」即触发，显式留出 ~15% reserve 余量，避免逼近窗口上限才压。
+func (c *aiManagementConfig) ContextCompactTriggerPercent() float64 {
+	return c.numFloat("ai.context.compactTriggerPercent", parseFloat(defaultOf("ai.context.compactTriggerPercent")))
+}
+
+// ContextCompactMinSavedTokens 最小节省阈值（token）。默认 2000。
+// 压缩后节省 token 不足该值视为「压了等于没压」，放弃本次压缩并维持原消息，
+// 防止抖动与无谓扰动（对齐 grok-build min_compactable_tokens 思想）。
+func (c *aiManagementConfig) ContextCompactMinSavedTokens() int {
+	return c.num("ai.context.compactMinSavedTokens", parseInt(defaultOf("ai.context.compactMinSavedTokens")))
+}
+
 func (c *aiManagementConfig) ToolReadFileMaxLines() int {
 	return c.num("ai.tool.readFile.maxLines", parseInt(defaultOf("ai.tool.readFile.maxLines")))
 }
@@ -433,6 +452,7 @@ var fields = []field{
 	{"ai.context.headProtect", "contextHeadProtect", "int", 0, 50, "上下文与工具", "头部保护条数", "条", nil},
 	{"ai.context.tailRatio", "contextTailRatio", "int", 0, 60, "上下文与工具", "尾部窗口占比", "%", nil},
 	{"ai.context.toolResultMaxChars", "contextToolResultMaxChars", "int", 0, 50000, "上下文与工具", "工具结果折叠阈值", "字符", nil},
+	{"ai.context.compactEvery", "contextCompactEvery", "int", 0, 500, "上下文与工具", "长任务上下文压缩间隔", "轮", nil},
 	{"ai.tool.readFile.maxLines", "toolReadFileMaxLines", "int", 1, 100000, "上下文与工具", "read_file 行数上限", "行", nil},
 	{"ai.tool.readFile.maxLineLen", "toolReadFileMaxLineLen", "int", 1, 20000, "上下文与工具", "read_file 单行上限", "字符", nil},
 	{"ai.skill.maxNameLen", "skillMaxNameLen", "int", 8, 256, "上下文与工具", "skill 名称最大长度", "字符", nil},

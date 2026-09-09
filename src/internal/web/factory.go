@@ -237,7 +237,7 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	}
 
 	// 可选扩展路由：mcp / skill / tools / debug（注册表由 cmd/server 装配后传入，未装配则跳过）
-	registerExtensions(router, d.Config, d.Ext)
+	registerExtensions(router, d.Config, d.Workers, d.Ext)
 
 	// 健康检查接口：GET /api/health，返回服务状态、worker 数量、根目录与当前时间戳
 	router.Get("/api/health", func(c *services.Ctx) error {
@@ -280,7 +280,7 @@ func Start(d Deps) (services.WebServer, *handler.WorkerHandler, error) {
 // 四者互相独立：任一注册表未装配（nil）时只跳过它自己，不影响其余路由。
 // mcp / skill 的重载接口需要往全局 ToolRegistry 里替换工具分组，
 // 因此 tools 为空时这两组路由也不挂载（否则 reload 必然空指针）。
-func registerExtensions(router *services.Router, config cfg.ConfigService, ext Extensions) {
+func registerExtensions(router *services.Router, config cfg.ConfigService, workers daosvc.IWorkersDao, ext Extensions) {
 	tools := ext.Tools
 
 	if tools != nil && ext.Mcp != nil {
@@ -309,8 +309,10 @@ func registerExtensions(router *services.Router, config cfg.ConfigService, ext E
 			return nil
 		})
 
-		// 全屏能力自检：按 name 实际执行某个工具（function / skill / mcp 桥接均可），
-		// 返回执行结果文本或错误。用于「点击测试执行实际功能」而非仅校验注册/可达性。
+		// 能力自检（worker 弹窗「工具」页签的「工具测试」入口）：按 name 实际执行某个工具
+		// （function / skill / mcp 桥接均可），返回执行结果文本或错误。
+		// 可选 workerId：携带时以「该 worker 的工作目录」执行（与 agent 运行时同源解析），
+		// 未携带 / worker 不存在时退回全局工作区。
 		// 走注册表 Invoke：自动处理「未知工具」「panic」「执行失败」，并以文本回给调用方。
 		router.Post("/api/tools/execute", func(c *services.Ctx) error {
 			name := c.Str("name")
@@ -322,7 +324,7 @@ func registerExtensions(router *services.Router, config cfg.ConfigService, ext E
 			if args == nil {
 				args = jsonx.NewObject()
 			}
-			ctx := tsvc.Of(config.Workspace())
+			ctx := tsvc.Of(resolveToolExecuteWorkdir(config, workers, c.Str("workerId")))
 			res := tools.Invoke(name, args, ctx)
 			c.Ok(jsonx.NewObject().
 				Put("ok", res.Ok).
@@ -338,4 +340,21 @@ func registerExtensions(router *services.Router, config cfg.ConfigService, ext E
 		handler.NewDebugHandler(ext.Debug).Register(router)
 		log.Infof("已挂载 /api/debug/*  （探针 %d 个）", ext.Debug.Count())
 	}
+}
+
+// resolveToolExecuteWorkdir 解析 /api/tools/execute 的工作目录：
+//   - workerId 为空或 workers DAO 未装配 → 全局工作区（旧行为兜底）；
+//   - workerId 对应 worker 存在 → 与 agent 运行时同源解析（workingDir 缺省按 worker 名
+//     分配 ./.mowen/workspace/<拼音大写>，相对/绝对路径经安全校验，越界回退工作区）；
+//   - workerId 查不到 → 全局工作区。
+func resolveToolExecuteWorkdir(config cfg.ConfigService, workers daosvc.IWorkersDao, workerID string) string {
+	ws := config.Workspace()
+	if workers == nil || strings.TrimSpace(workerID) == "" {
+		return ws
+	}
+	w, err := workers.FindByID(workerID)
+	if err != nil || w == nil {
+		return ws
+	}
+	return common.ResolveWorkerWorkingDir(w.WorkingDir, w.Name, ws)
 }

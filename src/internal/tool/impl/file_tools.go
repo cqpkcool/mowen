@@ -127,7 +127,7 @@ func (t *writeFileTool) Execute(args jsonx.Object, ctx *services.ToolContext) (s
 	}
 	// 目录被当成文件写：给出可操作的提示而不是抛出底层错误。
 	if fileIsDir(p) {
-		return "这是一个已存在的目录，不能当文件写入: " + ctx.Rel(p) + "（如需创建文件请用 create_paths 指定 type=file）", nil
+		return "这是一个已存在的目录，不能当文件写入: " + ctx.Rel(p) + "（如需创建文件请用 create_files；如需创建目录请用 create_dirs）", nil
 	}
 	content := pickStr(args, contentKeys...)
 	existed := fileExists(p)
