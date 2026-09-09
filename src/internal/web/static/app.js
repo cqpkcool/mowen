@@ -7307,7 +7307,7 @@
     setText('#ctDetailGroup', groupLabel(group));
     setText('#ctDetailName', tool.name);
     setText('#ctDetailDesc', tool.description || '（无描述）');
-    var args = genDemoArgs(tool.parameters);
+    var args = genDemoArgs(tool.parameters, '', tool.name);
     capDemoArgs = JSON.parse(JSON.stringify(args));
     var ta = $('#ctArgs');
     if (ta) ta.value = JSON.stringify(args, null, 2);
@@ -7327,30 +7327,29 @@
   }
 
   // 依据 parameters JSON Schema 生成预填 demo 参数。
-  // 依据 parameters JSON Schema 生成预填 demo 参数。
-  // 优先级：schema 显式 default > 枚举首值 > 参数名启发式默认值 > 类型兜底占位值。
+  // 优先级：schema 显式 default > 枚举首值 > 参数名启发式默认值（按当前 toolName 上下文） > 类型兜底占位值。
   // 对象/数组递归填充，因此所有 function calling 工具打开时都会有可改的默认测试数据。
-  function genDemoArgs(schema, key) {
+  function genDemoArgs(schema, key, toolName) {
     if (!schema) return '';
     if (schema.default !== undefined && schema.default !== null) {
       return JSON.parse(JSON.stringify(schema.default));
     }
     var type = schema.type || 'string';
     // 参数名启发式优先（覆盖 object/array 的递归，如 modelConfig / todos）
-    var h = heuristicDefault(key, type, schema);
+    var h = heuristicDefault(key, type, schema, toolName);
     if (h !== undefined) return h;
     if (type === 'object') {
       if (schema.properties) {
         var out = {};
         Object.keys(schema.properties).forEach(function (k) {
-          out[k] = genDemoArgs(schema.properties[k], k);
+          out[k] = genDemoArgs(schema.properties[k], k, toolName);
         });
         return out;
       }
       return {};
     }
     if (type === 'array') {
-      if (schema.items) return [genDemoArgs(schema.items, key)];
+      if (schema.items) return [genDemoArgs(schema.items, key, toolName)];
       return [];
     }
     if (type === 'integer' || type === 'number') return 0;
@@ -7360,9 +7359,67 @@
   }
 
   // 常见参数名启发式默认值表；未命中时回退类型占位，保证所有 function calling 参数都有值。
-  function heuristicDefault(key, type, schema) {
+  function heuristicDefault(key, type, schema, toolName) {
     if (!key) return undefined;
+    var t = (toolName || '').toLowerCase();
     if (type === 'string' && schema && schema.enum && schema.enum.length) return schema.enum[0];
+
+    // 媒体/文档工具上下文感知路径（输出扩展名需匹配工具要求，避免触发扩展名校验失败）
+    if (key === 'path') {
+      if (t.indexOf('video') !== -1 || t.indexOf('audio') !== -1) return 'input.mp4';
+      if (t.indexOf('pdf') !== -1) return 'input.pdf';
+      if (t.indexOf('image') !== -1 || t.indexOf('gif') !== -1) return 'input.png';
+      if (t.indexOf('doc') !== -1) return 'input.docx';
+      return 'test.txt';
+    }
+    if (/^input_path$/i.test(key)) {
+      if (t.indexOf('video') !== -1 || t.indexOf('audio') !== -1) return 'input.mp4';
+      if (t.indexOf('pdf') !== -1) return 'input.pdf';
+      if (t.indexOf('image') !== -1 || t.indexOf('gif') !== -1) return 'input.png';
+      if (t.indexOf('doc') !== -1) return 'input.docx';
+      return 'input.txt';
+    }
+    if (/^input_paths$/i.test(key)) {
+      if (t.indexOf('pdf') !== -1) return ['input1.pdf', 'input2.pdf'];
+      if (t.indexOf('image') !== -1 || t.indexOf('gif') !== -1 || /stitch|resize|compress|convert/.test(t)) return ['input1.png', 'input2.png'];
+      return ['input1.txt', 'input2.txt'];
+    }
+    if (/^output_path$/i.test(key)) {
+      if (t.indexOf('gif') !== -1) return 'output.gif';
+      if (t.indexOf('audio') !== -1 || t.indexOf('video_extract_audio') !== -1) return 'output.mp3';
+      if (t.indexOf('video') !== -1) return 'output.mp4';
+      if (t.indexOf('image') !== -1) return 'output.png';
+      if (t.indexOf('pdf') !== -1) return 'output.pdf';
+      return 'output.txt';
+    }
+    if (/^output_dir$/i.test(key)) return 'output_dir';
+
+    // 媒体处理常用数值/枚举参数
+    if (key === 'fps') return 10;
+    if (key === 'scale') return 480;
+    if (key === 'width') return 800;
+    if (key === 'height') return 600;
+    if (key === 'max_width') return 800;
+    if (key === 'max_height') return 600;
+    if (key === 'bitrate') return '192k';
+    if (key === 'start_sec') return 0;
+    if (key === 'end_sec') return 10;
+    if (key === 'interval_secs') return 1;
+    if (key === 'direction') return 'horizontal';
+    if (key === 'degrees') return 90;
+    if (/^pages$/i.test(key)) return [1, 3];
+    if (key === 'max_pages') return 5;
+    if (key === 'max_chars') return 2000;
+    if (key === 'quality') {
+      if (t.indexOf('image') !== -1) return 82;
+      if (t.indexOf('video') !== -1) return 'medium';
+      return 82;
+    }
+    if (key === 'format') {
+      if (t.indexOf('audio') !== -1 || t.indexOf('video_extract_audio') !== -1) return 'mp3';
+      if (t.indexOf('image') !== -1) return 'png';
+      return 'mp4';
+    }
 
     if (/^(target_file|file_path|path|file|target)$/i.test(key)) return 'test.txt';
     if (/^(target_directory|directory|dir|folder|target_dir)$/i.test(key)) return 'test_dir';
@@ -7630,7 +7687,7 @@
 
   function resetCapArgs() {
     if (!capCurrentTool) return;
-    capDemoArgs = genDemoArgs(capCurrentTool.parameters);
+    capDemoArgs = genDemoArgs(capCurrentTool.parameters, '', capCurrentTool.name);
     var ta = $('#ctArgs');
     if (ta) ta.value = JSON.stringify(capDemoArgs, null, 2);
     renderSchemaForm(capCurrentTool.parameters, capDemoArgs);

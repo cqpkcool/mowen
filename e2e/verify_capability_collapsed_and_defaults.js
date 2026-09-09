@@ -15,6 +15,9 @@
  *   B9  todo_write 预填：todos 为数组且第 0 项 title="测试标题"、status="pending"
  *   B10 grep 预填：pattern="TODO|FIXME"、glob="**\/*.go"、path="test.txt"
  *   B11 list_tasks 的 session_id 为下拉列表，且选项从数据库会话加载
+ *   B13 video_to_gif 预填 input_path="input.mp4"、output_path="output.gif"、fps=10、scale=480
+ *   B14 image_compress 预填 input_path="input.png"、output_path="output.png"、quality=82
+ *   B15 pdf_merge 预填 input_paths=["input1.pdf","input2.pdf"]、output_path="output.pdf"
  *   B12 无 JS 运行时错误
  */
 const { chromium } = require('playwright');
@@ -208,6 +211,31 @@ async function api(method, path, body) {
   rec('B11', 'list_tasks 的 session_id 为下拉列表且从数据库加载会话',
     sessionSelectInfo.isSelect && sessionSelectInfo.xsource === 'sessions' && sessionSelectInfo.hasCreatedOption,
     JSON.stringify(sessionSelectInfo));
+
+  // B13：video_to_gif（媒体工具上下文感知默认路径与数值）
+  await selectTool('video_to_gif');
+  const vg = await readArgs();
+  rec('B13', 'video_to_gif 预填 input_path="input.mp4"、output_path="output.gif"、fps=10、scale=480',
+    !vg.err && vg.parsed && vg.parsed.input_path === 'input.mp4'
+      && vg.parsed.output_path === 'output.gif' && vg.parsed.fps === 10 && vg.parsed.scale === 480,
+    vg.err ? vg.err : JSON.stringify(vg.parsed));
+
+  // B14：image_compress
+  await selectTool('image_compress');
+  const ic = await readArgs();
+  rec('B14', 'image_compress 预填 input_path="input.png"、output_path="output.png"、quality=82',
+    !ic.err && ic.parsed && ic.parsed.input_path === 'input.png'
+      && ic.parsed.output_path === 'output.png' && ic.parsed.quality === 82,
+    ic.err ? ic.err : JSON.stringify(ic.parsed));
+
+  // B15：pdf_merge（数组路径与上下文感知输出扩展名）
+  await selectTool('pdf_merge');
+  const pm = await readArgs();
+  rec('B15', 'pdf_merge 预填 input_paths=["input1.pdf","input2.pdf"]、output_path="output.pdf"',
+    !pm.err && pm.parsed && Array.isArray(pm.parsed.input_paths)
+      && pm.parsed.input_paths.length === 2 && pm.parsed.input_paths[0] === 'input1.pdf'
+      && pm.parsed.output_path === 'output.pdf',
+    pm.err ? pm.err : JSON.stringify(pm.parsed));
 
   await shot(page, 'cap_collapsed_and_defaults', { fullPage: false });
   rec('B12', '无 JS 运行时错误', errors.length === 0, JSON.stringify(errors));
