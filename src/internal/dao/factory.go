@@ -23,6 +23,8 @@ type Factory struct {
 	Artifacts     services.IReviewArtifactDao
 	Teams         services.ITeamDao
 	TeamMembers   services.ITeamMemberDao
+	// Orchestration 团队编排派发记录 DAO（team_runs / team_run_items）。
+	Orchestration services.IOrchestrationDao
 }
 
 // NewFactory 打开数据库并装配全部 DAO，确保内置种子（角色预设 / 模型配置）已初始化。
@@ -44,6 +46,7 @@ func NewFactory(dbPath string) (*Factory, error) {
 		Artifacts:     impl.NewReviewArtifactDao(store),
 		Teams:         impl.NewTeamDao(store),
 		TeamMembers:   impl.NewTeamMemberDao(store),
+		Orchestration: impl.NewOrchestrationDao(store),
 	}
 	// 幂等播种内置数据
 	f.RolePresets.EnsureBuiltIns()

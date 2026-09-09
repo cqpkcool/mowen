@@ -10,23 +10,23 @@ import (
 	"syscall"
 
 	"github.com/mowen/mowen-go/src/internal/agent"
-	cfg "github.com/mowen/mowen-go/src/internal/config"
+	"github.com/mowen/mowen-go/src/internal/bg"
 	"github.com/mowen/mowen-go/src/internal/chat"
 	"github.com/mowen/mowen-go/src/internal/common"
+	cfg "github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/dao"
-	"github.com/mowen/mowen-go/src/internal/bg"
 	"github.com/mowen/mowen-go/src/internal/debug"
 	"github.com/mowen/mowen-go/src/internal/mcp"
 	// mcp/impl 在 init 中把具体实现注册进 mcp 工厂；不引入则 mcp.Create 降级为空注册表。
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
+	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	_ "github.com/mowen/mowen-go/src/internal/mcp/impl"
 	mem "github.com/mowen/mowen-go/src/internal/memory"
+	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
+	revimpl "github.com/mowen/mowen-go/src/internal/reviewer/impl"
 	"github.com/mowen/mowen-go/src/internal/skill"
 	"github.com/mowen/mowen-go/src/internal/smoke"
 	"github.com/mowen/mowen-go/src/internal/tool"
-	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
-	revimpl "github.com/mowen/mowen-go/src/internal/reviewer/impl"
-	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
-	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	"github.com/mowen/mowen-go/src/internal/web"
 	"github.com/mowen/mowen-go/src/internal/web/handler"
 	"github.com/mowen/mowen-go/src/internal/web/services"
@@ -103,7 +103,7 @@ func Build(config cfg.ConfigService, dbPath string, port int) (*Assembly, error)
 	// 4) HTTP 路由装配（唯一入口：internal/web.Create）
 	server, workerHandler := web.Create(web.Deps{
 		Config:        config,
-		Bus:           bus, // 与 ReviewerRunService 共用同一 *chat.SessionOutputBus（评审生命周期事件直播）
+		Bus:           bus,    // 与 ReviewerRunService 共用同一 *chat.SessionOutputBus（评审生命周期事件直播）
 		EventBus:      events, // 与 HTTP 各 Handler 共用同一 *common.WebEventBus（数据变更事件驱动前端刷新）
 		ModelConfigs:  factory.ModelConfigs,
 		Workers:       factory.Workers,
@@ -116,13 +116,14 @@ func Build(config cfg.ConfigService, dbPath string, port int) (*Assembly, error)
 		Cycles:        factory.Cycles,
 		Verdicts:      factory.Verdicts,
 		Artifacts:     factory.Artifacts,
-		Teams:        factory.Teams,
-		TeamMembers:  factory.TeamMembers,
+		Teams:         factory.Teams,
+		TeamMembers:   factory.TeamMembers,
+		Orchestration: factory.Orchestration,
 		// 评审员独立存储 DAO 与调度服务（委员会面板 + worker 完成钩子串行评审）。
-		Reviewers:         revDao,
-		ReviewerRuns:      revRunDao,
-		ReviewerMessages:  revMsgDao,
-		ReviewerDecisions: revDecDao,
+		Reviewers:          revDao,
+		ReviewerRuns:       revRunDao,
+		ReviewerMessages:   revMsgDao,
+		ReviewerDecisions:  revDecDao,
 		ReviewerRunService: reviewerRunSvc,
 		// worker agent loop 画布（worker 自身的一对一属性，复用 worker 的 agent loop 驱动）。
 		LoopAgentLoops: loopAgentLoopDao,
@@ -258,4 +259,3 @@ func portOf(args []string, fallback int) int {
 	}
 	return fallback
 }
-

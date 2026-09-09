@@ -496,3 +496,41 @@ CREATE TABLE IF NOT EXISTS team_members (
 CREATE INDEX IF NOT EXISTS idx_tm_team   ON team_members(team_id);
 CREATE INDEX IF NOT EXISTS idx_tm_worker ON team_members(worker_id);
 
+-- Phase 2：团队编排派发记录（docs/team-module-tech-design.md §9.3）
+-- 一次「与团队对话」= 一条 team_run；派发给每个成员的子执行 = 一条 team_run_item。
+-- 删除团队 → CASCADE 清 runs → 再 CASCADE 清 items；成员 worker 用 RESTRICT 保护历史派发不悬空。
+CREATE TABLE IF NOT EXISTS team_runs (
+  id                TEXT PRIMARY KEY,
+  team_id           TEXT NOT NULL,
+  session_id        TEXT,
+  manager_worker_id TEXT,
+  user_text         TEXT NOT NULL,
+  status            TEXT NOT NULL,
+  summary           TEXT,
+  error             TEXT,
+  created_at        INTEGER NOT NULL,
+  updated_at        INTEGER NOT NULL,
+  CONSTRAINT fk_tr_team FOREIGN KEY(team_id) REFERENCES teams(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_tr_team ON team_runs(team_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS team_run_items (
+  id          TEXT PRIMARY KEY,
+  run_id      TEXT NOT NULL,
+  worker_id   TEXT NOT NULL,
+  seq         INTEGER NOT NULL DEFAULT 0,
+  title       TEXT,
+  instruction TEXT NOT NULL,
+  output      TEXT,
+  status      TEXT NOT NULL,
+  error       TEXT,
+  started_at  INTEGER,
+  finished_at INTEGER,
+  CONSTRAINT fk_tri_run    FOREIGN KEY(run_id)    REFERENCES team_runs(id) ON DELETE CASCADE,
+  CONSTRAINT fk_tri_worker FOREIGN KEY(worker_id) REFERENCES workers(id)   ON DELETE RESTRICT
+);
+
+CREATE INDEX IF NOT EXISTS idx_tri_run    ON team_run_items(run_id, seq);
+CREATE INDEX IF NOT EXISTS idx_tri_worker ON team_run_items(worker_id);
+

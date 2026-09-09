@@ -201,3 +201,157 @@ type TeamMemberDao interface {
 ## 8. 实施记录（滚动更新）
 
 - 2026-09-08：设计文档初版（Phase 1 范围确定）。来源审计自 mowen-chatroom `AiTeamHandler`/`AiEmployeeHandler`/`SqliteAiTeamDao`/`SqliteTeamMemberDao` 与 `docs/ui/employee-*.md`。确认 mowen-go 无编排引擎，故 Phase 2（团队编排对话）本期不做。
+- 2026-09-08：Phase 1 全部验收标准落地（提交 `0b456ae` + `b6e462a` + `7879a28` + `62e39e8` + `bc29f10` + `4fd8742` + `877f813`）。其中 §7 验收标准 3（首个成员自动成为 manager）、4（移除 manager 自动继任）、5（worker 删除的 RESTRICT 预检）为审计后补做。
+
+---
+
+## 9. Phase 2：团队编排对话
+
+### 9.1 目标与非目标
+
+**目标（Phase 2a）**：用户向「团队」提需求 → manager 接住 → 把需求派发给成员 worker 各自执行 → 成员产出回流 → manager 汇总成最终答复。
+
+**非目标（本轮不做）**：
+- LLM 自主任务分解（manager 输出 JSON 任务列表）——留 Phase 2b，见 §9.9。
+- 成员之间的依赖编排（DAG / 串并行混合）——留 Phase 2b。
+- SSE 实时进度推送——2a 先做同步返回 + 轮询式进度卡，2b 再接 `SessionOutputBus`。
+
+### 9.2 现状设施盘点（调研结论，2026-09-08）
+
+| 能力 | 现状 | 能否复用 |
+|---|---|---|
+| 一次完整对话 | `agentsvc.Agent.Run(req, listener) *ChatResult`（`agent/services/agent.go:14`），同步阻塞、返回 `Content` | ✅ **最小委派单元**。`AgentRequest` 已有 `Internal`（:`42`）与 `ToolPolicy`（:`32`）字段，专为内部 agent 预留 |
+| 会话 | `IWorkerSessionDao`（`dao/services/worker_session.go:52`），**worker : session = 1 : N** | ✅ 每个成员派发建独立临时会话，不污染用户会话 |
+| 消息落库 | `MessageRow` 含 `Source` / `SourceName`（`dao/services/conversation.go:8,13,15`） | ✅ 前端已能按来源区分角色气泡 |
+| 取消 | `chat.CancelRegistry.Cancel(key)`（:`69`）按 worker 或 session 任一维度登记；`Cancelled(w,s)` 任一命中即 true | ✅ 复用为整队停止信号（评审已在用） |
+| 任务父子 | `TaskRow.ParentTaskID` / `RootTaskID` / `Source`（`dao/services/task.go:40,44,46`） | ⚠️ 支持父子，但**没有跨 worker 派发语义**；2a 不复用 tasks 表，改由 team_runs 自持 |
+| bg 包 | `src/internal/bg/` 只能跑 shell 命令（`os/exec`） | ❌ 不能跑 LLM，派发必须自建 goroutine 池 |
+| loop 引擎 | 单路径顺序漫游（`loop/services/engine.go:240,293`），节点 `start/model/tools/judge/branch/validate/end` | ❌ **无 fan-out / fan-in**，且只驱动单个 host worker，不能复用 |
+| reviewer 委员会 | `DefaultReviewerRunService._runOne`（:`149`）的「run + 逐条落库 + 共享取消探针」模式 | ✅ **照抄其模式**（见 §9.4） |
+| `IOrchestrationDao` | **不存在**（`dao/factory.go` 仅 Teams/TeamMembers） | 需新增 |
+
+### 9.3 数据模型（`schema-unified.sql` 追加 2 表）
+
+```sql
+CREATE TABLE IF NOT EXISTS team_runs (
+  id                TEXT PRIMARY KEY,
+  team_id           TEXT NOT NULL,
+  session_id        TEXT,             -- 用户所在会话（取消探针 / 后续 SSE 回推）
+  manager_worker_id TEXT,
+  user_text         TEXT NOT NULL,
+  status            TEXT NOT NULL,    -- running / done / failed / cancelled
+  summary           TEXT,
+  error             TEXT,
+  created_at        INTEGER NOT NULL,
+  updated_at        INTEGER NOT NULL,
+  CONSTRAINT fk_tr_team FOREIGN KEY(team_id) REFERENCES teams(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_tr_team ON team_runs(team_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS team_run_items (
+  id          TEXT PRIMARY KEY,
+  run_id      TEXT NOT NULL,
+  worker_id   TEXT NOT NULL,
+  seq         INTEGER NOT NULL DEFAULT 0,
+  title       TEXT,
+  instruction TEXT NOT NULL,
+  output      TEXT,
+  status      TEXT NOT NULL,          -- pending / running / done / failed / cancelled
+  error       TEXT,
+  started_at  INTEGER,
+  finished_at INTEGER,
+  CONSTRAINT fk_tri_run    FOREIGN KEY(run_id)    REFERENCES team_runs(id) ON DELETE CASCADE,
+  CONSTRAINT fk_tri_worker FOREIGN KEY(worker_id) REFERENCES workers(id)   ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_tri_run ON team_run_items(run_id, seq);
+CREATE INDEX IF NOT EXISTS idx_tri_worker ON team_run_items(worker_id);
+```
+
+**设计取舍**：
+- `team_runs` 自持派发记录而非复用 `tasks` 表——tasks 的 `WorkerID` 在 Insert 时固定、子任务沿用父 worker，没有跨 worker 语义，硬塞会污染评审链路的任务链（`resolveChain` 依赖 RootTaskID）。
+- `team_run_items.worker_id` 用 **RESTRICT**（与 `team_members` 一致）：成员 worker 被删时拒绝，避免历史派发记录悬空。
+- 删除团队 → CASCADE 清 runs → 再 CASCADE 清 items。
+
+### 9.4 编排引擎（新包 `src/internal/orchestration`）
+
+契约：
+
+```go
+// RunRequest 一次团队编排请求。
+type RunRequest struct {
+    TeamID    string            // 团队 id
+    SessionID string            // 用户会话 id（取消探针对齐，可空）
+    UserText  string            // 用户需求原文
+    Members   []MemberTask      // 空则由引擎按团队成员自动展开（广播模式）
+    OnItem    func(*TeamRunItem) // 进度回调（item 状态变化时触发，供 SSE / UI 用）
+    Cancel    func() bool       // 取消探针；nil 表示不检查
+}
+
+// RunResult 编排结果。
+type RunResult struct {
+    RunID   string
+    Summary string          // manager 汇总后的最终答复
+    Items   []*TeamRunItem  // 各成员产出（含失败原因）
+}
+
+type Orchestrator interface {
+    Run(ctx context.Context, req *RunRequest) (*RunResult, error)
+}
+```
+
+**三阶段流程**（对齐 reviewer 的 `_runOne` 模式）：
+
+1. **解析（resolve）**：`teams.FindByID` → 无 manager 返回 `ErrBadRequest("该团队尚未设置 Manager")`；`members.ListByTeam` → 空则返回 `ErrBadRequest("该团队暂无成员")`。落 `team_runs{status:running}` + 每个成员一条 `team_run_items{status:pending}`。
+2. **派发（dispatch）**：对每个成员起 goroutine，并发上限默认 4（常量 `maxConcurrentMembers`，与 `ChatSessionManager` 的全局 sem 思路一致但自管）。每个成员：
+   - 建**独立临时会话**（`sessions.Ensure`/`Insert`，命名 `团队派发 · <teamName> · <ts>`），避免污染用户会话与成员自身主会话；
+   - 构造 `AgentRequest{Worker: member, Session: tmpSession, UserText: instruction, Model: <成员生效模型配置>, Mode: member.Mode, Internal: true}` 调 `agent.Run`；
+   - 取 `result.Content` 落 `team_run_items.output`，失败落 `error`；**单成员失败不影响其余**（不 cancel  siblings）；
+   - 每轮循环与每步前后检查 `req.Cancel()`，命中则标记 `cancelled` 并退出。
+3. **汇总（summarize）**：manager 再一次 `agent.Run`（独立临时会话），输入为「原始需求 + 各成员产出（带成员名标注）」；产出写 `team_runs.summary`。
+   - 全部成员失败 → `RunResult` 仍返回但 `run.status=failed`，`summary` 由引擎兜底拼接（不空）。
+   - 部分失败 → `status=done`，摘要中如实反映失败成员。
+
+**并发安全红线**：SQLite 单连接，goroutine 内**禁止**在 `rows.Next()` 中执行 DAO 调用；所有落库在 goroutine 返回后由主协程串行写入（产出先存内存结构，再统一 flush）。
+
+### 9.5 API（`team_handler.go` 扩展）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/api/ai/teams/:id/chat` | 发起一次团队编排对话。body `{sessionId?, text}` → `{runId, status, summary, items:[{workerId, workerName, status, output, error, durationMs}]}` |
+| `GET` | `/api/ai/teams/:id/runs` | 该团队历史派发（倒序，含 itemCount） |
+| `GET` | `/api/ai/teams/runs/:runId` | 单次派发详情（含 items） |
+
+技术栈锁定：`services.Router` + `r.Get/Post/Delete` + `jsonx.Object` + `common.ErrBadRequest/ErrNotFound`（与 Phase 1 一致）。
+
+### 9.6 前端
+
+- 团队详情「与团队对话」按钮：由「切到 manager 单聊」升级为**打开团队对话弹窗**（复用 `.fullscreen-modal` 骨架）：
+  - 顶部：团队名 + manager 名 + 成员数；
+  - 中部：需求输入区（textarea + 发送按钮，发送中禁用并转 spinner）；
+  - 下部：成员进度卡列表（头像 + 名称 + 状态徽标 pending/running/done/failed + 产出预览/错误）+ 汇总结果区。
+- 派发完成后把汇总结果写入当前会话（用户可见的最终答复），成员明细留在弹窗内可展开查看。
+
+### 9.7 验收标准（Phase 2a）
+
+1. `go build ./...` + `go vet ./internal/orchestration/...` 通过；orchestration 包单测全绿（fake agent 覆盖：全员成功 / 部分失败 / 全员失败 / 取消中断 / 无 manager / 无成员 / 并发上限）。
+2. 未设 manager 或成员为空 → 明确业务错误，不发起任何 LLM 调用。
+3. 成员并发执行且**互不污染**：各自独立临时会话；用户会话只落用户消息与最终汇总。
+4. 单成员失败不影响其余；run 终态为 `done`（部分失败）或 `failed`（全部失败），绝不留 `running`。
+5. 用户取消（原会话点停止）→ 派发中断，run=`cancelled`，已产出 item 保留。
+6. `team_runs` / `team_run_items` 可回查历史；删除团队级联清理；成员 worker 删除受 RESTRICT 保护。
+7. 前端可发起团队对话、看到成员进度与汇总结果；控制台零错误。
+8. E2E 基线 `bash e2e/run_all_baseline.sh` 零回退（PASS=22 FAIL=0）。
+
+### 9.8 风险与对策
+
+| 风险 | 对策 |
+|---|---|
+| 广播式派发浪费（成员不相关也要跑） | 2a 接受；2b 引入 LLM 分解后收敛 |
+| 成员 worker 模型未配置 | 复用 reviewer 的 `resolveReviewerModelConfig` 思路：成员自身 → 全局默认；不可用则 item 标 failed 并给可读原因，不拖垮整队 |
+| 并发派发撞 SQLite 单连接 | 落库串行化（§9.4 红线）；LLM 调用在 goroutine 内、落库在主协程 |
+| 取消不彻底 | 每步前后双检 `Cancel()`，并对已起 goroutine 用 `context.WithCancel` 广播 |
+
+### 9.9 分期
+
+- **Phase 2a（本轮）**：广播式派发 + manager 汇总 + 同步 API + 落库 + 前端弹窗。
+- **Phase 2b（后续）**：LLM 任务分解（manager 输出 JSON 任务列表，解析失败回退广播）、SSE 实时进度（接 `SessionOutputBus`）、成员依赖 DAG、派发重试。

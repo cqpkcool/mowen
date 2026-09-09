@@ -5073,3 +5073,55 @@ input[type="number"] { -moz-appearance: textfield; }
 #teamModal .modal-btn.sm { padding: 4px 12px; font-size: 12px; }
 #teamModal .modal-btn-danger { background: rgba(244,123,123,.12); color: var(--red, #f47b7b); border-color: rgba(244,123,123,.35); }
 #teamModal .modal-btn-danger:hover { background: rgba(244,123,123,.2); color: var(--red, #f47b7b); }
+
+/* ---------- 团队对话弹窗（Phase 2 编排） ---------- */
+#teamChatModal { z-index: 10020; }
+#teamChatModal [hidden] { display: none !important; }
+#teamChatModal .ct-layout { display: flex; gap: 0; width: 100%; height: 100%; min-height: 0; }
+#teamChatModal .ct-sidebar {
+  width: 380px; flex-shrink: 0; display: flex; flex-direction: column; gap: 12px;
+  padding: 16px; border-right: 1px solid var(--border, #313335); overflow: hidden;
+}
+#teamChatModal .ct-detail-head { display: flex; flex-direction: column; gap: 4px; }
+#teamChatModal .ct-group-tag { font-size: 10px; color: var(--accent, #4A86E8); text-transform: uppercase; letter-spacing: .5px; }
+#teamChatModal .ct-tool-name { font-size: 15px; font-weight: 600; color: var(--text-strong, #fff); }
+#teamChatModal .ct-tool-desc { font-size: 12px; color: var(--text-dim, #808080); }
+#teamChatModal .tc-compose { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; }
+#teamChatModal .tc-compose textarea {
+  flex: 1 1 auto; min-height: 120px; resize: none; padding: 10px 12px; border-radius: 6px;
+  border: 1px solid var(--border, #313335); background: var(--bg-input, #1e1e1e); color: var(--text, #a9b7c6);
+  font-family: inherit; font-size: 13px; line-height: 1.6;
+}
+#teamChatModal .tc-compose textarea:focus { outline: none; border-color: var(--accent, #4A86E8); }
+#teamChatModal .tc-compose-foot { display: flex; justify-content: flex-end; }
+#teamChatModal .ct-panel {
+  flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column;
+  padding: 16px; gap: 12px; overflow: hidden;
+}
+#teamChatModal .tc-head { font-size: 13px; font-weight: 600; color: var(--text-strong, #fff); }
+#teamChatModal .tc-items { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+#teamChatModal .tc-empty { font-size: 12px; color: var(--text-dim, #808080); padding: 12px 2px; }
+#teamChatModal .tc-item {
+  border: 1px solid var(--border, #313335); border-radius: 6px; background: var(--bg, #2b2b2b); padding: 10px 12px;
+}
+#teamChatModal .tc-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#teamChatModal .tc-item-name { font-size: 13px; font-weight: 600; color: var(--text-strong, #fff); }
+#teamChatModal .tc-item-out {
+  margin-top: 8px; font-size: 12px; color: var(--text, #a9b7c6); white-space: pre-wrap; word-break: break-word;
+  max-height: 220px; overflow-y: auto;
+}
+#teamChatModal .tc-item-err { margin-top: 8px; font-size: 12px; color: var(--red, #f47b7b); }
+#teamChatModal .tc-badge { padding: 1px 8px; border-radius: 999px; font-size: 10px; font-weight: 500; }
+#teamChatModal .tc-badge.done { background: rgba(120,200,120,.16); color: var(--green, #8fca7b); }
+#teamChatModal .tc-badge.failed { background: rgba(244,123,123,.16); color: var(--red, #f47b7b); }
+#teamChatModal .tc-badge.running { background: rgba(74,134,232,.18); color: var(--accent, #4A86E8); }
+#teamChatModal .tc-badge.pending,
+#teamChatModal .tc-badge.cancelled { background: rgba(255,255,255,.08); color: var(--text-dim, #808080); }
+#teamChatModal .tc-summary {
+  flex-shrink: 0; max-height: 38%; display: flex; flex-direction: column; gap: 6px;
+  border: 1px solid var(--accent, #4A86E8); border-radius: 6px; padding: 10px 12px; background: rgba(74,134,232,.06);
+}
+#teamChatModal .tc-summary-head { font-size: 12px; font-weight: 600; color: var(--accent, #4A86E8); }
+#teamChatModal .tc-summary-body {
+  overflow-y: auto; font-size: 13px; line-height: 1.7; color: var(--text, #a9b7c6); white-space: pre-wrap; word-break: break-word;
+}

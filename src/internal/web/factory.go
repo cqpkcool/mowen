@@ -4,21 +4,22 @@ import (
 	"strings"
 	"time"
 
-	agentsvc 	"github.com/mowen/mowen-go/src/internal/agent/services"
+	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/chat"
 	"github.com/mowen/mowen-go/src/internal/common"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	debugspi "github.com/mowen/mowen-go/src/internal/debug/spi"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
+	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	mcp "github.com/mowen/mowen-go/src/internal/mcp"
 	msvc "github.com/mowen/mowen-go/src/internal/memory/services"
-	skillspi "github.com/mowen/mowen-go/src/internal/skill/spi"
+	"github.com/mowen/mowen-go/src/internal/orchestration"
 	reviewimpl "github.com/mowen/mowen-go/src/internal/review/impl"
 	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
 	revsvc "github.com/mowen/mowen-go/src/internal/reviewer/services"
-	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
-	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
+	skillspi "github.com/mowen/mowen-go/src/internal/skill/spi"
 	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
 	"github.com/mowen/mowen-go/src/internal/web/handler"
 	"github.com/mowen/mowen-go/src/internal/web/impl"
@@ -89,6 +90,8 @@ type Deps struct {
 	Teams daosvc.ITeamDao
 	// TeamMembers 团队成员（worker）关系 DAO。
 	TeamMembers daosvc.ITeamMemberDao
+	// Orchestration 团队编排派发记录 DAO（Phase 2：team_runs / team_run_items）。
+	Orchestration daosvc.IOrchestrationDao
 	// Reviewers 评审员本体 DAO（深抽：独立包 src/internal/reviewer，委员会面板用）。
 	Reviewers revdao.ReviewerDao
 	// ReviewerRuns 评审跑次 DAO（委员会「历史」面板用）。
@@ -101,12 +104,12 @@ type Deps struct {
 	ReviewerRunService revsvc.ReviewerRunService
 	// worker agent loop 画布（worker 自身的一对一属性，复用 worker 的 agent loop 驱动）。
 	// 任一 DAO 或引擎为 nil 时，agent loop 路由不挂载（降级不阻断启动）。
-	LoopAgentLoops   loopdao.AgentLoopDao
-	LoopNodes        loopdao.LoopNodeDao
-	LoopEdges        loopdao.LoopEdgeDao
-	LoopRuns         loopdao.LoopRunDao
-	LoopNodeRuns     loopdao.LoopNodeRunDao
-	LoopEngine       *loopsvc.Engine
+	LoopAgentLoops loopdao.AgentLoopDao
+	LoopNodes      loopdao.LoopNodeDao
+	LoopEdges      loopdao.LoopEdgeDao
+	LoopRuns       loopdao.LoopRunDao
+	LoopNodeRuns   loopdao.LoopNodeRunDao
+	LoopEngine     *loopsvc.Engine
 	// Bus 输出总线（chat.SessionOutputBus）：由 cmd/server 在装配点创建并同时注入 ReviewerRunService 与
 	// WorkerHandler，确保评审过程 review_round 事件与 worker 内容流共用同一总线，SSE 消费端能实时收到。
 	// 为 nil 时退化为内部新建（兼容测试 / 老路径）。
@@ -168,9 +171,25 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		handler.NewRolePresetHandler(d.RolePresets, workerHandler).Register(router)
 	}
 
-	// TeamHandler: 团队 CRUD + 成员管理（Phase 1；团队编排/manager 派发留待 Phase 2）。
+	// TeamHandler: 团队 CRUD + 成员管理（Phase 1）；团队编排对话（Phase 2）。
 	if d.Teams != nil && d.TeamMembers != nil {
-		handler.NewTeamHandler(d.Teams, d.TeamMembers, d.Workers).Register(router)
+		// 编排器：仅当派发记录 DAO 与 Agent 都就绪时装配，否则团队退化为纯 CRUD（不挂载 /chat）。
+		var orch orchestration.Orchestrator
+		if d.Orchestration != nil && d.Agent != nil {
+			orch = orchestration.NewEngine(orchestration.Deps{
+				Teams:    d.Teams,
+				Members:  d.TeamMembers,
+				Workers:  d.Workers,
+				Sessions: d.Sessions,
+				Runs:     d.Orchestration,
+				Agent:    d.Agent,
+				// 复用 WorkerHandler 的模型合并逻辑（worker 局部覆盖 + 全局默认 + 掩码清理），
+				// 避免成员委派时重复实现一套、又与之漂移。
+				ModelOf: workerHandler.MergeModelConfig,
+			})
+		}
+		handler.NewTeamHandler(d.Teams, d.TeamMembers, d.Workers,
+			orch, d.Orchestration, workerHandler.Cancels()).Register(router)
 	}
 
 	// ReviewHandler: 评审委员会 API（CRUD + 委员会监控 + 手动触发）。

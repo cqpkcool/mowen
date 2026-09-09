@@ -1,9 +1,13 @@
 package handler
 
 import (
+	"strings"
+
+	"github.com/mowen/mowen-go/src/internal/chat"
 	"github.com/mowen/mowen-go/src/internal/common"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
+	"github.com/mowen/mowen-go/src/internal/orchestration"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
 
@@ -18,13 +22,20 @@ type TeamHandler struct {
 	teams   daosvc.ITeamDao
 	members daosvc.ITeamMemberDao
 	workers daosvc.IWorkersDao
+	// orch 团队编排器（Phase 2）。为 nil 时 /chat 与 /runs 路由不挂载。
+	orch orchestration.Orchestrator
+	// runs 派发记录 DAO（Phase 2）。为 nil 时历史查询路由不挂载。
+	runs daosvc.IOrchestrationDao
+	// cancels 取消登记处（可为 nil）：用户在原会话点「停止」时整队中断。
+	cancels *chat.CancelRegistry
 }
 
 // TEAM_PREFIXES 路由前缀。
 var TEAM_PREFIXES = []string{"/api/ai/teams"}
 
-func NewTeamHandler(teams daosvc.ITeamDao, members daosvc.ITeamMemberDao, workers daosvc.IWorkersDao) *TeamHandler {
-	return &TeamHandler{teams: teams, members: members, workers: workers}
+func NewTeamHandler(teams daosvc.ITeamDao, members daosvc.ITeamMemberDao, workers daosvc.IWorkersDao,
+	orch orchestration.Orchestrator, runs daosvc.IOrchestrationDao, cancels *chat.CancelRegistry) *TeamHandler {
+	return &TeamHandler{teams: teams, members: members, workers: workers, orch: orch, runs: runs, cancels: cancels}
 }
 
 // Register 绑定路由。
@@ -40,6 +51,15 @@ func (h *TeamHandler) Register(r *services.Router) {
 		r.Get(p+"/:id/members", h.listMembers)
 		r.Post(p+"/:id/members", h.addMember)
 		r.Delete(p+"/:id/members/:workerId", h.removeMember)
+
+	// 段数不同（5 vs 4），与上面的 /:id 不会互相命中；仍先注册更具体的路径以免后续改动踩坑。
+	if h.orch != nil {
+		r.Post(p+"/:id/chat", h.teamChat)
+	}
+	if h.runs != nil {
+		r.Get(p+"/:id/runs", h.listRuns)
+		r.Get(p+"/runs/:runId", h.getRun)
+	}
 
 		r.Put(p+"/:id/manager", h.setManager)
 	}
@@ -237,6 +257,93 @@ func (h *TeamHandler) setManager(c *services.Ctx) error {
 	teamLog.Info("设置团队 manager " + id + " -> " + managerID)
 	c.Ok(updated.ToJSON())
 	return nil
+}
+
+// ------------------------------------------------- Phase 2：团队编排对话
+
+// teamChat 发起一次团队编排：manager 接住需求 → 派发成员 → 汇总。同步返回（SSE 留 2b）。
+func (h *TeamHandler) teamChat(c *services.Ctx) error {
+	id := c.Param("id")
+	h.mustTeam(id)
+	text := strings.TrimSpace(c.Require("text", "text", "userText", "user_text"))
+	sessionID := c.Str("sessionId", "session_id")
+
+	ctx := c.R.Context()
+	// 取消探针：用户在原会话（或该 worker 任意会话）点「停止」即整队中断。
+	// cancels 为 nil 时（单测 / 未装配）永不取消。
+	var cancel func() bool
+	if h.cancels != nil {
+		cancel = func() bool { return h.cancels.Cancelled("", sessionID) }
+	}
+
+	res, err := h.orch.Run(ctx, &orchestration.RunRequest{
+		TeamID:    id,
+		SessionID: sessionID,
+		UserText:  text,
+		Cancel:    cancel,
+	})
+	if err != nil {
+		rethrow(err, "团队编排失败")
+	}
+
+	o := jsonx.NewObject()
+	o.Put("runId", res.RunID)
+	o.Put("run_id", res.RunID)
+	o.Put("status", res.Status)
+	o.Put("summary", res.Summary)
+	o.Put("error", res.Error)
+	arr := jsonx.NewArray()
+	for _, it := range res.Items {
+		arr.Add(h.itemJSON(it))
+	}
+	o.Put("items", arr)
+	c.Ok(o)
+	return nil
+}
+
+// listRuns 列出团队的历史派发（倒序）。
+func (h *TeamHandler) listRuns(c *services.Ctx) error {
+	id := c.Param("id")
+	h.mustTeam(id)
+	limit := c.QInt("limit", 20)
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	arr := jsonx.NewArray()
+	for _, r := range h.runs.ListRuns(id, limit) {
+		o := r.ToJSON()
+		o.Put("itemCount", h.runs.CountItems(r.ID))
+		o.Put("item_count", h.runs.CountItems(r.ID))
+		arr.Add(o)
+	}
+	c.Ok(arr)
+	return nil
+}
+
+// getRun 单次派发详情（含各成员产出）。
+func (h *TeamHandler) getRun(c *services.Ctx) error {
+	runID := c.Param("runId")
+	r := h.runs.FindRun(runID)
+	if r == nil {
+		panic(common.ErrNotFound("派发记录不存在: " + runID))
+	}
+	o := r.ToJSON()
+	arr := jsonx.NewArray()
+	for _, it := range h.runs.ListItems(runID) {
+		arr.Add(h.itemJSON(it))
+	}
+	o.Put("items", arr)
+	c.Ok(o)
+	return nil
+}
+
+// itemJSON 派发项 JSON，补上 worker 名称便于前端直接渲染。
+func (h *TeamHandler) itemJSON(it *daosvc.TeamRunItem) jsonx.Object {
+	o := it.ToJSON()
+	if w, err := h.workers.FindByID(it.WorkerID); err == nil && w != nil {
+		o.Put("workerName", w.Name)
+	}
+	return o
 }
 
 // ------------------------------------------------------------ 内部助手

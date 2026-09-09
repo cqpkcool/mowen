@@ -6911,6 +6911,119 @@
     });
   }
 
+  // ---- Phase 2：与团队对话（manager 派发成员 → 汇总）----
+  var teamChatTeamId = null;
+  var teamChatBusy = false;
+
+  function setTeamChatStatus(text) {
+    var el = $('#tcStatus');
+    if (el) el.textContent = text;
+  }
+
+  function openTeamChatModal() {
+    if (!selectedTeamId) return;
+    var mgrId = $('#teamManager').getAttribute('data-manager-id');
+    if (!mgrId) { toast('该团队尚未设置 Manager，无法开始团队对话', 'error'); return; }
+    teamChatTeamId = selectedTeamId;
+
+    var t = null;
+    for (var i = 0; i < teamListData.length; i++) { if (teamListData[i].id === selectedTeamId) { t = teamListData[i]; break; } }
+    setText('#tcTeamName', t ? t.name : '');
+    setText('#tcTeamMeta', 'Manager：' + workerName(mgrId) + ' · ' + (t ? (t.memberCount || 0) : 0) + ' 成员');
+
+    $('#tcInput').value = '';
+    $('#tcItems').innerHTML = '<div class="tc-empty">还没有派发记录。输入需求后点「派发给团队」，这里会显示各成员的执行状态与产出。</div>';
+    $('#tcSummaryWrap').hidden = true;
+    $('#tcSummary').textContent = '';
+    setTeamChatStatus('等待派发');
+
+    var m = $('#teamChatModal');
+    if (m) m.classList.add('active');
+    var ta = $('#tcInput');
+    if (ta) ta.focus();
+  }
+
+  function closeTeamChatModal() {
+    var m = $('#teamChatModal');
+    if (m) m.classList.remove('active');
+  }
+
+  function sendTeamChat() {
+    if (teamChatBusy) return;
+    var text = (($('#tcInput') && $('#tcInput').value) || '').trim();
+    if (!text) { toast('请输入需求内容', 'error'); return; }
+    if (!teamChatTeamId) return;
+
+    var btn = $('#tcSendBtn');
+    teamChatBusy = true;
+    if (btn) { btn.disabled = true; btn.textContent = '派发中…'; }
+    setTeamChatStatus('派发中…');
+
+    api('POST', '/api/ai/teams/' + encodeURIComponent(teamChatTeamId) + '/chat',
+      { text: text, sessionId: (typeof S !== 'undefined' && S.sessionId) ? S.sessionId : '' })
+      .then(function (res) {
+        renderTeamChatResult((res && res.data) ? res.data : res);
+      })
+      .catch(function (e) {
+        toast('团队派发失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
+        setTeamChatStatus('派发失败');
+      })
+      .then(function () {
+        teamChatBusy = false;
+        if (btn) { btn.disabled = false; btn.textContent = '派发给团队'; }
+      });
+  }
+
+  function renderTeamChatResult(data) {
+    if (!data) { setTeamChatStatus('派发失败'); return; }
+    var items = data.items || [];
+    setTeamChatStatus(statusLabelText(data.status) + '（' + items.length + ' 个成员）');
+
+    var box = $('#tcItems');
+    box.innerHTML = '';
+    if (!items.length) {
+      box.innerHTML = '<div class="tc-empty">本次派发没有成员产出。</div>';
+    }
+    items.forEach(function (it) {
+      var card = document.createElement('div');
+      card.className = 'tc-item';
+      var head = '<div class="tc-item-head">' +
+        '<span class="tc-item-name">' + esc(it.workerName || it.workerId || '') + '</span>' +
+        '<span class="tc-badge ' + esc(it.status || '') + '">' + esc(statusLabelText(it.status)) + '</span>' +
+        '</div>';
+      var body = '';
+      if (it.output) body = '<div class="tc-item-out">' + esc(it.output) + '</div>';
+      else if (it.error) body = '<div class="tc-item-err">' + esc(it.error) + '</div>';
+      card.innerHTML = head + body;
+      box.appendChild(card);
+    });
+
+    var wrap = $('#tcSummaryWrap');
+    var summary = data.summary || '';
+    if (summary) {
+      $('#tcSummary').textContent = summary;
+      wrap.hidden = false;
+    } else {
+      wrap.hidden = true;
+    }
+
+    // 汇总写入当前会话，使用户在正常聊天区也能看到最终答复
+    if (summary && window.appendLocalAssistantMessage) {
+      try { window.appendLocalAssistantMessage(summary); } catch (e) { /* 无该能力时忽略 */ }
+    }
+  }
+
+  function statusLabelText(s) {
+    switch (s) {
+      case 'done': return '已完成';
+      case 'failed': return '失败';
+      case 'cancelled': return '已取消';
+      case 'running': return '进行中';
+      case 'pending': return '待执行';
+      default: return s || '未知';
+    }
+  }
+
   function initTeamModal() {
     var m = $('#teamModal');
     if (!m) return;
@@ -6925,16 +7038,23 @@
     });
     $('#teamDeleteBtn').addEventListener('click', function () { if (selectedTeamId) deleteTeam(selectedTeamId); });
     $('#teamAddMemberBtn').addEventListener('click', function () { openAddMember(null); });
-    $('#teamChatBtn').addEventListener('click', function () {
-      var mgrId = $('#teamManager').getAttribute('data-manager-id');
-      if (!mgrId) { toast('该团队尚未设置 Manager，无法开始团队对话', 'error'); return; }
-      var m = $('#teamModal');
-      if (m) m.classList.remove('active');
-      if (window.selectWorker) window.selectWorker(mgrId);
-    });
+    $('#teamChatBtn').addEventListener('click', function () { openTeamChatModal(); });
     $('#teamSearch').addEventListener('input', function () { renderTeamList(teamListData); });
     $('#teamSaveBtn').addEventListener('click', saveTeam);
     $('#tmSaveBtn').addEventListener('click', saveMember);
+    // 团队对话弹窗（Phase 2）：遮罩点击 / 关闭按钮 / Esc 均可关闭
+    var tcm = $('#teamChatModal');
+    if (tcm) {
+      tcm.addEventListener('click', function (e) { if (e.target.id === 'teamChatModal') closeTeamChatModal(); });
+    }
+    var tcClose = $('#tcCloseBtn');
+    if (tcClose) tcClose.addEventListener('click', closeTeamChatModal);
+    var tcSend = $('#tcSendBtn');
+    if (tcSend) tcSend.addEventListener('click', sendTeamChat);
+    document.addEventListener('keydown', function (e) {
+      if (!tcm || !tcm.classList.contains('active')) return;
+      if (e.key === 'Escape') { e.preventDefault(); closeTeamChatModal(); }
+    });
     // 编辑器 / 成员弹窗：data-close + 遮罩点击关闭
     ['teamEditorModal', 'teamMemberModal'].forEach(function (mid) {
       var mm = $('#' + mid);

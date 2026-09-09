@@ -121,26 +121,21 @@ const meta = {
   assert(mgr3 === worker2Name, '手动设置后 manager 应为员工2，实际: ' + mgr3);
   assert((await page.evaluate(meta.badges)) === 1, '任意时刻只应有 1 个 manager badge');
 
-  // ---- 与团队对话：关闭团队面板并切换到 manager worker ----
+  // ---- 与团队对话：打开团队对话弹窗（Phase 2a），不再切换 worker ----
   await page.click('#teamChatBtn');
-  await page.waitForTimeout(1200);
-  const afterChat = await page.evaluate(() => {
-    var m = document.getElementById('teamModal');
+  await page.waitForTimeout(600);
+  const chatOpen = await page.evaluate(() => {
+    var m = document.getElementById('teamChatModal');
     return {
-      modalActive: m ? m.classList.contains('active') : null,
-      chatHeader: document.getElementById('chatHeaderText')
-        ? document.getElementById('chatHeaderText').textContent
-        : (document.querySelector('.chat-title') ? document.querySelector('.chat-title').textContent : '(none)')
+      active: m ? m.classList.contains('active') : false,
+      name: document.getElementById('tcTeamName') ? document.getElementById('tcTeamName').textContent : ''
     };
   });
-  assert(afterChat.modalActive === false, '点击与团队对话后团队面板应关闭');
-  assert(afterChat.chatHeader.indexOf(worker2Name) >= 0, '聊天标题应包含 manager 员工名，实际: ' + afterChat.chatHeader);
-
-  // 重新打开团队面板继续后续清理
-  await page.click('#tsMenuBtn');
-  await page.waitForTimeout(300);
-  await page.click('#tsMenuTeams');
-  await page.waitForTimeout(1200);
+  assert(chatOpen.active === true, '点击与团队对话后应打开团队对话弹窗');
+  assert(chatOpen.name === teamName, '弹窗应显示当前团队名，实际: ' + chatOpen.name);
+  // 关闭弹窗，继续在团队面板做清理（团队面板始终在后台，无需重开）
+  await page.click('#tcCloseBtn');
+  await page.waitForTimeout(400);
 
   // ---- 移除 manager（成员2）：应自动继任给剩余 priority 最高者（成员1，验收标准 4）----
   await page.click('#teamMembers .team-member[data-worker-id="' + worker2.id + '"] .tm-remove');
