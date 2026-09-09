@@ -7355,6 +7355,8 @@
     if (key === 'description') return '测试命令';
 
     if (/^(query|search|keyword|q)$/i.test(key)) return 'test query';
+    if (/^(pattern|regex|regexp)$/i.test(key)) return 'TODO|FIXME';
+    if (/^(glob|include|exclude|mask|filter)$/i.test(key)) return '**/*.go';
     if (key === 'url') return 'https://example.com';
     if (/^(selector|xpath|css_selector)$/i.test(key)) return 'body';
     if (/^(text|input_text)$/i.test(key)) return '测试文本';

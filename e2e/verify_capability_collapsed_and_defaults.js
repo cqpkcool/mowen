@@ -13,7 +13,8 @@
  *   B7  run_terminal_cmd 预填：command="echo hello"、description="测试命令"、timeout=120、run_in_background=false
  *   B8  create_worker 预填：name="test_name"、role="assistant"、systemPrompt 非空、modelConfig.provider="openai"
  *   B9  todo_write 预填：todos 为数组且第 0 项 title="测试标题"、status="pending"
- *   B10 无 JS 运行时错误
+ *   B10 grep 预填：pattern="TODO|FIXME"、glob="**\/*.go"、path="test.txt"
+ *   B11 无 JS 运行时错误
  */
 const { chromium } = require('playwright');
 const { shot, markFailure } = require('./lib/visual.js');
@@ -182,8 +183,16 @@ async function api(method, path, body) {
     !td.err && todo0 && todo0.title === '测试标题' && todo0.status === 'pending',
     td.err ? td.err : JSON.stringify(td.parsed));
 
+  // B10：grep（截图中 pattern 为空导致失败，现在必须有 demo pattern）
+  await selectTool('grep');
+  const g = await readArgs();
+  rec('B10', 'grep 预填 pattern="TODO|FIXME"、glob="**/*.go"、path="test.txt"',
+    !g.err && g.parsed && g.parsed.pattern === 'TODO|FIXME'
+      && g.parsed.glob === '**/*.go' && g.parsed.path === 'test.txt',
+    g.err ? g.err : JSON.stringify(g.parsed));
+
   await shot(page, 'cap_collapsed_and_defaults', { fullPage: false });
-  rec('B10', '无 JS 运行时错误', errors.length === 0, JSON.stringify(errors));
+  rec('B11', '无 JS 运行时错误', errors.length === 0, JSON.stringify(errors));
 
   const failed = results.filter((r) => !r.ok);
   console.log('\nJS_ERRORS=' + JSON.stringify(errors));
