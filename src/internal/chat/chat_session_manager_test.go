@@ -161,6 +161,67 @@ func TestChatSessionManager_Smoke(t *testing.T) {
 	}
 }
 
+// TestChatSessionManager_ReplaceActiveResend 验证：同 (worker,session) 重发（文本命中在飞/排队任务）
+// 走幂等替换而非追加——旧任务被删、新任务唯一消费，且只下发一条 user_msg 帧（无重复渲染、history 无重复）。
+func TestChatSessionManager_ReplaceActiveResend(t *testing.T) {
+	owner, f, closeFn := newTestOwner(t)
+	defer closeFn()
+	if _, err := f.Sessions.Ensure("s1", "w1", "t", "assistant"); err != nil {
+		t.Fatalf("Ensure session: %v", err)
+	}
+	bus := &SessionOutputBus{}
+	mgr := NewChatSessionManager(owner, bus, 1)
+	mgr.ResumeAll()
+
+	w := &daosvc.Worker{ID: "w1", Name: "w", SystemPrompt: "x", WorkingDir: t.TempDir()}
+
+	// 预置一条「在飞/排队」任务（模拟前端卡顿已提交的重复项），status=pending
+	oldID := f.Tasks.Insert("w1", "s1", "hello", "[]", "agent")
+
+	var mu sync.Mutex
+	var userMsgs int
+	unsub := bus.SubscribeAndReplay("w1", "s1", func(e agentsvc.AgentEvent) {
+		if e.Name == agentsvc.USER_MSG {
+			mu.Lock()
+			userMsgs++
+			mu.Unlock()
+		}
+	})
+	defer unsub()
+
+	// 重发同文本 → 应触发 replace 路径（而非 409 DUPLICATE，也非追加成两条任务）
+	code := mgr.Submit(w, &agentsvc.AgentRequest{Worker: w, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "hello", Mode: "agent"})
+	if code != SubmitOK {
+		t.Fatalf("重发应走替换并返回 SubmitOK，实际 %d", code)
+	}
+
+	// 等待新任务完成
+	deadline := time.Now().Add(3 * time.Second)
+	ok := false
+	for time.Now().Before(deadline) {
+		tasks := f.Tasks.ListBySession("w1", "s1")
+		if len(tasks) == 1 && tasks[0].Status == daosvc.TaskDone {
+			ok = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !ok {
+		t.Fatalf("替换后应有且仅有一条 done 任务；tasks=%v", f.Tasks.ListBySession("w1", "s1"))
+	}
+	// 旧任务必须被删除（不可残留导致 history 重复）
+	for _, tk := range f.Tasks.ListBySession("w1", "s1") {
+		if tk.ID == oldID {
+			t.Fatalf("旧任务未被删除：%s", oldID)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if userMsgs != 1 {
+		t.Fatalf("应只下发一条 user_msg 帧（无重复渲染），实际 %d", userMsgs)
+	}
+}
+
 func TestChatSessionManager_QueueFullAndDup(t *testing.T) {
 	owner, f, closeFn := newTestOwner(t)
 	defer closeFn()

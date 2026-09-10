@@ -122,6 +122,9 @@ type ITaskDao interface {
 	PendingCount(workerID, sessionID string) int
 	// FindDuplicatePending 查找同会话下相同 userText 的 pending 任务 id（去重用）；无重复返回空串。
 	FindDuplicatePending(workerID, sessionID, userText string) string
+	// FindActiveByText 查找同会话下「在飞或排队」(status IN ('pending','running')) 且 user_text 相同的任务 id；
+	// 用于「同 (worker,session) 重发」的幂等替换判断（latest-wins）。无则返回空串。
+	FindActiveByText(workerID, sessionID, userText string) string
 	// ListPending 该 worker 下所有 pending 任务（前端待处理队列展示），按序。
 	ListPending(workerID string) []*TaskRow
 	// ListRunning 该 worker 下所有正在运行（status='running'）的任务，按序。

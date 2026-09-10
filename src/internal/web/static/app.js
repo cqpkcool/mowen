@@ -2667,6 +2667,9 @@
     // 用户消息分配唯一 DOM 索引（供 editUserMessage 精确定位）；评审员反馈不可编辑，不分配
     var mid = 0;
     if (role === 'user' && !isReviewerMsg) { mid = ++_msgDomIdx; wrap.setAttribute('data-mid', mid); }
+    // 用户气泡按任务幂等去重：history 重建（m.taskId 来自 messages.task_id）与 SSE user_msg 帧（m.taskId 来自 tasks.id）
+    // 共用同一 taskId，前端据此去重，覆盖纯文本 / 图片 / 附件等所有内容形态（区别于脆弱的 textContent 子串匹配）。
+    if (role === 'user' && !isReviewerMsg && m.taskId) { wrap.setAttribute('data-task-id', m.taskId); }
     // 发送方头像：助手/系统显示在左侧（头像+名称），用户显示在右侧（仅头像，用强调色区分）
     var name = isReviewerMsg ? ('评审员 ' + (m.sourceName || '评审委员会')) : roleLabel(role);
     var who = el('div', 'who');
@@ -4147,6 +4150,16 @@
     return false;
   }
 
+  /** 当前 DOM 中是否已存在带指定 taskId 的「我发的」用户气泡（taskId 级去重兜底）。 */
+  function domHasUserBubbleByTaskId(taskId) {
+    if (!taskId) return false;
+    var nodes = document.querySelectorAll('#chatBody .tmsg.user[data-task-id]');
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].getAttribute('data-task-id') === taskId) return true;
+    }
+    return false;
+  }
+
   /**
    * 渲染一条「用户」气泡（不含本地暂存逻辑）。
    * isLocal=true 表示本地点击发送（需写入 S._pendingSubmit 供续连恢复）；
@@ -4187,9 +4200,13 @@
     // 若 S._pendingSubmit 存在说明本地刚发过，由 renderHistory/maybeRestorePendingSubmit 接管，
     // 本帧不再渲染（避免与历史重建/恢复路径产生重复气泡）。
     if (!isReviewer) {
-      if (!content) return;
+      // 我发的消息：本地点击发送（send 路径）通常已渲染；以下按优先级去重，避免重复气泡：
+      // 1) 本地乐观渲染暂存（S._pendingSubmit）——同一连接内最常见路径；
+      // 2) taskId 级：history 重建或已渲染气泡已带 data-task-id（覆盖图片/附件等 content 为空场景）；
+      // 3) 文本兜底：content 子串匹配（taskId 缺失时的最后防线）。
       if (S._pendingSubmit && S._pendingSubmit.sessionId === S.sessionId) return;
-      if (domHasUserBubble(content)) return;  // 已渲染则跳过，避免重复
+      if (m.taskId && domHasUserBubbleByTaskId(m.taskId)) return;
+      if (content && domHasUserBubble(content)) return;
       renderUserBubble(m, false);
       return;
     }

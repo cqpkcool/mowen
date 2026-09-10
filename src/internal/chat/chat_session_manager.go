@@ -166,9 +166,12 @@ func (m *ChatSessionManager) Submit(w *daosvc.Worker, req *agentsvc.AgentRequest
 		ib.mu.Unlock()
 		return SubmitFull
 	}
-	if m.owner.Tasks().FindDuplicatePending(w.ID, sid, req.UserText) != "" {
+	// 同 (worker,session) 重发（文本命中在飞/排队任务）→ 幂等替换：取消旧流 + 清积压 + 删旧消息 + 插入新任务，
+	// 由现有 drain 续消费（latest-wins），既不拒绝（原 409 DUPLICATE）也不堆积重复任务。
+	if oldID := m.owner.Tasks().FindActiveByText(w.ID, sid, req.UserText); oldID != "" {
 		ib.mu.Unlock()
-		return SubmitDuplicate
+		m.replaceActiveSubmission(w.ID, sid, req, oldID)
+		return SubmitOK
 	}
 	m.owner.Tasks().Insert(w.ID, sid, req.UserText, imagesToJSON(req.Images), req.Mode)
 	ib.lastActiveAt = time.Now().UnixMilli()
@@ -183,6 +186,48 @@ func (m *ChatSessionManager) Submit(w *daosvc.Worker, req *agentsvc.AgentRequest
 		m.dispatch(key, w.ID, sid)
 	}
 	return SubmitOK
+}
+
+// replaceActiveSubmission 同 (worker,session) 重发的幂等替换（latest-wins）：
+// 取消在飞 agent 循环（协作式，下一轮轮询即收尾）→ 清空该会话排队积压 → 删除被取代在飞任务的消息
+// （保留其余聊天历史）→ 插入唯一一条新任务，由现有 drain（或必要时新 drain）续消费。
+//
+// 触发条件：Submit 发现同 (worker,session) 已存在「在飞/排队」且文本相同的任务（见 Submit 的 FindActiveByText 分支）。
+// 这样前端因卡顿重发同一条消息时，不会在任务表堆积重复任务、也不会在 history 残留重复用户消息
+// （「发一条渲染两条」的根因之一）。正常多轮（不同文本顺序提交）不受影响——文本不同走下方普通追加路径。
+//
+// 设计要点：复用现有 drain 的 producing 窗口，避免另起 drain 触发 StartProducing 与在飞 drain 的窗口竞态。
+//   - 在飞 drain 仍在（ib.dispatching==true）：其 ClaimOldest 循环会顺带消费新插入的任务，无需新 drain；
+//     被取消的在飞 runOne 用的仍是预加载的 task 结构体，defer 仅把已取消任务置 stopped（对删除行的写变 no-op），安全。
+//   - 在飞 drain 已退出（ib.dispatching==false，极小概率）：起新 drain；防御性 EndProducing 保证 producing
+//     窗口已关闭，使新 drain 的 StartProducing 必成功，不落空卡住新任务。
+func (m *ChatSessionManager) replaceActiveSubmission(workerID, sid string, req *agentsvc.AgentRequest, oldTaskID string) {
+	// 1) 取消在飞流：协作式信号，agent 循环下一轮轮询即收尾，runOne defer 置 stopped。
+	m.owner.Cancels().Cancel(sid)
+	// 2) 清空排队积压（pending 置 cancelled），随后插入新任务——顺序很关键，避免新任务被一并清掉。
+	m.owner.Tasks().CancelPending(workerID, sid)
+	// 3) 删除被取代在飞任务的消息（user/assistant 按 task_id 级联），避免 history 残留重复用户消息；
+	//    其余聊天历史（其它任务/消息）不受影响。pending 任务尚未落库消息，DeleteByID 仅删任务行。
+	if oldTaskID != "" {
+		m.owner.Tasks().DeleteByID(oldTaskID)
+	}
+	// 4) 插入唯一一条新任务（latest-wins）。
+	m.owner.Tasks().Insert(workerID, sid, req.UserText, imagesToJSON(req.Images), req.Mode)
+	// 5) 确保有 drain 消费新任务。
+	key := keyOf(workerID, sid)
+	ib := m.getInbox(key)
+	ib.mu.Lock()
+	if !ib.dispatching {
+		ib.dispatching = true
+		ib.lastActiveAt = time.Now().UnixMilli()
+		ib.mu.Unlock()
+		// 防御性关闭 producing 窗口：在飞 drain 可能刚 break 出循环（dispatching 已置 false）但
+		// EndProducing 尚未执行；先强制关闭，保证下方新 drain 的 StartProducing 成功，不落空卡任务。
+		m.bus.EndProducing(workerID, sid)
+		m.dispatch(key, workerID, sid)
+	} else {
+		ib.mu.Unlock()
+	}
 }
 
 // dispatch 把 drain 提交到固定并发池（sem 限制并发，wg 跟踪在飞任务）。
