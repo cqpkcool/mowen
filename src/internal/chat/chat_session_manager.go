@@ -17,10 +17,19 @@ import (
 var log = common.LogOf("ChatSessionManager")
 
 // 提交结果码。对应 Java ChatSessionManager 的 SUBMIT_*。
+//
+// SubmitOK        —— 已接纳（追加进队或正常路径）
+// SubmitFull      —— 队列已满（调用方应拒绝 409 QUEUE_FULL）
+// SubmitDuplicate —— 文本重复（同文本已在 pending 队列；调用方应拒绝 409 DUPLICATE）
+// SubmitReplaced  —— 同 (worker,session) 命中在飞/排队的同文本任务，已走幂等替换
+//                   （latest-wins：取消旧流 + 清积压 + 删旧消息 + 插新任务）。
+//                   对调用方而言属"成功"，但语义不同于 SubmitOK：旧任务被取代、新任务立即处理。
+//                   调用方应据此**不要**发"排队中"类提示（实际是替换不是排队），但可加 replaced 标志供前端展示。
 const (
-	SubmitOK        = 1  // 已接纳
-	SubmitFull      = 0  // 队列已满
-	SubmitDuplicate = -1 // 消息重复
+	SubmitOK        = 1
+	SubmitFull      = 0
+	SubmitDuplicate = -1
+	SubmitReplaced  = 2
 )
 
 // ChatSessionManager 会话级「生产-消费」调度器（后端任务处理端 / 消费线程池）。
@@ -151,7 +160,11 @@ func (m *ChatSessionManager) getInbox(key string) *inbox {
 // Submit 前端端调用：提交一条会话消息。
 //
 // 提交即持久化任务表（单一真相），无论后续排队或被 QUEUE_FULL 拒绝都已落库，重启不丢。
-// 返回 SubmitOK=已接纳；SubmitFull=队列已满（调用方应拒绝 409）；SubmitDuplicate=消息重复。
+// 返回：
+//   SubmitOK        —— 已接纳（追加进队或正常路径）
+//   SubmitReplaced  —— 同 (worker,session) 命中在飞/排队的同文本任务，已走幂等替换
+//   SubmitFull      —— 队列已满（调用方应拒绝 409 QUEUE_FULL）
+//   SubmitDuplicate —— 消息重复（调用方应拒绝 409 DUPLICATE）
 func (m *ChatSessionManager) Submit(w *daosvc.Worker, req *agentsvc.AgentRequest) int {
 	sid := req.SessionID()
 	if sid == "" {
@@ -168,10 +181,12 @@ func (m *ChatSessionManager) Submit(w *daosvc.Worker, req *agentsvc.AgentRequest
 	}
 	// 同 (worker,session) 重发（文本命中在飞/排队任务）→ 幂等替换：取消旧流 + 清积压 + 删旧消息 + 插入新任务，
 	// 由现有 drain 续消费（latest-wins），既不拒绝（原 409 DUPLICATE）也不堆积重复任务。
+	// 返回 SubmitReplaced（而非 SubmitOK）：调用方据此不发"排队中"提示（实际是瞬时替换不是排队），
+	// 避免误导性 notice 引发用户反复重试 + 渲染 notice 气泡堆积。
 	if oldID := m.owner.Tasks().FindActiveByText(w.ID, sid, req.UserText); oldID != "" {
 		ib.mu.Unlock()
 		m.replaceActiveSubmission(w.ID, sid, req, oldID)
-		return SubmitOK
+		return SubmitReplaced
 	}
 	m.owner.Tasks().Insert(w.ID, sid, req.UserText, imagesToJSON(req.Images), req.Mode)
 	ib.lastActiveAt = time.Now().UnixMilli()

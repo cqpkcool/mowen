@@ -160,7 +160,12 @@ func (h *ChatHandler) produceStream(c *services.Ctx, w *daosvc.Worker) {
 		c.Fail(409, "QUEUE_FULL", "会话排队过多，请稍后再发")
 		return
 	}
-	if busyAtSubmit {
+	// 「已收到你的信息，当前有任务正在执行…」仅在「确实真排队」时下发。
+	// SubmitReplaced（latest-wins 替换）：旧任务已取消、新任务立即被现有 drain 续消费，
+	// 属于瞬时替换而非排队等待 —— 不发这条 notice，避免误导用户以为"上一条还没处理"而反复重试，
+	// 进而导致 notice 气泡被反复渲染（被取代任务的 cancel 会触发 SSE 重连 + SubscribeAndReplayFrom
+	// 重放缓冲里的 notice，每点一次发送就 +1 气泡，看起来像死循环）。
+	if busyAtSubmit && result != chat.SubmitReplaced {
 		notice := jsonx.NewObject()
 		notice.Put("text", "已收到你的信息，当前有任务正在执行，结束后会立即处理你的提交。")
 		h.owner.bus.Publish(w.ID, runSid, agentsvc.NewAgentEvent(agentsvc.NOTICE, notice))
@@ -170,6 +175,9 @@ func (h *ChatHandler) produceStream(c *services.Ctx, w *daosvc.Worker) {
 	data.Put("sessionId", runSid)
 	data.Put("pending", h.owner.dispatcher.PendingCount(w.ID, runSid))
 	data.Put("busy", busyAtSubmit)
+	if result == chat.SubmitReplaced {
+		data.Put("replaced", true)
+	}
 	c.Ok(data)
 }
 

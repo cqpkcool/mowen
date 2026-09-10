@@ -189,10 +189,12 @@ func TestChatSessionManager_ReplaceActiveResend(t *testing.T) {
 	})
 	defer unsub()
 
-	// 重发同文本 → 应触发 replace 路径（而非 409 DUPLICATE，也非追加成两条任务）
+	// 重发同文本 → 应触发 replace 路径（而非 409 DUPLICATE，也非追加成两条任务）。
+	// 返回码为 SubmitReplaced（而非 SubmitOK）：让调用方能区分"真排队"与"瞬时替换"，
+	// 不发误导性的"任务正在执行"notice（否则用户会反复重试 + notice 气泡堆积渲染）。
 	code := mgr.Submit(w, &agentsvc.AgentRequest{Worker: w, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "hello", Mode: "agent"})
-	if code != SubmitOK {
-		t.Fatalf("重发应走替换并返回 SubmitOK，实际 %d", code)
+	if code != SubmitReplaced {
+		t.Fatalf("重发应走替换并返回 SubmitReplaced，实际 %d", code)
 	}
 
 	// 等待新任务完成
@@ -241,7 +243,7 @@ func TestChatSessionManager_QueueFullAndDup(t *testing.T) {
 	// 在 drain 处理完之前（Stub 极快，这里仅验证去重逻辑存在）：同内容再次提交应判重复或仍被接纳（取决于时序）。
 	// 至少保证 Submit 不 panic 且返回合法码。
 	code := mgr.Submit(w, &agentsvc.AgentRequest{Worker: w, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "dup", Mode: "agent"})
-	if code != SubmitOK && code != SubmitDuplicate && code != SubmitFull {
+	if code != SubmitOK && code != SubmitDuplicate && code != SubmitFull && code != SubmitReplaced {
 		t.Fatalf("提交返回非法码 %d", code)
 	}
 }
