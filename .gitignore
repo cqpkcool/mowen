@@ -13,6 +13,8 @@ test_dir/
 tmp/
 workspace/
 .mowen/
+# e2e 一键脚本的运行时产物（隔离数据目录 / 日志 / 截图）
+e2e/.run/
 # 以仓库根为数据目录启动 server 时产生的运行时文件
 config.properties
 worker.db

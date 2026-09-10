@@ -3281,6 +3281,21 @@
 
   /** 发送当前输入框内容：渲染用户气泡后，按偏好走同步或流式提交。busy 时仍可发送——服务端按 (worker,session) FIFO 排队。 */
   /** 本地立即渲染用户提交信息（正常流程：点击发送即显示，无去重，不由服务端决定时机）。 */
+  /**
+   * 当前聊天是否空闲（无任务在跑）。
+   * 判定以「服务端真相」为准：chatStatus 由 setChatEnabled 依据 S.busy 派生（空闲 / 生成中… / 审核中…），
+   * 先读 DOM 上的 class（idle）与文本（空闲），DOM 缺失时回退到 S.busy —— 两者同源，不会打架。
+   */
+  function isChatIdle() {
+    var st = $('#chatStatus');
+    if (st) {
+      if (st.classList && st.classList.contains('idle')) return true;
+      var txt = (st.textContent || '').trim();
+      if (txt) return txt === '空闲';
+    }
+    return !S.busy;
+  }
+
   function renderUserMessageLocal(m) {
     if (!m || (!m.content && !(m.images && m.images.length) && !(m.attachments && m.attachments.length))) return; // 不渲染空气泡
     var wrap = renderMessage(m);
@@ -3305,17 +3320,30 @@
     input.value = '';
     S._fitInput && S._fitInput();
     refreshComposerButtons();
-    // 正常渲染流程：点击发送即本地渲染用户提交信息（无去重、不由服务端决定时机）。
+    // 渲染时机分流：
+    //  - 空闲（或同步路径）→ 本地立即渲染，保留即时反馈（同步 /chat 阻塞到完成才返回，必须本地渲染）；
+    //  - 忙 + 流式  → 不本地渲染，改由服务端在本任务真正被 drain 取走执行时下发 user_msg 帧补渲染。
+    //    理由：本地渲染会把用户气泡插进「正在流式输出的助手回复」中间，打断本轮归属；且排队期间
+    //    消息尚未被处理，本地先画与后续 history 重建容易错位。服务端帧带 taskId，前端可精确去重。
+    //    排队提示由后端 produceStream 的 notice 帧负责（"已收到你的信息，当前有任务正在执行…"）。
+    var streamPref = !!getWorkerStreamPref(S.worker && S.worker.id);
+    var deferToServer = streamPref && !isChatIdle();
+    if (deferToServer) {
+      // 关键：清掉本地暂存。_pendingSubmit 存在会让 onUserMsgFrame 判定"本地已渲染"而跳过，
+      // 导致这条消息谁都不渲染、彻底消失。同样也不要让 maybeRestorePendingSubmit 恢复它。
+      S._pendingSubmit = null;
+    } else {
+      renderUserMessageLocal({
+        role: 'user',
+        content: text,
+        images: atts.filter(function (a) { return a.kind === 'image'; })
+                    .map(function (a) { return { url: a.url, name: a.name }; }),
+        attachments: atts.filter(function (a) { return a.kind !== 'image'; })
+                    .map(function (a) { return { url: a.url, name: a.name, mime: a.mime, kind: a.kind }; }),
+        createdAt: Date.now()
+      });
+    }
     clearAttachments();
-    renderUserMessageLocal({
-      role: 'user',
-      content: text,
-      images: atts.filter(function (a) { return a.kind === 'image'; })
-                  .map(function (a) { return { url: a.url, name: a.name }; }),
-      attachments: atts.filter(function (a) { return a.kind !== 'image'; })
-                  .map(function (a) { return { url: a.url, name: a.name, mime: a.mime, kind: a.kind }; }),
-      createdAt: Date.now()
-    });
 
     var payload = { message: text, sessionId: S.sessionId || '' };
     if (atts.length) {
@@ -4161,6 +4189,19 @@
   }
 
   /**
+   * 本地暂存的提交与服务端下发的 user_msg 帧是否为「同一条」。
+   * 必须比对内容而不仅是 sessionId：worker 忙时前端不本地渲染（deferToServer），
+   * 此时若沿用「同 sessionId 即跳过」的粗判，排队消息的补渲染会被第一条暂存的命中而永久丢失。
+   */
+  function samePendingSubmit(p, m) {
+    if (!p || !m) return false;
+    if (normalizeContent(p.content || '') !== normalizeContent(m.content || '')) return false;
+    if (((p.images && p.images.length) || 0) !== ((m.images && m.images.length) || 0)) return false;
+    if (((p.attachments && p.attachments.length) || 0) !== ((m.attachments && m.attachments.length) || 0)) return false;
+    return true;
+  }
+
+  /**
    * 渲染一条「用户」气泡（不含本地暂存逻辑）。
    * isLocal=true 表示本地点击发送（需写入 S._pendingSubmit 供续连恢复）；
    * isLocal=false 表示来自服务端 user_msg 帧（续连/系统代发的自规划任务），仅渲染、不污染暂存态。
@@ -4201,10 +4242,12 @@
     // 本帧不再渲染（避免与历史重建/恢复路径产生重复气泡）。
     if (!isReviewer) {
       // 我发的消息：本地点击发送（send 路径）通常已渲染；以下按优先级去重，避免重复气泡：
-      // 1) 本地乐观渲染暂存（S._pendingSubmit）——同一连接内最常见路径；
-      // 2) taskId 级：history 重建或已渲染气泡已带 data-task-id（覆盖图片/附件等 content 为空场景）；
-      // 3) 文本兜底：content 子串匹配（taskId 缺失时的最后防线）。
-      if (S._pendingSubmit && S._pendingSubmit.sessionId === S.sessionId) return;
+      // 0) 本地乐观渲染暂存（S._pendingSubmit）——必须与本帧内容一致才算命中。
+      //    「忙时排队」场景前端不本地渲染、并已清空暂存，本帧是唯一的渲染来源，绝不能被跳过；
+      // 1) taskId 级：history 重建或已渲染气泡已带 data-task-id（覆盖图片/附件等 content 为空场景）；
+      // 2) 文本兜底：content 子串匹配（taskId 缺失时的最后防线）。
+      if (S._pendingSubmit && S._pendingSubmit.sessionId === S.sessionId &&
+          samePendingSubmit(S._pendingSubmit, m)) return;
       if (m.taskId && domHasUserBubbleByTaskId(m.taskId)) return;
       if (content && domHasUserBubble(content)) return;
       renderUserBubble(m, false);

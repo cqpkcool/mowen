@@ -18,18 +18,14 @@ var log = common.LogOf("ChatSessionManager")
 
 // 提交结果码。对应 Java ChatSessionManager 的 SUBMIT_*。
 //
-// SubmitOK        —— 已接纳（追加进队或正常路径）
-// SubmitFull      —— 队列已满（调用方应拒绝 409 QUEUE_FULL）
-// SubmitDuplicate —— 文本重复（同文本已在 pending 队列；调用方应拒绝 409 DUPLICATE）
-// SubmitReplaced  —— 同 (worker,session) 命中在飞/排队的同文本任务，已走幂等替换
-//                   （latest-wins：取消旧流 + 清积压 + 删旧消息 + 插新任务）。
-//                   对调用方而言属"成功"，但语义不同于 SubmitOK：旧任务被取代、新任务立即处理。
-//                   调用方应据此**不要**发"排队中"类提示（实际是替换不是排队），但可加 replaced 标志供前端展示。
+// SubmitOK   —— 已接纳（追加进队或正常路径）。
+// SubmitFull —— 队列已满（达到 QueueMaxPerSession 上限；调用方应拒绝 409 QUEUE_FULL）。
+//
+// 设计要点：worker 忙时用户发来的消息直接追加进待处理任务表（pending），由现有 drain 顺序消费；
+// 不做"同文本去重/替换"——每一条用户提交都成为一条独立任务，保证"发一条=一条气泡"且历史可回看。
 const (
-	SubmitOK        = 1
-	SubmitFull      = 0
-	SubmitDuplicate = -1
-	SubmitReplaced  = 2
+	SubmitOK   = 1
+	SubmitFull = 0
 )
 
 // ChatSessionManager 会话级「生产-消费」调度器（后端任务处理端 / 消费线程池）。
@@ -157,14 +153,12 @@ func (m *ChatSessionManager) getInbox(key string) *inbox {
 	return actual.(*inbox)
 }
 
-// Submit 前端端调用：提交一条会话消息。
+// Submit 前端调用：提交一条会话消息。
 //
 // 提交即持久化任务表（单一真相），无论后续排队或被 QUEUE_FULL 拒绝都已落库，重启不丢。
-// 返回：
-//   SubmitOK        —— 已接纳（追加进队或正常路径）
-//   SubmitReplaced  —— 同 (worker,session) 命中在飞/排队的同文本任务，已走幂等替换
-//   SubmitFull      —— 队列已满（调用方应拒绝 409 QUEUE_FULL）
-//   SubmitDuplicate —— 消息重复（调用方应拒绝 409 DUPLICATE）
+// worker 忙（已有 drain 在跑 / 任务 pending）时，本消息直接追加进待处理列表，由现有 drain 顺序消费；
+// 不拒绝、不替换、不去重——每一条用户提交都成为一条独立任务。
+// 返回 SubmitOK=已接纳（追加进队）；SubmitFull=队列已满（调用方应拒绝 409 QUEUE_FULL）。
 func (m *ChatSessionManager) Submit(w *daosvc.Worker, req *agentsvc.AgentRequest) int {
 	sid := req.SessionID()
 	if sid == "" {
@@ -173,27 +167,20 @@ func (m *ChatSessionManager) Submit(w *daosvc.Worker, req *agentsvc.AgentRequest
 	limit := m.owner.EffectiveConfig(w.ID).QueueMaxPerSession()
 	key := keyOf(w.ID, sid)
 	ib := m.getInbox(key)
-	var start bool
 	ib.mu.Lock()
 	if m.owner.Tasks().PendingCount(w.ID, sid) >= limit {
 		ib.mu.Unlock()
 		return SubmitFull
 	}
-	// 同 (worker,session) 重发（文本命中在飞/排队任务）→ 幂等替换：取消旧流 + 清积压 + 删旧消息 + 插入新任务，
-	// 由现有 drain 续消费（latest-wins），既不拒绝（原 409 DUPLICATE）也不堆积重复任务。
-	// 返回 SubmitReplaced（而非 SubmitOK）：调用方据此不发"排队中"提示（实际是瞬时替换不是排队），
-	// 避免误导性 notice 引发用户反复重试 + 渲染 notice 气泡堆积。
-	if oldID := m.owner.Tasks().FindActiveByText(w.ID, sid, req.UserText); oldID != "" {
-		ib.mu.Unlock()
-		m.replaceActiveSubmission(w.ID, sid, req, oldID)
-		return SubmitReplaced
-	}
+	// 直接追加进待处理任务表：busy（已有 drain 在跑）时现有 drain 的 ClaimOldest 循环会顺带消费新任务；
+	// 空闲时触发一次新 drain。每一条用户提交都成为一条独立任务（排队语义，非替换/去重）。
 	m.owner.Tasks().Insert(w.ID, sid, req.UserText, imagesToJSON(req.Images), req.Mode)
 	ib.lastActiveAt = time.Now().UnixMilli()
+	var start bool
 	if ib.dispatching {
-		start = false // 已有 drain 在跑，新任务入表即可，claim 后顺带消费
+		start = false
 	} else {
-		ib.dispatching = true // 当前线程将触发一次 drain（异步提交到消费线程池）
+		ib.dispatching = true
 		start = true
 	}
 	ib.mu.Unlock()
@@ -201,48 +188,6 @@ func (m *ChatSessionManager) Submit(w *daosvc.Worker, req *agentsvc.AgentRequest
 		m.dispatch(key, w.ID, sid)
 	}
 	return SubmitOK
-}
-
-// replaceActiveSubmission 同 (worker,session) 重发的幂等替换（latest-wins）：
-// 取消在飞 agent 循环（协作式，下一轮轮询即收尾）→ 清空该会话排队积压 → 删除被取代在飞任务的消息
-// （保留其余聊天历史）→ 插入唯一一条新任务，由现有 drain（或必要时新 drain）续消费。
-//
-// 触发条件：Submit 发现同 (worker,session) 已存在「在飞/排队」且文本相同的任务（见 Submit 的 FindActiveByText 分支）。
-// 这样前端因卡顿重发同一条消息时，不会在任务表堆积重复任务、也不会在 history 残留重复用户消息
-// （「发一条渲染两条」的根因之一）。正常多轮（不同文本顺序提交）不受影响——文本不同走下方普通追加路径。
-//
-// 设计要点：复用现有 drain 的 producing 窗口，避免另起 drain 触发 StartProducing 与在飞 drain 的窗口竞态。
-//   - 在飞 drain 仍在（ib.dispatching==true）：其 ClaimOldest 循环会顺带消费新插入的任务，无需新 drain；
-//     被取消的在飞 runOne 用的仍是预加载的 task 结构体，defer 仅把已取消任务置 stopped（对删除行的写变 no-op），安全。
-//   - 在飞 drain 已退出（ib.dispatching==false，极小概率）：起新 drain；防御性 EndProducing 保证 producing
-//     窗口已关闭，使新 drain 的 StartProducing 必成功，不落空卡住新任务。
-func (m *ChatSessionManager) replaceActiveSubmission(workerID, sid string, req *agentsvc.AgentRequest, oldTaskID string) {
-	// 1) 取消在飞流：协作式信号，agent 循环下一轮轮询即收尾，runOne defer 置 stopped。
-	m.owner.Cancels().Cancel(sid)
-	// 2) 清空排队积压（pending 置 cancelled），随后插入新任务——顺序很关键，避免新任务被一并清掉。
-	m.owner.Tasks().CancelPending(workerID, sid)
-	// 3) 删除被取代在飞任务的消息（user/assistant 按 task_id 级联），避免 history 残留重复用户消息；
-	//    其余聊天历史（其它任务/消息）不受影响。pending 任务尚未落库消息，DeleteByID 仅删任务行。
-	if oldTaskID != "" {
-		m.owner.Tasks().DeleteByID(oldTaskID)
-	}
-	// 4) 插入唯一一条新任务（latest-wins）。
-	m.owner.Tasks().Insert(workerID, sid, req.UserText, imagesToJSON(req.Images), req.Mode)
-	// 5) 确保有 drain 消费新任务。
-	key := keyOf(workerID, sid)
-	ib := m.getInbox(key)
-	ib.mu.Lock()
-	if !ib.dispatching {
-		ib.dispatching = true
-		ib.lastActiveAt = time.Now().UnixMilli()
-		ib.mu.Unlock()
-		// 防御性关闭 producing 窗口：在飞 drain 可能刚 break 出循环（dispatching 已置 false）但
-		// EndProducing 尚未执行；先强制关闭，保证下方新 drain 的 StartProducing 成功，不落空卡任务。
-		m.bus.EndProducing(workerID, sid)
-		m.dispatch(key, workerID, sid)
-	} else {
-		ib.mu.Unlock()
-	}
 }
 
 // dispatch 把 drain 提交到固定并发池（sem 限制并发，wg 跟踪在飞任务）。
@@ -504,11 +449,16 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 // publishUserMessage 构造并发出「用户提交信息」渲染帧（user_msg 事件），由前端渲染用户气泡。
 //
 // source / sourceName 透传任务来源与角色名（需求 8.2/8.6）：
-//   - source='user'      → 前端照常渲染「我」的气泡（本地已渲染则按 taskId 去重跳过）；
+//   - source='user'      → 前端渲染「我」的气泡（本地已渲染则按 taskId 去重跳过）；
 //   - source='reviewer'  → 前端渲染成带「评审员 XXX」标识的独立气泡。
 //
 // 注意：评审反馈消息不会在本地点击发送时渲染（它不是用户敲的），所以必须靠本帧下发，
 // 前端需要恢复对 user_msg 帧的渲染，否则评审反馈在消息流里凭空消失。
+//
+// 本帧同时承担「忙时排队提交的补渲染」职责：worker 正忙时前端不再本地渲染用户气泡，
+// 而是等本任务真正被 drain 取走执行时由本帧下发渲染（见前端 send() 的 deferToServer 分支）。
+// 因此帧内容必须与本地渲染路径等价：content / images / attachments / createdAt / taskId 缺一不可，
+// 否则忙时提交的附件会在补渲染的气泡里丢失。
 func (m *ChatSessionManager) publishUserMessage(workerID, sid string, req *agentsvc.AgentRequest, taskID, source, sourceName string) {
 	msg := jsonx.NewObject()
 	msg.Put("role", "user")
@@ -525,6 +475,14 @@ func (m *ChatSessionManager) publishUserMessage(workerID, sid string, req *agent
 			arr.Add(im.ToJSON())
 		}
 		msg.Put("images", arr)
+	}
+	// 通用文件附件：与 images 对称下发，保证「忙时排队」补渲染的气泡不丢附件信息。
+	if len(req.Attachments) > 0 {
+		arr := jsonx.NewArray()
+		for _, at := range req.Attachments {
+			arr.Add(at)
+		}
+		msg.Put("attachments", arr)
 	}
 	msg.Put("createdAt", time.Now().UnixMilli())
 	msg.Put("kind", "submit")  // 标识：用户主动提交的数据（区别于系统/上下文注入）
