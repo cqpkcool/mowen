@@ -8,9 +8,9 @@ import (
 	"time"
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
-	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/common"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 )
 
@@ -75,10 +75,34 @@ type inbox struct {
 	dispatching  bool
 	lastActiveAt int64
 	lastTaskID   string // 最近一次 runOne 消费到的 task id（供 postDrain 的评审钩子取用）
-	// 评审链 DONE 收口：用户主任务的完成信号按「个数」暂存，整段 agent loop（含串行评审）结束后由
-	// postDrain 末次 flush 统一下发；评审员修订子任务（source=reviewer）的完成信号永不向客户端下发
-	//（非用户提交，不应 decrement 前端 pending → 否则审核期间按钮会提前恢复空闲）。
-	userDoneCount int // 已 hold 待下发的用户主任务 DONE 个数
+	// 评审链 DONE 收口：用户主任务的完成帧载荷（agent 给的 ChatResult.ToJSON()）按「帧」暂存，整段 agent loop
+	//（含串行评审）结束后由 postDrain 末次 flush 统一下发；评审员修订子任务（source=reviewer）的完成帧
+	// 永不向客户端下发（非用户提交，不应 decrement 前端 pending → 否则审核期间按钮会提前恢复空闲）。
+	// 注意：暂存的必须是「载荷本身」而非个数——DONE 帧携带 sessionId / success / error / exitCondition，
+	// 只发空对象会让客户端取不到 sessionId 而跳过权威历史重渲染，失败轮次更是全程静默。
+	heldDone []jsonx.Object // 已 hold 待下发的用户主任务 DONE 帧载荷
+}
+
+// holdDone 暂存一帧待下发的用户主任务 DONE 载荷（nil 安全；与 flushHeldDone 互斥）。
+func (ib *inbox) holdDone(data jsonx.Object) {
+	if ib == nil || data == nil {
+		return
+	}
+	ib.mu.Lock()
+	ib.heldDone = append(ib.heldDone, data)
+	ib.mu.Unlock()
+}
+
+// takeHeldDone 取走并清空全部被 hold 的 DONE 载荷（nil 安全；保持提交顺序）。
+func (ib *inbox) takeHeldDone() []jsonx.Object {
+	if ib == nil {
+		return nil
+	}
+	ib.mu.Lock()
+	defer ib.mu.Unlock()
+	held := ib.heldDone
+	ib.heldDone = nil
+	return held
 }
 
 // NewChatSessionManager 构造。threads 为消费并发上限（至少 1）。
@@ -158,11 +182,13 @@ func (m *ChatSessionManager) getInbox(key string) *inbox {
 // 提交即持久化任务表（单一真相），无论后续排队或被 QUEUE_FULL 拒绝都已落库，重启不丢。
 // worker 忙（已有 drain 在跑 / 任务 pending）时，本消息直接追加进待处理列表，由现有 drain 顺序消费；
 // 不拒绝、不替换、不去重——每一条用户提交都成为一条独立任务。
-// 返回 SubmitOK=已接纳（追加进队）；SubmitFull=队列已满（调用方应拒绝 409 QUEUE_FULL）。
-func (m *ChatSessionManager) Submit(w *daosvc.Worker, req *agentsvc.AgentRequest) int {
+// 返回 SubmitOK=已接纳（追加进队）/ SubmitFull=队列已满（调用方应拒绝 409 QUEUE_FULL），
+// 第二个返回值是本次提交落库的任务 id（SubmitFull 时为空）。调用方据此给「排队提示」等提交级
+// 通知打上 TaskID，使该任务 finalized 后重连重放会自动丢弃这条陈旧提示（见 P1-1）。
+func (m *ChatSessionManager) Submit(w *daosvc.Worker, req *agentsvc.AgentRequest) (int, string) {
 	sid := req.SessionID()
 	if sid == "" {
-		return SubmitFull
+		return SubmitFull, ""
 	}
 	limit := m.owner.EffectiveConfig(w.ID).QueueMaxPerSession()
 	key := keyOf(w.ID, sid)
@@ -170,11 +196,11 @@ func (m *ChatSessionManager) Submit(w *daosvc.Worker, req *agentsvc.AgentRequest
 	ib.mu.Lock()
 	if m.owner.Tasks().PendingCount(w.ID, sid) >= limit {
 		ib.mu.Unlock()
-		return SubmitFull
+		return SubmitFull, ""
 	}
 	// 直接追加进待处理任务表：busy（已有 drain 在跑）时现有 drain 的 ClaimOldest 循环会顺带消费新任务；
 	// 空闲时触发一次新 drain。每一条用户提交都成为一条独立任务（排队语义，非替换/去重）。
-	m.owner.Tasks().Insert(w.ID, sid, req.UserText, imagesToJSON(req.Images), req.Mode)
+	taskID := m.owner.Tasks().Insert(w.ID, sid, req.UserText, imagesToJSON(req.Images), req.Mode)
 	ib.lastActiveAt = time.Now().UnixMilli()
 	var start bool
 	if ib.dispatching {
@@ -187,7 +213,7 @@ func (m *ChatSessionManager) Submit(w *daosvc.Worker, req *agentsvc.AgentRequest
 	if start {
 		m.dispatch(key, w.ID, sid)
 	}
-	return SubmitOK
+	return SubmitOK, taskID
 }
 
 // dispatch 把 drain 提交到固定并发池（sem 限制并发，wg 跟踪在飞任务）。
@@ -212,7 +238,9 @@ func (m *ChatSessionManager) dispatch(key, workerID, sid string) {
 
 // drain 消费端主循环（运行在独立消费 goroutine 上）：按任务表顺序 claim 并跑完该会话所有 pending 任务。
 // 整个 drain 共用同一个 producing 窗口，使订阅总线的连接能一次性收到整批输出。
-// 中间任务的 DONE 在「下一个任务开始前」flush；最后一个任务的 DONE 由 postDrain 在评审链结束后统一 flush。
+// 本批所有用户主任务的 DONE 一律 hold 到 postDrain 末次（评审链结束后）统一 flush；drain 循环内的
+// 中途 flush 对 DONE 是空操作（保留调用点以便将来需要「逐任务收口」时启用），确保整段 agent loop
+//（含串行评审）结束前前端不提前恢复空闲。
 func (m *ChatSessionManager) drain(key, workerID, sid string) {
 	if !m.bus.StartProducing(workerID, sid) {
 		// 理论不会发生（单飞保证）；兜底避免在无 producing 窗口下 publish 被丢弃。
@@ -265,29 +293,29 @@ func (m *ChatSessionManager) runReviewChain(key, workerID, sid string) {
 		if m.taskDoneCb != nil {
 			ib := m.getInbox(key)
 			if ib != nil && ib.lastTaskID != "" {
-			// 异常结束（failed）的任务不进评审流水线：中断的半成品没有评审价值，
-			// 且评审 FAIL 续改闭环会基于残缺产物派生修订子任务，放大错误。
-			if t, _ := m.owner.Tasks().FindByID(ib.lastTaskID); t != nil && t.Status == daosvc.TaskFailed {
-				log.Info("任务异常结束，跳过评审 worker=" + workerID + " session=" + sid + " task=" + ib.lastTaskID)
-			} else {
-			outcome := m.taskDoneCb(workerID, sid, ib.lastTaskID)
-			// 阶段级可见：评审钩子返回了结论摘要 → 下发 review_done / review_error（终态结论）。
-			// review_start 已由评审服务在「评审真正开始前」下发（见 ReviewServiceImpl.emitReviewStart），
-			// 故此处不再下发 start，避免与同步评审时序错乱、也与续改路径的 review_done(revising) 重复。
-			if outcome != nil {
-				doneData := jsonx.NewObject()
-				doneData.Put("taskId", ib.lastTaskID)
-				doneData.Put("decision", outcome.Decision)
-				if outcome.ReviewerName != "" {
-					doneData.Put("reviewerName", outcome.ReviewerName)
+				// 异常结束（failed）的任务不进评审流水线：中断的半成品没有评审价值，
+				// 且评审 FAIL 续改闭环会基于残缺产物派生修订子任务，放大错误。
+				if t, _ := m.owner.Tasks().FindByID(ib.lastTaskID); t != nil && t.Status == daosvc.TaskFailed {
+					log.Info("任务异常结束，跳过评审 worker=" + workerID + " session=" + sid + " task=" + ib.lastTaskID)
+				} else {
+					outcome := m.taskDoneCb(workerID, sid, ib.lastTaskID)
+					// 阶段级可见：评审钩子返回了结论摘要 → 下发 review_done / review_error（终态结论）。
+					// review_start 已由评审服务在「评审真正开始前」下发（见 ReviewServiceImpl.emitReviewStart），
+					// 故此处不再下发 start，避免与同步评审时序错乱、也与续改路径的 review_done(revising) 重复。
+					if outcome != nil {
+						doneData := jsonx.NewObject()
+						doneData.Put("taskId", ib.lastTaskID)
+						doneData.Put("decision", outcome.Decision)
+						if outcome.ReviewerName != "" {
+							doneData.Put("reviewerName", outcome.ReviewerName)
+						}
+						evName := agentsvc.REVIEW_DONE
+						if outcome.Decision == "error" {
+							evName = agentsvc.REVIEW_ERROR
+						}
+						m.bus.Publish(workerID, sid, agentsvc.NewAgentEvent(evName, doneData))
+					}
 				}
-				evName := agentsvc.REVIEW_DONE
-				if outcome.Decision == "error" {
-					evName = agentsvc.REVIEW_ERROR
-				}
-				m.bus.Publish(workerID, sid, agentsvc.NewAgentEvent(evName, doneData))
-			}
-			}
 			}
 		}
 
@@ -337,27 +365,58 @@ func (m *ChatSessionManager) runReviewChain(key, workerID, sid string) {
 	m.bus.EndProducing(workerID, sid)
 }
 
-// flushHeldDone 收口被 hold 的 DONE 信号。
+// flushHeldDone 收口被 hold 的 DONE 帧。
 //
-// final=false（drain / postDrain 中途）：用户主任务的 DONE 计数保留，等待整段 agent loop（含串行评审）结束。
+// final=false（drain / postDrain 中途）：用户主任务的 DONE 帧保留，等待整段 agent loop（含串行评审）结束。
 //
-// final=true（postDrain 末次，PendingCount==0 已确认）：把 userDoneCount 个用户主任务 DONE 一次性下发后清零——
+// final=true（postDrain 末次，PendingCount==0 已确认）：把 hold 的用户主任务 DONE 帧按提交顺序一次性下发后清空——
 // 这样前端 pending 只在「含串行评审的整段 agent loop」真正结束时才归零，按钮保持处理中直到审核结束。
-// 评审员修订子任务的 DONE 不会计入 userDoneCount，因此永不下发（它不是用户提交，不应 decrement 前端 pending）。
+// 评审员修订子任务的 DONE 不会进入 heldDone，因此永不下发（它不是用户提交，不应 decrement 前端 pending）。
 func (m *ChatSessionManager) flushHeldDone(workerID, sid string, ib *inbox, final bool) {
-	if ib == nil {
+	if ib == nil || !final {
 		return
 	}
-	if final && ib.userDoneCount > 0 {
-		for i := 0; i < ib.userDoneCount; i++ {
-			m.bus.Publish(workerID, sid, agentsvc.NewAgentEvent(agentsvc.DONE, jsonx.NewObject()))
-		}
-		ib.userDoneCount = 0
+	for _, data := range ib.takeHeldDone() {
+		m.bus.Publish(workerID, sid, agentsvc.NewAgentEvent(agentsvc.DONE, normalizeDoneFrame(data, sid, "")))
 	}
 }
 
+// normalizeDoneFrame 归一化 DONE 帧载荷：补齐 sessionId / taskId，并剥掉正文——
+// 正文已由 delta 流式下发、客户端以 DONE 帧内的 history 权威重建，此处再带一份只会成倍放大帧体积。
+func normalizeDoneFrame(data jsonx.Object, sid, taskID string) jsonx.Object {
+	if data == nil {
+		data = jsonx.NewObject()
+	}
+	if data.Str("sessionId") == "" {
+		data.Put("sessionId", sid)
+	}
+	if data.Str("taskId") == "" && taskID != "" {
+		data.Put("taskId", taskID)
+	}
+	data.Remove("content")
+	data.Remove("reasoning")
+	return data
+}
+
+// doneFallbackPayload agent 未显式下发 DONE 时的兜底载荷：至少让客户端拿到 sessionId / taskId 与真实成败态。
+// success 必须如实反映本任务结局——写死 true 会让失败轮次在前端彻底静默：
+// finishLive 既不重建错误气泡也不弹 toast，用户只看到「转圈结束但什么都没发生」。
+func doneFallbackPayload(sid, taskID string, success bool) jsonx.Object {
+	o := jsonx.NewObject()
+	o.Put("sessionId", sid)
+	o.Put("taskId", taskID)
+	o.Put("success", success)
+	if success {
+		o.Put("exitCondition", agentsvc.EXIT_STOP)
+		return o
+	}
+	o.Put("exitCondition", agentsvc.EXIT_ERROR)
+	o.Put("error", "任务未正常结束")
+	return o
+}
+
 // runOne 跑单个任务：重建请求 → 落库用户消息 → 下发渲染帧 → 调 agent → 落库助手回复 → 置 done/stopped。
-// 本方法会按任务来源 hold 完成信号：用户主任务计入 inbox.userDoneCount，评审员修订子任务直接丢弃（不下发），
+// 本方法会按任务来源 hold 完成信号：用户主任务暂存进 inbox.heldDone，评审员修订子任务直接丢弃（不下发），
 // 由 postDrain 在「含串行评审的整段 agent loop」结束后统一 flush 用户主任务 DONE，
 // 避免主任务刚完成前端就提前恢复空闲，而 agent loop 的串行评审实际仍在进行中。
 func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) {
@@ -392,14 +451,15 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 		m.bus.MarkTaskFinalized(workerID, sid, task.ID)
 		m.emit(common.WebEvent{Type: common.EventSessionTasks, WorkerID: workerID, SessionID: sid})
 		if !done {
-			// 兜底：agent 未显式下发 DONE 时，由这里按任务来源 hold 一个完成信号。
-			// 用户主任务 → 计入 userDoneCount（postDrain 末次统一下发）；评审员修订子任务 → 不计入（永不向客户端下发）。
+			// 兜底：agent 未显式下发 DONE 时，由这里按任务来源 hold 一个完成帧。
+			// 用户主任务 → 暂存（postDrain 末次统一下发）；评审员修订子任务 → 不计入（永不向客户端下发）。
+			fallback := doneFallbackPayload(sid, task.ID, !runFailed)
 			if ib != nil {
 				if task.Source != "reviewer" {
-					ib.userDoneCount++
+					ib.holdDone(fallback)
 				}
 			} else {
-				m.bus.Publish(workerID, sid, agentsvc.NewAgentEvent(agentsvc.DONE, jsonx.NewObject()))
+				m.bus.Publish(workerID, sid, agentsvc.NewAgentEvent(agentsvc.DONE, fallback))
 			}
 		}
 		m.owner.Cancels().MarkDone(workerID, sid)
@@ -434,12 +494,8 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 	}
 	// 服务端决定用户消息渲染时机：开始处理本任务时先下发 user_msg 帧。
 	m.publishUserMessage(workerID, sid, req, task.ID, task.Source, task.SourceName)
-	// listener 直接操作 inbox 的 hold 计数，让 drain/postDrain 能统一读取并 flush。
-	var userDoneCountPtr *int
-	if ib != nil {
-		userDoneCountPtr = &ib.userDoneCount
-	}
-	r := m.owner.RunChat(workerID, sid, req, m.busListener(workerID, sid, &done, task.Source == "reviewer", userDoneCountPtr, task.ID))
+	// listener 直接持有 inbox，把本任务产出的 DONE 帧暂存进去，由 drain/postDrain 统一 flush。
+	r := m.owner.RunChat(workerID, sid, req, m.busListener(workerID, sid, &done, task.Source == "reviewer", ib, task.ID))
 	if !r.Success {
 		runFailed = true
 		log.Warn("会话任务未成功 worker=" + workerID + " session=" + sid + " error=" + r.Error)
@@ -485,7 +541,7 @@ func (m *ChatSessionManager) publishUserMessage(workerID, sid string, req *agent
 		msg.Put("attachments", arr)
 	}
 	msg.Put("createdAt", time.Now().UnixMilli())
-	msg.Put("kind", "submit")  // 标识：用户主动提交的数据（区别于系统/上下文注入）
+	msg.Put("kind", "submit") // 标识：用户主动提交的数据（区别于系统/上下文注入）
 	msg.Put("taskId", taskID) // 前端精确去重用
 	data := jsonx.NewObject()
 	data.Put("message", msg)
@@ -493,29 +549,29 @@ func (m *ChatSessionManager) publishUserMessage(workerID, sid string, req *agent
 }
 
 // busListenerAdapter 把 agent 事件原样 publish 到 (worker,sid) 总线；收到 DONE 时按任务来源 hold：
-// 用户主任务累加 userDoneCount，评审员修订子任务仅置位 done 而不计入（永不向客户端下发）。
+// 用户主任务把整帧载荷暂存进 inbox，评审员修订子任务仅置位 done 而不暂存（永不向客户端下发）。
 type busListenerAdapter struct {
-	bus            *SessionOutputBus
-	cancels        *CancelRegistry
-	workerID       string
-	sid            string
-	taskID         string // 当前 runOne 跑的任务 id（用于给产出帧打 TaskID，P1-1 重连按任务对齐去重）
-	done           *bool
-	isReviewer     bool  // 当前 runOne 跑的是评审员修订子任务
-	userDoneCount  *int  // 用户主任务 DONE 按个数 hold
+	bus        *SessionOutputBus
+	cancels    *CancelRegistry
+	workerID   string
+	sid        string
+	taskID     string // 当前 runOne 跑的任务 id（用于给产出帧打 TaskID，P1-1 重连按任务对齐去重）
+	done       *bool
+	ib         *inbox // 当前会话 inbox：用户主任务的 DONE 帧载荷暂存在此（nil 安全）
+	isReviewer bool   // 当前任务是否来自评审员链：评审子任务的 DONE 永不下发给客户端
 }
 
 func (a *busListenerAdapter) OnEvent(e agentsvc.AgentEvent) {
 	if e.Name == agentsvc.DONE {
-		// DONE 不下发，改按来源 hold：用户主任务累加计数，评审员修订子任务直接丢弃（不予下发）。
+		// DONE 不下发，改按来源 hold：用户主任务暂存整帧载荷，评审员修订子任务直接丢弃（不予下发）。
 		// 由 postDrain 末次 flush 统一下发用户主任务 DONE，确保整段 agent loop（含评审）结束前前端不 idle。
 		// 同时标记本任务已 finalized：其产出帧（delta/tool）已在缓冲里，重连重放时应跳过，避免与历史帧重复（P1-1 修 R-1）。
 		if a.taskID != "" {
 			a.bus.MarkTaskFinalized(a.workerID, a.sid, a.taskID)
 		}
 		*a.done = true
-		if !a.isReviewer && a.userDoneCount != nil {
-			*a.userDoneCount++
+		if !a.isReviewer {
+			a.ib.holdDone(normalizeDoneFrame(e.Data, a.sid, a.taskID))
 		}
 		return
 	}
@@ -531,18 +587,18 @@ func (a *busListenerAdapter) Cancelled() bool {
 }
 
 // busListener 构造「出站总线监听」：取消信号只认显式「停止」——SSE 断开不再算取消，刷新页面不会杀任务。
-// isReviewer / userDoneCount 用于把当前 runOne 的 DONE 延迟到评审链最终完成后统一 flush。
+// isReviewer / ib 用于把当前 runOne 的 DONE 帧延迟到评审链最终完成后统一 flush。
 // taskID 用于给本任务的产出帧打标，供重连重放按任务对齐去重（P1-1）。
-func (m *ChatSessionManager) busListener(workerID, sid string, done *bool, isReviewer bool, userDoneCount *int, taskID string) agentsvc.AgentListener {
+func (m *ChatSessionManager) busListener(workerID, sid string, done *bool, isReviewer bool, ib *inbox, taskID string) agentsvc.AgentListener {
 	return &busListenerAdapter{
-		bus:           m.bus,
-		cancels:       m.owner.Cancels(),
-		workerID:      workerID,
-		sid:           sid,
-		taskID:        taskID,
-		done:          done,
-		isReviewer:    isReviewer,
-		userDoneCount: userDoneCount,
+		bus:        m.bus,
+		cancels:    m.owner.Cancels(),
+		workerID:   workerID,
+		sid:        sid,
+		taskID:     taskID,
+		done:       done,
+		isReviewer: isReviewer,
+		ib:         ib,
 	}
 }
 

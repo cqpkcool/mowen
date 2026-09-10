@@ -11,9 +11,9 @@ import (
 	"github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/dao"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
-	msvc "github.com/mowen/mowen-go/src/internal/memory/services"
-	"github.com/mowen/mowen-go/src/internal/memory"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
+	"github.com/mowen/mowen-go/src/internal/memory"
+	msvc "github.com/mowen/mowen-go/src/internal/memory/services"
 )
 
 // stubAgent 不调 LLM、立即回显并正常收尾的 Agent 实现（仅用于本调度层测试）。
@@ -35,11 +35,11 @@ func (stubAgent) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agen
 	}()))
 	l.OnEvent(agentsvc.NewAgentEvent(agentsvc.DONE, jsonx.NewObject()))
 	return &agentsvc.ChatResult{
-		Success:      true,
+		Success:       true,
 		ExitCondition: agentsvc.EXIT_STOP,
-		SessionID:    req.SessionID(),
-		Content:      "echo: " + req.UserText,
-		Rounds:       1,
+		SessionID:     req.SessionID(),
+		Content:       "echo: " + req.UserText,
+		Rounds:        1,
 	}
 }
 
@@ -56,12 +56,12 @@ func (o *fakeOwner) AppendUserMessage(sessionID, text string, images []model.Ima
 	return o.mem.AppendUser(sessionID, text, images, attachments)
 }
 func (o *fakeOwner) SetMessageSource(id, source, sourceName string) {}
-func (o *fakeOwner) Agent() agentsvc.Agent               { return o.agent }
+func (o *fakeOwner) Agent() agentsvc.Agent                          { return o.agent }
 func (o *fakeOwner) RunChat(workerID, sessionID string, req *agentsvc.AgentRequest, listener agentsvc.AgentListener) *agentsvc.ChatResult {
 	return o.agent.Run(req, listener)
 }
-func (o *fakeOwner) Cancels() *CancelRegistry            { return o.cancels }
-func (o *fakeOwner) Tasks() daosvc.ITaskDao              { return o.tasks }
+func (o *fakeOwner) Cancels() *CancelRegistry { return o.cancels }
+func (o *fakeOwner) Tasks() daosvc.ITaskDao   { return o.tasks }
 func (o *fakeOwner) RequestFromTask(t *daosvc.TaskRow) *agentsvc.AgentRequest {
 	return &agentsvc.AgentRequest{
 		Worker:   &daosvc.Worker{ID: t.WorkerID},
@@ -70,9 +70,9 @@ func (o *fakeOwner) RequestFromTask(t *daosvc.TaskRow) *agentsvc.AgentRequest {
 		Mode:     t.Mode,
 	}
 }
-func (o *fakeOwner) Config() config.ConfigService              { return o.cfg }
+func (o *fakeOwner) Config() config.ConfigService                { return o.cfg }
 func (o *fakeOwner) EffectiveConfig(string) config.ConfigService { return o.cfg }
-func (o *fakeOwner) Memory() msvc.MemoryStore                   { return o.mem }
+func (o *fakeOwner) Memory() msvc.MemoryStore                    { return o.mem }
 
 func contains(ss []string, s string) bool {
 	for _, v := range ss {
@@ -125,7 +125,7 @@ func TestChatSessionManager_Smoke(t *testing.T) {
 	w := &daosvc.Worker{ID: "w1", Name: "w", SystemPrompt: "x", WorkingDir: t.TempDir()}
 	req := &agentsvc.AgentRequest{Worker: w, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "hi", Mode: "agent"}
 
-	code := mgr.Submit(w, req)
+	code, _ := mgr.Submit(w, req)
 	if code != SubmitOK {
 		t.Fatalf("Submit 应返回 SubmitOK，实际 %d", code)
 	}
@@ -162,8 +162,9 @@ func TestChatSessionManager_Smoke(t *testing.T) {
 }
 
 // TestChatSessionManager_ReplaceActiveResend 验证：同 (worker,session) 重发（文本命中在飞/排队任务）
-// 走幂等替换而非追加——旧任务被删、新任务唯一消费，且只下发一条 user_msg 帧（无重复渲染、history 无重复）。
-func TestChatSessionManager_ReplaceActiveResend(t *testing.T) {
+// TestChatSessionManager_BusyResendQueues 验证「worker 忙/已排队时再次提交同文本」语义：
+// 应被接纳并追加进待处理队列（每条提交成为独立任务），而非替换（旧任务被删）、而非拒绝（409 DUPLICATE）。
+func TestChatSessionManager_BusyResendQueues(t *testing.T) {
 	owner, f, closeFn := newTestOwner(t)
 	defer closeFn()
 	if _, err := f.Sessions.Ensure("s1", "w1", "t", "assistant"); err != nil {
@@ -175,7 +176,7 @@ func TestChatSessionManager_ReplaceActiveResend(t *testing.T) {
 
 	w := &daosvc.Worker{ID: "w1", Name: "w", SystemPrompt: "x", WorkingDir: t.TempDir()}
 
-	// 预置一条「在飞/排队」任务（模拟前端卡顿已提交的重复项），status=pending
+	// 预置一条 pending 任务（模拟 worker 正忙/已排队），status=pending
 	oldID := f.Tasks.Insert("w1", "s1", "hello", "[]", "agent")
 
 	var mu sync.Mutex
@@ -189,38 +190,37 @@ func TestChatSessionManager_ReplaceActiveResend(t *testing.T) {
 	})
 	defer unsub()
 
-	// 重发同文本 → 应触发 replace 路径（而非 409 DUPLICATE，也非追加成两条任务）。
-	// 返回码为 SubmitReplaced（而非 SubmitOK）：让调用方能区分"真排队"与"瞬时替换"，
-	// 不发误导性的"任务正在执行"notice（否则用户会反复重试 + notice 气泡堆积渲染）。
-	code := mgr.Submit(w, &agentsvc.AgentRequest{Worker: w, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "hello", Mode: "agent"})
-	if code != SubmitReplaced {
-		t.Fatalf("重发应走替换并返回 SubmitReplaced，实际 %d", code)
+	// 在忙/已排队时重发同文本 → 应被接纳并追加进队（SubmitOK），而非替换、而非拒绝。
+	code, _ := mgr.Submit(w, &agentsvc.AgentRequest{Worker: w, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "hello", Mode: "agent"})
+	if code != SubmitOK {
+		t.Fatalf("busy/排队时重发应被接纳并追加进队（SubmitOK），实际 %d", code)
 	}
 
-	// 等待新任务完成
+	// 等待两条任务都完成
 	deadline := time.Now().Add(3 * time.Second)
 	ok := false
 	for time.Now().Before(deadline) {
 		tasks := f.Tasks.ListBySession("w1", "s1")
-		if len(tasks) == 1 && tasks[0].Status == daosvc.TaskDone {
+		done := 0
+		for _, tk := range tasks {
+			if tk.Status == daosvc.TaskDone {
+				done++
+			}
+		}
+		if len(tasks) == 2 && done == 2 {
 			ok = true
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	if !ok {
-		t.Fatalf("替换后应有且仅有一条 done 任务；tasks=%v", f.Tasks.ListBySession("w1", "s1"))
+		t.Fatalf("排队后应恰好有 2 条 done 任务；tasks=%v", f.Tasks.ListBySession("w1", "s1"))
 	}
-	// 旧任务必须被删除（不可残留导致 history 重复）
-	for _, tk := range f.Tasks.ListBySession("w1", "s1") {
-		if tk.ID == oldID {
-			t.Fatalf("旧任务未被删除：%s", oldID)
-		}
-	}
+	_ = oldID
 	mu.Lock()
 	defer mu.Unlock()
-	if userMsgs != 1 {
-		t.Fatalf("应只下发一条 user_msg 帧（无重复渲染），实际 %d", userMsgs)
+	if userMsgs != 2 {
+		t.Fatalf("应下发 2 条 user_msg 帧（每条提交各一条，无替换/去重），实际 %d", userMsgs)
 	}
 }
 
@@ -237,13 +237,13 @@ func TestChatSessionManager_QueueFullAndDup(t *testing.T) {
 	w := &daosvc.Worker{ID: "w1", Name: "w", SystemPrompt: "x", WorkingDir: t.TempDir()}
 
 	// 第一次提交应 OK
-	if code := mgr.Submit(w, &agentsvc.AgentRequest{Worker: w, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "dup", Mode: "agent"}); code != SubmitOK {
+	if code, _ := mgr.Submit(w, &agentsvc.AgentRequest{Worker: w, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "dup", Mode: "agent"}); code != SubmitOK {
 		t.Fatalf("首次提交应 OK，实际 %d", code)
 	}
-	// 在 drain 处理完之前（Stub 极快，这里仅验证去重逻辑存在）：同内容再次提交应判重复或仍被接纳（取决于时序）。
+	// 在 drain 处理完之前（Stub 极快，这里仅验证接纳逻辑）：同内容再次提交应被接纳（追加进队）。
 	// 至少保证 Submit 不 panic 且返回合法码。
-	code := mgr.Submit(w, &agentsvc.AgentRequest{Worker: w, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "dup", Mode: "agent"})
-	if code != SubmitOK && code != SubmitDuplicate && code != SubmitFull && code != SubmitReplaced {
+	code, _ := mgr.Submit(w, &agentsvc.AgentRequest{Worker: w, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "dup", Mode: "agent"})
+	if code != SubmitOK && code != SubmitFull {
 		t.Fatalf("提交返回非法码 %d", code)
 	}
 }
@@ -279,7 +279,7 @@ func TestChatSessionManager_FailedTaskNotDone(t *testing.T) {
 	mgr.ResumeAll()
 
 	w := &daosvc.Worker{ID: "w1", Name: "w", SystemPrompt: "x", WorkingDir: t.TempDir()}
-	code := mgr.Submit(w, &agentsvc.AgentRequest{Worker: w, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "hi", Mode: "agent"})
+	code, _ := mgr.Submit(w, &agentsvc.AgentRequest{Worker: w, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "hi", Mode: "agent"})
 	if code != SubmitOK {
 		t.Fatalf("Submit 应返回 SubmitOK，实际 %d", code)
 	}

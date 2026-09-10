@@ -2743,7 +2743,16 @@
         });
         if (fileChips.children.length > 0) bubble.appendChild(fileChips);
       }
-      bubble.innerHTML += md(body0);
+      if (role === 'user' && !isReviewerMsg) {
+        // 用户自己发的消息：原样显示「我发的数据」——不过 md() 渲染。
+        // 否则 # 标题 / *强调* / `代码` 等会被 markdown 解析器改写成样式，用户会误以为
+        // 内容被改、不是自己发的原文（需求：「应该渲染成我发的数据」）。
+        // createTextNode 天然防 XSS；多行文本由 .bubble 的 white-space:pre-wrap 保留换行。
+        bubble.style.whiteSpace = 'pre-wrap';
+        bubble.appendChild(document.createTextNode(body0));
+      } else {
+        bubble.innerHTML += md(body0);
+      }
       // 用户消息：气泡下方右侧显示时间戳 + 复制/编辑图标
       if (role === 'user') {
         var meta = el('div', 'msg-meta');
@@ -3944,7 +3953,11 @@
   function onHistory(data) {
     if (data && data.history && data.history.length > 0) {
       var body = $('#chatBody');
-      var domCount = body ? body.children.length : 0;
+      // 只统计「消息级」直接子节点：.round-sep（轮次分隔）在 history 里没有对应条目，
+      // 计入会让 domCount 虚高 → 权威 history 被误判为「不比 DOM 更完整」而整帧跳过 → 本轮新消息永久丢失。
+      // 消息级节点共三类：.tmsg（用户/助手/评审/提示/错误气泡）、.toolcard（流式中的工具卡）、
+      // .tool-inline（history 里 role=tool 的行）。嵌套的 .tool-inline（推理折叠行/提示详情）不计，故用子选择器。
+      var domCount = document.querySelectorAll('#chatBody > .tmsg, #chatBody > .toolcard, #chatBody > .tool-inline').length;
       if (domCount > 0 && data.history.length <= domCount) {
         console.log('[mowen] onHistory: 跳过（DOM已有', domCount, '条 ≥ SSE history', data.history.length, '条，防止截断覆盖）');
         return;
@@ -4002,9 +4015,10 @@
     // 新逻辑：loadHistory 已在 resumeStream 之前完成，DOM 必定已有 DB 历史。
     // reset 帧仅设置状态标志，由后续 history 帧触发 renderHistory 原子替换（无缝）。
     // 若 history 帧永远不到达（极端异常），DOM 保留 loadHistory 的数据，用户至少能看到历史。
-    if (wasResuming) {
-      S._pendingSubmit = null;     // 续连：服务端 history 是权威来源，丢弃本地暂存
-    }
+    // 注意：续连时【不再】清空 S._pendingSubmit —— 本地乐观渲染的用户消息（空闲时 send 路径）
+    // 需要它作为「renderHistory 清空 DOM 后」的恢复锚点。切换会话的清理由 resetChatState 负责，
+    // 跨会话泄漏由 maybeRestorePendingSubmit 的 sessionId 校验拦截，此处多此一举只会让刚提交的
+    // 用户消息在 history 重建时永久丢失（表现为「清了渲染框却没渲染我发的数据」）。
     S.live = null;
     pendingToolCards = {};
     // 续连且确有任务在跑：自动拉起「消息队列」面板（含内嵌正在执行），恢复脉冲动画
@@ -4049,7 +4063,7 @@
     if (ev === 'tool_end') { toolEnd(data); return; }
     if (ev === 'round') { roundSep(data); return; }
     if (ev === 'error') { appendError(data.message || data.text || '对话出错'); return; }
-    if (ev === 'notice') { appendNotice(data.text || '', data.detail || ''); return; }
+    if (ev === 'notice') { appendNotice(data, data.text || '', data.detail || ''); return; }
     // 护栏检测通知：文本空转 / 工具停滞 —— 渲染为带样式的系统告警气泡（不再只写后端日志）
     if (ev === 'text_loop_warning') { appendGuard('warn', data.message || '文本空转预警'); return; }
     if (ev === 'text_loop_abort') { appendGuard('abort', data.message || '文本空转已终止'); return; }
@@ -4367,8 +4381,15 @@
     scheduleRtRefresh();   // 自动刷新右侧逐轮追踪面板
   }
 
-  function appendNotice(text, detail) {
+  // 系统提示气泡。data 为原始 notice 帧：noticeId 用于重连重放去重，keepLive 用于保住正在流式输出的 live 气泡落点。
+  function appendNotice(data, text, detail) {
+    var nd = data || {};
+    // 去重：后端给排队提示打了 noticeId（queued:<taskId>）。同一帧在 SSE 断线重连时会被重放，
+    // 无去重则消息流里会堆出多条一模一样的提示气泡。
+    var nid = nd.noticeId || '';
+    if (nid && document.querySelector('#chatBody > [data-notice-id="' + nid + '"]')) return;
     var wrap = el('div', 'tmsg notice');
+    if (nid) wrap.setAttribute('data-notice-id', nid);
     var b = el('div', 'bubble');
     if (detail) {
       // 紧凑行内可展开（tool-inline-row 风格）：左侧警告图标 + 摘要文本 + 右侧 > 箭头
@@ -4384,7 +4405,9 @@
     }
     wrap.appendChild(b);
     $('#chatBody').appendChild(wrap);
-    S.live = null;
+    // keepLive：提示帧只是旁路确认，不是流的分隔点。无条件清空 S.live 会让下一条 delta 经
+    // ensureLive() 新建气泡——表现为「一条回复被这条提示劈成两半」。
+    if (!nd.keepLive) S.live = null;
     ChatScroll.scroll();  // 系统提示：智能滚动
   }
 
@@ -4905,6 +4928,15 @@
       var effectiveStatus = (t.reviewCycleStatus === 'reviewing' || t.reviewCycleStatus === 'revising') ? t.reviewCycleStatus : t.status;
       var scls = statusCls[effectiveStatus] || 'queue';
       var statusTag = el('span', 'mrole ' + scls, statusMap[effectiveStatus] || effectiveStatus);
+      // 失败徽章可点击：展开/收起失败详情面板（数据由 session-tasks 接口的 errorMsg 字段携带）。
+      if (t.status === 'failed') {
+        statusTag.classList.add('fail-clickable');
+        statusTag.title = '点击查看失败详情';
+        statusTag.addEventListener('click', function (e) {
+          e.stopPropagation();
+          toggleTaskError(t, li, statusTag);
+        });
+      }
       var text = t.userText || '';
       var preview = text.length > 50 ? text.slice(0, 50) + '\u2026' : text;
       top.appendChild(el('span', 'mpreview', preview || '\uff08\u7a7a\u6d88\u606f\uff09'));
@@ -4958,6 +4990,40 @@
       li.title = text || '\uff08\u7a7a\u6d88\u606f\uff09';
       ul.appendChild(li);
     });
+  }
+
+  /** 点「失败」徽章：展开/收起该任务的失败详情面板。
+   *  数据来源：session-tasks（REST + SSE 推送均附带）里 failed 任务的 errorMsg 字段，
+   *  由后端从 agentloop_runs 最新一条 run 的 error_msg 提取（截断至 4000 字符）。 */
+  function toggleTaskError(t, rowEl, badgeEl) {
+    var next = rowEl.nextElementSibling;
+    if (next && next.classList && next.classList.contains('task-error-panel')) {
+      next.remove();
+      badgeEl.classList.remove('active');
+      return;
+    }
+    // 先收起其它已展开的失败详情（同列表同时只留一个，避免视觉噪音）
+    var panels = $('#sessionTaskList').querySelectorAll('.task-error-panel');
+    Array.prototype.forEach.call(panels, function (p) { p.remove(); });
+    $('#sessionTaskList').querySelectorAll('.fail-clickable.active').forEach(function (b) { b.classList.remove('active'); });
+    var panel = el('div', 'task-error-panel');
+    var head = el('div', 'tep-head');
+    head.appendChild(el('span', 'tep-title', '失败详情' + (t.failEndedAt ? ' · ' + fmtTime(t.failEndedAt) : (t.finishedAt ? ' · ' + fmtTime(t.finishedAt) : ''))));
+    var closeBtn = el('button', 'pdel-btn tep-close', '\u00D7');
+    closeBtn.title = '收起';
+    closeBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      panel.remove();
+      badgeEl.classList.remove('active');
+    });
+    head.appendChild(closeBtn);
+    panel.appendChild(head);
+    var msg = t.errorMsg && String(t.errorMsg).trim()
+      ? String(t.errorMsg).trim()
+      : '无错误记录（任务未进入 agent loop 即失败，或运行审计记录已被清理）';
+    panel.appendChild(el('pre', 'tep-body', msg));
+    rowEl.parentNode.insertBefore(panel, rowEl.nextSibling);
+    badgeEl.classList.add('active');
   }
 
   /** 删除单条会话任务（含关联 messages / chat_log），带确认框。 */

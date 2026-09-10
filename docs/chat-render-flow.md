@@ -3,7 +3,7 @@
 > **文档定位**：从「用户在输入框敲下回车」到「聊天区出现最后一个字」，完整拆解 mowen-go-v 的 chat 渲染链路。覆盖 HTTP 路由、任务调度、Agent 执行、事件总线、SSE 编码、前端分帧、DOM 渲染、断线重连、持久化对账十个阶段。
 >
 > **代码基线**：`D:\dev\gencode\workspace\agent\grok\mowen-go-v`（Go 1.23 + go:embed + SQLite + 零依赖原生前端）  
-> **生成时间**：2026-09-10  
+> **生成时间**：2026-09-11  
 > **核心源文件**：
 >
 > | 文件                                          | 规模               | 角色                         |
@@ -103,13 +103,13 @@ sequenceDiagram
     RC->>DB: AppendAssistant / AppendTool（边跑边落库）
     RC->>BUS: OnEvent(DONE) → hold（标记 finalized，不下发）
     SM->>SM: runReviewChain（评审链，可选）
-    SM->>BUS: EndProducing
-    SM->>BUS: Publish(DONE) 唯一一次
+    SM->>BUS: Publish(DONE) 唯一一次（末次 flush :363 → flushHeldDone :380）
+    SM->>BUS: EndProducing（:365，必须在 flush 之后）
     CH-->>FE: event: done {..., history:[...]}
     FE->>FE: onDone → finishLive → renderHistory(history) 权威对账
 ```
 
-**关键时序约束**：消费者连接必须在生产者**提交成功之后**建立（`submitStreaming()` `app.js:3498`，注释在 `app.js:3503`）。早期实现先建消费连接再提交，导致消费端查询时任务尚未启动、服务端返回非 SSE，消费端关闭，长任务无实时渲染。这是一个**已经踩过并修复的坑**。
+**关键时序约束**：消费者连接必须在生产者**提交成功之后**建立（`submitStreaming()` `app.js:3507`，注释在 `app.js:3512`）。早期实现先建消费连接再提交，导致消费端查询时任务尚未启动、服务端返回非 SSE，消费端关闭，长任务无实时渲染。这是一个**已经踩过并修复的坑**。
 
 ---
 
@@ -120,13 +120,13 @@ sequenceDiagram
 
 | 文件                                     | 关键符号                                                                                                                                | 职责                                         |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| `web/handler/chat_handler.go`          | `chatStream` (`:75`)、`produceStream` (`:150`)、`consumeStream` (`:87`)、`emit` (`:176`)、`awaitTailEnd` (`:123`)                       | SSE 端点；生产/消费分支；事件→帧编码；保活与退出条件              |
-| `web/services/sse.go`                  | `OpenSse` (`:28`)、`Send` (`:54`)、`Comment` (`:72`)                                                                                  | SSE 头部、帧写入、flush、broken 标记                 |
-| `chat/chat_session_manager.go`         | `Submit` (`:162`)、`dispatch` (`:194`)、`drain` (`:216`)、`runOne` (`:363`)、`busListenerAdapter` (`:484`)、`postDrain` (`:261`)         | 任务调度、并发控制、评审链、DONE 收口                      |
+| `web/handler/chat_handler.go`          | `chatStream` (`:75`)、`produceStream` (`:150`)、`consumeStream` (`:87`)、`emit` (`:187`)、`awaitTailEnd` (`:123`)                       | SSE 端点；生产/消费分支；事件→帧编码；保活与退出条件              |
+| `web/services/sse.go`                  | `OpenSse` (`:28`)、`Send` (`:54`)、`Comment` (`:73`)                                                                                  | SSE 头部、帧写入、flush、broken 标记                 |
+| `chat/chat_session_manager.go`         | `Submit` (`:188`)、`dispatch` (`:220`)、`drain` (`:244`)、`runOne` (`:422`)、`busListenerAdapter` (`:553`)、`postDrain` (`:273`)         | 任务调度、并发控制、评审链、DONE 收口                      |
 | `chat/session_output_bus.go`           | `Publish` (`:186`)、`SubscribeAndReplayFrom` (`:256`)、`StartProducing`/`EndProducing`、`MarkTaskFinalized` (`:284`)                   | 按 `(worker,session)` 隔离的发布订阅 + 环形缓冲 + 重放去重 |
 | `chat/cancel_registry.go`              | `MarkRunning`/`Cancel`/`Cancelled`                                                                                                  | 停止信号登记（worker / session 两维度）               |
-| `web/handler/worker_handler.go`        | `RunChat` (`:147`)                                                                                                                  | **聊天主链路唯一分发点**：loop 引擎 or 内置 agent         |
-| `agent/impl/default_agent.go`          | `Run` (`:68`)、`runAgentLoop` (`:225`)、`runRound` (`:330`)、`processResponse` (`:388`)、`handleToolCalls` (`:474`)、`execTool` (`:809`) | 内置多轮主循环、护栏检测、事件产出                          |
+| `web/handler/worker_handler.go`        | `RunChat` (`:182`)                                                                                                                  | **聊天主链路唯一分发点**：loop 引擎 or 内置 agent         |
+| `agent/impl/default_agent.go`          | `Run` (`:68`)、`runAgentLoop` (`:227`)、`runRound` (`:332`)、`processResponse` (`:390`)、`handleToolCalls` (`:476`)、`execTool` (`:812`) | 内置多轮主循环、护栏检测、事件产出                          |
 | `agent/services/agent_event.go`        | 事件名常量 (`:47-82`)、`AgentEvent{Name, TaskID, Data}`                                                                                   | 事件契约定义                                     |
 | `web/handler/status_stream_handler.go` | `stream`、`pushDataEvent` (`:130`)                                                                                                   | **独立**的全局状态 SSE（非聊天流）                      |
 
@@ -135,23 +135,23 @@ sequenceDiagram
 
 | 函数                       | 行号          | 职责                                                             |
 | ------------------------ | ----------- | -------------------------------------------------------------- |
-| `send()`                 | 3296        | 入口：校验、清空输入、本地渲染用户气泡、构造 payload                                 |
-| `submitSync()`           | 3437        | 非流式提交（`POST /chat`，一次性返回 history）                              |
-| `submitStreaming()`      | 3470        | 流式提交：先 POST 触发任务，再 `ensureTail()` 订阅                           |
+| `send()`                 | 3320        | 入口：校验、清空输入、本地渲染用户气泡、构造 payload                                 |
+| `submitSync()`           | 3474        | 非流式提交（`POST /chat`，一次性返回 history）                              |
+| `submitStreaming()`      | 3507        | 流式提交：先 POST 触发任务，再 `ensureTail()` 订阅                           |
 | `openTail()`             | 2454        | 建立消费流：`fetch + Accept: text/event-stream`，取 `body.getReader()` |
-| `pump(reader)`           | 3799        | 流式读取 + `TextDecoder(stream:true)` + 按 `\n\n` 分帧                |
-| `handleFrame(frame)`     | 3824        | 解析 `event:` / `data:` 行，JSON.parse，容错后 dispatch                |
-| `dispatch(name, data)`   | 3897        | 一级路由（8 个 case）                                                 |
-| `onEventFrame(data)`     | 4018        | 二级路由（`data.event`，15 个分支）                                      |
-| `newLive()`              | 3844        | 创建流式气泡容器（含推理折叠行 + bubble）                                      |
-| `onDelta()`              | 3935        | 正文增量：累加 + 快路径/慢路径渲染                                            |
-| `onReasoning()`          | 3950        | 推理增量 + 折叠行摘要更新                                                 |
+| `pump(reader)`           | 3836        | 流式读取 + `TextDecoder(stream:true)` + 按 `\n\n` 分帧                |
+| `handleFrame(frame)`     | 3861        | 解析 `event:` / `data:` 行，JSON.parse，容错后 dispatch                |
+| `dispatch(name, data)`   | 3934        | 一级路由（8 个 case）                                                 |
+| `onEventFrame(data)`     | 4060        | 二级路由（`data.event`，15 个分支）                                      |
+| `newLive()`              | 3881        | 创建流式气泡容器（含推理折叠行 + bubble）                                      |
+| `onDelta()`              | 3976        | 正文增量：累加 + 快路径/慢路径渲染                                            |
+| `onReasoning()`          | 3991        | 推理增量 + 折叠行摘要更新                                                 |
 | `renderMessage(m)`       | 2658        | 历史/落库消息统一构造器                                                   |
 | `renderHistory(list)`    | 2612        | DocumentFragment 离屏构建 → 一次性替换 `#chatBody`                      |
-| `finishLive(d)`          | 4389        | DONE 收口：history 重渲染 + 错误重建 + 清理 live                           |
-| `md(text)` / `inline(s)` | 3010 / 3119 | 自研 Markdown 解析器                                                |
+| `finishLive(d)`          | 4455        | DONE 收口：history 重渲染 + 错误重建 + 清理 live                           |
+| `md(text)` / `inline(s)` | 3019 / 3128 | 自研 Markdown 解析器                                                |
 | `esc(s)`                 | 45          | XSS 转义（仅 `& < >`）                                              |
-| `ChatScroll`             | 3177        | 用户锁定式自动滚动                                                      |
+| `ChatScroll`             | 3186        | 用户锁定式自动滚动                                                      |
 | `startTailWatchdog()`    | 2272        | 5s 轮询，20s 无分块判定假死 → 自动重连                                       |
 | `tryAutoReconnect()`     | 2288        | 断流重试（上限 5 次）                                                   |
 | `ensureStatusStream()`   | 2315        | **状态流** EventSource（与内容流独立）                                    |
@@ -161,7 +161,7 @@ sequenceDiagram
 ## 4. 阶段一 · 发送：从输入框到入队
 
 
-### 4.1 前端 `send()` — `app.js:3311`
+### 4.1 前端 `send()` — `app.js:3320`
 
 **渲染时机分流（2026-09-10 新增）**：不再无条件本地渲染用户气泡，先判断当前是否空闲。
 
@@ -179,7 +179,7 @@ if (atts.length) { payload.attachments = ...; payload.images = ...; }
 if (!streamPref) submitSync(payload); else submitStreaming(payload);
 ```
 
-`isChatIdle()`（`app.js:3289`）以 `#chatStatus` 为准（class 含 `idle` 或文本为「空闲」），DOM 缺失时回退 `!S.busy` —— 两者同源（chatStatus 由 `setChatEnabled` 依 `S.busy` 派生）。
+`isChatIdle()`（`app.js:3298`）以 `#chatStatus` 为准（class 含 `idle` 或文本为「空闲」），DOM 缺失时回退 `!S.busy` —— 两者同源（chatStatus 由 `setChatEnabled` 依 `S.busy` 派生）。
 
 | 场景 | 本地渲染？ | 用户气泡何时出现 |
 |---|---|---|
@@ -191,7 +191,7 @@ if (!streamPref) submitSync(payload); else submitStreaming(payload);
 
 其余要点：
 
-1. **乐观渲染（空闲路径）**：用户气泡在请求发出前就进 DOM（`renderUserMessageLocal` `app.js:3299`），不等服务端回包。后续服务端下发的 `user_msg` 帧按内容 + taskId 去重，不会重复。
+1. **乐观渲染（空闲路径）**：用户气泡在请求发出前就进 DOM（`renderUserMessageLocal` `app.js:3308`），不等服务端回包。后续服务端下发的 `user_msg` 帧按内容 + taskId 去重，不会重复。
 2. **附件双通道**：图片 → `payload.images`（走视觉模型多模态）；其它文件 → `payload.attachments`（文本类带 `content`，由后端注入用户正文）。
 3. **流式偏好分流**：`getWorkerStreamPref(workerId)`（`app.js:27`）按 worker 决定同步/流式。同步路径 `submitSync` 一次 HTTP 拿全量 `history`；流式路径走 SSE。
 
@@ -204,7 +204,7 @@ if (!streamPref) submitSync(payload); else submitStreaming(payload);
 btn.classList.toggle('stop-mode', stopMode);   // stopMode = S.busy && !hasText
 ```
 
-点击处理（`app.js:6018`）：`S.busy && 无文本` → `stopChat()`（红=停止）；否则 → `send()`（绿=发送）。
+点击处理（`app.js:6084`）：`S.busy && 无文本` → `stopChat()`（红=停止）；否则 → `send()`（绿=发送）。
 
 ### 4.3 后端 `produceStream` — `chat_handler.go:150`
 
@@ -213,18 +213,31 @@ func (h *ChatHandler) produceStream(c *services.Ctx, w *daosvc.Worker) {
     req := h.owner.buildRequest(c, w, true)
     runSid := req.SessionID()
     busyAtSubmit := h.owner.bus.IsProducing(w.ID, runSid)
-    result := h.owner.dispatcher.Submit(w, req)
+    result, taskID := h.owner.dispatcher.Submit(w, req)   // :154 返回 (队列状态, 新任务id)
     if result == chat.SubmitFull {
         c.Fail(409, "QUEUE_FULL", "会话排队过多，请稍后再发"); return
     }
     if busyAtSubmit {   // 排队语义：下发提示，不取消在飞流
         notice := jsonx.NewObject()
-        notice.Put("text", "已收到你的信息，当前有任务正在执行，结束后会立即处理你的提交。")
-        h.owner.bus.Publish(w.ID, runSid, agentsvc.NewAgentEvent(agentsvc.NOTICE, notice))
+        notice.Put("text", "已收到你的信息，当前有任务正在执行，结束后会立即处理你的提交。")  // :164
+        notice.Put("noticeId", "queued:"+taskID)  // :166 客户端按 data-notice-id 去重
+        notice.Put("taskId", taskID)               // :170
+        notice.Put("keepLive", true)               // :172 非终态帧：客户端不得清空 S.live
+        ev := agentsvc.NewAgentEvent(agentsvc.NOTICE, notice)
+        ev.TaskID = taskID                          // :174 finalize 后不再重放
+        h.owner.bus.Publish(w.ID, runSid, ev)       // :175
     }
-    c.Ok(jsonx.NewObject().Put("queued",true).Put("sessionId",runSid)...)
+    data := jsonx.NewObject()
+    data.Put("queued", true)
+    data.Put("sessionId", runSid)
+    data.Put("taskId", taskID)
+    data.Put("pending", h.owner.dispatcher.PendingCount(w.ID, runSid))
+    data.Put("busy", busyAtSubmit)
+    c.Ok(data)                                      // :183
 }
 ```
+
+**排队 `notice` 帧为什么必须带 `taskId` + `noticeId`**：`SubscribeAndReplayFrom`（`session_output_bus.go:256`）只跳过 `e.TaskID != "" && finalized[e.TaskID]` 的事件。若排队 notice 不带 `TaskID`，每次刷新/重连都会被**无条件重放**；而旧版 `appendNotice` 收到 notice 会清空 `S.live`，于是正在流式输出的答案失去落点，被后续 `delta` 另起一个新气泡——**一条回复被切成两半**。现在后端显式打 `TaskID`（`:174`），finalize 后不再重放；前端再按 `noticeId` 去重（`app.js:4389`）并用 `keepLive`（`:4410`）保住 `S.live`。
 
 **生产/消费分支判定**在 `chatStream`（`chat_handler.go:75`）：
 
@@ -243,25 +256,25 @@ if isBlank(text) { h.consumeStream(c, w) } else { h.produceStream(c, w) }
 
 | 环节                   | 行为                                                                                                                       |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `Submit` (`:162`)    | 查 `QueueMaxPerSession` 超限 → 返回 `SubmitFull`（前端收 409 `QUEUE_FULL`）；否则 `Tasks().Insert` 落库（`status=pending`）并触发 `dispatch` |
-| `dispatch` (`:194`)  | 经 `sem chan struct{}`（容量 `max(4, NumCPU)`）限并发                                                                            |
-| `drain` (`:216`)     | 开 `StartProducing` 窗口 → 循环 `ClaimOldest`（`status: pending→running`）→ `runOne`                                            |
-| `runOne` (`:363`)    | 注入 `busListenerAdapter`、落库用户消息、调 `RunChat`、收尾改状态、跑评审链                                                                    |
-| `postDrain` (`:261`) | 串行跑评审链，统一 flush 唯一一次 DONE                                                                                                |
+| `Submit` (`:188`)    | 查 `QueueMaxPerSession` 超限 → 返回 `SubmitFull`（前端收 409 `QUEUE_FULL`）；否则 `Tasks().Insert` 落库（`status=pending`）并触发 `dispatch` |
+| `dispatch` (`:220`)  | 经 `sem chan struct{}`（容量 `max(4, NumCPU)`）限并发                                                                            |
+| `drain` (`:244`)     | 开 `StartProducing` 窗口 → 循环 `ClaimOldest`（`status: pending→running`）→ `runOne`                                            |
+| `runOne` (`:422`)    | 注入 `busListenerAdapter`、落库用户消息、调 `RunChat`、收尾改状态、跑评审链                                                                    |
+| `postDrain` (`:273`) | 串行跑评审链（`runReviewChain` `:289`），末次 flush 唯一一次 DONE（`:363` → `flushHeldDone` `:375/:380`）  |
 
-**为什么"提交即写库"**：注释在 `chat_session_manager.go:31-34` —— tasks 表是单一真相源，重启不丢任务、顺序天然正确，`ResumeAll`（`:682`）可把残留 `running` 重置为 `pending` 续跑。
+**为什么"提交即写库"**：注释在 `chat_session_manager.go:31-34` —— tasks 表是单一真相源，重启不丢任务、顺序天然正确，`ResumeAll`（`:751`）可把残留 `running` 重置为 `pending` 续跑。
 
 **生产窗口（producing）语义**：
 
 - `StartProducing` 后 `Publish` 才会写入缓冲并广播；窗口外 `Publish` 直接丢弃。
-- `EndProducing` 后才 flush DONE。
+- DONE 的 flush 在 `runReviewChain` 末次（`:363`）**先于** `EndProducing`（`:365`）——必须在生产窗口关闭前下发，否则 `Publish` 会被总线丢弃。
 - `IsProducingAny()` 被状态流用于补判 busy。
 
 ---
 
 ## 6. 阶段三 · 执行：Agent 主循环与工具
 
-### 6.1 唯一分发点 `RunChat` — `worker_handler.go:147`
+### 6.1 唯一分发点 `RunChat` — `worker_handler.go:182`
 
 ```go
 func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest,
@@ -288,26 +301,26 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 
 ```
 Run (default_agent.go:68)
- └─ runAgentLoop (:225)      for round <= maxRounds
-     ├─ runRound (:330)      发 ROUND 事件 → 调模型（流式/非流式）
-     ├─ processResponse (:388) 落库 assistant、截断续写、文本空转检测
-     └─ handleToolCalls (:474)
-         └─ execTool (:809)  发 TOOL_START → Invoke → 落库 → 发 TOOL_END
+ └─ runAgentLoop (:227)      for round <= maxRounds
+     ├─ runRound (:332)      发 ROUND 事件 → 调模型（流式/非流式）
+     ├─ processResponse (:390) 落库 assistant、截断续写、文本空转检测
+     └─ handleToolCalls (:476)
+         └─ execTool (:812)  发 TOOL_START → Invoke → 落库 → 发 TOOL_END
 ```
 
-工具执行与事件产出（`execTool` `:809-825`）：
+工具执行与事件产出（`execTool` `:812-830`）：
 
 ```go
-out.OnEvent(Of(TOOL_START, "id", tc.ID, "name", tc.Name, "args", args))   // :812
-r := a.tools.Invoke(tc.Name, args, ctx)                                    // :815
-a.memory.AppendTool(sessionID, tc.ID, tc.Name, forModel)                   // :819 落库
+out.OnEvent(Of(TOOL_START, "id", tc.ID, "name", tc.Name, "args", args))   // :815
+r := a.tools.Invoke(tc.Name, args, ctx)                                    // :818
+a.memory.AppendTool(sessionID, tc.ID, tc.Name, forModel)                   // :822 落库
 out.OnEvent(Of(TOOL_END, "id", tc.ID, "name", tc.Name, "ok", r.Ok,
-    "durationMs", r.DurationMs, "output", clip(r.Output, EventOutputLimit))) // :822
+    "durationMs", r.DurationMs, "output", clip(r.Output, EventOutputLimit))) // :825
 ```
 
-流式内容经 `agentStreamListener`（`:849-877`）把 `OnContent → Delta`、`OnReasoning → Reasoning`、`OnToolCallDelta → tool_delta` 回发。
+流式内容经 `agentStreamListener`（`:857-876`）把 `OnContent → Delta`、`OnReasoning → Reasoning`、`OnToolCallDelta → tool_delta` 回发。
 
-**两条执行路径事件一致**：loop 引擎的 `ModelStep`（`loop_session.go:265`）与 `ToolStep`（`:458`）直接复用 `handleToolCalls`，因此无论走画布还是内置循环，产出的事件序列完全相同——前端无需区分。
+**两条执行路径事件一致**：loop 引擎的 `ModelStep`（`loop_session.go:272`）与 `ToolStep`（`:471`）直接复用 `handleToolCalls`，因此无论走画布还是内置循环，产出的事件序列完全相同——前端无需区分。
 
 ---
 
@@ -318,25 +331,25 @@ out.OnEvent(Of(TOOL_END, "id", tc.ID, "name", tc.Name, "ok", r.Ok,
 
 | 事件名                  | Payload 字段                                                             | 触发时机                                  | 发出位置                                                                       |
 | -------------------- | ---------------------------------------------------------------------- | ------------------------------------- | -------------------------------------------------------------------------- |
-| `delta`              | `text`                                                                 | 流式正文增量                                | `agent_event.go:41`；`agentStreamListener.OnContent` `default_agent.go:860` |
-| `reasoning`          | `text`                                                                 | 思维链增量                                 | `agent_event.go:44`；`OnReasoning` `:866`                                   |
-| `tool_start`         | `id, name, args`                                                       | 工具开始执行                                | `execTool` `:812`                                                          |
-| `tool_end`           | `id, name, ok, durationMs, output`                                     | 工具执行结束                                | `execTool` `:822`                                                          |
-| `tool_delta`         | `index, id, name, arguments`                                           | 工具参数流式增量                              | `OnToolCallDelta` `:871`                                                   |
-| `round`              | `round, max`                                                           | 每轮模型调用开始                              | `runRound` `:345`；`loop_session.ModelStep` `:273`                          |
-| `notice`             | `text, [detail]`                                                       | 系统提示（重试/达上限/排队）                       | `notice()` `:964`；`chat_handler.go:165`                                    |
-| `done`               | `ChatResult` 全字段 + `history`                                           | 一轮对话结束                                | `finalizeResult` `:803`；`chat_session_manager.go:353/402`                  |
-| `error`              | `message`                                                              | 失败（落库 error 气泡）                       | `fail()` `:979`；`runOne` recover `:377`                                    |
-| `user_msg`           | `message{role,content,source,sourceName,images,attachments,createdAt,kind,taskId}` | **任务开始执行时**下发：用户提交 / 评审员反馈 / **忙时排队消息的补渲染** | `chat_session_manager.go:457`；`NotifyTask` `:654` |
-| `stagnation_warning` | `message, tool, streak, round`                                         | 工具连续重复（预警）                            | `handleToolCalls` `:541`                                                   |
-| `stagnation_abort`   | `message, tool, streak`                                                | 工具停滞硬终止                               | `handleToolCalls` `:553`                                                   |
-| `stagnation_paused`  | `message, tool, streak`                                                | 温和暂停该工具，给模型换路机会                       | `handleToolCalls` `:567`                                                   |
-| `text_loop_warning`  | `message, streak, round, model, worker`                                | 纯文本空转预警                               | `processResponse` `:429`                                                   |
-| `text_loop_abort`    | `message, streak`                                                      | 纯文本空转终止                               | `processResponse` `:435`                                                   |
-| `round_ready`        | `traceId, sessionId, round`                                            | 逐轮追踪落库后（刷新追踪面板）                       | `recordRoundTrace` `:1096`                                                 |
-| `review_start`       | `taskId`                                                               | 评审真正开始前（阶段级可见）                        | `review_service.emitReviewStart` `:677`                                    |
-| `review_done`        | `taskId, decision, reviewerName`                                       | 评审结论（approved / exhausted / revising） | `runReviewChain` `:284`；`emitReviewResolved` `:690`                        |
-| `review_error`       | `taskId, decision, reviewerName`                                       | 评审调用失败                                | `runReviewChain` `:286`                                                    |
+| `delta`              | `text`                                                                 | 流式正文增量                                | `agent_event.go:41`；`agentStreamListener.OnContent` `default_agent.go:863` |
+| `reasoning`          | `text`                                                                 | 思维链增量                                 | `agent_event.go:44`；`OnReasoning` `:869`                                   |
+| `tool_start`         | `id, name, args`                                                       | 工具开始执行                                | `execTool` `:815`                                                          |
+| `tool_end`           | `id, name, ok, durationMs, output`                                     | 工具执行结束                                | `execTool` `:825`                                                          |
+| `tool_delta`         | `index, id, name, arguments`                                           | 工具参数流式增量                              | `OnToolCallDelta` `:874`                                                   |
+| `round`              | `round, max`                                                           | 每轮模型调用开始                              | `runRound` `:347`；`loop_session.ModelStep` `:280`                          |
+| `notice`             | `text, [detail]`                                                       | 系统提示（重试/达上限/排队）                       | `notice()` `:967`；`chat_handler.go:162-175`                                    |
+| `done`               | `ChatResult` 全字段 + `history`                                           | 一轮对话结束                                | `finalizeResult` `:806`；`chat_session_manager.go:380/462`                  |
+| `error`              | `message`                                                              | 失败（落库 error 气泡）                       | `fail()` `:982`；`runOne` recover `:436`                                    |
+| `user_msg`           | `message{role,content,source,sourceName,images,attachments,createdAt,kind,taskId}` | **任务开始执行时**下发：用户提交 / 评审员反馈 / **忙时排队消息的补渲染** | `:548`；`NotifyTask` `:723` |
+| `stagnation_warning` | `message, tool, streak, round`                                         | 工具连续重复（预警）                            | `handleToolCalls` `:544`                                                   |
+| `stagnation_abort`   | `message, tool, streak`                                                | 工具停滞硬终止                               | `handleToolCalls` `:556`                                                   |
+| `stagnation_paused`  | `message, tool, streak`                                                | 温和暂停该工具，给模型换路机会                       | `handleToolCalls` `:570`                                                   |
+| `text_loop_warning`  | `message, streak, round, model, worker`                                | 纯文本空转预警                               | `processResponse` `:431`                                                   |
+| `text_loop_abort`    | `message, streak`                                                      | 纯文本空转终止                               | `processResponse` `:437`                                                   |
+| `round_ready`        | `traceId, sessionId, round`                                            | 逐轮追踪落库后（刷新追踪面板）                       | `recordRoundTrace` `:1099`                                                 |
+| `review_start`       | `taskId`                                                               | 评审真正开始前（阶段级可见）                        | `review_service.emitReviewStart` `:671`                                    |
+| `review_done`        | `taskId, decision, reviewerName`                                       | 评审结论（approved / exhausted / revising） | `runReviewChain` `:312/:316`；`emitReviewResolved` `:683`                        |
+| `review_error`       | `taskId, decision, reviewerName`                                       | 评审调用失败                                | `runReviewChain` `:314/:316`                                                    |
 
 ### `done` 帧的 `exitCondition` 终态（`chat_result.go:43-56`）
 
@@ -344,7 +357,7 @@ out.OnEvent(Of(TOOL_END, "id", tc.ID, "name", tc.Name, "ok", r.Ok,
 
 ### 易错点
 
-- **`review_*` 与 `user_msg` 不经 agent adapter**，由评审服务/调度器直接 `bus.Publish`，因此 **`TaskID` 可能为空** —— 重连时会无条件重放（也是设计意图：评审状态必须可见）。
+- **`review_*` 与 `user_msg` 不经 agent adapter**，由评审服务/调度器直接 `bus.Publish`，因此 **`TaskID` 可能为空** —— 重连时会无条件重放（也是设计意图：评审状态必须可见）。**例外**：`produceStream` 的排队 `notice` 已显式打 `TaskID`（`chat_handler.go:174`），其任务 finalize 后不再重放。
 - 用户常以为有 `content` / `tool_call` / `plan` / `task` / `usage` 事件，**实际并不存在**：正文是 `delta`；工具是 `tool_start`/`tool_end`；`plan` 走 `todo_write` 工具的卡片；`task` 不在聊天区渲染（在 dock 的 session-tasks 面板）；`usage` 走独立的上下文用量条刷新。
 
 ---
@@ -375,7 +388,7 @@ type sessionBus struct {                       // :21
 | 背压                | **无**       | 单 goroutine 同步分发；订阅者 panic 被 `recover` 隔离               |
 | 重放去重              | `finalized` | `SubscribeAndReplayFrom` 跳过已 finalize 任务的事件（P1-1 修 R-1） |
 
-### `busListenerAdapter` — `chat_session_manager.go:484`
+### `busListenerAdapter` — `chat_session_manager.go:553`
 
 事件进入总线的最后一站，也是**唯一给事件打 TaskID 的地方**：
 
@@ -384,7 +397,10 @@ func (a *busListenerAdapter) OnEvent(e agentsvc.AgentEvent) {
     if e.Name == agentsvc.DONE {
         if a.taskID != "" { a.bus.MarkTaskFinalized(a.workerID, a.sid, a.taskID) }
         *a.done = true
-        if !a.isReviewer && a.userDoneCount != nil { *a.userDoneCount++ }  // 评审子任务 DONE 不计入
+        if !a.isReviewer {
+            // 用户主任务：整帧载荷暂存 inbox，等末次 flush；评审子任务直接丢弃
+            a.ib.holdDone(normalizeDoneFrame(e.Data, a.sid, a.taskID))   // :574
+        }
         return                                                             // ← DONE 不在此下发
     }
     if a.taskID != "" { e.TaskID = a.taskID }
@@ -394,8 +410,8 @@ func (a *busListenerAdapter) OnEvent(e agentsvc.AgentEvent) {
 
 **三条关键语义**：
 
-1. **`DONE` 被 hold**：不在事件到达时下发，改由 `postDrain` 在整段（含评审链）结束后统一 flush —— 确保评审期间前端不 idle。
-2. **评审子任务 DONE 永不计数**：`isReviewer=true` 时只置位不累加，避免前端提前解除 busy。
+1. **`DONE` 被 hold**：不在事件到达时下发。用户主任务的**整帧载荷**经 `normalizeDoneFrame` 归一化后暂存 inbox（`holdDone` `:574`），由 `runReviewChain` 末次 flush（`:363` → `flushHeldDone` `:380`）统一下发 —— 确保评审期间前端不 idle。
+2. **评审子任务 DONE 直接丢弃**：`isReviewer=true` 时只置 `*a.done` 并 `MarkTaskFinalized`，**不进 `heldDone`**，因此永不下发，不会提前 decrement 前端 pending。
 3. **`Cancelled()` 只认显式停止**：SSE 断开**不算**取消（刷新页面不会杀死后台任务）。
 
 ---
@@ -419,7 +435,7 @@ X-Accel-Buffering: no          ← 禁用 Nginx 缓冲
 
 写失败只置 `s.broken = true`，**主循环照常跑完落库**（不因断连丢数据）。
 
-### 9.2 事件 → 帧映射 — `emit` (`chat_handler.go:176`)
+### 9.2 事件 → 帧映射 — `emit` (`chat_handler.go:187`)
 
 ```go
 switch e.Name {
@@ -491,7 +507,7 @@ return fetch(url, {
 
 **关键分支**：服务端返回 `Content-Type` 不是 `text/event-stream` 时（无任务在跑），前端**不**主动 `setBusy(false)` —— 注释明确：状态流是 busy 的唯一真相源，此处误 reset 会与任务列表"执行中"产生视觉矛盾（这是已修复的历史 bug）。
 
-### 10.2 `pump(reader)` — `app.js:3827`
+### 10.2 `pump(reader)` — `app.js:3836`
 
 ```js
 function pump(reader) {
@@ -518,7 +534,7 @@ function pump(reader) {
 
 半包处理依赖 `buf` 累积 + `TextDecoder({stream:true})`：只有出现 `\n\n` 才切帧，天然容忍 TCP 分包与 UTF-8 跨块。
 
-### 10.3 `handleFrame(frame)` — `app.js:3852`
+### 10.3 `handleFrame(frame)` — `app.js:3861`
 
 ```js
 frame.split('\n').forEach(function (line) {
@@ -530,7 +546,7 @@ try { dispatch(name, data); }                    // A3：单帧异常不杀死�
 catch (e) { console.error('[frame] dispatch failed for event=' + name, e.message); }
 ```
 
-### 10.4 一级路由 `dispatch()` — `app.js:3925`
+### 10.4 一级路由 `dispatch()` — `app.js:3934`
 
 ```js
 switch (name) {
@@ -545,24 +561,24 @@ switch (name) {
 ```
 
 
-### 10.5 二级路由 `onEventFrame()` — `app.js:4046`
+### 10.5 二级路由 `onEventFrame()` — `app.js:4060`
 
 | `data.event`                   | 处理函数                    | 行号   | 渲染产物                     |
 | ------------------------------ | ----------------------- | ---- | ------------------------ |
-| `tool_start`                   | `toolStart`             | 4241 | `.toolcard`（执行中…）        |
-| `tool_end`                     | `toolEnd`               | 4257 | 卡片置 ok/fail + 结果 `<pre>` |
-| `round`                        | `roundSep`              | 4317 | `.round-sep`「第 N/M 轮」分隔  |
-| `error`                        | `appendError`           | 4359 | `.tmsg.error`            |
-| `notice`                       | `appendNotice`          | 4327 | `.tmsg.notice`（可展开）      |
-| `text_loop_warning`            | `appendGuard('warn')`   | 4350 | `.tmsg.guard.warn`       |
-| `text_loop_abort`              | `appendGuard('abort')`  | 4350 | `.tmsg.guard.abort`      |
-| `stagnation_warning`           | `appendGuard('warn')`   | 4350 | `.tmsg.guard.warn`       |
-| `stagnation_abort`             | `appendGuard('abort')`  | 4350 | `.tmsg.guard.abort`      |
-| `stagnation_paused`            | `appendGuard('paused')` | 4350 | `.tmsg.guard.paused`     |
-| `user_msg`                     | `onUserMsgFrame`        | 4234 | 用户气泡（忙时补渲染）/ 评审员反馈气泡（多重去重） |
+| `tool_start`                   | `toolStart`             | 4298 | `.toolcard`（执行中…）        |
+| `tool_end`                     | `toolEnd`               | 4314 | 卡片置 ok/fail + 结果 `<pre>` |
+| `round`                        | `roundSep`              | 4374 | `.round-sep`「第 N/M 轮」分隔  |
+| `error`                        | `appendError`           | 4425 | `.tmsg.error`            |
+| `notice`                       | `appendNotice`          | 4385 | `.tmsg.notice`（可展开）      |
+| `text_loop_warning`            | `appendGuard('warn')`   | 4416 | `.tmsg.guard.warn`       |
+| `text_loop_abort`              | `appendGuard('abort')`  | 4416 | `.tmsg.guard.abort`      |
+| `stagnation_warning`           | `appendGuard('warn')`   | 4416 | `.tmsg.guard.warn`       |
+| `stagnation_abort`             | `appendGuard('abort')`  | 4416 | `.tmsg.guard.abort`      |
+| `stagnation_paused`            | `appendGuard('paused')` | 4416 | `.tmsg.guard.paused`     |
+| `user_msg`                     | `onUserMsgFrame`        | 4248 | 用户气泡（忙时补渲染）/ 评审员反馈气泡（多重去重） |
 | `round_ready`                  | `loadRoundTraces`       | —    | 刷新逐轮追踪 modal             |
-| `review_start`                 | `onReviewStartFrame`    | 4053 | 「🔍 正在审查…」气泡             |
-| `review_done` / `review_error` | `onReviewDoneFrame`     | 4072 | 原地更新/移除审查气泡              |
+| `review_start`                 | `onReviewStartFrame`    | 4095 | 「🔍 正在审查…」气泡             |
+| `review_done` / `review_error` | `onReviewDoneFrame`     | 4114 | 原地更新/移除审查气泡              |
 | `tool_delta`                   | **不渲染**                 | —    | 注释标注「暂不渲染」               |
 
 ---
@@ -596,13 +612,13 @@ switch (name) {
 
 ### 11.3 流式气泡：创建与增量
 
-**创建** `newLive()` — `app.js:3872`：建 `.tmsg.assistant`，含隐藏的推理折叠行 + `.bubble`，返回上下文对象存入 `S.live`：
+**创建** `newLive()` — `app.js:3881`：建 `.tmsg.assistant`，含隐藏的推理折叠行 + `.bubble`，返回上下文对象存入 `S.live`：
 
 ```js
 return { wrap, bubble, reasoning: reasoningWrap, rtext, rlabel, text: '', tools: {} };
 ```
 
-**增量** `onDelta()` — `app.js:3963`：**双路径渲染**
+**增量** `onDelta()` — `app.js:3976`：**双路径渲染**
 
 ```js
 lv.text += (data.text || '');
@@ -617,38 +633,38 @@ ChatScroll.scroll();
 requestCtxUsageRefresh();                      // 上下文用量条实时刷新（节流）
 ```
 
-> ⚠️ 这是全链路**最主要的性能隐患**：含 markdown 时长回复是 O(n²) —— 每收到一个 token 就重解析整段。代码注释（`:3940`）已自认。
+> ⚠️ 这是全链路**最主要的性能隐患**：含 markdown 时长回复是 O(n²) —— 每收到一个 token 就重解析整段。代码注释（`:3981`）已自认。
 
-**推理** `onReasoning()` — `app.js:3978`：累积到 `.rtext`，并更新折叠行摘要（>80 字截断为 `推理 xxx...`）。
+**推理** `onReasoning()` — `app.js:3991`：累积到 `.rtext`，并更新折叠行摘要（>80 字截断为 `推理 xxx...`）。
 
 ### 11.4 Markdown 渲染
 
-- **零依赖自研**：`md(text)` `app.js:3010` + `inline(s)` `app.js:3119`。支持标题、分隔线、引用、有序/无序列表、表格、围栏代码块、粗斜体、删除线、链接、图片。
-- **代码高亮：无**。代码块仅 `<pre class="md-pre"><code>` + `esc(body)`（`:3026`），无 highlight.js。
-- **XSS 防线：先转义后解析**。`esc()`（`app.js:45`）转义 `& < >`；`md` 内部先 `esc` 再 `inline` 解析；链接/图片 URL 限定 `https?:|/|#|mailto:|data:image/` 白名单并剔除 `"'<>\s`（`:3125/3132`）。整体设计天然防注入。
+- **零依赖自研**：`md(text)` `app.js:3019` + `inline(s)` `app.js:3128`。支持标题、分隔线、引用、有序/无序列表、表格、围栏代码块、粗斜体、删除线、链接、图片。
+- **代码高亮：无**。代码块仅 `<pre class="md-pre"><code>` + `esc(body)`（`:3034`），无 highlight.js。
+- **XSS 防线：先转义后解析**。`esc()`（`app.js:45`）转义 `& < >`；`md` 内部先 `esc` 再 `inline` 解析；链接/图片 URL 限定 `https?:|/|#|mailto:|data:image/` 白名单并剔除 `"'<>\s`（`:3135/3142`）。整体设计天然防注入。
 - **残留低危点**：`esc` 不转义引号，`data-lang="' + esc(b.lang) + '"` 在语言名含 `"` 时理论上可属性逃逸（语言名来自 code fence，风险低）。
 
 ### 11.5 工具卡片
 
 | 场景 | 构造链路                                                                                                                                          |
 | -- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| 流式 | `toolStart` `:4241` 建 `.toolcard`（`.th`/`.tname`/`.tstate`/`.targs`）存入 `pendingToolCards[id]` → `toolEnd` `:4257` 命中卡片、置 ok/fail、追加结果 `<pre>` |
-| 历史 | `toolCardFromMessage` `:2840` → `buildToolCard` `:2866`（JSON 自动美化）→ `buildCollapsibleInline` `:2893` 包成折叠行（默认摘要，点击展开，含复制按钮）                   |
+| 流式 | `toolStart` `:4298` 建 `.toolcard`（`.th`/`.tname`/`.tstate`/`.targs`）存入 `pendingToolCards[id]` → `toolEnd` `:4314` 命中卡片、置 ok/fail、追加结果 `<pre>` |
+| 历史 | `toolCardFromMessage` `:2849` → `buildToolCard` `:2875`（JSON 自动美化）→ `buildCollapsibleInline` `:2902` 包成折叠行（默认摘要，点击展开，含复制按钮）                   |
 
-`todo_write` 的参数不自动展开（避免刷屏，`:4249`）。
+`todo_write` 的参数不自动展开（避免刷屏，`:4306`）。
 
 ### 11.6 特殊消息
 
 | 类型             | 函数                                             | 表现                                                                                                                                         |
 | -------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| error          | `appendError` `:4359`                          | `.tmsg.error`；>80 字折叠可展开，短错误点击复制                                                                                                           |
+| error          | `appendError` `:4425`                          | `.tmsg.error`；>80 字折叠可展开，短错误点击复制                                                                                                           |
 | review         | `onReviewStartFrame`/`onReviewDoneFrame`       | 聊天区**只有**「🔍 正在审查…」一条；审查过程与结论判定**不下发、不渲染**；终态 error 保留告警，其余静默移除                                                                            |
-| guard / notice | `appendGuard` `:4350` / `appendNotice` `:4327` | 系统告警气泡，可展开                                                                                                                                 |
-| user_msg（评审反馈 / 忙时补渲染） | `onUserMsgFrame` `:4234`                | 带 `.reviewer-msg` + 琥珀色头像 + 「评审反馈」标签；三重去重（`_renderedReviewerTasks` / `_renderedReviewerContent` / DOM 兜底 `domHasReviewerFeedback` `:4173`）；`source=user` 走「内容精确比对」去重（`samePendingSubmit` `:4196`） |
+| guard / notice | `appendGuard` `:4416` / `appendNotice` `:4385` | 系统告警气泡，可展开                                                                                                                                 |
+| user_msg（评审反馈 / 忙时补渲染） | `onUserMsgFrame` `:4248`                | 带 `.reviewer-msg` + 琥珀色头像 + 「评审反馈」标签；三重去重（`_renderedReviewerTasks` / `_renderedReviewerContent` / DOM 兜底 `domHasReviewerFeedback` `:4174`）；`source=user` 走「内容精确比对」去重（`samePendingSubmit` `:4210`） |
 
 ### 11.7 滚动
 
-`ChatScroll` 对象（`app.js:3177`）：
+`ChatScroll` 对象（`app.js:3186`）：
 
 - `userLocked` 标志：用户上翻超过 `LOCK_THRESHOLD = 120px` 即锁定，流式输出不再强制跟手。
 - `BOTTOM_TOLERANCE = 60px`：判定"在底部"，控制回底按钮显隐。
@@ -661,17 +677,17 @@ requestCtxUsageRefresh();                      // 上下文用量条实时刷新
 
 ### 12.1 后端：唯一一次 DONE
 
-`busListenerAdapter` hold 住所有 DONE → `postDrain` 末次 flush（`chat_session_manager.go:353/402`）→ `emit` 注入 `history = historyJson(sid)`（从 messages 表重建）。
+`busListenerAdapter` hold 住所有 DONE → `postDrain` 末次 flush（`chat_session_manager.go:363 (flushHeldDone :380)`）→ `emit` 注入 `history = historyJson(sid)`（从 messages 表重建）。
 
 ### 12.2 前端：`onDone` → `finishLive`
 
 ```js
-// onDone (app.js:4006)
+// onDone (app.js:4048)
 S.pending--;  if (!S.pending) setBusy(false);
 finishLive(data);
 loadSessionTasks();
 
-// finishLive (app.js:4389)
+// finishLive (app.js:4455)
 if (d.sessionId) { S.sessionId = d.sessionId; localStorage.setItem(LS_SESSION, d.sessionId); }
 if (d.history && d.history.length) renderHistory(d.history);        // 权威对账
 if (d.success === false && d.error) { 移除旧错误气泡; appendError(d.error); }  // 错误必现
@@ -686,12 +702,16 @@ loadCtxUsage();
 ### 12.3 `renderHistory` — `app.js:2612`
 
 ```js
-var frag = document.createDocumentFragment();
-list.forEach(function (m) { var node = renderMessage(m); if (node) frag.appendChild(node); });
 var body = $('#chatBody');
+_renderedReviewerTasks = {};    // 评审反馈去重表随历史重建一并清空
+_renderedReviewerContent = {};  // 同源 + 同内容去重表同样清空
+_msgDomIdx = 0;                 // data-mid 从 1 重新递增
+var fragment = document.createDocumentFragment();
+(list || []).forEach(function (m) { fragment.appendChild(renderMessage(m)); });
 body.innerHTML = '';            // 一次性清空
-body.appendChild(frag);         // 离屏构建 → 单次插入，避免闪烁
-maybeRestorePendingSubmit();    // 补回尚未落库的用户消息（按 data-task-id / 子串双匹配）
+body.appendChild(fragment);     // 离屏构建 → 单次插入，避免闪烁
+ChatScroll.scroll(true);        // 历史加载强制到底
+maybeRestorePendingSubmit();    // 补回尚未落库的用户消息
 ```
 
 ---
@@ -729,16 +749,19 @@ delta…  → 服务端从 SubscribeAndReplayFrom 重放未 finalized 任务的�
 done    → 正常收口
 ```
 
-**`onHistory` 的防截断守卫**（`app.js:3944`，极其关键）：
+**`onHistory` 的防截断守卫**（`app.js:3953`，极其关键）：
 
 ```js
-var domCount = body ? body.children.length : 0;
+var domCount = document.querySelectorAll(
+  '#chatBody > .tmsg, #chatBody > .toolcard, #chatBody > .tool-inline').length;
 if (domCount > 0 && data.history.length <= domCount) {
-  console.log('[mowen] onHistory: 跳过（DOM已有 N 条 ≥ SSE history M 条，防止截断覆盖）');
+  console.log('[mowen] onHistory: 跳过（DOM已有', domCount, '条 ≥ SSE history', data.history.length, '条，防止截断覆盖）');
   return;
 }
 renderHistory(data.history);
 ```
+
+> 早期实现用 `body.children.length` 计数，把 `.round-sep`（轮次分隔线，`history` 里没有对应条目）也算进去 → `domCount` 虚高 → **权威且更长的 history 被误判为「不比 DOM 更完整」而整帧跳过** → 本轮新消息永久丢失。现在只数消息级**直接**子节点（`.tmsg` / `.toolcard` / `.tool-inline`），用子选择器排除嵌套的 `.tool-inline`。
 
 原因：服务端的 `historyForReconnect` 会截断最后一条 user 之后的 assistant（假设后续由 delta 帧重建）。当 assistant 已通过后端原地更新落库、无 delta 帧可重建时，SSE history 是已渲染数据的**子集**，直接 `renderHistory` 会用 `innerHTML=''` 清掉完整数据 → 丢消息。
 
@@ -752,10 +775,10 @@ renderHistory(data.history);
 
 | 层       | 机制                                                                                                                |
 | ------- | ----------------------------------------------------------------------------------------------------------------- |
-| 前端      | `stopChat()` `app.js:4463` → 查 `running-tasks` → 多任务弹窗 `openStopTasksModal` `:4452` / 单任务 `doStopSession` `:4439` |
+| 前端      | `stopChat()` `app.js:4486` → 查 `running-tasks` → 多任务弹窗 `openStopTasksModal` `:4518` / 单任务 `doStopSession` `:4505` |
 | 后端登记    | `CancelRegistry`（`chat/cancel_registry.go`）：`flags`/`running` 两个 map，按 worker 与 session **两维度**登记；任一维度命中即取消       |
 | 内置循环    | 每轮 `listener.Cancelled()` 检查                                                                                      |
-| loop 引擎 | `RunChat` 起 200ms ticker 轮询 `Cancelled()` → `close(cancelCh)`（`worker_handler.go:153-167`）                        |
+| loop 引擎 | `RunChat` 起 200ms ticker 轮询 `Cancelled()` → `close(cancelCh)`（`worker_handler.go:186-203`）                        |
 
 **语义红线**：**SSE 断开 ≠ 取消**。刷新页面 / 关闭标签页不会杀死后台任务，重连即可续看。只有显式的「停止」请求才写 `CancelRegistry`。
 
@@ -791,8 +814,8 @@ source            -- user / reviewer
 
 - **增量（边跑边写）**：`memory.AppendUser/AppendAssistant/AppendTool/AppendNotice/AppendError` 在 `runOne` 执行过程中实时写 `messages` 表，自动带 `SetTaskID` 关联当前任务。
 - **最终（历史对账）**：DONE 帧注入的 `history` 由 `historyJson(sid)` 从 `messages` 表重建，走 messages 行序列化以保留 `source/sourceName`，刷新不丢角色信息。
-- **幂等**：用户消息在 `runOne` 起点 `AppendUserMessage` 落库并写 `tasks.user_msg_id`（`:417-423`），重启续跑时若已存在则复用不重插。
-- **恢复**：`ResumeAll`（`:682`）把残留 `running` 重置为 `pending` 并触发 drain 续跑。
+- **幂等**：用户消息在 `runOne` 起点 `AppendUserMessage` 落库并写 `tasks.user_msg_id`（`:476-493`），重启续跑时若已存在则复用不重插。
+- **恢复**：`ResumeAll`（`:751`）把残留 `running` 重置为 `pending` 并触发 drain 续跑。
 
 ---
 
@@ -808,7 +831,7 @@ source            -- user / reviewer
 
 - 状态流是 **busy 的唯一真相源**。`openTail` 检测到非 SSE 响应时**不**自行 `setBusy(false)`，等状态流快照（≤700ms）修正。
 - **review 同时驱动两条流**：`review_service` 既 `bus.Publish(REVIEW_START/REVIEW_DONE)`（进聊天区），又发 `WebEventBus` 事件（进状态面板）。
-- **`agentloop.js` 不参与聊天渲染**：仅提供 `window.openAgentLoopRun` / `openAgentLoopCanvas` 跳转入口；chat → agentloop 的唯一交互是 `submitSync` 拿到 `data.agentLoopRunId` 时插入 `.al-run-chip`（`app.js:3447-3456`）。
+- **`agentloop.js` 不参与聊天渲染**：仅提供 `window.openAgentLoopRun` / `openAgentLoopCanvas` 跳转入口；chat → agentloop 的唯一交互是 `submitSync` 拿到 `data.agentLoopRunId` 时插入 `.al-run-chip`（`app.js:3484-3494`）。
 
 ---
 
@@ -846,13 +869,13 @@ S._tailGen / S._histGen ← 世代号防竞态
 2. **事件名一旦发布不可改** —— `AgentEvent.Name` 直接是 SSE 的 `event:` 字段，前后端无版本号协商。
 3. **消费者必须在生产者提交成功后建立** —— 顺序反了会导致消费端收到非 SSE 响应而关闭。
 4. **`onHistory` 必须先比数量再渲染** —— 否则 SSE 的截断历史会清掉已渲染的完整数据。
-5. **`DONE` 必须由 `postDrain` 统一 flush** —— 提前下发会让评审期间前端 idle，用户以为卡死。
+5. **`DONE` 必须由 `runReviewChain` 末次 flush 统一发布**（`:363` → `flushHeldDone` `:380`）—— 提前下发会让评审期间前端 idle，用户以为卡死；晚于 `EndProducing`（`:365`）则帧被总线丢弃。
 6. **评审子任务的 DONE 不计数** —— 计数会让 busy 提前解除。
 7. **SSE 断开不算取消** —— 只有 `CancelRegistry` 的显式标记才停任务。
 8. **`finalized` 去重** —— 跳过已落库任务的事件重放，否则「历史 + 重放」产生重复气泡。
 9. **busy 真相源唯一** —— 前端不在 `openTail` 非 SSE 分支自行复位。
 10. **错误气泡必须在 `renderHistory` 之后重建** —— 否则被冲掉，用户看不到失败原因。
-11. **忙时不本地渲染用户气泡，且必须清空 `S._pendingSubmit`** —— 否则 `onUserMsgFrame` 判定"本地已渲染"而跳过，排队消息将彻底消失（`app.js:3311` / `app.js:4234`）。
+11. **忙时不本地渲染用户气泡，且必须清空 `S._pendingSubmit`** —— 否则 `onUserMsgFrame` 判定"本地已渲染"而跳过，排队消息将彻底消失（`app.js:3320` / `app.js:4248`）。
 12. **`user_msg` 帧必须携带完整 content / images / attachments / taskId** —— 它是忙时排队消息的**唯一**渲染来源，缺字段会导致补渲染的气泡丢附件（后端 `publishUserMessage`）。
 
 ---
@@ -861,14 +884,14 @@ S._tailGen / S._histGen ← 世代号防竞态
 
 | 级别      | 位置                           | 问题                                             | 影响                      |
 | ------- | ---------------------------- | ---------------------------------------------- | ----------------------- |
-| **高**   | `onDelta` `app.js:3935-3945` | 含 markdown 时每帧 `innerHTML = md(lv.text)` 整段重解析 | 长回复 O(n²)，token 密集时明显掉帧 |
+| **高**   | `onDelta` `app.js:3976-3986` | 含 markdown 时每帧 `innerHTML = md(lv.text)` 整段重解析 | 长回复 O(n²)，token 密集时明显掉帧 |
 | **中**   | `renderMessage` / `newLive`  | 消息节点永久驻留 DOM，无虚拟化/回收                           | 长会话（数百轮）DOM 膨胀，滚动与重排变慢  |
 | **中**   | 内容流无内建重连                     | 依赖看门狗（20s 阈值）                                  | 断网后最长 20s 才感知，期间 UI 假死  |
 | **低**   | `renderHistory` `:2620`      | `body.innerHTML=''` 全量清空                       | 频繁切会话有抖动；监听器随节点 GC，无泄漏  |
 | **低**   | `esc()` `:45` 不转义引号          | `data-lang` 属性理论可逃逸                            | 语言名来自 code fence，实际风险极低 |
 | **低**   | `startTailWatchdog` `:2275`  | `setInterval` 全页生命周期不清理                        | 设计意图（单例幂等），可接受          |
-| **已防护** | `pump` `:3802`               | 8MB 单帧上限                                       | 防止巨型 done 帧撑爆标签页        |
-| **已防护** | `handleFrame` `:3837`        | try/catch 包单帧                                  | 坏帧跳过不杀 pump 循环          |
+| **已防护** | `pump` `:3839`               | 8MB 单帧上限                                       | 防止巨型 done 帧撑爆标签页        |
+| **已防护** | `handleFrame` `:3874`        | try/catch 包单帧                                  | 坏帧跳过不杀 pump 循环          |
 
 ---
 
@@ -902,7 +925,7 @@ S._tailGen / S._histGen ← 世代号防竞态
   tool_end           {id,name,ok,durationMs,ms,output,result}
   tool_delta         {index,id,name,arguments}      （前端不渲染）
   round              {round,max}
-  notice             {text,detail}
+  notice             {text,detail,noticeId,taskId,keepLive}
   user_msg           {message:{role,content,source,sourceName,images,createdAt,kind,taskId}}
   round_ready        {traceId,sessionId,round}
   review_start       {taskId}
@@ -938,4 +961,4 @@ S._tailGen / S._histGen ← 世代号防竞态
 
 ---
 
-*本文档基于源码逐行核查生成，行号对应 2026-09-10 工作区状态。修改相关代码后请同步更新行号引用。*
+*本文档基于源码逐行核查生成，行号对应 2026-09-11 工作区状态。修改相关代码后请同步更新行号引用。*

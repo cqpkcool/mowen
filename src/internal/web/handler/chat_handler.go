@@ -151,33 +151,35 @@ func (h *ChatHandler) produceStream(c *services.Ctx, w *daosvc.Worker) {
 	req := h.owner.buildRequest(c, w, true)
 	runSid := req.SessionID()
 	busyAtSubmit := h.owner.bus.IsProducing(w.ID, runSid)
-	result := h.owner.dispatcher.Submit(w, req)
-	if result == chat.SubmitDuplicate {
-		c.Fail(409, "DUPLICATE", "该消息已在队列中，无需重复发送")
-		return
-	}
+	result, taskID := h.owner.dispatcher.Submit(w, req)
 	if result == chat.SubmitFull {
 		c.Fail(409, "QUEUE_FULL", "会话排队过多，请稍后再发")
 		return
 	}
-	// 「已收到你的信息，当前有任务正在执行…」仅在「确实真排队」时下发。
-	// SubmitReplaced（latest-wins 替换）：旧任务已取消、新任务立即被现有 drain 续消费，
-	// 属于瞬时替换而非排队等待 —— 不发这条 notice，避免误导用户以为"上一条还没处理"而反复重试，
-	// 进而导致 notice 气泡被反复渲染（被取代任务的 cancel 会触发 SSE 重连 + SubscribeAndReplayFrom
-	// 重放缓冲里的 notice，每点一次发送就 +1 气泡，看起来像死循环）。
-	if busyAtSubmit && result != chat.SubmitReplaced {
+	// worker 忙（已有任务在跑）时用户发来的消息已进入待处理队列——下发一条排队提示，
+	// 明确告知"上一条处理完会接着处理本条"，避免用户误以为没发出去而反复重试。
+	// 排队语义下每条提交都是独立任务，不会取消在飞流，因此不会触发 SSE 断流/重连/重放，气泡不会被反复重画。
+	if busyAtSubmit {
 		notice := jsonx.NewObject()
 		notice.Put("text", "已收到你的信息，当前有任务正在执行，结束后会立即处理你的提交。")
-		h.owner.bus.Publish(w.ID, runSid, agentsvc.NewAgentEvent(agentsvc.NOTICE, notice))
+		// noticeId：客户端按 data-notice-id 去重，避免同一条提示在重连重放时重复插入。
+		notice.Put("noticeId", "queued:"+taskID)
+		// taskId：给帧打任务标记。本条 NOTICE 属于「本次提交」的确认，而本次提交的任务
+		// 一旦 finalize，SubscribeAndReplayFrom 会按 finalized 集合跳过它——
+		// 否则刷新/重连时这条陈旧 ack 会被重放，插到正在流式输出的答案中间，把气泡切成两半。
+		notice.Put("taskId", taskID)
+		// keepLive：提示帧不是终态帧，客户端收到后不得清空 S.live，否则在飞的流式气泡会失去落点。
+		notice.Put("keepLive", true)
+		ev := agentsvc.NewAgentEvent(agentsvc.NOTICE, notice)
+		ev.TaskID = taskID
+		h.owner.bus.Publish(w.ID, runSid, ev)
 	}
 	data := jsonx.NewObject()
 	data.Put("queued", true)
 	data.Put("sessionId", runSid)
+	data.Put("taskId", taskID)
 	data.Put("pending", h.owner.dispatcher.PendingCount(w.ID, runSid))
 	data.Put("busy", busyAtSubmit)
-	if result == chat.SubmitReplaced {
-		data.Put("replaced", true)
-	}
 	c.Ok(data)
 }
 

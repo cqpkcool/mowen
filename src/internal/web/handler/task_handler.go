@@ -36,13 +36,9 @@ func (h *TaskHandler) submitTask(c *services.Ctx) error {
 	}
 	s := h.owner.resolveSession(w, c.Str("sessionId", "session_id"), c.Str("mode"))
 	req := h.owner.buildRequest(c, w, false)
-	result := h.owner.dispatcher.Submit(w, req)
+	result, _ := h.owner.dispatcher.Submit(w, req)
 	if result == chat.SubmitFull {
 		c.Fail(409, "QUEUE_FULL", "会话排队过多，请稍后再发")
-		return nil
-	}
-	if result == chat.SubmitDuplicate {
-		c.Fail(409, "DUPLICATE", "该消息已在队列中，无需重复发送")
 		return nil
 	}
 	rec := taskRecFor(h.owner.tasks.ListPending(w.ID), w.ID, s.ID, text)

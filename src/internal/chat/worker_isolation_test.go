@@ -95,13 +95,13 @@ func TestWorkerIsolation_NoCrosstalk(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		if code := mgr.Submit(w1, &agentsvc.AgentRequest{Worker: w1, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "W1-message", Mode: "agent"}); code != SubmitOK {
+		if code, _ := mgr.Submit(w1, &agentsvc.AgentRequest{Worker: w1, Session: &daosvc.WorkerSession{ID: "s1"}, UserText: "W1-message", Mode: "agent"}); code != SubmitOK {
 			t.Errorf("w1 Submit 应 OK，实际 %d", code)
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		if code := mgr.Submit(w2, &agentsvc.AgentRequest{Worker: w2, Session: &daosvc.WorkerSession{ID: "s2"}, UserText: "W2-message", Mode: "agent"}); code != SubmitOK {
+		if code, _ := mgr.Submit(w2, &agentsvc.AgentRequest{Worker: w2, Session: &daosvc.WorkerSession{ID: "s2"}, UserText: "W2-message", Mode: "agent"}); code != SubmitOK {
 			t.Errorf("w2 Submit 应 OK，实际 %d", code)
 		}
 	}()
