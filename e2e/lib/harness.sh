@@ -1,0 +1,269 @@
+#!/usr/bin/env bash
+# e2e 共享编排基座 —— 由各 run_*.sh source，不可单独执行。
+#
+# 存在理由（见 docs/frontend-e2e-analysis.md §3）：
+#   三个套件原本各自实现「起进程 / 起服务 / 建 worker / 收进程」，约 81% 逐行重复。
+#   重复本身不是问题，问题是 P0-1（cleanup 杀不掉真进程）被同步复制了三份。
+#   把「进程、端口、路径」这类必须一致的机制收敛到唯一实现后，
+#   套件脚本只保留自己特有的东西：哪个假模型、哪个断言脚本、哪个端口。
+#
+# 本文件负责的条件与红线（附录 B）：
+#   R1 后台进程必须 exec          —— 否则 $! 是子 shell，taskkill 杀不到真进程
+#   R2 taskkill 一律 /T /F        —— 项目既有红线
+#   R3 退出后必须断言端口已释放    —— 孤儿会导致「跑旧二进制还报 PASS」的假阳性
+#   R4 端口与数据目录按套件唯一    —— 本机 SQLite 单连接，并发写会 database is locked
+#   R8 路径一律 pwd -W（Windows 风格）—— Git Bash 的 /d/... 传给 node 会 MODULE_NOT_FOUND
+#   R9 服务必须设 NO_PROXY        —— Go 走系统代理会 connect refused
+#
+# 用法（在 run_*.sh 里）：
+#   #!/usr/bin/env bash
+#   # shellcheck source=lib/harness.sh
+#   source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -W)/lib/harness.sh" 2>/dev/null \
+#     || source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+#   e2e_init "suite-name"           # 解析 HERE/ROOT/NODE_BIN/BIN，创建 .run
+#   e2e_require_bin
+#   e2e_start_fake  "$HERE/fake_llm.js" "$FPORT" "$RUNDIR/fake.log"
+#   e2e_start_server "$RUNDIR/.mowen-suite" "$PORT" "$RUNDIR/server.log"
+#   WID="$(e2e_create_worker "$PORT" "$FPORT" "e2e-suite")"
+#   e2e_run_verify "$HERE/verify_x.js" "$WID"   # 内部会 trap 后自检端口
+#
+# 退出码语义（全项目统一，附录 B-6）：0=全通过 · 1=断言失败 · 2=环境/脚本异常
+
+set -u
+
+# ─────────────────────────────────────────────────────────────── 路径解析
+# pwd -W 优先：Git Bash 下取 Windows 风格路径。
+# ⚠️ 传给 Windows 原生程序（node.exe / server.exe）必须是这种形式。
+_winpwd() { pwd -W 2>/dev/null || pwd; }
+
+_E2E_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && _winpwd)"
+E2E_HERE="$(cd "$_E2E_LIB_DIR/.." && _winpwd)"
+E2E_ROOT="$(cd "$E2E_HERE/.." && _winpwd)"
+E2E_RUNDIR="$E2E_HERE/.run"
+
+E2E_NODE_BIN="${NODE_BIN:-C:/Users/alen/.workbuddy/binaries/node/versions/22.22.2-2/node.exe}"
+E2E_NODE_MODULES="${NODE_MODULES:-C:/Users/alen/.workbuddy/binaries/node/workspace/node_modules}"
+E2E_BIN="${MOWEN_E2E_BIN:-$E2E_ROOT/server.exe}"
+
+# 本次 run 起的后台 PID（供 cleanup 使用）
+_E2E_PIDS=()
+_E2E_PORTS=()
+E2E_SUITE="unnamed"
+
+# ─────────────────────────────────────────────────────────────── 端口探测
+# e2e_port_in_use <port>
+# 用 /dev/tcp 而非解析 netstat：netstat 输出列格式随 Windows 版本/语言变化，
+# 而 /dev/tcp 是本仓库 runtime（Git Bash bash）内建能力，已在实机验证可用。
+e2e_port_in_use() {
+  local port="$1" fd=9
+  (exec {fd}<>"/dev/tcp/127.0.0.1/$port") >/dev/null 2>&1 && {
+    exec {fd}<&- {fd}>&- 2>/dev/null
+    return 0
+  }
+  return 1
+}
+
+# ─────────────────────────────────────────────────────────────── 初始化
+# e2e_init <suite-name>
+e2e_init() {
+  E2E_SUITE="$1"
+  mkdir -p "$E2E_RUNDIR"
+}
+
+# e2e_require_bin 检查可执行文件存在（缺失时给出可直接复制的构建命令）
+e2e_require_bin() {
+  if [ ! -f "$E2E_BIN" ]; then
+    echo "[e2e] 找不到可执行文件: $E2E_BIN"
+    echo "[e2e] 先构建： cd src && go build -o ../server.exe ./cmd/server"
+    return 2
+  fi
+  if [ ! -f "$E2E_NODE_BIN" ]; then
+    echo "[e2e] 找不到 node：$E2E_NODE_BIN"
+    return 2
+  fi
+  return 0
+}
+
+# ─────────────────────────────────────────────────────────────── 进程管理
+#
+# ⚠️⚠️ 本平台最关键的一条经验（实机核出，见 docs/frontend-e2e-analysis.md §3.1）：
+#
+#   Git Bash / MSYS2 下 `$!` 【不等于】被启动进程的 Windows PID。
+#
+#   实测：`node server &` 后 `$!` = 1626，而真正 LISTENING 端口的是 PID 23800，
+#         `taskkill /PID 1626 /T /F` 直接报「错误: 没有找到进程 "1626"」。
+#   因此任何依赖 `$!` 的清理方案在这个平台上都不可靠——不只是「子 shell PID」的
+#   问题（那只是它的一个子集），而是 $| 本身与 Windows 进程表不一致。
+#
+#   可靠做法：**按端口反查 PID 再杀**（netstat → 取监听该端口的 PID → taskkill /T /F）。
+#   PID 式清理仅作为兜底保留。
+
+# e2e_pids_on_port <port> —— 输出监听该端口的 PID 列表（可能为空）
+e2e_pids_on_port() {
+  MSYS_NO_PATHCONV=1 netstat -ano 2>/dev/null \
+    | grep ":$1 .*LISTENING" \
+    | awk '{print $NF}' \
+    | sort -u
+}
+
+# e2e_kill_port <port> —— 按端口杀进程（主清理手段）
+# ⚠️ R2：`/T /F` 必须带。/F /PID 只杀指定进程，不杀子进程树（P0-1 直接成因）。
+e2e_kill_port() {
+  local port="$1" p n=0
+  for p in $(e2e_pids_on_port "$port"); do
+    MSYS_NO_PATHCONV=1 taskkill /PID "$p" /T /F >/dev/null 2>&1
+    n=$((n + 1))
+  done
+  return 0
+}
+
+# e2e_kill_tree <pid> —— 按 PID 杀（兜底手段，见上方警告）
+e2e_kill_tree() {
+  local pid="$1"
+  [ -z "$pid" ] && return 0
+  MSYS_NO_PATHCONV=1 taskkill /PID "$pid" /T /F >/dev/null 2>&1
+  return 0
+}
+
+# e2e_register <pid> [port]
+e2e_register() { _E2E_PIDS+=("$1"); [ $# -ge 2 ] && _E2E_PORTS+=("$2"); return 0; }
+
+# e2e_cleanup —— 由 trap EXIT 调用，同时在各 run_*.sh 末尾显式调用一次
+e2e_cleanup() {
+  local pid port
+  # 主：按端口反查 PID 后杀（唯一在 Git Bash 上可靠的方式）
+  for port in "${_E2E_PORTS[@]:-}"; do
+    [ -n "$port" ] && e2e_kill_port "$port"
+  done
+  # 兜底：按 $! 捕获的 PID 再杀一次（多数情况下找不到进程，无害）
+  for pid in "${_E2E_PIDS[@]:-}"; do
+    [ -n "$pid" ] && e2e_kill_tree "$pid"
+  done
+  _E2E_PIDS=()
+  _E2E_PORTS=()
+}
+trap e2e_cleanup EXIT
+
+# e2e_assert_port_free <port> [waitSecs]
+# P0-1 第 3 层防护：不假设「机制上应该没问题」，直接验端口真的释放了。
+# 孤儿进程本身不会让测试失败，它会让下一轮连到旧二进制并报 PASS —— 这是假阳性，
+# 比 FAIL 危险得多，因此必须显式阻断。
+e2e_assert_port_free() {
+  local port="$1" secs="${2:-6}" i
+  for i in $(seq 1 $((secs * 2))); do
+    e2e_port_in_use "$port" || return 0
+    sleep 0.5
+  done
+  echo ""
+  echo "[e2e][FATAL] 端口 $port 在 cleanup 后仍被占用 —— 存在孤儿进程。"
+  echo "[e2e][FATAL] 后续套件可能连到旧二进制并虚假通过，必须先清理："
+  MSYS_NO_PATHCONV=1 netstat -ano 2>/dev/null | grep ":$port .*LISTENING" | sed 's/^/[e2e][FATAL]   /'
+  echo "[e2e][FATAL] 手工清理： MSYS_NO_PATHCONV=1 taskkill /PID <上面的 PID> /F /T"
+  return 1
+}
+
+# e2e_require_free_port <port>
+# 启动前闸门：端口必须空闲。若已被占，我们启动的实例会 bind 失败，
+# 而就绪探测仍会「成功」（打到别人的服务）—— 即 §3.1 那条假阳性链。
+# 宁可在这里 fail-fast，也不要跑一轮假的通过。
+e2e_require_free_port() {
+  local port="$1"
+  if e2e_port_in_use "$port"; then
+    echo "[e2e][FATAL] 端口 $port 启动前已被占用——继续会导致「连到别人的服务还报通过」。"
+    MSYS_NO_PATHCONV=1 netstat -ano 2>/dev/null | grep ":$port .*LISTENING" | sed 's/^/[e2e][FATAL]   /'
+    echo "[e2e][FATAL] 清理： MSYS_NO_PATHCONV=1 taskkill /PID <PID> /F /T"
+    return 2
+  fi
+  return 0
+}
+
+# ─────────────────────────────────────────────────────────────── 假模型
+# e2e_start_fake <jsFile> <port> <logFile> [args...]
+# 直接后台起 node（不是「子 shell 再起 node」），所以 $! 就是 node 自身 PID。
+e2e_start_fake() {
+  local js="$1" port="$2" log="$3"; shift 3
+  e2e_require_free_port "$port" || return 2
+  echo "[e2e] 启动假模型 :$port"
+  "$E2E_NODE_BIN" "$js" "$port" "$@" > "$log" 2>&1 &
+  local pid=$!
+  e2e_register "$pid" "$port"
+  local i
+  for i in $(seq 1 20); do
+    curl -s -m 2 --noproxy '*' "http://127.0.0.1:$port/__hit" >/dev/null 2>&1 && break
+    sleep 0.5
+  done
+  if ! curl -s -m 3 --noproxy '*' "http://127.0.0.1:$port/__hit" >/dev/null; then
+    echo "[e2e] 假模型未就绪（端口 $port）"
+    tail -8 "$log"
+    return 2
+  fi
+  return 0
+}
+
+# ─────────────────────────────────────────────────────────────── 被测服务
+# e2e_start_server <dataDir> <port> <logFile> [额外环境变量赋值...]
+#
+# ⚠️ R1：这里必须用 exec。
+#   ( cd X && CMD >log ) &        → bash fork 两层，$! 捕到的是外层【子 shell】PID，
+#                                   taskkill 杀它 ≠ 杀 CMD → CMD 成为孤儿（P0-1）
+#   ( cd X && exec CMD >log ) &   → exec 用 CMD 替换进程映像，PID 不变，$! 就是 CMD
+#                                   注意 `exec CMD >log` 的重定向仍生效（属于当前 shell）
+e2e_start_server() {
+  local dir="$1" port="$2" log="$3"; shift 3
+  e2e_require_free_port "$port" || return 2
+  mkdir -p "$dir"
+  echo "[e2e] 启动测试服务 :$port（数据目录 $dir）"
+  # 额外透传的环境变量通过外层 env 统一注入（保持 & 前的命令是简单命令）
+  ( cd "$dir" && exec env NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" \
+      MOWEN_PORT="$port" "$@" "$E2E_BIN" > "$log" 2>&1 ) &
+  local pid=$!
+  e2e_register "$pid" "$port"
+  local i
+  for i in $(seq 1 40); do
+    curl -s -m 2 --noproxy '*' "http://127.0.0.1:$port/api/ai/workers" >/dev/null 2>&1 && break
+    sleep 0.5
+  done
+  if ! curl -s -m 3 --noproxy '*' "http://127.0.0.1:$port/api/ai/workers" >/dev/null; then
+    echo "[e2e] 服务未就绪（端口 $port）"
+    tail -15 "$log"
+    return 2
+  fi
+  return 0
+}
+
+# ─────────────────────────────────────────────────────────────── worker
+# e2e_create_worker <port> <fakePort> <namePrefix>
+# 名字带随机后缀：数据目录跨次复用，重名会被服务端以 DUPLICATE_NAME 拒绝（R10）
+e2e_create_worker() {
+  local port="$1" fport="$2" prefix="$3"
+  local name="$prefix-$$-$RANDOM"
+  local raw wid
+  raw=$(curl -s -m 10 --noproxy '*' -X POST "http://127.0.0.1:$port/api/ai/workers" \
+    -H 'Content-Type: application/json' \
+    -d "{\"name\":\"$name\",\"role\":\"assistant\",\"modelConfig\":{\"provider\":\"openai\",\"model\":\"fake-1\",\"baseUrl\":\"http://127.0.0.1:$fport/v1\",\"apiKey\":\"sk-test\",\"thinking\":false,\"maxRetries\":0,\"timeoutMs\":120000,\"temperature\":0.7}}")
+  wid=$(printf '%s' "$raw" | "$E2E_NODE_BIN" -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).data.id)}catch(e){console.log('')}})")
+  if [ -z "$wid" ]; then
+    echo "[e2e] 创建 worker 失败，原始响应："
+    printf '%s\n' "$raw" | head -c 600
+    return 2
+  fi
+  # ⚠️ 进度信息必须走 stderr：本函数以 WID="$(e2e_create_worker ...)" 调用，
+  # echo 到 stdout 会被命令替换一并捕获，导致 workerId 变成 "[e2e] worker = xxx<真实id>"。
+  echo "[e2e] worker = $wid" >&2
+  printf '%s' "$wid"
+}
+
+# ─────────────────────────────────────────────────────────────── 结果汇总
+# e2e_report <suite> <rc> <startEpoch>
+e2e_report() {
+  local suite="$1" rc="$2" t0="$3"
+  local secs=$(( $(date +%s) - t0 ))
+  local verdict
+  case "$rc" in
+    0) verdict="PASS" ;;
+    1) verdict="FAIL" ;;
+    *) verdict="ERROR" ;;
+  esac
+  printf '| %-20s | %-6s | %ss |\n' "$suite" "$verdict" "$secs"
+  return "$rc"
+}

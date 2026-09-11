@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# e2e 统一入口：串行跑全部套件，输出汇总表，单一退出码（便于挂 CI）。
+#
+# 用法：bash e2e/run_all.sh [套件名...]
+#   bash e2e/run_all.sh                       # 全跑
+#   bash e2e/run_all.sh defer_render          # 只跑指定套件
+#   bash e2e/run_all.sh frontend_diag compaction_ledger
+#
+# 为什么串行而不是并发（见 docs/frontend-e2e-analysis.md §4.6）：
+#   1. 三个套件都操作本机的 SQLite 单连接 worker.db，并发写会 database is locked；
+#   2. 每个套件都要独占一组端口，并发必然有人 bind 失败；
+#      而 bind 失败后就绪探测仍会成功（打到别人的服务）→ 假阳性。
+#
+# 退出码：0=全部通过 · 1=至少一个套件断言失败 · 2=环境/脚本异常或孤儿残留
+# shellcheck source=lib/harness.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -W 2>/dev/null || pwd)/lib/harness.sh"
+
+HERE="$E2E_HERE"
+
+# 套件名 → 脚本  （默认端口已在各脚本内错开：8399/8398 · 8397/8396 · 8395/8394）
+SUITES="harness_selfcheck defer_render frontend_diag compaction_ledger"
+
+if [ $# -gt 0 ]; then SUITES="$*"; fi
+for s in $SUITES; do
+  case "$s" in
+    harness_selfcheck|defer_render|frontend_diag|compaction_ledger) ;;
+    *) echo "[e2e] 未知套件: $s（可选：harness_selfcheck | defer_render | frontend_diag | compaction_ledger）"; exit 2 ;;
+  esac
+done
+
+e2e_require_bin || exit 2
+
+echo "=============================================="
+echo " e2e 全量验证"
+echo " 服务可执行文件: $E2E_BIN"
+echo " 套件顺序      : $SUITES"
+echo "=============================================="
+
+# ── 前置检查：目标端口必须干净。
+# 若上一轮留下了孤儿服务，本轮会连到旧二进制并通过 —— 这是最危险的假阳性来源。
+PORTS_USED=""
+for s in $SUITES; do
+  case "$s" in
+    harness_selfcheck) ;;  # 不起后端进程，不占端口
+    defer_render)        PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8399} ${MOWEN_FAKE_PORT:-8398}";;
+    frontend_diag)       PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8397} ${MOWEN_FAKE_PORT:-8396}";;
+    compaction_ledger)   PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8395} ${MOWEN_FAKE_PORT:-8394}";;
+  esac
+done
+DIRTY=0
+for p in $PORTS_USED; do
+  if e2e_port_in_use "$p"; then
+    echo "[e2e][FATAL] 端口 $p 已被占用（疑似上一轮残留）"
+    DIRTY=1
+  fi
+done
+if [ "$DIRTY" -ne 0 ]; then
+  echo "[e2e][FATAL] 存在脏端口，继续跑可能连到旧二进制并虚假通过。先清理："
+  for p in $PORTS_USED; do
+    MSYS_NO_PATHCONV=1 netstat -ano 2>/dev/null | grep ":$p .*LISTENING" | sed 's/^/[e2e][FATAL]   /'
+  done
+  echo "[e2e][FATAL] 清理命令： MSYS_NO_PATHCONV=1 taskkill /PID <PID> /F /T"
+  exit 2
+fi
+
+T0=$(date +%s)
+AGG=0
+ROWS=""
+for s in $SUITES; do
+  ST=$(date +%s)
+  bash "$HERE/run_${s}.sh"
+  RC=$?
+  [ "$RC" -gt "$AGG" ] && AGG="$RC"
+  case "$RC" in
+    0) V="PASS" ;;
+    1) V="FAIL" ;;
+    *) V="ERROR" ;;
+  esac
+  ROWS="${ROWS}| $(printf '%-20s' "$s") | $(printf '%-6s' "$V") | $(( $(date +%s) - ST ))s |\n"
+done
+
+echo ""
+echo "=============================================="
+echo " 汇总"
+echo "=============================================="
+printf '| %-20s | %-6s | %s |\n' "套件" "结果" "耗时"
+printf '|%s|%s|%s|\n' "$(printf '%.0s-' {1..22})" "$(printf '%.0s-' {1..8})" "$(printf '%.0s-' {1..8})"
+printf '%b' "$ROWS"
+printf '| %-20s | %-6s | %ss |\n' "总计" "$([ $AGG -eq 0 ] && echo PASS || echo FAIL)" "$(( $(date +%s) - T0 ))"
+echo ""
+echo "[e2e] 退出码 = $AGG   (0=全通过 · 1=断言失败 · 2=环境异常或孤儿残留)"
+exit $AGG
