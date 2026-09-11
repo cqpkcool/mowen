@@ -199,6 +199,8 @@ func (a *DefaultAgent) prepareContext(req *agentsvc.AgentRequest, sessionID stri
 		HeadProtect:   effCfg.ContextHeadProtect(),
 		TailRatio:     effCfg.ContextTailRatio(),
 		ToolResultMax: effCfg.ContextToolResultMaxChars(),
+		CompactMode:   effCfg.ContextCompactMode(),
+		SummarizerInputBudget: effCfg.ContextCompactSummarizerBudget(),
 		Summarizer:    summarizer,
 	})
 	if berr != nil {
@@ -268,8 +270,8 @@ func (a *DefaultAgent) runAgentLoop(req *agentsvc.AgentRequest, result *agentsvc
 	preLoopCount := len(*messages)
 
 	for round := 1; round <= maxRounds; round++ {
-		o := a.runRound(req, result, out, client, ctx, toolSpecs, messages, content, reasoning,
-			fingerprints, &lastTruncated, stagnation, textLoop, pausedTools, maxRounds, round, &preLoopCount, cs, summarizer)
+	o := a.runRound(req, result, out, client, ctx, toolSpecs, messages, content, reasoning,
+		fingerprints, &lastTruncated, stagnation, textLoop, pausedTools, maxRounds, round, &preLoopCount, cs, summarizer)
 		if o.Cancelled || o.Looped || o.Stop {
 			return o.Exit, nil
 		}
@@ -513,6 +515,7 @@ func (a *DefaultAgent) handleToolCalls(req *agentsvc.AgentRequest, result *agent
 		key := tc.Fingerprint()
 		fingerprints[key]++
 		seen := fingerprints[key]
+
 		if seen >= a.config.LoopThreshold() {
 			if sem == tsvc.READ_ONLY {
 				// 只读/幂等工具重复调用：跳过硬终止，照常执行该工具调用。

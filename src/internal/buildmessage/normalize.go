@@ -148,9 +148,13 @@ func ensureSystemPrefix(conv []model.ChatMessage, sys model.ChatMessage) []model
 		if conv[0].Content == sys.Content {
 			return conv // 已存在且一致，复用（去重）
 		}
-		out := make([]model.ChatMessage, 0, len(conv))
+		// 内容不同 → 这是一条「压缩摘要」而非过期的系统提示词：必须原样保留。
+		// 历史 bug：此处曾把 conv[0] 丢弃（append(sys, conv[1:]...)），导致压缩产出的
+		// [历史摘要] 被系统提示词顶掉，且当历史只剩摘要时上下文退化成「仅 1 条 system」、
+		// 没有任何 user 消息，服务端直接 400 "No user query found in messages."。
+		out := make([]model.ChatMessage, 0, len(conv)+1)
 		out = append(out, sys)
-		out = append(out, conv[1:]...)
+		out = append(out, conv...)
 		return out
 	}
 	out := make([]model.ChatMessage, 0, len(conv)+1)

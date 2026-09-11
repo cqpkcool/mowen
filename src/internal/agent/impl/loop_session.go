@@ -112,6 +112,11 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 	// 语义压缩钩子：用模型自身对中段做摘要（P0）。构造失败返回 nil，压缩器退化为纯结构压缩。
 	summarizer := newLLMSummarizer(a, req)
 	history := a.memory.LoadContext(sessionID)
+	// 防御性兜底（与 prepareContext 同口径）：极端情况下历史里可能没有任何用户消息，
+	// 此时直接把本轮输入作为 user 消息补入，避免聊天模板因缺少 user 角色而 400。
+	if !hasUserMessage(history) && strings.TrimSpace(req.UserText) != "" {
+		history = append(history, model.UserMessage(req.UserText))
+	}
 	messages, rpt, berr := a.builder.BuildContext(buildmessage.Request{
 		SystemPrompt: req.Worker.SystemPrompt,
 		History:      history,
@@ -130,6 +135,8 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 		HeadProtect:   effCfg.ContextHeadProtect(),
 		TailRatio:     effCfg.ContextTailRatio(),
 		ToolResultMax: effCfg.ContextToolResultMaxChars(),
+		CompactMode:   effCfg.ContextCompactMode(),
+		SummarizerInputBudget: effCfg.ContextCompactSummarizerBudget(),
 		Summarizer:    summarizer,
 	})
 	if berr != nil {
@@ -276,6 +283,12 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 	// 长任务上下文护栏：进入模型调用前，按需对循环内累积的消息重跑一次压缩。
 	// 见 maybeCompactContext 注释（历史上 loop 路径只在会话启动时压缩一次）。
 	s.maybeCompactContext()
+
+	// 最后防线：任何原因导致上下文失去 user 角色（压缩退化、历史异常等）都要补回，
+	// 否则 OpenAI 兼容端报 "No user query found in messages." 直接判死整轮 loop。
+	if !hasUserMessage(s.messages) && s.req != nil && strings.TrimSpace(s.req.UserText) != "" {
+		s.messages = append(s.messages, model.UserMessage(s.req.UserText))
+	}
 
 	cr, berr := s.agent.buildChatRequest(s.req, s.effSystemPrompt, s.messages, s.toolSpecs)
 	if berr != nil {

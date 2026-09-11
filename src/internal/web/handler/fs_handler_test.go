@@ -53,6 +53,13 @@ func (c *stubConfig) ContextToolResultMaxChars() int { return 0 }
 func (c *stubConfig) ContextCompactEvery() int       { return 0 }
 func (c *stubConfig) ContextCompactTriggerPercent() float64 { return 0.85 }
 func (c *stubConfig) ContextCompactMinSavedTokens() int { return 0 }
+func (c *stubConfig) ContextCompactMinNewTokens() int   { return 4000 }
+func (c *stubConfig) ContextCompactMode() string         { return "fullreplace" }
+func (c *stubConfig) ContextCompactMaxReductionRatio() float64 { return 0.8 }
+func (c *stubConfig) ContextCompactMinCompactableTokens() int  { return 5000 }
+func (c *stubConfig) ContextCompactSummarizerBudget() int      { return 0 }
+func (c *stubConfig) LoopTimeLimitMs() int64                   { return 48 * 60 * 60 * 1000 }
+func (c *stubConfig) LoopMaxModelCalls() int                   { return 5000 }
 func (c *stubConfig) ToolReadFileMaxLines() int  { return 0 }
 func (c *stubConfig) ToolReadFileMaxLineLen() int { return 0 }
 func (c *stubConfig) SkillMaxNameLen() int       { return 0 }

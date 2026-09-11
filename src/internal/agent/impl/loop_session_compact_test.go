@@ -34,15 +34,15 @@ func (c *countingBuilder) BuildRequest(msgs []model.ChatMessage, req buildmessag
 // newCompactSession 构造一个只用于压缩测试的最小 loopSessionState。
 func newCompactSession(cfgSvc config.ConfigService, b buildmessage.MessageBuilder, msgs []model.ChatMessage) *loopSessionState {
 	return &loopSessionState{
-		agent:      &DefaultAgent{builder: b, tools: stubRegistry{}},
-		req:        &agentsvc.AgentRequest{Worker: &daosvc.Worker{SystemPrompt: "sys"}, Session: &daosvc.WorkerSession{ID: "s1"}, Model: config.DefaultModelConfig(), Mode: "assistant"},
-		out:        agentsvc.NOOP,
-		sessionID:  "s1",
-		messages:   msgs,
-		content:    &strings.Builder{},
-		reasoning:  &strings.Builder{},
-		ctxCfg:     cfgSvc,
-		cs:         newCompactState(cfgSvc),
+		agent:     &DefaultAgent{builder: b, tools: stubRegistry{}},
+		req:       &agentsvc.AgentRequest{Worker: &daosvc.Worker{SystemPrompt: "sys"}, Session: &daosvc.WorkerSession{ID: "s1"}, Model: config.DefaultModelConfig(), Mode: "assistant"},
+		out:       agentsvc.NOOP,
+		sessionID: "s1",
+		messages:  msgs,
+		content:   &strings.Builder{},
+		reasoning: &strings.Builder{},
+		ctxCfg:    cfgSvc,
+		cs:        newCompactState(cfgSvc),
 	}
 }
 
@@ -147,7 +147,8 @@ func TestMaybeCompactContext_PeriodicCadence(t *testing.T) {
 	cfgSvc := config.NewMergedConfig(base, ov)
 
 	cb := &countingBuilder{inner: buildmessage.Default()}
-	s := newCompactSession(cfgSvc, cb, bigDialogue(6, 200))
+	// 对话需超过 minCompactableTokens(5000) 下限，否则周期性 tick 也会因「无需压缩」而跳过（对齐 grok-build）。
+	s := newCompactSession(cfgSvc, cb, bigDialogue(14, 200))
 
 	// round=1,2：未到期 → 不调用；round=3：到期 → 调用一次；
 	// round=4：距上次 1 轮 → 不调用；round=6：距上次 3 轮 → 再调用一次。
@@ -333,6 +334,78 @@ func TestMaybeCompactContext_MinSavedThreshold(t *testing.T) {
 	}
 }
 
+// stubSumm 测试用摘要器：返回固定文本，统计调用次数。
+type stubSumm struct {
+	summary string
+	calls   int
+}
+
+func (s *stubSumm) Summarize([]model.ChatMessage) string {
+	s.calls++
+	return s.summary
+}
+
+// TestMaybeCompactContext_FullReplaceCompresses 端到端（FullReplace 默认）：摘要器可用时整段对话被折叠为单条
+// system 摘要消息，替换全部历史；条数收缩为 1。
+func TestMaybeCompactContext_FullReplaceCompresses(t *testing.T) {
+	base := config.NewAiManagementConfig(t.TempDir())
+	ov := jsonx.NewObject()
+	ov.Put("contextTokenBudget", 400) // 极小预算，强制超预算
+	ov.Put("contextCompactEvery", 0)
+	cfgSvc := config.NewMergedConfig(base, ov)
+
+	stub := &stubSumm{summary: "简短摘要内容"}
+	msgs := bigDialogue(12, 400)
+	s := newCompactSession(cfgSvc, buildmessage.Default(), msgs)
+	s.summarizer = stub // 注入非空摘要器 → 走 fullreplace 路径
+	s.round = 1
+	s.maybeCompactContext()
+
+	if s.cs.compactCount != 1 {
+		t.Fatalf("fullreplace 应压缩 1 次，actual compactCount=%d", s.cs.compactCount)
+	}
+	if stub.calls < 1 {
+		t.Fatalf("fullreplace 应调用一次摘要器，actual calls=%d", stub.calls)
+	}
+	if len(s.messages) < 1 {
+		t.Fatalf("fullreplace 后应至少剩 1 条摘要，actual %d 条", len(s.messages))
+	}
+	last := s.messages[0]
+	if last.Role != model.RoleSystem || !strings.HasPrefix(last.Content, "[历史摘要]") {
+		t.Fatalf("fullreplace 摘要应为 system 角色且以 [历史摘要] 开头，got role=%s content=%q", last.Role, last.Content)
+	}
+	// 回归：压缩不得把 user 角色全部抹掉（否则模型端 400 "No user query found in messages."）。
+	if !hasUserMessage(s.messages) {
+		t.Fatal("fullreplace 压缩后必须仍保留至少一条 user 消息")
+	}
+}
+
+// TestMaybeCompactContext_FullReplaceRatioGuard 比例护栏（对齐 grok-build max_reduction_ratio=0.8）：
+// 摘要器返回「近全文」的退化摘要（压缩后体量 > 80% 原体量）→ 视为「没压够」而放弃本次压缩，消息不变。
+func TestMaybeCompactContext_FullReplaceRatioGuard(t *testing.T) {
+	base := config.NewAiManagementConfig(t.TempDir())
+	ov := jsonx.NewObject()
+	ov.Put("contextTokenBudget", 400)
+	ov.Put("contextCompactEvery", 0)
+	cfgSvc := config.NewMergedConfig(base, ov)
+
+	// 退化摘要：返回近全文的超大摘要，压缩后体量 > 80% 原体量 → 比例护栏应拒绝。
+	stub := &stubSumm{summary: strings.Repeat("x", 40000)}
+	msgs := bigDialogue(12, 400)
+	s := newCompactSession(cfgSvc, buildmessage.Default(), msgs)
+	s.summarizer = stub
+	before := len(s.messages)
+	s.round = 1
+	s.maybeCompactContext()
+
+	if s.cs.compactCount != 0 {
+		t.Fatalf("退化摘要应被比例护栏拒绝，compactCount=%d", s.cs.compactCount)
+	}
+	if len(s.messages) != before {
+		t.Fatalf("比例护栏拒绝后消息不应改动：%d→%d", before, len(s.messages))
+	}
+}
+
 // TestMaybeCompactContext_CooldownAfterFutile 冷却：一次无意义压缩（省不足）后进入冷却期，
 // 冷却期内即便仍超阈值也不重复空转 BuildContext，直到定期节奏再次重试点。
 func TestMaybeCompactContext_CooldownAfterFutile(t *testing.T) {
@@ -363,5 +436,43 @@ func TestMaybeCompactContext_CooldownAfterFutile(t *testing.T) {
 	}
 	if s.cs.compactCount != 0 {
 		t.Fatalf("全程省不足，cs.compactCount 应为 0，实际 %d", s.cs.compactCount)
+	}
+}
+
+// TestMaybeCompactContext_PeriodicRequiresNewTokens P1-2：周期性压缩必须与「是否真的需要」解耦。
+//
+// 旧行为是「每 compactEvery 轮无条件压一次」。上下文毫无增长时仍压，既白烧一次摘要调用，
+// 又凭空制造一次失忆机会（每次压缩都是「压缩→失忆→重建交付物」死循环的潜在扳机）。
+// 新增门槛：距上次压缩以来新增 token 不足 compactMinNewTokens 则跳过。
+func TestMaybeCompactContext_PeriodicRequiresNewTokens(t *testing.T) {
+	base := config.NewAiManagementConfig(t.TempDir())
+	ov := jsonx.NewObject()
+	ov.Put("contextTokenBudget", 3000) // 小预算 → 必然超预算，压缩会真正生效
+	ov.Put("contextCompactEvery", 2)
+	ov.Put("contextCompactMinNewTokens", 4000)
+	cfgSvc := config.NewMergedConfig(base, ov)
+
+	cb := &countingBuilder{inner: buildmessage.Default()}
+	s := newCompactSession(cfgSvc, cb, bigDialogue(20, 200))
+
+	// 第 1 次：超预算 → 压缩成功，并记录「压缩后规模」作为下次判断净新增的基线。
+	s.round = 2
+	s.maybeCompactContext()
+	if s.cs.compactCount != 1 {
+		t.Fatalf("超预算应压缩 1 次，got %d", s.cs.compactCount)
+	}
+	if s.cs.lastCompactTokens <= 0 {
+		t.Fatalf("压缩成功后应记录基线 lastCompactTokens，got %d", s.cs.lastCompactTokens)
+	}
+
+	// 第 2 次：轮数已到，但上下文没有任何新增 → 应跳过（不再周期性空压）。
+	callsBefore := cb.n
+	s.round = 4
+	s.maybeCompactContext()
+	if cb.n != callsBefore {
+		t.Fatalf("上下文未增长时周期性压缩应跳过（P1-2），但仍调用了 BuildContext（%d→%d）", callsBefore, cb.n)
+	}
+	if s.cs.compactCount != 1 {
+		t.Fatalf("跳过后压缩计数不应增加，got %d", s.cs.compactCount)
 	}
 }

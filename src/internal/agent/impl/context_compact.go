@@ -23,13 +23,40 @@ type compactState struct {
 	compactFutileRound int
 	// compactCount 本次运行（会话/请求）内「运行期压缩」次数（不含启动时的首次 BuildContext），可观测用。
 	compactCount int
+	// lastCompactTokens 上次压缩时的估算 token 数（P1-2：用于判断「距上次以来新增了多少」）。
+	lastCompactTokens int
+	// minNewTokensForPeriodic 周期性压缩的前置门槛：距上次压缩以来新增 token 不足该值则不压
+	// （0/负 = 不启用）。让「每 N 轮压一次」与「是否真的需要压」解耦。
+	minNewTokensForPeriodic int
 	// reasons 本次运行内压缩触发原因分布（overBudget / periodic / overBudget+periodic），可观测用（P5）。
 	reasons map[string]int
+	// compactMode 压缩模式（fullreplace / headtail），对齐 grok-build IntraCompactionMode。
+	compactMode string
+	// minCompactableTokens token 下限：整段估算 token 不足该值视为无需压缩（grok-build min_compactable_tokens）。
+	minCompactableTokens int
+	// maxReductionRatio 收缩护栏（0-1）：压缩后 token > 压缩前 × 该比例即视为「没压够」而放弃（grok-build max_reduction_ratio）。
+	maxReductionRatio float64
 }
 
 // newCompactState 由生效配置构造压缩状态。cfg 为 nil 时等效于关闭（所有预算查询返回 0）。
 func newCompactState(c cfg.ConfigService) *compactState {
-	return &compactState{cfg: c, compactEvery: resolveCompactEvery(c), reasons: map[string]int{}}
+	return &compactState{
+		cfg:                     c,
+		compactEvery:            resolveCompactEvery(c),
+		compactMode:             resolveCompactMode(c),
+		minCompactableTokens:    resolveMinCompactableTokens(c),
+		maxReductionRatio:       resolveMaxReductionRatio(c),
+		minNewTokensForPeriodic: resolveMinNewTokensForPeriodic(c),
+		reasons:                 map[string]int{},
+	}
+}
+
+// resolveMinNewTokensForPeriodic 解析周期性压缩的新增 token 门槛（默认 4000；0/负 = 不启用）。
+func resolveMinNewTokensForPeriodic(c cfg.ConfigService) int {
+	if c == nil {
+		return 4000
+	}
+	return c.ContextCompactMinNewTokens()
 }
 
 func (cs *compactState) contextTokenBudget() int {
@@ -60,12 +87,48 @@ func (cs *compactState) compactTriggerPercent() float64 {
 	return cs.cfg.ContextCompactTriggerPercent()
 }
 
-// compactMinSavedTokens 最小节省阈值（token）。默认 2000。
+// compactMinSavedTokens 最小节省阈值（token）。默认 2000（保留为辅助诊断，主护栏为比例收缩，见 maybeCompactContext）。
 func (cs *compactState) compactMinSavedTokens() int {
 	if cs == nil || cs.cfg == nil {
 		return 0
 	}
 	return cs.cfg.ContextCompactMinSavedTokens()
+}
+
+// resolveCompactMode 解析压缩模式；非法值回落 fullreplace（grok-build 默认）。
+func resolveCompactMode(c cfg.ConfigService) string {
+	if c == nil {
+		return buildmessage.CompactModeFullReplace
+	}
+	m := c.ContextCompactMode()
+	if m != buildmessage.CompactModeFullReplace && m != buildmessage.CompactModeHeadTail {
+		return buildmessage.CompactModeFullReplace
+	}
+	return m
+}
+
+// resolveMinCompactableTokens 解析 token 下限（0/负回落默认 5000）。
+func resolveMinCompactableTokens(c cfg.ConfigService) int {
+	if c == nil {
+		return 5000
+	}
+	n := c.ContextCompactMinCompactableTokens()
+	if n <= 0 {
+		return 5000
+	}
+	return n
+}
+
+// resolveMaxReductionRatio 解析收缩护栏（越界回落默认 0.8）。
+func resolveMaxReductionRatio(c cfg.ConfigService) float64 {
+	if c == nil {
+		return 0.8
+	}
+	r := c.ContextCompactMaxReductionRatio()
+	if r <= 0 || r >= 1 {
+		return 0.8
+	}
+	return r
 }
 
 // maybeCompactContext 运行期按需重跑一次压缩（详见评估文档：历史上 loop 路径只在会话启动压缩一次，
@@ -106,12 +169,19 @@ func (a *DefaultAgent) maybeCompactContext(
 	est := buildmessage.EstimateMessagesTokens(*messages)
 	threshold := int(float64(budget) * cs.compactTriggerPercent())
 	over := est > threshold
-	due := cs.compactEvery > 0 && round-cs.lastCompactRound >= cs.compactEvery
+	// P1-2：周期性压缩额外要求「距上次压缩以来确实新增了足够 token」。
+	// 旧逻辑是「每 compactEvery 轮无条件压一次」，于是短任务（上下文才 2000 token）也要被摘要——
+	// 既白烧一次 LLM 调用，又凭空制造一次失忆机会（每次压缩都是「压缩→失忆→重做」死循环的潜在扳机）。
+	// 注意 lastCompactTokens 记录的是**上次压缩后的**规模，故 est-lastCompactTokens 即「净新增」。
+	due := cs.compactEvery > 0 &&
+		round-cs.lastCompactRound >= cs.compactEvery &&
+		(cs.minNewTokensForPeriodic <= 0 || est-cs.lastCompactTokens >= cs.minNewTokensForPeriodic)
 	if !over && !due {
 		return
 	}
-	// 条数太少时压不出意义（head/tail 保护会吃掉大部分），仅记账避免重复计算。
-	if len(*messages) < 4 {
+	// token 下限：整段估算 token 不足 minCompactableTokens（默认 5000）视为无需压缩（替代旧的「条数<4」弱判定，
+	// 对齐 grok-build min_compactable_tokens），仅记账避免重复计算。
+	if est < cs.minCompactableTokens {
 		cs.lastCompactRound = round
 		return
 	}
@@ -125,19 +195,21 @@ func (a *DefaultAgent) maybeCompactContext(
 	if len(msgs) >= before && (rpt == nil || !rpt.Truncated) {
 		return // 没有可压内容（仍在预算内），不扰动消息
 	}
-	// 最小节省阈值：压缩后节省 token 不足则不值得压，放弃本次压缩并进入冷却，防抖动与无谓扰动。
+	// 收缩护栏（对齐 grok-build max_reduction_ratio）：压缩后 token 数 > 压缩前 × 该比例即视为「没压够」，
+	// 放弃本次压缩并进入冷却，根治「绝对 minSaved 阈值过弱导致长任务上下文无界增长」。
 	after := buildmessage.EstimateMessagesTokens(msgs)
-	saved := est - after
-	if minSaved := cs.compactMinSavedTokens(); saved < minSaved {
+	if ratio := cs.maxReductionRatio; after > int(float64(est)*ratio) {
 		cs.compactFutileRound = round
 		a.dbg.Event(sessionID, "context_compact_skipped",
-			"round", round, "reason", "below_min_saved",
+			"round", round, "reason", "below_min_reduction",
 			"estTokensBefore", est, "estTokensAfter", after,
-			"saved", saved, "minSaved", minSaved)
+			"ratio", ratio)
 		return
 	}
 	*messages = msgs
 	cs.compactCount++
+	// 记录本次压缩后的规模，作为下次周期性压缩判断「净新增」的基线（P1-2）。
+	cs.lastCompactTokens = after
 	// 本次运行内压缩触发原因分布（P5 可观测）：overBudget / periodic / overBudget+periodic。
 	if r := reasonOfCompact(over, due); r != "" {
 		cs.reasons[r]++
@@ -154,6 +226,15 @@ func (a *DefaultAgent) maybeCompactContext(
 			"before", before, "after", len(msgs),
 			"dropped", rpt.Dropped, "compacted", rpt.Compacted,
 			"shrunk", rpt.ToolResultsShrunk,
+			"ledgerFiles", rpt.LedgerFiles,
+			// ---- P2-2 压缩审计：让日志能直接回答「这次压缩丢了什么 / 留住了什么」 ----
+			"ledgerFilesBefore", rpt.LedgerFilesBefore, // 压缩前台账条数（观察是否真在跨压缩累积）
+			"readFiles", rpt.ReadFiles,
+			"todoItems", rpt.TodoItems,
+			"userQueriesKept", rpt.UserQueriesKept,
+			"summaryChars", rpt.SummaryChars,
+			"summaryInputTrimmed", rpt.SummaryInputTrimmed, // fit ladder 裁掉的 token（>0 说明段 1 已激活）
+			"repeatSuspects", rpt.RepeatSuspects, // 疑似从零重复重建的文件数（P2-1，仅观测）
 			"estTokensBefore", est, "estTokensAfter", after,
 			"budget", budget, "threshold", threshold)
 		a.noticeCompact(out, sessionID, cs.compactCount, before, len(msgs), rpt)
@@ -189,6 +270,8 @@ func (a *DefaultAgent) contextBuildRequest(c cfg.ConfigService, systemPrompt str
 		r.HeadProtect = c.ContextHeadProtect()
 		r.TailRatio = c.ContextTailRatio()
 		r.ToolResultMax = c.ContextToolResultMaxChars()
+		r.CompactMode = c.ContextCompactMode()
+		r.SummarizerInputBudget = c.ContextCompactSummarizerBudget()
 	}
 	return r
 }

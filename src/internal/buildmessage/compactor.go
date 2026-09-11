@@ -110,12 +110,20 @@ const (
 	defaultHeadProtect       = 3
 	defaultTailBudgetRatio   = 0.16
 	defaultToolResultMaxChar = 4_000
+	// fullReplace 工作窗口（对齐 grok-build code_compaction 的 recent_messages）：
+	// 整段历史摘要为单条后，额外原样保留「从最后一条 user 起的整个当前轮」——即最近一轮的
+	// assistant/tool 结果。grok-build 实证：仅保留尾部 user 查询会让模型丢失「刚创建了哪些文件/
+	// 做到哪一步」，从摘要重启后重做同一工作（如重复写同一 solar-system.html）；保留当前轮则可无缝续干。
+	// 为防止当前轮本身就撑爆预算（长轮 = 海量工具结果），再按整体规模的百分比给窗口封顶（超出丢最旧、留最新）。
+	defaultFullReplaceTailBudgetPct = 0.5
 )
 
-// Compact 实现 Compactor。
+// Compact 实现 Compactor：按模式分流。
+//
+//   - CompactModeFullReplace（默认，对齐 grok-build）：摘要器可用时把整段对话一次性 LLM 摘要为单条、
+//     替换全部历史；摘要器不可用则退化为 head/tail 结构压缩（fullReplace 内部自动 fallback）。
+//   - CompactModeHeadTail / 其他：保留 head/tail 原样、仅摘要中段（旧结构算法）。
 func (c *DefaultCompactor) Compact(history []model.ChatMessage, req Request) ([]model.ChatMessage, *Report) {
-	r := &Report{}
-
 	// 1) 过滤空与 NOTICE
 	src := make([]model.ChatMessage, 0, len(history))
 	for _, m := range history {
@@ -123,6 +131,13 @@ func (c *DefaultCompactor) Compact(history []model.ChatMessage, req Request) ([]
 			continue
 		}
 		src = append(src, m)
+	}
+	n := len(src)
+	r := &Report{}
+	if n == 0 {
+		r.Kept = 0
+		r.EstimatedChars = 0
+		return src, r
 	}
 
 	// 预算：token 模式（TokenBudget>0）vs 字符模式（回退 CharBudget）
@@ -135,18 +150,311 @@ func (c *DefaultCompactor) Compact(history []model.ChatMessage, req Request) ([]
 		}
 	}
 	size := c.sizer(tokenMode)
-	n := len(src)
-	if n == 0 {
-		r.Kept = 0
-		r.EstimatedChars = 0
-		return src, r
-	}
 
-	// 远在预算内：原样返回，无需压缩
+	// 远在预算内：原样返回，无需压缩（两种模式一致）。
 	if size(src) <= budget {
 		r.Kept = n
 		r.EstimatedChars = size(src)
 		return src, r
+	}
+
+	if req.CompactMode == CompactModeFullReplace && req.Summarizer != nil {
+		return c.fullReplace(src, req, r)
+	}
+	return c.structuralCompact(src, req, budget, size, r)
+}
+
+// resolveBudget 解析压缩预算与模式（token 模式 TokenBudget>0，否则回退 CharBudget，再回退默认字符预算）。
+func resolveBudget(req Request) (budget int, tokenMode bool) {
+	tokenMode = req.TokenBudget > 0
+	budget = req.TokenBudget
+	if !tokenMode {
+		budget = req.CharBudget
+		if budget <= 0 {
+			budget = defaultCharBudget
+		}
+	}
+	return
+}
+
+// fullReplace 整段对话一次性摘要（对齐 grok-build FullReplace）：
+// 先经 fit ladder 把整段对话裁到摘要器输入预算内（避免长对话撑爆摘要 prompt），再 LLM 摘要为单条，
+// 替换全部历史。任何失败（摘要器 nil / 返回空 / 退化）一律退化为 head/tail 结构压缩，绝不丢消息。
+func (c *DefaultCompactor) fullReplace(src []model.ChatMessage, req Request, r *Report) ([]model.ChatMessage, *Report) {
+	n := len(src)
+	budget := req.SummarizerInputBudget
+	if budget <= 0 {
+		budget = defaultSummarizerBudget(req)
+	}
+	// P2-2 审计：记录 fit ladder 实际裁掉了多少 token（0 表示未裁剪）。
+	sizeBeforeFit := c.sizeList(src)
+	fitted := c.fitForSummarizer(src, budget)
+	if r != nil {
+		if trimmed := sizeBeforeFit - c.sizeList(fitted); trimmed > 0 {
+			r.SummaryInputTrimmed = trimmed
+		}
+	}
+	if len(fitted) == 0 {
+		b, tm := resolveBudget(req)
+		return c.structuralCompact(src, req, b, c.sizer(tm), r)
+	}
+	summary := req.Summarizer.Summarize(fitted)
+	if summary != "" && r != nil {
+		r.SummaryChars = len(summary)
+	}
+	if summary == "" {
+		// 摘要失败/退化：退化为结构压缩（仍受预算约束，保底不丢消息）。
+		b, tm := resolveBudget(req)
+		return c.structuralCompact(src, req, b, c.sizer(tm), r)
+	}
+	// 保留尾部「工作窗口」：最近若干轮（含其 tool 结果）+ 当前 user 查询。
+	// 仅留 user 查询会让模型丢失「刚创建了哪些文件/做到哪一步」，从摘要重启后重做同一工作
+	//（重复写同一文件）。保留最近工作成果即可让模型接着干，而非另起炉灶。
+	kept := c.recentWorkTail(src, defaultFullReplaceTailBudgetPct)
+	summaryMsg := model.SystemMessage("[历史摘要]\n" + summary)
+	r.Compacted = n - (1 + len(kept))
+	if r.Compacted < 0 {
+		r.Compacted = 0
+	}
+	out := make([]model.ChatMessage, 0, 1+len(kept))
+	out = append(out, summaryMsg)
+	out = append(out, kept...)
+	// 注入确定性「工作台账」：让模型在摘要后仍看得到本会话已产出的文件，
+	// 避免失忆后把整个交付物从头重做（对齐 grok-build「不重复做同一任务」的根因修复）。
+	// P0-5：原始需求独立成块硬保留（fullReplace 此前完全没有 <user_queries> 保留，
+	// 摘要器常把原始请求压缩成一句「用户要求做 X」而丢掉具体约束）。
+	out = c.attachUserQueries(out, src, r)
+	out = c.attachWorkLedger(out, src, r)
+	// P0-4：注入确定性「任务进度」快照。TODO 是确定性进度，压缩后模型看到它才知道
+	// 「已完成 7/10，下一步是第 8 项」，否则只能从模糊摘要重推计划、重做已完成步骤。
+	out = c.attachTodoSnapshot(out, src, r)
+	r.Kept = len(out)
+	r.EstimatedChars = c.sizeList(out)
+	r.Truncated = true
+	return out, r
+}
+
+// recentWorkTail 取「当前轮」工作窗口（对齐 grok-build recent_messages）：
+// 从最后一条 user 消息起到末尾的整段（含该 user 及其后所有 assistant/tool 结果）原样保留。
+//
+// 语义来源：grok-build 的 FullReplace 把更早的历史摘要成单条，但把「最后一条真实用户查询之后」的
+// 消息原样保留（assemble.rs:37 "retained verbatim from after the last real user turn"）。这样模型
+// 永远看得到「刚创建了哪些文件 / 做到哪一步」，从摘要续跑而非重做同一工作（重复写同一文件）。
+//
+// 安全护栏：若当前轮本身已接近整体预算（长轮 = 海量工具结果），按整体规模的 budgetPct 封顶——
+// 超出时从最旧一端丢弃、保留最新部分，但至少留最后一条 user 查询（聊天模板要求上下文中存在 user，
+// 否则模型端 400 "No user query found"）。
+func (c *DefaultCompactor) recentWorkTail(src []model.ChatMessage, budgetPct float64) []model.ChatMessage {
+	if len(src) == 0 {
+		return nil
+	}
+	// 定位最后一条 user 消息：窗口从它开始（覆盖整个当前轮）。无 user 时退回末尾单条。
+	lastUser := -1
+	for i := len(src) - 1; i >= 0; i-- {
+		if src[i].Role == model.RoleUser {
+			lastUser = i
+			break
+		}
+	}
+	start := 0
+	if lastUser >= 0 {
+		start = lastUser
+	}
+	tail := append([]model.ChatMessage(nil), src[start:]...)
+
+	// 预算封顶：当前轮超过整体规模 budgetPct 时，丢弃最旧部分、保留最新。
+	total := c.sizeList(src)
+	budget := int(float64(total) * budgetPct)
+	if budget <= 0 {
+		budget = 1 << 40
+	}
+	if c.sizeList(tail) > budget {
+		out := make([]model.ChatMessage, 0, len(tail))
+		acc := 0
+		for i := len(tail) - 1; i >= 0; i-- {
+			sz := c.sizeOfMessage(tail[i])
+			if acc > 0 && acc+sz > budget {
+				break
+			}
+			acc += sz
+			out = append([]model.ChatMessage{tail[i]}, out...)
+		}
+		tail = out
+	}
+
+	// 兜底保证含 user 角色（极端情形：窗口内恰好无 user，如起始就是 tool 结果）。
+	if len(tail) == 0 {
+		tail = []model.ChatMessage{src[len(src)-1]}
+	}
+	hasUser := false
+	for _, m := range tail {
+		if m.Role == model.RoleUser {
+			hasUser = true
+			break
+		}
+	}
+	if !hasUser {
+		for j := len(src) - 1; j >= 0; j-- {
+			if src[j].Role == model.RoleUser {
+				tail = append([]model.ChatMessage{src[j]}, tail...)
+				break
+			}
+		}
+	}
+	return tail
+}
+
+// defaultSummarizerBudget 自动推导摘要器输入预算（token）：模型上下文窗口 − 摘要输出上限 − 预留，
+// 并夹在 [8000, 120000] 安全区间（对齐 grok-build summarizer_input_budget 思想）。
+func defaultSummarizerBudget(req Request) int {
+	auto := req.TokenBudget
+	if auto <= 0 {
+		auto = req.CharBudget
+	}
+	if auto <= 0 {
+		auto = defaultCharBudget
+	}
+	auto = auto - 2000 - 2048
+	if auto < 8000 {
+		auto = 8000
+	}
+	if auto > 120_000 {
+		auto = 120_000
+	}
+	return auto
+}
+
+// fitForSummarizer 在喂给 LLM 摘要前，把整段对话裁到 budget（token）以内（对齐 grok-build fit ladder）。
+// 有序四段梯子（前一段不足则进入下一段）：
+//  0. 原样：size <= budget 直接返回；
+//  1. 丢旧：从最旧（开头）逐条丢弃，直到 budget 内（snap 过孤儿 tool 结果，不切 tool 组）；
+//  2. 截工具：仍超则把超长工具结果截到 cap（默认 budget/4）；
+//  3. 紧急：仍超（单条巨型消息）则硬缩最旧一条的内容到 budget。
+//
+// 不变量：返回的拟合片段永不为空（梯子清空时回退到最新一条，避免把空内容喂给摘要器产生幻觉）。
+func (c *DefaultCompactor) fitForSummarizer(hist []model.ChatMessage, budget int) []model.ChatMessage {
+	if budget <= 0 || len(hist) == 0 {
+		return hist
+	}
+	total := c.sizeList(hist)
+	if total <= budget {
+		return hist
+	}
+	// 段 1：倒序递减一次求出 start（O(n)）。
+	// 旧实现是 `for start < len(hist) && c.sizeList(hist[start:]) > budget { start++ }`——
+	// 循环体内每次都全量重算 sizeList，千条消息级会话是 O(n²) 卡顿源（G8）。
+	// 改为：先算一次 total，再从头逐条扣除，等价但线性。
+	start := 0
+	acc := total
+	for start < len(hist)-1 && acc > budget {
+		acc -= c.sizeOfMessage(hist[start])
+		start++
+	}
+	// snap 过孤儿 tool 结果（assistant 已被丢弃，其 tool 结果不应单独留下）。
+	for start < len(hist) && hist[start].Role == model.RoleTool {
+		start++
+	}
+	fitted := append([]model.ChatMessage(nil), hist[start:]...)
+
+	// P1-3：强制保留原始用户请求。
+	// 段 1「丢最旧」砍掉的第一条往往就是原始 user 请求——对单轮长任务而言它就是唯一的任务说明。
+	// 丢掉后摘要器无从知晓任务目标，产出必然是「无目标的流水账」，模型据此重推计划、
+	// 重做已完成步骤（这正是「压缩后重复执行」的一环）。原始请求通常很短，代价极小而收益关键。
+	// 守卫 firstUser < start 保证不会与 fitted 中已有的消息重复。
+	if start > 0 {
+		if fu := indexOfFirstUser(hist); fu >= 0 && fu < start {
+			fitted = append([]model.ChatMessage{hist[fu]}, fitted...)
+		}
+	}
+	if len(fitted) == 0 {
+		fitted = append([]model.ChatMessage(nil), hist[len(hist)-1])
+	}
+	if c.sizeList(fitted) <= budget {
+		return fitted
+	}
+	// 段 2：截超长工具结果。
+	cap := budget / 4
+	if cap < 200 {
+		cap = 200
+	}
+	fitted = truncateOversizedToolResults(fitted, cap)
+	if c.sizeList(fitted) <= budget {
+		return fitted
+	}
+	// 段 3（紧急）：硬缩最旧一条内容。
+	fitted = c.emergencyShrink(fitted, budget)
+	if len(fitted) == 0 {
+		fitted = append([]model.ChatMessage(nil), hist[len(hist)-1])
+	}
+	return fitted
+}
+
+// indexOfFirstUser 返回首条 user 消息的下标（无则 -1）。
+// 供 fitForSummarizer 在「丢最旧」后把原始请求补回拟合片段头部（P1-3）。
+func indexOfFirstUser(ms []model.ChatMessage) int {
+	for i, m := range ms {
+		if m.Role == model.RoleUser {
+			return i
+		}
+	}
+	return -1
+}
+
+// sizeList 消息列表尺寸（token 估算，与压缩器口径一致）。
+func (c *DefaultCompactor) sizeList(ms []model.ChatMessage) int {
+	s := 0
+	for _, m := range ms {
+		s += c.sizeOfMessage(m)
+	}
+	return s
+}
+
+// truncateOversizedToolResults 把超过 maxChars 的单个工具结果截到 maxChars（保留前缀 + 省略标记）。
+func truncateOversizedToolResults(ms []model.ChatMessage, maxChars int) []model.ChatMessage {
+	out := make([]model.ChatMessage, len(ms))
+	for i, m := range ms {
+		out[i] = m
+		if m.Role == model.RoleTool && len(m.Content) > maxChars {
+			out[i].Content = m.Content[:maxChars] + fmt.Sprintf("\n…[tool=%s] 结果过长已截断（原始 %d 字符）]", safeName(m.Name), len(m.Content))
+		}
+	}
+	return out
+}
+
+// emergencyShrink 硬缩最旧一条消息的内容/工具参数到 budget 内（仅作最后兜底）。
+func (c *DefaultCompactor) emergencyShrink(ms []model.ChatMessage, budget int) []model.ChatMessage {
+	for i := 0; i < len(ms); i++ {
+		m := ms[i]
+		if len(m.Content) == 0 && len(m.Reasoning) == 0 && len(m.ToolCalls) == 0 {
+			continue
+		}
+		shrunk := m
+		// 先缩内容，再缩推理链。
+		if len(shrunk.Content) > budget {
+			shrunk.Content = shrunk.Content[:budget] + "…[已紧急截断]"
+		} else if len(shrunk.Reasoning) > budget {
+			shrunk.Reasoning = shrunk.Reasoning[:budget] + "…[已紧急截断]"
+		}
+		ms[i] = shrunk
+		if c.sizeOfMessage(ms[i]) <= budget {
+			return ms
+		}
+	}
+	return ms
+}
+
+// ------------------------------------------------------------ 结构压缩（head/tail/middle）
+
+// structuralCompact 保留 head/tail 原样、仅摘要中段（旧结构算法，亦作 fullReplace 失败时的 fallback）。
+func (c *DefaultCompactor) structuralCompact(history []model.ChatMessage, req Request, budget int, size func([]model.ChatMessage) int, r *Report) ([]model.ChatMessage, *Report) {
+	src := history
+	n := len(src)
+	tokenMode := req.TokenBudget > 0
+	if size == nil {
+		size = c.sizer(tokenMode)
+	}
+	if budget <= 0 {
+		budget = defaultCharBudget
 	}
 
 	hp := clampHeadProtect(req.HeadProtect, n)
@@ -222,6 +530,10 @@ func (c *DefaultCompactor) Compact(history []model.ChatMessage, req Request) ([]
 
 	// 7) 预算兜底：仍超预算则从中段/最旧 tail 侧丢弃（tool 组原子、用户消息同权）
 	assembled = enforceBudget(assembled, len(head)+len(summaryMsg), budget, r, size)
+	// 注入确定性「工作台账」（同 fullReplace：跨压缩保留已产出文件，避免失忆重做整个交付物）。
+	assembled = c.attachWorkLedger(assembled, history, r)
+	// P0-4：任务进度快照（同 fullReplace 路径，两条压缩路径必须同构，否则回退路径会丢失进度防护）。
+	assembled = c.attachTodoSnapshot(assembled, history, r)
 
 	r.Kept = len(assembled)
 	base := len(assembled)
@@ -265,6 +577,8 @@ func splitForResummary(middle []model.ChatMessage) (prior []string, queries []st
 	feed = make([]model.ChatMessage, 0, len(middle))
 	for _, m := range middle {
 		switch {
+		case m.Role == model.RoleSystem && strings.HasPrefix(m.Content, ledgerPrefix):
+			// 工作台账由 Compact 末尾统一重建，不参与中段摘要（避免被摘要器改写/丢弃）。
 		case m.Role == model.RoleSystem && strings.HasPrefix(m.Content, "[历史摘要]"):
 			prior = append(prior, strings.TrimPrefix(m.Content, "[历史摘要]\n"))
 		case m.Role == model.RoleUser:

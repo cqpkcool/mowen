@@ -31,6 +31,12 @@ type ConfigService interface {
 	ModelRetryCount() int
 	LoopThreshold() int
 	StagnationThreshold() int
+	// LoopTimeLimitMs agent loop 引擎总时长上限（毫秒）：单任务运行超过该时长即被引擎终止（limit 状态），
+	// 对应 engine.Params.TimeLimitMs。默认 172800000（48h），支持超长任务（对齐「48 小时长任务」默认配置）。
+	LoopTimeLimitMs() int64
+	// LoopMaxModelCalls agent loop 模型调用次数上限（兜底防死循环）：单任务模型调用累计达到该值即终止，
+	// 对应 engine.Params.CallLimit。默认 5000，避免 48h 长任务被调用次数提前卡死。
+	LoopMaxModelCalls() int
 	ToolOutputLimit() int
 	EventOutputLimit() int
 	AttachTextCap() int
@@ -79,6 +85,26 @@ type ConfigService interface {
 	// ContextCompactMinSavedTokens 最小节省阈值：压缩后节省 token 不足该值视为无意义压缩，放弃本次压缩，
 	// 防抖动与无谓扰动（对齐 grok-build min_compactable_tokens 思想）。
 	ContextCompactMinSavedTokens() int
+	// ContextCompactMinNewTokens 周期性压缩（compactEvery）的前置门槛：距上次压缩以来
+	// 新增 token 不足该值时，即使轮数到了也不压缩。默认 4000；0/负 = 不启用该门槛（回到纯周期行为）。
+	// 用途：让「每 N 轮压一次」与「是否真的需要压」解耦——小上下文被周期性摘要纯属浪费，
+	// 且每次摘要都是一次失忆机会（P1-2）。
+	ContextCompactMinNewTokens() int
+	// ContextCompactMode 压缩模式（对齐 grok-build IntraCompactionMode）：
+	//   - "fullreplace"（默认）：整段对话一次性 LLM 摘要为单条，替换全部历史（grok-build 默认）；
+	//   - "headtail"：保留 head/tail 原样、仅摘要中段（旧结构算法，作为摘要器不可用时的 fallback）。
+	ContextCompactMode() string
+	// ContextCompactMaxReductionRatio 收缩护栏（0-1）：压缩后 token 数 > 压缩前 × 该比例即视为「没压够」而放弃，
+	// 强制压缩必须至少收缩 (1-比例) 的比例（grok-build max_reduction_ratio，默认 0.8 = 至少缩 20%）。
+	// 直接根治「绝对 minSaved 阈值过弱导致长任务上下文无界增长」。
+	ContextCompactMaxReductionRatio() float64
+	// ContextCompactMinCompactableTokens token 下限：整段估算 token 不足该值视为无需压缩（grok-build min_compactable_tokens，默认 5000）。
+	// 替代旧的「条数 < 4」弱判定，统一为 token 口径。
+	ContextCompactMinCompactableTokens() int
+	// ContextCompactSummarizerBudget 摘要器输入预算（token）：喂给 LLM 摘要的对话片段上限；
+	// 0 = 自动 = min(ContextMaxTokens - summaryMaxTokens - 2048, 上限保护)。fullreplace 前先经 fit ladder 裁到此预算内，
+	// 避免长对话撑爆摘要 prompt（对齐 grok-build summarizer_input_budget）。
+	ContextCompactSummarizerBudget() int
 	ToolReadFileMaxLines() int
 	ToolReadFileMaxLineLen() int
 	SkillMaxNameLen() int

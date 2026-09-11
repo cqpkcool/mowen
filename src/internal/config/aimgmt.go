@@ -229,6 +229,18 @@ func (c *aiManagementConfig) StagnationThreshold() int {
 	return c.num("ai.agent.stagnationThreshold", parseInt(defaultOf("ai.agent.stagnationThreshold")))
 }
 
+// LoopTimeLimitMs agent loop 引擎总时长上限（毫秒）：单任务超过该时长被引擎终止（limit 状态）。
+// 默认 48h（172800000ms），支持超长任务；对应 engine.Params.TimeLimitMs。
+func (c *aiManagementConfig) LoopTimeLimitMs() int64 {
+	return c.numLong("ai.loop.timeLimitMs", 48*60*60*1000)
+}
+
+// LoopMaxModelCalls agent loop 模型调用次数上限（兜底防死循环）：单任务模型调用累计达到该值即终止。
+// 默认 5000，避免 48h 长任务被调用次数提前卡死；对应 engine.Params.CallLimit。
+func (c *aiManagementConfig) LoopMaxModelCalls() int {
+	return c.num("ai.loop.maxModelCalls", 5000)
+}
+
 func (c *aiManagementConfig) ToolOutputLimit() int {
 	return c.num("ai.agent.toolOutputLimit", parseInt(defaultOf("ai.agent.toolOutputLimit")))
 }
@@ -316,10 +328,35 @@ func (c *aiManagementConfig) ContextCharBudget() int {
 	return c.num("ai.context.charBudget", parseInt(defaultOf("ai.context.charBudget")))
 }
 
+// contextTokenBudgetWindowRatio 未显式配置 token 预算时，按模型上下文窗口的该比例推导压缩预算。
+// 留 15% 给模型输出与提示词固有开销（与 ContextCompactTriggerPercent 的 0.85 语义互补：
+// 预算已是窗口的 85%，再乘触发阈值 0.85 得到实际触发点 ≈ 窗口的 72%，仍有充足 reserve）。
+const contextTokenBudgetWindowRatio = 0.85
+
 // ContextTokenBudget 上下文 token 预算（对齐 grok-build/hermes 的 token 预算语义）。
-// 未显式配置 ai.context.tokenBudget 时，默认取字符预算的 1/4（≈ chars/4 tokens 启发式）。
+//
+// 回退链（P0-1，2026-09-11 修正）：
+//  1. 显式 ai.context.tokenBudget（>0 时最优先，供运维/单测钉死）；
+//  2. ai.context.maxTokens × contextTokenBudgetWindowRatio（**按模型窗口推导**，推荐默认）；
+//  3. ai.context.charBudget / 4（末位启发式，仅在完全没有窗口信息时兜底）。
+//
+// ⚠️ 关键修正说明：旧实现为 `tokenBudget ?? charBudget/4 = 48000/4 = 12000`，仅为 128k 窗口的
+// **8%**。后果是长任务每隔 compactEvery(8) 轮就必然越过阈值被压缩一次，而压缩正是
+// 「模型失忆 → 把刚产出的交付物从头重建 → 上下文暴涨 → 再次压缩」死循环的扳机。
+// 压缩预算必须与**模型窗口**挂钩，而非与字符预算挂钩——两者是不同维度的量。
+// 同时，按窗口推导（而非把 108800 硬编码进 properties）能让 worker 级 maxTokens 覆盖
+// 自动生效（如 32k 窗口模型自动得到 27200 预算），避免小窗口模型被大预算撑爆。
 func (c *aiManagementConfig) ContextTokenBudget() int {
-	return c.num("ai.context.tokenBudget", c.ContextCharBudget()/4)
+	if v := c.num("ai.context.tokenBudget", 0); v > 0 {
+		return v
+	}
+	if m := c.ContextMaxTokens(); m > 0 {
+		return int(float64(m) * contextTokenBudgetWindowRatio)
+	}
+	if b := c.ContextCharBudget(); b > 0 {
+		return b / 4
+	}
+	return 0
 }
 
 func (c *aiManagementConfig) ContextMaxTokens() int {
@@ -355,6 +392,47 @@ func (c *aiManagementConfig) ContextCompactTriggerPercent() float64 {
 // 防止抖动与无谓扰动（对齐 grok-build min_compactable_tokens 思想）。
 func (c *aiManagementConfig) ContextCompactMinSavedTokens() int {
 	return c.num("ai.context.compactMinSavedTokens", parseInt(defaultOf("ai.context.compactMinSavedTokens")))
+}
+
+// ContextCompactMinNewTokens 周期性压缩的前置门槛（P1-2）：距上次压缩以来新增 token 不足该值时，
+// 即使轮数到了也跳过。默认 4000。
+//
+// 背景：compactEvery=8 是「每 8 轮无条件压一次」。短任务里上下文可能只有 2000 token 也被摘要一遍——
+// 既浪费一次 LLM 调用，又凭空制造一次失忆机会（每次压缩都是「压缩→失忆→重做」死循环的潜在扳机）。
+func (c *aiManagementConfig) ContextCompactMinNewTokens() int {
+	return c.num("ai.context.compactMinNewTokens", parseInt(defaultOf("ai.context.compactMinNewTokens")))
+}
+
+// ContextCompactMode 压缩模式（对齐 grok-build IntraCompactionMode）。默认 "fullreplace"。
+func (c *aiManagementConfig) ContextCompactMode() string {
+	return c.str("ai.context.compactMode", defaultOf("ai.context.compactMode"))
+}
+
+// ContextCompactMaxReductionRatio 收缩护栏（0-1）。默认 0.8（至少缩 20%）。
+func (c *aiManagementConfig) ContextCompactMaxReductionRatio() float64 {
+	return c.numFloat("ai.context.compactMaxReductionRatio", parseFloat(defaultOf("ai.context.compactMaxReductionRatio")))
+}
+
+// ContextCompactMinCompactableTokens token 下限。默认 5000。
+func (c *aiManagementConfig) ContextCompactMinCompactableTokens() int {
+	return c.num("ai.context.compactMinCompactableTokens", parseInt(defaultOf("ai.context.compactMinCompactableTokens")))
+}
+
+// ContextCompactSummarizerBudget 摘要器输入预算（token）。0 = 自动。
+func (c *aiManagementConfig) ContextCompactSummarizerBudget() int {
+	v := c.num("ai.context.compactSummarizerBudget", parseInt(defaultOf("ai.context.compactSummarizerBudget")))
+	if v > 0 {
+		return v
+	}
+	// 自动：模型上下文窗口 − 摘要输出上限 − 提示词/开销预留，且不超硬上限保护。
+	auto := c.ContextMaxTokens() - 2000 - 2048
+	if auto < 8000 {
+		auto = 8000
+	}
+	if auto > 120_000 {
+		auto = 120_000
+	}
+	return auto
 }
 
 func (c *aiManagementConfig) ToolReadFileMaxLines() int {
@@ -444,7 +522,9 @@ var fields = []field{
 	{"ai.agent.attachTextCap", "attachTextCap", "int", 2000, 1000000, "护栏与安全", "附件文本注入上限", "字符", nil},
 	{"ai.agent.defaultMode", "defaultMode", "enum", 0, 0, "对话模式", "默认工作模式", "", []string{"assistant", "ask", "plan", "agent"}},
 	{"ai.agent.modelRetryCount", "modelRetryCount", "int", 0, 10, "对话模式", "模型调用失败重试次数", "次", nil},
-	{"ai.agent.maxLoopRounds", "maxLoopRounds", "int", 1, 200, "对话模式", "最大工具循环轮数", "轮", nil},
+	{"ai.agent.maxLoopRounds", "maxLoopRounds", "int", 1, 5000, "对话模式", "最大工具循环轮数", "轮", nil},
+	{"ai.loop.timeLimitMs", "loopTimeLimitMs", "long", 0, 7 * 24 * 60 * 60 * 1000, "对话模式", "agent loop 总时长上限", "ms", nil},
+	{"ai.loop.maxModelCalls", "loopMaxModelCalls", "int", 0, 100000, "对话模式", "agent loop 模型调用上限", "次", nil},
 	{"ai.agent.resumeMaxWaitMs", "resumeMaxWaitMs", "int", 10, 7200, "对话模式", "连续等待上限", "秒", nil},
 	{"ai.agent.resumePollMs", "resumePollMs", "float", 0, 5, "对话模式", "连续轮询间隔", "秒", nil},
 	{"ai.context.charBudget", "contextCharBudget", "int", 2000, 500000, "上下文与工具", "上下文字符预算", "字符", nil},
@@ -453,6 +533,10 @@ var fields = []field{
 	{"ai.context.tailRatio", "contextTailRatio", "int", 0, 60, "上下文与工具", "尾部窗口占比", "%", nil},
 	{"ai.context.toolResultMaxChars", "contextToolResultMaxChars", "int", 0, 50000, "上下文与工具", "工具结果折叠阈值", "字符", nil},
 	{"ai.context.compactEvery", "contextCompactEvery", "int", 0, 500, "上下文与工具", "长任务上下文压缩间隔", "轮", nil},
+	{"ai.context.compactMode", "contextCompactMode", "enum", 0, 0, "上下文与工具", "压缩模式", "", []string{"fullreplace", "headtail"}},
+	{"ai.context.compactMaxReductionRatio", "contextCompactMaxReductionRatio", "float", 0.1, 1.0, "上下文与工具", "收缩护栏比例", "", nil},
+	{"ai.context.compactMinCompactableTokens", "contextCompactMinCompactableTokens", "int", 0, 100000, "上下文与工具", "最小可压 token 下限", "token", nil},
+	{"ai.context.compactSummarizerBudget", "contextCompactSummarizerBudget", "int", 0, 200000, "上下文与工具", "摘要器输入预算", "token", nil},
 	{"ai.tool.readFile.maxLines", "toolReadFileMaxLines", "int", 1, 100000, "上下文与工具", "read_file 行数上限", "行", nil},
 	{"ai.tool.readFile.maxLineLen", "toolReadFileMaxLineLen", "int", 1, 20000, "上下文与工具", "read_file 单行上限", "字符", nil},
 	{"ai.skill.maxNameLen", "skillMaxNameLen", "int", 8, 256, "上下文与工具", "skill 名称最大长度", "字符", nil},
@@ -602,6 +686,7 @@ func (c *aiManagementConfig) renderUserFile() string {
 	keys := []string{
 		"ai.server.host", "ai.server.port",
 		"ai.agent.maxLoopRounds", "ai.agent.defaultMode",
+		"ai.loop.timeLimitMs", "ai.loop.maxModelCalls",
 		"ai.agent.loopThreshold", "ai.agent.stagnationThreshold",
 		"ai.agent.toolOutputLimit", "ai.agent.eventOutputLimit", "ai.agent.attachTextCap",
 		"ai.agent.stagnationFeedback", "ai.agent.stagnationFeedbackAt",
@@ -609,6 +694,7 @@ func (c *aiManagementConfig) renderUserFile() string {
 		"ai.queue.maxPerSession", "ai.queue.evictIdleMs",
 		"ai.sse.idleMs", "ai.sse.wireIdleMs", "ai.context.charBudget", "ai.context.maxTokens",
 		"ai.context.headProtect", "ai.context.tailRatio", "ai.context.toolResultMaxChars",
+		"ai.context.compactMode", "ai.context.compactMaxReductionRatio", "ai.context.compactMinCompactableTokens", "ai.context.compactSummarizerBudget",
 		"ai.tool.readFile.maxLines", "ai.tool.readFile.maxLineLen",
 		"ai.skill.maxNameLen", "ai.skill.maxDescLen",
 		"ai.debug.log", "ai.log.sampling",

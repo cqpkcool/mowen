@@ -60,7 +60,22 @@ type Request struct {
 	TokenBudget int
 	// Summarizer 可选摘要钩子（nil=关闭）。
 	Summarizer Summarizer
+	// CompactMode 压缩模式（对齐 grok-build IntraCompactionMode）：
+	//   - CompactModeFullReplace（默认）：整段对话一次性 LLM 摘要为单条，替换全部历史；
+	//   - CompactModeHeadTail：保留 head/tail 原样、仅摘要中段（旧结构算法，摘要器不可用时的 fallback）。
+	CompactMode string
+	// SummarizerInputBudget 摘要器输入预算（token）：喂给 LLM 摘要的对话片段上限；
+	// 0 = 由压缩器按 ContextMaxTokens 自动推导。fullreplace 前先经 fit ladder 裁到此预算内。
+	SummarizerInputBudget int
 }
+
+// 压缩模式常量（对齐 grok-build IntraCompactionMode）。
+const (
+	// CompactModeFullReplace 整段对话一次性 LLM 摘要为单条并替换全部历史（grok-build 默认）。
+	CompactModeFullReplace = "fullreplace"
+	// CompactModeHeadTail 保留 head/tail 原样、仅摘要中段（旧结构算法；摘要器不可用时的 fallback）。
+	CompactModeHeadTail = "headtail"
+)
 
 // Report 构建诊断：保留/丢弃/瘦身/孤儿修复计数与估算字符。
 type Report struct {
@@ -72,6 +87,26 @@ type Report struct {
 	OrphanToolPairsFixed int
 	EstimatedChars       int
 	Truncated            bool
+	// LedgerFiles 本次压缩注入的「工作台账」中已产出文件数（0=无台账注入）。
+	// 用于观测「压缩后模型是否仍能看到已产出文件」这一防重复劳动的关键信号。
+	LedgerFiles int
+	// ReadFiles 本次压缩注入的「已读文件」清单条目数（0=无清单注入）。
+	ReadFiles int
+	// TodoItems 本次压缩注入的「任务进度」快照条目数（0=无 TODO 注入）。
+	// TODO 是确定性进度：模型看到它才知道「已完成 7/10，下一步是第 8 项」，
+	// 否则压缩后会重推计划、重做已完成步骤。
+	TodoItems int
+	// UserQueriesKept 本次压缩保留的原始用户意图条数（P0-5，<user_queries> 独立消息块）。
+	UserQueriesKept int
+	// ------------------------------------------------ P2-2 压缩审计（回答「这次压缩丢了什么」）
+	// SummaryInputTrimmed fit ladder 实际裁掉的 token 数（0=未裁剪）。
+	SummaryInputTrimmed int
+	// SummaryChars 摘要文本长度（字符）。
+	SummaryChars int
+	// LedgerFilesBefore 压缩前既有台账中的文件条数（用于判断台账是否真的在跨压缩累积）。
+	LedgerFilesBefore int
+	// RepeatSuspects 疑似「被从零重复重建」的文件数（P2-1，仅观测）。
+	RepeatSuspects int
 }
 
 // Summarizer 摘要钩子：把中段消息折叠为摘要文本（可选）。

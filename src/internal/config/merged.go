@@ -109,6 +109,16 @@ func (m *mergedConfig) StagnationThreshold() int {
 	return m.oi("stagnationThreshold", m.base.StagnationThreshold())
 }
 
+// LoopTimeLimitMs / LoopMaxModelCalls：agent loop 引擎时长与调用次数上限，
+// 回落基类（aiManagementConfig）的 48h / 5000 默认，支持 worker 局部覆盖。
+func (m *mergedConfig) LoopTimeLimitMs() int64 {
+	return m.ol("loopTimeLimitMs", m.base.LoopTimeLimitMs())
+}
+
+func (m *mergedConfig) LoopMaxModelCalls() int {
+	return m.oi("loopMaxModelCalls", m.base.LoopMaxModelCalls())
+}
+
 func (m *mergedConfig) ToolOutputLimit() int {
 	return m.oi("toolOutputLimit", m.base.ToolOutputLimit())
 }
@@ -185,12 +195,17 @@ func (m *mergedConfig) ContextCharBudget() int {
 }
 
 func (m *mergedConfig) ContextTokenBudget() int {
-	// worker 显式设 contextTokenBudget 时优先；否则按「worker 生效的 contextCharBudget / 4」推导，
-	// 使 worker 级 contextCharBudget 覆盖也能缩小 token 预算（默认 token 模式，tokenBudget>0）。
+	// worker 显式设 contextTokenBudget 时优先。
+	// 否则按「worker 生效的 contextMaxTokens × 0.85」推导（P0-1），使 worker 级 maxTokens 覆盖
+	// 直接决定压缩预算——小窗口模型自动得到小预算，不会被 128k 的默认撑爆。
 	// 注意不可回退 m.base.ContextTokenBudget() —— 那会忽略 worker 覆盖，使 worker 预算形同虚设。
 	if v := m.oi("contextTokenBudget", -1); v > 0 {
 		return v
 	}
+	if w := m.ContextMaxTokens(); w > 0 {
+		return int(float64(w) * contextTokenBudgetWindowRatio)
+	}
+	// 末位兜底：完全没有窗口信息时退回字符启发式。
 	return m.ContextCharBudget() / 4
 }
 
@@ -220,6 +235,26 @@ func (m *mergedConfig) ContextCompactTriggerPercent() float64 {
 
 func (m *mergedConfig) ContextCompactMinSavedTokens() int {
 	return m.oi("contextCompactMinSavedTokens", m.base.ContextCompactMinSavedTokens())
+}
+
+func (m *mergedConfig) ContextCompactMinNewTokens() int {
+	return m.oi("contextCompactMinNewTokens", m.base.ContextCompactMinNewTokens())
+}
+
+func (m *mergedConfig) ContextCompactMode() string {
+	return m.os("contextCompactMode", m.base.ContextCompactMode())
+}
+
+func (m *mergedConfig) ContextCompactMaxReductionRatio() float64 {
+	return m.of("contextCompactMaxReductionRatio", m.base.ContextCompactMaxReductionRatio())
+}
+
+func (m *mergedConfig) ContextCompactMinCompactableTokens() int {
+	return m.oi("contextCompactMinCompactableTokens", m.base.ContextCompactMinCompactableTokens())
+}
+
+func (m *mergedConfig) ContextCompactSummarizerBudget() int {
+	return m.oi("contextCompactSummarizerBudget", m.base.ContextCompactSummarizerBudget())
 }
 
 func (m *mergedConfig) ToolReadFileMaxLines() int {
