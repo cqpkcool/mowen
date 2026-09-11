@@ -830,10 +830,40 @@ TodoItemsKept       int   // 保留的 TODO 条数
 
 ### 7.2 集成/e2e
 
-沿用现有范式（`e2e/run_defer_render.sh`、`e2e/fake_llm.js`）：
-1. 用 `fake_llm.js` 构造「长任务 + 大文件写入」场景；
-2. 断言压缩后上下文中同时存在 `[历史摘要]`、`[原始需求]`、`[工作台账]`、`[任务进度]` 四条标记；
-3. 断言整轮结束 `write_file` 调用次数为 1（不重复重建）。
+沿用现有范式（`e2e/run_defer_render.sh`、`e2e/fake_llm.js`），新增三个文件：
+
+| 文件 | 职责 |
+|---|---|
+| `e2e/fake_llm_compaction.js` | 压缩场景专用假模型（非流式）。识别摘要请求并回达标结构化摘要；记录每个主请求收到的标记块 |
+| `e2e/verify_compaction_ledger.js` | 建 worker → 覆盖压缩配置 → 跑同步 `/chat` → 读调试日志 + 假模型记录 → 断言 |
+| `e2e/run_compaction_ledger.sh` | 编排：起假模型 + 测试服务（隔离数据目录、`MOWEN_DEBUG_LOG=1`）→ 建 worker → 跑验证 |
+
+用法：`bash e2e/run_compaction_ledger.sh`（退出码 0 = 全通过）。
+
+**11 条断言**：压缩确实发生 · 摘要器被调用（走 fullReplace 而非退化路径）· 压缩后上下文含
+`[历史摘要]` / `[原始需求]` / `[工作台账]` · 台账含本轮产出文件 · **压缩后仍存在 `role=user`**
+（防 `400 No user query`）· 整轮 `write_file ≤ 1` 次（未重复重建）。
+
+**实测结果**（2026-09-11，连续两次 11/11 全通过）：
+
+```
+压缩事件：{"reason":"overBudget","before":3,"after":4,
+          "estBefore":6169,"estAfter":602,      // 压到 9.8%
+          "ledgerFiles":1,"userQueriesKept":1,"summaryChars":752}
+最后一次主请求：nMsgs=4 roles=system,system,system,user
+              markers={summary:true, queries:true, ledger:true, todo:false, reads:false}
+```
+
+> `todo`/`reads` 为 false 是预期：该场景未调用 `todo_write`、`read_file`，两块本就不该出现。
+
+**构造场景时的两个坑**（都已写进脚本注释，勿踩回去）：
+1. **不能预置 `sessionId`**：`/chat` 要求会话已存在，传新建 id 会 `404 会话不存在`。不传即可，
+   调试日志按 `<sid>.log` 落盘，验证脚本整目录扫描。
+2. **合成上下文必须足够大**：`[原始需求]` 块会原样复制用户消息、摘要本身也有数百 token；
+   上下文总量太小时固定开销占比过高，会被 `maxReductionRatio` 护栏判为「没压够」而放弃压缩
+   （实测曾卡在 `below_min_reduction`）。故脚本把产出文件内容放大到 6000 字，
+   并把 `contextCompactMaxReductionRatio` 放宽到 0.99 —— 该护栏本身由单测覆盖，
+   这里只验证「压完后留下了什么」。
 
 > e2e 三坑（沿用项目记忆）：① Git Bash `/d/...` 传给 Windows node 会 MODULE_NOT_FOUND → 用 `pwd -W`；② worker 名带随机后缀防 `DUPLICATE_NAME`；③ 服务器进程设 `NO_PROXY=127.0.0.1,localhost`。
 
