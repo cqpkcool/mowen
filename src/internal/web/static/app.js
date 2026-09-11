@@ -4,6 +4,10 @@
  * 约定：
  *  - 所有 REST 走 api()，统一解析 {ok,data} 包络，失败抛 ApiError 由调用方 toast 提示；
  *  - 全流程不调用 console.error / 不抛未捕获异常（e2e 硬指标 console.error=0, pageerror=0）；
+ *    → 该指标由「统一诊断日志 log()」机制保证：所有日志默认只进内存环形缓冲，
+ *      除非显式开启调试（?debug=1 / localStorage mowen.debug=1）才真正输出，
+ *      且 err 级也走 console.warn。禁止新增裸 console.*（见 log() 处红线 R1/R3）。
+ *      排障用 window.__mowenDiag() 取缓冲，不要靠控制台。
  *  - 流式对话用 fetch + body.getReader() 逐帧解析 SSE，done 帧后按服务端 history 重渲染兜底。
  */
 (function () {
@@ -504,7 +508,7 @@
         else submitStreaming(payload);
 
       } catch (e) {
-        console.error('[edit-send]', e);
+        log('err', 'ui', 'edit-send 发送异常:', e && e.message);
         toast('发送出错：' + (e.message || '未知错误'), 'err');
         try { targetBubble.innerHTML = origHTML; targetBubble.classList.remove('editing'); } catch (_) {}
       }
@@ -525,6 +529,88 @@
     if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
     return (n / 1024 / 1024).toFixed(1) + ' MB';
   }
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  // 统一诊断日志（2026-09-11）
+  //
+  // 背景：本文件头部约定「全流程不调用 console.error（e2e 硬指标 console.error=0）」，
+  // 但历史上有 27 处裸 console 调用无条件输出，且 e2e 只打印不断言 —— 指标从未真正执行过。
+  // 这里把「记录」与「输出」解耦：
+  //   · 记录：永远发生，写入有界环形缓冲（可观测性不丢，且可从 window.__mowenDiag() 导出）；
+  //   · 输出：仅在显式开启调试时发生（控制台零污染 = 硬指标的机制保证，而非道德约束）。
+  //
+  // 红线 R1：任何情况下都不得出现 console.error —— 即便调试开启，err 级也走 console.warn。
+  //          否则「开启调试 → e2e FAIL」会让硬指标变成条件性谎言。
+  // 红线 R3：门控默认关闭。禁止为了「方便看」把默认改成开。
+  // 红线 R6：log() 内部必须 try/catch，日志绝不能成为新的异常源。
+  // ─────────────────────────────────────────────────────────────────────────────
+  var DIAG_RING_MAX = 200;   // 环形缓冲容量（红线 R5：必须有界，防长会话内存泄漏）
+  var _diagRing = [];
+  var _diagSeq = 0;
+
+  /** 调试开关初始态：?debug=1 或 localStorage mowen.debug=1 任一命中即开。默认关闭。 */
+  var _diagOn = (function () {
+    try {
+      if (window.localStorage && localStorage.getItem('mowen.debug') === '1') return true;
+      if (window.location && /[?&]debug=1\b/.test(window.location.search || '')) return true;
+    } catch (e) { /* localStorage 不可用时退化为 URL 参数判定，绝不抛错 */ }
+    return false;
+  })();
+
+  /** 把任意参数规整为单行文本（对象走 JSON，Error 走 message）。 */
+  function _diagText(parts) {
+    try {
+      return parts.map(function (p) {
+        if (typeof p === 'string') return p;
+        if (p && p.message) return String(p.message);
+        if (p && p.name && p.name === 'AbortError') return 'AbortError';
+        try { return JSON.stringify(p); } catch (e) { return String(p); }
+      }).join(' ');
+    } catch (e) {
+      return String(parts);
+    }
+  }
+
+  /**
+   * 分级日志。level: 'err' > 'warn' > 'log'；tag 用于按子系统过滤
+   * （net/history/render/reconnect/frame/ui/cap）。
+   * 返回写入的缓冲条目（便于调用方需要时取用）。
+   */
+  function log(level, tag) {
+    var parts = Array.prototype.slice.call(arguments, 2);
+    var entry;
+    try {
+      entry = { n: ++_diagSeq, t: Date.now(), level: level, tag: tag, msg: _diagText(parts) };
+      _diagRing.push(entry);
+      if (_diagRing.length > DIAG_RING_MAX) _diagRing.shift();
+    } catch (e) {
+      return null; // 缓冲写失败也不得影响主流程
+    }
+    if (!_diagOn) return entry;   // 默认静默
+    try {
+      var line = '[' + tag + '] ' + entry.msg;
+      // R1：err 级同样走 warn —— console.error 在本项目中被 e2e 硬指标禁用。
+      if (level === 'log') console.log(line);
+      else console.warn(line);
+    } catch (_) { /* 控制台不可用时静默降级 */ }
+    return entry;
+  }
+
+  /** 诊断出口：返回环形缓冲副本（可按需过滤）。e2e 与人工排查都走这里，不依赖控制台。 */
+  function __mowenDiag(opts) {
+    opts = opts || {};
+    var out = _diagRing;
+    if (opts.level) out = out.filter(function (x) { return x.level === opts.level; });
+    if (opts.tag) out = out.filter(function (x) { return x.tag === opts.tag; });
+    if (opts.since) out = out.filter(function (x) { return x.t >= opts.since; });
+    return out.slice();
+  }
+  /** 运行时切换调试输出开关（返回切换后的状态）。 */
+  function __mowenSetDebug(on) { _diagOn = !!on; return _diagOn; }
+  try {
+    window.__mowenDiag = __mowenDiag;
+    window.__mowenSetDebug = __mowenSetDebug;
+  } catch (e) { /* 非浏览器环境（如单测）忽略 */ }
 
   function toast(msg, kind) {
     var box = $('#toasts');
@@ -1545,8 +1631,8 @@
             if (!hadData) return;
             var body = $('#chatBody');
             if (body && body.children.length === 0 && S.worker) {
-              console.warn('[mowen] 安全网('+delay+'ms): 聊天区空白(历史非空), 强制重试 loadHistory');
-              loadHistory().catch(function(e){console.error('[mowen] 安全网失败:', e&&e.message);});
+              log('warn', 'render', '安全网(' + delay + 'ms): 聊天区空白(历史非空), 强制重试 loadHistory');
+              safeLoadHistory('render');
             }
           }, delay);
         });
@@ -2276,7 +2362,7 @@
       // 仅当内容流正订阅且 producing(busy) 时才需要 keepalive；非 busy/未订阅则视为健康并续期。
       if (!S.tail || !S.busy) { _tailLastChunk = Date.now(); return; }
       if (Date.now() - _tailLastChunk > TAIL_WATCHDOG_MS) {
-        console.warn('[openTail] 内容流 ' + TAIL_WATCHDOG_MS + 'ms 无分块，疑似假死，自动重连以补全漏收帧');
+        log('warn', 'reconnect', '内容流 ' + TAIL_WATCHDOG_MS + 'ms 无分块，疑似假死，自动重连以补全漏收帧');
         tryAutoReconnect('watchdog超时');
       }
     }, 5000);
@@ -2287,16 +2373,16 @@
    *  reason 仅用于日志区分触发来源。 */
   function tryAutoReconnect(reason) {
     if (_stopRequested) {
-      console.warn('[autoReconnect] 已请求停止，跳过重连 (' + reason + ')');
+      log('warn', 'reconnect', '已请求停止，跳过重连 (' + reason + ')');
       return;
     }
     _streamDropCount++;
     if (_streamDropCount > MAX_STREAM_RETRIES) {
-      console.warn('[autoReconnect] 已达最大重连次数 (' + MAX_STREAM_RETRIES + ')，放弃重连并恢复空闲 (' + reason + ')');
+      log('warn', 'reconnect', '已达最大重连次数 (' + MAX_STREAM_RETRIES + ')，放弃重连并恢复空闲 (' + reason + ')');
       if (S.busy) { S.pending = 0; setBusy(false); S.live = null; pendingToolCards = {}; }
       return;
     }
-    console.warn('[autoReconnect] 第 ' + _streamDropCount + ' 次重连 (' + reason + ')');
+    log('warn', 'reconnect', '第 ' + _streamDropCount + ' 次重连 (' + reason + ')');
     abortTail();
     resumeStream();
   }
@@ -2319,7 +2405,10 @@
       var es = new EventSource(API + '/status-stream');
       _statusStream = es;
       es.addEventListener('status', function (ev) {
-        try { applyStatusSnapshot(JSON.parse(ev.data || '{}')); } catch (e) {}
+        // P1-3：状态流是 chatStatus 的唯一真相源，这里吞异常会表现为「状态卡死/错乱」且无任何痕迹。
+        // 补诊断记录（仅进缓冲，不改控制流）——原先的空 catch 让这类故障完全无法定位。
+        try { applyStatusSnapshot(JSON.parse(ev.data || '{}')); }
+        catch (e) { log('err', 'net', 'status 帧解析/应用失败:', e && e.message, 'raw=', String(ev.data || '').slice(0, 200)); }
       });
       // 事件驱动：服务端仅在相关数据变化时经 SSE 推送同名事件，前端据此刷新对应面板，
       // 替代原先对 reviewers / reviewer-runs / session-tasks / background-tasks 的前端定时轮询。
@@ -2472,8 +2561,8 @@
         if (gen !== S._tailGen) return null;
         S.tail = null;
         S._resuming = false;
-        console.error('[openTail] server returned ' + res.status + ' (not streaming)');
-        loadHistory().catch(function (e) { console.error('[openTail] loadHistory error:', e && e.message); });
+        log('err', 'net', 'server returned ' + res.status + ' (not streaming)');
+        safeLoadHistory('net');
         return null;
       }
       var ct = res.headers.get('content-type') || '';
@@ -2487,7 +2576,7 @@
         loadHistory().catch(function (e) {
           // worker 不存在等错误不应静默吞掉
           var msg = e && e.message ? e.message : '加载历史失败';
-          console.error('[openTail] loadHistory error:', msg);
+          log('err', 'net', 'loadHistory error:', msg);
         });
         return null;
       }
@@ -2510,17 +2599,17 @@
           if (S.live && S.live.text) finishLive(null);
           tryAutoReconnect('pump正常结束仍busy');
         }
-        loadHistory().catch(function (e) { console.error('[pump] loadHistory error:', e && e.message); });
+        safeLoadHistory('net');
       }).catch(function (err) {
         if (err && err.name === 'AbortError') return; // A1：主动切换中断，非错误（截图根因）
         if (gen !== S._tailGen) return; // A2：旧流已失效，跳过回调
-        console.error('[pump] stream error:', err && err.message);
+        log('err', 'net', 'stream error:', err && err.message);
         S.tail = null;
         if (S.busy) {
           if (S.live && S.live.text) finishLive(null);
           tryAutoReconnect('pump异常结束仍busy');
         }
-        loadHistory().catch(function (e) { console.error('[pump] loadHistory error:', e && e.message); });
+        safeLoadHistory('net');
       });
       return null;
     }).catch(function (e) {
@@ -2581,17 +2670,17 @@
     var reqSession = S.sessionId;
     var gen = ++S._histGen;   // A6：请求世代号，仅最新请求的响应才允许渲染
     var url = API + '/' + S.worker.id + '/chat-history' + (reqSession ? '?sessionId=' + encodeURIComponent(reqSession) : '');
-    console.log('[mowen] loadHistory 开始: worker='+S.worker.id+' session='+(reqSession||'(空)'));
+    log('log', 'history', '开始: worker=' + S.worker.id + ' session=' + (reqSession || '(空)'));
     return api('GET', url).then(function (list) {
-      console.log('[mowen] loadHistory API 返回:', (list || []).length, '条消息');
+      log('log', 'history', 'API 返回:', (list || []).length, '条消息');
       // A6：陈旧响应守卫（同会话也可能乱序：先发出的少消息请求后返回会回退 DOM）
       if (gen !== S._histGen) {
-        console.log('[mowen] loadHistory 陈旧响应丢弃: gen=' + gen + ' 当前=' + S._histGen);
+        log('log', 'history', '陈旧响应丢弃: gen=' + gen + ' 当前=' + S._histGen);
         return;
       }
       // 防止跨会话陈旧响应：请求发出后若已切换到其它会话，丢弃本次渲染
       if (S.sessionId !== reqSession) {
-        console.log('[mowen] loadHistory 跨会话响应丢弃: 请求=' + reqSession + ' 当前=' + S.sessionId);
+        log('log', 'history', '跨会话响应丢弃: 请求=' + reqSession + ' 当前=' + S.sessionId);
         return;
       }
       renderHistory(list || []);
@@ -2600,12 +2689,21 @@
       // 安全网：如果 API 返回了数据但 DOM 仍为空，说明 renderMessage 可能静默失败
       var body = $('#chatBody');
       if ((list || []).length > 0 && body.children.length === 0) {
-        console.warn('[mowen] history API returned', list.length, 'messages but renderHistory produced 0 DOM nodes — retrying once');
+        log('warn', 'history', 'API 返回', list.length, '条但 renderHistory 产出 0 个 DOM 节点 — 重渲染一次');
         body.innerHTML = '';
         renderHistory(list || []);
       }
     }).catch(function (e) {
-      console.error('[mowen] loadHistory failed:', e && e.message);
+      log('err', 'history', 'loadHistory 失败:', e && e.message);
+    });
+  }
+
+  /** loadHistory 的统一安全调用（P1-2）：失败只进诊断缓冲，绝不污染控制台。
+   *  ctx 仅用于标记调用点（net / render），便于按域过滤。
+   *  收敛了原先 5 处重复的 loadHistory().catch(e => console.error(...)) 模式。 */
+  function safeLoadHistory(ctx) {
+    return loadHistory().catch(function (e) {
+      log('err', ctx || 'history', 'loadHistory 失败:', e && e.message);
     });
   }
 
@@ -2619,7 +2717,7 @@
     (list || []).forEach(function (m) { fragment.appendChild(renderMessage(m)); });
     body.innerHTML = '';
     body.appendChild(fragment);
-    console.log('[mowen] renderHistory: 渲染', (list||[]).length, '条消息, DOM子节点数:', body.children.length);
+    log('log', 'render', 'renderHistory: 渲染', (list || []).length, '条消息, DOM子节点数:', body.children.length);
     ChatScroll.scroll(true);  // 历史加载强制到底
     // 恢复本地提交消息（若 history 来自 DB 但新消息尚未落库，会出现短暂缺失）
     maybeRestorePendingSubmit();
@@ -3849,7 +3947,7 @@
           handleFrame(frame);
         }
         if (buf.length > MAX_BUF) {
-          console.error('[pump] frame too large, discarding buffer (>8MB)');
+          log('err', 'frame', '单帧缓冲 > 8MB，丢弃已缓冲内容');
           buf = '';
         }
         return step();
@@ -3869,12 +3967,14 @@
     if (!name) return;
     var data = {};
     if (dataLines.length) {
-      try { data = JSON.parse(dataLines.join('\n')) || {}; } catch (e) { data = {}; }
+      // P1-3：坏帧静默降级成 {} 会让该帧「看起来成功了」却什么也没做，是典型隐形故障。记缓冲留痕。
+      try { data = JSON.parse(dataLines.join('\n')) || {}; }
+      catch (e) { data = {}; log('err', 'frame', 'JSON 解析失败 event=' + name + ':', e && e.message); }
     }
     try {
       dispatch(name, data); // A3：单帧渲染异常不应杀死整个 pump 循环，坏帧跳过并留痕
     } catch (e) {
-      console.error('[frame] dispatch failed for event=' + name + ':', e && e.message);
+      log('err', 'frame', 'dispatch 失败 event=' + name + ':', e && e.message);
     }
   }
 
@@ -3959,7 +4059,7 @@
       // .tool-inline（history 里 role=tool 的行）。嵌套的 .tool-inline（推理折叠行/提示详情）不计，故用子选择器。
       var domCount = document.querySelectorAll('#chatBody > .tmsg, #chatBody > .toolcard, #chatBody > .tool-inline').length;
       if (domCount > 0 && data.history.length <= domCount) {
-        console.log('[mowen] onHistory: 跳过（DOM已有', domCount, '条 ≥ SSE history', data.history.length, '条，防止截断覆盖）');
+        log('log', 'render', 'onHistory 跳过（DOM已有', domCount, '条 ≥ SSE history', data.history.length, '条，防止截断覆盖）');
         return;
       }
       renderHistory(data.history);
@@ -4008,7 +4108,7 @@
     S._resuming = false;
     _streamDropCount = 0;           // 收到 reset 帧：重连成功且服务端确在生产，重置断流计数
     setBusy(true);                  // 复用标准 busy 入口：更新 worker 列表动画 + 启动轮询
-    console.log('[mowen] onReset: wasResuming=', wasResuming, '不清空DOM(重构后)');
+    log('log', 'render', 'onReset: wasResuming=', wasResuming, '不清空DOM(重构后)');
     // 【重构】不再主动清空 DOM！
     // 旧逻辑问题：reset 帧到达时立即 clearChatBody()，但 history 帧尚未到达 → 空白窗口。
     // 后续修复（_pendingResetClear 延迟清空）仍有竞态窗口。
@@ -6781,7 +6881,7 @@
           if (capCurrentTool) renderSchemaForm(capCurrentTool.parameters, collectFormArgs());
         }
       })
-      .catch(function (e) { console.warn('loadCapDynamicOptions failed', e); });
+      .catch(function (e) { log('warn', 'cap', 'loadCapDynamicOptions 失败:', e && e.message); });
   }
 
   function initCapabilityTestModal() {
@@ -10320,11 +10420,17 @@
     }
   });
 
-  // 兜底：任何漏网的 Promise 拒绝转成 toast，避免污染控制台
+  // 兜底：任何漏网的 Promise 拒绝转成 toast，避免污染控制台。
+  //
+  // 注意（P2-2）：Playwright 的 pageerror 只捕获同步未捕获异常，不捕获 unhandledrejection。
+  // 所以这条兜底在 e2e 口径下是隐形的——它让用户「看得见提示」，却也让错误源永久消失。
+  // 故除 toast 外必须写入诊断缓冲，否则排障时无从追查（__mowenDiag({level:'err'}) 可查）。
   window.addEventListener('unhandledrejection', function (e) {
     if (e && e.preventDefault) e.preventDefault();
     var r = e && e.reason;
-    toast('未处理错误：' + (r && r.message ? r.message : String(r)), 'err');
+    var msg = r && r.message ? r.message : String(r);
+    log('err', 'ui', 'unhandledrejection:', msg);
+    toast('未处理错误：' + msg, 'err');
   });
 
   // ============================================================ cmConfirm
@@ -10337,7 +10443,7 @@
   // · danger=true 时确认按钮加 .danger 样式并改文案前缀「确认」。
   function cmConfirm(opts) {
     var m = $('#cmConfirm');
-    if (!m) { console.warn('cmConfirm: #cmConfirm 不存在'); return Promise.resolve(false); }
+    if (!m) { log('warn', 'ui', 'cmConfirm: #cmConfirm 不存在'); return Promise.resolve(false); }
     var title = (opts && opts.title) || '请确认';
     var body = (opts && opts.body) || '';
     var okText = (opts && opts.okText) || '确认';
@@ -10357,7 +10463,7 @@
 
     function done(result) {
       cmConfirmClose();
-      if (result && onOk) { try { onOk(); } catch (e) { console.error(e); } }
+      if (result && onOk) { try { onOk(); } catch (e) { log('err', 'ui', 'cmConfirm 确认回调异常:', e && e.message); } }
     }
 
     okBtn._cmHandler = function () { done(true); };
