@@ -42,6 +42,11 @@ type ChatSessionManager struct {
 	wg      sync.WaitGroup
 	inboxes sync.Map // key string -> *inbox
 
+	// workerGates worker 级「单任务请求」闸门：workerID -> chan struct{}（容量 1）。
+	// inbox 单飞按 (worker,session) 分桶，同一 worker 的多会话会各自开 drain 并同时打模型；
+	// 本闸门把「同一 worker 同时在途的 LLM 请求」压回 1，跨 worker 之间仍可并行（不牺牲吞吐）。
+	workerGates sync.Map
+
 	// taskDoneCb 任务完成回调（引擎钩子）：worker 完成一个任务、且本轮 drain 已收尾后由
 	// postDrain 同步调用，用于触发工作室「嵌 agent loop 的串行评审」等下游动作。
 	// 可为 nil（不触发）。零轮询：由任务完成事件驱动。
@@ -415,11 +420,43 @@ func doneFallbackPayload(sid, taskID string, success bool) jsonx.Object {
 	return o
 }
 
+// workerGate 取（并按需创建）worker 级串行闸门，容量固定 1。
+// 用 sync.Map + LoadOrStore 保证并发下同一 workerID 只对应同一个 channel，
+// 闸门常驻不回收（每 worker 一个 cap=1 的 chan，开销可忽略）。
+func (m *ChatSessionManager) workerGate(workerID string) chan struct{} {
+	if g, ok := m.workerGates.Load(workerID); ok {
+		return g.(chan struct{})
+	}
+	// 令牌预置：闸门初始必须「满」，acquire=取令牌、release=还令牌。
+	// 建空 chan 会让首次 acquire 永久阻塞（自锁）。
+	g := make(chan struct{}, 1)
+	g <- struct{}{}
+	actual, _ := m.workerGates.LoadOrStore(workerID, g)
+	return actual.(chan struct{})
+}
+
+// acquireWorkerGate 取得 worker 闸门；该 worker 已有任务在打模型时在此排队等待。
+// 这是「单 worker 单 LLM 请求」的唯一强制点。
+func (m *ChatSessionManager) acquireWorkerGate(workerID string) { <-m.workerGate(workerID) }
+
+// releaseWorkerGate 归还 worker 闸门。select+default 防重复归还时永久阻塞。
+func (m *ChatSessionManager) releaseWorkerGate(workerID string) {
+	g := m.workerGate(workerID)
+	select {
+	case g <- struct{}{}:
+	default:
+	}
+}
+
 // runOne 跑单个任务：重建请求 → 落库用户消息 → 下发渲染帧 → 调 agent → 落库助手回复 → 置 done/stopped。
 // 本方法会按任务来源 hold 完成信号：用户主任务暂存进 inbox.heldDone，评审员修订子任务直接丢弃（不下发），
 // 由 postDrain 在「含串行评审的整段 agent loop」结束后统一 flush 用户主任务 DONE，
 // 避免主任务刚完成前端就提前恢复空闲，而 agent loop 的串行评审实际仍在进行中。
 func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) {
+	// worker 级单任务闸门：先 acquire 再注册 release（defer LIFO → release 最后执行），
+	// 使整段任务含状态收尾期间闸门一直被占住，杜绝同 worker 两会话并发打模型。
+	m.acquireWorkerGate(workerID)
+	defer m.releaseWorkerGate(workerID)
 	m.owner.Cancels().MarkRunning(workerID, sid)
 	// 设置当前任务 id，后续所有落库（user/assistant/tool/notice）自动关联到该任务
 	m.owner.Memory().SetTaskID(task.ID)

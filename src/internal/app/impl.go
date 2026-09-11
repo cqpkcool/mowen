@@ -77,7 +77,13 @@ func Build(config cfg.ConfigService, dbPath string, port int) (*Assembly, error)
 		Edges:    loopEdgeDao,
 		Runs:     loopRunDao,
 		NodeRuns: loopNodeRunDao,
-	}, loopsvc.DefaultParams())
+	}, loopsvc.Params{
+		// agent loop 引擎上限：对齐「48 小时长任务」默认配置（ai.loop.timeLimitMs / ai.loop.maxModelCalls），
+		// 由 ConfigService 读取 resources 默认值（48h / 5000），支持后台 UI 热改。
+		CallLimit:    config.LoopMaxModelCalls(),
+		TimeLimitMs:  config.LoopTimeLimitMs(),
+		RunRetention: 20,
+	})
 
 	// 3) 扩展：mcp / skill / debug（无配置时各自降级为空注册表，不阻断启动）
 	mcpReg := mcp.Start(config)

@@ -1,6 +1,7 @@
 package services_test
 
 import (
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -197,5 +198,194 @@ func TestEngineToolStopIsCleanAbort(t *testing.T) {
 	}
 	if run.ErrorMsg == "" {
 		t.Fatalf("干净终止应保留原因（工具执行触发停滞/取消，已终止），实际 ErrorMsg 为空")
+	}
+}
+
+
+// blockingLS 受控 LoopSession：ModelStep 进入后阻塞，直到测试放行。
+// 用于在「模型调用进行中」这一时刻断言停止信号是否已透传到 LoopSession 的 listener。
+type blockingLS struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *blockingLS) ModelStep(string) (*model.ChatResponse, error) {
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	<-s.release
+	return &model.ChatResponse{Content: "ok"}, nil
+}
+func (s *blockingLS) ToolStep([]model.ToolCall) (bool, string, error) { return false, "", nil }
+func (s *blockingLS) SessionID() string                               { return "sess-cancel" }
+func (s *blockingLS) Close()                                          {}
+
+// capturingAgent 记录引擎下发给 LoopSession 的 listener，供取消透传断言。
+type capturingAgent struct {
+	ls       agentsvc.LoopSession
+	listener agentsvc.AgentListener
+}
+
+func (a *capturingAgent) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
+	return &agentsvc.ChatResult{Success: true}
+}
+func (a *capturingAgent) NewLoopSession(req *agentsvc.AgentRequest, l agentsvc.AgentListener, sid string) (agentsvc.LoopSession, error) {
+	a.listener = l
+	return a.ls, nil
+}
+
+// TestEngineCancelProbeReachesLoopSession 守护「停止信号必须透传到 LoopSession」。
+// 回归背景（2026-09-11）：引擎曾给 LoopSession 下发一个 Cancelled() 恒为 false 的 listener，
+// 于是用户点「停止」后，正在流式生成的 model 节点要整轮跑完才生效（前端长时间停在「生成中」）。
+func TestEngineCancelProbeReachesLoopSession(t *testing.T) {
+	dir := t.TempDir()
+	ds, err := impl.NewDataStore(dir + "/app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	db := ds.DB()
+	db.SetMaxOpenConns(4)
+
+	wid := "w-cancel-probe"
+	now := time.Now().UnixMilli()
+	if _, err := db.Exec(
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?)`,
+		wid, "test-worker", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
+		t.Fatal(err)
+	}
+	g, n, e, r, rn := loopdao.NewSqliteLoopDaos(db)
+	if err := loopdao.SeedDefaultAgentLoop(db, wid, loopdao.WorkerConfig{}); err != nil {
+		t.Fatal(err)
+	}
+
+	ls := &blockingLS{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	agent := &capturingAgent{ls: ls}
+	w := &daosvc.Worker{ID: wid, Name: "t", Mode: "assistant", ModelConfig: "{}"}
+	eng := services.NewEngine(services.Deps{
+		Agent: agent, Workers: &fakeWorkers{w: w}, Sessions: &fakeSessions{},
+		Loops: g, Nodes: n, Edges: e, Runs: r, NodeRuns: rn,
+	}, services.DefaultParams())
+
+	cancelCh := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = eng.RunForWorker(wid, "任务", "", services.RunOptions{CancelCh: cancelCh})
+	}()
+
+	select {
+	case <-ls.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ModelStep 未在 5s 内进入（引擎未驱动到 model 节点）")
+	}
+	if agent.listener == nil {
+		t.Fatal("引擎未向 NewLoopSession 下发 listener")
+	}
+	if agent.listener.Cancelled() {
+		t.Fatal("尚未请求停止，listener.Cancelled() 不应为 true")
+	}
+	// 关闭停止通道 = 用户点「停止」。引擎下发给 LoopSession 的 listener 必须立刻可见取消，
+	// 这是模型流式读取（readSSE）能即时中断、前端不再久挂「生成中」的前提。
+	close(cancelCh)
+	if !agent.listener.Cancelled() {
+		t.Fatal("关闭 CancelCh 后 listener.Cancelled() 应立刻为 true：停止信号未透传到 LoopSession")
+	}
+	close(ls.release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunForWorker 未在停止后及时返回")
+	}
+}
+
+// cancelErrLS 受控 LoopSession：ModelStep 进入后阻塞，放行后返回「取消类错误」——
+// 模拟流式读取中途被取消时，底层模型客户端返回的 context canceled / 用户已取消。
+type cancelErrLS struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *cancelErrLS) ModelStep(string) (*model.ChatResponse, error) {
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	<-s.release
+	return nil, errors.New("context canceled")
+}
+func (s *cancelErrLS) ToolStep([]model.ToolCall) (bool, string, error) { return false, "", nil }
+func (s *cancelErrLS) SessionID() string                               { return "sess-cancel-err" }
+func (s *cancelErrLS) Close()                                          {}
+
+// TestEngineUserCancelEndsAsAborted 守护「用户停止≠运行错误」。
+// 回归背景（2026-09-11）：停止信号透传后，流式模型调用会立刻返回 context canceled，
+// 若不加区分会把整轮 loop 记成 status=error，污染运行记录并误触「异常结束」语义。
+func TestEngineUserCancelEndsAsAborted(t *testing.T) {
+	dir := t.TempDir()
+	ds, err := impl.NewDataStore(dir + "/app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	db := ds.DB()
+	db.SetMaxOpenConns(4)
+
+	wid := "w-cancel-abort"
+	now := time.Now().UnixMilli()
+	if _, err := db.Exec(
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?)`,
+		wid, "test-worker", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
+		t.Fatal(err)
+	}
+	g, n, e, r, rn := loopdao.NewSqliteLoopDaos(db)
+	if err := loopdao.SeedDefaultAgentLoop(db, wid, loopdao.WorkerConfig{}); err != nil {
+		t.Fatal(err)
+	}
+
+	ls := &cancelErrLS{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	agent := &capturingAgent{ls: ls}
+	w := &daosvc.Worker{ID: wid, Name: "t", Mode: "assistant", ModelConfig: "{}"}
+	eng := services.NewEngine(services.Deps{
+		Agent: agent, Workers: &fakeWorkers{w: w}, Sessions: &fakeSessions{},
+		Loops: g, Nodes: n, Edges: e, Runs: r, NodeRuns: rn,
+	}, services.DefaultParams())
+
+	cancelCh := make(chan struct{})
+	type res struct {
+		run *loopdao.LoopRun
+		err error
+	}
+	done := make(chan res, 1)
+	go func() {
+		run, err := eng.RunForWorker(wid, "任务", "", services.RunOptions{CancelCh: cancelCh})
+		done <- res{run: run, err: err}
+	}()
+
+	select {
+	case <-ls.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ModelStep 未在 5s 内进入")
+	}
+	close(cancelCh) // 用户点「停止」
+	close(ls.release)
+
+	var got res
+	select {
+	case got = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunForWorker 未在停止后及时返回")
+	}
+	if got.err != nil {
+		t.Fatalf("RunForWorker error: %v", got.err)
+	}
+	if got.run.Status != loopdao.LoopStatusAborted {
+		t.Fatalf("用户停止应干净终止(aborted)，实际 status=%s err=%s", got.run.Status, got.run.ErrorMsg)
+	}
+	if got.run.ErrorMsg != "用户已停止" {
+		t.Fatalf("用户停止的 run.ErrorMsg 应为「用户已停止」，实际=%q", got.run.ErrorMsg)
 	}
 }

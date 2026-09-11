@@ -56,11 +56,46 @@ type WorkerHandler struct {
 	// teamMembers 团队成员（worker）关系 DAO，仅用于 worker 删除前的引用预检。
 	// 可为 nil（未装配团队模块时跳过预检，退化为 SQLite 外键 RESTRICT 报错）。
 	teamMembers daosvc.ITeamMemberDao
+
+	// loopRuns agentloop 运行记录 DAO，仅用于任务列表给 failed 任务附带失败详情（error_msg）。
+	// 可为 nil（未装配时失败徽章点击显示兜底文案）。
+	loopRuns loopdao.LoopRunDao
 }
 
 // SetTeamMembers 注入团队成员关系 DAO，使 worker 删除前能预检「是否仍属于某团队」。
 // 由 factory 在装配点调用；不调用即退化为不预检。
 func (h *WorkerHandler) SetTeamMembers(d daosvc.ITeamMemberDao) { h.teamMembers = d }
+
+// SetLoopRunDao 注入 agentloop 运行记录 DAO，供任务列表给 failed 任务附带失败详情。
+// 由 factory 在装配点调用；不调用时失败徽章点击显示兜底文案。
+func (h *WorkerHandler) SetLoopRunDao(d loopdao.LoopRunDao) { h.loopRuns = d }
+
+// attachFailReason 给任务 JSON 附上失败详情：最新一次 agentloop run 的 error_msg。
+// 仅 failed 任务查库（N+1 可接受：单会话 failed 任务通常个位数；ListBySession 已物化切片，不在 rows.Next 内查库，
+// 不触碰「SQLite 单连接 rows.Next 内禁 Query」红线）。
+func attachFailReason(runs loopdao.LoopRunDao, obj jsonx.Object, taskID, status string) {
+	if runs == nil || status != "failed" || obj == nil || taskID == "" {
+		return
+	}
+	rs, err := runs.ListByTaskID(taskID)
+	if err != nil || len(rs) == 0 {
+		// 无运行记录（如 loop 启动前就失败）或查询失败：交给前端显示兜底文案。
+		return
+	}
+	r := rs[0] // ListByTaskID 按 started_at 降序，首条即最新
+	msg := strings.TrimSpace(r.ErrorMsg)
+	if msg == "" {
+		return
+	}
+	// 截断超长错误（服务端堆栈/响应体可能极大），面板内可滚动，无需全文。
+	if len(msg) > 4000 {
+		msg = msg[:4000] + "\n…（已截断）"
+	}
+	obj.Put("errorMsg", msg)
+	obj.Put("failRunId", r.ID)
+	obj.Put("failRunStatus", r.Status)
+	obj.Put("failEndedAt", r.EndedAt)
+}
 
 // checkWorkerNotInTeam 预检 worker 是否仍是某团队成员。
 //
@@ -190,6 +225,19 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 		return &agentsvc.ChatResult{Success: false, Error: err.Error(), SessionID: sid, AgentLoopRunID: runID}
 	}
 	if run.Status != loopdao.LoopStatusDone {
+		if h.cancels.Cancelled(workerID, sid) {
+			// 用户主动「停止」：引擎以 aborted 收尾属预期结果，不算异常。
+			// 这里不下发 ERROR 气泡——否则前端在「已停止」之后还会多出一条「运行未正常完成」的
+			// 错误提示。任务终态由调度器按取消标记置为 stopped（runOne 的 defer 优先判定取消）。
+			return &agentsvc.ChatResult{
+				Success:        false,
+				Error:          "用户已停止",
+				Content:        run.LastOutput,
+				SessionID:      sid,
+				ExitCondition:  agentsvc.EXIT_CANCELLED,
+				AgentLoopRunID: runID,
+			}
+		}
 		// loop 引擎异常结束（error / aborted / limit）但 err==nil → 透传 run.ErrorMsg，
 		// 并派发 ERROR 事件让 SSE 推到前端，避免 UI 静默「无回复」（根因 #2）。
 		msg := run.ErrorMsg

@@ -324,6 +324,9 @@ type LoopRunDao interface {
 	Create(r *LoopRun) (*LoopRun, error)
 	FindByID(id string) (*LoopRun, error)
 	ListByWorker(workerID string) ([]*LoopRun, error)
+	// ListByTaskID 按任务 id 查运行记录（started_at 降序，最新在前）。
+	// 供任务列表「失败详情」用：取最新一条 run 的 error_msg 作为失败原因。
+	ListByTaskID(taskID string) ([]*LoopRun, error)
 	Update(r *LoopRun) (*LoopRun, error)
 	Delete(id string) error
 	// DeleteByTaskID 删除某任务关联的全部运行记录（节点运行随外键级联删除）。

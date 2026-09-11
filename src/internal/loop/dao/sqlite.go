@@ -315,6 +315,25 @@ func (d *sqliteLoopRunDao) ListByWorker(workerID string) ([]*LoopRun, error) {
 	return out, nil
 }
 
+// ListByTaskID 按任务 id 查运行记录，started_at 降序（最新在前）。
+func (d *sqliteLoopRunDao) ListByTaskID(taskID string) ([]*LoopRun, error) {
+	rows, err := d.db.Query(`SELECT id, worker_id, task, mode, status, started_at, ended_at, total_calls, last_output, error_msg, created_at, task_id
+		FROM agentloop_runs WHERE task_id=? ORDER BY started_at DESC`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*LoopRun
+	for rows.Next() {
+		r, err := scanLoopRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
 func (d *sqliteLoopRunDao) Update(r *LoopRun) (*LoopRun, error) {
 	_, err := d.db.Exec(`UPDATE agentloop_runs SET worker_id=?, task=?, mode=?, status=?, started_at=?, ended_at=?, total_calls=?, last_output=?, error_msg=?
 		WHERE id=?`,

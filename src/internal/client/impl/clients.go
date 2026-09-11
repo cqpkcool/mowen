@@ -29,7 +29,7 @@ var (
 )
 
 func init() {
-	Register("openai", func(c config.ModelConfig) spi.ModelClient { return NewOpenAiCompatClient(c) })
+	Register("openai", func(c config.ModelConfig) spi.ModelClient { return NewOpenAiClient(c) })
 	Register("mock", func(c config.ModelConfig) spi.ModelClient { return NewMockModelClient(c) })
 	// DeepSeek 用独立构造器（基于 OpenAiCompatClient 复用协议，kind 固定为 deepseek）
 	Register("deepseek", func(c config.ModelConfig) spi.ModelClient { return NewDeepSeekClient(c) })

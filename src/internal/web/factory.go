@@ -154,6 +154,8 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		d.Conversations, d.Memory, d.Agent, d.Tasks, d.Cycles, d.ReviewerRuns, d.ReviewerDecisions, d.Reviewers, events)
 	// 注入团队成员关系 DAO：worker 删除前预检「仍属于某团队」的 RESTRICT 引用，给出可读错误。
 	workerHandler.SetTeamMembers(d.TeamMembers)
+	// 注入 agentloop 运行 DAO：任务列表给 failed 任务附带失败详情（点「失败」徽章展开）。
+	workerHandler.SetLoopRunDao(d.LoopRuns)
 	workerHandler.Register(router)
 
 	// ConfigHandler: AI 配置相关 API（Provider 列表、模型配置 CRUD、连通性探测）

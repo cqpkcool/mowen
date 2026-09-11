@@ -103,8 +103,8 @@ sequenceDiagram
     RC->>DB: AppendAssistant / AppendTool（边跑边落库）
     RC->>BUS: OnEvent(DONE) → hold（标记 finalized，不下发）
     SM->>SM: runReviewChain（评审链，可选）
-    SM->>BUS: Publish(DONE) 唯一一次（末次 flush :363 → flushHeldDone :380）
-    SM->>BUS: EndProducing（:365，必须在 flush 之后）
+    SM->>BUS: Publish(DONE) 唯一一次（末次 flush :368 → flushHeldDone :385）
+    SM->>BUS: EndProducing（:370，必须在 flush 之后）
     CH-->>FE: event: done {..., history:[...]}
     FE->>FE: onDone → finishLive → renderHistory(history) 权威对账
 ```
@@ -122,7 +122,7 @@ sequenceDiagram
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | `web/handler/chat_handler.go`          | `chatStream` (`:75`)、`produceStream` (`:150`)、`consumeStream` (`:87`)、`emit` (`:187`)、`awaitTailEnd` (`:123`)                       | SSE 端点；生产/消费分支；事件→帧编码；保活与退出条件              |
 | `web/services/sse.go`                  | `OpenSse` (`:28`)、`Send` (`:54`)、`Comment` (`:73`)                                                                                  | SSE 头部、帧写入、flush、broken 标记                 |
-| `chat/chat_session_manager.go`         | `Submit` (`:188`)、`dispatch` (`:220`)、`drain` (`:244`)、`runOne` (`:422`)、`busListenerAdapter` (`:553`)、`postDrain` (`:273`)         | 任务调度、并发控制、评审链、DONE 收口                      |
+| `chat/chat_session_manager.go`         | `Submit` (`:193`)、`dispatch` (`:225`)、`drain` (`:249`)、`runOne` (`:455`)、`busListenerAdapter` (`:590`)、`postDrain` (`:278`)         | 任务调度、并发控制、评审链、DONE 收口                      |
 | `chat/session_output_bus.go`           | `Publish` (`:186`)、`SubscribeAndReplayFrom` (`:256`)、`StartProducing`/`EndProducing`、`MarkTaskFinalized` (`:284`)                   | 按 `(worker,session)` 隔离的发布订阅 + 环形缓冲 + 重放去重 |
 | `chat/cancel_registry.go`              | `MarkRunning`/`Cancel`/`Cancelled`                                                                                                  | 停止信号登记（worker / session 两维度）               |
 | `web/handler/worker_handler.go`        | `RunChat` (`:182`)                                                                                                                  | **聊天主链路唯一分发点**：loop 引擎 or 内置 agent         |
@@ -256,18 +256,23 @@ if isBlank(text) { h.consumeStream(c, w) } else { h.produceStream(c, w) }
 
 | 环节                   | 行为                                                                                                                       |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `Submit` (`:188`)    | 查 `QueueMaxPerSession` 超限 → 返回 `SubmitFull`（前端收 409 `QUEUE_FULL`）；否则 `Tasks().Insert` 落库（`status=pending`）并触发 `dispatch` |
-| `dispatch` (`:220`)  | 经 `sem chan struct{}`（容量 `max(4, NumCPU)`）限并发                                                                            |
-| `drain` (`:244`)     | 开 `StartProducing` 窗口 → 循环 `ClaimOldest`（`status: pending→running`）→ `runOne`                                            |
-| `runOne` (`:422`)    | 注入 `busListenerAdapter`、落库用户消息、调 `RunChat`、收尾改状态、跑评审链                                                                    |
-| `postDrain` (`:273`) | 串行跑评审链（`runReviewChain` `:289`），末次 flush 唯一一次 DONE（`:363` → `flushHeldDone` `:375/:380`）  |
+| `Submit` (`:193`)    | 查 `QueueMaxPerSession` 超限 → 返回 `SubmitFull`（前端收 409 `QUEUE_FULL`）；否则 `Tasks().Insert` 落库（`status=pending`）并触发 `dispatch` |
+| `dispatch` (`:225`)  | 经 `sem chan struct{}`（容量 `max(4, NumCPU)`）限**跨 worker**并发（不约束同一 worker 的多会话）                                                                            |
+| `workerGate` (`:426`) | worker 级串行闸门（容量固定 1）：`runOne` 起点 `acquireWorkerGate`（`:458`）+ `defer releaseWorkerGate`（`:459`），保证**同一 worker 全局仅一个 LLM 请求在飞** |
+| `drain` (`:249`)     | 开 `StartProducing` 窗口 → 循环 `ClaimOldest`（`status: pending→running`）→ `runOne`                                            |
+| `runOne` (`:455`)    | 注入 `busListenerAdapter`、落库用户消息、调 `RunChat`、收尾改状态、跑评审链                                                                    |
+| `postDrain` (`:278`) | 串行跑评审链（`runReviewChain` `:294`），末次 flush 唯一一次 DONE（`:368` → `flushHeldDone` `:380/:385`）  |
 
-**为什么"提交即写库"**：注释在 `chat_session_manager.go:31-34` —— tasks 表是单一真相源，重启不丢任务、顺序天然正确，`ResumeAll`（`:751`）可把残留 `running` 重置为 `pending` 续跑。
+**单任务请求保证（worker 级闸门）**：`sem` 与 `inbox.dispatching` 都不足以约束「一个 worker 同时只有一个 LLM 请求」。`inbox` 以 `(workerID, sessionID)` 为键（`keyOf`），同一 worker 开多个会话就有多个 inbox、多条并发 `drain`，进而并发进入 `runOne`，出现同 worker 两个及以上请求同时打模型（历史复现：3 会话 → 3 并发）。
+
+为此 `runOne` 起点新增 worker 级闸门：`acquireWorkerGate`（`:458`）取令牌、`defer releaseWorkerGate`（`:459`）归还；闸门容量固定 1（`workerGate` `:426`，`sync.Map` + `LoadOrStore` 按 workerID 惰性创建并预置一枚令牌）。效果是**同 worker 任务严格串行打模型**，不同 worker 各持独立闸门、跨 worker 并行度不变。闸门在 `runOne` 内最先获取、最后释放（defer LIFO 排在状态收尾之后），避免状态未落库而闸门已放导致的瞬时并发。
+
+**为什么"提交即写库"**：注释在 `chat_session_manager.go:31-34` —— tasks 表是单一真相源，重启不丢任务、顺序天然正确，`ResumeAll`（`:788`）可把残留 `running` 重置为 `pending` 续跑。
 
 **生产窗口（producing）语义**：
 
 - `StartProducing` 后 `Publish` 才会写入缓冲并广播；窗口外 `Publish` 直接丢弃。
-- DONE 的 flush 在 `runReviewChain` 末次（`:363`）**先于** `EndProducing`（`:365`）——必须在生产窗口关闭前下发，否则 `Publish` 会被总线丢弃。
+- DONE 的 flush 在 `runReviewChain` 末次（`:368`）**先于** `EndProducing`（`:370`）——必须在生产窗口关闭前下发，否则 `Publish` 会被总线丢弃。
 - `IsProducingAny()` 被状态流用于补判 busy。
 
 ---
@@ -338,8 +343,8 @@ out.OnEvent(Of(TOOL_END, "id", tc.ID, "name", tc.Name, "ok", r.Ok,
 | `tool_delta`         | `index, id, name, arguments`                                           | 工具参数流式增量                              | `OnToolCallDelta` `:874`                                                   |
 | `round`              | `round, max`                                                           | 每轮模型调用开始                              | `runRound` `:347`；`loop_session.ModelStep` `:280`                          |
 | `notice`             | `text, [detail]`                                                       | 系统提示（重试/达上限/排队）                       | `notice()` `:967`；`chat_handler.go:162-175`                                    |
-| `done`               | `ChatResult` 全字段 + `history`                                           | 一轮对话结束                                | `finalizeResult` `:806`；`chat_session_manager.go:380/462`                  |
-| `error`              | `message`                                                              | 失败（落库 error 气泡）                       | `fail()` `:982`；`runOne` recover `:436`                                    |
+| `done`               | `ChatResult` 全字段 + `history`                                           | 一轮对话结束                                | `finalizeResult` `:806`；`chat_session_manager.go:385/499`                  |
+| `error`              | `message`                                                              | 失败（落库 error 气泡）                       | `fail()` `:982`；`runOne` recover `:473`                                    |
 | `user_msg`           | `message{role,content,source,sourceName,images,attachments,createdAt,kind,taskId}` | **任务开始执行时**下发：用户提交 / 评审员反馈 / **忙时排队消息的补渲染** | `:548`；`NotifyTask` `:723` |
 | `stagnation_warning` | `message, tool, streak, round`                                         | 工具连续重复（预警）                            | `handleToolCalls` `:544`                                                   |
 | `stagnation_abort`   | `message, tool, streak`                                                | 工具停滞硬终止                               | `handleToolCalls` `:556`                                                   |
@@ -348,8 +353,8 @@ out.OnEvent(Of(TOOL_END, "id", tc.ID, "name", tc.Name, "ok", r.Ok,
 | `text_loop_abort`    | `message, streak`                                                      | 纯文本空转终止                               | `processResponse` `:437`                                                   |
 | `round_ready`        | `traceId, sessionId, round`                                            | 逐轮追踪落库后（刷新追踪面板）                       | `recordRoundTrace` `:1099`                                                 |
 | `review_start`       | `taskId`                                                               | 评审真正开始前（阶段级可见）                        | `review_service.emitReviewStart` `:671`                                    |
-| `review_done`        | `taskId, decision, reviewerName`                                       | 评审结论（approved / exhausted / revising） | `runReviewChain` `:312/:316`；`emitReviewResolved` `:683`                        |
-| `review_error`       | `taskId, decision, reviewerName`                                       | 评审调用失败                                | `runReviewChain` `:314/:316`                                                    |
+| `review_done`        | `taskId, decision, reviewerName`                                       | 评审结论（approved / exhausted / revising） | `runReviewChain` `:317/:321`；`emitReviewResolved` `:683`                        |
+| `review_error`       | `taskId, decision, reviewerName`                                       | 评审调用失败                                | `runReviewChain` `:319/:321`                                                    |
 
 ### `done` 帧的 `exitCondition` 终态（`chat_result.go:43-56`）
 
@@ -388,7 +393,7 @@ type sessionBus struct {                       // :21
 | 背压                | **无**       | 单 goroutine 同步分发；订阅者 panic 被 `recover` 隔离               |
 | 重放去重              | `finalized` | `SubscribeAndReplayFrom` 跳过已 finalize 任务的事件（P1-1 修 R-1） |
 
-### `busListenerAdapter` — `chat_session_manager.go:553`
+### `busListenerAdapter` — `chat_session_manager.go:590`
 
 事件进入总线的最后一站，也是**唯一给事件打 TaskID 的地方**：
 
@@ -399,7 +404,7 @@ func (a *busListenerAdapter) OnEvent(e agentsvc.AgentEvent) {
         *a.done = true
         if !a.isReviewer {
             // 用户主任务：整帧载荷暂存 inbox，等末次 flush；评审子任务直接丢弃
-            a.ib.holdDone(normalizeDoneFrame(e.Data, a.sid, a.taskID))   // :574
+            a.ib.holdDone(normalizeDoneFrame(e.Data, a.sid, a.taskID))   // :611
         }
         return                                                             // ← DONE 不在此下发
     }
@@ -410,7 +415,7 @@ func (a *busListenerAdapter) OnEvent(e agentsvc.AgentEvent) {
 
 **三条关键语义**：
 
-1. **`DONE` 被 hold**：不在事件到达时下发。用户主任务的**整帧载荷**经 `normalizeDoneFrame` 归一化后暂存 inbox（`holdDone` `:574`），由 `runReviewChain` 末次 flush（`:363` → `flushHeldDone` `:380`）统一下发 —— 确保评审期间前端不 idle。
+1. **`DONE` 被 hold**：不在事件到达时下发。用户主任务的**整帧载荷**经 `normalizeDoneFrame` 归一化后暂存 inbox（`holdDone` `:611`），由 `runReviewChain` 末次 flush（`:368` → `flushHeldDone` `:385`）统一下发 —— 确保评审期间前端不 idle。
 2. **评审子任务 DONE 直接丢弃**：`isReviewer=true` 时只置 `*a.done` 并 `MarkTaskFinalized`，**不进 `heldDone`**，因此永不下发，不会提前 decrement 前端 pending。
 3. **`Cancelled()` 只认显式停止**：SSE 断开**不算**取消（刷新页面不会杀死后台任务）。
 
@@ -677,7 +682,7 @@ requestCtxUsageRefresh();                      // 上下文用量条实时刷新
 
 ### 12.1 后端：唯一一次 DONE
 
-`busListenerAdapter` hold 住所有 DONE → `postDrain` 末次 flush（`chat_session_manager.go:363 (flushHeldDone :380)`）→ `emit` 注入 `history = historyJson(sid)`（从 messages 表重建）。
+`busListenerAdapter` hold 住所有 DONE → `postDrain` 末次 flush（`chat_session_manager.go:368 (flushHeldDone :385)`）→ `emit` 注入 `history = historyJson(sid)`（从 messages 表重建）。
 
 ### 12.2 前端：`onDone` → `finishLive`
 
@@ -814,8 +819,8 @@ source            -- user / reviewer
 
 - **增量（边跑边写）**：`memory.AppendUser/AppendAssistant/AppendTool/AppendNotice/AppendError` 在 `runOne` 执行过程中实时写 `messages` 表，自动带 `SetTaskID` 关联当前任务。
 - **最终（历史对账）**：DONE 帧注入的 `history` 由 `historyJson(sid)` 从 `messages` 表重建，走 messages 行序列化以保留 `source/sourceName`，刷新不丢角色信息。
-- **幂等**：用户消息在 `runOne` 起点 `AppendUserMessage` 落库并写 `tasks.user_msg_id`（`:476-493`），重启续跑时若已存在则复用不重插。
-- **恢复**：`ResumeAll`（`:751`）把残留 `running` 重置为 `pending` 并触发 drain 续跑。
+- **幂等**：用户消息在 `runOne` 起点 `AppendUserMessage` 落库并写 `tasks.user_msg_id`（`:513-530`），重启续跑时若已存在则复用不重插。
+- **恢复**：`ResumeAll`（`:788`）把残留 `running` 重置为 `pending` 并触发 drain 续跑。
 
 ---
 
@@ -869,7 +874,7 @@ S._tailGen / S._histGen ← 世代号防竞态
 2. **事件名一旦发布不可改** —— `AgentEvent.Name` 直接是 SSE 的 `event:` 字段，前后端无版本号协商。
 3. **消费者必须在生产者提交成功后建立** —— 顺序反了会导致消费端收到非 SSE 响应而关闭。
 4. **`onHistory` 必须先比数量再渲染** —— 否则 SSE 的截断历史会清掉已渲染的完整数据。
-5. **`DONE` 必须由 `runReviewChain` 末次 flush 统一发布**（`:363` → `flushHeldDone` `:380`）—— 提前下发会让评审期间前端 idle，用户以为卡死；晚于 `EndProducing`（`:365`）则帧被总线丢弃。
+5. **`DONE` 必须由 `runReviewChain` 末次 flush 统一发布**（`:368` → `flushHeldDone` `:385`）—— 提前下发会让评审期间前端 idle，用户以为卡死；晚于 `EndProducing`（`:370`）则帧被总线丢弃。
 6. **评审子任务的 DONE 不计数** —— 计数会让 busy 提前解除。
 7. **SSE 断开不算取消** —— 只有 `CancelRegistry` 的显式标记才停任务。
 8. **`finalized` 去重** —— 跳过已落库任务的事件重放，否则「历史 + 重放」产生重复气泡。
@@ -957,7 +962,7 @@ S._tailGen / S._histGen ← 世代号防竞态
 | `QueueMaxPerSession` | `ChatSessionManager.Submit` | 单会话排队上限，超限返回 409 `QUEUE_FULL`  |
 | `EventOutputLimit`   | `default_agent.execTool`    | `tool_end` 输出裁剪长度              |
 | `maxRounds`          | `runAgentLoop`              | 内置循环最大轮数                       |
-| 并发上限                 | `sem` 容量                    | `max(4, NumCPU)`               |
+| 并发上限                 | `sem` 容量                    | `max(4, NumCPU)`，仅限跨 worker 并行度；单 worker 恒为 1（`workerGates` `:426`）               |
 
 ---
 

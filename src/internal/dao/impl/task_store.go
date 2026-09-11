@@ -378,21 +378,6 @@ func (d *TaskStore) FindDuplicatePending(workerID, sessionID, userText string) s
 	return id
 }
 
-// FindActiveByText 查找同会话下「在飞或排队」(status IN ('pending','running')) 且 user_text 相同的任务 id；
-// 用于「同 (worker,session) 重发」的幂等替换判断（latest-wins）。无则返回空串。
-// 命中 running 表示上一次提交仍在生产（前端因卡顿重发即此情形）；命中 pending 表示已在排队。
-func (d *TaskStore) FindActiveByText(workerID, sessionID, userText string) string {
-	text := userText
-	var id string
-	_ = d.ds.Exec(func(db *sql.DB) error {
-		row := db.QueryRow(
-			"SELECT id FROM tasks WHERE worker_id=? AND session_id=? AND status IN ('pending','running') AND user_text=? "+
-				"ORDER BY seq ASC, created_at ASC, id ASC LIMIT 1", workerID, sessionID, text)
-		return row.Scan(&id)
-	})
-	return id
-}
-
 func (d *TaskStore) queryTasks(query string, args ...any) []*services.TaskRow {
 	var out []*services.TaskRow
 	_ = d.ds.Exec(func(db *sql.DB) error {

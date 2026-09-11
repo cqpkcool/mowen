@@ -2809,6 +2809,42 @@ input[type="number"] { -moz-appearance: textfield; }
 .task-row .artifacts-btn:hover { background: rgba(156,136,255,.22); color: #B4A0FF; }
 .task-row .artifacts-btn.active { background: rgba(156,136,255,.28); color: #C4B0FF; }
 
+/* 「失败」徽章可点击态 + 失败详情展开面板 */
+.mrole.failed.fail-clickable { cursor: pointer; }
+.mrole.failed.fail-clickable:hover { filter: brightness(1.25); text-decoration: underline; }
+.mrole.failed.fail-clickable.active { outline: 1px solid rgba(199,76,80,.55); border-radius: 3px; }
+.task-error-panel {
+  margin: 3px 0 6px;
+  padding: 6px 8px;
+  border: 1px solid rgba(199,76,80,.35);
+  border-left: 3px solid rgba(199,76,80,.6);
+  border-radius: 4px;
+  background: rgba(199,76,80,.08);
+  animation: artFadeIn .15s ease-out;
+}
+.task-error-panel .tep-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.task-error-panel .tep-title { font-size: 11px; font-weight: 600; color: #E06C75; }
+.task-error-panel .tep-close {
+  opacity: .7; width: 16px; height: 16px; line-height: 14px; padding: 0; font-size: 12px;
+}
+.task-error-panel .tep-body {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  font-family: var(--mono-font, 'Cascadia Code', 'Fira Code', Consolas, monospace);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text, #CCD2D8);
+}
+
 /* 任务产物展开面板 */
 .task-artifacts-panel {
   padding: 6px 8px 6px 26px;

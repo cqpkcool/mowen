@@ -206,6 +206,8 @@ func (h *StatusStreamHandler) buildSessionTasksPayload(workerID, sessionID strin
 				obj.Put("reviewCycleRound", cycle.Round)
 			}
 		}
+		// failed 任务附带失败详情（与 GET /session-tasks 保持一致），SSE 推送的任务列表同样可点「失败」展开。
+		attachFailReason(h.owner.loopRuns, obj, t.ID, t.Status)
 		arr.Add(obj)
 	}
 	return jsonx.NewObject().Put("tasks", arr)

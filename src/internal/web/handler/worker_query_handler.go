@@ -114,6 +114,8 @@ func (h *WorkerQueryHandler) sessionTasks(c *services.Ctx) error {
 				obj.Put("reviewCycleRound", cycle.Round)
 			}
 		}
+		// failed 任务附带失败详情（最新一次 agentloop run 的 error_msg），供前端「失败」徽章点击展开。
+		attachFailReason(h.owner.loopRuns, obj, t.ID, t.Status)
 		arr.Add(obj)
 	}
 	c.Ok(arr)

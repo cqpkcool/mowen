@@ -29,9 +29,10 @@ type Params struct {
 	RunRetention int   // 每 worker 保留最近运行记录数
 }
 
-// DefaultParams 默认参数。
+// DefaultParams 默认参数（兜底硬编码，运行时由 app/impl.go 按 ConfigService 的 48h 配置覆盖）。
+// CallLimit/TimeLimitMs 直接对齐「48 小时长任务」默认：48h 时长上限 + 5000 次模型调用上限。
 func DefaultParams() Params {
-	return Params{CallLimit: 1000, TimeLimitMs: 24 * 60 * 60 * 1000, RunRetention: 20}
+	return Params{CallLimit: 5000, TimeLimitMs: 48 * 60 * 60 * 1000, RunRetention: 20}
 }
 
 // RunOptions agent loop 运行的可选附加项。
@@ -54,8 +55,15 @@ type RunOptions struct {
 }
 
 // publishListener 把 agent 事件转发到外部 publish 回调；聊天主链路用它把节点事件推到 SSE 总线。
+//
+// 它同时承担「停止信号向 LoopSession 透传」的职责：Cancelled() 直接读 opts.CancelCh。
+// 关键（2026-09-11 修复）：早期实现把 Cancelled() 硬编码为 false，画布路径下 LoopSession
+// （模型流式读取、步进间隙的取消轮询）永远看不到取消信号，引擎只在**当前节点返回后**的
+// mustAbort 检查点才生效。于是一个正在流式生成数万 token 的 model 节点会把「停止」拖后数分钟，
+// 前端一直停在「生成中」。透传后停止可在流式读取中途即时生效。
 type publishListener struct {
-	fn func(agentsvc.AgentEvent)
+	fn       func(agentsvc.AgentEvent)
+	cancelCh chan struct{}
 }
 
 func (l *publishListener) OnEvent(e agentsvc.AgentEvent) {
@@ -63,7 +71,22 @@ func (l *publishListener) OnEvent(e agentsvc.AgentEvent) {
 		l.fn(e)
 	}
 }
-func (l *publishListener) Cancelled() bool { return false }
+
+// Cancelled 非阻塞读取消通道；未接停止信号（nil）时恒为 false。
+func (l *publishListener) Cancelled() bool { return cancelled(l.cancelCh) }
+
+// cancelled 非阻塞判断取消通道是否已关闭（nil 视为未取消）。
+func cancelled(cancelCh chan struct{}) bool {
+	if cancelCh == nil {
+		return false
+	}
+	select {
+	case <-cancelCh:
+		return true
+	default:
+		return false
+	}
+}
 
 // Judgment 判断节点产出。
 type Judgment struct {
@@ -176,8 +199,11 @@ func (e *Engine) startRun(workerID, task, chatSessionID string, opts RunOptions,
 		Attachments:   opts.Attachments,
 	}
 	listener := agentsvc.AgentListener(agentsvc.NOOP)
-	if opts.Publish != nil {
-		listener = &publishListener{fn: opts.Publish}
+	// Publish 与 CancelCh 任一存在都走 publishListener：后者把停止信号透传进 LoopSession，
+	// 使「停止」能在模型流式读取中途生效（见 publishListener 文档）。缺了它会退化成
+	// 「等当前节点整轮跑完才停止」，长模型调用下表现为前端长时间停在「生成中」。
+	if opts.Publish != nil || opts.CancelCh != nil {
+		listener = &publishListener{fn: opts.Publish, cancelCh: opts.CancelCh}
 	}
 	ls, err := e.deps.Agent.NewLoopSession(req, listener, sessionID)
 	if err != nil {
@@ -342,6 +368,16 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 		common.LogOf("AgentLoop").Infof("[node:enter] worker=%s run=%s step=%d node=%s(%s)", run.WorkerID, run.ID, execCount, node.ID, node.Type)
 		output, nr, finish := e.executeNode(run, loop, host, node, ls, req, task, &taskInjected, &calls, startTime, opts, &lastOutput, &lastJudge, &lastToolCalls)
 		if finish == "error" {
+			if cancelled(opts.CancelCh) {
+				// 用户主动「停止」导致的中断：流式读取中的模型调用会返回 context canceled /
+				// 「用户已取消」，这属预期结果而非运行错误。按 aborted 干净收尾，避免记成
+				// status=error——那会污染运行记录，并把「异常结束」语义误判（评审钩子等）。
+				abort = loopdao.LoopStatusAborted
+				run.ErrorMsg = "用户已停止"
+				common.LogOf("AgentLoop").Infof("[run:exit] worker=%s run=%s reason=abort(用户停止) node=%s(%s)",
+					run.WorkerID, run.ID, node.ID, node.Type)
+				break
+			}
 			abort = loopdao.LoopStatusError
 			// 把节点执行的真实失败原因落库到 run.ErrorMsg，
 			// 否则 RunChat 与前端只能看到 status=error 而拿不到原因（根因 #2）。
