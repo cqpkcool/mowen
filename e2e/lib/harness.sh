@@ -41,7 +41,7 @@ E2E_HERE="$(cd "$_E2E_LIB_DIR/.." && _winpwd)"
 E2E_ROOT="$(cd "$E2E_HERE/.." && _winpwd)"
 E2E_RUNDIR="$E2E_HERE/.run"
 
-E2E_NODE_BIN="${NODE_BIN:-C:/Users/alen/.workbuddy/binaries/node/versions/22.22.2-2/node.exe}"
+E2E_NODE_BIN="${NODE_BIN:-C:/Users/alen/.workbuddy/binaries/node/versions/22.22.2-3/node.exe}"
 E2E_NODE_MODULES="${NODE_MODULES:-C:/Users/alen/.workbuddy/binaries/node/workspace/node_modules}"
 E2E_BIN="${MOWEN_E2E_BIN:-$E2E_ROOT/server.exe}"
 

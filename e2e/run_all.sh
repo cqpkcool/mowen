@@ -18,13 +18,13 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -W 2>/dev/null || pwd)/lib/
 HERE="$E2E_HERE"
 
 # 套件名 → 脚本  （默认端口已在各脚本内错开：8399/8398 · 8397/8396 · 8395/8394）
-SUITES="harness_selfcheck defer_render frontend_diag compaction_ledger"
+SUITES="harness_selfcheck defer_render frontend_diag compaction_ledger model_retry"
 
 if [ $# -gt 0 ]; then SUITES="$*"; fi
 for s in $SUITES; do
   case "$s" in
-    harness_selfcheck|defer_render|frontend_diag|compaction_ledger) ;;
-    *) echo "[e2e] 未知套件: $s（可选：harness_selfcheck | defer_render | frontend_diag | compaction_ledger）"; exit 2 ;;
+    harness_selfcheck|defer_render|frontend_diag|compaction_ledger|model_retry) ;;
+    *) echo "[e2e] 未知套件: $s（可选：harness_selfcheck | defer_render | frontend_diag | compaction_ledger | model_retry）"; exit 2 ;;
   esac
 done
 
@@ -45,6 +45,7 @@ for s in $SUITES; do
     defer_render)        PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8399} ${MOWEN_FAKE_PORT:-8398}";;
     frontend_diag)       PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8397} ${MOWEN_FAKE_PORT:-8396}";;
     compaction_ledger)   PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8395} ${MOWEN_FAKE_PORT:-8394}";;
+    model_retry)         PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8393} ${MOWEN_FAKE_PORT:-8392}";;
   esac
 done
 DIRTY=0
