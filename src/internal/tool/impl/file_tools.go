@@ -269,6 +269,10 @@ func NewGrepTool() *grepTool {
 				"description", "content=返回匹配行；files=只返回文件路径。默认 content"),
 			"case_insensitive", services.Bool("忽略大小写，默认 false"),
 			"head_limit", services.Num("最多返回条数，默认 80"),
+			"context", services.Num("额外显示命中行前后各 N 行上下文，默认 0"),
+			"literal", services.Bool("把 pattern 当作字面量而非正则匹配，默认 false"),
+			"timeout", services.Num("检索超时秒数，默认 30，上限 300"),
+			"hidden", services.Bool("是否包含隐藏文件，默认 true"),
 		), "pattern"))}
 }
 
@@ -298,6 +302,36 @@ func (t *grepTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string
 		limit = 80
 	}
 
+	// 新增参数（向后兼容：旧调用不传则取默认值）。
+	contextLines := args.IntOr("context", 0)
+	literal := args.Bool("literal")
+	timeoutSec := args.IntOr("timeout", rgDefaultTimeoutSec)
+	if timeoutSec <= 0 || timeoutSec > 300 {
+		timeoutSec = rgDefaultTimeoutSec
+	}
+	hidden := args.BoolOr("hidden", true)
+
+	// —— 引擎 B：ripgrep 子进程（优先）；不可用时回退纯 Go 遍历（引擎 A） ——
+	if rg := resolveRGPath(); rg != "" {
+		if out, fb := t.runRG(rg, rgOptions{
+			pattern:    patternStr,
+			root:       root,
+			glob:       args.Str("glob"),
+			filesOnly:  filesOnly,
+			ci:         ci,
+			literal:    literal,
+			context:    contextLines,
+			limit:      limit,
+			timeoutSec: timeoutSec,
+			hidden:     hidden,
+		}, ctx); !fb {
+			return out, nil
+		}
+	}
+
+	glob := args.Str("glob")
+	matcher := compileGlob(glob)
+
 	patternStrCompiled := patternStr
 	if ci {
 		patternStrCompiled = "(?i)" + patternStr
@@ -306,9 +340,6 @@ func (t *grepTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string
 	if err != nil {
 		return "pattern 不是合法正则: " + err.Error(), nil
 	}
-
-	glob := args.Str("glob")
-	matcher := compileGlob(glob)
 
 	var out []string
 	scanned := 0
