@@ -4099,11 +4099,8 @@
     var ricon = el('span', 'tool-icon');
     ricon.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>';
     var rlabel = el('span', 'tool-label', '推理中...');
-    // 展开箭头置于行首（与「执行工具」轨迹行头同款）
-    var rexpand = el('button', 'tool-expand');
-    rexpand.innerHTML = CARET_SVG;
-    rexpand.title = '展开';
-    rrow.appendChild(rexpand); rrow.appendChild(ricon); rrow.appendChild(rlabel);
+    // 整行可点击展开/收起，不再单独放展开箭头按钮（冗余图标）
+    rrow.appendChild(ricon); rrow.appendChild(rlabel);
     var rpanel = el('div', 'tool-panel');
     rpanel.style.display = 'none';
     var rcard = el('div', 'toolcard reasoning-card');
@@ -4120,8 +4117,6 @@
       var visible = rpanel.style.display !== 'none';
       rpanel.style.display = visible ? 'none' : '';
       reasoningWrap.classList.toggle('expanded', !visible);
-      rexpand.title = visible ? '展开' : '收起';
-      rexpand.style.transform = visible ? '' : 'rotate(90deg)';
     });
     reasoningWrap.style.display = 'none';
     var bubble = el('div', 'bubble');
