@@ -4,6 +4,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
@@ -56,6 +57,11 @@ type WorkerHandler struct {
 	// teamMembers 团队成员（worker）关系 DAO，仅用于 worker 删除前的引用预检。
 	// 可为 nil（未装配团队模块时跳过预检，退化为 SQLite 外键 RESTRICT 报错）。
 	teamMembers daosvc.ITeamMemberDao
+
+	// workerCache worker 配置读穿缓存：workerID -> *daosvc.Worker。
+	// 命中直接返回（浅拷贝，避免调用方污染共享指针）；worker 保存/删除时失效，
+	// 使运行中的任务在下一轮/下一次请求重新加载最新配置（如工具禁用列表、运行参数）。
+	workerCache sync.Map
 
 	// loopRuns agentloop 运行记录 DAO，仅用于任务列表给 failed 任务附带失败详情（error_msg）。
 	// 可为 nil（未装配时失败徽章点击显示兜底文案）。
@@ -176,12 +182,30 @@ func (h *WorkerHandler) EventBus() *common.WebEventBus { return h.events }
 // 为 nil 时聊天走内置 loop，行为等同未接入 agent loop 引擎。
 func (h *WorkerHandler) SetLoopEngine(e *loopsvc.Engine) { h.loopEngine = e }
 
+// noLoopFallback 内置 loop 已移除后的统一失败结果。
+//
+// 所有对话统一由 agentloop 画布驱动；引擎会在画布缺失/未启用/关闭/校验不通过时自动 seeds
+// 默认图（ensureRunnableGraph），因此正常路径不会走到这里。仍走到说明引擎不可用，
+// 必须显式报错而不是静默换一条实现执行——否则又回到「两套路径各自生效」的老问题。
+func noLoopFallback(listener agentsvc.AgentListener, sid, reason string) *agentsvc.ChatResult {
+	msg := "agentloop 画布不可用：" + reason + "（内置 loop 已移除，不再回退）"
+	listener.OnEvent(agentsvc.NewAgentEvent(agentsvc.ERROR, jsonx.NewObject().Put("message", msg)))
+	return &agentsvc.ChatResult{
+		Success:       false,
+		Error:         msg,
+		SessionID:     sid,
+		ExitCondition: agentsvc.EXIT_ERROR,
+	}
+}
+
 // RunChat 实现 chat.ChatEngineOwner：执行一次 worker 对话。
-// 若 worker 配置了启用的 agent loop 画布，则按画布驱动（model/tools/judge/branch/validate 节点），
-// 否则回退内置 loop（DefaultAgent.Run）。这是「聊天主链路切到 agent loop 引擎」的唯一接入点。
+//
+// 统一由 worker 的 agent loop 画布驱动（model/tools/judge/branch/validate 节点）。
+// 内置 DefaultAgent.Run 主循环已彻底删除，因此这里不再有任何回退分支——
+// 工具注册/能力配置/运行参数等只存在画布这一条执行路径。
 func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest, listener agentsvc.AgentListener) *agentsvc.ChatResult {
 	if h.loopEngine == nil {
-		return h.agent.Run(req, listener)
+		return noLoopFallback(listener, sid, "引擎未注入")
 	}
 	// 停止信号：worker 被取消时关闭 cancelCh，引擎据此中断当前节点。
 	cancelCh := make(chan struct{})
@@ -201,7 +225,14 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 			}
 		}
 	}()
-	publish := func(e agentsvc.AgentEvent) { listener.OnEvent(e) }
+	// 执行轨迹录制器：把每次节点执行（节点名 / 执行 guid / 状态 / 输出 / 思维链）增量落到 chat_log，
+	// 输出内容以 parent_id = 执行该节点的 guid 落库。刷新/切会话后，前端历史回看（buildFromRows）
+	// 直接消费 chat_log 轨迹行，无需再写 messages.trace JSON —— chat_log 即刷新回看的唯一来源。
+	recorder := newTraceRecorder(h.conversations, sid, req.TaskID)
+	publish := func(e agentsvc.AgentEvent) {
+		recorder.OnEvent(e)
+		listener.OnEvent(e)
+	}
 	run, err := h.loopEngine.RunForWorker(workerID, req.UserText, sid, loopsvc.RunOptions{
 		CancelCh:      cancelCh,
 		Publish:       publish,
@@ -212,9 +243,10 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 		TaskID:        req.TaskID, // 透传任务 id：引擎写入 LoopRun.TaskID，供删除任务/清空会话级联清理
 	})
 	close(done)
+	// 收尾：补齐所有节点输出尾段与思维链，并把仍标记「正在执行」的节点行置为完成。
+	recorder.Finish()
 	if err == loopsvc.ErrLoopDisabled {
-		// 画布未启用 / 不存在 / 关闭：回退内置 loop，行为等同未接入引擎。
-		return h.agent.Run(req, listener)
+		return noLoopFallback(listener, sid, "画布 seeds 失败")
 	}
 	runID := ""
 	if run != nil {
@@ -337,10 +369,41 @@ func (h *WorkerHandler) Config() cfg.ConfigService { return h.config }
 // 覆盖层只读字段（路径 / 端口）始终取全局；可编辑运行期参数（队列上限 / 上下文预算 / 循环轮数 / 默认模式等）优先取 worker 覆盖。
 // 某 worker 的覆盖只影响自身配置视图，不会改写全局，也不会泄漏到其它 worker。
 func (h *WorkerHandler) EffectiveConfig(workerID string) cfg.ConfigService {
-	if w, err := h.workers.FindByID(workerID); err == nil && w != nil {
+	if w := h.WorkerByID(workerID); w != nil {
 		return h.workerConfig(w)
 	}
 	return h.config
+}
+
+// WorkerByID 读取 worker 并缓存（读穿）。保存/删除 worker 后调用 InvalidateWorkerCache 使缓存失效，
+// 保证运行任务在下一轮/下一次请求重新加载最新配置（如工具禁用列表、运行参数）。
+// 缓存对象与每次返回的指针均相互独立（均为浅拷贝，Worker 全为 string 字段），调用方对返回值的修改
+// 既不会污染共享缓存，也不会泄漏到其它调用方（Worker 全为 string 字段，浅拷贝即安全）。
+func (h *WorkerHandler) WorkerByID(wid string) *daosvc.Worker {
+	if wid == "" {
+		return nil
+	}
+	if v, ok := h.workerCache.Load(wid); ok {
+		if w, ok := v.(*daosvc.Worker); ok && w != nil {
+			out := *w // 返回与缓存对象不同的副本，避免调用方改返回值污染共享缓存
+			return &out
+		}
+	}
+	w, err := h.workers.FindByID(wid)
+	if err != nil || w == nil {
+		return nil
+	}
+	cp := *w
+	h.workerCache.Store(wid, &cp) // 缓存独立副本
+	out := cp // 再拷贝一份作为本次返回值（与缓存对象不同指针）
+	return &out
+}
+
+// InvalidateWorkerCache 使某 worker 的配置缓存失效（保存/删除后调用），下次读取将重新查询 DB。
+func (h *WorkerHandler) InvalidateWorkerCache(wid string) {
+	if wid != "" {
+		h.workerCache.Delete(wid)
+	}
 }
 
 // workerConfig 构造某 worker 的生效配置视图（全局默认 + 该 worker 局部覆盖）。
@@ -352,8 +415,8 @@ func (h *WorkerHandler) Memory() msvc.MemoryStore { return h.memory }
 
 // RequestFromTask 由持久化任务记录重建一次对话请求。返回 nil 表示无法重建。
 func (h *WorkerHandler) RequestFromTask(task *daosvc.TaskRow) *agentsvc.AgentRequest {
-	w, err := h.workers.FindByID(task.WorkerID)
-	if err != nil || w == nil {
+	w := h.WorkerByID(task.WorkerID)
+	if w == nil {
 		return nil
 	}
 	s, err := h.sessions.FindByID(task.SessionID)
@@ -412,10 +475,7 @@ func (h *WorkerHandler) MergeModelConfig(w *daosvc.Worker) cfg.ModelConfig {
 
 func (h *WorkerHandler) mustWorker(c *services.Ctx) *daosvc.Worker {
 	id := c.Param("id")
-	w, err := h.workers.FindByID(id)
-	if err != nil {
-		rethrow(err, "查询 worker 失败")
-	}
+	w := h.WorkerByID(id)
 	if w == nil {
 		panic(common.ErrNotFound("worker 不存在: " + id))
 	}
@@ -589,6 +649,7 @@ func (h *WorkerHandler) historyJson(sid string, limit, offset int) jsonx.Array {
 		for _, r := range rows {
 			arr.Add(r.ToJSON())
 		}
+		h.attachTraceRows(sid, rows, arr)
 		return arr
 	}
 	// 兜底：会话表不可用时退回 memory 视图，保证历史不空（此时无角色标识，但内容不丢）。
@@ -596,6 +657,166 @@ func (h *WorkerHandler) historyJson(sid string, limit, offset int) jsonx.Array {
 		arr.Add(m.ToJSON())
 	}
 	return arr
+}
+
+// attachTraceRows 把执行轨迹行（chat_log 的 trace_node / trace_output / trace_edge）按轮注入到
+// 「产生它的那一轮」的 assistant 消息上，字段名 traceRows；并标 round / roundTotal，
+// 供前端按轮渲染（与运行期实时轨迹的「第 N / M 轮」分隔对齐）。
+//
+// 轮次从轨迹行的「执行顺序」推导（assignTraceRounds），**不信任 chat_log.round 列**：
+// 录制器写 round 依赖 ROUND 事件的到达时机，历史数据 round 恒为 0，新数据也可能因模型重试
+// 出现同轮内不一致（模型节点 round=0、其输出 round=1）——两种情况的共同后果都是「全部轨迹被
+// 归到同一条 assistant（一轮）下」，正是「统一输出到一轮下面」这一现象的根因。
+// 而 agent loop 每轮都从入口节点重新执行，故「task 首个 trace_node 的名字每次重新出现」就是
+// 一轮的边界，据此切轮对「历史 round=0」与「新数据」都稳定，不依赖任何额外落库字段。
+//
+// 一次 loop 每轮模型调用 = 一条 assistant 消息（loop_session.ModelStep 每轮 AppendAssistant），
+// 故切出的第 k 轮轨迹挂到该 task 第 k 条 assistant；assistant 少于轮次说明最后一轮仍在执行中
+// （其 assistant 要等该轮模型调用完成才落库），该轮轨迹行直接舍弃不挂——溢出并入最后一条会让
+// 进行中轮次的 running 节点错挂到上一轮消息末尾（刷新后多出灰色「模型思考」）。
+//
+// 刷新渲染口径（与运行期实时轨迹一致）：同一任务内非正文内容（tool 结果 / notice 等）都收进执行轨迹节点
+// 之下，不再作为独立气泡重复渲染。故给这些同任务消息打 bundled 标记（用户消息与每条 assistant 不打——
+// 用户提问与每轮 assistant 必须保留可见），前端 renderHistory 据此跳过。
+func (h *WorkerHandler) attachTraceRows(sid string, rows []*daosvc.MessageRow, arr jsonx.Array) {
+	if sid == "" || len(rows) == 0 {
+		return
+	}
+	traceRows, err := h.conversations.ListTraceRows(sid)
+	if err != nil || len(traceRows) == 0 {
+		return
+	}
+	// 每条消息的 taskId，以及每个任务内 assistant 消息的下标序列（按序，第 k 个 = 该 task 第 k 轮）。
+	// rows 与 arr 同源同序（arr 由 rows 逐项 ToJSON 构建），下标一一对应。
+	msgTask := make([]string, len(rows))
+	assistantIdxs := map[string][]int{} // task -> 该任务内 assistant 消息下标（升序）
+	for i, r := range rows {
+		if i >= arr.Size() {
+			continue
+		}
+		msgTask[i] = r.TaskID
+		if r.Role == "assistant" {
+			assistantIdxs[r.TaskID] = append(assistantIdxs[r.TaskID], i)
+		}
+	}
+	// 按 task 归组轨迹行（ListTraceRows 已 ORDER BY seq，组内即执行先后）。
+	byTask := map[string][]*daosvc.MessageRow{}
+	var taskOrder []string
+	for _, t := range traceRows {
+		if t.TaskID == "" {
+			continue
+		}
+		if _, ok := byTask[t.TaskID]; !ok {
+			taskOrder = append(taskOrder, t.TaskID)
+		}
+		byTask[t.TaskID] = append(byTask[t.TaskID], t)
+	}
+	hasTrace := map[string]bool{} // task -> 是否带轨迹行（仅这些任务需要 bundled 折叠）
+	if len(taskOrder) == 0 {
+		// 退化路径：轨迹行缺失 task_id → 全部挂到「最后一条 assistant 所属任务」（单块，无轮次）。
+		all := jsonx.NewArray()
+		for _, t := range traceRows {
+			all.Add(t.ToJSON())
+		}
+		for i := len(rows) - 1; i >= 0; i-- {
+			if rows[i].Role == "assistant" && rows[i].TaskID != "" {
+				idxs := assistantIdxs[rows[i].TaskID]
+				if k := idxs[len(idxs)-1]; k < arr.Size() {
+					arr.Obj(k).Put("traceRows", all)
+				}
+				break
+			}
+		}
+		return
+	}
+	// 逐 task 切轮 → 挂到对应轮的 assistant 消息，并标 round / roundTotal。
+	for _, tid := range taskOrder {
+		trs := byTask[tid]
+		idxs := assistantIdxs[tid]
+		if len(idxs) == 0 {
+			continue
+		}
+		rounds := assignTraceRounds(trs) // 与 trs 同序的轮次（1 起）
+		// 轮次 → 目标 assistant；targetRound 记该消息承载的首轮号。
+		// 进行中的轮次（k 超出 assistant 数）直接舍弃、**不再溢出并入最后一条**：任务的
+		// assistant 在 ModelStep 完成模型调用后才落库（AppendAssistant），正在执行的第 N 轮
+		// 此刻只有 N-1 条 assistant —— 若并入最后一条，刷新后「正在执行的下一轮 running 节点」
+		// 会错挂到上一轮消息末尾（表现为执行工具后多出一个灰色的「模型思考」节点，正是
+		// 「刷新数据多出一个模型思考」问题的根因）。舍弃后该轮轨迹随其 assistant 落库自然归位。
+		targets := map[int]jsonx.Array{}
+		targetRound := map[int]int{}
+		var targetOrder []int
+		total := 0
+		for i, t := range trs {
+			if rounds[i] > total {
+				total = rounds[i]
+			}
+			k := rounds[i] - 1
+			if k >= len(idxs) {
+				continue // 进行中/未落库轮次：舍弃，防错挂上一轮
+			}
+			ti := idxs[k]
+			a := targets[ti] // 注意：jsonx.Array.Add 是指针接收者，取出后须写回 map
+			if a == nil {
+				a = jsonx.NewArray()
+				targetOrder = append(targetOrder, ti)
+				targetRound[ti] = rounds[i]
+			}
+			a.Add(t.ToJSON())
+			targets[ti] = a
+		}
+		hasTrace[tid] = true
+		for _, ti := range targetOrder {
+			if ti >= arr.Size() {
+				continue
+			}
+			obj := arr.Obj(ti)
+			obj.Put("traceRows", targets[ti])
+			obj.Put("round", targetRound[ti])
+			obj.Put("roundTotal", total)
+		}
+	}
+	// 同任务内非用户、非 assistant 消息（tool 结果 / notice 等）折叠进轨迹节点，不再作为独立气泡重复渲染；
+	// 用户消息与每条 assistant（含各轮）保留可见。
+	for j := 0; j < len(msgTask) && j < arr.Size(); j++ {
+		tid := msgTask[j]
+		if tid == "" || !hasTrace[tid] {
+			continue
+		}
+		if rows[j].Role == "user" || rows[j].Role == "assistant" {
+			continue
+		}
+		arr.Obj(j).Put("bundled", true)
+	}
+}
+
+// assignTraceRounds 按执行顺序把一段连续轨迹行切成若干轮，返回与入参同序的轮次（1 起）。
+//
+// 依据：agent loop 每轮都从「入口节点」重新执行，故轨迹行里「首个 trace_node 的名字」每次
+// 重新出现即进入新的一轮；同一节点在同一次执行内的重试复用同一 guid、不产生新 trace_node 行，
+// 因此不会把一次执行误切成两轮。（start/end 不入轨迹，故首行必为真实入口节点。）
+func assignTraceRounds(rows []*daosvc.MessageRow) []int {
+	firstName := ""
+	for _, t := range rows {
+		if t.Role == daosvc.RoleTraceNode && t.Name != "" {
+			firstName = t.Name
+			break
+		}
+	}
+	out := make([]int, len(rows))
+	round := 1
+	seenFirst := false
+	for i, t := range rows {
+		if firstName != "" && t.Role == daosvc.RoleTraceNode && t.Name == firstName {
+			if seenFirst {
+				round++
+			} else {
+				seenFirst = true
+			}
+		}
+		out[i] = round
+	}
+	return out
 }
 
 // historyJsonByWorker 当 sessionId 为空时，回退到按 worker 查全部会话消息（跨会话历史）。

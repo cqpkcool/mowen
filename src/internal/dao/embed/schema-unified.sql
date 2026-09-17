@@ -71,9 +71,21 @@ CREATE TABLE IF NOT EXISTS chat_log (
   rendered   TEXT NOT NULL DEFAULT '',
   seq        INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
+  -- 执行轨迹行（role in trace_node/trace_output/trace_edge）专用：
+  --   name      执行节点名（如「模型思考」「判定」）
+  --   guid      本次节点执行的唯一标识（runId:nodeId:step），输出子行据此归属
+  --   parent_id 父 guid —— 输出子行指向它所属的「执行节点」guid
+  --   status    1 正在执行 / 0 执行完成
+  --   reasoning  模型节点的思维链（reasoning 事件增量累积），刷新/切会话后据此重建「推理」折叠行
+  name       TEXT NOT NULL DEFAULT '',
+  guid       TEXT NOT NULL DEFAULT '',
+  parent_id  TEXT NOT NULL DEFAULT '',
+  status     INTEGER NOT NULL DEFAULT 0,
+  reasoning   TEXT NOT NULL DEFAULT '',
   CONSTRAINT fk_chatlog_session FOREIGN KEY(session_id) REFERENCES worker_sessions(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_chat_log_session ON chat_log(session_id, seq);
+CREATE INDEX IF NOT EXISTS idx_chat_log_guid    ON chat_log(session_id, guid);
 
 CREATE TABLE IF NOT EXISTS todos (
   id          TEXT PRIMARY KEY,
@@ -107,6 +119,7 @@ CREATE TABLE IF NOT EXISTS round_trace (
   seq                 INTEGER NOT NULL DEFAULT 0,
   submitted_messages  TEXT NOT NULL DEFAULT '',
   submitted_config    TEXT NOT NULL DEFAULT '',
+  submitted_tools     TEXT NOT NULL DEFAULT '[]',
   returned_content    TEXT NOT NULL DEFAULT '',
   returned_reasoning  TEXT NOT NULL DEFAULT '',
   returned_tool_calls TEXT NOT NULL DEFAULT '[]',
@@ -456,18 +469,19 @@ CREATE TABLE IF NOT EXISTS agentloop_runs (
 CREATE INDEX IF NOT EXISTS idx_alr_worker ON agentloop_runs(worker_id);
 
 CREATE TABLE IF NOT EXISTS agentloop_node_runs (
-  id          TEXT PRIMARY KEY,
-  run_id      TEXT NOT NULL,
-  node_id     TEXT NOT NULL,
-  node_type   TEXT NOT NULL DEFAULT '',
-  session_id  TEXT NOT NULL DEFAULT '',
-  status      TEXT NOT NULL DEFAULT 'pending',
-  round       INTEGER NOT NULL DEFAULT 0,
-  started_at  INTEGER NOT NULL DEFAULT 0,
-  ended_at    INTEGER NOT NULL DEFAULT 0,
-  output      TEXT NOT NULL DEFAULT '',
-  judge_json  TEXT NOT NULL DEFAULT '{}',
-  error_msg   TEXT NOT NULL DEFAULT '',
+  id           TEXT PRIMARY KEY,
+  run_id       TEXT NOT NULL,
+  node_id      TEXT NOT NULL,
+  node_type    TEXT NOT NULL DEFAULT '',
+  session_id   TEXT NOT NULL DEFAULT '',
+  status       TEXT NOT NULL DEFAULT 'pending',
+  round        INTEGER NOT NULL DEFAULT 0,
+  started_at   INTEGER NOT NULL DEFAULT 0,
+  ended_at     INTEGER NOT NULL DEFAULT 0,
+  output       TEXT NOT NULL DEFAULT '',
+  judge_json   TEXT NOT NULL DEFAULT '{}',
+  error_msg    TEXT NOT NULL DEFAULT '',
+  request_json TEXT NOT NULL DEFAULT '{}',
   CONSTRAINT fk_alnr_run FOREIGN KEY(run_id) REFERENCES agentloop_runs(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_alnr_run ON agentloop_node_runs(run_id);

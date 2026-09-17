@@ -142,6 +142,9 @@ func (h *WorkerCrudHandler) update(c *services.Ctx) error {
 	if _, err := h.owner.workers.Update(w); err != nil {
 		rethrow(err, "更新 worker 失败")
 	}
+	// 配置已变更：失效该 worker 的缓存，使运行中的任务在下一轮/下一次请求重新加载最新配置
+	//（如工具禁用列表、运行参数），保存后立即生效而无需新会话。
+	h.owner.InvalidateWorkerCache(w.ID)
 	o := w.ToJSON()
 	o.Put("visionEnabled", h.effectiveVision(w))
 	o.Put("busy", len(h.owner.dispatcher.RunningItems(w.ID)) > 0)
@@ -178,6 +181,8 @@ func (h *WorkerCrudHandler) remove(c *services.Ctx) error {
 	if err := h.owner.workers.Delete(wid); err != nil {
 		rethrow(err, "删除 worker 失败")
 	}
+	// 失效该 worker 的缓存，避免后续（如并发的回收路径）读到已被删除的陈旧行。
+	h.owner.InvalidateWorkerCache(wid)
 	log.Info("删除 worker " + wid + "（已停止任务、清理会话/记忆/tasks）")
 	c.OkEmpty()
 	return nil

@@ -20,7 +20,8 @@ func (taggedStubAgent) NewLoopSession(req *agentsvc.AgentRequest, l agentsvc.Age
 	return nil, nil
 }
 
-func (taggedStubAgent) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
+// runStub 测试桩执行体（接口已移除 Run，调度层经 RunChat 调用桩方法）。
+func (taggedStubAgent) runStub(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
 	tag := ""
 	if req.Worker != nil {
 		tag = req.Worker.ID

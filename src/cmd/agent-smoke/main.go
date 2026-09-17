@@ -21,6 +21,8 @@ import (
 	"github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/dao"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
+	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	"github.com/mowen/mowen-go/src/internal/memory"
 	"github.com/mowen/mowen-go/src/internal/tool"
 )
@@ -148,14 +150,39 @@ func main() {
 			"然后调用 read_file 读回该文件，并把读到的内容原样告诉我。",
 	}
 
+	// 与生产一致：所有对话统一由 agentloop 画布驱动（内置 Run 主循环已移除）。
+	loopAgentLoopDao, loopNodeDao, loopEdgeDao, loopRunDao, loopNodeRunDao := loopdao.NewSqliteLoopDaos(f.DB())
+	loopEngine := loopsvc.NewEngine(loopsvc.Deps{
+		Agent:    a,
+		Workers:  f.Workers,
+		Sessions: f.Sessions,
+		Config:   cfg,
+		Loops:    loopAgentLoopDao,
+		Nodes:    loopNodeDao,
+		Edges:    loopEdgeDao,
+		Runs:     loopRunDao,
+		NodeRuns: loopNodeRunDao,
+	}, loopsvc.DefaultParams())
+
+	listener := smokeListener{out: out}
 	t0 := time.Now()
-	r := a.Run(req, smokeListener{out: out})
+	run, rerr := loopEngine.RunForWorker(created.ID, req.UserText, sid, loopsvc.RunOptions{
+		Publish: func(e agentsvc.AgentEvent) { listener.OnEvent(e) },
+		Stream:  true,
+	})
 	fmt.Fprintln(out)
 
-	fmt.Fprintf(out, "[smoke] success=%v exit=%s rounds=%d tools=%d tokens=%d %dms\n",
-		r.Success, r.ExitCondition, r.Rounds, len(r.ToolsCalled), r.TotalTokens, time.Since(t0).Milliseconds())
-	if !r.Success {
-		fmt.Fprintln(out, "[smoke] error = "+r.Error)
+	success := rerr == nil && run != nil && run.Status == loopdao.LoopStatusDone
+	status, errMsg, calls := "", "", 0
+	if run != nil {
+		status, errMsg, calls = run.Status, run.ErrorMsg, run.TotalCalls
+	}
+	if rerr != nil {
+		errMsg = rerr.Error()
+	}
+	fmt.Fprintf(out, "[smoke] success=%v status=%s calls=%d %dms\n", success, status, calls, time.Since(t0).Milliseconds())
+	if !success {
+		fmt.Fprintln(out, "[smoke] error = "+errMsg)
 	}
 
 	note := filepath.Join(work, "note.txt")
@@ -169,7 +196,7 @@ func main() {
 	fmt.Fprintf(out, "[smoke] 上下文消息数 = %d, 聊天记录数 = %d\n",
 		mem.ContextSize(sid), len(mem.LoadChatLog(sid)))
 
-	ok := r.Success && created2 && len(r.ToolsCalled) > 0
+	ok := success && created2 && calls > 0
 	if ok {
 		fmt.Fprintln(out, "[smoke] OK")
 	} else {

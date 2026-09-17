@@ -136,11 +136,11 @@ func NewImageCompressTool() *imageCompressTool {
 func (t *imageCompressTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, _, err := mediaResolveInput(ctx, args.Str("input_path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_path"), imageOutExts)
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	img, _, e := decodeImage(inAbs)
 	if e != nil {
@@ -184,11 +184,11 @@ func NewImageConvertTool() *imageConvertTool {
 func (t *imageConvertTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, _, err := mediaResolveInput(ctx, args.Str("input_path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_path"), imageOutExts)
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	img, format, e := decodeImage(inAbs)
 	if e != nil {
@@ -227,11 +227,11 @@ func NewImageResizeTool() *imageResizeTool {
 func (t *imageResizeTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, _, err := mediaResolveInput(ctx, args.Str("input_path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_path"), imageOutExts)
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	tw, th := args.Int("width"), args.Int("height")
 	if tw <= 0 || th <= 0 {
@@ -277,7 +277,7 @@ func NewImageInfoTool() *imageInfoTool {
 func (t *imageInfoTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, inRel, err := mediaResolveInput(ctx, args.Str("path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	img, format, e := decodeImage(inAbs)
 	if e != nil {
@@ -315,7 +315,7 @@ func (t *imageStitchTool) Execute(args jsonx.Object, ctx *services.ToolContext) 
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_path"), imageOutExts)
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	dir := strings.ToLower(strings.TrimSpace(args.Str("direction")))
 	if dir == "" {
@@ -375,7 +375,7 @@ func (t *imageStitchTool) Execute(args jsonx.Object, ctx *services.ToolContext) 
 		}
 	}
 	if cw <= 0 || ch <= 0 {
-		return "拼接画布尺寸无效", nil
+		return "", fmt.Errorf("拼接画布尺寸无效")
 	}
 	canvas := image.NewRGBA(image.Rect(0, 0, cw, ch))
 	draw.Draw(canvas, canvas.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
@@ -457,7 +457,7 @@ func (t *imageCompressBatchTool) Execute(args jsonx.Object, ctx *services.ToolCo
 	}
 	outDir, outRel, err := mediaResolveOutput(ctx, args.Str("output_dir"), nil)
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	if e := os.MkdirAll(outDir, 0o755); e != nil {
 		return fmt.Sprintf("创建输出目录失败：%s", e), nil
@@ -523,7 +523,7 @@ func (t *imageResizeBatchTool) Execute(args jsonx.Object, ctx *services.ToolCont
 	}
 	outDir, outRel, err := mediaResolveOutput(ctx, args.Str("output_dir"), nil)
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	tw, th := args.Int("width"), args.Int("height")
 	if tw <= 0 || th <= 0 {
@@ -589,7 +589,7 @@ func (t *imageConvertBatchTool) Execute(args jsonx.Object, ctx *services.ToolCon
 	}
 	outDir, outRel, err := mediaResolveOutput(ctx, args.Str("output_dir"), nil)
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	fmt2 := strings.ToLower(strings.TrimSpace(args.Str("format")))
 	if !containsStr(imageOutExts, fmt2) {

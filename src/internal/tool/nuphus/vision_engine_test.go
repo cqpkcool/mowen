@@ -11,6 +11,7 @@ import (
 
 	"github.com/mowen/mowen-go/src/internal/engine"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
+	"github.com/mowen/mowen-go/src/internal/tool/services"
 )
 
 // TestDesktopOcrWiredToEngine 验证 desktop_ocr 实际调用 engine.NewOcrEngine()，
@@ -21,7 +22,8 @@ func TestDesktopOcrWiredToEngine(t *testing.T) {
 	if err := writeTestPNG(p, 4, 4); err != nil {
 		t.Fatalf("造测试图失败: %v", err)
 	}
-	out, err := desktopOcr(jsonx.NewObject().Put("path", p), nil)
+	ctx := services.New(dir, "", "", nil, nil, nil)
+	out, err := desktopOcr(jsonx.NewObject().Put("path", p), ctx)
 	if err != nil {
 		t.Fatalf("desktop_ocr 执行出错: %v", err)
 	}
@@ -50,7 +52,8 @@ func TestDesktopPerceiveWiredToEngine(t *testing.T) {
 	if err := writeTestPNG(p, 4, 4); err != nil {
 		t.Fatalf("造测试图失败: %v", err)
 	}
-	out, err := desktopPerceive(jsonx.NewObject().Put("path", p), nil)
+	ctx := services.New(dir, "", "", nil, nil, nil)
+	out, err := desktopPerceive(jsonx.NewObject().Put("path", p), ctx)
 	if err != nil {
 		t.Fatalf("desktop_perceive 执行出错: %v", err)
 	}

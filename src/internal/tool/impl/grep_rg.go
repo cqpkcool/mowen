@@ -33,12 +33,15 @@ import (
 //   - 健壮性：硬超时 + 用户取消钩子；超时/取消返回已收集的部分结果；
 //   - 零匹配引导：0 命中时跑 -i / --hidden --no-ignore / -F 三次 count-only 探测，给模型可操作提示。
 //
-// 自举下载（让无 rg 环境也能用）：默认关闭，避免意外网络出口/卡顿；
-// 设置环境变量 MOWEN_RG_BOOTSTRAP=1 开启首次自动下载（带超时，失败静默回退纯 Go）。
+// rg 二进制来源（优先级从高到低）：
+//  1) 环境变量 MOWEN_RG_BIN 显式指定（指向任意 rg 可执行文件）；
+//  2) 随程序分发的预编译二进制 <server.exe 目录>/.mowen/rg/rg.exe（已随部署放置）；
+//  3) PATH 及 Windows 常见安装位置（cargo/scoop/winget）；
+//  4) MOWEN_RG_BOOTSTRAP=1 时首次自动下载（默认关闭，避免意外网络出口/卡顿，失败静默回退纯 Go）。
 // ============================================================
 
 const (
-	rgVersion           = "15.1.0"
+	rgVersion           = "15.2.0"
 	rgDefaultTimeoutSec = 30
 	rgMaxLineLen        = 1000 // 单行长行截断，与 --max-columns 一致
 	rgMaxTotalBytes     = 200 * 1024
@@ -52,12 +55,37 @@ var (
 // resolveRGPath 返回 rg 可执行文件路径；找不到且未开启自举则返回 ""（调用方回退纯 Go）。
 func resolveRGPath() string {
 	rgOnce.Do(func() {
+		// 1) 显式覆盖（最高优先级）。
+		if p := os.Getenv("MOWEN_RG_BIN"); p != "" && fileExists(p) {
+			rgCached = p
+			return
+		}
+		// 2) 随程序分发的预编译二进制：<exe 目录>/.mowen/rg/rg.exe。
+		if p := bundledRG(); p != "" {
+			rgCached = p
+			return
+		}
+		// 3) PATH 及已知安装位置。
 		rgCached = findRG()
 		if rgCached == "" && os.Getenv("MOWEN_RG_BOOTSTRAP") == "1" {
 			rgCached = bootstrapRG()
 		}
 	})
 	return rgCached
+}
+
+// bundledRG 返回随程序分发的预编译 rg 路径：<可执行文件目录>/.mowen/rg/rg.exe。
+// 该路径与 server.exe 同级，适合把 rg.exe 直接放在部署目录里随包发布。
+func bundledRG() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	p := filepath.Join(filepath.Dir(exe), ".mowen", "rg", rgExeName())
+	if fileExists(p) {
+		return p
+	}
+	return ""
 }
 
 // findRG 在当前环境探测 rg（含 Windows 常见安装位置）。
@@ -273,11 +301,12 @@ func buildRGArgs(o rgOptions) []string {
 	return a
 }
 
-// rgMatch 一条已解析的匹配（已转成相对路径）。
+// rgMatch 一条已解析的匹配（已转成相对路径）。isContext 表示该行是 -C 上下文行而非命中行。
 type rgMatch struct {
-	rel  string
-	line int
-	text string
+	rel        string
+	line       int
+	text       string
+	isContext  bool
 }
 
 // runRG 用 rg 子进程执行检索。返回 (输出, fallback)：fallback=true 表示 rg 根本无法启动，
@@ -288,16 +317,18 @@ func (t *grepTool) runRG(rg string, o rgOptions, ctx *services.ToolContext) (str
 	defer cancel()
 
 	// 轮询用户取消信号；命中即取消底层 context（CommandContext 会杀掉 rg）。
-	pollDone := make(chan struct{})
+	// 主流程结束后通过 close(done) 通知协程退出，避免“等待整个超时周期”式死等。
+	done := make(chan struct{})
+	pollStopped := make(chan struct{})
 	go func() {
-		defer close(pollDone)
+		defer close(pollStopped)
 		ticker := time.NewTicker(150 * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-cctx.Done():
+			case <-done:
 				return
-			case <-pollDone:
+			case <-cctx.Done():
 				return
 			case <-ticker.C:
 				if ctx.Cancelled() {
@@ -307,7 +338,7 @@ func (t *grepTool) runRG(rg string, o rgOptions, ctx *services.ToolContext) (str
 			}
 		}
 	}()
-	defer func() { <-pollDone }()
+	defer func() { close(done); <-pollStopped }()
 
 	cmd := exec.CommandContext(cctx, rg, args...)
 	cmd.Dir = o.root
@@ -370,7 +401,11 @@ func (t *grepTool) runRG(rg string, o rgOptions, ctx *services.ToolContext) (str
 		}
 	} else {
 		for _, m := range matches {
-			sb.WriteString(fmt.Sprintf("%s:%d: %s\n", m.rel, m.line, m.text))
+			if m.isContext {
+				sb.WriteString(fmt.Sprintf("%s:%d: │ %s\n", m.rel, m.line, m.text))
+			} else {
+				sb.WriteString(fmt.Sprintf("%s:%d: %s\n", m.rel, m.line, m.text))
+			}
 		}
 	}
 	if limitHit {
@@ -412,15 +447,18 @@ func parseRGStream(r io.Reader, o rgOptions, ctx *services.ToolContext, kill fun
 		if err := json.Unmarshal([]byte(line), &evt); err != nil {
 			continue
 		}
-		if evt.Type != "match" {
+		if evt.Type != "match" && evt.Type != "context" {
 			continue
 		}
-		scanned++
+		isCtx := evt.Type == "context"
 		rel := ctx.Rel(evt.Data.Path.Text)
 		text := strings.TrimRight(evt.Data.Lines.Text, "\n")
 		if len(text) > rgMaxLineLen {
 			text = text[:rgMaxLineLen] + " …"
 			lineCapHit = true
+		}
+		if !isCtx {
+			scanned++
 		}
 		if o.filesOnly {
 			if !fileSet[rel] {
@@ -428,10 +466,10 @@ func parseRGStream(r io.Reader, o rgOptions, ctx *services.ToolContext, kill fun
 				matches = append(matches, rgMatch{rel: rel})
 			}
 		} else {
-			matches = append(matches, rgMatch{rel: rel, line: evt.Data.LineNumber, text: text})
+			matches = append(matches, rgMatch{rel: rel, line: evt.Data.LineNumber, text: text, isContext: isCtx})
 		}
 		totalBytes += len(rel) + len(text) + 16
-		if len(matches) >= o.limit || totalBytes >= rgMaxTotalBytes {
+		if scanned >= o.limit || totalBytes >= rgMaxTotalBytes {
 			limitHit = true
 			kill()
 			break

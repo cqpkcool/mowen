@@ -69,6 +69,10 @@ func Of(workingDir string) *ToolContext {
 // WorkingDir 绝对工作目录。
 func (c *ToolContext) WorkingDir() string { return c.workingDir }
 
+// SetWorkingDir 运行中刷新工作目录（worker 保存后 worker 配置立即生效用）。
+// 仅 best-effort 归一化，不改变其他字段（会话 / DAO / 取消信号）。
+func (c *ToolContext) SetWorkingDir(dir string) { c.workingDir = resolveWorkingDir(dir) }
+
 // WorkerID worker id。
 func (c *ToolContext) WorkerID() string { return c.workerID }
 

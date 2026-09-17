@@ -17,10 +17,11 @@ import (
 // 对应 Java com.mowen.chatroom.web.handler.ConfigHandler。
 type ConfigHandler struct {
 	modelConfigs daosvc.IModelConfigDao
+	workersDao   daosvc.IWorkersDao
 }
 
-func NewConfigHandler(modelConfigs daosvc.IModelConfigDao) *ConfigHandler {
-	return &ConfigHandler{modelConfigs: modelConfigs}
+func NewConfigHandler(modelConfigs daosvc.IModelConfigDao, workersDao daosvc.IWorkersDao) *ConfigHandler {
+	return &ConfigHandler{modelConfigs: modelConfigs, workersDao: workersDao}
 }
 
 func (h *ConfigHandler) Register(r *services.Router) {
@@ -145,13 +146,11 @@ func (h *ConfigHandler) deleteModel(c *services.Ctx) error {
 }
 
 // probe 探活：用当前（或请求体给定的）配置调一次 /models。
+// 当请求体包含 workerId 时，优先以该 worker 的 model_config 为基座（含其独立 apiKey），
+// 再叠加请求体中的 provider/baseUrl 等字段；否则回退到全局默认模型配置。
 func (h *ConfigHandler) probe(c *services.Ctx) error {
-	row, _ := h.modelConfigs.GetGlobalDefault()
-	mc := cfg.ModelConfig{}
-	if row != nil {
-		mc = row.ToModelConfig()
-	}
-	mc = mc.Merge(c.Body())
+	body := c.Body()
+	mc := h.resolveProbeModelConfig(body)
 	data := jsonx.NewObject()
 	data.Put("provider", mc.Provider)
 	data.Put("model", mc.Model)
@@ -177,6 +176,34 @@ func (h *ConfigHandler) probe(c *services.Ctx) error {
 	data.Put("latencyMs", time.Now().UnixMilli()-t0)
 	c.Ok(data)
 	return nil
+}
+
+// resolveProbeModelConfig 计算探活使用的最终模型配置：
+//   - 若 body 含 workerId 且能找到 worker：以 worker 自身 model_config 为基座（含独立 apiKey），
+//     并清除可能被前端掩码占位符污染的 apiKey；空配置 / 显式 inherit 则回退全局默认。
+//   - 否则以全局默认模型配置为基座。
+// 最后叠加 body 中的 provider/baseUrl 等字段，允许前端指定本次探活的端点。
+func (h *ConfigHandler) resolveProbeModelConfig(body jsonx.Object) cfg.ModelConfig {
+	var base jsonx.Object
+	if h.workersDao != nil {
+		if wid := body.Str("workerId"); wid != "" {
+			if w, err := h.workersDao.FindByID(wid); err == nil && w != nil {
+				base = w.ModelConfigJSON()
+				if cfg.IsMaskedKey(base.Str("apiKey")) {
+					base.Put("apiKey", "")
+				}
+			}
+		}
+	}
+	if base == nil || base.IsEmpty() || base.Bool("inherit") {
+		if row, _ := h.modelConfigs.GetGlobalDefault(); row != nil {
+			base = row.ToModelConfig().ToJSON()
+		}
+	}
+	if base == nil {
+		base = jsonx.NewObject()
+	}
+	return cfg.ModelConfig{}.Merge(base).Merge(body)
 }
 
 func modelRowFromBody(body jsonx.Object) *daosvc.ModelConfigRow {

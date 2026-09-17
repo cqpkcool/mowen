@@ -36,7 +36,9 @@ set -u
 # ⚠️ 传给 Windows 原生程序（node.exe / server.exe）必须是这种形式。
 _winpwd() { pwd -W 2>/dev/null || pwd; }
 
-_E2E_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && _winpwd)"
+_E2E_SRC="${BASH_SOURCE[0]}"
+[ "$_E2E_SRC" = "${_E2E_SRC%/*}" ] && _E2E_SRC="./$_E2E_SRC"
+_E2E_LIB_DIR="$(cd "${_E2E_SRC%/*}" && _winpwd)"
 E2E_HERE="$(cd "$_E2E_LIB_DIR/.." && _winpwd)"
 E2E_ROOT="$(cd "$E2E_HERE/.." && _winpwd)"
 E2E_RUNDIR="$E2E_HERE/.run"
@@ -49,6 +51,38 @@ E2E_BIN="${MOWEN_E2E_BIN:-$E2E_ROOT/server.exe}"
 _E2E_PIDS=()
 _E2E_PORTS=()
 E2E_SUITE="unnamed"
+
+# ─────────────────────────────────────────────── 精简环境兜底 ──
+# 本机 Git Bash 可能缺 coreutils（sleep/seq/tail/head/date/env/dirname）。
+# 以下 helper 优先用原生工具，缺失时回落 bash 内建 / node（E2E_NODE_BIN 必存在）。
+# e2e_sleep_ms <毫秒>
+e2e_sleep_ms() {
+  local ms="$1"
+  if command -v sleep >/dev/null 2>&1; then
+    sleep "$(printf '%d.%03d' $((ms / 1000)) $((ms % 1000)))"
+  else
+    "$E2E_NODE_BIN" -e "setTimeout(function(){},$ms)"
+  fi
+}
+# e2e_now → epoch 秒（bash 内建 printf %()T，替代 date +%s）
+e2e_now() { printf '%(%s)T' -1; }
+# e2e_tail_log <file> <行数>
+e2e_tail_log() {
+  local f="$1" n="$2"
+  if command -v tail >/dev/null 2>&1; then
+    tail -"$n" "$f"
+  else
+    "$E2E_NODE_BIN" -e "const fs=require('fs');const L=fs.readFileSync(process.argv[1],'utf8').trimEnd().split(/\r?\n/);console.log(L.slice(-Number(process.argv[2])).join('\n'))" "$f" "$n"
+  fi
+}
+# e2e_listeners <port> → 该端口 LISTENING 行（纯 bash 解析 netstat，不依赖 grep/sed）
+e2e_listeners() {
+  local port="$1"
+  MSYS_NO_PATHCONV=1 netstat -ano 2>/dev/null | while read -r _p _l _f st pid; do
+    [ "${st:-}" = "LISTENING" ] || continue
+    case "${_l:-}" in *":$port") printf '%s %s %s\n' "${_l:-}" "$st" "${pid:-}";; esac
+  done
+}
 
 # ─────────────────────────────────────────────────────────────── 端口探测
 # e2e_port_in_use <port>
@@ -150,14 +184,14 @@ trap e2e_cleanup EXIT
 # 比 FAIL 危险得多，因此必须显式阻断。
 e2e_assert_port_free() {
   local port="$1" secs="${2:-6}" i
-  for i in $(seq 1 $((secs * 2))); do
+  for ((i = 0; i < secs * 2; i++)); do
     e2e_port_in_use "$port" || return 0
-    sleep 0.5
+    e2e_sleep_ms 500
   done
   echo ""
   echo "[e2e][FATAL] 端口 $port 在 cleanup 后仍被占用 —— 存在孤儿进程。"
   echo "[e2e][FATAL] 后续套件可能连到旧二进制并虚假通过，必须先清理："
-  MSYS_NO_PATHCONV=1 netstat -ano 2>/dev/null | grep ":$port .*LISTENING" | sed 's/^/[e2e][FATAL]   /'
+  e2e_listeners "$port" | while read -r line; do printf '[e2e][FATAL]   %s\n' "$line"; done
   echo "[e2e][FATAL] 手工清理： MSYS_NO_PATHCONV=1 taskkill /PID <上面的 PID> /F /T"
   return 1
 }
@@ -170,7 +204,7 @@ e2e_require_free_port() {
   local port="$1"
   if e2e_port_in_use "$port"; then
     echo "[e2e][FATAL] 端口 $port 启动前已被占用——继续会导致「连到别人的服务还报通过」。"
-    MSYS_NO_PATHCONV=1 netstat -ano 2>/dev/null | grep ":$port .*LISTENING" | sed 's/^/[e2e][FATAL]   /'
+    e2e_listeners "$port" | while read -r line; do printf '[e2e][FATAL]   %s\n' "$line"; done
     echo "[e2e][FATAL] 清理： MSYS_NO_PATHCONV=1 taskkill /PID <PID> /F /T"
     return 2
   fi
@@ -188,13 +222,13 @@ e2e_start_fake() {
   local pid=$!
   e2e_register "$pid" "$port"
   local i
-  for i in $(seq 1 20); do
+  for i in {1..20}; do
     curl -s -m 2 --noproxy '*' "http://127.0.0.1:$port/__hit" >/dev/null 2>&1 && break
-    sleep 0.5
+    e2e_sleep_ms 500
   done
   if ! curl -s -m 3 --noproxy '*' "http://127.0.0.1:$port/__hit" >/dev/null; then
     echo "[e2e] 假模型未就绪（端口 $port）"
-    tail -8 "$log"
+    e2e_tail_log "$log" 8
     return 2
   fi
   return 0
@@ -213,19 +247,21 @@ e2e_start_server() {
   e2e_require_free_port "$port" || return 2
   mkdir -p "$dir"
   echo "[e2e] 启动测试服务 :$port（数据目录 $dir）"
-  # 额外透传的环境变量通过外层 env 统一注入（保持 & 前的命令是简单命令）
-  ( cd "$dir" && exec env NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" \
-      MOWEN_PORT="$port" "$@" "$E2E_BIN" > "$log" 2>&1 ) &
+  # 先 export（内建）再 exec：`exec VAR=x cmd` 不是合法赋值形式（bash 会把 VAR=x
+  # 当成命令名），且 env 外部命令在精简 Git Bash 里可能缺失；export+exec 仍保证
+  # $! 就是服务进程本体（R1）。
+  ( cd "$dir" && export NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" MOWEN_PORT="$port" \
+      && exec "$E2E_BIN" "$@" > "$log" 2>&1 ) &
   local pid=$!
   e2e_register "$pid" "$port"
   local i
-  for i in $(seq 1 40); do
+  for i in {1..40}; do
     curl -s -m 2 --noproxy '*' "http://127.0.0.1:$port/api/ai/workers" >/dev/null 2>&1 && break
-    sleep 0.5
+    e2e_sleep_ms 500
   done
   if ! curl -s -m 3 --noproxy '*' "http://127.0.0.1:$port/api/ai/workers" >/dev/null; then
     echo "[e2e] 服务未就绪（端口 $port）"
-    tail -15 "$log"
+    e2e_tail_log "$log" 15
     return 2
   fi
   return 0
@@ -244,7 +280,7 @@ e2e_create_worker() {
   wid=$(printf '%s' "$raw" | "$E2E_NODE_BIN" -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).data.id)}catch(e){console.log('')}})")
   if [ -z "$wid" ]; then
     echo "[e2e] 创建 worker 失败，原始响应："
-    printf '%s\n' "$raw" | head -c 600
+    printf '%.600s\n' "$raw"
     return 2
   fi
   # ⚠️ 进度信息必须走 stderr：本函数以 WID="$(e2e_create_worker ...)" 调用，
@@ -257,7 +293,7 @@ e2e_create_worker() {
 # e2e_report <suite> <rc> <startEpoch>
 e2e_report() {
   local suite="$1" rc="$2" t0="$3"
-  local secs=$(( $(date +%s) - t0 ))
+  local secs=$(( $(e2e_now) - t0 ))
   local verdict
   case "$rc" in
     0) verdict="PASS" ;;

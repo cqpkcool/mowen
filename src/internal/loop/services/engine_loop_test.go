@@ -38,9 +38,6 @@ func (s *scriptedLS) Close()             {}
 
 type fakeAgentLoop struct{ ls agentsvc.LoopSession }
 
-func (a *fakeAgentLoop) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
-	return &agentsvc.ChatResult{Success: true}
-}
 func (a *fakeAgentLoop) NewLoopSession(req *agentsvc.AgentRequest, l agentsvc.AgentListener, sid string) (agentsvc.LoopSession, error) {
 	return a.ls, nil
 }

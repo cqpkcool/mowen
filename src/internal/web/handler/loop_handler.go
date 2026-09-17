@@ -1028,23 +1028,28 @@ func (h *AgentLoopHandler) getTaskRunStats(c *services.Ctx) error {
 	msgArr := jsonx.NewArray()
 	hasRun := false
 
-	// 1) 关联 run：worker_id + 时间窗优先，run.task 文本兜底。
+	// 1) 关联 run：task_id 精确匹配优先，其次 worker_id + 时间窗，最后 run.task 文本兜底。
 	var run *loopdao.LoopRun
 	if task != nil && task.WorkerID == wid {
-		runs, rerr := h.runs.ListByWorker(wid)
-		if rerr == nil {
-			for _, r := range runs {
-				if r.StartedAt >= task.CreatedAt-120000 && r.StartedAt <= task.CreatedAt+120000 {
-					run = r
-					break
-				}
-			}
+		if runs, rerr := h.runs.ListByTaskID(task.ID); rerr == nil && len(runs) > 0 {
+			run = runs[0] // ListByTaskID 按 started_at 降序，首条即最新
 		}
 		if run == nil {
-			for _, r := range runs {
-				if strings.TrimSpace(r.Task) == strings.TrimSpace(task.UserText) {
-					run = r
-					break
+			runs, rerr := h.runs.ListByWorker(wid)
+			if rerr == nil {
+				for _, r := range runs {
+					if r.StartedAt >= task.CreatedAt-120000 && r.StartedAt <= task.CreatedAt+120000 {
+						run = r
+						break
+					}
+				}
+			}
+			if run == nil {
+				for _, r := range runs {
+					if strings.TrimSpace(r.Task) == strings.TrimSpace(task.UserText) {
+						run = r
+						break
+					}
 				}
 			}
 		}
@@ -1060,11 +1065,13 @@ func (h *AgentLoopHandler) getTaskRunStats(c *services.Ctx) error {
 	// 3) 步骤轨迹 + 计数（来自 agentloop_node_runs）。
 	var startTime, endTime int64
 	modelCalls, steps := 0, 0
+	var nrs []*loopdao.LoopNodeRun
+	var nerr error
 	if run != nil {
 		hasRun = true
 		startTime = run.StartedAt
 		endTime = run.EndedAt
-		nrs, nerr := h.nodeRuns.ListByRun(run.ID)
+		nrs, nerr = h.nodeRuns.ListByRun(run.ID)
 		if nerr == nil {
 			for _, nr := range nrs {
 				if nr.Status == "pending" {
@@ -1142,10 +1149,36 @@ func (h *AgentLoopHandler) getTaskRunStats(c *services.Ctx) error {
 	summary.Put("steps", steps)
 	summary.Put("model", model)
 
+	// 6) 该任务最近一次真正提交给下游 LLM 的完整请求（model 节点运行时捕获）。
+	latestModelRequest := jsonx.NewObject()
+	if run != nil {
+		var latest *loopdao.LoopNodeRun
+		for _, nr := range nrs {
+			if nr.NodeType != loopdao.LoopNodeModel {
+				continue
+			}
+			if nr.RequestJSON == "" || nr.RequestJSON == "{}" {
+				continue
+			}
+			if latest == nil || nr.StartedAt > latest.StartedAt {
+				latest = nr
+			}
+		}
+		if latest != nil {
+			latestModelRequest = jsonx.ParseObject(latest.RequestJSON)
+			if latestModelRequest == nil {
+				latestModelRequest = jsonx.NewObject()
+			}
+			latestModelRequest.Put("_nodeRunId", latest.ID)
+			latestModelRequest.Put("_startedAt", latest.StartedAt)
+		}
+	}
+
 	result.Put("hasRun", hasRun)
 	result.Put("summary", summary)
 	result.Put("stepTrajectory", stepArr)
 	result.Put("messages", msgArr)
+	result.Put("latestModelRequest", latestModelRequest)
 
 	c.Ok(result)
 	return nil

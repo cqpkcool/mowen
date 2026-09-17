@@ -18,10 +18,259 @@ import (
 
 // ───────────────────────── 23 个浏览器工具（chromedp 实现） ─────────────────────────
 
+// normalizeBrowserURL 对浏览器导航 URL 做容错。
+//
+// 模型常把工作区里生成的文件以 file:///./solar-system.html 这种「相对路径写在 file://
+// 之后」的形式给出：chromedp 会把 /./ 折叠到文件系统根目录，导致打开失败或打开到
+// 错误位置。这里把 ./、../ 或裸文件名这类相对写法统一解析到 worker 工作目录之下。
+//
+// 保留原样的情形（不改动）：
+//   - 非 file 协议（http/https/about/data/chrome 等，凡带 scheme 一律原样）
+//   - file://host/path 权威形式（带非空主机，如 file://host/share/a.html）
+//   - 已是绝对路径的 file://（含盘符 C:/ 或根路径 /home/...）
+// fileURLParts 解析 file:// 之后的部分，区分「本地文件」与「远程权威形式」。
+//   - 返回 (host, path, isLocal)。
+//   - 空主机本地形式：file:///path（rest 以 / 开头）、file://./path、file://../path。
+//   - Windows 盘符写法：file://C:/path 或 file:///C:/path（host 形如 X:）也视为本地。
+//   - 其余（file://host/share）为远程权威形式，isLocal=false。
+func fileURLParts(rest string) (host, path string, isLocal bool) {
+	if strings.HasPrefix(rest, "/") {
+		return "", rest, true // file:///path：空主机，本地
+	}
+	if strings.HasPrefix(rest, "./") || strings.HasPrefix(rest, "../") {
+		return "", rest, true // file://./path 或 file://../path：相对本地
+	}
+	// 可能 file://host/path，也可能 file://C:/path
+	h := rest
+	if i := strings.Index(rest, "/"); i >= 0 {
+		h = rest[:i]
+	}
+	if isWindowsDrive(h) {
+		return h, rest[len(h):], true
+	}
+	return h, "", false // 远程权威形式
+}
+
+func normalizeBrowserURL(raw, wd string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return raw
+	}
+	if strings.HasPrefix(s, "file://") {
+		rest := s[len("file://"):]
+		host, path, isLocal := fileURLParts(rest)
+		if !isLocal {
+			return raw // file://host/path 远程权威形式，保持原样
+		}
+		p := strings.TrimLeft(path, "/") // 去掉主机/空主机后的前导斜杠
+		// 相对指示符 ./ 或 ../
+		if strings.HasPrefix(p, "./") || strings.HasPrefix(p, "../") {
+			if wd == "" {
+				return raw
+			}
+			clean := p
+			for strings.HasPrefix(clean, "./") {
+				clean = clean[2:]
+			}
+			clean = strings.TrimPrefix(clean, "../")
+			return "file://" + filepath.ToSlash(filepath.Join(wd, clean))
+		}
+		// Windows 盘符绝对路径（file://C:/... 或 file:///C:/...）：保持原样，仅规范化分隔符
+		if isWindowsDrive(host) {
+			return "file:///" + filepath.ToSlash(host+path)
+		}
+		if isWindowsDrive(p) { // file:///C:/path：去掉前导斜杠后 p 形如 C:/path
+			return "file:///" + filepath.ToSlash(p)
+		}
+		// 其余：裸文件名或带子目录的相对路径（如 solar-system.html、solar-system/index.html）
+		// 一律解析到 worker 工作目录，避免 chromedp 把 file:///x 折叠到文件系统根导致打不开。
+		if wd == "" {
+			return raw
+		}
+		return "file://" + filepath.ToSlash(filepath.Join(wd, p))
+	}
+	// 非 file 协议（含其它 scheme：http/https/data/about/chrome 等）→ 原样
+	if isURIScheme(s) {
+		return raw
+	}
+	// 无 scheme 的裸路径
+	if strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../") {
+		if wd == "" {
+			return raw
+		}
+		clean := s
+		for strings.HasPrefix(clean, "./") {
+			clean = clean[2:]
+		}
+		clean = strings.TrimPrefix(clean, "../")
+		return "file://" + filepath.ToSlash(filepath.Join(wd, clean))
+	}
+	if isAbsPathLike(s) {
+		return raw // 绝对路径（盘符 / 根路径）保持原样
+	}
+	// 裸文件名（如 solar-system.html）→ 工作目录
+	if wd == "" {
+		return raw
+	}
+	return "file://" + filepath.ToSlash(filepath.Join(wd, s))
+}
+
+// resolveBrowserURL 在 normalizeBrowserURL 的字符串归一化之上，对「file:///相对路径
+// （可含子目录，如 solar-system.html 或 solar-system/index.html）」额外做存在性回退：
+// 先检查字面根位置（根/相对路径）是否存在，不存在则回退到 工作目录/相对路径。
+// 绝对路径（Windows 盘符）、相对 ./ ../、远程权威形式等保持归一化结果不变。
+func resolveBrowserURL(raw, wd string) string {
+	norm := normalizeBrowserURL(raw, wd)
+	if !strings.HasPrefix(raw, "file://") {
+		return norm
+	}
+	rest := raw[len("file://"):]
+	host, path, isLocal := fileURLParts(rest)
+	if !isLocal || host != "" {
+		return norm // 远程权威形式 / Windows 盘符绝对路径，不回退
+	}
+	body := strings.TrimLeft(path, "/") // 去掉前导斜杠后的相对部分
+	// 跳过空串与相对 ./ ../（normalize 已解析到工作目录，无需再查根）
+	if body == "" || strings.HasPrefix(body, "./") || strings.HasPrefix(body, "../") {
+		return norm
+	}
+	// 字面根位置：file:///x 或 file:///x/y → 根/x 或 根/x/y（Windows 当前盘根 / Unix /x）
+	rootLocal := filepath.FromSlash("/" + body)
+	if _, err := os.Stat(rootLocal); err == nil {
+		return raw // 字面根位置确实存在，直接用原始 URL
+	}
+	return norm // 否则回退到工作目录版本
+}
+
+// resolveInputFile 解析一个「输入」本地文件参数（读取/加载/上传用）。
+//
+// 与 browserNavigate 的 file:// 容错同源：先经 ctx.Resolve 剥离 file:// 前缀并相对 worker
+// 工作目录解析（common.CleanUserPath 已处理 file:///./x、file:///x 等写法），再做存在性
+// 校验并返回友好报错。目录会被拒绝。这样所有接收本地文件路径的 function calling 函数都获得
+// 与 read_file 一致的 file:// 容错：file:///solar-system.html → 工作目录/solar-system.html。
+func resolveInputFile(ctx *services.ToolContext, raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", fmt.Errorf("path 不能为空")
+	}
+	p, err := ctx.Resolve(raw)
+	if err != nil {
+		return "", err
+	}
+	info, serr := os.Stat(p)
+	if serr != nil {
+		if os.IsNotExist(serr) {
+			return "", fmt.Errorf("文件不存在：%s（已相对工作目录解析；请确认文件已生成或检查文件名/扩展名）", ctx.Rel(p))
+		}
+		return "", fmt.Errorf("无法访问文件 %s：%w", ctx.Rel(p), serr)
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("目标是一个目录而非文件：%s", ctx.Rel(p))
+	}
+	return p, nil
+}
+
+// localPathOfFileURL 把归一化后的 file:// URL 还原成本地文件系统路径。
+// 仅对「本地文件」生效，返回 (path, true)；对 file://host/... 权威形式或非法
+// file URL 返回 ("", false)。同时识别标准 file:///C:/... 与缺斜杠写法 file://C:/...。
+func localPathOfFileURL(u string) (string, bool) {
+	if !strings.HasPrefix(u, "file://") {
+		return "", false
+	}
+	rest := u[len("file://"):]
+	host, path, isLocal := fileURLParts(rest)
+	if !isLocal || path == "" {
+		return "", false
+	}
+	p := strings.TrimLeft(path, "/") // 去掉主机/空主机后的前导斜杠
+	local := host
+	if host != "" {
+		local += "/"
+	}
+	local += p
+	if local == "" {
+		return "", false
+	}
+	return filepath.FromSlash(local), true
+}
+
+// validateFileURL 对归一化后的 file:// 地址做存在性校验，给出比 chromedp 原生
+// 错误更友好的报错。仅作用于本地文件（非 file://host 权威形式）。文件不存在时
+// 提示已尝试把相对路径解析到工作目录，便于排查「文件没生成 / 文件名拼错」。
+func validateFileURL(u string) error {
+	local, ok := localPathOfFileURL(u)
+	if !ok || local == "" {
+		return nil
+	}
+	info, err := os.Stat(local)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("文件不存在：%s\n（已先尝试字面根位置、再回退到 worker 工作目录；请确认该文件已生成，或检查文件名/扩展名拼写）", local)
+		}
+		return fmt.Errorf("无法访问文件 %s：%w", local, err)
+	}
+	if info.IsDir() {
+		return fmt.Errorf("目标是一个目录而非文件：%s", local)
+	}
+	return nil
+}
+
+func isWindowsDrive(p string) bool {
+	if len(p) < 2 {
+		return false
+	}
+	c := p[0]
+	if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+		return false
+	}
+	return p[1] == ':'
+}
+
+// isURIScheme 判断 s 是否以 URI scheme 开头（如 file:、http:、data:、about:、chrome:）。
+// 用此判定而非简单的 "://" 包含，是因为 data:/about: 等只有单个冒号。
+func isURIScheme(s string) bool {
+	if len(s) == 0 || !isSchemeChar(s[0], true) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if c == ':' {
+			return true
+		}
+		if !isSchemeChar(c, false) {
+			return false
+		}
+	}
+	return false
+}
+
+func isSchemeChar(c byte, first bool) bool {
+	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+		return true
+	}
+	if first {
+		return false
+	}
+	return (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'
+}
+
+// isAbsPathLike 判断裸路径是否为绝对路径（盘符 C:、根 / 开头、或 filepath.IsAbs）。
+func isAbsPathLike(s string) bool {
+	if filepath.IsAbs(s) || strings.HasPrefix(s, "/") {
+		return true
+	}
+	return len(s) >= 2 && s[1] == ':'
+}
+
 func browserNavigate(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	url := args.Str("url")
 	if url == "" {
 		return "", fmt.Errorf("url 必填")
+	}
+	// 容错：file:///./xxx 这类相对写法解析到工作目录（见 normalizeBrowserURL）
+	url = resolveBrowserURL(url, ctx.WorkingDir())
+	// 校验解析后的本地文件是否存在，给出友好报错（避免 chromedp 静默失败）
+	if err := validateFileURL(url); err != nil {
+		return "", err
 	}
 	tab, err := bm.currentTab()
 	if err != nil {
@@ -239,11 +488,13 @@ func browserExtract(args jsonx.Object, ctx *services.ToolContext) (string, error
 }
 
 func browserScreenshot(args jsonx.Object, ctx *services.ToolContext) (string, error) {
-	path := args.Str("path")
-	if path == "" {
+	raw := args.Str("path")
+	if raw == "" {
 		return "", fmt.Errorf("path 必填（父目录需已存在）")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	// 容错：file:///x、相对路径解析到工作目录（见 ctx.ResolveForWrite，会自动确保父目录存在）
+	path, err := ctx.ResolveForWrite(raw)
+	if err != nil {
 		return "", err
 	}
 	if filepath.Ext(path) == "" {
@@ -379,18 +630,23 @@ func browserImportCookies(args jsonx.Object, ctx *services.ToolContext) (string,
 
 func browserUpload(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	sel := args.Str("selector")
-	file := args.Str("file_path")
-	if sel == "" || file == "" {
+	raw := args.Str("file_path")
+	if sel == "" || raw == "" {
 		return "", fmt.Errorf("selector 与 file_path 必填")
+	}
+	// 容错：file:///./x、file:///x 等写法解析到工作目录（见 resolveInputFile）
+	fp, err := resolveInputFile(ctx, raw)
+	if err != nil {
+		return "", err
 	}
 	tab, err := bm.currentTab()
 	if err != nil {
 		return "", err
 	}
-	if err := chromedp.Run(tab, chromedp.SetUploadFiles(sel, []string{file}, chromedp.ByQuery)); err != nil {
+	if err := chromedp.Run(tab, chromedp.SetUploadFiles(sel, []string{fp}, chromedp.ByQuery)); err != nil {
 		return "", err
 	}
-	return jsonx.NewObject().Put("uploaded", file).Put("ok", true).JSON(), nil
+	return jsonx.NewObject().Put("uploaded", fp).Put("ok", true).JSON(), nil
 }
 
 func browserDragFiles(args jsonx.Object, ctx *services.ToolContext) (string, error) {
@@ -398,9 +654,18 @@ func browserDragFiles(args jsonx.Object, ctx *services.ToolContext) (string, err
 	if sel == "" {
 		sel = args.Str("ref")
 	}
-	files := args.StrList("file_paths")
-	if sel == "" || len(files) == 0 {
+	raws := args.StrList("file_paths")
+	if sel == "" || len(raws) == 0 {
 		return "", fmt.Errorf("selector/ref 与 file_paths 必填")
+	}
+	// 容错：每个文件路径都经 resolveInputFile 解析到工作目录并校验存在（见 resolveInputFile）
+	files := make([]string, 0, len(raws))
+	for _, r := range raws {
+		fp, err := resolveInputFile(ctx, r)
+		if err != nil {
+			return "", err
+		}
+		files = append(files, fp)
 	}
 	tab, err := bm.currentTab()
 	if err != nil {
@@ -431,6 +696,12 @@ func browserListDownloads(args jsonx.Object, ctx *services.ToolContext) (string,
 
 func browserNewTab(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	url := args.Str("url")
+	// 容错：file:///./xxx 这类相对写法解析到工作目录（见 normalizeBrowserURL）
+	url = resolveBrowserURL(url, ctx.WorkingDir())
+	// 校验解析后的本地文件是否存在，给出友好报错（避免 chromedp 静默失败）
+	if err := validateFileURL(url); err != nil {
+		return "", err
+	}
 	if _, err := bm.newTab(url); err != nil {
 		return "", err
 	}

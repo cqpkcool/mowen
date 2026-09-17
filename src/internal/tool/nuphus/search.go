@@ -19,7 +19,16 @@ import (
 // 它是 engine.OcrEngine 被实际调用的标准入口，与 desktop_ocr 同源但命名更通用，
 // 不绑定「桌面截图」语义，便于模型在任何需要识别图片文字时直接调用。
 func imageOcr(args jsonx.Object, ctx *services.ToolContext) (string, error) {
-	img, err := loadImage(args.Str("path"))
+	// 容错：path 非空时经 resolveInputFile 解析 file:///x、相对路径到工作目录（空 path 表示截全屏）
+	imgPath := args.Str("path")
+	if imgPath != "" {
+		p, err := resolveInputFile(ctx, imgPath)
+		if err != nil {
+			return "", err
+		}
+		imgPath = p
+	}
+	img, err := loadImage(imgPath)
 	if err != nil {
 		return "", err
 	}

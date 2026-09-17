@@ -33,7 +33,7 @@ func TestDumpRoutes(t *testing.T) {
 	// 因此得到的路由表与生产完全一致。
 	wh := handler.NewWorkerHandler(&chat.SessionOutputBus{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	wh.Register(router)
-	handler.NewConfigHandler(nil).Register(router)
+	handler.NewConfigHandler(nil, nil).Register(router)
 	handler.NewBasicInfoHandler(nil).Register(router)
 	handler.NewFsHandler(nil).Register(router)
 	handler.NewUploadHandler(nil).Register(router)

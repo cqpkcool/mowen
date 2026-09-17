@@ -79,4 +79,10 @@ const (
 	// REVIEW_ERROR 评审因模型/基础设施调用失败而终止：周期 errored 终态，绝不给 worker 发内容，
 	// 仅以本事件在聊天区留下一条「评审调用失败」系统提示（真实错误在委员会面板审批记录红字展示）。
 	REVIEW_ERROR = "review_error"
+	// NODE_RUN agent loop 节点执行轨迹帧：节点进入/结束时下发，供前端实时渲染执行轨迹
+	// （当前节点名、节点产出、状态、条件分支选择）。[开始] 节点不下发（规则 R1）。
+	NODE_RUN = "node_run"
+	// EDGE_TAKEN 条件分支命中帧：branch 节点按运行时条件选中某条出边后下发，
+	// 承载选中边的标签与判定理由（需求 FR-4 / §3）。
+	EDGE_TAKEN = "edge_taken"
 )

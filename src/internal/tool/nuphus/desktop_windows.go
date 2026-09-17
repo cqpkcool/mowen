@@ -210,7 +210,12 @@ func desktopScreenshot(args jsonx.Object, ctx *services.ToolContext) (string, er
 	if err != nil {
 		return "", err
 	}
-	if p := args.Str("path"); p != "" {
+	if raw := args.Str("path"); raw != "" {
+		// 容错：file:///x、相对路径解析到工作目录（见 ctx.ResolveForWrite）
+		p, e := ctx.ResolveForWrite(raw)
+		if e != nil {
+			return "", e
+		}
 		n, e := saveImage(img, p)
 		if e != nil {
 			return "", e
@@ -265,7 +270,12 @@ func desktopWindowScreenshot(args jsonx.Object, ctx *services.ToolContext) (stri
 	if err != nil {
 		return "", err
 	}
-	if p := args.Str("path"); p != "" {
+	if raw := args.Str("path"); raw != "" {
+		// 容错：file:///x、相对路径解析到工作目录（见 ctx.ResolveForWrite）
+		p, e := ctx.ResolveForWrite(raw)
+		if e != nil {
+			return "", e
+		}
 		n, e := saveImage(img, p)
 		if e != nil {
 			return "", e

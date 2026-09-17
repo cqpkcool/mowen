@@ -110,11 +110,11 @@ func TestSR_Ambiguous(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("dup\nmiddle\ndup\n"), 0o644)
 	out, err := srExecute(t, dir, "a.txt", "dup", "DUP", false)
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		t.Fatalf("ambiguous 应返回错误，got out=%q", out)
 	}
-	if !strings.Contains(out, "匹配到 2 处") {
-		t.Fatalf("expected ambiguous message, got %q", out)
+	if !strings.Contains(err.Error(), "匹配到 2 处") {
+		t.Fatalf("expected ambiguous message, got %q", err.Error())
 	}
 	// 不替换
 	if got := readFile(t, dir, "a.txt"); got != "dup\nmiddle\ndup\n" {

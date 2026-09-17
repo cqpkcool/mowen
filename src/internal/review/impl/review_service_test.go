@@ -29,14 +29,6 @@ func (f *fakeAgent) NewLoopSession(req *agentsvc.AgentRequest, l agentsvc.AgentL
 	return nil, nil
 }
 
-func (f *fakeAgent) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
-	return &agentsvc.ChatResult{
-		Content:       f.content,
-		Success:       true,
-		ExitCondition: agentsvc.EXIT_STOP,
-		SessionID:     req.SessionID(),
-	}
-}
 
 // fakeReviewerRunService 测试用评审调度服务：按预设序列返回决策，便于断言 gate/revise/cycle。
 // 评审执行（独立 agent loop）已抽到 src/internal/reviewer 包，单测只验证 studio 的调度/裁决逻辑。
@@ -101,7 +93,7 @@ func (d *fakeDispatcher) NotifyTask(workerID, sessionID, taskID, text, sourceNam
 }
 
 // newTestReviewService 用临时库 + 可配置结论的假 agent 装配一个工作室服务（PASS/EXHAUSTED 分支不依赖真实调度器）。
-func newTestReviewService(t *testing.T, agent agentsvc.Agent, runSvc revsvc.ReviewerRunService, dispatcher ReviewDispatcher) (*ReviewServiceImpl, *dao.Factory, func()) {
+func newTestReviewService(t *testing.T, runSvc revsvc.ReviewerRunService, dispatcher ReviewDispatcher) (*ReviewServiceImpl, *dao.Factory, func()) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "mowen-studio-test")
 	if err != nil {
@@ -119,7 +111,6 @@ func newTestReviewService(t *testing.T, agent agentsvc.Agent, runSvc revsvc.Revi
 	// 与委员会面板读取（生产路径见 src/internal/web/factory.go 的 NewSqliteReviewerDaos 装配）。
 	rDao, rRunDao, _, rDecDao := revdao.NewSqliteReviewerDaos(factory.DB())
 	svc := NewReviewService(Deps{
-		Agent:       agent,
 		Dispatcher:  dispatcher,
 		Memory:      memory,
 		Config:      config,
@@ -176,9 +167,8 @@ func studioOf(t *testing.T, factory *dao.Factory, workerID string) {
 }
 
 func TestReviewCycle_AllPass_Approved(t *testing.T) {
-	agent := &fakeAgent{content: "VERDICT: PASS\nREASON: 代码整体符合规范。\nFINDINGS:\n- src/main.go:12 变量命名可更清晰\n- src/util.go:45 缺少错误处理"}
 	runSvc := &fakeReviewerRunService{seq: [][]*revmodel.ReviewerDecision{{{Decision: "pass"}}}}
-	svc, factory, cleanup := newTestReviewService(t, agent, runSvc, &fakeDispatcher{})
+	svc, factory, cleanup := newTestReviewService(t, runSvc, &fakeDispatcher{})
 	defer cleanup()
 
 	workerID := "worker-test-pass"
@@ -225,9 +215,8 @@ func TestReviewCycle_AllPass_Approved(t *testing.T) {
 }
 
 func TestReviewCycle_AllFail_Exhausted(t *testing.T) {
-	agent := &fakeAgent{content: "VERDICT: FAIL\nREASON: 存在严重缺陷。\nFINDINGS:\n- src/main.go:8 空指针风险"}
 	runSvc := &fakeReviewerRunService{seq: [][]*revmodel.ReviewerDecision{{{Decision: "fail", Comments: "存在严重缺陷，需要修复 src/main.go:8 的空指针风险。"}}}}
-	svc, factory, cleanup := newTestReviewService(t, agent, runSvc, &fakeDispatcher{})
+	svc, factory, cleanup := newTestReviewService(t, runSvc, &fakeDispatcher{})
 	defer cleanup()
 
 	workerID := "worker-test-fail"
@@ -261,7 +250,7 @@ func TestReviewCycle_NoSubstanceFail_NoFeedbackToWorker(t *testing.T) {
 	// 裸 FAIL（无 Comments、无 Evidence）：模拟「只判不通过、不指出问题」的评审员。
 	runSvc := &fakeReviewerRunService{seq: [][]*revmodel.ReviewerDecision{{{Decision: "fail"}}}}
 	disp := &recordingDispatcher{}
-	svc, factory, cleanup := newTestReviewService(t, &fakeAgent{content: "VERDICT: FAIL"}, runSvc, disp)
+	svc, factory, cleanup := newTestReviewService(t, runSvc, disp)
 	defer cleanup()
 
 	workerID := "worker-test-nosub"
@@ -302,7 +291,7 @@ func TestReviewCycle_GenericVerdict_NoFeedbackToWorker(t *testing.T) {
 	// 模拟用户截图里实际出现的评审输出：Comments=「评审未收敛」，无 FINDINGS。
 	runSvc := &fakeReviewerRunService{seq: [][]*revmodel.ReviewerDecision{{{Decision: "fail", Comments: "评审未收敛"}}}}
 	disp := &recordingDispatcher{}
-	svc, factory, cleanup := newTestReviewService(t, &fakeAgent{content: "VERDICT: FAIL"}, runSvc, disp)
+	svc, factory, cleanup := newTestReviewService(t, runSvc, disp)
 	defer cleanup()
 
 	workerID := "worker-test-generic"
@@ -388,7 +377,6 @@ func TestComposeSingleFeedback(t *testing.T) {
 // 复现真实 bug：worker 完成任务钩子（OnWorkerTaskDone）对同一 task 重复 firing 时，
 // 旧实现会把 round 递增并再次评审，导致一个已 approved 的周期被翻转为 exhausted。
 func TestReviewCycle_TerminalGuard_NoRerun(t *testing.T) {
-	agent := &fakeAgent{content: "VERDICT: PASS\nREASON: 代码整体符合规范。\nFINDINGS:\n- src/main.go:12 命名可更清晰"}
 	// 每次评审都返回 PASS：首轮 approved；重复触发（终态保护拦截，不调用 OnTaskCompleted）；
 	// 显式手动重审（allowRerun）再次 PASS → 累计 2 条裁决。
 	// 注意：第 2 次触发被终态保护跳过（不调用 OnTaskCompleted），故序列只需 2 项（首轮 / 手动重审）。
@@ -396,7 +384,7 @@ func TestReviewCycle_TerminalGuard_NoRerun(t *testing.T) {
 		{{Decision: "pass"}},
 		{{Decision: "pass"}},
 	}}
-	svc, factory, cleanup := newTestReviewService(t, agent, runSvc, &fakeDispatcher{})
+	svc, factory, cleanup := newTestReviewService(t, runSvc, &fakeDispatcher{})
 	defer cleanup()
 
 	workerID := "worker-test-guard"
@@ -452,8 +440,7 @@ func TestReviewCycle_TerminalGuard_NoRerun(t *testing.T) {
 // 一个周期跨「第1轮 FAIL → ContinueTask → 第2轮 PASS」时，前端应看到两轮独立的裁决，
 // 而非把两条裁决混在「当前轮」一个 blob 里（旧实现的问题）。
 func TestCommittee_GroupsByRound(t *testing.T) {
-	agent := &fakeAgent{content: "VERDICT: PASS\nREASON: ok"}
-	svc, factory, cleanup := newTestReviewService(t, agent, &fakeReviewerRunService{}, &fakeDispatcher{})
+	svc, factory, cleanup := newTestReviewService(t, &fakeReviewerRunService{}, &fakeDispatcher{})
 	defer cleanup()
 
 	workerID := "worker-test-group"
@@ -542,23 +529,6 @@ func (a *loopReviewAgent) NewLoopSession(req *agentsvc.AgentRequest, l agentsvc.
 	return nil, nil
 }
 
-func (a *loopReviewAgent) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
-	a.calls++
-	if a.failFirst && a.calls == 1 {
-		return &agentsvc.ChatResult{
-			Content:       "VERDICT: FAIL\nREASON: 第1轮不通过\nFINDINGS:\n- src/main.go:8 空指针风险",
-			Success:       true,
-			ExitCondition: agentsvc.EXIT_STOP,
-			SessionID:     req.SessionID(),
-		}
-	}
-	return &agentsvc.ChatResult{
-		Content:       "VERDICT: PASS\nREASON: 修订后通过",
-		Success:       true,
-		ExitCondition: agentsvc.EXIT_STOP,
-		SessionID:     req.SessionID(),
-	}
-}
 
 // recordingDispatcher 捕获型 fake 调度器：仅记录 ContinueTask 是否被调用、反馈内容；
 // WaitIdle 为空操作（不在单测里真实驱动员工重跑，第 2 轮由测试手动再次进入 runReviewCycle 模拟）。
@@ -598,7 +568,7 @@ func TestReviewCycle_FailThenContinueThenPass(t *testing.T) {
 		{{Decision: "pass"}},
 	}}
 	disp := &recordingDispatcher{}
-	svc, factory, cleanup := newTestReviewService(t, &fakeAgent{content: "VERDICT: PASS"}, runSvc, disp)
+	svc, factory, cleanup := newTestReviewService(t, runSvc, disp)
 	defer cleanup()
 
 	workerID := "worker-test-loop"
@@ -686,7 +656,7 @@ func TestReviewCycle_ExhaustedAtCap(t *testing.T) {
 		{{Decision: "fail", Comments: "第2轮仍未通过：边界条件未覆盖。"}},
 	}}
 	disp := &recordingDispatcher{}
-	svc, factory, cleanup := newTestReviewService(t, &fakeAgent{content: "VERDICT: PASS"}, runSvc, disp)
+	svc, factory, cleanup := newTestReviewService(t, runSvc, disp)
 	defer cleanup()
 
 	workerID := "worker-test-cap"
@@ -724,7 +694,7 @@ func TestReviewCycle_SerialReviewers_AllPass(t *testing.T) {
 		{{Decision: "pass"}}, // 评审员A
 		{{Decision: "pass"}}, // 评审员B
 	}}
-	svc, factory, cleanup := newTestReviewService(t, &fakeAgent{content: "VERDICT: PASS"}, runSvc, &fakeDispatcher{})
+	svc, factory, cleanup := newTestReviewService(t, runSvc, &fakeDispatcher{})
 	defer cleanup()
 
 	workerID := "worker-test-serial-pass"
@@ -766,7 +736,7 @@ func TestReviewCycle_SerialReviewers_FirstFailsThenPassesThenNext(t *testing.T) 
 		{{Decision: "pass"}},  // 评审员B 第1轮
 	}}
 	disp := &recordingDispatcher{}
-	svc, factory, cleanup := newTestReviewService(t, &fakeAgent{content: "VERDICT: PASS"}, runSvc, disp)
+	svc, factory, cleanup := newTestReviewService(t, runSvc, disp)
 	defer cleanup()
 
 	workerID := "worker-test-serial-loop"
@@ -878,7 +848,7 @@ func TestOnWorkerTaskDone_AutoStartThenContinue(t *testing.T) {
 		{{Decision: "pass"}},
 	}}
 	disp := &recordingDispatcher{}
-	svc, factory, cleanup := newTestReviewService(t, &fakeAgent{content: "VERDICT: PASS"}, runSvc, disp)
+	svc, factory, cleanup := newTestReviewService(t, runSvc, disp)
 	defer cleanup()
 
 	workerID := "worker-test-hook"
@@ -938,7 +908,7 @@ func TestOnWorkerTaskDone_AutoStartThenContinue(t *testing.T) {
 func TestOnWorkerTaskDone_UnboundWorkerSilent(t *testing.T) {
 	runSvc := &fakeReviewerRunService{seq: [][]*revmodel.ReviewerDecision{{{Decision: "pass"}}}}
 	disp := &recordingDispatcher{}
-	svc, factory, cleanup := newTestReviewService(t, &fakeAgent{content: "VERDICT: PASS"}, runSvc, disp)
+	svc, factory, cleanup := newTestReviewService(t, runSvc, disp)
 	defer cleanup()
 
 	workerID := "worker-unbound"
@@ -966,7 +936,7 @@ func TestOnWorkerTaskDone_TwoIndependentTasks(t *testing.T) {
 		{{Decision: "pass"}}, // 任务 B 的评审
 	}}
 	disp := &recordingDispatcher{}
-	svc, factory, cleanup := newTestReviewService(t, &fakeAgent{content: "VERDICT: PASS"}, runSvc, disp)
+	svc, factory, cleanup := newTestReviewService(t, runSvc, disp)
 	defer cleanup()
 
 	workerID := "worker-race"
@@ -1006,7 +976,7 @@ func (r *roundKeyedRunSvc) OnReviewerCompleted(reviewerID, workerID, sessionID, 
 // TestReviewCycle_StaleReap_Errored 验证 P1-5 的「启动扫描滞留周期」：
 // 一个超过阈值仍为 reviewing 的周期，被 reapStaleCycles 置 errored，并补一条系统裁决说明原因。
 func TestReviewCycle_StaleReap_Errored(t *testing.T) {
-	svc, factory, cleanup := newTestReviewService(t, &fakeAgent{content: "VERDICT: PASS"}, &fakeReviewerRunService{}, &fakeDispatcher{})
+	svc, factory, cleanup := newTestReviewService(t, &fakeReviewerRunService{}, &fakeDispatcher{})
 	defer cleanup()
 
 	workerID := "worker-stale"
@@ -1066,7 +1036,7 @@ func TestReviewCycle_StaleReap_Errored(t *testing.T) {
 func TestReviewCycle_StagePersistAndRecover(t *testing.T) {
 	runSvc := &roundKeyedRunSvc{failBelow: 2} // round1 失败、round2 通过
 	disp := &fakeDispatcher{}
-	svc, factory, cleanup := newTestReviewService(t, &fakeAgent{content: "VERDICT: PASS"}, runSvc, disp)
+	svc, factory, cleanup := newTestReviewService(t, runSvc, disp)
 	defer cleanup()
 
 	workerID := "worker-recover"

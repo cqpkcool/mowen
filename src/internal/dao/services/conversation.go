@@ -21,11 +21,55 @@ type MessageRow struct {
 	ToolCallID string `json:"toolCallId"`
 	Name       string `json:"name"`
 	Reasoning  string `json:"reasoning"` // DeepSeek thinking 模式下需原样回传的思维链
+	// Trace 本轮 agent loop 执行轨迹（节点运行序列 + 条件分支命中），JSON 字符串。
+	// 仅挂在「最终答复」所在的 assistant 消息上，供刷新/切会话后回看（前端以折叠轨迹渲染）。
+	Trace      string `json:"trace"`
+	// ── 执行轨迹行专用字段（chat_log 的 trace_node / trace_output / trace_edge 行使用）──
+	// Guid 本次节点执行的唯一标识（runId:nodeId:step）；输出子行以 parent_id 指向它。
+	Guid     string `json:"guid"`
+	// ParentID 父 guid —— 输出子行指向它所属的「执行节点」guid（节点行自身为空）。
+	ParentID string `json:"parentId"`
+	// Status 执行状态：1 正在执行 / 0 执行完成（仅轨迹行有意义）。
+	Status    int    `json:"status"`
+	// Rendered chat_log 展示副本的预渲染内容（不出现在 model 上下文，也不对外输出）。
+	Rendered  string `json:"-"`
 	Tokens     int    `json:"tokens"`
 	InContext  bool   `json:"inContext"`
 	Seq        int    `json:"seq"`
+	// Round 执行轮次（仅 chat_log 轨迹行有意义）：一次 agent loop 每轮模型调用 = 一轮，
+	// 对应 messages 表里一条 assistant 消息。刷新/切会话后据 round 把轨迹行归到「该轮」的
+	// assistant 消息下，按轮渲染（与运行期实时轨迹的「第 N / M 轮」分隔对齐）。
+	// 0 表示缺失轮次（历史数据 / 非 loop 路径），回退为「全部挂最后一条 assistant」的单块渲染。
+	Round     int    `json:"round"`
 	CreatedAt  int64  `json:"createdAt"`
 }
+
+// 执行轨迹行角色（chat_log.role）：节点行 / 输出行 / 分支命中行。
+// 这三类行只服务于「执行轨迹」展示与回看，不属于聊天消息，
+// 所有既有聊天消费方（ListChatLog* / LoadChatLog / 评审上下文）都必须按 role 过滤掉它们。
+const (
+	RoleTraceNode   = "trace_node"   // 执行节点行：name + guid + status
+	RoleTraceOutput = "trace_output" // 节点输出行：parent_id = 执行节点 guid，content = 输出内容
+	RoleTraceEdge   = "trace_edge"   // 条件分支命中行：parent_id = 分支节点 guid，content = 已选分支
+)
+
+// TraceRoles 全部轨迹行角色（查询 / 过滤共用）。
+var TraceRoles = []string{RoleTraceNode, RoleTraceOutput, RoleTraceEdge}
+
+// IsTraceRole 是否为执行轨迹行。
+func IsTraceRole(role string) bool {
+	switch role {
+	case RoleTraceNode, RoleTraceOutput, RoleTraceEdge:
+		return true
+	}
+	return false
+}
+
+// 轨迹行执行状态。
+const (
+	TraceRunning = 1 // 正在执行
+	TraceDone    = 0 // 执行完成
+)
 
 // ImagesJSON 解析图片引用数组（解析失败返回空数组）。
 func (m *MessageRow) ImagesJSON() jsonx.Array {
@@ -88,6 +132,24 @@ func (m *MessageRow) ToJSON() jsonx.Object {
 	if m.Reasoning != "" {
 		o.Put("reasoning_content", m.Reasoning)
 	}
+	if m.Trace != "" {
+		o.Put("trace", m.Trace)
+	}
+	// 执行轨迹行字段：仅轨迹行（trace_*）会带值，普通聊天消息不受影响。
+	if m.Guid != "" {
+		o.Put("guid", m.Guid)
+	}
+	if m.ParentID != "" {
+		o.Put("parentId", m.ParentID)
+	}
+	if IsTraceRole(m.Role) {
+		o.Put("status", m.Status)
+		o.Put("round", m.Round)
+		// 模型节点的思维链（reasoning 事件增量累积），刷新/切会话后据此重建「推理」折叠行。
+		if m.Reasoning != "" {
+			o.Put("reasoning", m.Reasoning)
+		}
+	}
 	o.Put("tokens", m.Tokens)
 	o.Put("inContext", m.InContext)
 	o.Put("seq", m.Seq)
@@ -148,6 +210,7 @@ type RoundTrace struct {
 	Seq                int    `json:"seq"`
 	SubmittedMessages  string `json:"submittedMessages"` // JSON 数组，每条带 role+content+source
 	SubmittedConfig    string `json:"submittedConfig"`   // 模型配置 JSON（model/temp/maxTokens/tools 数量等）
+	SubmittedTools     string `json:"submittedTools"`    // JSON 数组，本轮提交给模型的工具定义
 	ReturnedContent    string `json:"returnedContent"`
 	ReturnedReasoning  string `json:"returnedReasoning"`
 	ReturnedToolCalls  string `json:"returnedToolCalls"` // JSON 数组
@@ -183,6 +246,11 @@ func (t *RoundTrace) ToJSON() jsonx.Object {
 		subCfg = c
 	}
 	o.Put("submittedConfig", subCfg)
+	subTools := jsonx.NewArray()
+	if a := jsonx.ParseArray(t.SubmittedTools); a != nil {
+		subTools = a
+	}
+	o.Put("submittedTools", subTools)
 	o.Put("returnedContent", t.ReturnedContent)
 	o.Put("returnedReasoning", t.ReturnedReasoning)
 	submittedCalls := jsonx.NewArray()
@@ -296,7 +364,9 @@ type IConversationDao interface {
 	// ListByWorker 某 worker 全部会话的消息（跨会话历史）。
 	ListByWorker(workerID string, limit int) ([]*MessageRow, error)
 	// AppendChatLog 展示用聊天记录（含 notice 等不入上下文的消息）。会话父行不存在时静默跳过。
-	AppendChatLog(sessionID, taskID, role, content, rendered string, seq int)
+	// seq 由实现层在插入同一临界区内统一分配（会话内连续序），调用方不传 seq，
+	// 以免聊天行与轨迹行共用序号空间时出现串号（详见 conversation_dao.go AppendChatLogRow）。
+	AppendChatLog(sessionID, taskID, role, content, rendered string)
 	ListChatLog(sessionID string) ([]*MessageRow, error)
 	// ListChatLogByTask 按 session + task 过滤的聊天记录（评审员严格读 worker 当前 task 的 messages）。
 	ListChatLogByTask(sessionID, taskID string) ([]*MessageRow, error)
@@ -330,4 +400,18 @@ type IConversationDao interface {
 	// UpdateLastAssistantContent 原地替换某会话最后一条 assistant 消息的内容（不新增行）。
 	// 返回 true 表示找到并更新了；false 表示该会话无 assistant 消息，静默跳过。
 	UpdateLastAssistantContent(sessionID, content string) bool
+	// UpdateLastAssistantTrace 把本轮 agent loop 执行轨迹（JSON）挂到某会话最后一条 assistant 消息上。
+	UpdateLastAssistantTrace(sessionID, traceJSON string) bool
+
+	// ── 执行轨迹行（chat_log 的 trace_node / trace_output / trace_edge）──
+	//
+	// AppendChatLogRow 追加一条展示记录（轨迹行：节点名 / 执行 guid / 父 guid / 状态）。
+	// 返回落库行 id（父行不存在时返回空串并静默跳过）。
+	AppendChatLogRow(r *MessageRow) string
+	// UpdateChatLogRow 按行 id 更新状态与内容（轨迹行：执行中 → 完成时回填输出内容）。
+	UpdateChatLogRow(id string, status int, content string) bool
+	// UpdateChatLogRowReasoning 按行 id 回填模型节点的思维链（reasoning 增量累积后落库）。
+	UpdateChatLogRowReasoning(id, reasoning string) bool
+	// ListTraceRows 某会话全部执行轨迹行，按插入顺序（rowid）升序返回，供历史回看重建轨迹树。
+	ListTraceRows(sessionID string) ([]*MessageRow, error)
 }

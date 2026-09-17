@@ -201,8 +201,13 @@ func (c *OpenAiCompatClient) withRetry(stop func() bool, call func() (string, er
 	attempts := 1
 	if allowRetry {
 		attempts = maxInt(1, c.cfg.MaxRetries+1)
-		if attempts > maxRetryAttemptsCap {
-			attempts = maxRetryAttemptsCap
+		// 重试总次数硬上限：默认 maxRetryAttemptsCap，模型可经 model.maxRetryAttemptsCap 覆盖（<=0 回落默认）。
+		cap := c.cfg.MaxRetryAttemptsCap
+		if cap <= 0 {
+			cap = maxRetryAttemptsCap
+		}
+		if attempts > cap {
+			attempts = cap
 		}
 	}
 	var lastErr error
@@ -224,10 +229,15 @@ func (c *OpenAiCompatClient) withRetry(stop func() bool, call func() (string, er
 		lastErr = err
 		if i < attempts-1 {
 			log.Warnf("模型调用失败，重试 %d/%d：%s", i+1, attempts-1, err.Error())
-			// 指数退避并封顶（原实现为固定 300ms×i 线性增长，无封顶）
+			// 指数退避并封顶：封顶值默认 maxRetryBackoffMs，模型可经 model.retryBackoffMs 覆盖（<=0 回落默认）。
+			// 原实现为固定 300ms×i 线性增长、无封顶。
 			backoff := 300 * time.Duration(i+1) * time.Millisecond
-			if backoff > maxRetryBackoffMs*time.Millisecond {
-				backoff = maxRetryBackoffMs * time.Millisecond
+			backoffCap := c.cfg.RetryBackoffMs
+			if backoffCap <= 0 {
+				backoffCap = maxRetryBackoffMs
+			}
+			if backoff > time.Duration(backoffCap)*time.Millisecond {
+				backoff = time.Duration(backoffCap) * time.Millisecond
 			}
 			select {
 			case <-time.After(backoff):

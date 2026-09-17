@@ -7,24 +7,41 @@ import (
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/client/model"
+	"github.com/mowen/mowen-go/src/internal/config"
 )
+
+// testSummaryPolicy 测试用确定性策略（与 ai-default-specs.properties 的默认值一致）。
+// 直接注入 llmSummarizer.policy，使冷却 / 阈值相关断言不依赖磁盘配置，结果可复现。
+var testSummaryPolicy = config.SummaryPolicy{
+	MaxTokens:      4000,
+	MaxAttempts:    2,
+	RetryDelaySecs: 3,
+	MinChars:       200,
+	FailThreshold:  3,
+	CooldownMs:     60000,
+}
+
+// newTestSummarizer 构造注入测试策略的 llmSummarizer（policy 取代原写死常量）。
+func newTestSummarizer() *llmSummarizer {
+	return &llmSummarizer{agent: &DefaultAgent{}, policy: testSummaryPolicy}
+}
 
 // TestSummarizer_CooldownAfterConsecutiveFailures P1-1：连续失败达阈值才进入冷却，
 // 而非「一次失败即永久熔断」。瞬时错误不应把整个会话钉死在高失忆的 structuralCompact 路径上。
 func TestSummarizer_CooldownAfterConsecutiveFailures(t *testing.T) {
-	s := &llmSummarizer{agent: &DefaultAgent{}}
-	for i := 1; i < summaryFailThreshold; i++ {
+	s := newTestSummarizer()
+	for i := 1; i < s.policy.FailThreshold; i++ {
 		s.noteFailure("boom")
 		if !s.cooldownUntil.IsZero() {
-			t.Fatalf("第 %d 次失败不应进入冷却（阈值=%d）", i, summaryFailThreshold)
+			t.Fatalf("第 %d 次失败不应进入冷却（阈值=%d）", i, s.policy.FailThreshold)
 		}
 	}
 	s.noteFailure("boom") // 达到阈值
 	if s.cooldownUntil.IsZero() {
-		t.Fatalf("连续失败达阈值 %d 应进入冷却", summaryFailThreshold)
+		t.Fatalf("连续失败达阈值 %d 应进入冷却", s.policy.FailThreshold)
 	}
-	if s.failsTotal != summaryFailThreshold {
-		t.Fatalf("failsTotal 应累计为 %d，got %d", summaryFailThreshold, s.failsTotal)
+	if s.failsTotal != s.policy.FailThreshold {
+		t.Fatalf("failsTotal 应累计为 %d，got %d", s.policy.FailThreshold, s.failsTotal)
 	}
 	if s.consecutiveFails != 0 {
 		t.Fatalf("进入冷却后连续计数应清零，got %d", s.consecutiveFails)
@@ -35,6 +52,7 @@ func TestSummarizer_CooldownAfterConsecutiveFailures(t *testing.T) {
 func TestSummarizer_CoolingSkipsCall(t *testing.T) {
 	s := &llmSummarizer{
 		agent:         &DefaultAgent{},
+		policy:        testSummaryPolicy,
 		req:           &agentsvc.AgentRequest{},
 		cooldownUntil: time.Now().Add(time.Minute),
 	}
@@ -44,27 +62,28 @@ func TestSummarizer_CoolingSkipsCall(t *testing.T) {
 }
 
 // TestSummarizer_CooldownIsTimeBounded 冷却必须是**有限时长**而非永久（这是 P1-1 的核心）：
-// 冷却截止时刻应落在 (now, now+summaryCooldown] 区间内，而不是一个永不过期的哨兵值。
+// 冷却截止时刻应落在 (now, now+cooldownMs] 区间内，而不是一个永不过期的哨兵值。
 func TestSummarizer_CooldownIsTimeBounded(t *testing.T) {
-	if summaryCooldown <= 0 || summaryCooldown > 10*time.Minute {
-		t.Fatalf("summaryCooldown 应为有限且合理的窗口，got %v", summaryCooldown)
+	cooldown := time.Duration(testSummaryPolicy.CooldownMs) * time.Millisecond
+	if cooldown <= 0 || cooldown > 10*time.Minute {
+		t.Fatalf("CooldownMs 应为有限且合理的窗口，got %v", cooldown)
 	}
-	s := &llmSummarizer{agent: &DefaultAgent{}}
+	s := newTestSummarizer()
 	before := time.Now()
-	for i := 0; i < summaryFailThreshold; i++ {
+	for i := 0; i < s.policy.FailThreshold; i++ {
 		s.noteFailure("boom")
 	}
 	if s.cooldownUntil.Before(before) {
 		t.Fatal("冷却截止时刻不应早于失败发生的时刻")
 	}
-	if s.cooldownUntil.After(before.Add(summaryCooldown + time.Second)) {
-		t.Fatalf("冷却窗口应约为 %v，got 截止=%v", summaryCooldown, s.cooldownUntil)
+	if s.cooldownUntil.After(before.Add(cooldown + time.Second)) {
+		t.Fatalf("冷却窗口应约为 %v，got 截止=%v", cooldown, s.cooldownUntil)
 	}
 }
 
 // TestSummarizer_SuccessResetsConsecutiveFails 成功一次即清零连续失败计数。
 func TestSummarizer_SuccessResetsConsecutiveFails(t *testing.T) {
-	s := &llmSummarizer{agent: &DefaultAgent{}}
+	s := newTestSummarizer()
 	s.noteFailure("boom")
 	s.noteFailure("boom")
 	if s.consecutiveFails != 2 {
@@ -95,8 +114,9 @@ func TestSummarizer_StructuredPromptSections(t *testing.T) {
 			t.Fatalf("摘要提示词应含结构化段落 %q", h)
 		}
 	}
-	// 9 段结构需要更多输出空间
-	if summaryMaxTokens < 4000 {
-		t.Fatalf("summaryMaxTokens 应 >= 4000（9 段结构所需），got %d", summaryMaxTokens)
+	// 9 段结构需要更多输出空间：默认 SummaryPolicy.MaxTokens 应 >= 4000（经真实默认配置校验）。
+	defaultPolicy := config.NewAiManagementConfig(t.TempDir()).SummaryPolicy()
+	if defaultPolicy.MaxTokens < 4000 {
+		t.Fatalf("SummaryPolicy.MaxTokens 应 >= 4000（9 段结构所需），got %d", defaultPolicy.MaxTokens)
 	}
 }

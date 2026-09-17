@@ -198,8 +198,11 @@ func (h *StatusStreamHandler) buildSessionTasksPayload(workerID, sessionID strin
 		return nil
 	}
 	arr := jsonx.NewArray()
+	// 与 GET /session-tasks 保持一致：带上 hasOutput，供前端发送前只清「空壳任务」。
+	withOutput := h.owner.tasks.TaskIDsWithOutput(sessionID)
 	for _, t := range h.owner.tasks.ListBySession(workerID, sessionID) {
 		obj := t.ToJSON()
+		obj.Put("hasOutput", withOutput[t.ID])
 		if h.owner.cycles != nil {
 			if cycle, err := h.owner.cycles.FindByTask(t.ID); err == nil && cycle != nil {
 				obj.Put("reviewCycleStatus", cycle.Status)

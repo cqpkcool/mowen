@@ -40,7 +40,14 @@ type ModelConfig struct {
 	TimeoutMs        int
 	ConnectTimeoutMs int
 	MaxRetries       int
-	Thinking         bool
+	// MaxRetryAttemptsCap 网络层重试总次数的硬上限（与「模型调用失败重试次数」独立维度）：
+	// withRetry 在请求失败时按 MaxRetries 退避重试，本值封顶其总次数，防止 model.maxRetries
+	// 配得过大导致长时间阻塞且无法中断。默认 5，可由 model.maxRetryAttemptsCap 配置。
+	MaxRetryAttemptsCap int
+	// RetryBackoffMs 网络层退避上限（毫秒）：指数退避封顶到该值，避免退避无限增长。
+	// 默认 3000，可由 model.retryBackoffMs 配置。
+	RetryBackoffMs int
+	Thinking       bool
 	// SseIdleMs 流式请求的「内容感知空闲超时」（毫秒）。独立于 TimeoutMs：
 	// 非流式用 TimeoutMs 作总耗时上限；流式用 SseIdleMs 判定「多久没收到真实内容分片」算超时
 	// （对齐 grok-build 的 last_content_chunk_at 内容感知 idle 超时，默认 900s / 15min）。
@@ -67,14 +74,16 @@ type ModelConfig struct {
 func DefaultModelConfig() ModelConfig {
 	s := modelDefaultSpecs
 	return ModelConfig{
-		Temperature:      s.float("model.temperature", 0.7),
-		MaxTokens:        s.num("model.maxTokens", 100000),
-		TimeoutMs:        s.num("model.timeoutMs", 120000),
-		ConnectTimeoutMs: s.num("model.connectTimeoutMs", 8000),
-		MaxRetries:       s.num("model.maxRetries", 1),
-		Thinking:         s.boolean("model.thinking", true),
-		ImageURLEnabled:  s.boolean("model.imageUrlEnabled", false),
-		ReasoningEffort:  s.str("model.reasoningEffort", ""),
+		Temperature:         s.float("model.temperature", 0.7),
+		MaxTokens:           s.num("model.maxTokens", 100000),
+		TimeoutMs:           s.num("model.timeoutMs", 120000),
+		ConnectTimeoutMs:    s.num("model.connectTimeoutMs", 8000),
+		MaxRetries:          s.num("model.maxRetries", 1),
+		MaxRetryAttemptsCap: s.num("model.maxRetryAttemptsCap", 5),
+		RetryBackoffMs:      s.num("model.retryBackoffMs", 3000),
+		Thinking:            s.boolean("model.thinking", true),
+		ImageURLEnabled:     s.boolean("model.imageUrlEnabled", false),
+		ReasoningEffort:     s.str("model.reasoningEffort", ""),
 	}
 }
 
@@ -108,6 +117,10 @@ func (m ModelConfig) Merge(override jsonx.Object) ModelConfig {
 	c.TimeoutMs = pickPositive(override, c.TimeoutMs, "timeoutMs", "timeout_ms")
 	c.ConnectTimeoutMs = pickPositive(override, c.ConnectTimeoutMs, "connectTimeoutMs", "connect_timeout_ms")
 	c.MaxRetries = pickPositive(override, c.MaxRetries, "maxRetries", "max_retries")
+	// 网络层重试总次数硬上限 / 退避封顶：原 openai_compat.go 写死的 maxRetryAttemptsCap=5 / maxRetryBackoffMs=3000，
+	// 现收口为可配置项（model.maxRetryAttemptsCap / model.retryBackoffMs），经此 Merge 透传持久化。
+	c.MaxRetryAttemptsCap = pickPositive(override, c.MaxRetryAttemptsCap, "maxRetryAttemptsCap")
+	c.RetryBackoffMs = pickPositive(override, c.RetryBackoffMs, "retryBackoffMs")
 	c.SseIdleMs = pickPositive(override, c.SseIdleMs, "sseIdleMs", "sse_idle_ms")
 	c.WireIdleMs = pickPositive(override, c.WireIdleMs, "wireIdleMs", "wire_idle_ms")
 	c.Thinking = pickBool(override, c.Thinking, "thinking")
@@ -137,6 +150,8 @@ func (m ModelConfig) ToJSON() jsonx.Object {
 	o.Put("timeoutMs", m.TimeoutMs)
 	o.Put("connectTimeoutMs", m.ConnectTimeoutMs)
 	o.Put("maxRetries", m.MaxRetries)
+	o.Put("maxRetryAttemptsCap", m.MaxRetryAttemptsCap)
+	o.Put("retryBackoffMs", m.RetryBackoffMs)
 	o.Put("sseIdleMs", m.SseIdleMs)
 	o.Put("wireIdleMs", m.WireIdleMs)
 	o.Put("thinking", m.Thinking)

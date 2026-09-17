@@ -25,6 +25,49 @@ type StepRecorder interface {
 // 默认等于 Agent.NewLoopSession；测试探针可包裹一层以捕获 eval 调用。
 type EvalSessionFactory func(req *agentsvc.AgentRequest, l agentsvc.AgentListener, sessionID string) (agentsvc.LoopSession, error)
 
+// E2EState e2e 测试节点 run 级共享状态：引擎每次 Run 分配一个，跨 e2e 自环迭代保持。
+// e2e 节点据此统计「本节点已执行的测试迭代次数」（按 nodeID 维度），达到上限时强制收敛，
+// 避免测试自环（e2e→branch→e2e）无限空转烧 LLM 调用。
+type E2EState struct {
+	Iterations map[string]int // nodeID → 已执行的测试迭代次数（每次真实 eval 计 1）
+	// MaxIterations 本轮运行的 E2E 迭代上限：来自配置（ai.agent.e2eMaxIterations，默认 12，
+	// worker 级 e2eMaxIterations 可覆盖）；节点 WorkConfigJSON.maxIterations 优先级更高。
+	MaxIterations int
+	// LastSummary 每个 e2e 节点最近一次的测试结果摘要（nodeID → 摘要文本）。
+	// 用于把「上一轮测出来失败在哪」注入下一轮提示词，让模型针对问题修复而非从头重测
+	// （脚本化验证循环：确定性测试反馈驱动模型修复，而非模型主观判断）。
+	LastSummary map[string]string
+}
+
+// NewE2EState 构造 run 级 E2E 共享状态（引擎每次 Run 调用一次）。
+// maxIter<=0 时回落 nodes 包内置兜底值 defaultMaxE2EIterations。
+func NewE2EState(maxIter int) *E2EState {
+	if maxIter <= 0 {
+		maxIter = defaultMaxE2EIterations
+	}
+	return &E2EState{Iterations: map[string]int{}, MaxIterations: maxIter, LastSummary: map[string]string{}}
+}
+
+// BumpE2EIteration 迭代计数 +1 并返回当前次数；E2EState 为 nil 时恒返回 1（节点测试路径）。
+func (s *E2EState) BumpE2EIteration(nodeID string) int {
+	if s == nil {
+		return 1
+	}
+	if s.Iterations == nil {
+		s.Iterations = map[string]int{}
+	}
+	s.Iterations[nodeID]++
+	return s.Iterations[nodeID]
+}
+
+// Max 读取生效的迭代上限（nil 安全；未配置时回落内置兜底值 defaultMaxE2EIterations）。
+func (s *E2EState) Max() int {
+	if s == nil || s.MaxIterations <= 0 {
+		return defaultMaxE2EIterations
+	}
+	return s.MaxIterations
+}
+
 // NodeContext 单个节点执行时的上下文：包含节点自身状态 + 运行期共享可变状态。
 // 所有 NodeExecutor 实现都通过此上下文读写数据，彼此不可见对方的私有状态。
 type NodeContext struct {
@@ -48,10 +91,26 @@ type NodeContext struct {
 	LastJudge     **Judgment
 	LastToolCalls *[]model.ToolCall
 
+	// ArtifactsProduced 运行期共享标志：tools 节点执行「写文件 / 浏览器」类工具时置位，
+	// 供 e2e 节点判断本轮是否产出过可测产物——无产物则零成本跳过 E2E（R-18·A 闸门）。
+	ArtifactsProduced *bool
+
+	// Artifacts 运行期共享产出清单：tools 节点执行「写文件 / 浏览器」类工具时，把实际写入的
+	// 文件绝对路径追加进来（P0+P1：让 E2E 测试对象从「上游输出文本」升级为「真实文件清单」）。
+	// 与 ArtifactsProduced 同指针、跨节点共享；e2e 节点据此构造待测清单 + 解析 baseURL。
+	Artifacts *[]string
+
+	// E2EState e2e 测试节点 run 级共享状态（引擎分配，跨自环迭代保持；节点测试路径为 nil，内部 nil 安全）。
+	E2EState *E2EState
+
 	// 计数/取消/时间（Engine 负责检查上限，Executor 负责在产生模型调用时自增 Calls）
 	Calls     *int
 	StartTime time.Time
 	CancelCh  chan struct{}
+
+	// Step 该节点本次执行的轮次（引擎 execCount）：同一节点多次执行时各不相同。
+	// 供 NodeTaggingSession.SetCurNode 带入流式帧，前端按「节点ID + 执行轮数」唯一关联本次产出。
+	Step int
 
 	// 聊天主链路透传项
 	UserPersisted bool
@@ -72,6 +131,10 @@ type NodeContext struct {
 
 	// Persist 是否把节点运行记录落库。生产运行=true；节点测试=false（不污染真实运行历史）。
 	Persist bool
+
+	// PersistNodeRun 把节点运行记录立即落库（由引擎注入 NodeRuns.Update）。
+	// 供 model 节点在「提交前」即时保存下游请求（request_json）——见 NodeContext.PersistNow。
+	PersistNodeRun func(*loopdao.LoopNodeRun)
 }
 
 // SetLastOutput 更新上一节点输出。
@@ -104,6 +167,45 @@ func (c *NodeContext) LastToolCallsVal() []model.ToolCall {
 	return *c.LastToolCalls
 }
 
+// MarkArtifactProduced 标记本轮已产出可测产物（写文件 / 浏览器类工具）。nil 指针安全。
+// 由 ToolsExecutor 在扫描到 artifact 类工具调用时调用（R-18·A 闸门）。
+func (c *NodeContext) MarkArtifactProduced() {
+	if c != nil && c.ArtifactsProduced != nil {
+		*c.ArtifactsProduced = true
+	}
+}
+
+// ArtifactsProducedVal 读取是否已产出可测产物（nil 指针 / 未置位均返回 false）。
+func (c *NodeContext) ArtifactsProducedVal() bool {
+	if c == nil || c.ArtifactsProduced == nil {
+		return false
+	}
+	return *c.ArtifactsProduced
+}
+
+// AppendArtifact 把一条产出文件绝对路径追加进 run 级产物清单（nil 指针安全）。
+// 由 ToolsExecutor 在写文件 / 浏览器类工具执行后调用，供 E2E 节点构造真实待测清单。
+// 重复路径去重，避免同一文件被多次工具调用反复计入。
+func (c *NodeContext) AppendArtifact(path string) {
+	if c == nil || c.Artifacts == nil || path == "" {
+		return
+	}
+	for _, p := range *c.Artifacts {
+		if p == path {
+			return
+		}
+	}
+	*c.Artifacts = append(*c.Artifacts, path)
+}
+
+// ArtifactsVal 读取产出清单（nil 指针返回 nil）。
+func (c *NodeContext) ArtifactsVal() []string {
+	if c == nil || c.Artifacts == nil {
+		return nil
+	}
+	return *c.Artifacts
+}
+
 // SetLastJudge 更新最近一次的判定结果。
 func (c *NodeContext) SetLastJudge(j *Judgment) {
 	if c.LastJudge != nil {
@@ -126,6 +228,20 @@ func (c *NodeContext) MarkDone(output string) {
 	if c.NowMs != nil {
 		c.NodeRun.EndedAt = c.NowMs()
 	}
+}
+
+// PersistNow 立即把当前 NodeRun 落库（不改变任何状态字段）。
+//
+// 用途：model 节点在「模型请求已组装、尚未提交下游」时调用，把 request_json 即时写入
+// agentloop_node_runs，使调试面板在模型生成期间（乃至任务被中途停止时）即可查到本次提交，
+// 而不是等模型返回、节点结束时才可见。
+//
+// Persist=false（节点测试）或未注入 PersistNodeRun 时为安全空操作。
+func (c *NodeContext) PersistNow() {
+	if c == nil || !c.Persist || c.NodeRun == nil || c.PersistNodeRun == nil {
+		return
+	}
+	c.PersistNodeRun(c.NodeRun)
 }
 
 // MarkError 将 NodeRun 标记为错误。

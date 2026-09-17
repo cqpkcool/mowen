@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 )
 
@@ -16,57 +17,60 @@ type stubConfig struct {
 	rootDir   string
 }
 
-func (c *stubConfig) RootDir() string            { return c.rootDir }
-func (c *stubConfig) DBPath() string             { return "" }
-func (c *stubConfig) McpDir() string             { return "" }
-func (c *stubConfig) SkillsDir() string          { return "" }
-func (c *stubConfig) Workspace() string          { return c.workspace }
-func (c *stubConfig) Host() string               { return "" }
-func (c *stubConfig) Port() int                  { return 0 }
-func (c *stubConfig) DebugLogEnabled() bool      { return false }
-func (c *stubConfig) SamplingLogEnabled() bool   { return false }
-func (c *stubConfig) MaxLoopRounds() int         { return 0 }
-func (c *stubConfig) ModelRetryCount() int       { return 0 }
-func (c *stubConfig) LoopThreshold() int         { return 0 }
-func (c *stubConfig) StagnationThreshold() int   { return 0 }
-func (c *stubConfig) ToolOutputLimit() int       { return 0 }
-func (c *stubConfig) EventOutputLimit() int      { return 0 }
-func (c *stubConfig) AttachTextCap() int         { return 0 }
-func (c *stubConfig) StagnationFeedback() bool   { return false }
-func (c *stubConfig) StagnationFeedbackAt() int  { return 0 }
-func (c *stubConfig) ReviewerTimeoutMs() int     { return 0 }
-func (c *stubConfig) ReviewerMaxLoopRounds() int { return 0 }
-func (c *stubConfig) ReviewAsync() bool          { return false }
-func (c *stubConfig) DefaultMode() string        { return "" }
-func (c *stubConfig) ResumeMaxWaitMs() int       { return 0 }
-func (c *stubConfig) ResumePollMs() float64      { return 0 }
-func (c *stubConfig) QueueMaxPerSession() int    { return 0 }
-func (c *stubConfig) QueueEvictIdleMs() int64    { return 0 }
-func (c *stubConfig) SseIdleMs() int64           { return 0 }
-func (c *stubConfig) WireIdleMs() int64          { return 0 }
-func (c *stubConfig) ContextCharBudget() int     { return 0 }
-func (c *stubConfig) ContextTokenBudget() int    { return 0 }
-func (c *stubConfig) ContextMaxTokens() int      { return 0 }
-func (c *stubConfig) ContextHeadProtect() int    { return 0 }
-func (c *stubConfig) ContextTailRatio() int      { return 0 }
-func (c *stubConfig) ContextToolResultMaxChars() int { return 0 }
-func (c *stubConfig) ContextCompactEvery() int       { return 0 }
-func (c *stubConfig) ContextCompactTriggerPercent() float64 { return 0.85 }
-func (c *stubConfig) ContextCompactMinSavedTokens() int { return 0 }
-func (c *stubConfig) ContextCompactMinNewTokens() int   { return 4000 }
-func (c *stubConfig) ContextCompactMode() string         { return "fullreplace" }
+func (c *stubConfig) RootDir() string                          { return c.rootDir }
+func (c *stubConfig) DBPath() string                           { return "" }
+func (c *stubConfig) McpDir() string                           { return "" }
+func (c *stubConfig) SkillsDir() string                        { return "" }
+func (c *stubConfig) Workspace() string                        { return c.workspace }
+func (c *stubConfig) Host() string                             { return "" }
+func (c *stubConfig) Port() int                                { return 0 }
+func (c *stubConfig) DebugLogEnabled() bool                    { return false }
+func (c *stubConfig) SamplingLogEnabled() bool                 { return false }
+func (c *stubConfig) MaxLoopRounds() int                       { return 0 }
+func (c *stubConfig) ModelRetryCount() int                     { return 0 }
+func (c *stubConfig) ModelRetryBackoffMs() int                 { return 0 }
+func (c *stubConfig) SummaryPolicy() config.SummaryPolicy      { return config.SummaryPolicy{} }
+func (c *stubConfig) LoopThreshold() int                       { return 0 }
+func (c *stubConfig) StagnationThreshold() int                 { return 0 }
+func (c *stubConfig) ToolOutputLimit() int                     { return 0 }
+func (c *stubConfig) EventOutputLimit() int                    { return 0 }
+func (c *stubConfig) AttachTextCap() int                       { return 0 }
+func (c *stubConfig) StagnationFeedback() bool                 { return false }
+func (c *stubConfig) StagnationFeedbackAt() int                { return 0 }
+func (c *stubConfig) ReviewerTimeoutMs() int                   { return 0 }
+func (c *stubConfig) ReviewerMaxLoopRounds() int               { return 0 }
+func (c *stubConfig) ReviewAsync() bool                        { return false }
+func (c *stubConfig) DefaultMode() string                      { return "" }
+func (c *stubConfig) ResumeMaxWaitMs() int                     { return 0 }
+func (c *stubConfig) ResumePollMs() float64                    { return 0 }
+func (c *stubConfig) QueueMaxPerSession() int                  { return 0 }
+func (c *stubConfig) QueueEvictIdleMs() int64                  { return 0 }
+func (c *stubConfig) SseIdleMs() int64                         { return 0 }
+func (c *stubConfig) WireIdleMs() int64                        { return 0 }
+func (c *stubConfig) ContextCharBudget() int                   { return 0 }
+func (c *stubConfig) ContextTokenBudget() int                  { return 0 }
+func (c *stubConfig) ContextMaxTokens() int                    { return 0 }
+func (c *stubConfig) ContextHeadProtect() int                  { return 0 }
+func (c *stubConfig) ContextTailRatio() int                    { return 0 }
+func (c *stubConfig) ContextToolResultMaxChars() int           { return 0 }
+func (c *stubConfig) ContextCompactEvery() int                 { return 0 }
+func (c *stubConfig) ContextCompactTriggerPercent() float64    { return 0.85 }
+func (c *stubConfig) ContextCompactMinSavedTokens() int        { return 0 }
+func (c *stubConfig) ContextCompactMinNewTokens() int          { return 4000 }
+func (c *stubConfig) ContextCompactMode() string               { return "fullreplace" }
 func (c *stubConfig) ContextCompactMaxReductionRatio() float64 { return 0.8 }
 func (c *stubConfig) ContextCompactMinCompactableTokens() int  { return 5000 }
 func (c *stubConfig) ContextCompactSummarizerBudget() int      { return 0 }
 func (c *stubConfig) LoopTimeLimitMs() int64                   { return 48 * 60 * 60 * 1000 }
 func (c *stubConfig) LoopMaxModelCalls() int                   { return 5000 }
-func (c *stubConfig) ToolReadFileMaxLines() int  { return 0 }
-func (c *stubConfig) ToolReadFileMaxLineLen() int { return 0 }
-func (c *stubConfig) SkillMaxNameLen() int       { return 0 }
-func (c *stubConfig) SkillMaxDescLen() int       { return 0 }
-func (c *stubConfig) WorkerDefaults() jsonx.Object { return jsonx.NewObject() }
-func (c *stubConfig) AllConfig() jsonx.Object    { return jsonx.NewObject() }
-func (c *stubConfig) UpdateConfig(jsonx.Object)  {}
+func (c *stubConfig) E2EMaxIterations() int                    { return 12 }
+func (c *stubConfig) ToolReadFileMaxLines() int                { return 0 }
+func (c *stubConfig) ToolReadFileMaxLineLen() int              { return 0 }
+func (c *stubConfig) SkillMaxNameLen() int                     { return 0 }
+func (c *stubConfig) SkillMaxDescLen() int                     { return 0 }
+func (c *stubConfig) WorkerDefaults() jsonx.Object             { return jsonx.NewObject() }
+func (c *stubConfig) AllConfig() jsonx.Object                  { return jsonx.NewObject() }
+func (c *stubConfig) UpdateConfig(jsonx.Object)                {}
 
 func TestResolveBrowsePath(t *testing.T) {
 	ws := mustTempDir(t)

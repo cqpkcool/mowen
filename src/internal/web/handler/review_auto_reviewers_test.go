@@ -52,7 +52,6 @@ func newRouterWithOwner(t *testing.T) (router *services.Router, factory *dao.Fac
 	owner := &WorkerHandler{workers: f.Workers}
 	rDao, revRunDao, revMsgDao, revDecDao := revdao.NewSqliteReviewerDaos(f.DB())
 	svc := reviewimpl.NewReviewService(reviewimpl.Deps{
-		Agent:       &fakeAgent{content: "pass"},
 		Dispatcher:  &chat.ChatSessionManager{},
 		Memory:      mem.NewMemoryStore(f.Conversations, f.Sessions),
 		Config:      cfg.CreateFromArgs([]string{"--rootDir", dir}),

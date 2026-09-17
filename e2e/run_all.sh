@@ -13,18 +13,20 @@
 #
 # 退出码：0=全部通过 · 1=至少一个套件断言失败 · 2=环境/脚本异常或孤儿残留
 # shellcheck source=lib/harness.sh
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -W 2>/dev/null || pwd)/lib/harness.sh"
+_e2e_all_src="${BASH_SOURCE[0]}"
+[ "$_e2e_all_src" = "${_e2e_all_src%/*}" ] && _e2e_all_src="./$_e2e_all_src"
+source "$(cd "${_e2e_all_src%/*}" && pwd -W 2>/dev/null || pwd)/lib/harness.sh"
 
 HERE="$E2E_HERE"
 
 # 套件名 → 脚本  （默认端口已在各脚本内错开：8399/8398 · 8397/8396 · 8395/8394）
-SUITES="harness_selfcheck defer_render frontend_diag compaction_ledger model_retry"
+SUITES="harness_selfcheck defer_render frontend_diag compaction_ledger model_retry e2e_canvas_topology e2e_node_capability task_debug_modal verify_trace quick_model image_preview"
 
 if [ $# -gt 0 ]; then SUITES="$*"; fi
 for s in $SUITES; do
   case "$s" in
-    harness_selfcheck|defer_render|frontend_diag|compaction_ledger|model_retry) ;;
-    *) echo "[e2e] 未知套件: $s（可选：harness_selfcheck | defer_render | frontend_diag | compaction_ledger | model_retry）"; exit 2 ;;
+    harness_selfcheck|defer_render|frontend_diag|compaction_ledger|model_retry|e2e_canvas_topology|e2e_node_capability|task_debug_modal|verify_trace|quick_model|image_preview) ;;
+    *) echo "[e2e] 未知套件: $s（可选：harness_selfcheck | defer_render | frontend_diag | compaction_ledger | model_retry | quick_model）"; exit 2 ;;
   esac
 done
 
@@ -46,6 +48,12 @@ for s in $SUITES; do
     frontend_diag)       PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8397} ${MOWEN_FAKE_PORT:-8396}";;
     compaction_ledger)   PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8395} ${MOWEN_FAKE_PORT:-8394}";;
     model_retry)         PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8393} ${MOWEN_FAKE_PORT:-8392}";;
+    e2e_canvas_topology) PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8387} ${MOWEN_FAKE_PORT:-8386}";;
+    e2e_node_capability) PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8391} ${MOWEN_FAKE_PORT:-8390}";;
+    task_debug_modal)    PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8389} ${MOWEN_FAKE_PORT:-8388}";;
+    verify_trace)        PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8385} ${MOWEN_FAKE_PORT:-8384}";;
+    quick_model)         PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8383} ${MOWEN_FAKE_PORT:-8382}";;
+    image_preview)       PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8381} ${MOWEN_FAKE_PORT:-8380}";;
   esac
 done
 DIRTY=0
@@ -77,7 +85,7 @@ for s in $SUITES; do
     1) V="FAIL" ;;
     *) V="ERROR" ;;
   esac
-  ROWS="${ROWS}| $(printf '%-20s' "$s") | $(printf '%-6s' "$V") | $(( $(date +%s) - ST ))s |\n"
+  ROWS="${ROWS}| $(printf '%-20s' "$s") | $(printf '%-6s' "$V") | $(( $(e2e_now) - ST ))s |\n"
 done
 
 echo ""
@@ -87,7 +95,7 @@ echo "=============================================="
 printf '| %-20s | %-6s | %s |\n' "套件" "结果" "耗时"
 printf '|%s|%s|%s|\n' "$(printf '%.0s-' {1..22})" "$(printf '%.0s-' {1..8})" "$(printf '%.0s-' {1..8})"
 printf '%b' "$ROWS"
-printf '| %-20s | %-6s | %ss |\n' "总计" "$([ $AGG -eq 0 ] && echo PASS || echo FAIL)" "$(( $(date +%s) - T0 ))"
+printf '| %-20s | %-6s | %ss |\n' "总计" "$([ "$AGG" -eq 0 ] && echo PASS || echo FAIL)" "$(( $(e2e_now) - T0 ))"
 echo ""
 echo "[e2e] 退出码 = $AGG   (0=全通过 · 1=断言失败 · 2=环境异常或孤儿残留)"
 exit $AGG

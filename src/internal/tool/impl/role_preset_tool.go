@@ -47,14 +47,14 @@ func NewCreateRolePresetTool(presets daosvc.IRolePresetDao) *createRolePresetToo
 
 func (t *createRolePresetTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	if t.presets == nil {
-		return "当前环境未启用角色预设存储，无法创建角色预设", nil
+		return "", fmt.Errorf("当前环境未启用角色预设存储，无法创建角色预设")
 	}
 	if args == nil || args.IsEmpty() {
-		return "参数不能为空", nil
+		return "", fmt.Errorf("参数不能为空")
 	}
 	name := strings.TrimSpace(args.Str("name"))
 	if common.IsBlank(name) {
-		return "name 不能为空，请先确定这个角色预设的名称", nil
+		return "", fmt.Errorf("name 不能为空，请先确定这个角色预设的名称")
 	}
 
 	// 重名检测：避免直接落到 sqlite UNIQUE 约束，给出可纠偏的中文提示。
@@ -87,9 +87,9 @@ func (t *createRolePresetTool) Execute(args jsonx.Object, ctx *services.ToolCont
 	created, err := t.presets.Create(rp)
 	if err != nil {
 		if common.ErrCode(err) == common.CodeDuplicateName {
-			return "已存在同名角色预设「" + name + "」，无需重复创建。", nil
+			return "", fmt.Errorf("已存在同名角色预设「%s」，无需重复创建。", name)
 		}
-		return "创建角色预设失败：" + err.Error(), nil
+		return "", fmt.Errorf("创建角色预设失败：%s", err)
 	}
 	modeNote := ""
 	if created.Mode != "assistant" {

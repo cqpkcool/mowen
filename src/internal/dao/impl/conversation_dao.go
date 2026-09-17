@@ -14,7 +14,18 @@ import (
 // convLog 包级日志（避免各处重复 LogOf）。
 var convLog = common.LogOf("SqliteConversationDao")
 
-const messageCols = "id,session_id,task_id,role,source,source_name,content,images,attachments,tool_calls,tool_call_id,name,reasoning,tokens,in_context,seq,created_at"
+const messageCols = "id,session_id,task_id,role,source,source_name,content,images,attachments,tool_calls,tool_call_id,name,reasoning,trace,tokens,in_context,seq,created_at"
+
+// chatLogCols chat_log 列列表（含执行轨迹行字段 name/guid/parent_id/status/round）。
+const chatLogCols = "id,session_id,task_id,role,content,rendered,seq,created_at,name,guid,parent_id,status,reasoning,round"
+
+// traceRoleExclusion 聊天记录查询排除「执行轨迹行」的 SQL 片段。
+// chat_log 同时承载两类数据：聊天展示副本 + 执行轨迹行（trace_node/trace_output/trace_edge）。
+// 任何面向「聊天内容」的消费方（历史兜底、评审上下文等）都必须过滤轨迹行，否则轨迹会混进消息流。
+const traceRoleExclusion = " AND role NOT IN ('trace_node','trace_output','trace_edge')"
+
+// traceTraceRoleFilter 只取「执行轨迹行」的 SQL 片段（与 traceRoleExclusion 互补）。
+const traceTraceRoleFilter = " AND role IN ('trace_node','trace_output','trace_edge')"
 
 // ConversationDao 持久化层实现：会话子表（messages / chat_log / todos / call_trace / sampling）。
 //
@@ -92,9 +103,9 @@ func (d *ConversationDao) AppendMessage(m *services.MessageRow) {
 			}
 		}
 		_, e := db.Exec(
-			"INSERT INTO messages("+messageCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO messages("+messageCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 			m.ID, m.SessionID, orEmpty(m.TaskID), m.Role, src, name, m.Content, orEmpty(m.Images), orEmpty(m.Attachments), orEmpty(m.ToolCalls),
-			orEmpty(m.ToolCallID), orEmpty(m.Name), orEmpty(m.Reasoning), m.Tokens,
+			orEmpty(m.ToolCallID), orEmpty(m.Name), orEmpty(m.Reasoning), orEmpty(m.Trace), m.Tokens,
 			boolToInt(m.InContext), m.Seq, m.CreatedAt)
 		return e
 	})
@@ -215,46 +226,160 @@ func (d *ConversationDao) ListByWorker(workerID string, limit int) ([]*services.
 }
 
 // AppendChatLog 展示用聊天记录（含 notice 等不入上下文的消息）。
-func (d *ConversationDao) AppendChatLog(sessionID, taskID, role, content, rendered string, seq int) {
-	if !d.sessionExists(sessionID) {
-		d.log.Warn("跳过 chat_log 落库：会话父行不存在 sessionId=" + sessionID)
-		return
-	}
-	_ = d.ds.Exec(func(db *sql.DB) error {
-		_, e := db.Exec(
-			"INSERT INTO chat_log(id,session_id,task_id,role,content,rendered,seq,created_at) "+
-				"VALUES(?,?,?,?,?,?,?,?)",
-			common.IDOf("cl"), sessionID, orEmpty(taskID), role, orEmpty(content), orEmpty(rendered), seq, time.Now().UnixMilli())
-		return e
+// 聊天记录行恒为「已完成的普通消息」：轨迹字段留空、status=0（完成）。
+//
+// seq 不由调用方传入：chat_log 同时承载执行轨迹行，两类行必须共用同一序号空间，
+// 若聊天行继续沿用 messages.seq，后插入的轨迹行会排到旧序号之前、ORDER BY seq 失效。
+// 统一由 AppendChatLogRow 在插入的同一临界区内分配「会话内单调递增」序。
+func (d *ConversationDao) AppendChatLog(sessionID, taskID, role, content, rendered string) {
+	d.AppendChatLogRow(&services.MessageRow{
+		SessionID: sessionID, TaskID: taskID, Role: role,
+		Content: content, Rendered: rendered,
+		Status: services.TraceDone,
 	})
 }
 
-// ListChatLog 展示用聊天记录。
-func (d *ConversationDao) ListChatLog(sessionID string) ([]*services.MessageRow, error) {
+// AppendChatLogRow 追加一条 chat_log 行（含执行轨迹行的节点名 / 执行 guid / 父 guid / 状态），返回行 id。
+//
+// 执行轨迹行（role=trace_node/trace_output/trace_edge）由 agent loop 运行期增量写入：
+//   - 节点开始执行 → trace_node 行，status=1（正在执行）
+//   - 节点完成     → 该行 status=0，并追加 trace_output 子行（parent_id=节点 guid）承载输出内容
+//
+// seq 语义（2026-09-16 统一）：chat_log.seq 是**会话内单调递增的展示序**，聊天行与轨迹行共用
+// 同一序号空间——ORDER BY seq 即真实先后，不再依赖 rowid 这一实现细节。
+// 调用方传 r.Seq<=0 时在此分配（MAX(seq)+1），且「分配 + INSERT」必须在同一个 ds.Exec 内完成：
+// ds.mu 只保证单个 Exec 原子，跨 Exec 的「读-算-写」在并发追加下会算出重复 seq。
+//
+// 【红线】不可让聊天行沿用 messages.seq：两套序号交错时，后插入的轨迹行会因 messages.seq
+// 增长慢而排到已有聊天行之前，ORDER BY seq 得到的先后与真实先后不一致。
+func (d *ConversationDao) AppendChatLogRow(r *services.MessageRow) string {
+	if r == nil || r.SessionID == "" {
+		return ""
+	}
+	if !d.sessionExists(r.SessionID) {
+		d.log.Warn("跳过 chat_log 落库：会话父行不存在 sessionId=" + r.SessionID)
+		return ""
+	}
+	if r.ID == "" {
+		r.ID = common.IDOf("cl")
+	}
+	if r.CreatedAt == 0 {
+		r.CreatedAt = time.Now().UnixMilli()
+	}
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		// seq 分配与 INSERT 同处一个 Exec（见方法注释）：若分配失败则整行不落库，
+		// 免得出现「有行但 seq=0」破坏展示序。
+		if r.Seq <= 0 {
+			var mx int
+			if e := db.QueryRow(
+				"SELECT COALESCE(MAX(seq),0) FROM chat_log WHERE session_id=?", r.SessionID).Scan(&mx); e != nil {
+				return fmt.Errorf("读取 chat_log 最大 seq 失败: %w", e)
+			}
+			r.Seq = mx + 1
+		}
+		_, e := db.Exec(
+			"INSERT INTO chat_log("+chatLogCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			r.ID, r.SessionID, orEmpty(r.TaskID), r.Role, orEmpty(r.Content), orEmpty(r.Rendered),
+			r.Seq, r.CreatedAt, orEmpty(r.Name), orEmpty(r.Guid), orEmpty(r.ParentID), r.Status, orEmpty(r.Reasoning), r.Round)
+		return e
+	})
+	return r.ID
+}
+
+// UpdateChatLogRow 按行 id 更新状态与内容（轨迹行：执行中 → 完成时回填输出内容），
+// 返回是否命中该行。内容为空串时只更新状态，不清空既有内容（流式节流落库时避免半句覆盖整句）。
+func (d *ConversationDao) UpdateChatLogRow(id string, status int, content string) bool {
+	if id == "" {
+		return false
+	}
+	var updated bool
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		var (
+			res sql.Result
+			err error
+		)
+		if content != "" {
+			res, err = db.Exec("UPDATE chat_log SET status=?, content=? WHERE id=?", status, content, id)
+		} else {
+			res, err = db.Exec("UPDATE chat_log SET status=? WHERE id=?", status, id)
+		}
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			updated = true
+		}
+		return nil
+	})
+	return updated
+}
+
+// UpdateChatLogRowReasoning 按行 id 回填模型节点的思维链（reasoning 事件增量累积后落库）。
+// 与 UpdateChatLogRow 解耦：reasoning 只写 trace_node 行，不触碰 status/content，避免与流式输出落库相互覆盖。
+func (d *ConversationDao) UpdateChatLogRowReasoning(id string, reasoning string) bool {
+	if id == "" {
+		return false
+	}
+	var updated bool
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		res, err := db.Exec("UPDATE chat_log SET reasoning=? WHERE id=?", reasoning, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			updated = true
+		}
+		return nil
+	})
+	return updated
+}
+
+// ListTraceRows 某会话全部执行轨迹行（trace_node/trace_output/trace_edge），按插入顺序升序。
+// 前端据此重建轨迹树：节点行按 name/guid/status 成行，输出行按 parent_id 挂到所属节点名下。
+func (d *ConversationDao) ListTraceRows(sessionID string) ([]*services.MessageRow, error) {
+	if sessionID == "" {
+		return nil, nil
+	}
 	var out []*services.MessageRow
 	err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(
-			"SELECT id,session_id,task_id,role,content,rendered,seq,created_at FROM chat_log "+
-				"WHERE session_id=? ORDER BY seq ASC", sessionID)
+			"SELECT "+chatLogCols+" FROM chat_log WHERE session_id=?"+traceTraceRoleFilter+
+				" ORDER BY seq ASC", sessionID)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, sid, tid, role, content, rendered string
-			var seq int
-			var createdAt int64
-			if e2 := rows.Scan(&id, &sid, &tid, &role, &content, &rendered, &seq, &createdAt); e2 != nil {
+			m, e2 := mapChatLogRow(rows)
+			if e2 != nil {
 				return e2
 			}
-			m := &services.MessageRow{}
-			m.ID = id
-			m.SessionID = sid
-			m.TaskID = tid
-			m.Role = role
-			m.Content = content
-			m.Seq = seq
-			m.CreatedAt = createdAt
+			out = append(out, m)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListChatLog 展示用聊天记录（不含执行轨迹行）。
+func (d *ConversationDao) ListChatLog(sessionID string) ([]*services.MessageRow, error) {
+	var out []*services.MessageRow
+	err := d.ds.Exec(func(db *sql.DB) error {
+		rows, e := db.Query(
+			"SELECT "+chatLogCols+" FROM chat_log "+
+				"WHERE session_id=?"+traceRoleExclusion+" ORDER BY seq ASC", sessionID)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			m, e2 := mapChatLogRow(rows)
+			if e2 != nil {
+				return e2
+			}
 			out = append(out, m)
 		}
 		return rows.Err()
@@ -270,27 +395,17 @@ func (d *ConversationDao) ListChatLogByTask(sessionID, taskID string) ([]*servic
 	var out []*services.MessageRow
 	err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(
-			"SELECT id,session_id,task_id,role,content,rendered,seq,created_at FROM chat_log "+
-				"WHERE session_id=? AND task_id=? ORDER BY seq ASC", sessionID, taskID)
+			"SELECT "+chatLogCols+" FROM chat_log "+
+				"WHERE session_id=? AND task_id=?"+traceRoleExclusion+" ORDER BY seq ASC", sessionID, taskID)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, sid, tid, role, content, rendered string
-			var seq int
-			var createdAt int64
-			if e2 := rows.Scan(&id, &sid, &tid, &role, &content, &rendered, &seq, &createdAt); e2 != nil {
+			m, e2 := mapChatLogRow(rows)
+			if e2 != nil {
 				return e2
 			}
-			m := &services.MessageRow{}
-			m.ID = id
-			m.SessionID = sid
-			m.TaskID = tid
-			m.Role = role
-			m.Content = content
-			m.Seq = seq
-			m.CreatedAt = createdAt
 			out = append(out, m)
 		}
 		return rows.Err()
@@ -338,27 +453,17 @@ func (d *ConversationDao) listChatLogByTaskBatch(sessionID string, taskIDs []str
 	}
 	err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(
-			"SELECT id,session_id,task_id,role,content,rendered,seq,created_at FROM chat_log "+
-				"WHERE session_id=? AND task_id IN ("+strings.Join(ph, ",")+") ORDER BY seq ASC", args...)
+			"SELECT "+chatLogCols+" FROM chat_log "+
+				"WHERE session_id=? AND task_id IN ("+strings.Join(ph, ",")+")"+traceRoleExclusion+" ORDER BY seq ASC", args...)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, sid, tid, role, content, rendered string
-			var seq int
-			var createdAt int64
-			if e2 := rows.Scan(&id, &sid, &tid, &role, &content, &rendered, &seq, &createdAt); e2 != nil {
+			m, e2 := mapChatLogRow(rows)
+			if e2 != nil {
 				return e2
 			}
-			m := &services.MessageRow{}
-			m.ID = id
-			m.SessionID = sid
-			m.TaskID = tid
-			m.Role = role
-			m.Content = content
-			m.Seq = seq
-			m.CreatedAt = createdAt
 			out = append(out, m)
 		}
 		return rows.Err()
@@ -683,20 +788,20 @@ func (d *ConversationDao) AppendRoundTrace(t *services.RoundTrace) {
 	}
 	_ = d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
-			"INSERT INTO round_trace(id,session_id,trace_id,task_id,round,seq,submitted_messages,submitted_config,"+
-				"returned_content,returned_reasoning,returned_tool_calls,returned_finish_reason,returned_tokens,"+
-				"loop_detected,loop_streak,loop_prev_content,loop_cur_content,tools_executed,duration_ms,created_at) "+
-				"VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-			t.ID, t.SessionID, orEmpty(t.TraceID), orEmpty(t.TaskID), t.Round, t.Seq, orEmpty(t.SubmittedMessages),
-			orEmpty(t.SubmittedConfig), orEmpty(t.ReturnedContent), orEmpty(t.ReturnedReasoning),
-			orEmpty2(t.ReturnedToolCalls, "[]"), orEmpty(t.ReturnedFinishReason), orEmpty(t.ReturnedTokens),
-			boolToInt(t.LoopDetected), t.LoopStreak, orEmpty(t.LoopPrevContent), orEmpty(t.LoopCurContent),
-			orEmpty2(t.ToolsExecuted, "[]"), t.DurationMs, t.CreatedAt)
+		"INSERT INTO round_trace(id,session_id,trace_id,task_id,round,seq,submitted_messages,submitted_config,submitted_tools,"+
+			"returned_content,returned_reasoning,returned_tool_calls,returned_finish_reason,returned_tokens,"+
+			"loop_detected,loop_streak,loop_prev_content,loop_cur_content,tools_executed,duration_ms,created_at) "+
+			"VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		t.ID, t.SessionID, orEmpty(t.TraceID), orEmpty(t.TaskID), t.Round, t.Seq, orEmpty(t.SubmittedMessages),
+		orEmpty(t.SubmittedConfig), orEmpty2(t.SubmittedTools, "[]"), orEmpty(t.ReturnedContent), orEmpty(t.ReturnedReasoning),
+		orEmpty2(t.ReturnedToolCalls, "[]"), orEmpty(t.ReturnedFinishReason), orEmpty(t.ReturnedTokens),
+		boolToInt(t.LoopDetected), t.LoopStreak, orEmpty(t.LoopPrevContent), orEmpty(t.LoopCurContent),
+		orEmpty2(t.ToolsExecuted, "[]"), t.DurationMs, t.CreatedAt)
 		return e
 	})
 }
 
-const roundTraceCols = "id,session_id,trace_id,task_id,round,seq,submitted_messages,submitted_config,returned_content," +
+const roundTraceCols = "id,session_id,trace_id,task_id,round,seq,submitted_messages,submitted_config,submitted_tools,returned_content," +
 	"returned_reasoning,returned_tool_calls,returned_finish_reason,returned_tokens,loop_detected,loop_streak," +
 	"loop_prev_content,loop_cur_content,tools_executed,duration_ms,created_at"
 
@@ -810,9 +915,40 @@ func (d *ConversationDao) UpdateLastAssistantContent(sessionID, content string) 
 		}
 		n, _ := res.RowsAffected()
 		updated = n > 0
-		// 同步更新 chat_log 展示副本（chat_log.content 供 LoadChatLog / history API 使用）
-		db.Exec("UPDATE chat_log SET content=?, rendered=? WHERE session_id=? AND role='assistant' AND seq=(SELECT MAX(seq) FROM messages WHERE session_id=? AND role='assistant')",
-			content, content, sessionID, sessionID)
+		// 同步更新 chat_log 展示副本（chat_log.content 供 LoadChatLog / history API 使用）。
+		// 限定 role='assistant'：chat_log 里同时有 error/notice/轨迹行，不加角色过滤会误改最后一条非 assistant 行。
+		// 【红线：2026-09-16】必须用 chat_log 自身的序定位最后一条 assistant，绝不能再用 messages.seq——
+		// chat_log.seq 已改为「会话内统一连续序」（聊天行与轨迹行共用），与 messages.seq 不再相等，
+		// 沿用旧写法会按 messages 的 seq 命中错误行甚至命中轨迹行。
+		db.Exec("UPDATE chat_log SET content=?, rendered=? WHERE id=(SELECT id FROM chat_log WHERE session_id=? AND role='assistant' ORDER BY seq DESC LIMIT 1)",
+			content, content, sessionID)
+		return nil
+	})
+	return updated
+}
+
+// UpdateLastAssistantTrace 把本轮 agent loop 执行轨迹（JSON）挂到某会话最后一条 assistant 消息上，
+// 供刷新/切会话后前端回看（前端以折叠轨迹渲染，与运行期实时轨迹同构）。静默跳过无 assistant 消息的会话。
+func (d *ConversationDao) UpdateLastAssistantTrace(sessionID, traceJSON string) bool {
+	if sessionID == "" || traceJSON == "" {
+		return false
+	}
+	var updated bool
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		row := db.QueryRow(
+			"SELECT id FROM messages WHERE session_id=? AND role='assistant' ORDER BY seq DESC LIMIT 1",
+			sessionID,
+		)
+		var id string
+		if err := row.Scan(&id); err != nil {
+			return nil // 无 assistant 消息，静默跳过
+		}
+		res, err := db.Exec("UPDATE messages SET trace=? WHERE id=?", traceJSON, id)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		updated = n > 0
 		return nil
 	})
 	return updated

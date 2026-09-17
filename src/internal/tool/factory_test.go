@@ -56,8 +56,12 @@ func TestToolFactorySmoke(t *testing.T) {
 			jsonx.NewObject().Put("title", "示例").Put("status", "pending"),
 		})), ctx)
 	fmt.Printf("[smoke] todo_write(no session) ok=%v -> %s\n", todo.Ok, oneLine(todo.Output))
-	if !todo.Ok {
-		t.Errorf("todo_write 无会话应优雅降级，但 ok=%v: %s", todo.Ok, todo.Output)
+	// 无会话是真实的「无法执行」失败：应标记为 Ok=false（前端正确标红），且仍返回友好提示而非崩溃（优雅降级）。
+	if todo.Ok {
+		t.Errorf("todo_write 无会话应标记为失败（Ok=false），但得到 ok=true: %s", todo.Output)
+	}
+	if todo.Output == "" {
+		t.Errorf("todo_write 无会话应返回友好提示而非崩溃")
 	}
 
 	fmt.Println("[smoke] OK")

@@ -23,7 +23,9 @@ func (stubAgent) NewLoopSession(req *agentsvc.AgentRequest, l agentsvc.AgentList
 	return nil, nil
 }
 
-func (stubAgent) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
+// runStub 测试桩的执行体。接口已移除 Run（统一走画布），桩仍保留一个普通方法，
+// 供 fakeOwner.RunChat 调用——调度层测试只关心「RunChat 被调用后结果如何流转」。
+func (stubAgent) runStub(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
 	l.OnEvent(agentsvc.Delta("echo: " + req.UserText))
 	l.OnEvent(agentsvc.NewAgentEvent(agentsvc.TOOL_END, func() jsonx.Object {
 		o := jsonx.NewObject()
@@ -58,7 +60,12 @@ func (o *fakeOwner) AppendUserMessage(sessionID, text string, images []model.Ima
 func (o *fakeOwner) SetMessageSource(id, source, sourceName string) {}
 func (o *fakeOwner) Agent() agentsvc.Agent                          { return o.agent }
 func (o *fakeOwner) RunChat(workerID, sessionID string, req *agentsvc.AgentRequest, listener agentsvc.AgentListener) *agentsvc.ChatResult {
-	return o.agent.Run(req, listener)
+	if s, ok := o.agent.(interface {
+		runStub(*agentsvc.AgentRequest, agentsvc.AgentListener) *agentsvc.ChatResult
+	}); ok {
+		return s.runStub(req, listener)
+	}
+	return &agentsvc.ChatResult{Success: true, ExitCondition: agentsvc.EXIT_STOP, SessionID: req.SessionID()}
 }
 func (o *fakeOwner) Cancels() *CancelRegistry { return o.cancels }
 func (o *fakeOwner) Tasks() daosvc.ITaskDao   { return o.tasks }
@@ -251,7 +258,7 @@ func TestChatSessionManager_QueueFullAndDup(t *testing.T) {
 // failAgent 模拟异常结束（模型调用失败 / 节点错误）：下发 ERROR 且 Success=false。
 type failAgent struct{ stubAgent }
 
-func (failAgent) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
+func (failAgent) runStub(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
 	l.OnEvent(agentsvc.NewAgentEvent(agentsvc.ERROR, func() jsonx.Object {
 		o := jsonx.NewObject()
 		o.Put("message", "boom: connection refused")

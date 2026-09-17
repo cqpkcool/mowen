@@ -167,7 +167,7 @@ func (s *SqliteMemoryStore) persist(r *daosvc.MessageRow) {
 	r.TaskID = s.taskID
 	s.mu.RUnlock()
 	s.conversationDao.AppendMessage(r)
-	s.conversationDao.AppendChatLog(r.SessionID, r.TaskID, r.Role, r.Content, "", r.Seq)
+	s.conversationDao.AppendChatLog(r.SessionID, r.TaskID, r.Role, r.Content, "")
 	// nextCount 用增量计数替代「每条消息一次全表 COUNT」的 N+1（一轮对话上百条消息即上百次 COUNT）。
 	// Touch 的失败原先被 `_ =` 静默吞掉，会话 updated_at 更新失败完全不可见，这里补上日志。
 	if err := s.sessionDao.Touch(r.SessionID, s.nextCount(r.SessionID)); err != nil {

@@ -37,11 +37,11 @@ func NewVideoCompressTool() *videoCompressTool {
 func (t *videoCompressTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, _, err := mediaResolveInput(ctx, args.Str("input_path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_path"), videoOutExts)
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	ff, _, e := findFFmpeg()
 	if e != nil {
@@ -91,11 +91,11 @@ func NewVideoExtractAudioTool() *videoExtractAudioTool {
 func (t *videoExtractAudioTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, _, err := mediaResolveInput(ctx, args.Str("input_path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_path"), audioOutExts)
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	ff, _, e := findFFmpeg()
 	if e != nil {
@@ -138,11 +138,11 @@ func NewVideoExtractFramesTool() *videoExtractFramesTool {
 func (t *videoExtractFramesTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, _, err := mediaResolveInput(ctx, args.Str("input_path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_dir"), nil)
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	if e := os.MkdirAll(outAbs, 0o755); e != nil {
 		return fmt.Sprintf("创建输出目录失败：%s", e), nil
@@ -211,7 +211,7 @@ type ffprobeOut struct {
 func (t *videoInfoTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, inRel, err := mediaResolveInput(ctx, args.Str("path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	_, fp, e := findFFmpeg()
 	if e != nil {
@@ -266,11 +266,11 @@ func NewVideoToGifTool() *videoToGifTool {
 func (t *videoToGifTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, _, err := mediaResolveInput(ctx, args.Str("input_path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_path"), []string{"gif"})
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	ff, _, e := findFFmpeg()
 	if e != nil {
@@ -335,11 +335,11 @@ func NewVideoCutTool() *videoCutTool {
 func (t *videoCutTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, _, err := mediaResolveInput(ctx, args.Str("input_path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_path"), videoOutExts)
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	ff, _, e := findFFmpeg()
 	if e != nil {
@@ -395,11 +395,11 @@ func NewAudioConvertTool() *audioConvertTool {
 func (t *audioConvertTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, _, err := mediaResolveInput(ctx, args.Str("input_path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_path"), audioOutExts)
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	ff, _, e := findFFmpeg()
 	if e != nil {

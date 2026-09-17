@@ -45,3 +45,104 @@ func TestApplyPassScore(t *testing.T) {
 	applyPassScore(nil, j4)
 	applyPassScore(&loopdao.LoopNode{PassScore: 80}, nil)
 }
+
+// TestNormalizeJudgment 验证三态归一化：skipped（不适用）不是失败，强制 Pass=true。
+// 这是「非前端/JS 项目的 E2E 判定不反复重跑」的兜底落点（R-16）。
+func TestNormalizeJudgment(t *testing.T) {
+	// 1) skipped 强制 Pass=true：命中默认 e2e-test 模板的 e2e:pass→end 直接结束。
+	j := &Judgment{Pass: false, Skipped: true, SkipReason: "非前端项目，无可测 UI 页面"}
+	normalizeJudgment(j)
+	if !j.Pass {
+		t.Fatalf("skipped 应强制 Pass=true，实际 Pass=%v", j.Pass)
+	}
+	if j.SkipReason != "非前端项目，无可测 UI 页面" {
+		t.Fatalf("skipped 不应丢弃 SkipReason，实际=%q", j.SkipReason)
+	}
+
+	// 2) 调用顺序红线：applyPassScore 之后才 normalize，skipped 且 score=0 被阈值压成 false 后再纠正。
+	// 模拟「passScore=80 把 skipped(score=0) 压成 Pass=false」后 normalize 纠正。
+	j2 := &Judgment{Pass: false, Score: 0, Skipped: true}
+	applyPassScore(&loopdao.LoopNode{PassScore: 80}, j2)
+	if j2.Pass {
+		t.Fatalf("前置假设失败：applyPassScore 应把 score=0<80 压成 false")
+	}
+	normalizeJudgment(j2)
+	if !j2.Pass {
+		t.Fatalf("normalize 须在 applyPassScore 后把 skipped 纠正为 Pass=true，实际 Pass=%v", j2.Pass)
+	}
+
+	// 3) 负分纠正为 0（不出现分数异常）。
+	j3 := &Judgment{Pass: true, Score: -5, Skipped: true}
+	normalizeJudgment(j3)
+	if j3.Score != 0 {
+		t.Fatalf("skipped 负分应纠正为 0，实际 Score=%d", j3.Score)
+	}
+
+	// 4) 非 skipped 不受影响：Pass=false 保持 false（fail 仍走修复回环）。
+	j4 := &Judgment{Pass: false, Score: 30}
+	normalizeJudgment(j4)
+	if j4.Pass {
+		t.Fatalf("非 skipped 不应被改成通过，实际 Pass=%v", j4.Pass)
+	}
+
+	// 5) nil 安全。
+	normalizeJudgment(nil)
+}
+
+// TestParseJudgmentSkipped 验证解析对 skipped 的多种模型写法容错。
+func TestParseJudgmentSkipped(t *testing.T) {
+	cases := []struct {
+		name     string
+		text     string
+		wantSkip bool
+		wantPass bool // skipped 时应为 true（normalize 在 executor 内调用，此处仅验证 parse）
+		wantMsg  string
+	}{
+		{
+			name:     "skipped 标准写法",
+			text:     `{"skipped": true, "skipReason": "纯后端 API 项目", "score": 0}`,
+			wantSkip: true,
+			wantMsg:  "纯后端 API 项目",
+		},
+		{
+			name:     "skip 简写",
+			text:     `{"skip": true, "reason": "非前端，无 UI 页面"}`,
+			wantSkip: true,
+			wantMsg:  "非前端，无 UI 页面",
+		},
+		{
+			name:     "skip_reason snake",
+			text:     `{"skipped": true, "skip_reason": "CLI 工具无可测界面"}`,
+			wantSkip: true,
+			wantMsg:  "CLI 工具无可测界面",
+		},
+		{
+			name:     "包裹在解释文字中也能提取 JSON",
+			text:     "评估结论如下：\n{\"skipped\": true, \"skipReason\": \"算法库无浏览器入口\"}\n以上。",
+			wantSkip: true,
+			wantMsg:  "算法库无浏览器入口",
+		},
+		{
+			name:     "普通 pass 不被误判 skipped",
+			text:     `{"pass": true, "score": 90, "issues": []}`,
+			wantSkip: false,
+			wantPass: true,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			j := parseJudgment(c.text)
+			if j.Skipped != c.wantSkip {
+				t.Fatalf("Skipped 期望 %v，实际 %v（text=%s）", c.wantSkip, j.Skipped, c.text)
+			}
+			if c.wantSkip && j.SkipReason != c.wantMsg {
+				t.Fatalf("SkipReason 期望 %q，实际 %q", c.wantMsg, j.SkipReason)
+			}
+			if !c.wantSkip && j.Pass != c.wantPass {
+				t.Fatalf("Pass 期望 %v，实际 %v", c.wantPass, j.Pass)
+			}
+		})
+	}
+}
+

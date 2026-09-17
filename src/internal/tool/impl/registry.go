@@ -139,10 +139,35 @@ func (r *DefaultToolRegistry) Invoke(name string, args jsonx.Object, ctx *servic
 		out, err = tool.Execute(args, ctx)
 	}()
 	if err != nil {
-		msg := "工具执行失败: " + describeErr(err)
+		// 工具硬失败统一以 Ok=false 回灌；文案优先保留工具自带的友好描述。
+		// 仅当错误文本读不出任何「失败/异常」含义（纯底层异常，如 connection refused）时，
+		// 才补 "工具执行失败: " 前缀，避免把机器味异常直接甩给模型，也避免对已友好化的文案重复加前缀。
+		msg := describeErr(err)
+		if msg == "" {
+			msg = err.Error()
+		}
+		if !looksLikeFriendlyToolMsg(msg) {
+			msg = "工具执行失败: " + msg
+		}
 		return services.NewToolResult(name, false, msg, time.Since(t0).Milliseconds())
 	}
 	return services.NewToolResult(name, true, out, time.Since(t0).Milliseconds())
+}
+
+// looksLikeFriendlyToolMsg 判断错误文本是否已含有「失败/异常」含义。
+// 工具层已用中文把异常翻译成可纠偏说明（如 "读取文件失败: ..."、"路径越权..."），
+// 这类文案直接作为工具结果回灌即可，无需 registry 再补 "工具执行失败: " 前缀。
+func looksLikeFriendlyToolMsg(msg string) bool {
+	for _, kw := range []string{
+		"失败", "错误", "无法", "不存在", "拒绝", "超时", "缺失", "无效",
+		"不支持", "越界", "必填", "未找到", "中断", "已暂停", "终止", "取消",
+		"越权", "占用", "权限", "未配置", "缺少", "异常", "受限", "禁用",
+	} {
+		if strings.Contains(msg, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *DefaultToolRegistry) names() []string {

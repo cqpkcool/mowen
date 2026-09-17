@@ -15,6 +15,7 @@ const (
 	LoopTypeSimple     = "simple"     // 单步生成，不调工具（start→model→end）
 	LoopTypeReflection = "reflection" // 生成后自审，不过则重生成（judge + branch 回环）
 	LoopTypePlanExec   = "plan-execute"
+	LoopTypeE2ETest    = "e2e-test" // 浏览器自动化 E2E 测试：模型生成→工具执行→E2E测试→错误回修/通过结束
 )
 
 // LoopTypeMeta 单个默认类型的展示元信息（前端下拉使用）。
@@ -31,6 +32,7 @@ func LoopTemplateTypes() []LoopTypeMeta {
 		{Type: LoopTypeSimple, Label: "单步生成", Description: "仅模型一次生成即结束，不调用任何工具。适合纯问答/写作。"},
 		{Type: LoopTypeReflection, Label: "自审回环（反思）", Description: "模型生成后由 judge 节点评定质量：通过则结束，不通过则回环重生成。"},
 		{Type: LoopTypePlanExec, Label: "先规划后执行", Description: "先用 model 节点产出规划，再经 branch 进入工具执行，最后由 model 节点汇总输出。"},
+		{Type: LoopTypeE2ETest, Label: "E2E 浏览器测试（思考↔工具→测试→修复）", Description: "标准循环 + E2E 测试节点：模型生成代码后经 E2E 自动化测试验证，发现错误回传给模型修复，通过则结束。适合前端/页面开发场景。"},
 	}
 }
 
@@ -59,7 +61,7 @@ func PlannerAntiEchoSuffix() string {
 // IsValidLoopType 类型是否受支持；未知类型一律回退 standard。
 func IsValidLoopType(t string) bool {
 	switch t {
-	case LoopTypeStandard, LoopTypeSimple, LoopTypeReflection, LoopTypePlanExec:
+	case LoopTypeStandard, LoopTypeSimple, LoopTypeReflection, LoopTypePlanExec, LoopTypeE2ETest:
 		return true
 	}
 	return false
@@ -176,6 +178,8 @@ func SeedTemplateGraph(nodes LoopNodeDao, edges LoopEdgeDao, workerID, loopType 
 		return seedReflection(nodes, edges, workerID, wc)
 	case LoopTypePlanExec:
 		return seedPlanExec(nodes, edges, workerID, wc)
+	case LoopTypeE2ETest:
+		return seedE2ETest(nodes, edges, workerID, wc)
 	default:
 		return seedStandard(nodes, edges, workerID, wc)
 	}
@@ -230,8 +234,8 @@ func seedStandard(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Work
 
 	branchCond := map[string]any{
 		"rules": []any{
-			map[string]any{"type": "toolcalls", "when": "any", "to": tools.ID},
-			map[string]any{"type": "always", "to": end.ID},
+		map[string]any{"type": "toolcalls", "when": "any", "to": tools.ID},
+		map[string]any{"type": "toolcalls", "when": "none", "to": end.ID},
 		},
 	}
 	if b, err := json.Marshal(branchCond); err == nil {
@@ -387,6 +391,132 @@ func seedPlanExec(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Work
 		{WorkerID: workerID, FromNode: branch.ID, ToNode: tools.ID, Seq: 1},
 		{WorkerID: workerID, FromNode: tools.ID, ToNode: exec.ID, Seq: 1},
 		{WorkerID: workerID, FromNode: exec.ID, ToNode: end.ID, Seq: 1},
+	} {
+		if _, err := edges.Create(e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// E2EDefaultToolNames E2E 测试节点默认启用的工具白名单（供 seeds 与前端默认勾选使用）。
+// 不在名单中的内置工具默认对 E2E 节点不可见；技能 / MCP 默认继承 worker 勾选，节点级可再调整。
+//
+// 2026-09-17 清理：脚本化验证循环（P0+P1）下，浏览器由外部 e2erun runner（playwright-core）
+// 统一驱动，模型在 E2E 节点只「写确定性 spec 脚本 + 就地修复产出文件」，不再直调任何 browser_* 工具。
+// 因此移除原 24 个 browser_*（其中 23 个来自未注册的 nuphus MCP，仅 browser_exec 是内置但需外部
+// Playwright harness、本机不可用）。白名单仅保留模型真正需要的文件读写 / 修复 / 辅助校验工具。
+// 前端 AL_E2E_DEFAULT_TOOLS 必须与此数组逐一对应（templates_test.go 做精确集合断言）。
+var E2EDefaultToolNames = []string{
+	// 文件读写 / 修复：写确定性 spec 脚本 + 就地修复上游产出文件
+	"read_file", "write_file", "list_dir", "create_files", "search_replace",
+	// 命令执行：非浏览器产物的辅助校验（如构建 / 单测）
+	"run_terminal_cmd",
+}
+
+// e2e-test：start→model→branch{有工具?→tools(执行工具)回环 model / 无工具?→e2e}→
+// e2e(测试)→branch2{e2e:fail?→e2e 修复重测 / e2e:pass|skip?→end}。
+//
+// 核心改动（2026-09-15）：E2E 测试节点改为「对上游节点产出做 E2E 测试」的可调工具智能体——
+// 每轮执行=一次测试迭代（写确定性 spec 脚本 + 修复产出文件），由 e2erun 包驱动真实浏览器执行，
+// 收敛判据=确定性测试结果（pass/fail），而非模型自述。
+//
+// 脚本化验证循环（P0+P1，2026-09-17）：测试对象从「上游输出文本」升级为「真实文件清单 + baseURL」；
+// 浏览器运行时（node/Chrome/playwright-core）缺失时显式 skipped（不伪装通过）；判据由「运行结果」
+// 结构化反馈驱动模型修复（而非模型主观判断）。branch2 按 e2e verdict 路由（matchRule 已原生支持）。
+//
+// 防空转加固：e2e 节点保证「测试对象恒定」（不回写 LastOutput）+ 环境闸门 + 迭代上限（默认 12 轮，
+// 节点 maxIterations 可配），达限强制收敛走 end——画布层无需为收敛性做额外配置。
+func seedE2ETest(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc WorkerConfig) error {
+	now := loopNowMs()
+	start := &LoopNode{WorkerID: workerID, Type: LoopNodeStart, OrderNo: 1, TaskDesc: "开始", CreatedAt: now, UpdatedAt: now}
+	if _, err := nodes.Create(start); err != nil {
+		return err
+	}
+	model := &LoopNode{WorkerID: workerID, Type: LoopNodeModel, OrderNo: 2, TaskDesc: "模型思考", CreatedAt: now, UpdatedAt: now}
+	wc.Apply(model)
+	if _, err := nodes.Create(model); err != nil {
+		return err
+	}
+	branch := &LoopNode{WorkerID: workerID, Type: LoopNodeBranch, OrderNo: 3, TaskDesc: "是否调用工具", CreatedAt: now, UpdatedAt: now}
+	wc.Apply(branch)
+	if _, err := nodes.Create(branch); err != nil {
+		return err
+	}
+	tools := &LoopNode{WorkerID: workerID, Type: LoopNodeTools, OrderNo: 4, TaskDesc: "执行工具", CreatedAt: now, UpdatedAt: now}
+	wc.Apply(tools)
+	if _, err := nodes.Create(tools); err != nil {
+		return err
+	}
+	e2e := &LoopNode{WorkerID: workerID, Type: LoopNodeE2E, OrderNo: 5, TaskDesc: "E2E测试", CreatedAt: now, UpdatedAt: now}
+	e2e.WorkRole = "E2E测试专家"
+	e2e.WorkSystemPrompt = "你是一个浏览器自动化 E2E 测试与修复专家。对上游节点产出的代码/页面进行端到端测试与修复：运行浏览器自动化、检查功能正确性与 UI 交互，发现问题直接修复（写文件 / 重跑命令）。测试迭代有上限，请高效收敛：每轮尽量合并多个验证/修复动作，全部通过后立即给出最终结论（不再调用任何工具）。"
+	// E2E 测试节点默认仅暴露浏览器自动化 / 文件 / 命令等测试必备工具，避免把 worker 全量工具塞给测试模型。
+	selected := make([]any, len(E2EDefaultToolNames))
+	for i, n := range E2EDefaultToolNames {
+		selected[i] = n
+	}
+	cfgBytes, _ := json.Marshal(map[string]any{
+		"tools": map[string]any{"enabled": true, "selected": selected},
+	})
+	e2e.WorkConfigJSON = string(cfgBytes)
+	wc.Apply(e2e)
+	if _, err := nodes.Create(e2e); err != nil {
+		return err
+	}
+	branch2 := &LoopNode{WorkerID: workerID, Type: LoopNodeBranch, OrderNo: 6, TaskDesc: "测试收敛", CreatedAt: now, UpdatedAt: now}
+	wc.Apply(branch2)
+	if _, err := nodes.Create(branch2); err != nil {
+		return err
+	}
+	end := &LoopNode{WorkerID: workerID, Type: LoopNodeEnd, OrderNo: 7, TaskDesc: "结束", CreatedAt: now, UpdatedAt: now}
+	if _, err := nodes.Create(end); err != nil {
+		return err
+	}
+
+	// 第一个 branch（是否调用工具）：模型有工具调用才进 tools 执行并回环；无工具调用直接进 e2e 测试。
+	branchCond := map[string]any{
+		"rules": []any{
+			map[string]any{"type": "toolcalls", "when": "none", "to": e2e.ID},
+			map[string]any{"type": "toolcalls", "when": "any", "to": tools.ID},
+		},
+	}
+	if b, err := json.Marshal(branchCond); err == nil {
+		branch.BranchCondJSON = string(b)
+		if _, err := nodes.Update(branch); err != nil {
+			return err
+		}
+	}
+
+	// 第二个 branch（测试收敛）：按 E2E 测试节点的 verdict 路由（P1，收敛判据=确定性测试结果，
+	// 而非「本轮是否产出工具调用」间接信号）——
+	//   fail → 回 e2e 节点修复重测（fail 自环由迭代上限兜底防空转）；
+	//   pass / skip → 结束工作。
+	// default 指向 end：若 e2e 结果缺失（异常）则保守结束，避免画布卡死。
+	branch2Cond := map[string]any{
+		"rules": []any{
+			map[string]any{"type": "e2e", "verdict": "fail", "to": e2e.ID},
+			map[string]any{"type": "e2e", "verdict": "pass", "to": end.ID},
+			map[string]any{"type": "e2e", "verdict": "skip", "to": end.ID},
+		},
+		"default": end.ID,
+	}
+	if b, err := json.Marshal(branch2Cond); err == nil {
+		branch2.BranchCondJSON = string(b)
+		if _, err := nodes.Update(branch2); err != nil {
+			return err
+		}
+	}
+
+	for _, e := range []*LoopEdge{
+		{WorkerID: workerID, FromNode: start.ID, ToNode: model.ID, Seq: 1},
+		{WorkerID: workerID, FromNode: model.ID, ToNode: branch.ID, Seq: 1},
+		{WorkerID: workerID, FromNode: branch.ID, ToNode: e2e.ID, Seq: 2},      // 无工具 → 进 e2e（主链，seq 最高）
+		{WorkerID: workerID, FromNode: branch.ID, ToNode: tools.ID, Seq: 1},     // 有工具 → 执行工具（旁路回环）
+		{WorkerID: workerID, FromNode: tools.ID, ToNode: model.ID, Seq: 1},      // 工具执行后回 model 继续构建
+		{WorkerID: workerID, FromNode: e2e.ID, ToNode: branch2.ID, Seq: 1},
+		{WorkerID: workerID, FromNode: branch2.ID, ToNode: end.ID, Seq: 2},      // 无工具调用 → 结束（主链，seq 最高）
+		{WorkerID: workerID, FromNode: branch2.ID, ToNode: e2e.ID, Seq: 1},      // 有工具调用 → 自环继续测试（回边）
 	} {
 		if _, err := edges.Create(e); err != nil {
 			return err

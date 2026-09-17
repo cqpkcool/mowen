@@ -29,6 +29,9 @@ type ConfigService interface {
 	// ---------------------------------------------------- 循环 / 护栏
 	MaxLoopRounds() int
 	ModelRetryCount() int
+	// ModelRetryBackoffMs 模型调用失败重试之间的退避间隔（毫秒）：重试间隙等待该时长再重试，
+	// 给「模型被强制卸载 / 后端瞬时抖动」一点恢复时间。默认 2000ms。支持 worker 局部覆盖（modelRetryBackoffMs）。
+	ModelRetryBackoffMs() int
 	LoopThreshold() int
 	StagnationThreshold() int
 	// LoopTimeLimitMs agent loop 引擎总时长上限（毫秒）：单任务运行超过该时长即被引擎终止（limit 状态），
@@ -37,6 +40,11 @@ type ConfigService interface {
 	// LoopMaxModelCalls agent loop 模型调用次数上限（兜底防死循环）：单任务模型调用累计达到该值即终止，
 	// 对应 engine.Params.CallLimit。默认 5000，避免 48h 长任务被调用次数提前卡死。
 	LoopMaxModelCalls() int
+	// E2EMaxIterations 单个 E2E 测试节点（e2e-test 画布）的测试迭代上限：浏览器 E2E「测试↔修复」
+	// 自环达到该轮数后强制收敛走结束节点，防测试自环空转烧调用。默认 12 轮。
+	// 对应 ai.agent.e2eMaxIterations，支持 worker 局部覆盖（e2eMaxIterations）；节点级还可用
+	// WorkConfigJSON.maxIterations 单独覆盖（优先级最高）。
+	E2EMaxIterations() int
 	ToolOutputLimit() int
 	EventOutputLimit() int
 	AttachTextCap() int
@@ -110,8 +118,33 @@ type ConfigService interface {
 	SkillMaxNameLen() int
 	SkillMaxDescLen() int
 
+	// ---------------------------------------------------- 上下文摘要（压缩）策略
+	// SummaryPolicy 语义摘要器（压缩）的运行期策略参数集合；全部可经 ai.context.summary* 全局配置，
+	// 并支持 worker 局部覆盖（summaryMaxTokens / summaryMaxAttempts / summaryRetryDelaySecs /
+	// summaryMinChars / summaryFailThreshold / summaryCooldownMs）。
+	SummaryPolicy() SummaryPolicy
+
 	// ---------------------------------------------------- 配置读写
 	WorkerDefaults() jsonx.Object
 	AllConfig() jsonx.Object
 	UpdateConfig(patch jsonx.Object)
+}
+
+// SummaryPolicy 上下文语义摘要（压缩）的运行期策略参数（详见 ai.context.summary* 配置项）。
+//
+// 这些参数此前散落为 context_summarizer.go 内的写死常量；统一收口到配置后，
+// 「摘要重试次数 / 退化地板 / 冷却窗口」等均可经 AI 配置面板或 worker 覆盖调整，不再硬编码。
+type SummaryPolicy struct {
+	// MaxTokens 摘要本身的最大 token 数（默认 4000）。
+	MaxTokens int
+	// MaxAttempts 退化（清洗后过短）最多重试次数（默认 2）。
+	MaxAttempts int
+	// RetryDelaySecs 退化重试间隔（秒，默认 3）。
+	RetryDelaySecs int
+	// MinChars 清洗后字符数低于此值视为「退化摘要」（默认 200）。
+	MinChars int
+	// FailThreshold 连续失败达此次数才进入冷却窗口（默认 3，容忍偶发抖动）。
+	FailThreshold int
+	// CooldownMs 冷却窗口时长（毫秒，默认 60000）；期间跳过摘要、窗口过后自动重试。
+	CooldownMs int64
 }

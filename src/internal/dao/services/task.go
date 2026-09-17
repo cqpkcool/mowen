@@ -22,17 +22,17 @@ const (
 // 提交即落库为一条 pending 任务，调度器按 seq / created_at 顺序 claim 为 running 并消费；
 // 消费完成置 done。进程重启时 pending / running 任务可扫描续跑，避免提交丢失。
 type TaskRow struct {
-	ID        string `json:"id"`
-	WorkerID  string `json:"workerId"`
-	SessionID string `json:"sessionId"`
-	UserText  string `json:"userText"`
-	ImagesJS  string `json:"imagesJson"` // 随消息上传的图片引用（JSONArray 字符串）
-	Mode      string `json:"mode"`       // agent / ask / plan
-	Status    string `json:"status"`     // pending / running / done / failed / cancelled / stopped
-	Seq       int    `json:"seq"`
-	CreatedAt int64  `json:"createdAt"`
-	StartedAt int64  `json:"startedAt"`
-	FinishedAt int64 `json:"finishedAt"`
+	ID         string `json:"id"`
+	WorkerID   string `json:"workerId"`
+	SessionID  string `json:"sessionId"`
+	UserText   string `json:"userText"`
+	ImagesJS   string `json:"imagesJson"` // 随消息上传的图片引用（JSONArray 字符串）
+	Mode       string `json:"mode"`       // agent / ask / plan
+	Status     string `json:"status"`     // pending / running / done / failed / cancelled / stopped
+	Seq        int    `json:"seq"`
+	CreatedAt  int64  `json:"createdAt"`
+	StartedAt  int64  `json:"startedAt"`
+	FinishedAt int64  `json:"finishedAt"`
 	// UserMsgID runOne 已落库的用户消息 id（重启续跑时据此免重插）；空串=尚未落库。
 	UserMsgID string `json:"userMsgId"`
 	// ParentTaskID 任务链父任务 id；根任务（用户原始提交）为空串。评审「反馈回写→员工修订」闭环中，
@@ -115,6 +115,10 @@ type ITaskDao interface {
 	DeleteBySession(workerID, sessionID string)
 	// DeleteByWorker 物理删除某 worker 的全部任务记录（不论状态）。
 	DeleteByWorker(workerID string)
+	// TaskIDsWithOutput 返回某会话中「已产生实际产出」的任务 id 集合
+	// （有 assistant 回复消息，或有任意 chat_log 行）。
+	// 用途：发送前的清理只允许删「空壳任务」，避免把真实对话连同会话上下文一起删掉。
+	TaskIDsWithOutput(sessionID string) map[string]bool
 	// DeleteByID 物理删除单条任务及其关联数据（messages + chat_log）。
 	// 返回 (taskDeleted, messagesDeleted, chatLogDeleted)。
 	DeleteByID(id string) (int, int, int)

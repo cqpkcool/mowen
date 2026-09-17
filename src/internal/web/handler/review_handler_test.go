@@ -75,7 +75,6 @@ func newTestReviewRouter(t *testing.T, content string) (*services.Router, *dao.F
 	memory := mem.NewMemoryStore(factory.Conversations, factory.Sessions)
 	revDao, revRunDao, revMsgDao, revDecDao := revdao.NewSqliteReviewerDaos(factory.DB())
 	svc := reviewimpl.NewReviewService(reviewimpl.Deps{
-		Agent:      &fakeAgent{content: content},
 		Dispatcher: &chat.ChatSessionManager{}, // PASS 路径不触达调度器
 		Memory:     memory,
 		Config:     config,

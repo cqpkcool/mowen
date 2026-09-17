@@ -101,6 +101,11 @@ func (m *mergedConfig) ModelRetryCount() int {
 	return m.oi("modelRetryCount", m.base.ModelRetryCount())
 }
 
+// ModelRetryBackoffMs 模型重试退避间隔（毫秒），worker 经 modelRetryBackoffMs 局部覆盖，否则回落全局。
+func (m *mergedConfig) ModelRetryBackoffMs() int {
+	return m.oi("modelRetryBackoffMs", m.base.ModelRetryBackoffMs())
+}
+
 func (m *mergedConfig) LoopThreshold() int {
 	return m.oi("loopThreshold", m.base.LoopThreshold())
 }
@@ -117,6 +122,12 @@ func (m *mergedConfig) LoopTimeLimitMs() int64 {
 
 func (m *mergedConfig) LoopMaxModelCalls() int {
 	return m.oi("loopMaxModelCalls", m.base.LoopMaxModelCalls())
+}
+
+// E2EMaxIterations E2E 测试节点迭代上限：worker 经 e2eMaxIterations 局部覆盖，否则回落全局（默认 12）。
+// 节点级还可经 WorkConfigJSON.maxIterations 单独覆盖（优先级最高，见 loop/nodes/e2e.go）。
+func (m *mergedConfig) E2EMaxIterations() int {
+	return m.oi("e2eMaxIterations", m.base.E2EMaxIterations())
 }
 
 func (m *mergedConfig) ToolOutputLimit() int {
@@ -192,6 +203,19 @@ func (m *mergedConfig) WireIdleMs() int64 {
 
 func (m *mergedConfig) ContextCharBudget() int {
 	return m.oi("contextCharBudget", m.base.ContextCharBudget())
+}
+
+// SummaryPolicy 语义摘要器策略：各字段 worker 经 summary* 键局部覆盖，否则回落全局 ai.context.summary*。
+func (m *mergedConfig) SummaryPolicy() SummaryPolicy {
+	base := m.base.SummaryPolicy()
+	return SummaryPolicy{
+		MaxTokens:      m.oi("summaryMaxTokens", base.MaxTokens),
+		MaxAttempts:    m.oi("summaryMaxAttempts", base.MaxAttempts),
+		RetryDelaySecs: m.oi("summaryRetryDelaySecs", base.RetryDelaySecs),
+		MinChars:       m.oi("summaryMinChars", base.MinChars),
+		FailThreshold:  m.oi("summaryFailThreshold", base.FailThreshold),
+		CooldownMs:     m.ol("summaryCooldownMs", base.CooldownMs),
+	}
 }
 
 func (m *mergedConfig) ContextTokenBudget() int {

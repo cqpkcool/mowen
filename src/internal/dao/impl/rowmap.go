@@ -170,9 +170,33 @@ func mapMessage(rows *sql.Rows) (*services.MessageRow, error) {
 	msg.ToolCallID = str(m, "tool_call_id")
 	msg.Name = str(m, "name")
 	msg.Reasoning = str(m, "reasoning")
+	msg.Trace = str(m, "trace")
 	msg.Tokens = intv(m, "tokens")
 	msg.InContext = boolv(m, "in_context")
 	msg.Seq = intv(m, "seq")
+	msg.CreatedAt = int64v(m, "created_at")
+	return msg, nil
+}
+
+// mapChatLogRow chat_log 行 → 实体（含执行轨迹行字段：节点名 / 执行 guid / 父 guid / 状态）。
+func mapChatLogRow(rows *sql.Rows) (*services.MessageRow, error) {
+	m, err := scanRow(rows)
+	if err != nil {
+		return nil, err
+	}
+	msg := &services.MessageRow{}
+	msg.ID = str(m, "id")
+	msg.SessionID = str(m, "session_id")
+	msg.TaskID = str(m, "task_id")
+	msg.Role = str(m, "role")
+	msg.Content = str(m, "content")
+	msg.Name = str(m, "name")
+	msg.Guid = str(m, "guid")
+	msg.ParentID = str(m, "parent_id")
+	msg.Status = intv(m, "status")
+	msg.Reasoning = str(m, "reasoning")
+	msg.Seq = intv(m, "seq")
+	msg.Round = intv(m, "round")
 	msg.CreatedAt = int64v(m, "created_at")
 	return msg, nil
 }
@@ -244,6 +268,10 @@ func mapRoundTrace(rows *sql.Rows) (*services.RoundTrace, error) {
 	t.Seq = intv(m, "seq")
 	t.SubmittedMessages = str(m, "submitted_messages")
 	t.SubmittedConfig = str(m, "submitted_config")
+	t.SubmittedTools = str(m, "submitted_tools")
+	if t.SubmittedTools == "" {
+		t.SubmittedTools = "[]"
+	}
 	t.ReturnedContent = str(m, "returned_content")
 	t.ReturnedReasoning = str(m, "returned_reasoning")
 	t.ReturnedToolCalls = str(m, "returned_tool_calls")

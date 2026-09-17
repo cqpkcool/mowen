@@ -1,6 +1,7 @@
 package impl
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mowen/mowen-go/src/internal/common"
@@ -48,11 +49,14 @@ func TestCreateRolePresetTool_MissingName(t *testing.T) {
 	dao := &inMemoryRolePresetDAO{}
 	tool := NewCreateRolePresetTool(dao)
 	out, err := tool.Execute(jsonx.NewObject().Put("role", "x"), nil)
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		t.Fatalf("name 为空应返回错误，got out=%q", out)
 	}
-	if out == "" || dao.list != nil && len(dao.list) != 0 {
-		t.Fatalf("name 为空时应返回提示且不创建，out=%q list=%v", out, dao.list)
+	if !strings.Contains(err.Error(), "name 不能为空") {
+		t.Fatalf("name 为空应提示，got %q", err.Error())
+	}
+	if dao.list != nil && len(dao.list) != 0 {
+		t.Fatalf("name 为空时不应创建，list=%v", dao.list)
 	}
 }
 

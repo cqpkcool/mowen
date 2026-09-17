@@ -41,7 +41,7 @@ func (t *pdfMergeTool) Execute(args jsonx.Object, ctx *services.ToolContext) (st
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_path"), []string{"pdf"})
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	resolved := make([]string, 0, len(inputs))
 	for _, p := range inputs {
@@ -84,11 +84,11 @@ func NewPdfCompressTool() *pdfCompressTool {
 func (t *pdfCompressTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, _, err := mediaResolveInput(ctx, args.Str("input_path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_path"), []string{"pdf"})
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	conf := model.NewDefaultConfiguration()
 	inF, e := os.Open(inAbs)
@@ -130,7 +130,7 @@ func NewPdfPageCountTool() *pdfPageCountTool {
 func (t *pdfPageCountTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, inRel, err := mediaResolveInput(ctx, args.Str("path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	conf := model.NewDefaultConfiguration()
 	inF, e := os.Open(inAbs)
@@ -172,7 +172,7 @@ func NewPdfExtractTextTool() *pdfExtractTextTool {
 func (t *pdfExtractTextTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, inRel, err := mediaResolveInput(ctx, args.Str("path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	maxPages := args.Int("max_pages")
 	ocrWanted := true
@@ -397,7 +397,7 @@ func (t *pdfImagesToPdfTool) Execute(args jsonx.Object, ctx *services.ToolContex
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_path"), []string{"pdf"})
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	files := make([]*os.File, 0, len(inputs))
 	imgs := make([]io.Reader, 0, len(inputs))
@@ -453,7 +453,7 @@ func NewPdfExtractPagesTool() *pdfExtractPagesTool {
 func (t *pdfExtractPagesTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, _, err := mediaResolveInput(ctx, args.Str("input_path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	pages := mediaIntArray(args, "pages")
 	if len(pages) == 0 {
@@ -461,7 +461,7 @@ func (t *pdfExtractPagesTool) Execute(args jsonx.Object, ctx *services.ToolConte
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_path"), []string{"pdf"})
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	conf := model.NewDefaultConfiguration()
 	inF, e := os.Open(inAbs)
@@ -549,7 +549,7 @@ func NewPdfRotateTool() *pdfRotateTool {
 func (t *pdfRotateTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, _, err := mediaResolveInput(ctx, args.Str("input_path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	degrees := args.Int("degrees")
 	if degrees != 90 && degrees != 180 && degrees != 270 {
@@ -557,7 +557,7 @@ func (t *pdfRotateTool) Execute(args jsonx.Object, ctx *services.ToolContext) (s
 	}
 	outAbs, outRel, err := mediaResolveOutput(ctx, args.Str("output_path"), []string{"pdf"})
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	conf := model.NewDefaultConfiguration()
 	inF, e := os.Open(inAbs)

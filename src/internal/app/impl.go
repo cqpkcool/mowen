@@ -20,6 +20,7 @@ import (
 	// mcp/impl 在 init 中把具体实现注册进 mcp 工厂；不引入则 mcp.Create 降级为空注册表。
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
+	"github.com/mowen/mowen-go/src/internal/loop/e2erun"
 	_ "github.com/mowen/mowen-go/src/internal/mcp/impl"
 	mem "github.com/mowen/mowen-go/src/internal/memory"
 	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
@@ -186,6 +187,8 @@ func (s *serverApp) Run(args []string) int {
 func (s *serverApp) RunServe(args []string) int {
 	config := cfg.CreateFromArgs(args)
 	common.SetLogDir(config.RootDir()) // 运行日志镜像到 <rootDir>/log/server.log（与 stdout 并存）
+	// E2E spec / 结果 / 截图落在数据根内（./.mowen/mowen-e2e/<runID>），与产出同生命周期。
+	e2erun.SetDataRoot(config.RootDir())
 	a, err := Build(config, config.DBPath(), portOf(args, config.Port()))
 	if err != nil {
 		common.LogOf("Server").Errorf("启动失败: %v", err)

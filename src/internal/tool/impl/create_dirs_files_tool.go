@@ -71,11 +71,11 @@ func (t *createFilesTool) Execute(args jsonx.Object, ctx *services.ToolContext) 
 // execCreate 批量创建的核心实现，kind 固定为 dir / file（由具体工具决定）。
 func execCreate(kind string, args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	if ctx == nil {
-		return "创建失败：缺少执行上下文（未绑定工作目录）", nil
+		return "", fmt.Errorf("创建失败：缺少执行上下文（未绑定工作目录）")
 	}
 	items := parseCreatePathStrings(args)
 	if len(items) == 0 {
-		return "paths 不能为空。示例：{\"paths\": [\"src/utils\", \"src/utils/http.go\"]}", nil
+		return "", fmt.Errorf("paths 不能为空。示例：{\"paths\": [\"src/utils\", \"src/utils/http.go\"]}")
 	}
 	truncated := 0
 	if len(items) > maxCreatePaths {

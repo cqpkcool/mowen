@@ -35,6 +35,7 @@ const (
 	LoopNodeJudge    = "judge"    // 判断节点：对上一步产出做质量判定，产出 pass/score/issues
 	LoopNodeBranch   = "branch"   // 分支节点：按 branch_cond_json 选一条出边（自身不执行）
 	LoopNodeValidate = "validate" // 校验闸门：等价于 judge + 通过/不通过语义，供 branch 路由
+	LoopNodeE2E      = "e2e"      // E2E 浏览器自动化测试：调 LLM 生成测试脚本并执行，产出 pass/fail + issues
 	LoopNodeEnd      = "end"      // 循环出口：产出最终答案并停止
 )
 
@@ -244,18 +245,19 @@ func (r *LoopRun) ToJSON() jsonx.Object {
 
 // LoopNodeRun agent loop 节点运行实体，对应 agentloop_node_runs 表。
 type LoopNodeRun struct {
-	ID        string `json:"id"`
-	RunID     string `json:"runId"`
-	NodeID    string `json:"nodeId"`
-	NodeType  string `json:"nodeType"`
-	SessionID string `json:"sessionId"`
-	Status    string `json:"status"`
-	Round     int    `json:"round"`
-	StartedAt int64  `json:"startedAt"`
-	EndedAt   int64  `json:"endedAt"`
-	Output    string `json:"output"`
-	JudgeJSON string `json:"judgeJson"`
-	ErrorMsg  string `json:"errorMsg"`
+	ID          string `json:"id"`
+	RunID       string `json:"runId"`
+	NodeID      string `json:"nodeId"`
+	NodeType    string `json:"nodeType"`
+	SessionID   string `json:"sessionId"`
+	Status      string `json:"status"`
+	Round       int    `json:"round"`
+	StartedAt   int64  `json:"startedAt"`
+	EndedAt     int64  `json:"endedAt"`
+	Output      string `json:"output"`
+	JudgeJSON   string `json:"judgeJson"`
+	ErrorMsg    string `json:"errorMsg"`
+	RequestJSON string `json:"requestJson"`
 }
 
 // ToJSON 对外 JSON。
@@ -278,6 +280,8 @@ func (nr *LoopNodeRun) ToJSON() jsonx.Object {
 	o.Put("judge", jsonx.ParseObject(nr.JudgeJSON))
 	o.Put("errorMsg", nr.ErrorMsg)
 	o.Put("error_msg", nr.ErrorMsg)
+	o.Put("requestJson", jsonx.ParseObject(nr.RequestJSON))
+	o.Put("request_json", jsonx.ParseObject(nr.RequestJSON))
 	return o
 }
 

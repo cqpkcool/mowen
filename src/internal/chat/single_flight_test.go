@@ -56,7 +56,8 @@ func (a *countingAgent) NewLoopSession(req *agentsvc.AgentRequest, l agentsvc.Ag
 	return nil, nil
 }
 
-func (a *countingAgent) Run(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
+// runStub 测试桩执行体（接口已移除 Run，调度层经 RunChat 调用桩方法）。
+func (a *countingAgent) runStub(req *agentsvc.AgentRequest, l agentsvc.AgentListener) *agentsvc.ChatResult {
 	wid := ""
 	if req.Worker != nil {
 		wid = req.Worker.ID

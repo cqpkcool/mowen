@@ -4,11 +4,11 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/mowen/mowen-go/src/internal/buildmessage"
 	"github.com/mowen/mowen-go/src/internal/common"
+	"github.com/mowen/mowen-go/src/internal/compression"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
-	"github.com/mowen/mowen-go/src/internal/buildmessage"
-	"github.com/mowen/mowen-go/src/internal/compression"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 	"unicode/utf8"
@@ -104,8 +104,12 @@ func (h *WorkerQueryHandler) sessionTasks(c *services.Ctx) error {
 		return nil
 	}
 	arr := jsonx.NewArray()
+	// 【发送前清理的判据】只有「无任何产出」的空壳任务才允许被自动删除，
+	// 已有 assistant 回复 / 气泡的任务必须保留其 messages（会话上下文）与 chat_log。
+	withOutput := h.owner.tasks.TaskIDsWithOutput(sid)
 	for _, t := range h.owner.tasks.ListBySession(w.ID, sid) {
 		obj := t.ToJSON()
+		obj.Put("hasOutput", withOutput[t.ID])
 		// 若该任务正被工作室评审，把评审周期状态透传给前端，任务列表可显示「审核中/修订中」而非「已完成」。
 		if h.owner.cycles != nil {
 			cycle, err := h.owner.cycles.FindByTask(t.ID)

@@ -42,7 +42,7 @@ func NewTodoWriteTool() *todoWriteTool {
 func (t *todoWriteTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	dao := ctx.ConversationDao()
 	if dao == nil || strings.TrimSpace(ctx.SessionID()) == "" {
-		return "当前上下文不支持任务清单（无会话）", nil
+		return "", fmt.Errorf("当前上下文不支持任务清单（无会话）")
 	}
 	arr := args.Arr("todos")
 	if arr == nil {
@@ -167,7 +167,7 @@ func (t *createWorkerTool) Execute(args jsonx.Object, ctx *services.ToolContext)
 	}
 	name := args.Str("name")
 	if common.IsBlank(name) {
-		return "name 不能为空，请先想好这个新worker的唯一名称", nil
+		return "", fmt.Errorf("name 不能为空，请先想好这个新worker的唯一名称")
 	}
 	w := &daosvc.Worker{}
 	w.Name = strings.TrimSpace(name)
@@ -206,9 +206,9 @@ func (t *createWorkerTool) Execute(args jsonx.Object, ctx *services.ToolContext)
 	created, err := t.workers.Create(w)
 	if err != nil {
 		if common.ErrCode(err) == common.CodeDuplicateName {
-			return "创建失败：已存在同名worker「" + strings.TrimSpace(name) + "」，请换一个唯一名称。", nil
+			return "", fmt.Errorf("创建失败：已存在同名worker「%s」，请换一个唯一名称。", strings.TrimSpace(name))
 		}
-		return "创建失败：" + err.Error(), nil
+		return "", fmt.Errorf("创建失败：%s", err)
 	}
 	return "已创建worker「" + created.Name + "」（id=" + created.ID + "，模式=" + created.Mode +
 		"）。可用 chat 接口 POST /api/ai/workers/" + created.ID + "/sessions 新建会话后让它接管任务。", nil

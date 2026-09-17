@@ -11,6 +11,8 @@ import (
 	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/dao"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
+	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 )
 
 // ----------------------------------------------------------------- fake agent
@@ -41,9 +43,11 @@ func (f *fakeAgent) fail(workerID, reason string) *fakeAgent {
 	return f
 }
 
-func (f *fakeAgent) Run(req *agentsvc.AgentRequest, _ agentsvc.AgentListener) *agentsvc.ChatResult {
+// exec 一次委派的真实行为（记录调用顺序、并发峰值、延迟），返回结果。
+// Run 与 LoopRunner 两条入口共用，保证测试语义在「内置 loop → 画布」切换后完全一致。
+func (f *fakeAgent) exec(workerID string) *agentsvc.ChatResult {
 	f.mu.Lock()
-	f.calls = append(f.calls, req.WorkerID())
+	f.calls = append(f.calls, workerID)
 	f.cur++
 	if f.cur > f.maxPar {
 		f.maxPar = f.cur
@@ -58,15 +62,39 @@ func (f *fakeAgent) Run(req *agentsvc.AgentRequest, _ agentsvc.AgentListener) *a
 	f.cur--
 	f.mu.Unlock()
 
-	if r, ok := f.byWorker[req.WorkerID()]; ok {
+	if r, ok := f.byWorker[workerID]; ok {
 		out := *r
 		return &out
 	}
-	return &agentsvc.ChatResult{Success: true, Content: "default:" + req.WorkerID()}
+	return &agentsvc.ChatResult{Success: true, Content: "default:" + workerID}
+}
+
+func (f *fakeAgent) Run(req *agentsvc.AgentRequest, _ agentsvc.AgentListener) *agentsvc.ChatResult {
+	return f.exec(req.WorkerID())
 }
 
 func (f *fakeAgent) NewLoopSession(*agentsvc.AgentRequest, agentsvc.AgentListener, string) (agentsvc.LoopSession, error) {
 	return nil, common.ErrInternal("fake agent 不支持 loop session", nil)
+}
+
+// fakeLoopRunner 把 fakeAgent 包装成画布引擎的形状（LoopRunner），
+// 供编排器在「内置 Run 已移除」后驱动成员/Manager 委派。
+type fakeLoopRunner struct{ a *fakeAgent }
+
+func (l *fakeLoopRunner) RunForWorker(workerID, task, chatSessionID string, opts loopsvc.RunOptions) (*loopdao.LoopRun, error) {
+	res := l.a.exec(workerID)
+	run := &loopdao.LoopRun{WorkerID: workerID, Task: task, TotalCalls: 1, StartedAt: 1, EndedAt: 2}
+	if !res.Success {
+		run.Status = loopdao.LoopStatusError
+		run.ErrorMsg = res.Error
+		if run.ErrorMsg == "" {
+			run.ErrorMsg = "成员执行失败"
+		}
+		return run, nil
+	}
+	run.Status = loopdao.LoopStatusDone
+	run.LastOutput = res.Content
+	return run, nil
 }
 
 // ----------------------------------------------------------------- 测试脚手架
@@ -108,6 +136,8 @@ func newHarness(t *testing.T, memberNames ...string) *harness {
 		Sessions: factory.Sessions,
 		Runs:     factory.Orchestration,
 		Agent:    agent,
+		// 内置 Run 已移除：编排必须经画布引擎委派。
+		LoopEngine: &fakeLoopRunner{a: agent},
 	})
 	return &harness{factory: factory, agent: agent, engine: engine, team: team}
 }

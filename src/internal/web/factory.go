@@ -5,6 +5,7 @@ import (
 	"time"
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
+	agentimpl "github.com/mowen/mowen-go/src/internal/agent/impl"
 	"github.com/mowen/mowen-go/src/internal/chat"
 	"github.com/mowen/mowen-go/src/internal/common"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
@@ -74,7 +75,7 @@ type Deps struct {
 	Conversations daosvc.IConversationDao
 	// Memory 记忆层（历史读写与上下文裁剪）。
 	Memory msvc.MemoryStore
-	// Agent Agent 服务，执行一次完整对话。
+	// Agent Agent 服务：暴露画布驱动的 LoopSession（内置 Run 主循环已移除）。
 	Agent agentsvc.Agent
 	// RolePresets 角色预设 DAO，可为 nil（为空时 /api/ai/role-presets 不挂载）。
 	RolePresets daosvc.IRolePresetDao
@@ -156,10 +157,15 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	workerHandler.SetTeamMembers(d.TeamMembers)
 	// 注入 agentloop 运行 DAO：任务列表给 failed 任务附带失败详情（点「失败」徽章展开）。
 	workerHandler.SetLoopRunDao(d.LoopRuns)
+	// 注入 worker 配置刷新器：使运行中 agent loop 每轮重新拉取最新 worker 配置（读穿缓存 + 保存失效），
+	// worker 保存后立即生效，无需新会话/重启。
+	if da, ok := d.Agent.(*agentimpl.DefaultAgent); ok {
+		da.SetWorkerReloader(workerHandler.WorkerByID)
+	}
 	workerHandler.Register(router)
 
 	// ConfigHandler: AI 配置相关 API（Provider 列表、模型配置 CRUD、连通性探测）
-	handler.NewConfigHandler(d.ModelConfigs).Register(router)
+	handler.NewConfigHandler(d.ModelConfigs, d.Workers).Register(router)
 	// TestRequestHandler: 调试代理（评审跑次「▶ 测试本次请求」弹窗用，服务端代发 HTTP 请求）
 	handler.NewTestRequestHandler().Register(router)
 	// BasicInfoHandler: 系统基础信息（运行参数维护）API
@@ -177,7 +183,8 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	if d.Teams != nil && d.TeamMembers != nil {
 		// 编排器：仅当派发记录 DAO 与 Agent 都就绪时装配，否则团队退化为纯 CRUD（不挂载 /chat）。
 		var orch orchestration.Orchestrator
-		if d.Orchestration != nil && d.Agent != nil {
+		// 内置 Run 主循环已移除：编排必须拿到 agentloop 引擎才能派发，否则团队退化为纯 CRUD。
+		if d.Orchestration != nil && d.Agent != nil && d.LoopEngine != nil {
 			orch = orchestration.NewEngine(orchestration.Deps{
 				Teams:    d.Teams,
 				Members:  d.TeamMembers,
@@ -185,6 +192,8 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 				Sessions: d.Sessions,
 				Runs:     d.Orchestration,
 				Agent:    d.Agent,
+				// 委派执行器：驱动成员/Manager 的 agentloop 画布（与聊天主链路同一条执行路径）。
+				LoopEngine: d.LoopEngine,
 				// 复用 WorkerHandler 的模型合并逻辑（worker 局部覆盖 + 全局默认 + 掩码清理），
 				// 避免成员委派时重复实现一套、又与之漂移。
 				ModelOf: workerHandler.MergeModelConfig,
@@ -197,7 +206,6 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	// ReviewHandler: 评审委员会 API（CRUD + 委员会监控 + 手动触发）。
 	// 评审编排层复用 WorkerHandler 的 dispatcher（生产-消费调度器）作为评审流水线的承载。
 	reviewService := reviewimpl.NewReviewService(reviewimpl.Deps{
-		Agent:      d.Agent,
 		Dispatcher: workerHandler.Dispatcher(),
 		Memory:     d.Memory,
 		Config:     d.Config,

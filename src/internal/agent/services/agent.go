@@ -9,14 +9,21 @@ import "github.com/mowen/mowen-go/src/internal/client/model"
 //
 // 不抛异常：任何失败都转成 success=false 的 *ChatResult，并通过 AgentEvent ERROR 事件告知前端。
 // 对话主链路必须始终有明确终态。
+//
+// 单一执行路径（2026-09-12 重构）：内置 Run 主循环（DefaultAgent.runAgentLoop）已彻底删除，
+// 所有对话（聊天主链路 / 团队编排 / 评审 / 手动运行）统一由 agentloop 画布引擎驱动，
+// 底层能力只通过 NewLoopSession 暴露。
+//
+// 这条约束的价值：此前「内置 loop」与「画布 loop」两套实现并存，工具注册/能力配置/运行参数等
+// 改动必须同时改两处，漏改一侧就表现为「配置没生效」（如 worker 未勾选的工具仍被全量注册）。
+// 现在只剩一条路径，改一处即全局生效。
+//
+// 配套保障：画布缺失 / 未启用 / 关闭 / 校验不通过时，引擎会自动 seeds 一份内置默认图并置为启用
+// （见 loop/services/engine.go 的 ensureRunnableGraph），因此不存在「没有画布就跑不了」的死角。
 type Agent interface {
-	// Run 执行对话，返回完整结果（绝不返回 nil）。
-	Run(req *AgentRequest, listener AgentListener) *ChatResult
-
 	// NewLoopSession 开启一次「画布可控」的 agent 运行会话，由 worker agent loop 画布引擎按节点逐步驱动。
-	// 与 Run 的区别：Run 内部自己跑完整「模型→工具→回喂」循环；LoopSession 把每步控制权交给画布引擎，
-	// 引擎通过 ModelStep（单轮模型调用）与 ToolStep（执行工具）拼出任意流程——这正是「每个 worker 按自己的
-	// 画布流程执行」的落点。Run 路径保持不变（作为画布禁用时的回退）。
+	// 引擎通过 ModelStep（单轮模型调用）与 ToolStep（执行工具）拼出任意流程——
+	// 这正是「每个 worker 按自己的画布流程执行」的落点。
 	NewLoopSession(req *AgentRequest, listener AgentListener, sessionID string) (LoopSession, error)
 }
 
@@ -38,4 +45,14 @@ type LoopSession interface {
 	SessionID() string
 	// Close 释放资源（客户端、工具上下文等）。
 	Close()
+}
+
+// NodeTaggingSession 可选能力：会话能感知「当前正在执行的画布节点」，
+// 从而把流式 delta / reasoning 帧打上 nodeType/nodeId/step 标签，供前端把模型输出归位到对应轨迹节点。
+// step 为该节点本次执行的轮次（引擎 execCount），同一节点多次执行时 step 不同 —— 前端据此按
+// 「节点ID + 执行轮数」唯一定位本次产出，避免多轮反射循环里产出错挂到别的轮次。
+// 仅 loopSessionState 实现；测试桩未实现时类型断言失败、自动跳过打标（行为不变）。
+type NodeTaggingSession interface {
+	SetCurNode(nodeID, nodeType string, step int)
+	ClearCurNode()
 }

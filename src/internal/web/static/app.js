@@ -22,6 +22,8 @@
   // 流式输出偏好：全局默认 + 每个 worker 单独偏好（均存 localStorage，后端不持久化）
   var LS_GLOBAL_STREAM = 'mowen.globalStream';
   var LS_WORKER_STREAM = 'mowen.workerStream';
+  // 统一箭头图标：与轨迹行头 .trace-caret 同款空心 chevron（默认朝右，展开旋转 90° 朝下）。
+  var CARET_SVG = '<svg class="trace-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>';
 
   /** 全局流式默认：默认开启。 */
   function getGlobalStreamPref() {
@@ -696,7 +698,9 @@
     _rtTaskId: '',     // trace modal 当前关联的任务 ID（从任务列表「明细」进入时绑定；空=整会话视角）
     _lastCopy: null,    // 最近一次「带图复制」缓存 {text, blobs:[{blob,name,mime,size}], ts}，用于 ClipboardItem.write 写图失败时 paste handler 兜底还原图片
     quickReasoningEffort: '',  // 弹窗选择：推理强度（''=不指定 / minimal / low / medium / high / maximum；maximum 在 DeepSeek 端归一化为 max）
-    quickModelId: ''           // 弹窗选择：模型 id（来自 /api/ai/config/models，始终写入当前 worker 独立 modelConfig）
+    quickModelId: '',           // 弹窗选择：模型 id（来自 /api/ai/config/models，始终写入当前 worker 独立 modelConfig）
+    _lastSubmitParams: null,    // 最近一次发送的提交参数（message/sessionId/attachments/images），异常时用于复现
+    _debugCapture: null         // 捕获到的模型异常信息（如竖线乱码、模型卸载），供调试弹窗展示
   };
   // 按 worker ID 追踪运行状态（跨 worker 切换不丢失）
   var _runningWorkerIds = {};  // { workerId: true }
@@ -710,6 +714,11 @@
 
   // 进行中的工具卡片映射（key = tool id 或 name），供 toolEnd 精确定位，避免靠 DOM 倒序猜测
   var pendingToolCards = {};
+
+  // 工具帧缓冲队列：tool_start/tool_end 到达时若 Trace 尚未绑定 live 消息（首个 live 创建前、
+  // 轮次边界 finish 之后、断线重放窗口），与 node_run 一样先入队，等 bindLive flush 轨迹节点后
+  // 再按序落位 —— 否则工具卡会孤儿化平铺在聊天顶层，而不是挂在「执行工具」节点名下。
+  var pendingToolFrames = [];
 
   // 排队消息文本集合（用于发送前快速去重；与后端 findDuplicatePending 双保险）
   var pendingTexts = new Set();
@@ -785,16 +794,12 @@
     top.appendChild(el('span', 'wx-time', countText));
     info.appendChild(top);
     var bottom = el('div', 'wx-bottom');
-    var subText = '';
-    var sp = (w.systemPrompt || '').replace(/\n/g, ' ').trim();
-    var looksLikePathOrCmd = /^[A-Z]:\\/i.test(sp) || /\b(select|cp |mkdir|cd |npm |curl |wget|java )\b/i.test(sp) || sp.indexOf('\\') >= 0 && sp.length > 60;
-    if (sp && !looksLikePathOrCmd) {
-      subText = sp.slice(0, 35) + (sp.length > 35 ? '\u2026' : '');
-    } else {
-      var roleLabel = w.role || 'assistant';
-      var modeLabel = (w.mode || 'assistant') === 'agent' ? '\u81ea\u4e3b\u6267\u884c' : '\u5bf9\u8bdd';
-      subText = '[' + modeLabel + '] ' + roleLabel;
-    }
+    // worker 列表项下方不再把 systemPrompt 当成"消息预览"展示：它易与聊天内容混淆，
+    // 且「清空会话」只清消息/任务/追踪，不会动 systemPrompt，导致用户误以为残留了消息。
+    // 改为只显示角色/模式身份标签，清空会话后该栏彻底无聊天内容。
+    var roleLabel = w.role || 'assistant';
+    var modeLabel = (w.mode || 'assistant') === 'agent' ? '\u81ea\u4e3b\u6267\u884c' : '\u5bf9\u8bdd';
+    var subText = '[' + modeLabel + '] ' + roleLabel;
     bottom.appendChild(el('span', 'wx-preview', subText));
     var dotClass = 'wx-online';
     if (w.busy) dotClass += ' busy';
@@ -1068,7 +1073,7 @@
     }
 
     // 消息构建说明 —— 点击弹出详情窗体
-    html += '<div class="ctx-build-info-row" id="ctxBuildInfoRow">▸ 消息构建说明</div>';
+    html += '<div class="ctx-build-info-row" id="ctxBuildInfoRow">' + CARET_SVG + ' 消息构建说明</div>';
 
     body.innerHTML = html;
 
@@ -1451,7 +1456,7 @@
     var aChars = (afterStats && afterStats.catChars) || afterText.length;
     bd += '<div class="ctc-summary">';
     bd += '<span class="ctc-sum-before">压缩前: <b>' + fmtVal(bChars) + '</b> 字符</span>';
-    bd += '<span class="ctc-sum-arrow">→</span>';
+    bd += '<span class="ctc-sum-arrow">' + CARET_SVG + '</span>';
     bd += '<span class="ctc-sum-after">压缩后: <b>' + fmtVal(aChars) + '</b> 字符</span>';
     if (bChars > 0) {
       var reduced = bChars - aChars;
@@ -1949,13 +1954,13 @@
         var cfg = collectConfigFields($('#workerCfgFieldsSchedule'), { schema: CONFIG_SCHEMA, base: CONFIG_VALUES, mode: 'worker' });
         Object.assign(cfg, collectConfigFields($('#workerCfgFieldsChatmode'), { schema: CONFIG_SCHEMA, base: CONFIG_VALUES, mode: 'worker' }));
         Object.assign(cfg, collectConfigFields($('#workerCfgFieldsContext'), { schema: CONFIG_SCHEMA, base: CONFIG_VALUES, mode: 'worker' }));
-        // 能力面板（工具 / 技能 / MCP）：默认开启，可手动关闭/停用。
-        // 仅当与全局默认不同才写入（worker 覆盖优先，未配置则继承全局）。
-        var wd = (S.workerDefaults || {});
+        // 能力面板（工具 / 技能 / MCP）：只按勾选项构建注册数据，必须把完整选中清单写死进
+        // worker.config（不依赖全局默认，也不只在「与全局不同」时才写）。这样运行期只读取
+        // worker 自身配置即可，避免未勾选的工具被全量注册。
         if (S_capEdit) {
-          if (!capEquals(S_capEdit.tools, wd.tools)) cfg.tools = capToCfg(S_capEdit.tools);
-          if (!capEquals(S_capEdit.skills, wd.skills)) cfg.skills = capToCfg(S_capEdit.skills);
-          if (!capEquals(S_capEdit.mcp, wd.mcp)) cfg.mcp = capToCfg(S_capEdit.mcp);
+          cfg.tools = capToSelectedCfg(S_capEdit.tools, S.catTools);
+          cfg.skills = capToSelectedCfg(S_capEdit.skills, S.catSkills);
+          cfg.mcp = capToSelectedCfg(S_capEdit.mcp, S.catMcp);
         }
         return cfg;
       })(),
@@ -2355,6 +2360,7 @@
   var _streamDropCount = 0;      // 连续断流次数（pump 意外结束或看门狗超时均累加），用于限制最大自动重连次数
   var MAX_STREAM_RETRIES = 5;    // 最大自动重连次数，超出后放弃并恢复空闲（避免网络彻底故障时无限重连）
   var _stopRequested = false;    // 用户是否已点「停止」：为 true 时禁止自动重连拉起 busy 态（防停止后重连复活）
+  var _historyReplaceAllowed = false;  // 是否允许下一个 history 帧覆盖 DOM：仅续连/刷新时置 true，正常发送时置 false
   function startTailWatchdog() {
     if (_tailWatchdogStarted) return;
     _tailWatchdogStarted = true;
@@ -2379,7 +2385,7 @@
     _streamDropCount++;
     if (_streamDropCount > MAX_STREAM_RETRIES) {
       log('warn', 'reconnect', '已达最大重连次数 (' + MAX_STREAM_RETRIES + ')，放弃重连并恢复空闲 (' + reason + ')');
-      if (S.busy) { S.pending = 0; setBusy(false); S.live = null; pendingToolCards = {}; }
+      if (S.busy) { S.pending = 0; setBusy(false); S.live = null; pendingToolCards = {}; pendingToolFrames = []; }
       return;
     }
     log('warn', 'reconnect', '第 ' + _streamDropCount + ' 次重连 (' + reason + ')');
@@ -2397,6 +2403,8 @@
   var _statusById = {};       // workerId -> { busy, running, pending, runningSessions:[] }
   var _lastDoneTs = 0;        // 内容流最近一次 done 帧时间戳（用于冷却期守卫）
   var DONE_COOLDOWN_MS = 1500; // done 帧后冷却窗：此期内状态流的 busy 推送被降级为 idle
+  var _lastStopTs = 0;        // 用户最近一次点「停止」的时间戳（防止状态流旧快照把按钮拉回停止态）
+  var STOP_COOLDOWN_MS = 3000; // 停止后冷却窗：此期内状态流的 busy 推送被降级为 idle
   var _committeePrevBusy = false; // 上一帧当前员工是否 busy（用于检测忙→闲跳变，触发委员会刷新）
   function ensureStatusStream() {
     if (_statusStream && _statusStream.readyState !== 2 /* CLOSED */) return;
@@ -2486,7 +2494,9 @@
    *  若状态流仍推送当前 worker 为 busy（轮询延迟/旧快照），则降级为 idle——
    *  因为内容流的 done 帧是即时信号（0 延迟），比 700ms 轮询更准确。 */
   function applyStatusSnapshot(snap) {
-    var inCooldown = (Date.now() - _lastDoneTs) < DONE_COOLDOWN_MS;
+    var inDoneCooldown = (Date.now() - _lastDoneTs) < DONE_COOLDOWN_MS;
+    var inStopCooldown = (Date.now() - _lastStopTs) < STOP_COOLDOWN_MS;
+    var inCooldown = inDoneCooldown || inStopCooldown;
     var workers = (snap && snap.workers) || [];
     _statusById = {};
     var liveIds = {};
@@ -2634,10 +2644,12 @@
     abortTail();
     _stopRequested = false;  // 切换会话/员工：清除停止标记
     _streamDropCount = 0;
+    _historyReplaceAllowed = false;  // 切走/清空时不允许任何历史帧覆盖 DOM
     S.busy = false;
     S.pending = 0;
     S.live = null;
     pendingToolCards = {};
+    pendingToolFrames = [];  // 切换会话/员工：缓冲的工具帧一并作废
     S._pendingSubmit = null;  // 切换会话/手动清空时丢弃暂存
     setChatEnabled(true);
   }
@@ -2661,6 +2673,9 @@
   function clearChatBody() {
     var b = $('#chatBody');
     if (b) b.innerHTML = '';
+    if (window.Trace) Trace.clear();  // 清除执行轨迹容器（与聊天内容同步）
+    pendingToolCards = {};
+    pendingToolFrames = [];  // 会话/worker 切换：缓冲的工具帧一并作废
     _msgDomIdx = 0;  // 重置消息 DOM 索引（清空后重建，ID 从 1 开始）
     ChatScroll.userLocked = false;  // 内容重建，解除锁定
   }
@@ -2684,6 +2699,11 @@
         return;
       }
       renderHistory(list || []);
+      // 全局防御：history 里同一 session 的多个轨迹块若各自带 running 节点，只保留最后一个呼吸，
+      // 避免 attachTraceRows 把旧轮次/溢出轮次的残留 running 节点分到其它消息里时同时高亮。
+      dedupeRunningTraceHighlights();
+      // 恢复本地提交消息（若 history 来自 DB 但新消息尚未落库，会出现短暂缺失）
+      maybeRestorePendingSubmit();
       // 记录本次是否返回了非空数据（供安全网判断"空白是正常还是异常"）
       S._historyHadData = (list || []).length > 0;
       // 安全网：如果 API 返回了数据但 DOM 仍为空，说明 renderMessage 可能静默失败
@@ -2698,6 +2718,35 @@
     });
   }
 
+  /**
+   * 安全网：判断「服务端下发的历史数组」是否完整覆盖了当前 DOM 中已有的用户消息。
+   * 若 DOM 中某条已渲染的用户消息在 history 里找不到对应项，说明该 history 不完整
+   * （典型：DONE 帧的 history 被按错误/过期的 sessionId 取数，或流式过程中被截断），
+   * 此时若直接 renderHistory 会 innerHTML='' 把更早的会话消息整批清掉——而 DB 里其实还在
+   * （点 worker 刷新可恢复）。本函数用于阻止这类「丢消息」重渲染。
+   * 仅比对「用户消息」：助手/工具消息是从用户消息推导出来的，只要用户消息全在，重渲染即安全。
+   */
+  function historyCoversDom(hist) {
+    var domUsers = document.querySelectorAll('#chatBody > .tmsg.user .bubble');
+    var histUsers = [];
+    (hist || []).forEach(function (m) {
+      if (m && (m.role === 'user')) histUsers.push(normalizeContent(m.content || ''));
+    });
+    for (var i = 0; i < domUsers.length; i++) {
+      var dt = normalizeContent(domUsers[i].textContent || '');
+      if (!dt) continue; // 纯图片/附件（无文本）用户消息不参与保护，避免误拦正常重渲染
+      var found = false;
+      for (var j = 0; j < histUsers.length; j++) {
+        // 双向子串匹配：容忍历史版本被归一化/截断，取较短串在较长串中查找
+        var shorter = dt.length <= histUsers[j].length ? dt : histUsers[j];
+        var longer = dt.length <= histUsers[j].length ? histUsers[j] : dt;
+        if (longer.indexOf(shorter) >= 0) { found = true; break; }
+      }
+      if (!found) return false;
+    }
+    return true;
+  }
+
   /** loadHistory 的统一安全调用（P1-2）：失败只进诊断缓冲，绝不污染控制台。
    *  ctx 仅用于标记调用点（net / render），便于按域过滤。
    *  收敛了原先 5 处重复的 loadHistory().catch(e => console.error(...)) 模式。 */
@@ -2707,6 +2756,17 @@
     });
   }
 
+  // 全局去重呼吸节点：renderHistory 重建完所有消息后，只保留 DOM 顺序最后一个 running 节点的高亮。
+  // 双保险作用：(1) 后端/录制器把旧节点置为 done 因故未生效时；(2) attachTraceRows 把旧轮次/溢出
+  // 轮次的残留 running 节点分到不同 assistant 消息时，避免多个消息里同时出现呼吸节点。
+  function dedupeRunningTraceHighlights() {
+    var nodes = document.querySelectorAll('#chatBody .trace-node-name.rf-trace-running');
+    if (!nodes || nodes.length <= 1) return;
+    for (var i = 0; i < nodes.length - 1; i++) {
+      nodes[i].classList.remove('rf-trace-running');
+    }
+  }
+
   function renderHistory(list) {
     var body = $('#chatBody');
     _renderedReviewerTasks = {};  // 历史重建：评审反馈去重状态一并重置（历史里已含这些消息）
@@ -2714,14 +2774,29 @@
     _msgDomIdx = 0;  // 历史重建：重置索引，确保 data-mid 从 1 递增
     // 离屏构建所有消息节点后一次性替换，避免 innerHTML='' + 逐条 appendChild 导致的闪烁
     var fragment = document.createDocumentFragment();
-    (list || []).forEach(function (m) { fragment.appendChild(renderMessage(m)); });
+    // 刷新渲染口径：同任务内的中间轮消息（assistant 工具调用 / tool 结果）已收进执行轨迹节点，
+    // 后端打 bundled 标记，这里跳过，避免非正文内容既挂节点下、又作为独立气泡重复出现。
+    (list || []).forEach(function (m) {
+      if (m.bundled) return;
+      // 刷新渲染按轮对齐实时：带 traceRows 且 round>1 的 assistant 前插入「第 N / M 轮」分隔，
+      // 与运行期 roundSep 同构（实时在下一轮 node_run 前下发）。round=0（历史数据）不插入，保持原单块。
+      if (m.role === 'assistant' && m.traceRows && m.round && m.round > 1) {
+        fragment.appendChild(buildRoundSep(m.round, m.roundTotal));
+      }
+      fragment.appendChild(renderMessage(m));
+    });
     body.innerHTML = '';
     body.appendChild(fragment);
     log('log', 'render', 'renderHistory: 渲染', (list || []).length, '条消息, DOM子节点数:', body.children.length);
+    // 全局去重呼吸节点：只保留最后一个 running 节点高亮，防止分块渲染后多个旧节点同时呼吸。
+    dedupeRunningTraceHighlights();
     ChatScroll.scroll(true);  // 历史加载强制到底
     // 恢复本地提交消息（若 history 来自 DB 但新消息尚未落库，会出现短暂缺失）
     maybeRestorePendingSubmit();
   }
+  // e2e 测试 seam：verify_trace.js 用它在真实浏览器里断言「刷新按轮渲染」与实时对齐。
+  // 仅暴露只读的 renderHistory 引用，无副作用；非临时钩子，保留以保证该回归可测。
+  window.__renderHistoryForTest = renderHistory;
 
   /** 在 reset→history 周期后检查：本地提交的用户消息是否被服务端 history 遗漏，若是则补回。 */
   function maybeRestorePendingSubmit() {
@@ -2786,12 +2861,34 @@
       who.appendChild(document.createTextNode(' ' + name));
     }
     wrap.appendChild(who);
+    // 历史回看：本轮执行轨迹渲染为只读折叠块，置于回复内容之前，与运行期实时轨迹同构。
+    // 优先用 chat_log 持久化轨迹行（traceRows：含节点名 name / 执行 guid / 状态 / 输出 parentId 关联）；
+    // 回退到旧 messages.trace JSON（历史数据兼容）。二者结构不同，但都重建为「节点行 + 节点下挂输出」。
+    var traceHasReasoning = false; // 轨迹行（chat_log）是否已承载本轮推理（避免正文重复渲染）
+    if (role === 'assistant' && window.Trace) {
+      var tb = null;
+      if (m.traceRows && window.Trace.buildFromRows) {
+        tb = window.Trace.buildFromRows(m.traceRows);
+        for (var ti = 0; ti < m.traceRows.length; ti++) {
+          if (m.traceRows[ti] && m.traceRows[ti].reasoning) { traceHasReasoning = true; break; }
+        }
+      } else if (m.trace && window.Trace.buildReadonly) {
+        tb = window.Trace.buildReadonly(m.trace);
+      }
+      if (tb) wrap.appendChild(tb);
+    }
     if (role === 'user' && m.kind === 'submit') {
       // submit 标签挂到气泡内 meta 行
     }
-    var body0 = normalizeContent(m.content) || (m.tool_calls && m.tool_calls.length ? '（请求调用工具）' : '');
-    // 推理过程：折叠行显示（默认纯文本，点击展开）
-    if (m.reasoning_content) {
+    // 本轮执行轨迹已承载工具调用 / 工具结果（挂在节点名下），正文不再重复渲染工具占位与工具卡片
+    var hasTrace = !!(m.traceRows || m.trace);
+    // 每一轮（含中间轮）的助手气泡保留该轮自身的最终答复文本——这与运行期实时轨迹对齐：
+    // 实时渲染中每一轮也会在其气泡里显示本轮回复，刷新只是把同样的「气泡 + 节点下产出」重建出来，
+    // 不重复进气泡的仅是工具占位 / 工具卡片（已在节点下），而非本轮的对话回复本身。
+    var body0 = normalizeContent(m.content) || ((m.tool_calls && m.tool_calls.length && !hasTrace) ? '（请求调用工具）' : '');
+    // 推理过程：折叠行显示（默认纯文本，点击展开）。若本轮执行轨迹行已带 reasoning（chat_log 持久化，
+    // 已挂在「模型思考」节点名下），则不再于正文重复渲染一行 —— 推理只出现在节点里。
+    if (m.reasoning_content && !traceHasReasoning) {
       var rtext = m.reasoning_content;
       var rpreview = rtext.length > 120 ? rtext.slice(0, 117) + '...' : rtext;
       rpreview = rpreview.replace(/\s+/g, ' ').trim();
@@ -2895,7 +2992,7 @@
         wrap.appendChild(meta);
       }
     }
-    if (m.tool_calls && m.tool_calls.length) {
+    if (m.tool_calls && m.tool_calls.length && !hasTrace) {
       appendToolCallCards(wrap, m.tool_calls);
     }
     return wrap;
@@ -2996,11 +3093,16 @@
     return card;
   }
 
-  /** 构建折叠行组件：默认显示摘要行（纯文本），hover 显示箭头，点击切换展开/收起。 */
+  /** 构建折叠行组件：极简模式 —— 左侧箭头与「执行工具」轨迹行头同款（折叠朝右 ▶ / 展开旋转 90° 朝下 ▼），
+   *  默认收起只显示摘要行，点击切换展开/收起；复制按钮 hover 显示。 */
   function buildCollapsibleInline(summaryText, fullCardEl, typeName) {
     var wrapper = el('div', 'tool-inline');
     // 摘要行
     var row = el('div', 'tool-inline-row');
+    // 展开箭头：置于行首（与轨迹行头 .trace-caret 同款样式与旋转行为）
+    var expander = el('button', 'tool-expand');
+    expander.innerHTML = CARET_SVG;
+    expander.title = '展开';
     var icon = el('span', 'tool-icon');
     icon.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 12h6"/></svg>';
     var label = el('span', 'tool-label', summaryText);
@@ -3014,13 +3116,10 @@
       var fullText = detailText ? (summaryText + '\n\n' + detailText) : summaryText;
       copyTextWithHint(fullText, copyBtn);
     });
-    var expander = el('button', 'tool-expand');
-    expander.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>';
-    expander.title = '展开';
+    row.appendChild(expander);
     row.appendChild(icon);
     row.appendChild(label);
     row.appendChild(copyBtn);
-    row.appendChild(expander);
     // 展开内容
     var panel = el('div', 'tool-panel');
     panel.style.display = 'none';
@@ -3453,6 +3552,9 @@
     clearAttachments();
 
     var payload = { message: text, sessionId: S.sessionId || '' };
+    // 保留提交参数：一旦发生竖线乱码等渲染异常，可据此复现或调试。
+    S._lastSubmitParams = JSON.parse(JSON.stringify(payload));
+    S._lastSubmitParams.submittedAt = Date.now();
     if (atts.length) {
       // 通用文件附件：文本类带 content，交给后端注入到用户正文
       payload.attachments = atts.map(function (a) {
@@ -3575,7 +3677,10 @@
     setBusy(true);
     S.pending = (S.pending || 0) + 1;
     api('POST', API + '/' + S.worker.id + '/chat', payload).then(function (data) {
-      if (data && data.history) renderHistory(data.history);
+      if (data && data.history && data.history.length) {
+        if (historyCoversDom(data.history)) renderHistory(data.history);
+        else log('warn', 'render', 'submitSync 跳过整帧重渲染：history 未覆盖 DOM 已有用户消息，防止丢消息');
+      }
       if (data && data.success === false) toast('对话未成功：' + (data.error || '未知原因'), 'err');
       if (data && data.sessionId) { S.sessionId = data.sessionId; localStorage.setItem(LS_SESSION, data.sessionId); }
       // 聊天若由 worker 的 agent loop 画布驱动，给出可跳转的运行入口。
@@ -3993,10 +4098,11 @@
     var ricon = el('span', 'tool-icon');
     ricon.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>';
     var rlabel = el('span', 'tool-label', '推理中...');
+    // 展开箭头置于行首（与「执行工具」轨迹行头同款）
     var rexpand = el('button', 'tool-expand');
-    rexpand.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>';
+    rexpand.innerHTML = CARET_SVG;
     rexpand.title = '展开';
-    rrow.appendChild(ricon); rrow.appendChild(rlabel); rrow.appendChild(rexpand);
+    rrow.appendChild(rexpand); rrow.appendChild(ricon); rrow.appendChild(rlabel);
     var rpanel = el('div', 'tool-panel');
     rpanel.style.display = 'none';
     var rcard = el('div', 'toolcard reasoning-card');
@@ -4021,8 +4127,12 @@
     wrap.appendChild(reasoningWrap);
     wrap.appendChild(bubble);
     body.appendChild(wrap);
+    // 执行轨迹：把轨迹容器挂到当前助手消息内、回复气泡之前（node_run 可能早于本调用，已在 Trace 内缓冲）
+    if (window.Trace && window.Trace.bindLive) { try { Trace.bindLive(wrap); } catch (e) {} }
+    // 轨迹节点已就位（缓冲的 node_run 已 flush）：把缓冲的工具帧落位到「执行工具」节点名下
+    flushPendingToolFrames();
     ChatScroll.scroll();  // 智能滚动：用户上翻时不强制跟手
-    return { wrap: wrap, bubble: bubble, reasoning: reasoningWrap, rtext: rtext, rlabel: rlabel, text: '', tools: {} };
+    return { wrap: wrap, bubble: bubble, reasoning: reasoningWrap, rtext: rtext, rlabel: rlabel, text: '', tools: {}, _garbageCleared: false };
   }
 
   function ensureLive() {
@@ -4051,7 +4161,16 @@
   // 是 loadHistory 已渲染数据的子集。若直接 renderHistory 会 innerHTML='' 清掉完整数据导致丢消息。
   // 因此仅当 SSE history 数据量 > 当前 DOM 子节点数时才执行替换（SSE 数据更完整才覆盖）。
   function onHistory(data) {
+    // history 帧随 reset 帧下发，reset 帧已经把「是否允许覆盖」记录到 _historyReplaceAllowed。
+    // 非续连/刷新场景（正常发送新消息后服务端产出的 reset+history）禁止覆盖 DOM，
+    // 否则会把本地已渲染的用户气泡或前一条助手回复清空。
+    var allowed = _historyReplaceAllowed;
+    _historyReplaceAllowed = false;  // 消费一次即复位
     if (data && data.history && data.history.length > 0) {
+      if (!allowed) {
+        log('log', 'render', 'onHistory 跳过（非续连/刷新场景，禁止覆盖 DOM）');
+        return;
+      }
       var body = $('#chatBody');
       // 只统计「消息级」直接子节点：.round-sep（轮次分隔）在 history 里没有对应条目，
       // 计入会让 domCount 虚高 → 权威 history 被误判为「不比 DOM 更完整」而整帧跳过 → 本轮新消息永久丢失。
@@ -4060,6 +4179,11 @@
       var domCount = document.querySelectorAll('#chatBody > .tmsg, #chatBody > .toolcard, #chatBody > .tool-inline').length;
       if (domCount > 0 && data.history.length <= domCount) {
         log('log', 'render', 'onHistory 跳过（DOM已有', domCount, '条 ≥ SSE history', data.history.length, '条，防止截断覆盖）');
+        return;
+      }
+      // 安全网：即便数量占优，也要确认不会丢消息（DONE/reset 帧的 history 可能因 session 取数错误而缺消息）
+      if (!historyCoversDom(data.history)) {
+        log('warn', 'render', 'onHistory 跳过整帧重渲染：history 未覆盖 DOM 已有用户消息，防止丢消息（点 worker 刷新可恢复）');
         return;
       }
       renderHistory(data.history);
@@ -4074,6 +4198,18 @@
   }
 
   function onDelta(data) {
+    // 模型节点（画布）的流式产出：归位到「模型思考」轨迹节点名下（中间过程），
+    // 最终答复节点则仍走气泡。后端已在 delta 帧打上 nodeType/nodeId/step 标签；
+    // step 为该节点本次执行轮次，用 nodeId#step 复合键唯一定位，多轮反射循环互不串写。
+    if (data && data.nodeType === 'model' && data.nodeId && window.Trace) {
+      var isFinal = window.Trace.isFinalAnswerMode && window.Trace.isFinalAnswerMode();
+      if (!isFinal) {
+        var mkey = data.nodeId + '#' + (data.step != null ? data.step : 0);
+        window.Trace.appendModelOutput(mkey, data.text || '');
+        return;
+      }
+      // 最终答复节点：继续下方气泡渲染逻辑
+    }
     var lv = ensureLive();
     lv.text += (data.text || '');
     lv.text = normalizeContent(lv.text);   // 流式累积中持续裁首位空白，真实内容到达后即不再触发
@@ -4088,11 +4224,46 @@
     requestCtxUsageRefresh();  // 上下文用量实时刷新（节流）
   }
 
+  // 检测模型输出是否为无意义乱码：长串重复标点/符号/空白，几乎没有字母/数字/中文。
+  // 长度 ≥20 且有意义字符（字母/数字/CJK）占比 <10% 时判定为乱码，可覆盖竖线、感叹号、
+  // 连字符、等号等后端量化模型常见的「中断残骸」。
+  function isModelGarbageText(text) {
+    var s = String(text || '');
+    if (s.length < 20) return false;
+    var meaningful = s.replace(/[^a-zA-Z0-9\u4e00-\u9fa5]/g, '').length;
+    return meaningful / s.length < 0.1;
+  }
+
   function onReasoning(data) {
     var l2 = ensureLive();
+    // 本轮已经命中过乱码并清空：后续 reasoning 增量大概率仍是乱码残骸，直接丢弃，
+    // 避免清空后下一个 chunk 又把竖线/感叹号重新填回来。
+    if (l2._garbageCleared) return;
     l2.reasoning.style.display = '';
     l2.rtext.textContent += (data.text || '');
     l2.rtext.textContent = normalizeContent(l2.rtext.textContent);  // 仅裁首位空白，保留推理过程内部格式
+    // 模型乱码检测：一旦捕获到连续无意义字符，立即保存提交参数并中断当前 reasoning 渲染，
+    // 避免用户看到满屏竖线/感叹号；同时给出可展开的错误提示与复现入口。
+    if (isModelGarbageText(l2.rtext.textContent)) {
+      l2._garbageCleared = true;
+      var captured = {
+        type: 'model_garbage',
+        time: Date.now(),
+        preview: l2.rtext.textContent.slice(0, 200),
+        submitParams: S._lastSubmitParams || null
+      };
+      S._debugCapture = captured;
+      try { localStorage.setItem('mowen.debug.capture', JSON.stringify(captured)); } catch (e) {}
+      log('warn', 'render', '检测到模型乱码，已保存提交参数:', captured.preview.slice(0, 80));
+      // 清空乱码残骸，改为异常提示
+      l2.rtext.textContent = '';
+      l2.rlabel.textContent = '推理异常（乱码）';
+      l2.reasoning.classList.add('reasoning-abnormal');
+      var tip = el('div', 'reasoning-abnormal-tip', '⚠️ 模型输出异常（无意义乱码），已保留提交参数。可点击任务项上的 🐛 调试图标复现。');
+      l2.rtext.appendChild(tip);
+      ChatScroll.scroll();
+      return;
+    }
     // 更新摘要标签
     if (l2.rlabel) {
       var preview = l2.rtext.textContent.length > 80 ? l2.rtext.textContent.slice(0, 77) + '...' : l2.rtext.textContent;
@@ -4105,6 +4276,7 @@
   // 服务端告知「正在生产中、请清空并以缓冲重建当前这一轮」：避免与已落库 history 重复
   function onReset() {
     var wasResuming = S._resuming;   // 本次是否是「刷新/切会话后的续连」
+    _historyReplaceAllowed = wasResuming; // 仅续连/刷新场景才允许后续 history 帧覆盖 DOM；正常发送时不允许。
     S._resuming = false;
     _streamDropCount = 0;           // 收到 reset 帧：重连成功且服务端确在生产，重置断流计数
     setBusy(true);                  // 复用标准 busy 入口：更新 worker 列表动画 + 启动轮询
@@ -4121,6 +4293,7 @@
     // 用户消息在 history 重建时永久丢失（表现为「清了渲染框却没渲染我发的数据」）。
     S.live = null;
     pendingToolCards = {};
+    pendingToolFrames = [];  // 重连重建：缓冲的工具帧随历史重渲染作废（结果已在轨迹节点 trace_output 里）
     // 续连且确有任务在跑：自动拉起「消息队列」面板（含内嵌正在执行），恢复脉冲动画
     if (wasResuming) {
       var psec = document.querySelector('.dock-acc-section[data-acc="pending"]');
@@ -4146,6 +4319,7 @@
 
   // 一轮结束：pending 减一；归零才解除 busy（队列中仍有排队任务则保持生成态）
   function onDone(data) {
+    if (window.Trace) Trace.finish();  // 收尾执行轨迹 banner（卡片保留为归档）
     S.pending = Math.max(0, (S.pending || 0) - 1);
     if (!S.pending) {
       setBusy(false); // 内部会清 S.reviewing
@@ -4161,6 +4335,9 @@
     var ev = data.event || '';
     if (ev === 'tool_start') { toolStart(data); return; }
     if (ev === 'tool_end') { toolEnd(data); return; }
+    // 执行轨迹（Reflection Graph Trace）：节点进入/结束 + 条件分支命中。
+    if (ev === 'node_run') { if (window.Trace) Trace.onNodeRun(data); return; }
+    if (ev === 'edge_taken') { if (window.Trace) Trace.onEdgeTaken(data); return; }
     if (ev === 'round') { roundSep(data); return; }
     if (ev === 'error') { appendError(data.message || data.text || '对话出错'); return; }
     if (ev === 'notice') { appendNotice(data, data.text || '', data.detail || ''); return; }
@@ -4397,23 +4574,57 @@
 
   function toolStart(d) {
     var body = $('#chatBody');
+    var name = d.name || 'tool';
+    var argsStr = d.args ? (typeof d.args === 'string' ? d.args : JSON.stringify(d.args)) : '';
+
+    // agent loop 实时轨迹：把工具结果折叠到「执行工具」节点名下，不再作为独立卡片平铺。
+    var nest = window.Trace && window.Trace.currentToolNest ? window.Trace.currentToolNest() : null;
+    var key = d.id || name;
+    // 画布任务但轨迹容器未就绪（首个 live 创建前 / 轮次边界 finish 之后 / 重连重放窗口）：
+    // 此时 nest 必为 null，直接落 body 会孤儿化 —— 与 node_run 同策略先缓冲，bindLive 时按序 flush。
+    // 判据用「本会话已出现过轨迹事件」(hasTraceActivity)：非画布任务永远不会有 node_run，保持 body 平铺回退。
+    if (!nest && window.Trace && window.Trace.hasTraceActivity && window.Trace.hasTraceActivity()) {
+      pendingToolFrames.push({ kind: 'tool_start', d: d });
+      if (pendingToolFrames.length > 100) pendingToolFrames.shift();  // 有界防泄漏
+      if (S.live) S.live = null;   // 与正常路径一致：工具执行后模型继续输出时另起新气泡
+      return;
+    }
     var card = el('div', 'toolcard');
     var th = el('div', 'th');
-    th.appendChild(el('span', 'tname', d.name || 'tool'));
+    th.appendChild(el('span', 'tname', name));
     th.appendChild(el('span', 'tstate', '执行中…'));
     card.appendChild(th);
     // todo_write 参数即完整 todos JSON，已在「AI自主规划列表」dock 展示，聊天区不展开刷屏（仍显示结果行）。
-    if (d.args && (d.name || '') !== 'todo_write') card.appendChild(pre('targs', typeof d.args === 'string' ? d.args : JSON.stringify(d.args)));
-    body.appendChild(card);
-    pendingToolCards[d.id || d.name] = card;
+    if (argsStr && name !== 'todo_write') card.appendChild(pre('targs', argsStr));
+
+    if (nest) {
+      var summary = buildToolSummary(name, argsStr || name);
+      var inline = buildCollapsibleInline(summary, card, name);
+      // 极简模式：工具调用默认收起，只显示一行摘要；点击行可展开查看参数/结果卡
+      nest.appendChild(inline);
+      pendingToolCards[key] = { card: card, inline: inline, inTrace: true };
+    } else {
+      body.appendChild(card);
+      pendingToolCards[key] = { card: card, inTrace: false };
+    }
     // 工具执行后模型还会继续输出：结束当前气泡，后续 delta 建新气泡
     if (S.live) S.live = null;
     ChatScroll.scroll();  // 工具开始：智能滚动
   }
 
   function toolEnd(d) {
-    var card = pendingToolCards[d.id || d.name] || null;
-    // 兜底：映射未命中（如历史卡片）时按 DOM 倒序匹配同名「执行中…」卡片
+    var key = d.id || d.name;
+    // 对应的 tool_start 还在缓冲队列里（未 flush、无卡片）：把 end 一并入队，flush 时按序配对。
+    for (var qi = 0; qi < pendingToolFrames.length; qi++) {
+      if (pendingToolFrames[qi].kind === 'tool_start' &&
+          ((pendingToolFrames[qi].d.id || pendingToolFrames[qi].d.name || 'tool') === key)) {
+        pendingToolFrames.push({ kind: 'tool_end', d: d });
+        return;
+      }
+    }
+    var pt = pendingToolCards[key] || null;
+    var card = pt ? pt.card : null;
+    // 兜底：映射未命中（如历史卡片/非 trace 场景）时按 DOM 倒序匹配同名「执行中…」卡片
     if (!card) {
       var cards = $('#chatBody').querySelectorAll('.toolcard');
       for (var i = cards.length - 1; i >= 0; i--) {
@@ -4422,12 +4633,39 @@
       }
     }
     if (!card) return;
-    delete pendingToolCards[d.id || d.name];
+    delete pendingToolCards[key];
     card.className = 'toolcard ' + (d.ok === false ? 'fail' : 'ok');
     card.querySelector('.tstate').textContent = (d.ok === false ? '失败' : '完成') + (d.ms ? ' · ' + d.ms + 'ms' : '');
     var out = d.result !== undefined ? d.result : d.output;
     card.appendChild(pre(null, out || ''));
+    // trace 内挂时：同步更新折叠行摘要，并随工具完成自动收起（节点折叠后结果一并隐藏）。
+    if (pt && pt.inline) {
+      var label = pt.inline.querySelector('.tool-label');
+      if (label) label.textContent = buildToolSummary(d.name || 'tool', out || '');
+      var panel = pt.inline.querySelector('.tool-panel');
+      var expander = pt.inline.querySelector('.tool-expand');
+      if (panel) panel.style.display = 'none';
+      if (expander) { expander.style.transform = ''; expander.title = '展开'; }
+      pt.inline.classList.remove('expanded');
+    }
     ChatScroll.scroll();  // 工具结束：智能滚动
+  }
+
+  // flushPendingToolFrames 把缓冲的工具帧按序重放：bindLive 已 flush 轨迹节点事件，
+  // 此时 currentToolNest 必能命中「执行工具」节点（running 优先，否则回退最近一次创建的），
+  // 工具卡随之挂进节点名下的 .trace-nest，与实时路径同构。任务终止仍未 flush 的帧直接丢弃
+  // （工具结果已由 trace_recorder 落库为节点 trace_output，节点展开可见，无需补卡）。
+  function flushPendingToolFrames() {
+    if (!pendingToolFrames.length) return;
+    var q = pendingToolFrames;
+    pendingToolFrames = [];
+    for (var i = 0; i < q.length; i++) {
+      try {
+        if (q[i].kind === 'tool_start') toolStart(q[i].d);
+        else toolEnd(q[i].d);
+      } catch (e) { log('warn', 'render', 'flushPendingToolFrames 异常', e); }
+    }
+    ChatScroll.scroll();
   }
 
   // Round trace 自动刷新：节流定时器句柄
@@ -4472,13 +4710,57 @@
   }
 
   function roundSep(d) {
-    if (!d.round || Number(d.round) <= 1) return;
-    var sep = el('div', 'round-sep');
-    sep.appendChild(el('span', null, '第 ' + d.round + ' / ' + (d.max || '?') + ' 轮'));
-    $('#chatBody').appendChild(sep);
+    var round = d && d.round ? Number(d.round) : 0;
+    // 第 1 轮不画分隔线，但同样要立即开本轮消息（见下方 openRoundMessage 根因说明）。
+    if (!round || round <= 1) {
+      if (round === 1) openRoundMessage();
+      return;
+    }
+    // 与上一轮的执行轨迹解绑：DONE 帧被后端 hold 到任务最终才下发，round 事件到来时
+    // Trace 仍指向旧 live wrap；若不 finish，后续 node_run 会错画进上一轮轨迹。
+    // 注意：引擎对入口节点的 node_run 先于本 round 帧下发，正常情况下 Trace 的「新一轮边界
+    // 检测」（入口节点名重出现）已先行 finish 解绑 —— 此处 finish 幂等（已解绑则保留缓冲），
+    // 仅作为 round 帧先到的兜底。
+    if (window.Trace && window.Trace.finish) Trace.finish();
     S.live = null;
+    openRoundMessage();
+    // 分隔线必须紧贴本轮消息**之前**：openRoundMessage 可能复用「先于 round 帧被文本帧创建」
+    // 的本轮消息（重连重放/乱序窗口），若把分隔线 append 到容器尾，它会落到本轮消息之后——
+    // 视觉上分隔线错位一轮（「第 2 轮」出现在第 2 轮消息后面）。故插到本轮消息元素之前。
+    var body = $('#chatBody');
+    var sep = el('div', 'round-sep');
+    sep.appendChild(el('span', null, '第 ' + round + ' / ' + (d.max || '?') + ' 轮'));
+    var liveEl = S.live && S.live.wrap && S.live.wrap.parentNode === body ? S.live.wrap : null;
+    if (liveEl) body.insertBefore(sep, liveEl);
+    else body.appendChild(sep);
     ChatScroll.scroll();  // 轮次分隔：智能滚动
     scheduleRtRefresh();   // 自动刷新右侧逐轮追踪面板
+  }
+
+  // openRoundMessage：轮次边界处立即创建本轮助手 live 消息，并把 Trace 缓冲的本轮 node_run
+  // 事件落位到新消息的轨迹里（bindLive flush + flushPendingToolFrames）。
+  //
+  // 根因（2026-09-16）：live 消息原本要等首条 reasoning/delta 才创建（newLive 由文本帧驱动），
+  // 而画布循环（模型思考→是否调用工具→执行工具→模型思考）里很多模型轮「纯工具调用、零文本输出」，
+  // 等不到任何文本帧 —— 下一轮的 node_run 便在 Trace pending 里持续堆积，最终随未来某条文本帧
+  // 一起 flush 进同一条消息。表现为：
+  //   1) 上一轮消息的「执行工具」后面多出一条带呼吸动效的「模型思考」（实为下一轮的 running 节点）；
+  //   2) 一条消息里连续出现两个「模型思考」（本轮 done 行 + 下一轮 running 行）；
+  //   3) 呼吸动效落在「上一轮消息」的行上，最新消息的行反而不呼吸。
+  // ROUND 帧每轮模型执行都会下发（loop_session.ModelStep 开头），是权威轮次边界：在此立即
+  // ensureLive()，每轮轨迹严格落进各自的消息，与刷新后的按轮渲染（assignTraceRounds）口径一致。
+  function openRoundMessage() {
+    if (!S.busy) return;  // 仅生成中的任务开新消息；DONE 后的迟到 round 帧不再造空消息
+    // 非画布任务（全程无轨迹事件）不开：保持纯文本聊天的旧行为
+    if (!(window.Trace && Trace.hasTraceActivity && Trace.hasTraceActivity())) return;
+    ensureLive();
+  }
+
+  // buildRoundSep 刷新/历史回看用的「第 N / M 轮」分隔元素（与运行期 roundSep 同构，但返回 DOM 供离屏 fragment 使用）。
+  function buildRoundSep(round, total) {
+    var sep = el('div', 'round-sep');
+    sep.appendChild(el('span', null, '第 ' + (round || '?') + ' / ' + (total || '?') + ' 轮'));
+    return sep;
   }
 
   // 系统提示气泡。data 为原始 notice 帧：noticeId 用于重连重放去重，keepLive 用于保住正在流式输出的 live 气泡落点。
@@ -4557,8 +4839,17 @@
       S.sessionId = d.sessionId;
       localStorage.setItem(LS_SESSION, d.sessionId);
     }
-    // 以服务端 history 为准重渲染，保证刷新前后一致
-    if (d && d.history && d.history.length) renderHistory(d.history);
+    // 以服务端 history 为准重渲染，保证刷新前后一致。
+    // 安全网：若 history 未覆盖 DOM 中已有的用户消息（典型为 DONE 帧按错误/过期 sessionId 取数，
+    // 或流式过程中被截断），整帧重渲染会 innerHTML='' 把更早会话消息清空——而 DB 里还在（刷新可恢复）。
+    // 此时拒绝覆盖，保留当前 DOM（流式气泡已是正确结果），避免「以前的消息被清空」。
+    if (d && d.history && d.history.length) {
+      if (historyCoversDom(d.history)) {
+        renderHistory(d.history);
+      } else {
+        log('warn', 'render', 'finishLive 跳过整帧重渲染：服务端 history 未覆盖 DOM 已有用户消息，防止丢消息（点 worker 刷新可恢复）');
+      }
+    }
     // 运行失败：把错误明确渲染到聊天区。DONE 帧的 renderHistory 会把 onError 已加的错误气泡冲掉，
     // 这里在重渲染之后重建一次，确保用户一定看得到报错原因。
     if (d && d.success === false && d.error) {
@@ -4585,20 +4876,17 @@
 
   function stopChat() {
     if (!S.worker) return;
-    // 先枚举该 worker 下所有正在运行的后台任务，决定「直接停」还是「弹窗让用户选择」
+    // 立即同步停掉「当前会话」：一次点击即生效，不依赖后端枚举返回——
+    // 此前先做 GET /running-tasks 再决定，导致几百 ms 延迟 + 多任务弹窗，
+    // 用户体感「点了没反应」而重复点击（点两次才停）。
+    // 前端 tail 立即断开 + busy 立即解除，体感即时停止；后端 cancel 异步完成。
+    doStopSession(S.sessionId, true);
+    // 后台枚举该 worker 下是否还有其他 running 任务；仅当存在「其他会话」时才弹窗让用户选择是否一并停止。
     api('GET', API + '/' + S.worker.id + '/running-tasks').then(function (list) {
       list = list || [];
-      if (list.length <= 1) {
-        // 0 个（仅前端按钮态残留）或恰好 1 个后台任务：直接停，不弹窗
-        doStopSession(list.length === 1 ? list[0].sessionId : S.sessionId, false);
-        return;
-      }
-      // 多个后台任务在跑：弹窗让用户勾选要停止哪些
-      openStopTasksModal(list);
-    }).catch(function () {
-      // 兜底：枚举接口异常时直接停当前会话
-      doStopSession(S.sessionId, false);
-    });
+      var others = list.filter(function (p) { return (p.sessionId || '') !== S.sessionId; });
+      if (others.length) openStopTasksModal(others);
+    }).catch(function () {});
   }
 
   /** 停止某个会话的后台任务并清空其排队；若为当前会话则前端立即解除 busy。silent=true 时不单独吐司。 */
@@ -4608,7 +4896,12 @@
     _stopRequested = true;   // 标记「已请求停止」：禁止自动重连拉回 busy 态（防停止后重连复活）
     _streamDropCount = MAX_STREAM_RETRIES; // 达到上限，阻止后续自动重连
     abortTail();             // 断开当前 tail：防止看门狗/重连在停止生效前重新连上 SSE 并收到 reset 帧恢复 busy
-    if (sid === S.sessionId) setBusy(false);
+    if (sid === S.sessionId) {
+      setBusy(false);
+      // 启动停止冷却期：状态流可能因轮询延迟仍推送 busy:true，避免按钮被旧快照拉回停止态，
+      // 导致用户感觉「点了停止没反应、需要再点一次」。
+      _lastStopTs = Date.now();
+    }
     api('POST', API + '/' + S.worker.id + '/stop-task', { sessionId: sid || '' })
       .then(function () { if (!silent) toast('已请求停止'); })
       .catch(fail);
@@ -4695,6 +4988,13 @@
       if (!ok) return;
       api('POST', API + '/' + S.worker.id + '/clear-context', { sessionId: S.sessionId || '' })
         .then(function () {
+          // 立即丢弃本地暂存并清空 DOM：
+          // renderHistory([]) 后会调用 maybeRestorePendingSubmit，若 S._pendingSubmit 仍在，
+          // 会把「用html模拟太阳系」这类已删除消息重新渲染出来，导致清空后仍有残留。
+          S._pendingSubmit = null;
+          S.live = null;
+          _historyReplaceAllowed = false;  // 清空后禁止历史帧覆盖，避免残留或错位
+          clearChatBody();
           // 清空会话后，若「逐轮追踪」modal 开着且绑定当前会话，立即重载（后端 round_trace 已一并删除）。
           // 任务明细视角在清空后失效（任务与追踪已删），退回整会话视角。
           if (_rtSessionId() && S._rtSessionId === S.sessionId) {
@@ -4783,8 +5083,13 @@
     });
   }
 
+  /** 图片扩展名白名单（与后端 files/raw 的 imageContentTypes 对齐）。 */
+  var IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i;
+  function isImageFile(name) { return IMAGE_EXT_RE.test(name || ''); }
+
   function openFile(path) {
     if (!S.worker) return;
+    if (isImageFile(path)) { FileModal.openImage(path); return; }
     api('GET', API + '/' + S.worker.id + '/files/read?path=' + encodeURIComponent(path)).then(function (d) {
       FileModal.open(d.path, d.content || '', d.path, true);
     }).catch(fail);
@@ -4796,6 +5101,8 @@
     keywords: new Set(['public','private','protected','static','final','abstract','class','interface','enum','extends','implements','import','package','return','if','else','for','while','do','switch','case','break','continue','new','try','catch','finally','throw','throws','this','super','void','int','long','double','float','boolean','char','byte','short','null','true','false','var','let','const','function','def','fn','fun','val','mut','struct','impl','use','mod','pub','type','in','of','as','elif','then','end','yield','async','await','from','export','default']),
 
     open: function(name, content, path, editable) {
+      // 图片文件：正文是二进制，文本读出来是乱码，直接走原始字节预览。
+      if (isImageFile(name)) { this.openImage(path || name); return; }
       var full = content || '';
       var truncated = (full.length > 60000);
       var src = truncated ? full.slice(0, 60000) + '\n\n… (内容过大，仅预览前 60000 字符）' : full;
@@ -4828,6 +5135,33 @@
       ta.readOnly = !this.state.editable;
       this.updateLineNumbers();
       $('#fmSave').style.display = this.state.editable ? '' : 'none';
+      this.switchTab('preview');
+      $('#fileModal').classList.add('active');
+    },
+
+    /** 图片预览：<img> 直连 files/raw 原始字节端点（不走文本 read，避免二进制乱码）。 */
+    openImage: function(path) {
+      var name = String(path || '').split('/').pop();
+      $('#fmName').textContent = name;
+      this.state = { name: name, path: path, dirty: false, editable: false, binary: true };
+      var preview = $('#fmBodyPreview');
+      preview.innerHTML = '';
+      var img = document.createElement('img');
+      img.className = 'fm-img-preview';
+      img.alt = name;
+      img.addEventListener('error', function () {
+        preview.innerHTML = '<div>图片加载失败或格式不支持</div>';
+        preview.classList.add('empty');
+      });
+      img.src = API + '/' + S.worker.id + '/files/raw?path=' + encodeURIComponent(path);
+      preview.appendChild(img);
+      preview.classList.remove('empty');
+      // 源码 tab 对二进制无意义：占位只读，隐藏保存按钮。
+      var ta = $('#fmTextarea');
+      ta.value = '（二进制图片文件，不支持文本查看与编辑）';
+      ta.readOnly = true;
+      this.updateLineNumbers();
+      $('#fmSave').style.display = 'none';
       this.switchTab('preview');
       $('#fileModal').classList.add('active');
     },
@@ -5065,6 +5399,14 @@
         toggleTaskStats(t.id, li, statsBtn);
       });
       btns.appendChild(statsBtn);
+      // 调试按钮：展示/复现该任务的提交参数与异常信息
+      var debugBtn = el('button', 'pdel-btn debug-btn', '\uD83D\uDC1B'); // 🐛
+      debugBtn.title = '查看下游 LLM 请求详情（提交配置 / 工具 / 消息）';
+      debugBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        openTaskDebugModal(t);
+      });
+      btns.appendChild(debugBtn);
       // 删除按钮
       var delBtn = el('button', 'pdel-btn tdel-btn', '\u00D7'); // ×
       delBtn.title = '删除该任务及其关联消息';
@@ -5126,7 +5468,316 @@
     badgeEl.classList.add('active');
   }
 
-  /** 删除单条会话任务（含关联 messages / chat_log），带确认框。 */
+  /** 打开任务调试弹窗：展示「该任务最新一次提交给下游 LLM 的完整请求」——提交配置 / 提交工具 / 提交数据(消息)。
+   *  数据来源：/run-stats 聚合的 latestModelRequest（model 节点运行时捕获，已落库 agentloop_node_runs.request_json）。 */
+  function openTaskDebugModal(t) {
+    if (!S.worker) { toast('请先选择 worker', 'warn'); return; }
+    // 满屏窗体：与画布弹窗共用 rf-modal / rf-canvas-modal 规范（见 R-14）。
+    // 调试弹窗的内容量级（配置 pill / 工具清单 / 完整消息体）远超普通弹窗，
+    // 局限式窗体（旧实现固定 720px）会让所有内容挤在窄列里反复内部滚动。
+    var overlay = el('div', 'modal rf-modal rf-canvas-modal n8n-debug-modal');
+    overlay.id = 'taskDebugModal';
+    var box = el('div', 'modal-box n8n-debug-box');
+
+    var head = el('div', 'modal-head n8n-debug-head');
+    head.appendChild(el('span', 'n8n-debug-title', '调试 · 下游 LLM 请求详情 · ' + (t.id || '').slice(0, 12)));
+
+    // 工具栏：测试（重新清空并拉取）/ 复杂（原始 JSON 视图）/ 复制（输出格式 JSON 到剪贴板）
+    var toolbar = el('div', 'n8n-debug-toolbar');
+    var testBtn = el('button', 'n8n-debug-btn', '测试');
+    testBtn.title = '重新清空弹窗并拉取最新 run-stats（只读，不删除任务数据）';
+    var complexBtn = el('button', 'n8n-debug-btn', '复杂');
+    complexBtn.title = '切换「原始 JSON」完整视图（含 _nodeRunId / _startedAt 等元字段）';
+    var copyBtn = el('button', 'n8n-debug-btn', '复制');
+    copyBtn.title = '复制输出格式 JSON 到剪贴板';
+    toolbar.appendChild(testBtn);
+    toolbar.appendChild(complexBtn);
+    toolbar.appendChild(copyBtn);
+    head.appendChild(toolbar);
+
+    var closeBtn = el('button', 'x n8n-debug-x', '×');
+    closeBtn.title = '关闭';
+    closeBtn.addEventListener('click', function () { overlay.remove(); });
+    head.appendChild(closeBtn);
+    box.appendChild(head);
+
+    var body = el('div', 'modal-body n8n-debug-body');
+    body.appendChild(el('div', 'n8n-debug-hint', '加载中…'));
+    box.appendChild(body);
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+
+    var url = API + '/' + encodeURIComponent(S.worker.id) + '/tasks/' + encodeURIComponent(t.id) + '/run-stats';
+    var currentReq = null; // 最近一次 latestModelRequest，供 复杂/复制 复用
+    var rawMode = false;   // 复杂视图开关
+
+    // 根据 currentReq 重绘正文（rawMode 时直接输出完整原始 JSON）
+    function paint() {
+      body.innerHTML = '';
+      if (!currentReq) {
+        body.appendChild(el('div', 'n8n-debug-empty', '该任务暂无下游 LLM 请求记录。'));
+        return;
+      }
+      if (rawMode) {
+        var pre = el('pre', 'n8n-debug-pre n8n-debug-raw');
+        pre.textContent = JSON.stringify(currentReq, null, 2);
+        body.appendChild(pre);
+      } else {
+        try {
+          renderLLMRequestDebug(body, currentReq);
+        } catch (e) {
+          // 渲染异常与「加载失败」区分开，避免把前端 bug 伪装成接口问题。
+          log('err', 'ui', 'taskDebug render failed:', String((e && e.message) || e));
+          body.innerHTML = '';
+          body.appendChild(el('div', 'n8n-debug-empty', '渲染失败：' + esc(String((e && e.message) || e))));
+        }
+      }
+    }
+
+    // 拉取并渲染最新 run-stats（测试按钮复用：清空弹窗 → 重新请求）
+    function loadDebug() {
+      body.innerHTML = '';
+      body.appendChild(el('div', 'n8n-debug-hint', '加载中…'));
+      api('GET', url).then(function (j) {
+        if (!overlay.isConnected) return; // 用户已关闭
+        if (!j) { currentReq = null; paint(); return; }
+        var req = j.latestModelRequest;
+        if (!req || !req.model) {
+          currentReq = null;
+          var st = (j.summary && j.summary.status) || '';
+          body.innerHTML = '';
+          body.appendChild(el('div', 'n8n-debug-empty',
+            '该任务暂无下游 LLM 请求记录（状态：' + (st || '未知') + '）。\n' +
+            '可能尚未运行、未走到模型节点，或运行审计已清理。可改用「运行统计」查看步骤轨迹。'));
+          return;
+        }
+        currentReq = req;
+        paint();
+      }).catch(function (e) {
+        if (!overlay.isConnected) return;
+        currentReq = null;
+        body.innerHTML = '';
+        body.appendChild(el('div', 'n8n-debug-empty', '加载失败：' + esc(String((e && e.message) || e))));
+      });
+    }
+
+    // 测试：重新清空并拉取最新 run-stats（只读重拉，不删除任何任务数据）
+    testBtn.addEventListener('click', function () { loadDebug(); });
+
+    // 复杂：切换原始 JSON 完整视图（含 _nodeRunId / _startedAt 等元字段）
+    complexBtn.addEventListener('click', function () {
+      rawMode = !rawMode;
+      complexBtn.classList.toggle('active', rawMode);
+      complexBtn.textContent = rawMode ? '简洁' : '复杂';
+      paint();
+    });
+
+    // 复制：把输出格式 JSON 写入剪贴板（复用全局 copyTextWithHint，含 execCommand 降级 + 气泡提示）
+    copyBtn.addEventListener('click', function () {
+      if (!currentReq) { toast('暂无可复制的数据', 'warn'); return; }
+      copyTextWithHint(JSON.stringify(currentReq, null, 2), copyBtn);
+    });
+
+    loadDebug();
+  }
+
+  /**
+   * 可折叠区块：默认收缩；点击标题展开/收起。返回 {el, body, set}。
+   * 注意：本文件另有一个旧版 collapsibleSection(title, content, expanded)（供 renderRoundCard 用），
+   * 二者同名会被后者覆盖（函数声明提升，后者胜出），故此处必须用独立名字 —— 见 docs/reflection-graph-canvas-design.md R-11。
+   */
+  function dbgCollapsibleSection(title, subtitle, bodyEl, opts) {
+    opts = opts || {};
+    var wrap = el('div', 'n8n-debug-sec n8n-debug-sec-collapsible');
+    if (opts.child) wrap.classList.add('n8n-debug-sec-child');
+    var head = el('div', 'n8n-debug-sec-title n8n-debug-sec-head');
+    var chevron = el('span', 'n8n-debug-chevron');
+    chevron.innerHTML = CARET_SVG;
+    head.appendChild(chevron);
+    head.appendChild(el('span', 'n8n-debug-sec-bar'));
+    var labelWrap = el('span', 'n8n-debug-sec-label-wrap');
+    labelWrap.appendChild(el('span', 'n8n-debug-sec-label', title));
+    if (subtitle) labelWrap.appendChild(el('span', 'n8n-debug-sec-subtitle', subtitle));
+    head.appendChild(labelWrap);
+    var body = el('div', 'n8n-debug-sec-body');
+    if (bodyEl) body.appendChild(bodyEl);
+    wrap.appendChild(head);
+    wrap.appendChild(body);
+    var expanded = false;
+    function set(on) {
+      expanded = on;
+      body.style.display = on ? '' : 'none';
+      chevron.style.transform = on ? 'rotate(90deg)' : '';
+      head.classList.toggle('expanded', on);
+    }
+    head.addEventListener('click', function () { set(!expanded); });
+    set(!!opts.defaultOpen); // 必须显式初始化：否则 body 保持默认可见，并非「默认收缩」
+    return { el: wrap, body: body, set: set };
+  }
+
+  /** 渲染下游 LLM 请求详情（n8n 深色风格）：提交配置 + 提交工具 + 提交数据/消息。默认全部折叠。 */
+  function renderLLMRequestDebug(body, req) {
+    // 元信息：捕获自哪个节点运行、何时提交
+    if (req._nodeRunId || req._startedAt) {
+      var meta = el('div', 'n8n-debug-meta');
+      if (req._nodeRunId) meta.appendChild(el('span', 'n8n-debug-chip n8n-chip-purple', '节点运行 ' + String(req._nodeRunId).slice(0, 10)));
+      if (req._startedAt) meta.appendChild(el('span', 'n8n-debug-chip', '提交于 ' + fmtTime(req._startedAt)));
+      body.appendChild(meta);
+    }
+
+    function cfgPill(label, val, kind) {
+      var c = el('div', 'n8n-debug-pill' + (kind ? ' n8n-pill-' + kind : ''));
+      c.appendChild(el('span', 'n8n-debug-pill-k', label));
+      c.appendChild(el('span', 'n8n-debug-pill-v', (val == null || val === '') ? '—' : String(val)));
+      return c;
+    }
+
+    // 1) 提交配置
+    var cfgGrid = el('div', 'n8n-debug-grid');
+    cfgGrid.appendChild(cfgPill('模型', req.model, 'accent'));
+    cfgGrid.appendChild(cfgPill('温度', req.temperature));
+    cfgGrid.appendChild(cfgPill('最大Token', req.max_tokens));
+    cfgGrid.appendChild(cfgPill('流式', req.stream === true ? '开启' : (req.stream === false ? '关闭' : req.stream)));
+    if (req.thinking) cfgGrid.appendChild(cfgPill('思考', typeof req.thinking === 'object' ? 'enabled' : req.thinking));
+    if (req.reasoning_effort) cfgGrid.appendChild(cfgPill('推理强度', req.reasoning_effort, 'green'));
+    if (req.tool_choice) cfgGrid.appendChild(cfgPill('工具选择', req.tool_choice));
+    var toolCount = (req.tools && req.tools.length) || 0;
+    cfgGrid.appendChild(cfgPill('工具数', toolCount + ' 个', toolCount > 0 ? 'accent' : ''));
+    var shown = { model: 1, temperature: 1, max_tokens: 1, stream: 1, thinking: 1, reasoning_effort: 1, tool_choice: 1, tools: 1, messages: 1, stream_options: 1, _nodeRunId: 1, _startedAt: 1 };
+    Object.keys(req).forEach(function (k) {
+      if (shown[k]) return;
+      cfgGrid.appendChild(cfgPill(k, typeof req[k] === 'object' ? JSON.stringify(req[k]) : req[k]));
+    });
+    body.appendChild(dbgCollapsibleSection('提交配置', '来源：配置层', cfgGrid).el);
+
+    // 2) 提交工具
+    var toolWrap = el('div', 'n8n-debug-tools');
+    if (toolCount > 0) {
+      (req.tools || []).forEach(function (tdef) {
+        var fn = (tdef && tdef.function) || {};
+        var name = fn.name || (tdef && tdef.name) || '(未命名)';
+        var desc = fn.description || '';
+        if (desc.length > 140) desc = desc.slice(0, 140) + '…';
+        var tp = el('div', 'n8n-debug-tool');
+        tp.appendChild(el('span', 'n8n-debug-tool-name', name));
+        if (desc) tp.appendChild(el('span', 'n8n-debug-tool-desc', desc));
+        toolWrap.appendChild(tp);
+      });
+    } else {
+      toolWrap.appendChild(el('div', 'n8n-debug-empty', '（无工具 / 纯对话请求）'));
+    }
+    body.appendChild(dbgCollapsibleSection('提交工具', '(' + toolCount + ' 个)', toolWrap).el);
+
+    // 3) 提交消息 / 数据
+    var msgWrap = el('div', 'n8n-debug-msgs');
+    var msgs = req.messages || [];
+    if (msgs.length === 0) {
+      msgWrap.appendChild(el('div', 'n8n-debug-empty', '（无消息）'));
+    } else {
+      msgs.forEach(function (m, i) { msgWrap.appendChild(renderDebugMessage(m, i)); });
+    }
+    body.appendChild(dbgCollapsibleSection('提交数据 · 消息', '(' + msgs.length + ' 条)', msgWrap).el);
+  }
+
+  /** 渲染单条提交消息：默认可折叠收缩；工具调用作为子项也默认可折叠收缩。 */
+  function renderDebugMessage(m, idx) {
+    var role = m.role || 'unknown';
+    var card = el('div', 'n8n-debug-msg n8n-msg-' + role);
+    var head = el('div', 'n8n-debug-msg-head n8n-debug-msg-head-collapsible');
+    var chevron = el('span', 'n8n-debug-chevron');
+    chevron.innerHTML = CARET_SVG;
+    head.appendChild(chevron);
+    head.appendChild(el('span', 'n8n-debug-msg-idx', '#' + (idx + 1)));
+    head.appendChild(el('span', 'n8n-debug-role n8n-role-' + role, role));
+    if (role === 'assistant' && m.tool_calls && m.tool_calls.length) {
+      head.appendChild(el('span', 'n8n-debug-sub', '含工具调用 ×' + m.tool_calls.length));
+    } else if (role === 'tool') {
+      head.appendChild(el('span', 'n8n-debug-sub', '工具结果' + (m.tool_call_id ? ' · ' + m.tool_call_id : '')));
+    } else if (role === 'system') {
+      head.appendChild(el('span', 'n8n-debug-sub', '系统提示'));
+    }
+    card.appendChild(head);
+
+    var content = el('div', 'n8n-debug-msg-body');
+    if (role === 'assistant' && m.tool_calls && m.tool_calls.length) {
+      m.tool_calls.forEach(function (tc, ti) {
+        content.appendChild(renderDebugToolCall(tc, ti, true));
+      });
+      if (m.content) {
+        var at = el('div', 'n8n-debug-text');
+        at.textContent = m.content;
+        content.appendChild(at);
+      }
+    } else {
+      var c = m.content;
+      if (typeof c === 'string') {
+        var tx = el('div', 'n8n-debug-text');
+        tx.textContent = c;
+        content.appendChild(tx);
+      } else if (c && Array.isArray(c)) {
+        c.forEach(function (part) {
+          if (!part) return;
+          if (part.type === 'text') {
+            var pt = el('div', 'n8n-debug-text');
+            pt.textContent = part.text;
+            content.appendChild(pt);
+          } else if (part.type === 'image_url' || part.type === 'image') {
+            content.appendChild(el('div', 'n8n-debug-sub', '[图片内容 ' + part.type + ']'));
+          } else {
+            content.appendChild(el('div', 'n8n-debug-sub', '[非文本块 ' + (part.type || '?') + ']'));
+          }
+        });
+      } else if (c != null) {
+        var pre2 = el('pre', 'n8n-debug-pre');
+        pre2.textContent = JSON.stringify(c, null, 2);
+        content.appendChild(pre2);
+      } else {
+        content.appendChild(el('div', 'n8n-debug-sub', '（空内容）'));
+      }
+    }
+    card.appendChild(content);
+
+    var expanded = false;
+    content.style.display = 'none';
+    head.addEventListener('click', function () {
+      expanded = !expanded;
+      content.style.display = expanded ? '' : 'none';
+      chevron.style.transform = expanded ? 'rotate(90deg)' : '';
+      head.classList.toggle('expanded', expanded);
+    });
+    return card;
+  }
+
+  /** 渲染单条工具调用：默认折叠，点击函数名展开参数。 */
+  function renderDebugToolCall(tc, idx, collapsed) {
+    var fn = tc.function || {};
+    var wrap = el('div', 'n8n-debug-tc');
+    var head = el('div', 'n8n-debug-tc-head');
+    var chevron = el('span', 'n8n-debug-chevron');
+    chevron.innerHTML = CARET_SVG;
+    head.appendChild(chevron);
+    head.appendChild(el('span', 'n8n-debug-tc-name', fn.name || ''));
+    wrap.appendChild(head);
+
+    var args = fn.arguments;
+    if (typeof args === 'string') { try { args = JSON.parse(args); } catch (e) {} }
+    var pre = el('pre', 'n8n-debug-pre');
+    pre.textContent = (typeof args === 'string') ? args : JSON.stringify(args, null, 2);
+    var body = el('div', 'n8n-debug-tc-body');
+    body.appendChild(pre);
+    wrap.appendChild(body);
+
+    var expanded = !collapsed;
+    body.style.display = collapsed ? 'none' : '';
+    chevron.style.transform = collapsed ? '' : 'rotate(90deg)';
+    head.addEventListener('click', function () {
+      expanded = !expanded;
+      body.style.display = expanded ? '' : 'none';
+      chevron.style.transform = expanded ? 'rotate(90deg)' : '';
+      head.classList.toggle('expanded', expanded);
+    });
+    return wrap;
+  }
   function deleteSessionTask(t) {
     if (!t.id || !S.worker) return;
     confirmDialog('删除任务「' + (t.userText || t.id).slice(0, 30) + '」？\n将同时删除该任务的关联消息记录。').then(function (ok) {
@@ -5152,10 +5803,21 @@
       .catch(function () { if (!silent) toast('删除失败', 'err'); });
   }
 
-  /** 发送前：删除当前会话所有非运行中任务（与 tdel-btn 删除逻辑一致）。 */
+  /**
+   * 发送前：只删除本会话的「空壳任务」——非运行中 **且** 无任何产出（无 assistant 回复、无气泡）。
+   *
+   * ⚠️ 历史缺陷：旧实现删除「所有非运行中任务」，而后端删除任务会级联删 messages + chat_log
+   * （task_store.go::DeleteByID），等于每发一条新消息就把上一轮的会话上下文与聊天气泡清空。
+   * 现在只清「空壳」（排队未执行 / 启动即失败、什么都没留下的任务），有真实产出的任务一律保留。
+   * hasOutput 由后端下发（GET /session-tasks 与 SSE 任务列表，TaskStore.TaskIDsWithOutput）；
+   * 字段缺失/旧数据时保守视为「有产出」，宁可不删，避免误删历史。
+   */
   function deleteNonRunningSessionTasks() {
     if (!S.worker || !S.sessionId) return Promise.resolve();
-    var tasks = (S.sessionTasks || []).filter(function (t) { return t.id && t.status !== 'running'; });
+    var tasks = (S.sessionTasks || []).filter(function (t) {
+      if (!t.id || t.status === 'running') return false;
+      return t.hasOutput === false;
+    });
     if (!tasks.length) return Promise.resolve();
     return Promise.all(tasks.map(function (t) { return deleteSessionTaskById(t.id, true); }));
   }
@@ -5337,7 +5999,7 @@
   }
 
   // ============================================================ Timeline 逐轮追踪
-  var TL_ARROW = '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>';
+  var TL_ARROW = CARET_SVG;
 
   // -----------------------------------------------------------------
   // 通用 timeline 节点构造器（被 renderRoundTraces 复用）。
@@ -5442,12 +6104,63 @@
     return {};
   }
 
+  // 把可能带转义换行符的原始文本，尽可能格式化成可读形式。
+  // 优先当 JSON 美化；不是 JSON 则把 \n / \t 还原为真实空白。
+  function formatRawText(s) {
+    if (s == null) return '';
+    var str = String(s).trim();
+    if (!str) return '';
+    // 外层是 JSON 字符串（含引号）时先解一次
+    if (str.length > 1 && str.charAt(0) === '"' && str.charAt(str.length - 1) === '"') {
+      try { str = JSON.parse(str); } catch (e) {}
+    }
+    // 尝试当对象/数组 JSON 美化
+    try {
+      var p = JSON.parse(str);
+      if (p && typeof p === 'object') return JSON.stringify(p, null, 2);
+    } catch (e) {}
+    // 还原字面量换行/制表符
+    return str.replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\r/g, '\r').replace(/\\"/g, '"');
+  }
+
+  // 判断文本是否适合单行展示
+  function isSingleLineFormatted(s) {
+    if (!s) return true;
+    var str = String(s).trim();
+    if (str.indexOf('\n') !== -1) return false;
+    if (str.indexOf('\\n') !== -1) return false;
+    return str.length < 80;
+  }
+
+  // 可折叠分区：head 点击切换 body 显隐。
+  // content 必须是单个 DOM 元素（可用 DocumentFragment 包多个）。
+  function collapsibleSection(title, content, expanded) {
+    var wrap = el('div', 'rt-section');
+    var head = el('div', 'rt-section-head');
+    var indicator = el('span', 'rt-section-indicator', expanded ? '\u25bc' : '\u25b6');
+    var titleSpan = el('span', 'rt-section-title', title);
+    head.appendChild(indicator);
+    head.appendChild(titleSpan);
+    var secBody = el('div', 'rt-section-body');
+    secBody.appendChild(content);
+    if (!expanded) secBody.style.display = 'none';
+    head.addEventListener('click', function () {
+      var isOpen = secBody.style.display !== 'none';
+      secBody.style.display = isOpen ? 'none' : 'block';
+      indicator.textContent = isOpen ? '\u25b6' : '\u25bc';
+    });
+    wrap.appendChild(head);
+    wrap.appendChild(secBody);
+    return wrap;
+  }
+
   // 单轮卡片：返回可折叠 timeline 节点（与 #traceTimeline 共用样式系统）
   //   head: 第 N 轮 + 元信息 chips
-  //   body: 提交配置 + 提交消息(来源标注) + 模型返回 + 重复对比
+  //   body: 提交配置 + 注册提交的工具 + 提交消息(来源标注) + 模型返回 + 重复对比
   function renderRoundCard(rt) {
     var rtMsgs = rtArray(rt.submittedMessages);
     var rtCfg = rtObject(rt.submittedConfig);
+    var rtTools = rtArray(rt.submittedTools);
     var rtTokens = rtObject(rt.returnedTokens);
     var rtToolCalls = rtArray(rt.returnedToolCalls);
     var rtToolsExec = rtArray(rt.toolsExecuted);
@@ -5471,7 +6184,6 @@
     // 提交配置
     var cfgKeys = Object.keys(rtCfg);
     if (cfgKeys.length) {
-      body.appendChild(el('div', 'rt-sub', '提交配置（来源：配置层）'));
       var cfgWrap = el('div', 'rt-cfg');
       cfgKeys.sort().forEach(function (k) {
         var kv = el('span', 'rt-cfg-kv');
@@ -5479,19 +6191,76 @@
         kv.appendChild(el('span', 'rt-cfg-v', String(rtCfg[k])));
         cfgWrap.appendChild(kv);
       });
-      body.appendChild(cfgWrap);
+      body.appendChild(collapsibleSection('提交配置（来源：配置层）', cfgWrap, true));
+    }
+
+    // 注册提交的工具（tool definitions）
+    if (rtTools.length) {
+      var toolsWrap = el('div', 'rt-tools');
+      rtTools.forEach(function (t, ti) {
+        var def = t && (t.function || t);
+        var tname = (def && def.name) || (t && t.name) || '(未命名)';
+        var tdescRaw = (def && def.description) || '';
+        var tdesc = formatRawText(tdescRaw);
+        var params = (def && def.parameters) || (t && t.parameters) || null;
+        var props = params && typeof params.properties === 'object' ? Object.keys(params.properties) : [];
+        var required = params && Array.isArray(params.required) ? params.required : [];
+        var hasParams = props.length > 0;
+        var row = el('div', 'rt-tool');
+        var head = el('div', 'rt-tool-head');
+        head.appendChild(el('span', 'rt-tool-name', (ti + 1) + '. ' + tname));
+        if (tdesc) {
+          var desc = document.createElement('span');
+          desc.className = 'rt-tool-desc';
+          // 单行直接展示；多行折叠为摘要，点击展开
+          if (isSingleLineFormatted(tdesc)) {
+            desc.textContent = tdesc.length > 80 ? tdesc.slice(0, 80) + '\u2026' : tdesc;
+          } else {
+            var firstLine = tdesc.split('\n')[0].trim();
+            desc.textContent = (firstLine.length > 70 ? firstLine.slice(0, 70) + '\u2026' : firstLine) + ' \u00b7 \u5c55\u5f00';
+            desc.style.cursor = 'pointer';
+            desc.title = '\u70b9\u51fb\u5c55\u5f00\u5b8c\u6574\u63cf\u8ff0';
+            var descDetail = el('div', 'rt-tool-desc-detail');
+            var descPre = el('pre', 'rt-tool-desc-pre');
+            descPre.textContent = tdesc;
+            descDetail.appendChild(descPre);
+            row.appendChild(descDetail);
+            desc.addEventListener('click', function (e) {
+              e.stopPropagation();
+              descDetail.classList.toggle('active');
+            });
+          }
+          head.appendChild(desc);
+        }
+        var meta = el('span', 'rt-tool-meta');
+        meta.textContent = '参数 ' + props.length + ' / 必填 ' + required.length;
+        head.appendChild(meta);
+        row.appendChild(head);
+        if (hasParams) {
+          var detail = el('div', 'rt-tool-detail');
+          var detailInner = el('pre', 'rt-tool-params');
+          detailInner.textContent = JSON.stringify(params, null, 2);
+          detail.appendChild(detailInner);
+          row.appendChild(detail);
+          head.style.cursor = 'pointer';
+          head.title = '点击展开/收起参数 schema';
+          head.addEventListener('click', function () { detail.classList.toggle('active'); });
+        }
+        toolsWrap.appendChild(row);
+      });
+      body.appendChild(collapsibleSection('注册提交的工具（' + rtTools.length + ' 个）', toolsWrap, true));
     }
 
     // 提交消息（来源标注）
     var srcCount = {};
     rtMsgs.forEach(function (m) { var s = m && m.source ? m.source : 'other'; srcCount[s] = (srcCount[s] || 0) + 1; });
-    body.appendChild(el('div', 'rt-sub', '提交消息（' + rtMsgs.length + ' 条）'));
+    var msgsFrag = document.createDocumentFragment();
     if (Object.keys(srcCount).length) {
       var statWrap = el('div', 'rt-src-stat');
       Object.keys(srcCount).sort().forEach(function (s) {
         statWrap.appendChild(el('span', 'rt-src rt-src-' + srcClass(s), s + ' × ' + srcCount[s]));
       });
-      body.appendChild(statWrap);
+      msgsFrag.appendChild(statWrap);
     }
     var subWrap = el('div', 'rt-msgs');
     rtMsgs.forEach(function (m, mi) {
@@ -5504,46 +6273,66 @@
       row.appendChild(c);
       subWrap.appendChild(row);
     });
-    body.appendChild(subWrap);
+    msgsFrag.appendChild(subWrap);
+    body.appendChild(collapsibleSection('提交消息（' + rtMsgs.length + ' 条）', msgsFrag, true));
 
     // 模型返回
-    body.appendChild(el('div', 'rt-sub', '模型返回'));
+    var respFrag = document.createDocumentFragment();
     if (rt.returnedContent) {
       var contentBox = el('div', 'rt-returned');
       contentBox.textContent = rt.returnedContent;
-      body.appendChild(contentBox);
+      respFrag.appendChild(contentBox);
     }
     if (rt.returnedReasoning) {
-      body.appendChild(el('div', 'rt-sub sub2', '推理 (reasoning)'));
+      respFrag.appendChild(el('div', 'rt-sub sub2', '推理 (reasoning)'));
       var rb = el('div', 'rt-returned reasoning');
       rb.textContent = rt.returnedReasoning;
-      body.appendChild(rb);
+      respFrag.appendChild(rb);
     }
     if (rtToolCalls.length) {
-      body.appendChild(el('div', 'rt-sub sub2', '请求的工具调用（' + rtToolCalls.length + '）'));
+      respFrag.appendChild(el('div', 'rt-sub sub2', '请求的工具调用（' + rtToolCalls.length + '）'));
       var tcWrap = el('div', 'rt-toolcalls');
       rtToolCalls.forEach(function (tc) {
         var tcr = el('div', 'rt-toolcall');
-        tcr.appendChild(el('span', 'rt-tc-name', (tc && tc.name) || '(未知)'));
-        var ta = el('div', 'rt-tc-args');
-        ta.textContent = (tc && tc.arguments) || '';
+        var tname = (tc && tc.name) || '(未知)';
+        var targsRaw = (tc && tc.arguments) || '';
+        var targs = formatRawText(targsRaw);
+        var isSingle = isSingleLineFormatted(targs);
+        var head = el('div', 'rt-tc-head');
+        head.appendChild(el('span', 'rt-tc-name', tname));
+        if (!isSingle) {
+          var expand = el('span', 'rt-tc-toggle', '\u5c55\u5f00');
+          head.appendChild(expand);
+        }
+        tcr.appendChild(head);
+        var ta = el('pre', 'rt-tc-args' + (isSingle ? ' inline' : ''));
+        ta.textContent = targs;
         tcr.appendChild(ta);
+        if (!isSingle) {
+          head.style.cursor = 'pointer';
+          head.title = '点击展开/收起参数';
+          head.addEventListener('click', function () {
+            var active = ta.classList.toggle('expanded');
+            expand.textContent = active ? '\u6536\u8d77' : '\u5c55\u5f00';
+          });
+        }
         tcWrap.appendChild(tcr);
       });
-      body.appendChild(tcWrap);
+      respFrag.appendChild(tcWrap);
     }
     if (rtToolsExec.length) {
-      body.appendChild(el('div', 'rt-sub sub2', '本轮已执行工具：' + rtToolsExec.join('、')));
+      respFrag.appendChild(el('div', 'rt-sub sub2', '本轮已执行工具：' + rtToolsExec.join('、')));
     }
     if (rtTokens.prompt || rtTokens.completion || rtTokens.total) {
-      body.appendChild(el('div', 'rt-sub sub2', 'Token：prompt=' + (rtTokens.prompt || 0) +
+      respFrag.appendChild(el('div', 'rt-sub sub2', 'Token：prompt=' + (rtTokens.prompt || 0) +
         ' completion=' + (rtTokens.completion || 0) + ' total=' + (rtTokens.total || 0)));
     }
+    body.appendChild(collapsibleSection('模型返回', respFrag, true));
 
     // 重复对比
     if (rt.loopDetected) {
-      body.appendChild(el('div', 'rt-sub loop', '⚠ 文本空转：本轮与上轮 content 逐字对比'));
-      body.appendChild(renderContentDiff(rt.loopPrevContent || '', rt.loopCurContent || ''));
+      var diffWrap = renderContentDiff(rt.loopPrevContent || '', rt.loopCurContent || '');
+      body.appendChild(collapsibleSection('⚠ 文本空转：本轮与上轮 content 逐字对比', diffWrap, true));
     }
 
     var colorKey = rt.loopDetected ? 'round-loop' : 'round';
@@ -6016,6 +6805,11 @@
     $('#createOk').addEventListener('click', saveWorker);
     $('#createCancel').addEventListener('click', function () { $('#modalWorker').hidden = true; hideRolePresetDropdown(); });
     $('#workerClose').addEventListener('click', function () { $('#modalWorker').hidden = true; hideRolePresetDropdown(); });
+    // 一键继承全局：清空本 worker 全部运行参数 / 能力覆盖（运行参数输入框回落全局默认，能力回落全局默认）。
+    $('#btnWorkerResetGlobal').addEventListener('click', function () {
+      resetWorkerToGlobal();
+      toast('已重置为继承全局默认（保存后生效）', 'ok');
+    });
     // 工作目录选择器
     $('#btnPickWorkingDir').addEventListener('click', function () {
       DirPicker.open($('#fWorkingDir').value.trim(), function (path) { setWorkingDir(path); });
@@ -6327,6 +7121,10 @@
       S.quickReasoningEffort = '';
       S.liveModels = [];        // 当前 worker 远端 /v1/models 返回的实时模型列表 [{id, owned_by, provider, baseUrl}]
       S.liveModelsKey = '';     // 缓存键：provider + '|' + baseUrl
+      S.liveModelsLoading = false;     // 探活进行中（子菜单显示「正在获取…」而非基础表兜底）
+      S.liveModelsUnreachable = false; // 下游不可达（探活失败）：子菜单显示空，不回退基础表
+      S._liveModelsPromise = null;     // 进行中的探活 promise（子菜单打开时用于完成后重渲染）
+      S._qmLiveCfg = null;             // 最近一次探活的 {provider, baseUrl}
       renderRowTexts();
 
       /**
@@ -6336,26 +7134,38 @@
        * Qwen3.6-35B-A3B-8bit / Qwen3.8-27B 等 7 个 Qwen 系列）。
        *
        * 用 POST /api/ai/config/probe：body 只传 {provider, baseUrl}（不传 apiKey，
-       * 让后端用 DB 里 global_default_model 的真 apiKey 调用远端，避免前端持有/传输密钥）。
+       * 让后端用该 worker 落库的 model_config（含独立 apiKey）调用远端，避免前端持有/传输密钥）。
        *
-       * 缓存：相同 provider+baseUrl 60s 内复用；切换 worker / 改 baseUrl 后重新拉。
+       * 缓存：相同 workerId+provider+baseUrl 60s 内复用；切换 worker / 改 baseUrl 后重新拉。
        */
       function loadLiveModels(cfg) {
         if (!cfg || !cfg.baseUrl) {
           S.liveModels = [];
           S.liveModelsKey = '';
+          S.liveModelsLoading = false;
+          S.liveModelsUnreachable = false;
           return Promise.resolve([]);
         }
-        var key = (cfg.provider || '') + '|' + cfg.baseUrl;
+        var key = (cfg.workerId || '') + '|' + (cfg.provider || '') + '|' + cfg.baseUrl;
         var now = Date.now();
         if (key === S.liveModelsKey && S.liveModels && S.liveModels._ts && (now - S.liveModels._ts) < 60000) {
           return Promise.resolve(S.liveModels);
         }
-        return api('POST', '/api/ai/config/probe', { provider: cfg.provider, baseUrl: cfg.baseUrl })
+        S.liveModelsLoading = true;
+        var p = api('POST', '/api/ai/config/probe', { workerId: cfg.workerId, provider: cfg.provider, baseUrl: cfg.baseUrl })
           .then(function (d) {
+            S.liveModelsLoading = false;
             var data = (d && d.data) ? d.data : d;
+            if (!data || !data.ok) {
+              // 下游不可达：显示空，不缓存（下次打开重试），也不回退基础表预置列表
+              S.liveModels = [];
+              S.liveModelsKey = '';
+              S.liveModelsUnreachable = true;
+              return [];
+            }
+            S.liveModelsUnreachable = false;
             var list = [];
-            if (data && data.ok && data.models) {
+            if (data.models) {
               // OpenAI standard: {object:'list', data:[{id, owned_by, ...}]}
               var arr = data.models;
               if (arr && arr.data && Array.isArray(arr.data)) arr = arr.data;
@@ -6375,21 +7185,26 @@
             }
             list._ts = now;
             list._key = key;
-            list._error = (data && !data.ok && data.error) ? data.error : '';
             S.liveModels = list;
             S.liveModelsKey = key;
             return list;
           })
           .catch(function (e) {
-            // 失败：返回空列表 + 缓存键置空，buildModelOptions 会 fallback 到 modelConfigs
+            // 探活异常（网络失败/接口报错）＝下游不可达：显示空，不缓存（下次打开重试），不回退基础表
+            S.liveModelsLoading = false;
             S.liveModels = [];
             S.liveModelsKey = '';
+            S.liveModelsUnreachable = true;
             return [];
           });
+        S._liveModelsPromise = p;
+        return p;
       }
 
       function buildModelOptions() {
-        // 优先 liveModels（远端实时），fallback modelConfigs（基础表预置）
+        // 下游不可达（探活失败）：显示空，绝不回退 modelConfigs（基础表预置列表会误导用户以为模型可用）
+        if (S.liveModelsUnreachable) return [];
+        // 优先 liveModels（远端实时），仅「无可探活端点（无 baseUrl）」才 fallback modelConfigs
         var live = S.liveModels || [];
         if (live.length) {
           return live.map(function (m) {
@@ -6416,17 +7231,38 @@
         rowEl.classList.add('qm-open');
         var html = '';
         if (key === 'model') {
-          var opts = buildModelOptions();
-          if (!opts.length) {
-            html = '<div class="qm-sub-empty">暂无模型（请去「更多 → 模型配置值表」添加）</div>';
-          } else {
-            opts.forEach(function (o) {
-              var sel = o.id === S.quickModelId;
-              html += '<div class="qm-sub-opt' + (sel ? ' selected' : '') + '" data-qm-sub-value="' + escHtml(o.id) + '">' +
-                '<span class="qm-sub-name">' + escHtml(o.label) + '</span>' +
-                '<span class="qm-sub-sub">' + escHtml(o.sub) + '</span>' +
-                '</div>';
+          if (S.liveModelsLoading) {
+            // 探活进行中：显示加载态，完成后若子菜单仍开着则原地重渲染
+            html = '<div class="qm-sub-empty">正在获取模型列表…</div>';
+            var pLive = S._liveModelsPromise;
+            if (pLive) pLive.then(function () {
+              if (!sub.hidden && sub.dataset.key === 'model') openSubmenu(rowEl);
             });
+          } else {
+            // 无缓存（首次/已过期）且已知探活端点：现场补一次探活，完成后原地重渲染
+            if (!S.liveModelsKey && !S.liveModelsUnreachable && S._qmLiveCfg && S._qmLiveCfg.baseUrl) {
+              var p2 = loadLiveModels(S._qmLiveCfg);
+              if (p2) p2.then(function () {
+                if (!sub.hidden && sub.dataset.key === 'model') openSubmenu(rowEl);
+              });
+              if (S.liveModelsLoading) html = '<div class="qm-sub-empty">正在获取模型列表…</div>';
+            }
+            if (!html) {
+              var opts = buildModelOptions();
+              if (!opts.length) {
+                html = '<div class="qm-sub-empty">' + (S.liveModelsUnreachable
+                  ? '下游模型不可达，暂无可用模型'
+                  : '暂无模型（请去「更多 → 模型配置值表」添加）') + '</div>';
+              } else {
+                opts.forEach(function (o) {
+                  var sel = o.id === S.quickModelId;
+                  html += '<div class="qm-sub-opt' + (sel ? ' selected' : '') + '" data-qm-sub-value="' + escHtml(o.id) + '">' +
+                    '<span class="qm-sub-name">' + escHtml(o.label) + '</span>' +
+                    '<span class="qm-sub-sub">' + escHtml(o.sub) + '</span>' +
+                    '</div>';
+                });
+              }
+            }
           }
         } else if (key === 'reasoning') {
           QM_REASONING_OPTS.forEach(function (o) {
@@ -6621,7 +7457,8 @@
             : (typeof cfg.reasoning_effort !== 'undefined' ? cfg.reasoning_effort : '');
           S.quickReasoningEffort = re || '';
           // 实时拉当前 worker 端点的模型列表
-          return loadLiveModels({ provider: cfg.provider, baseUrl: cfg.baseUrl }).then(function (live) {
+          S._qmLiveCfg = { provider: cfg.provider, baseUrl: cfg.baseUrl, workerId: S.worker && S.worker.id };
+          return loadLiveModels({ provider: cfg.provider, baseUrl: cfg.baseUrl, workerId: S.worker && S.worker.id }).then(function (live) {
             if (!cfg.model) return;
             // 优先按 liveModels 命中：相同 baseUrl 下找同名 model
             var match = null;
@@ -7436,7 +8273,9 @@
       groupRow.setAttribute('data-g', g);
       var header = el('div', 'cap-group-head');
       var collapsed = collapsedSet.has(g);
-      var arrow = el('span', 'cap-group-arrow', collapsed ? '▸' : '▾');
+      var arrow = el('span', 'cap-group-arrow');
+      arrow.innerHTML = CARET_SVG;
+      arrow.style.transform = collapsed ? '' : 'rotate(90deg)';
       header.appendChild(arrow);
       header.appendChild(el('span', 'cap-group-name', capGroupLabel(g)));
       header.appendChild(el('span', 'cap-group-count', String(gItems.length)));
@@ -7457,11 +8296,11 @@
         if (nowCollapsed) {
           body.classList.remove('cap-group-body-collapsed');
           collapsedSet.delete(g);
-          arrow.textContent = '▾';
+          arrow.style.transform = 'rotate(90deg)';
         } else {
           body.classList.add('cap-group-body-collapsed');
           collapsedSet.add(g);
-          arrow.textContent = '▸';
+          arrow.style.transform = '';
         }
         syncCapExpandAllBtn();
       });
@@ -7507,7 +8346,7 @@
           if (expand) b.classList.remove('cap-group-body-collapsed');
           else b.classList.add('cap-group-body-collapsed');
         });
-        list.querySelectorAll('.cap-group-arrow').forEach(function (a) { a.textContent = expand ? '▾' : '▸'; });
+        list.querySelectorAll('.cap-group-arrow').forEach(function (a) { a.style.transform = expand ? 'rotate(90deg)' : ''; });
         var set = capCollapsedGroups[currentCapTab];
         if (!set) set = capCollapsedGroups[currentCapTab] = new Set();
         if (expand) {
@@ -7677,6 +8516,14 @@
     if (key === 'description') return '测试命令';
 
     if (/^(query|search|keyword|q)$/i.test(key)) return 'test query';
+
+    // grep 能力自检：默认在工作区根目录下搜所有文件，确保用户只要改关键字就能查到东西。
+    if (t === 'grep') {
+      if (/^(pattern|regex|regexp)$/i.test(key)) return 'TODO';
+      if (key === 'path') return '.';
+      if (/^(glob|include|exclude|mask|filter)$/i.test(key)) return '*';
+      if (key === 'head_limit') return 20;
+    }
     if (/^(pattern|regex|regexp)$/i.test(key)) return 'TODO|FIXME';
     if (/^(glob|include|exclude|mask|filter)$/i.test(key)) return '**/*.go';
     if (key === 'url') return 'https://example.com';
@@ -8252,6 +9099,8 @@
     $('#mtFTimeoutMs').value = (m.timeoutMs > 0) ? Math.round(m.timeoutMs / 1000) : 120;
     $('#mtFConnMs').value = (m.connectTimeoutMs > 0) ? Math.round(m.connectTimeoutMs / 1000) : 8;
     $('#mtFRetries').value = m.maxRetries != null ? m.maxRetries : 1;
+    $('#mtFRetryCap').value = m.maxRetryAttemptsCap != null ? m.maxRetryAttemptsCap : 5;
+    $('#mtFRetryBackoffMs').value = m.retryBackoffMs != null ? m.retryBackoffMs : 3000;
     $('#mtFThinking').checked = !!m.thinking;
     $('#mtFVision').checked = !!m.imageUrlEnabled;
     $('#mtFReasoning').value = m.reasoningEffort || '';
@@ -8276,6 +9125,8 @@
     $('#mtFTimeoutMs').value = (r.timeoutMs > 0) ? Math.round(r.timeoutMs / 1000) : 120;
     $('#mtFConnMs').value = (r.connectTimeoutMs > 0) ? Math.round(r.connectTimeoutMs / 1000) : 8;
     $('#mtFRetries').value = r.maxRetries != null ? r.maxRetries : 1;
+    $('#mtFRetryCap').value = r.maxRetryAttemptsCap != null ? r.maxRetryAttemptsCap : 5;
+    $('#mtFRetryBackoffMs').value = r.retryBackoffMs != null ? r.retryBackoffMs : 3000;
     $('#mtFThinking').checked = !!r.thinking;
     $('#mtFVision').checked = !!r.imageUrlEnabled;
     $('#mtFReasoning').value = r.reasoningEffort || '';
@@ -8303,6 +9154,8 @@
       timeoutMs: secondsToMs($('#mtFTimeoutMs').value) || undefined,
       connectTimeoutMs: secondsToMs($('#mtFConnMs').value) || undefined,
       maxRetries: Number($('#mtFRetries').value),
+      maxRetryAttemptsCap: Number($('#mtFRetryCap').value),
+      retryBackoffMs: Number($('#mtFRetryBackoffMs').value),
       thinking: $('#mtFThinking').checked,
       imageUrlEnabled: $('#mtFVision').checked,
       reasoningEffort: $('#mtFReasoning').value
@@ -8412,16 +9265,31 @@
     });
   }
 
-  /** 从容器收集字段值：mode='worker' 时仅返回与全局默认不同的覆盖项（未改则空对象）。 */
+  /** 两个配置值是否相等（按类型归一化比较）。 */
+  function valsEqual(a, b, type) {
+    if (type === 'bool') return !!a === !!b;
+    return String(a) === String(b);
+  }
+
+  /** 从容器收集字段值。
+   * mode='worker'：仅返回与全局默认（base）不同的覆盖项，未改的键不写入 —— 使 worker.config 最小、
+   * 「已覆盖」标注有意义，且契合「新增 worker 用全局配置初始化、只记录真正个性化的差异」的语义。
+   * mode='global'：整体返回（全局配置本就是全量）。 */
   function collectConfigFields(container, opts) {
     var schema = opts.schema || [], base = opts.base || {}, mode = opts.mode || 'global';
     var out = {};
     schema.forEach(function (f) {
       var inp = document.getElementById(cfgInputId(f.name));
       if (!inp) return;
-      if (f.type === 'select' || f.type === 'enum') out[f.name] = inp.value;
-      else if (f.type === 'bool') out[f.name] = inp.checked;
-      else out[f.name] = Number(inp.value);
+      var val;
+      if (f.type === 'select' || f.type === 'enum') val = inp.value;
+      else if (f.type === 'bool') val = inp.checked;
+      else val = Number(inp.value);
+      if (mode === 'worker') {
+        var b = (base[f.name] === undefined || base[f.name] === null) ? f.def : base[f.name];
+        if (valsEqual(val, b, f.type)) return;
+      }
+      out[f.name] = val;
     });
     return out;
   }
@@ -8547,8 +9415,9 @@
   }
   function capDefault(c) {
     c = (c && typeof c === 'object') ? c : {};
+    var selected = Array.isArray(c.selected) ? c.selected : null;
     var disabled = Array.isArray(c.disabled) ? c.disabled : [];
-    return { enabled: c.enabled !== false, disabled: disabled.slice() };
+    return { enabled: c.enabled !== false, selected: selected, disabled: disabled.slice() };
   }
 
   function saveGlobalConfig() {
@@ -8563,9 +9432,9 @@
       userMemory: $('#gUserMemory').value,
       clientConfig: $('#gClientConfig').value,
       nonEmployeeInfo: $('#gNonEmployeeInfo').value,
-      tools: { enabled: $('#gToolsEnabled').checked, disabled: Object.keys(gCap.tools.disabled || {}).filter(function (k) { return gCap.tools.disabled[k]; }) },
-      skills: { enabled: $('#gSkillsEnabled').checked, disabled: Object.keys(gCap.skills.disabled || {}).filter(function (k) { return gCap.skills.disabled[k]; }) },
-      mcp: { enabled: $('#gMcpEnabled').checked, disabled: Object.keys(gCap.mcp.disabled || {}).filter(function (k) { return gCap.mcp.disabled[k]; }) }
+      tools: capToSelectedCfg(gCap.tools, S.catTools),
+      skills: capToSelectedCfg(gCap.skills, S.catSkills),
+      mcp: capToSelectedCfg(gCap.mcp, S.catMcp)
     };
     api('PUT', '/api/ai/config', body).then(function () {
       // 同时保存全局模型配置
@@ -8599,6 +9468,28 @@
     renderConfigFields($('#workerCfgFieldsChatmode'), { schema: CONFIG_SCHEMA, values: merged, base: CONFIG_VALUES, mode: 'worker', filterGroup: '对话模式' });
     renderConfigFields($('#workerCfgFieldsContext'), { schema: CONFIG_SCHEMA, values: merged, base: CONFIG_VALUES, mode: 'worker', filterGroup: '上下文与工具' });
     renderConfigFields($('#workerCfgFieldsGuard'), { schema: CONFIG_SCHEMA, values: merged, base: CONFIG_VALUES, mode: 'worker', filterGroup: '护栏与安全' });
+  }
+
+  /** 一键继承全局：把本 worker 的全部运行参数输入框回落到全局默认值，能力覆盖回落全局默认。
+   * 仅影响前端编辑态，保存后 worker.config 才会真正只携带差异项（collectConfigFields 仅回写差异）。 */
+  function resetWorkerToGlobal() {
+    ['workerCfgFieldsSchedule', 'workerCfgFieldsChatmode', 'workerCfgFieldsContext', 'workerCfgFieldsGuard'].forEach(function (id) {
+      CONFIG_SCHEMA.forEach(function (f) {
+        var inp = document.getElementById(cfgInputId(f.name));
+        if (!inp) return;
+        var gv = (CONFIG_VALUES[f.name] !== undefined && CONFIG_VALUES[f.name] !== null) ? CONFIG_VALUES[f.name] : f.def;
+        if (f.type === 'bool') inp.checked = !!gv;
+        else inp.value = gv;
+      });
+    });
+    // 能力：回落全局默认（全部启用、无停用项）。
+    var wd = normalizeWorkerDefaults(S.workerDefaults);
+    S_capEdit = { tools: capDefault(wd.tools), skills: capDefault(wd.skills), mcp: capDefault(wd.mcp) };
+    ['tools', 'skills', 'mcp'].forEach(function (key) {
+      var cb = $('#cap_' + key + '_enabled');
+      if (cb) cb.checked = S_capEdit[key].enabled;
+    });
+    renderCapLists();
   }
 
   // ============================================================ 能力面板（工具 / 技能 / MCP）
@@ -8661,9 +9552,12 @@
   /** 从 worker.config 解析某能力的开关状态（worker 未配置时回落全局默认）。 */
   function capFromCfg(cfg, key, global) {
     var s = (cfg && cfg[key]) ? cfg[key] : (global || {});
+    // 白名单 selected（显式勾选的工具名）；存在即生效，空数组表示「未选中任何项」。
+    // 旧黑名单 disabled（未勾选的工具名映射）仍兼容：无 selected 时按 disabled 反推勾选态。
+    var selected = Array.isArray(s.selected) ? s.selected : null;
     var disabled = {};
     (Array.isArray(s.disabled) ? s.disabled : []).forEach(function (n) { disabled[n] = true; });
-    return { enabled: s.enabled !== false, disabled: disabled };
+    return { enabled: s.enabled !== false, selected: selected, disabled: disabled };
   }
 
   /** 打开弹窗时初始化编辑态：回填主开关 + 渲染列表。worker 未配置能力时以全局默认为基座。 */
@@ -8697,12 +9591,26 @@
     var row = el('label', 'cap-item');
     var cb = document.createElement('input');
     cb.type = 'checkbox';
-    cb.checked = state.enabled && !state.disabled[it.name];
+    // 白名单语义：勾选态 = 主开关开 且（selected 存在则「在 selected 中」/ 否则「不在 disabled 映射中」）。
+    var checked = state.enabled && (Array.isArray(state.selected)
+      ? state.selected.indexOf(it.name) !== -1
+      : !state.disabled[it.name]);
+    cb.checked = checked;
     cb.disabled = !state.enabled;
     cb.setAttribute('data-name', it.name);
     cb.addEventListener('change', function () {
-      if (this.checked) delete state.disabled[it.name];
-      else state.disabled[it.name] = true;
+      if (Array.isArray(state.selected)) {
+        // 白名单：勾选=加入 selected；取消=从 selected 移除。
+        if (this.checked) {
+          if (state.selected.indexOf(it.name) === -1) state.selected.push(it.name);
+        } else {
+          state.selected = state.selected.filter(function (n) { return n !== it.name; });
+        }
+      } else {
+        // 兼容旧黑名单：勾选=移出 disabled；取消=加入 disabled。
+        if (this.checked) delete state.disabled[it.name];
+        else state.disabled[it.name] = true;
+      }
     });
     row.appendChild(cb);
     var txt = el('div', 'cap-item-txt');
@@ -8789,13 +9697,20 @@
 
     order.forEach(function (g) {
       var gItems = groups[g];
-      var enabledCount = gItems.filter(function (it) { return state.enabled && !state.disabled[it.name]; }).length;
+      var isChecked = function (it) {
+        return state.enabled && (Array.isArray(state.selected)
+          ? state.selected.indexOf(it.name) !== -1
+          : !state.disabled[it.name]);
+      };
+      var enabledCount = gItems.filter(isChecked).length;
       var groupRow = el('div', 'cap-group');
       groupRow.setAttribute('data-g', g);
       var header = el('div', 'cap-group-head');
       if (!state.enabled) header.classList.add('cap-group-off');
       var expanded = c._expandedGroups.has(g);
-      var arrow = el('span', 'cap-group-arrow', expanded ? '▾' : '▸');
+      var arrow = el('span', 'cap-group-arrow');
+      arrow.innerHTML = CARET_SVG;
+      arrow.style.transform = expanded ? 'rotate(90deg)' : '';
       header.appendChild(arrow);
       var gLabel = GROUP_LABELS[g] || g;
       header.appendChild(el('span', 'cap-group-name', gLabel));
@@ -8806,8 +9721,8 @@
       gItems.forEach(function (it) { body.appendChild(buildCapItem(it, state, 'tools')); });
       header.addEventListener('click', function () {
         var collapsed = body.classList.contains('cap-group-body-collapsed');
-        if (collapsed) { body.classList.remove('cap-group-body-collapsed'); c._expandedGroups.add(g); arrow.textContent = '▾'; }
-        else { body.classList.add('cap-group-body-collapsed'); c._expandedGroups.delete(g); arrow.textContent = '▸'; }
+        if (collapsed) { body.classList.remove('cap-group-body-collapsed'); c._expandedGroups.add(g); arrow.style.transform = 'rotate(90deg)'; }
+        else { body.classList.add('cap-group-body-collapsed'); c._expandedGroups.delete(g); arrow.style.transform = ''; }
         syncExpandAllBtn(c);
       });
       groupRow.appendChild(body);
@@ -8849,7 +9764,7 @@
           else b.classList.add('cap-group-body-collapsed');
         });
         c.querySelectorAll('.cap-group-arrow').forEach(function (a) {
-          a.textContent = expand ? '▾' : '▸';
+          a.style.transform = expand ? 'rotate(90deg)' : '';
         });
         // 同步容器记忆集合
         if (c._expandedGroups) {
@@ -8880,24 +9795,34 @@
   }
 
   /** 把编辑态序列化为保存用的结构。 */
-  function capToCfg(state) {
-    var disabled = [];
-    Object.keys(state.disabled).forEach(function (n) { if (state.disabled[n]) disabled.push(n); });
-    return { enabled: !!state.enabled, disabled: disabled };
+  // 把编辑态转换为可下发的白名单能力配置 { enabled, selected:[勾选的工具名] }。
+  // selected 为「仅这些工具被注册」的显式清单——运行期只按 selected 构建注册数据。
+  //   - state.selected 存在（白名单路径）：直接采用。
+  //   - state.selected 为 null（旧黑名单路径）：由「全部 - disabled 映射」反推勾选项。
+  function capToSelectedCfg(state, items) {
+    var sel = [];
+    if (state && state.enabled) {
+      if (Array.isArray(state.selected)) {
+        sel = state.selected.slice();
+      } else {
+        (items || []).forEach(function (it) { if (!state.disabled[it.name]) sel.push(it.name); });
+      }
+    }
+    return { enabled: !!(state && state.enabled), selected: sel };
   }
 
-  /** 比较两个能力开关状态是否一致（enabled + disabled 集合）。
-   *  disabled 既可能是数组（如 S.workerDefaults），也可能是对象映射（如 S_capEdit 编辑态），两者都兼容。 */
+  /** 比较两个能力开关状态是否一致（enabled + selected 集合；兼容旧 disabled 映射）。 */
   function capEquals(a, b) {
     if (!a || !b) return false;
     if (!!a.enabled !== !!b.enabled) return false;
-    function disArr(x) {
+    function selArr(x) {
+      if (Array.isArray(x.selected)) return x.selected.slice().sort();
       var d = x && x.disabled;
       if (Array.isArray(d)) return d.slice().sort();
       if (d && typeof d === 'object') return Object.keys(d).filter(function (k) { return d[k]; }).sort();
       return [];
     }
-    var da = disArr(a), db = disArr(b);
+    var da = selArr(a), db = selArr(b);
     if (da.length !== db.length) return false;
     for (var i = 0; i < da.length; i++) if (da[i] !== db[i]) return false;
     return true;
@@ -9612,7 +10537,11 @@
     var s = _rvCapEdit || {
       tools: { enabled: true, disabled: {} }, skills: { enabled: true, disabled: {} }, mcp: { enabled: true, disabled: {} }
     };
-    return JSON.stringify({ tools: capToCfg(s.tools), skills: capToCfg(s.skills), mcp: capToCfg(s.mcp) });
+    return JSON.stringify({
+      tools: capToSelectedCfg(s.tools, S.catTools),
+      skills: capToSelectedCfg(s.skills, S.catSkills),
+      mcp: capToSelectedCfg(s.mcp, S.catMcp)
+    });
   }
 
   // ---------------------------------------------------------- 评审员逐轮明细弹窗（委员卡片「审批记录」点击触发）
@@ -9698,7 +10627,7 @@
       html += '<div class="rt-cfg">' +
         '<span class="rt-cfg-kv"><span class="rt-cfg-k">请求端点 URL</span>' +
         '<span class="rt-cfg-v mono">' + esc(run.requestUrl) + '</span></span>' +
-        '<button type="button" class="rt-cfg-btn" data-act="tr-open" title="复用本跑次记录的请求体 + 可改参数 + 重提交到服务端">▶ 测试本次请求</button>' +
+        '<button type="button" class="rt-cfg-btn" data-act="tr-open" title="复用本跑次记录的请求体 + 可改参数 + 重提交到服务端">' + CARET_SVG + ' 测试本次请求</button>' +
         '</div>';
     }
     var cfgKeys = ['provider', 'model', 'baseUrl', 'temperature', 'maxTokens', 'thinking', 'reasoningEffort', 'imageUrlEnabled', 'timeoutMs', 'connectTimeoutMs', 'maxRetries'];
@@ -10147,7 +11076,7 @@
       html += '<div class="rh-item" data-idx="' + i + '">';
       // —— 轮次头（可点击折叠）——
       html += '<div class="rh-round-head" title="点击折叠/展开">';
-      html += '<span class="rh-chevron"></span>';
+      html += '<span class="rh-chevron">' + CARET_SVG + '</span>';
       html += '<span class="rh-round-no">第 ' + (rounds.length - i) + ' 轮</span>';
       if (r.createdAt) html += '<span class="rh-round-time">' + esc(fmtTime(r.createdAt)) + '</span>';
       html += '</div>';
@@ -10411,6 +11340,12 @@
       bindLeftResizer();
       bindRightResizer();
       // bindExecPickerTrigger 已移除（实现者换绑 picker 已删除）
+      // 执行轨迹「新一轮边界」回调（与后端 assignTraceRounds 同规则，由 Trace 在入口节点名
+      // 重出现时触发）：作废当前 live 消息，使新一轮推理/正文落进新气泡；
+      // 「第 N / M 轮」分隔由随后到达的 round 帧补发（roundSep）。
+      if (window.Trace && window.Trace.setRoundBoundary) {
+        window.Trace.setRoundBoundary(function () { S.live = null; });
+      }
       setChatEnabled(false);
       renderChatHeader();
       boot(false);
@@ -10614,7 +11549,11 @@
       renderMessage: renderMessage,
       copyMessageWithImages: copyMessageWithImages,
       uploadFiles: uploadFiles,
-      getS: function () { return S; }
+      getS: function () { return S; },
+      roundSep: roundSep,
+      toolStart: toolStart,
+      toolEnd: toolEnd,
+      flushPendingToolFrames: flushPendingToolFrames
     };
   }
 

@@ -52,7 +52,8 @@
   function alModeLabel(m) { return m === 'closed' ? '关闭' : '严格'; }
   function alNodeLabel(t) {
     return t === 'start' ? '开始' : t === 'model' ? '模型' : t === 'tools' ? '工具' :
-      t === 'judge' ? '判定' : t === 'branch' ? '分支' : t === 'validate' ? '闸门' : t === 'end' ? '结束' : t;
+      t === 'judge' ? '判定' : t === 'branch' ? '分支' : t === 'validate' ? '闸门' :
+      t === 'e2e' ? 'E2E测试' : t === 'end' ? '结束' : t;
   }
   // 各节点类型的详细功能描述（渲染进节点编辑弹窗，帮助用户理解每个节点在 loop 中的职责）。
   var NODE_DESCRIPTIONS = {
@@ -62,6 +63,7 @@
     judge: '判定节点。对上一步产出做质量评判，产出 pass/fail、分数 score 与问题清单 issues；本身不调用主模型、只做评估。其结论供 branch 节点按 judge 结果路由（如通过→end，不通过→model 回环）。',
     branch: '分支节点。自身不执行计算，仅按 branch_cond_json 的规则选择一条出边：规则按类型支持 judge(pass/fail)、score(分数线)、output(包含某串)、always；命中按顺序取首条，否则走 default 或首条边。',
     validate: '校验闸门。等价于 judge + 通过/不通过语义，供 branch 路由；用于「通过则继续、不通过则拦截回环重做」的场景，比 judge 更强调二值判定。',
+    e2e: 'E2E 浏览器自动化测试节点。对上一步产出（代码/页面）进行端到端测试评估，产出 pass/fail 判定与问题清单。其结论供 branch 节点按 e2e 结果路由（如通过→end，失败→model 回环修复）。支持在「能力」Tab 单独配置本节点可见的工具 / 技能 / MCP；默认已勾选浏览器自动化、文件读写、终端命令等 E2E 必备工具。',
     end: '循环出口。把上一节点（通常是模型或工具）的输出作为最终答案并停止 loop 执行。每个画布至少需要一个 end 节点作为终止点。'
   };
   function nodeDesc(t) { return NODE_DESCRIPTIONS[t] || ''; }
@@ -110,6 +112,13 @@
       inject: '回灌上游数据：同 judge，读取上一节点的 lastOutput 作为被校验对象。',
       produce: '产出：同 judge，写入 lastJudge / NodeRun.JudgeJSON，并把 lastOutput 透传；其 pass 结果供 branch 的 judge/fail 规则路由。',
       request: '组织请求：与 judge 完全一致——独立 eval 会话 + ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用，判定阶段统一使用 worker 模型，节点不再单独配置审查模型。'
+    },
+    e2e: {
+      func: 'E2EExecutor.Execute(ctx) → runEval(ctx)：在独立 eval 会话上跑单次浏览器自动化 E2E 评估，产出 pass/fail、score、issues。',
+      code: 'src/internal/loop/nodes/e2e.go → E2EExecutor.Execute / e2ePrompt',
+      inject: '回灌上游数据：读取上一节点写到 lastOutput 的产出文本（代码/页面/测试计划），作为被评估对象。',
+      produce: '产出：解析模型返回的判定词得到 Judgment{pass,score,issues}，应用 PassScore 阈值，写入 lastJudge 与 NodeRun.JudgeJSON；并把 lastOutput 透传供下游 branch 按 e2e 规则路由。',
+      request: '组织请求：新建 eval LoopSession（eval-{runId}-{nodeId}），注入本节点在「角色」Tab 覆写的系统提示词/工作模式，以及在「能力」Tab 勾选的工具 / 技能 / MCP 白名单，向该会话 ModelStep(e2ePrompt(lastOutput)) 发起一次评估 LLM 调用。能力配置默认仅暴露浏览器自动化、文件读写、终端命令等 E2E 必备工具。'
     },
     end: {
       func: 'EndExecutor.Execute(ctx)：循环出口节点。把上一节点（通常是 model 或 tools）的输出作为最终答案并停止 loop。',
@@ -177,7 +186,15 @@
     return html;
   }
   // 调色板节点顺序（多出 judge/branch/validate）。
-  var AL_PALETTE = ['start', 'model', 'tools', 'judge', 'branch', 'validate', 'end'];
+  var AL_PALETTE = ['start', 'model', 'tools', 'judge', 'branch', 'validate', 'e2e', 'end'];
+
+  // E2E 测试节点默认启用的工具白名单（与后端 loop/dao/templates.go E2EDefaultToolNames 保持一致）。
+  // 不在名单中的内置工具默认对 E2E 节点不可见；技能 / MCP 默认继承 worker 勾选，节点级可再调整。
+  // 脚本化验证循环下，浏览器由外部 runner 统一驱动，模型只写 spec + 修复产出文件，故不含任何 browser_*。
+  var AL_E2E_DEFAULT_TOOLS = [
+    'read_file', 'write_file', 'list_dir', 'create_files', 'search_replace',
+    'run_terminal_cmd'
+  ];
 
   // 工具分组中文映射（与 app.js 的 GROUP_LABELS 保持一致）。
   var TOOL_GROUP_LABELS = {
@@ -299,6 +316,7 @@
     var icoHex = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="8,4 16,4 21,12 16,20 8,20 3,12" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
     var icoDiamond = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 L21 12 L12 21 L3 12 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
     var icoParallelogram = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="6,6 20,6 17,18 3,18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+    var icoBrowser = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><line x1="3" y1="9" x2="21" y2="9" stroke="currentColor" stroke-width="2"/><circle cx="7" cy="6.5" r="1" fill="currentColor"/><circle cx="10.5" cy="6.5" r="1" fill="currentColor"/></svg>';
 
     // 画布节点形状（PowerDesigner 风格，viewBox 0 0 220 90，与节点包围盒一致）。
     // 端点（端口）统一在 y=45 的左右极值，连线计算 nodeIn/nodeOut 无需改动。
@@ -311,6 +329,7 @@
         case 'judge':    return '<polygon points="40,12 180,12 214,45 180,78 40,78 6,45"/>';
         case 'branch':   return '<polygon points="110,8 214,45 110,82 6,45"/>';
         case 'validate': return '<polygon points="34,12 214,12 186,78 6,78"/>';
+        case 'e2e':      return '<rect x="6" y="12" width="208" height="66" rx="12" ry="12"/><rect x="14" y="20" width="192" height="50" rx="8" ry="8" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="4,3"/>';
         default:         return '<rect x="6" y="12" width="208" height="66" rx="12" ry="12"/>';
       }
     }
@@ -329,7 +348,7 @@
             label = r.when === 'any' ? '有工具' : r.when === 'none' ? '无工具' : '工具';
             v = (r.when && r.when !== 'any' && r.when !== 'none') ? r.when : '';
           } else {
-            var map = { judge: '判定', score: '分数', output: '输出', always: '无条件' };
+            var map = { judge: '判定', score: '分数', output: '输出', e2e: 'E2E测试', always: '无条件' };
             label = map[type] || type || '规则';
             v = r.verdict || r.min || r.contains || '';
           }
@@ -376,7 +395,7 @@
       + '  <div class="rf-cv-palette">'
       + palItem('start', icoCapsule) + palItem('model', icoRRect) + palItem('tools', icoRect)
       + palItem('judge', icoHex) + palItem('branch', icoDiamond) + palItem('validate', icoParallelogram)
-      + palItem('end', icoEllipse)
+      + palItem('e2e', icoBrowser) + palItem('end', icoEllipse)
       + '  </div>'
       + '  <div class="rf-cv-viewport" data-cv="viewport">'
       + '    <div class="rf-cv-world" data-cv="world">'
@@ -762,6 +781,27 @@
     function clearRunHighlight() {
       world.querySelectorAll('.rf-cnode').forEach(function (el) { el.classList.remove('rf-run-running', 'rf-run-done', 'rf-run-error'); });
     }
+    // 执行轨迹（聊天实时下发）：高亮命中的分支出边、置灰未命中出边。
+    // taken: [{from, to}] 由前端 Trace 模块按 edge_taken 事件累积传入。
+    function highlightRunEdges(taken) {
+      var takenSet = {};
+      (taken || []).forEach(function (p) { takenSet[p.from + '->' + p.to] = true; });
+      (cv.g.edges || []).forEach(function (e) {
+        var fromNode = findNodeIn(e.fromNode);
+        if (!fromNode || fromNode.type !== 'branch') return; // 仅分支节点的出边区分命中/未命中
+        var hit = !!takenSet[e.fromNode + '->' + e.toNode];
+        var groups = world.querySelectorAll('.rf-cv-edge-group[data-eid="' + e.id + '"]');
+        for (var i = 0; i < groups.length; i++) {
+          groups[i].classList.toggle('rf-run-taken', hit);
+          groups[i].classList.toggle('rf-run-skip', !hit);
+        }
+      });
+    }
+    function clearRunEdgeHighlight() {
+      world.querySelectorAll('.rf-cv-edge-group.rf-run-taken, .rf-cv-edge-group.rf-run-skip').forEach(function (g) {
+        g.classList.remove('rf-run-taken', 'rf-run-skip');
+      });
+    }
     function updateRunStatus(text, show) {
       var box = m.body.querySelector('[data-cv="run-status"]');
       if (!box) return;
@@ -1098,6 +1138,7 @@
       renderAll: renderAll, fitView: fitView, updateSelVisual: updateSelVisual,
       reloadCanvas: reloadCanvas, findNodeIn: findNodeIn,
       highlightRunNodes: highlightRunNodes, clearRunHighlight: clearRunHighlight,
+      highlightRunEdges: highlightRunEdges, clearRunEdgeHighlight: clearRunEdgeHighlight,
       updateRunStatus: updateRunStatus, alStopRun: alStopRun, validateLoop: validateLoop
     };
   }
@@ -1139,8 +1180,8 @@
     if (placeholder) attrs += ' placeholder="' + esc(placeholder) + '"';
     var inputHtml = '<input id="' + id + '"' + attrs + ' value="' + esc(val !== undefined && val !== null ? val : '') + '">';
     var btnsHtml = '<div class="al-number-btns">' +
-      '<button type="button" class="al-number-btn al-number-up" data-target="' + id + '" data-dir="1" tabindex="-1">&#9650;</button>' +
-      '<button type="button" class="al-number-btn al-number-down" data-target="' + id + '" data-dir="-1" tabindex="-1">&#9660;</button>' +
+      '<button type="button" class="al-number-btn al-number-up" data-target="' + id + '" data-dir="1" tabindex="-1"><svg class="trace-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(-90deg)"><path d="M9 18l6-6-6-6"/></svg></button>' +
+      '<button type="button" class="al-number-btn al-number-down" data-target="' + id + '" data-dir="-1" tabindex="-1"><svg class="trace-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(90deg)"><path d="M9 18l6-6-6-6"/></svg></button>' +
       '</div>';
     return '<div class="form-group"><label>' + esc(label) + '</label><div class="al-number-wrap">' + inputHtml + btnsHtml + '</div></div>';
   }
@@ -1260,10 +1301,15 @@
       '<div id="alWorkToolsList_' + prefix + '" class="al-tools-list"><div class="al-tools-loading">加载工具清单…</div></div>';
   }
   function alBindWorkConfig(m, obj, prefix, scope) {
-    var disabledSet = {};
     var cfgKey = scope === 'skill' ? 'skills' : scope === 'mcp' ? 'mcp' : 'tools';
     var sectionObj = ((obj || {})[cfgKey]) || {};
-    (Array.isArray(sectionObj.disabled) ? sectionObj.disabled : []).forEach(function (n) { if (n) disabledSet[n] = true; });
+    var useSelected = Array.isArray(sectionObj.selected);
+    var checkSet = {};
+    if (useSelected) {
+      (Array.isArray(sectionObj.selected) ? sectionObj.selected : []).forEach(function (n) { if (n) checkSet[n] = true; });
+    } else {
+      (Array.isArray(sectionObj.disabled) ? sectionObj.disabled : []).forEach(function (n) { if (n) checkSet[n] = true; });
+    }
     var listEl = m.body.querySelector('#alWorkToolsList_' + prefix);
     var searchEl = m.body.querySelector('#alWorkToolsSearch_' + prefix);
     function render(tools) {
@@ -1290,7 +1336,8 @@
       var html = '';
       Object.keys(groups).sort(function (a, b) { return alToolGroupOrder(a) - alToolGroupOrder(b); }).forEach(function (g) {
         var items = groups[g];
-        var groupChecked = items.every(function (t) { return !disabledSet[t.name]; });
+        var isChecked = function (name) { return useSelected ? !!checkSet[name] : !checkSet[name]; };
+        var groupChecked = items.every(function (t) { return isChecked(t.name); });
         html += '<div class="al-tool-group" data-group="' + esc(g) + '" data-group-label="' + esc(alToolGroupLabel(g)) + '" data-collapsed="0" data-user-collapsed="0">' +
           '<div class="al-tool-group-title" title="点击折叠/展开该分类">' +
             '<span class="al-tool-group-toggle-icon">▾</span>' +
@@ -1300,7 +1347,7 @@
           '</div>' +
           '<div class="al-tool-items">';
         items.forEach(function (t) {
-          var checked = !disabledSet[t.name];
+          var checked = isChecked(t.name);
           html += '<label class="al-tool-item" title="' + esc(t.description || '') + '">' +
             '<input type="checkbox" class="al-tool-checkbox-input" value="' + esc(t.name) + '"' + (checked ? ' checked' : '') + ' data-tool-name="' + esc(t.name) + '">' +
             '<div class="al-tool-info">' +
@@ -1391,24 +1438,35 @@
     var friendly = alReadWorkConfigParams(m);
     Object.keys(friendly).forEach(function (k) { rawObj[k] = friendly[k]; });
 
-    // 2) 工具/技能/MCP 三个 Tab 的取消勾选项写入对应 disabled 列表。
-    //    若工具清单尚未渲染完成，跳过工具覆盖，避免把继承的 disabled 误清空。
+    // 2) 工具/技能/MCP 三个 Tab：根据原配置语义写回。
+    //    原配置使用 selected 白名单（如 E2E 节点）→ 写回 selected；否则写回 disabled。
+    //    若工具清单尚未渲染完成，跳过工具覆盖，避免把继承的配置误清空。
     if (m._workConfigRendered) {
       ['param', 'skill', 'mcp'].forEach(function (p) {
         var key = p === 'param' ? 'tools' : p === 'skill' ? 'skills' : 'mcp';
-        var unchecked = [];
+        var sectionOriginal = ((m._workConfigOriginal || {})[key]) || {};
+        var useSelected = Array.isArray(sectionOriginal.selected);
+        var list = [];
         m.body.querySelectorAll('#alWorkToolsList_' + p + ' .al-tool-checkbox-input').forEach(function (cb) {
-          if (cb.checked) return;
           var name = cb.getAttribute('data-tool-name') || cb.value;
-          if (name) unchecked.push(name);
+          if (!name) return;
+          if (useSelected) {
+            if (cb.checked) list.push(name);
+          } else {
+            if (!cb.checked) list.push(name);
+          }
         });
-        if (unchecked.length) {
-          rawObj[key] = rawObj[key] || {};
-          rawObj[key].disabled = unchecked;
-        } else if (rawObj[key]) {
+        rawObj[key] = rawObj[key] || {};
+        if (useSelected) {
+          if (list.length) rawObj[key].selected = list;
+          else rawObj[key].selected = [];
           if (rawObj[key].disabled !== undefined) delete rawObj[key].disabled;
-          if (!Object.keys(rawObj[key]).length) delete rawObj[key];
+        } else {
+          if (list.length) rawObj[key].disabled = list;
+          else if (rawObj[key].disabled !== undefined) delete rawObj[key].disabled;
         }
+        if (rawObj[key].enabled !== undefined) delete rawObj[key].enabled;
+        if (!Object.keys(rawObj[key]).length) delete rawObj[key];
       });
     }
 
@@ -1503,14 +1561,15 @@
   function alBranchRuleHTML(rule, idx, nodes) {
     rule = rule || {};
     var type = rule.type || 'judge';
-    var valAttr = type === 'judge' ? 'verdict' : type === 'score' ? 'min' : type === 'output' ? 'contains' : '';
+    var valAttr = type === 'judge' ? 'verdict' : type === 'score' ? 'min' : type === 'output' ? 'contains' : type === 'e2e' ? 'verdict' : '';
     var value = rule[valAttr] || '';
-    var placeholder = type === 'judge' ? 'pass / fail' : type === 'score' ? '最低分' : type === 'output' ? '包含子串' : '无需填写';
+    var placeholder = type === 'judge' ? 'pass / fail' : type === 'score' ? '最低分' : type === 'output' ? '包含子串' : type === 'e2e' ? 'pass / fail / skip' : '无需填写';
     return '<div class="al-rule-item" data-rule-idx="' + idx + '">' +
       '<select class="input al-rule-type">' +
         '<option value="judge"' + (type === 'judge' ? ' selected' : '') + '>判定(judge)</option>' +
         '<option value="score"' + (type === 'score' ? ' selected' : '') + '>分数(score)</option>' +
         '<option value="output"' + (type === 'output' ? ' selected' : '') + '>输出包含(output)</option>' +
+        '<option value="e2e"' + (type === 'e2e' ? ' selected' : '') + '>E2E测试(e2e)</option>' +
         '<option value="always"' + (type === 'always' ? ' selected' : '') + '>无条件(always)</option>' +
       '</select>' +
       '<input type="text" class="input al-rule-value" value="' + esc(value) + '" placeholder="' + placeholder + '"' + (type === 'always' ? ' disabled' : '') + '>' +
@@ -1528,7 +1587,7 @@
     rules.forEach(function (r, i) { html += alBranchRuleHTML(r, i, nodes); });
     html += '</div>' +
       '<button type="button" class="btn ghost tiny" id="alBranchAddRule">+ 添加规则</button>' +
-      '<div class="al-hint">规则类型：judge=判定结果(pass/fail)；score=分数≥阈值；output=输出包含子串；always=无条件命中。未命中任何规则时走「默认走向」。</div>';
+      '<div class="al-hint">规则类型：judge=判定结果(pass/fail)；score=分数≥阈值；output=输出包含子串；e2e=E2E测试结果(pass/fail/skip)；always=无条件命中。skip 表示「本次评估不适用」（如非前端项目），不会触发修复回环。未命中任何规则时走「默认走向」。</div>';
     return html;
   }
   function alBindBranchCond(m, nodes) {
@@ -1552,6 +1611,7 @@
         else if (t === 'judge') { valIn.disabled = false; valIn.placeholder = 'pass / fail'; }
         else if (t === 'score') { valIn.disabled = false; valIn.placeholder = '最低分'; }
         else if (t === 'output') { valIn.disabled = false; valIn.placeholder = '包含子串'; }
+        else if (t === 'e2e') { valIn.disabled = false; valIn.placeholder = 'pass / fail'; }
       });
       el.querySelector('.al-rule-del').addEventListener('click', function () { el.parentNode.removeChild(el); reindex(); });
     }
@@ -1573,6 +1633,7 @@
         if (type === 'judge') rule.verdict = v;
         else if (type === 'score') rule.min = parseFloat(v);
         else if (type === 'output') rule.contains = v;
+        else if (type === 'e2e') rule.verdict = v;
       }
       rules.push(rule);
     });
@@ -1596,6 +1657,11 @@
       }
     }
     var type = n.type || 'model';
+    var workCfgObj = alSafeObj(n.workConfig);
+    // E2E 测试节点默认使用工具白名单：首次编辑/新建且未配置 tools 时，自动选中 E2E 默认工具集。
+    if (type === 'e2e' && (!workCfgObj.tools || Object.keys(workCfgObj.tools).length === 0)) {
+      workCfgObj.tools = { enabled: true, selected: AL_E2E_DEFAULT_TOOLS.slice() };
+    }
     var branchCondObj = alSafeObj(n.branchCond);
     var allNodes = (_alLoop && _alLoop.nodes) || [];
 
@@ -1619,6 +1685,14 @@
 
     var branchTab = alBranchCondFields(branchCondObj, allNodes);
 
+    // 能力标签页：E2E 测试节点支持节点级工具 / 技能 / MCP 筛选。
+    var capabilityTab =
+      '<div class="al-section-title">节点级能力配置</div>' +
+      '<div class="al-hint">以下工具 / 技能 / MCP 仅对本 E2E 测试节点生效；未声明的能力继承 worker 配置。</div>' +
+      '<div class="al-cap-section"><div class="al-cap-subtitle">工具</div>' + alWorkConfigFields('param', null) + '</div>' +
+      '<div class="al-cap-section"><div class="al-cap-subtitle">技能</div>' + alWorkConfigFields('skill', 'skill') + '</div>' +
+      '<div class="al-cap-section"><div class="al-cap-subtitle">MCP</div>' + alWorkConfigFields('mcp', 'mcp') + '</div>';
+
     // 测试面板：已保存的节点可直接运行单节点测试，查看「提交了什么 / 返回了什么 / 流入下个节点什么」。
     var testTab =
       '<div class="al-test-box">' +
@@ -1633,6 +1707,7 @@
     var tabs = [
       { id: 'basic', label: '基础', html: commonTab, active: true },
       { id: 'role', label: '角色', html: roleTab },
+      { id: 'capability', label: '能力', html: capabilityTab },
       { id: 'judge', label: '判定', html: judgeTab },
       { id: 'branch', label: '分支', html: branchTab },
       { id: 'help', label: '帮助', html: '<div id="alNodeHelp"></div>' },
@@ -1645,15 +1720,23 @@
     alBindTabs(m);
     alBindNumberSteppers(m);
     alBindBranchCond(m, allNodes);
+    m._workConfigOriginal = workCfgObj;
+    alBindWorkConfig(m, workCfgObj, 'param', null);
+    alBindWorkConfig(m, workCfgObj, 'skill', 'skill');
+    alBindWorkConfig(m, workCfgObj, 'mcp', 'mcp');
 
     function updateTabs() {
       var t = m.body.querySelector('#alNodeType').value;
       var show = { basic: true, help: true, test: true };
-      // 模型/工具节点仅保留「角色」Tab（系统提示词/工作模式可选覆写）；
-      // 模型/工具/技能/MCP/运行参数统一使用 worker 配置，不再提供节点级独立配置。
-      if (t === 'model' || t === 'tools') {
+      // 模型/工具/E2E 节点保留「角色」Tab（系统提示词/工作模式可选覆写）；
+      // E2E 测试节点额外保留「能力」Tab，可单独配置本节点可见的工具 / 技能 / MCP。
+      if (t === 'model' || t === 'tools' || t === 'e2e') {
         show.role = true;
-      } else if (t === 'judge' || t === 'validate') {
+      }
+      if (t === 'e2e') {
+        show.capability = true;
+      }
+      if (t === 'judge' || t === 'validate') {
         show.judge = true;
       } else if (t === 'branch') {
         show.branch = true;
@@ -1704,11 +1787,14 @@
       var payload = { type: t, taskDesc: val(m, 'alNodeTask') };
       if (pos) { payload.posX = pos.posX; payload.posY = pos.posY; }
       // 仅发送本节点类型实际消费过的字段。
-      // 模型/工具/技能/MCP/运行参数统一使用 worker 配置，节点级别不再独立保存；
-      // 仅保留系统提示词/工作模式作为可选覆写。
-      if (t === 'model' || t === 'tools') {
+      // 模型/工具节点：系统提示词/工作模式可选覆写，能力统一继承 worker。
+      // E2E 测试节点：额外支持节点级能力配置（tools/skills/mcp 白名单/黑名单）。
+      if (t === 'model' || t === 'tools' || t === 'e2e') {
         payload.workSystemPrompt = val(m, 'alWorkSystemPrompt');
         payload.workMode = val(m, 'alWorkMode');
+      }
+      if (t === 'e2e') {
+        payload.workConfig = alReadWorkConfig(m);
       }
       if (t === 'judge' || t === 'validate') {
         payload.passScore = parseInt(val(m, 'alPassScore'), 10) || 0;

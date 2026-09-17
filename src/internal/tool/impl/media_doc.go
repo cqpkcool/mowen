@@ -31,7 +31,7 @@ func NewDocExtractTextTool() *docExtractTextTool {
 func (t *docExtractTextTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	inAbs, inRel, err := mediaResolveInput(ctx, args.Str("path"))
 	if err != nil {
-		return err.Error(), nil
+		return "", err
 	}
 	ext := extOf(inAbs)
 	var text string

@@ -264,13 +264,15 @@ func TestCreateDirsEmptyAndDedupe(t *testing.T) {
 // TestCreateFilesEmptyArgs paths 缺失/空时应给出可操作提示而不是 panic。
 func TestCreateFilesEmptyArgs(t *testing.T) {
 	ctx := cpCtx(t)
-	out := cpRun(t, "create_files", ctx, jsonx.NewObject())
-	if !strings.Contains(out, "paths 不能为空") {
-		t.Fatalf("空参数提示不符: %s", out)
-	}
-	out = cpRun(t, "create_files", ctx, jsonx.NewObject().Put("paths", jsonx.Array{}))
-	if !strings.Contains(out, "paths 不能为空") {
-		t.Fatalf("空数组提示不符: %s", out)
+	tool := NewCreateFilesTool()
+	for _, args := range []jsonx.Object{jsonx.NewObject(), jsonx.NewObject().Put("paths", jsonx.Array{})} {
+		out, err := tool.Execute(args, ctx)
+		if err == nil {
+			t.Fatalf("空参数应返回错误，got out=%q", out)
+		}
+		if !strings.Contains(err.Error(), "paths 不能为空") {
+			t.Fatalf("空参数提示不符: %s", err.Error())
+		}
 	}
 }
 

@@ -28,6 +28,7 @@ func NewFactory() *Factory {
 	f.register(&JudgeExecutor{})
 	f.register(&ValidateExecutor{})
 	f.register(&BranchExecutor{})
+	f.register(&E2EExecutor{})
 	f.register(&EndExecutor{})
 	return f
 }
@@ -68,6 +69,7 @@ func AllNodeTypes() []string {
 		loopdao.LoopNodeJudge,
 		loopdao.LoopNodeBranch,
 		loopdao.LoopNodeValidate,
+		loopdao.LoopNodeE2E,
 		loopdao.LoopNodeEnd,
 	}
 }

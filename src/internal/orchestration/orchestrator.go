@@ -24,6 +24,8 @@ import (
 	"github.com/mowen/mowen-go/src/internal/common"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
+	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 )
 
 const (
@@ -71,6 +73,14 @@ type Orchestrator interface {
 	Run(ctx context.Context, req *RunRequest) (*RunResult, error)
 }
 
+// LoopRunner 委派成员/汇总时驱动 worker agentloop 画布的最小契约。
+//
+// 由 web 层注入 agentloop 引擎（loop/services.Engine）。内置 Run 主循环删除后这是唯一执行路径，
+// 因此为 nil 时派发直接失败并给出明确错误，不再回退任何第二套实现。
+type LoopRunner interface {
+	RunForWorker(workerID, task, chatSessionID string, opts loopsvc.RunOptions) (*loopdao.LoopRun, error)
+}
+
 // Deps 编排器依赖（结构体传参，调用点自文档）。
 type Deps struct {
 	Teams    daosvc.ITeamDao
@@ -79,6 +89,8 @@ type Deps struct {
 	Sessions daosvc.IWorkerSessionDao
 	Runs     daosvc.IOrchestrationDao
 	Agent    agentsvc.Agent
+	// LoopEngine 委派执行器：驱动成员/Manager 的 agentloop 画布（唯一执行路径）。
+	LoopEngine LoopRunner
 	// ModelOf 解析 worker 生效模型配置。由 web 层注入（复用 WorkerHandler.MergeModelConfig），
 	// 避免在此重复实现「worker 局部覆盖 + 全局默认」的合并与掩码清理逻辑。为 nil 时用零值配置。
 	ModelOf func(w *daosvc.Worker) cfg.ModelConfig
@@ -249,7 +261,7 @@ func (e *Engine) dispatch(ctx context.Context, run *daosvc.TeamRun, items []*dao
 	return cancelled
 }
 
-// runMember 单个成员的一次委派：建独立临时会话 → agent.Run → 取正文。
+// runMember 单个成员的一次委派：建独立临时会话 → 驱动该 worker 的 agentloop 画布 → 取正文。
 func (e *Engine) runMember(ctx context.Context, idx int, item *daosvc.TeamRunItem) dispatchResult {
 	worker, err := e.deps.Workers.FindByID(item.WorkerID)
 	if err != nil || worker == nil {
@@ -259,24 +271,60 @@ func (e *Engine) runMember(ctx context.Context, idx int, item *daosvc.TeamRunIte
 	if sess == nil {
 		return dispatchResult{idx: idx, status: daosvc.ItemStatusFailed, errMsg: "为成员创建临时会话失败"}
 	}
-	req := &agentsvc.AgentRequest{
-		Worker:   worker,
-		Session:  sess,
-		UserText: item.Instruction,
-		Model:    e.modelOf(worker),
-		Mode:     firstNonBlank(worker.Mode, "assistant"),
-		// Internal=true：本次运行来自团队编排（模拟内部委派），不计入正常统计/状态快照。
-		Internal: true,
+	out, errMsg := e.runOnCanvas(ctx, worker, sess.ID, item.Instruction)
+	if errMsg != "" {
+		return dispatchResult{idx: idx, status: daosvc.ItemStatusFailed, errMsg: errMsg}
 	}
-	res := e.deps.Agent.Run(req, &cancelListener{cancel: ctx.Done()})
-	if res == nil {
-		return dispatchResult{idx: idx, status: daosvc.ItemStatusFailed, errMsg: "成员执行无返回"}
+	return dispatchResult{idx: idx, status: daosvc.ItemStatusDone, output: out}
+}
+
+// runOnCanvas 在目标 worker 的 agentloop 画布上跑一次委派，返回 (最终产出, 错误描述)。
+//
+// 内置 Run 主循环已移除，团队编排与聊天主链路共用同一条画布执行路径：
+// 工具注册/能力配置/运行参数等只存在一份实现，不存在「改了一处漏一处」的死角。
+func (e *Engine) runOnCanvas(ctx context.Context, worker *daosvc.Worker, sessionID, task string) (string, string) {
+	if e.deps.LoopEngine == nil {
+		return "", "编排器未注入 agentloop 引擎，无法执行委派"
 	}
-	if !res.Success {
-		msg := firstNonBlank(res.Error, "成员执行失败")
-		return dispatchResult{idx: idx, status: daosvc.ItemStatusFailed, errMsg: msg}
+	cancelCh := make(chan struct{})
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			close(cancelCh)
+		}
+	}()
+	run, err := e.deps.LoopEngine.RunForWorker(worker.ID, task, sessionID, loopsvc.RunOptions{
+		CancelCh: cancelCh,
+	})
+	if err != nil {
+		return "", firstNonBlank(err.Error(), "画布执行失败")
 	}
-	return dispatchResult{idx: idx, status: daosvc.ItemStatusDone, output: res.Content}
+	if run == nil {
+		return "", "画布执行无返回"
+	}
+	if run.Status != loopdao.LoopStatusDone {
+		if cancelled(ctx.Done()) {
+			return "", "用户已取消"
+		}
+		return "", firstNonBlank(run.ErrorMsg, "画布执行未正常完成（status="+run.Status+"）")
+	}
+	return strings.TrimSpace(run.LastOutput), ""
+}
+
+// cancelled 非阻塞判断 ctx 是否已取消。
+func cancelled(done <-chan struct{}) bool {
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
 
 // summarize manager 汇总：输入原始需求 + 各成员产出，输出最终答复。
@@ -287,22 +335,10 @@ func (e *Engine) summarize(ctx context.Context, run *daosvc.TeamRun, manager *da
 	if sess == nil {
 		return "", "为 Manager 创建临时会话失败"
 	}
-	req := &agentsvc.AgentRequest{
-		Worker:   manager,
-		Session:  sess,
-		UserText: buildSummaryPrompt(text, items),
-		Model:    e.modelOf(manager),
-		Mode:     firstNonBlank(manager.Mode, "assistant"),
-		Internal: true,
+	summary, errMsg := e.runOnCanvas(ctx, manager, sess.ID, buildSummaryPrompt(text, items))
+	if errMsg != "" {
+		return "", errMsg
 	}
-	res := e.deps.Agent.Run(req, &cancelListener{cancel: ctx.Done()})
-	if res == nil {
-		return "", "Manager 汇总无返回"
-	}
-	if !res.Success {
-		return "", firstNonBlank(res.Error, "Manager 汇总失败")
-	}
-	summary := strings.TrimSpace(res.Content)
 	if summary == "" {
 		return "", "Manager 汇总返回空内容"
 	}

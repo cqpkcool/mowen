@@ -209,11 +209,20 @@ func extractVisionText(provider string, raw []byte) (string, error) {
 
 func desktopVision(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	cfg := loadVisionConfig()
-	imageB64, err := imageB64FromPathOrScreen(args.Str("path"))
+	// 容错：path 非空时经 resolveInputFile 解析 file:///x、相对路径到工作目录（空 path 表示截全屏）
+	imgPath := args.Str("path")
+	if imgPath != "" {
+		p, err := resolveInputFile(ctx, imgPath)
+		if err != nil {
+			return "", err
+		}
+		imgPath = p
+	}
+	imageB64, err := imageB64FromPathOrScreen(imgPath)
 	if err != nil {
 		return "", err
 	}
-	text, err := cfg.callVision(context.Background(), imageB64, args.Str("path"))
+	text, err := cfg.callVision(context.Background(), imageB64, imgPath)
 	if err != nil {
 		return "", err
 	}
@@ -226,7 +235,16 @@ func desktopVision(args jsonx.Object, ctx *services.ToolContext) (string, error)
 // 输出与既有结构兼容：id/kind/text/rect/center/confidence 的 JSON 数组（kind 恒为 text）。
 // 这正是 engine 包被实际调用的接线点——不再直接走 vision.go 自己的 BYOK HTTP 逻辑。
 func desktopPerceive(args jsonx.Object, ctx *services.ToolContext) (string, error) {
-	img, err := loadImage(args.Str("path"))
+	// 容错：path 非空时经 resolveInputFile 解析 file:///x、相对路径到工作目录（空 path 表示截全屏）
+	imgPath := args.Str("path")
+	if imgPath != "" {
+		p, err := resolveInputFile(ctx, imgPath)
+		if err != nil {
+			return "", err
+		}
+		imgPath = p
+	}
+	img, err := loadImage(imgPath)
 	if err != nil {
 		return "", err
 	}
@@ -259,7 +277,16 @@ func desktopPerceive(args jsonx.Object, ctx *services.ToolContext) (string, erro
 // desktopOcr 显式调用本地 AI 引擎做 OCR，返回文本块（text+rect+confidence）。
 // 这是 engine.OcrEngine 被实际调用的标准入口，便于能力自检与局部测试。
 func desktopOcr(args jsonx.Object, ctx *services.ToolContext) (string, error) {
-	img, err := loadImage(args.Str("path"))
+	// 容错：path 非空时经 resolveInputFile 解析 file:///x、相对路径到工作目录（空 path 表示截全屏）
+	imgPath := args.Str("path")
+	if imgPath != "" {
+		p, err := resolveInputFile(ctx, imgPath)
+		if err != nil {
+			return "", err
+		}
+		imgPath = p
+	}
+	img, err := loadImage(imgPath)
 	if err != nil {
 		return "", err
 	}

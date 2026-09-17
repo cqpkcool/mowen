@@ -147,6 +147,8 @@ func (ds *DataStore) migrate() error {
 	ds.ensureColumn("chat_log", "task_id", "TEXT NOT NULL DEFAULT ''")
 	// v12：round_trace.task_id —— 逐轮追踪绑定任务，前端按任务查看逐轮明细
 	ds.ensureColumn("round_trace", "task_id", "TEXT NOT NULL DEFAULT ''")
+	// v25：round_trace.submitted_tools —— 每轮提交给模型的工具定义（tool definitions）JSON 数组
+	ds.ensureColumn("round_trace", "submitted_tools", "TEXT NOT NULL DEFAULT '[]'")
 	// v13：studio_review_verdicts.round —— 裁决所属轮次，委员会面板按轮次独立展示
 	ds.ensureColumn("studio_review_verdicts", "round", "INTEGER NOT NULL DEFAULT 0")
 	// v14：studio_personas.tool_config_json —— 评审委员独立工具/技能/MCP 配置（对齐 worker.config 范式）
@@ -183,6 +185,7 @@ func (ds *DataStore) migrate() error {
 	ds.ensureColumn("tasks", "root_task_id", "TEXT NOT NULL DEFAULT ''")
 	ds.ensureColumn("tasks", "source_name", "TEXT NOT NULL DEFAULT ''")
 	ds.ensureColumn("messages", "source_name", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("messages", "trace", "TEXT NOT NULL DEFAULT ''")
 	// 历史数据回填：v18 之前建的任务没有 root_task_id，统一回填为「自身 id」（即把自己当作链头）。
 	// 这些任务本身就是用户原始提交（评审子任务是 v17 才有的），把自己当根在语义上是正确的。
 	ds.backfillTaskRootID()
@@ -216,6 +219,7 @@ func (ds *DataStore) migrate() error {
 	ds.ensureIndex("idx_workers_default_session", "workers(default_session_id)")
 	ds.ensureIndex("idx_messages_task", "messages(task_id)")
 	ds.ensureIndex("idx_chat_log_task", "chat_log(task_id)")
+	ds.ensureIndex("idx_chat_log_guid", "chat_log(session_id, guid)")
 	ds.ensureIndex("idx_round_trace_task", "round_trace(task_id)")
 	ds.ensureIndex("idx_tasks_parent", "tasks(parent_task_id)")
 	ds.ensureIndex("idx_tasks_root", "tasks(root_task_id)")
@@ -225,6 +229,28 @@ func (ds *DataStore) migrate() error {
 	// 历史库里判定节点 pass_score 默认 80（schema 旧默认），但引擎从未读取它，真实行为即「无阈值」，
 	// 故回填为 0 以保留原行为——否则存量判定节点会突然被 80 阈值卡住、可能永远不通过。
 	ds.backfillAgentLoopPassScore()
+	// v26：agentloop_node_runs 补 request_json 列，记录 model 节点本次真正提交给 LLM 的请求体。
+	ds.ensureColumn("agentloop_node_runs", "request_json", "TEXT NOT NULL DEFAULT '{}'")
+
+	// v27：chat_log 承载「执行轨迹」行 —— 每次节点执行一行（role=trace_node），
+	// 其输出内容作为子行（role=trace_output，parent_id=执行节点 guid）落库。
+	//   name      执行节点名        guid      执行 guid（runId:nodeId:step）
+	//   parent_id 父 guid（输出行→执行节点）  status 1 正在执行 / 0 执行完成
+	//   reasoning  模型节点思维链（reasoning 事件增量累积），刷新/切会话后据此重建「推理」折叠行
+	// 既有聊天消费方（ListChatLog* / LoadChatLog / 评审上下文）按 role 过滤，不受影响。
+	ds.ensureColumn("chat_log", "name", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("chat_log", "guid", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("chat_log", "parent_id", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("chat_log", "status", "INTEGER NOT NULL DEFAULT 0")
+	ds.ensureColumn("chat_log", "reasoning", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("chat_log", "round", "INTEGER NOT NULL DEFAULT 0")
+
+	// v27b：chat_log.seq 统一为「会话内单调递增展示序」——聊天行与执行轨迹行共用同一序号空间，
+	// ORDER BY seq 即真实先后（不再依赖 rowid 这一实现细节，也不再与 messages.seq 混用）。
+	// 历史库中轨迹行 seq 恒为 0、聊天行沿用 messages.seq，二者交错导致排序错乱（见截图反馈），
+	// 故按 rowid 顺序把每个会话的 chat_log 重编号为 1..N 连续序。
+	// 幂等：仅当仍存在 seq<=0 的旧行时才执行；重编号后每行 seq>0，后续启动直接跳过。
+	ds.backfillChatLogSeq()
 
 	if _, err := ds.db.Exec(
 		"INSERT INTO schema_meta(key,value) VALUES('version',?) "+
@@ -298,6 +324,43 @@ func (ds *DataStore) backfillAgentLoopPassScore() {
 	}
 	if n, e := res.RowsAffected(); e == nil && n > 0 {
 		common.LogOf("SqliteDataSource").Infof("迁移：回填 %d 个 agentloop 节点的 pass_score 为 0（禁用阈值）", n)
+	}
+}
+
+// backfillChatLogSeq 把 chat_log.seq 重编号为「会话内 1..N 连续序」（v27b）。
+//
+// 历史库里轨迹行 seq 恒为 0、聊天行沿用 messages.seq，二者交错 → ORDER BY seq 排序错乱。
+// 按 rowid 顺序（=插入/执行先后）给每个会话的 chat_log 重编号，使 ORDER BY seq 即真实先后。
+//
+// 幂等 + 廉价：仅当存在 seq<=0 的旧行时执行全表重编号；重编号后所有行 seq>0，后续启动直接跳过，
+// 不对已正确的新数据做任何写操作。
+//
+// 关联性说明：遗留数据兼容清理（task_store.DeleteByID 第 5 步，按 session_id+seq 删 task_id='' 的旧行）
+// 依赖 chat_log.seq==messages.seq。对于「无 task_id 的遗留会话」，其 chat_log 只有聊天行、与 messages
+// 一一对应且同序插入，重编号后 chat_log 的 1..N 恰等于该会话 messages.seq 的 1..N，故关联仍然成立，
+// 无需改动 task_store。
+func (ds *DataStore) backfillChatLogSeq() {
+	var hasZero int
+	if err := ds.db.QueryRow("SELECT 1 FROM chat_log WHERE seq<=0 LIMIT 1").Scan(&hasZero); err != nil {
+		if err == sql.ErrNoRows {
+			return // 表为空，无需处理
+		}
+		common.LogOf("SqliteDataSource").Errorf("迁移：探测 chat_log.seq<=0 失败: %v", err)
+		return
+	}
+	if hasZero == 0 {
+		return // 已无旧行，跳过（幂等：新数据 seq 恒 >0）
+	}
+	res, err := ds.db.Exec(
+		"UPDATE chat_log SET seq = (" +
+			"SELECT COUNT(*) FROM chat_log AS c2 " +
+			"WHERE c2.session_id = chat_log.session_id AND c2.rowid <= chat_log.rowid)")
+	if err != nil {
+		common.LogOf("SqliteDataSource").Errorf("迁移：重编号 chat_log.seq 失败: %v", err)
+		return
+	}
+	if n, e := res.RowsAffected(); e == nil && n > 0 {
+		common.LogOf("SqliteDataSource").Infof("迁移：重编号 %d 条 chat_log 行为会话内连续序", n)
 	}
 }
 

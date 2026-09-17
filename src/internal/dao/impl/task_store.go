@@ -32,7 +32,7 @@ var _ services.ITaskDao = (*TaskStore)(nil)
 func NewTaskStore(ds *DataStore) *TaskStore { return &TaskStore{ds: ds} }
 
 // Insert 提交即持久化一条待处理任务（status=pending），返回任务 id。
-// 默认 source='user'、角色名「我」、parent_task_id=''（根任务，root_task_id=自身 id）。
+// 默认 source='user'、角色名「我」、parent_task_id=”（根任务，root_task_id=自身 id）。
 func (d *TaskStore) Insert(workerID, sessionID, userText, imagesJSON, mode string) string {
 	return d.insertTask(workerID, sessionID, userText, imagesJSON, mode, "", "user", sourceNameUser)
 }
@@ -260,6 +260,43 @@ func (d *TaskStore) DeleteByWorker(workerID string) {
 	})
 }
 
+// TaskIDsWithOutput 返回某会话中「已产生实际产出」的任务 id 集合。
+//
+// 判定口径：存在 role='assistant' 的 messages，或存在任意 chat_log 行（均按 task_id 归属）。
+// 用途：发送前的清理只允许删「空壳任务」（无任何产出），
+// 否则每发一条新消息就会把上一轮的 messages（会话上下文）与 chat_log（气泡）一并删掉。
+func (d *TaskStore) TaskIDsWithOutput(sessionID string) map[string]bool {
+	out := map[string]bool{}
+	if sessionID == "" {
+		return out
+	}
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		collect := func(q string) {
+			rows, e := db.Query(q, sessionID)
+			if e != nil {
+				taskLog.Error("TaskIDsWithOutput 查询失败 sql=" + q + " err=" + e.Error())
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var tid string
+				if err := rows.Scan(&tid); err != nil {
+					continue
+				}
+				if tid != "" {
+					out[tid] = true
+				}
+			}
+		}
+		// 1) 有过模型回复（assistant 消息）
+		collect("SELECT DISTINCT task_id FROM messages WHERE session_id=? AND role='assistant' AND COALESCE(task_id,'')<>''")
+		// 2) 渲染过气泡（chat_log）
+		collect("SELECT DISTINCT task_id FROM chat_log WHERE session_id=? AND COALESCE(task_id,'')<>''")
+		return nil
+	})
+	return out
+}
+
 // DeleteByID 物理删除单条任务及其关联数据（messages + chat_log）。
 // 返回 (taskDeleted, messagesDeleted, chatLogDeleted)。
 func (d *TaskStore) DeleteByID(id string) (int, int, int) {
@@ -436,7 +473,7 @@ func (d *TaskStore) ListBySession(workerID, sessionID string) []*services.TaskRo
 // ListInterrupted 重启恢复：返回所有 status IN (pending, running) 的任务。
 func (d *TaskStore) ListInterrupted() []*services.TaskRow {
 	return d.queryTasks(
-		"SELECT "+taskCols+" FROM tasks WHERE status='pending' OR status='running' "+
+		"SELECT " + taskCols + " FROM tasks WHERE status='pending' OR status='running' " +
 			"ORDER BY worker_id, session_id, seq ASC, created_at ASC, id ASC")
 }
 

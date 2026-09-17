@@ -22,7 +22,7 @@ func TestRouteTableSync(t *testing.T) {
 	// 与生产等价的 nil 装配（注册只绑闭包，不触依赖）。
 	wh := handler.NewWorkerHandler(&chat.SessionOutputBus{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	wh.Register(router)
-	handler.NewConfigHandler(nil).Register(router)
+	handler.NewConfigHandler(nil, nil).Register(router)
 	handler.NewBasicInfoHandler(nil).Register(router)
 	handler.NewFsHandler(nil).Register(router)
 	handler.NewUploadHandler(nil).Register(router)

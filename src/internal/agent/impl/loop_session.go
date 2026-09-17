@@ -1,18 +1,19 @@
 package impl
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
-	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/agent/guard"
+	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/buildmessage"
-	"github.com/mowen/mowen-go/src/internal/compression"
 	"github.com/mowen/mowen-go/src/internal/client/impl"
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/client/spi"
 	"github.com/mowen/mowen-go/src/internal/common"
+	"github.com/mowen/mowen-go/src/internal/compression"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
@@ -27,31 +28,39 @@ import (
 // 指纹表、消息列表与逐轮追踪所需的计数。引擎每进入一个 model / tools 节点就调用对应 Step，
 // 把「模型→工具→回喂」的循环控制权交给画布，而不是由 DefaultAgent.Run 一把跑完。
 type loopSessionState struct {
-	agent      *DefaultAgent
-	req        *agentsvc.AgentRequest
-	out        agentsvc.AgentListener
-	sessionID  string
-	client     spi.ModelClient
-	ctx        *tsvc.ToolContext
-	toolSpecs  jsonx.Array
-	result     *agentsvc.ChatResult
-	messages   []model.ChatMessage
-	content    *strings.Builder
-	reasoning  *strings.Builder
+	agent        *DefaultAgent
+	req          *agentsvc.AgentRequest
+	out          agentsvc.AgentListener
+	sessionID    string
+	client       spi.ModelClient
+	ctx          *tsvc.ToolContext
+	toolSpecs    jsonx.Array
+	result       *agentsvc.ChatResult
+	messages     []model.ChatMessage
+	content      *strings.Builder
+	reasoning    *strings.Builder
 	fingerprints map[string]int
-	stagnation *guard.StagnationDetector
-	textLoop   *guard.TextLoopDetector
-	pausedTools map[string]bool
-	round      int
-	maxRounds  int
+	stagnation   *guard.StagnationDetector
+	textLoop     *guard.TextLoopDetector
+	pausedTools  map[string]bool
+	round        int
+	maxRounds    int
 	// retryMax 模型调用失败重试次数：worker 生效配置（全局默认叠加 workers.config 覆盖），
 	// 会话创建时解析一次。0 也合法（不重试）；负值回退全局默认。
-	retryMax int
+	// 配置 schema 已约束 0–10，引擎不再额外封顶（此前硬上限 3 会导致 UI 配 5 实际只重试 3 次）。
+	retryMax      int
 	lastTruncated bool
-	preLoopCount  int
+	// debug 模型调用异常时的调试信息（供前端弹窗展示与复现）。
+	debugModelSubmit jsonx.Object
+	debugLastError   string
+	debugRetryCount  int
+	preLoopCount     int
 	// lastReq 最近一次 ModelStep 组装出的模型请求（供可观测/测试探针读取，如 agent loop 的节点测试功能）。
 	// 仅记录指针，不增加任何拷贝开销；生产链路不使用它。
 	lastReq *model.ChatRequest
+	// onModelSubmit 模型请求「组装完成、尚未提交下游」时的回调（由画布 model 节点注册）。
+	// 目的：把下游请求即时落库，使调试面板在模型生成期间即可查到本次提交，而非等返回后才可见。
+	onModelSubmit func(*model.ChatRequest)
 	// 逐节点覆盖层：节点执行器在每个 model/tools/judge/validate 节点执行 ModelStep 前注入，
 	// 使「节点改了配置后真正影响运行」。节点字段为空时回落到基线（worker 默认），而非上一节点覆盖。
 	effSystemPrompt string
@@ -65,7 +74,57 @@ type loopSessionState struct {
 	cs *compactState
 	// summarizer 语义压缩钩子（可选）；nil 时退化为纯结构压缩。
 	summarizer buildmessage.Summarizer
+	// curNodeID / curNodeType / curNodeStep：当前正在执行的画布节点（model 节点流式期间由 ModelExecutor 设置），
+	// 供把 delta / reasoning 帧打上节点标签，前端据此把模型输出归位到对应轨迹节点。
+	// curNodeStep 为该节点本次执行的轮次（引擎 execCount），多轮反射循环里 step 不同，
+	// 前端据此按「节点ID + 执行轮数」唯一定位本次产出。
+	curNodeID   string
+	curNodeType string
+	curNodeStep int
 }
+
+// SetCurNode 标记当前正在执行的画布节点（供流式打标签）。
+// step 为该节点本次执行的轮次（引擎 execCount），多轮反射循环里各不相同。
+func (s *loopSessionState) SetCurNode(nodeID, nodeType string, step int) {
+	s.curNodeID = nodeID
+	s.curNodeType = nodeType
+	s.curNodeStep = step
+}
+
+// ClearCurNode 清除当前节点标记（模型调用结束后复位）。
+func (s *loopSessionState) ClearCurNode() {
+	s.curNodeID = ""
+	s.curNodeType = ""
+	s.curNodeStep = 0
+}
+
+// nodeTaggingListener 把流式 delta / reasoning 帧打上当前节点标签（含执行轮次 step）后转发给下游 AgentListener。
+// step 来自 nodeTaggingListener.step，由 callModelWithRetry 在包裹时从 s.curNodeStep 注入。
+type nodeTaggingListener struct {
+	out      agentsvc.AgentListener
+	nodeID   string
+	nodeType string
+	step     int
+}
+
+func (l *nodeTaggingListener) OnContent(delta string) {
+	if delta != "" {
+		l.out.OnEvent(agentsvc.Of(agentsvc.DELTA, "text", delta, "nodeType", l.nodeType, "nodeId", l.nodeID, "step", l.step))
+	}
+}
+
+func (l *nodeTaggingListener) OnReasoning(delta string) {
+	if delta != "" {
+		l.out.OnEvent(agentsvc.Of(agentsvc.REASONING, "text", delta, "nodeType", l.nodeType, "nodeId", l.nodeID, "step", l.step))
+	}
+}
+
+func (l *nodeTaggingListener) OnToolCallDelta(index int, snapshot model.ToolCall) {
+	l.out.OnEvent(agentsvc.Of(agentsvc.TOOL_DELTA,
+		"index", index, "id", snapshot.ID, "name", snapshot.Name, "arguments", snapshot.Arguments))
+}
+
+func (l *nodeTaggingListener) Cancelled() bool { return l.out.Cancelled() }
 
 // NewLoopSession 开启一次画布可控的 agent 运行会话（实现 agentsvc.LoopSession）。
 //
@@ -89,7 +148,7 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 		if req.ReadOnlyTools() {
 			policy = tsvc.PolicyReadOnly
 		}
-		if dn := toolDisabledNames(req); len(dn) > 0 {
+		if dn := toolDisabledNames(req, a.tools); len(dn) > 0 {
 			policy = tsvc.PolicyFilter(policy, dn)
 		}
 	}
@@ -130,14 +189,14 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 			SupportsImages:  req.Model.ImageURLEnabled,
 			Stream:          req.Stream,
 		},
-		CharBudget:    effCfg.ContextCharBudget(),
-		TokenBudget:   effCfg.ContextTokenBudget(),
-		HeadProtect:   effCfg.ContextHeadProtect(),
-		TailRatio:     effCfg.ContextTailRatio(),
-		ToolResultMax: effCfg.ContextToolResultMaxChars(),
-		CompactMode:   effCfg.ContextCompactMode(),
+		CharBudget:            effCfg.ContextCharBudget(),
+		TokenBudget:           effCfg.ContextTokenBudget(),
+		HeadProtect:           effCfg.ContextHeadProtect(),
+		TailRatio:             effCfg.ContextTailRatio(),
+		ToolResultMax:         effCfg.ContextToolResultMaxChars(),
+		CompactMode:           effCfg.ContextCompactMode(),
 		SummarizerInputBudget: effCfg.ContextCompactSummarizerBudget(),
-		Summarizer:    summarizer,
+		Summarizer:            summarizer,
 	})
 	if berr != nil {
 		return nil, common.ErrBadRequest("上下文构建失败：" + berr.Error())
@@ -146,30 +205,30 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 	compression.Record(sessionID, rpt, effCfg.ContextCharBudget())
 
 	return &loopSessionState{
-		agent:      a,
-		req:        req,
-		out:        o,
-		sessionID:  sessionID,
-		client:     client,
-		ctx:        ctx,
-		toolSpecs:  toolSpecs,
-		result:     &agentsvc.ChatResult{SessionID: sessionID, ExitCondition: agentsvc.EXIT_STOP, Success: true, TraceID: common.IDTrace()},
-		messages:   messages,
-		content:    &strings.Builder{},
-		reasoning:  &strings.Builder{},
-		fingerprints: map[string]int{},
-		stagnation: guard.NewStagnationDetector(a.config.StagnationThreshold(), a.config.StagnationFeedbackAt(), a.config.StagnationFeedback()),
-		textLoop:   guard.NewTextLoopDetector(a.config.StagnationThreshold(), a.config.StagnationFeedbackAt(), a.config.StagnationFeedback()),
-		pausedTools:  map[string]bool{},
-		maxRounds:   maxIntLocal(1, a.config.MaxLoopRounds()),
-		retryMax:    retryMax,
-		preLoopCount: len(messages),
+		agent:           a,
+		req:             req,
+		out:             o,
+		sessionID:       sessionID,
+		client:          client,
+		ctx:             ctx,
+		toolSpecs:       toolSpecs,
+		result:          &agentsvc.ChatResult{SessionID: sessionID, ExitCondition: agentsvc.EXIT_STOP, Success: true, TraceID: common.IDTrace()},
+		messages:        messages,
+		content:         &strings.Builder{},
+		reasoning:       &strings.Builder{},
+		fingerprints:    map[string]int{},
+		stagnation:      guard.NewStagnationDetector(effCfg.StagnationThreshold(), effCfg.StagnationFeedbackAt(), effCfg.StagnationFeedback()),
+		textLoop:        guard.NewTextLoopDetector(effCfg.StagnationThreshold(), effCfg.StagnationFeedbackAt(), effCfg.StagnationFeedback()),
+		pausedTools:     map[string]bool{},
+		maxRounds:       maxIntLocal(1, effCfg.MaxLoopRounds()),
+		retryMax:        retryMax,
+		preLoopCount:    len(messages),
 		baseModel:       req.Model,
 		baseMode:        req.Mode,
 		effSystemPrompt: req.Worker.SystemPrompt,
-		ctxCfg:      effCfg,
-		cs:          newCompactState(effCfg),
-		summarizer:  summarizer,
+		ctxCfg:          effCfg,
+		cs:              newCompactState(effCfg),
+		summarizer:      summarizer,
 	}, nil
 }
 
@@ -233,6 +292,7 @@ func (s *loopSessionState) ApplyNodeOverride(o *agentsvc.NodeModelOverride) {
 // recomputeToolSpecs 依据当前 req 的模式/工具策略重算工具规格（节点改了 mode/config 后需重算）。
 func (s *loopSessionState) recomputeToolSpecs() {
 	var policy tsvc.ToolPolicy
+	deniedN := 0
 	if s.req.ToolPolicy != nil {
 		policy = s.req.ToolPolicy
 	} else {
@@ -241,18 +301,65 @@ func (s *loopSessionState) recomputeToolSpecs() {
 			policy = tsvc.PolicyReadOnly
 		}
 		if dn := s.disabledToolNames(); len(dn) > 0 {
+			deniedN = len(dn)
 			policy = tsvc.PolicyFilter(policy, dn)
 		}
 	}
 	s.toolSpecs = s.agent.tools.SpecsWithPolicy(policy)
+	if deniedN > 0 {
+		wid := ""
+		if s.req.Worker != nil {
+			wid = s.req.Worker.ID
+		}
+		log.Infof("[tool-specs][loop] worker=%s mode=%s 按能力选中项收窄：拒绝 %d 个，注册 %d 个",
+			wid, s.req.Mode, deniedN, s.toolSpecs.Size())
+	} else {
+		wid := ""
+		if s.req.Worker != nil {
+			wid = s.req.Worker.ID
+		}
+		log.Infof("[tool-specs][loop] worker=%s mode=%s 未收窄（全量注册 %d 个）：worker 未配置 tools/skills/mcp 选中项",
+			wid, s.req.Mode, s.toolSpecs.Size())
+	}
 }
 
-// disabledToolNames 当前生效的工具禁用清单（节点覆盖优先，否则取 worker.config）。
-func (s *loopSessionState) disabledToolNames() []string {
-	cfg := s.req.Worker.ConfigJSON()
-	if s.effConfig != nil {
-		cfg = s.effConfig
+// refreshWorker 运行中重新拉取最新 worker 配置并刷新工具规格（worker 保存后立即生效）。
+// 依赖 Agent 注入的 workerReloader（读穿缓存 + 保存失效）；未注入（如单测）时为 no-op。
+// 除工具规格外，同步刷新工具上下文的工作目录（file:// 解析等路径行为随配置变更而更新），
+// 使 worker 保存后与该 worker 相关的全部运行期配置立即生效，而非仅单个字段。
+func (s *loopSessionState) refreshWorker() {
+	if s.agent.workerReloader == nil || s.req == nil || s.req.Worker == nil {
+		return
 	}
+	if w := s.agent.workerReloader(s.req.Worker.ID); w != nil {
+		s.req.Worker = w
+		if w.Mode != "" {
+			s.req.Mode = w.Mode
+		}
+	}
+	if s.ctx != nil {
+		s.ctx.SetWorkingDir(s.agent.workingDirOf(s.req.Worker))
+	}
+	s.recomputeToolSpecs()
+}
+
+// disabledToolNames 当前生效的工具禁用清单。
+//
+// 合并规则变更为「worker 能力为基准 + 节点显式声明才叠加」：节点 config 只包含运行参数
+// （上下文预算等）时不再覆盖 worker 的 tools/skills/mcp，否则 worker 能力面板勾选的
+// selected 会整体丢失、工具被全量注册（详见 mergeCapabilityConfig 注释）。
+// 运行期不读取全局 ai.worker.defaults，只按 worker/节点保存的选中项构建注册数据。
+func (s *loopSessionState) disabledToolNames() []string {
+	var workerCfg jsonx.Object
+	if s.req != nil && s.req.Worker != nil {
+		workerCfg = s.req.Worker.ConfigJSON()
+	}
+	override := mergeCapabilityConfig(workerCfg, s.effConfig)
+	var tools tsvc.ToolRegistry
+	if s.agent != nil {
+		tools = s.agent.tools
+	}
+	cfg := effectiveWorkerCapabilityConfig(override, tools)
 	denied := make([]string, 0)
 	for _, key := range []string{"tools", "skills", "mcp"} {
 		arr := cfg.Obj(key).Arr("disabled")
@@ -277,6 +384,8 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 	if s.out.Cancelled() {
 		return nil, common.ErrBadRequest("用户已取消")
 	}
+	// 运行中保存的 worker 配置（如工具禁用列表）立即生效：每轮重新拉取最新配置并重算工具规格。
+	s.refreshWorker()
 	s.out.OnEvent(agentsvc.Of(agentsvc.ROUND, "round", s.round, "max", s.maxRounds))
 	s.agent.dbg.Event(s.sessionID, "round_start", "loop_index", s.round, "max", s.maxRounds)
 
@@ -295,6 +404,11 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 		return nil, berr
 	}
 	s.lastReq = cr
+	// 「提交前」回调：请求已组装、尚未发出下游调用。画布 model 节点借此把 request_json 即时落库，
+	// 使调试面板在模型生成期间即可查到本次提交（而非等返回后）。回调不得阻塞/改请求，仅做落库。
+	if s.onModelSubmit != nil {
+		s.onModelSubmit(cr)
+	}
 	// 模型调用对「瞬时失败」做有限次重试（与 Agent.Run 的 ModelRetryCount 对齐）：
 	// 一次模型瞬时卡顿（只发 keepalive 不吐 token / 网络抖动 / 5xx）不应把长达数十分钟的多步
 	// agent loop 整轮打挂。用户取消、鉴权 4xx 等确定性错误不重试。
@@ -357,42 +471,90 @@ func (s *loopSessionState) contextBuildRequest() buildmessage.Request {
 // callModelWithRetry 对模型调用做有限次重试，仅针对「瞬时可重试」错误。
 // 用户取消、鉴权 4xx 等确定性错误直接返回，不重试。
 // 重试次数取 worker 生效配置（retryMax，会话创建时由全局默认叠加 workers.config["modelRetryCount"] 解析）。
+// 配置 schema（ai.agent.modelRetryCount）已约束取值 0–10，引擎不额外封顶。
 func (s *loopSessionState) callModelWithRetry(cr *model.ChatRequest) (*model.ChatResponse, error) {
 	maxRetry := s.retryMax
 	if maxRetry < 0 {
-		maxRetry = s.agent.config.ModelRetryCount()
+		// 兜底（正常不会触发）：按 worker 生效配置（全局默认叠加 workers.config 覆盖）取重试次数。
+		maxRetry = resolveRetryMax(s.agent.config, s.req.Worker)
 	}
+	if maxRetry > 10 {
+		// 防御性兜底（正常被 schema 拦截）：与配置上限保持一致。
+		maxRetry = 10
+	}
+	// 保留最后一次提交参数，供前端调试弹窗复现使用。
+	s.debugModelSubmit = cr.ToJSON()
+	s.debugLastError = ""
+	s.debugRetryCount = 0
 	var lastErr error
 	for attempt := 0; attempt <= maxRetry; attempt++ {
 		if s.out.Cancelled() {
 			return nil, common.ErrBadRequest("用户已取消")
 		}
 		if attempt > 0 {
-			// 退避：第 1 次重试前等 1s，第 2 次前等 2s，避免对仍卡死的上游疯狂重试。
-			time.Sleep(time.Duration(attempt) * time.Second)
+			// 重试退避：等待「可配置间隔」（ai.agent.modelRetryBackoffMs / worker modelRetryBackoffMs），
+			// 取代原先写死的「每 200ms 探一次取消、连等 10 次 = 固定 2s」。
+			// 等待期间按小步长轮询取消信号，用户点「停止」可立即中断。0 表示即时重试（无退避）。
+			backoffMs := resolveRetryBackoffMs(s.agent.config, s.req.Worker)
+			step := 200 * time.Millisecond
+			for slept := 0; slept < backoffMs; {
+				if s.out.Cancelled() {
+					return nil, common.ErrBadRequest("用户已取消")
+				}
+				rem := backoffMs - slept
+				if rem < 200 {
+					step = time.Duration(rem) * time.Millisecond
+				}
+				time.Sleep(step)
+				slept += int(step.Milliseconds())
+			}
 		}
 		var (
 			resp *model.ChatResponse
 			err  error
 		)
 		if s.req.Stream {
-			ft := newFirstTokenTimer(adapt(s.out))
+			// 若当前处于某画布节点（model 节点流式期间由 ModelExecutor 设置），
+			// 把 delta / reasoning 帧打上节点标签，供前端把模型输出归位到对应轨迹节点。
+			var streamListener spi.StreamListener = adapt(s.out)
+			if s.curNodeType != "" {
+				streamListener = &nodeTaggingListener{out: s.out, nodeID: s.curNodeID, nodeType: s.curNodeType, step: s.curNodeStep}
+			}
+			ft := newFirstTokenTimer(streamListener)
 			resp, err = s.client.ChatStream(cr, ft)
 		} else {
 			resp, err = s.agent.callSync(s.client, cr, s.out)
 		}
 		if err == nil {
-			// 录制 LLM 采样（与 Agent.Run 路径的 recordSampling 对齐），供 /context-usage 面板
-			// 取真实 prompt_tokens 作为「实际发送量」（sentSource=usage）。此前 loop 引擎不写
-			// sampling 表，导致走画布的会话只能回退到估算值。
-			s.agent.recordSampling(s.result, s.req, cr, resp, s.req.Stream, 0)
-			return resp, nil
+			// 某些高度量化模型在中断时会返回一长串无意义标点/符号（如 ||||||||||/!!!!!!!），
+			// 对上游等价于一次瞬时失败：直接重试，避免把乱码落库/渲染到前端。
+			if isModelOutputGarbage(resp) {
+				preview := resp.Reasoning
+				if preview == "" {
+					preview = resp.Content
+				}
+				if len(preview) > 80 {
+					preview = preview[:80]
+				}
+				err = fmt.Errorf("模型返回异常乱码（%s），触发重试", preview)
+			} else {
+				// 录制 LLM 采样（与 Agent.Run 路径的 recordSampling 对齐），供 /context-usage 面板
+				// 取真实 prompt_tokens 作为「实际发送量」（sentSource=usage）。此前 loop 引擎不写
+				// sampling 表，导致走画布的会话只能回退到估算值。
+				s.agent.recordSampling(s.result, s.req, cr, resp, s.req.Stream, 0)
+				return resp, nil
+			}
 		}
 		lastErr = err
+		s.debugLastError = err.Error()
+		s.debugRetryCount = attempt
 		if !isRetryableModelError(err) {
 			return nil, err
 		}
-		tip := "⚠️ 第 " + strconv.Itoa(attempt+1) + " 次模型调用失败（" + err.Error() + "），正在重试（" + strconv.Itoa(attempt) + "/" + strconv.Itoa(maxRetry) + "）…"
+		if attempt >= maxRetry {
+			break
+		}
+		tip := "⚠️ 第 " + strconv.Itoa(attempt+1) + " 次模型调用失败（" + err.Error() + "），正在重试（" + strconv.Itoa(attempt+1) + "/" + strconv.Itoa(maxRetry) + "）…"
 		s.agent.notice(s.sessionID, s.out, tip)
 		s.agent.dbg.Event(s.sessionID, "model_retry", "attempt", attempt+1, "max", maxRetry, "err", err.Error())
 	}
@@ -410,6 +572,19 @@ func resolveRetryMax(base cfg.ConfigService, w *daosvc.Worker) int {
 		return cfg.NewMergedConfig(base, w.ConfigJSON()).ModelRetryCount()
 	}
 	return base.ModelRetryCount()
+}
+
+// resolveRetryBackoffMs 解析「模型调用失败重试退避间隔」的 worker 生效值：
+// 全局默认（ai.agent.modelRetryBackoffMs）叠加 workers.config["modelRetryBackoffMs"] 覆盖；
+// worker 为 nil 时回落全局。0 表示即时重试（无退避）；负值回退全局默认。
+func resolveRetryBackoffMs(base cfg.ConfigService, w *daosvc.Worker) int {
+	if base == nil {
+		return 0
+	}
+	if w != nil {
+		return cfg.NewMergedConfig(base, w.ConfigJSON()).ModelRetryBackoffMs()
+	}
+	return base.ModelRetryBackoffMs()
 }
 
 // resolveContextConfig 解析「上下文预算相关运行期参数」的 worker 生效值：
@@ -458,6 +633,10 @@ func isRetryableModelError(err error) bool {
 		// Linux:   "connect: connection refused" / "no such host" / "network is unreachable"
 		"refused", "no connection could be made", "connectex",
 		"no such host", "network is unreachable", "connection aborted",
+		// 后端推理服务（如 llama.cpp/vLLM）在请求中途卸载/切换模型：属于可重试瞬时错误。
+		"being unloaded", "model is being unloaded", "is being unloaded",
+		// 模型返回无意义乱码（如量化/MTP 中断残骸），视同可重试瞬时错误。
+		"模型返回异常乱码",
 	} {
 		if strings.Contains(msg, k) {
 			return true
@@ -472,8 +651,10 @@ func (s *loopSessionState) ToolStep(calls []model.ToolCall) (bool, string, error
 	if len(calls) == 0 {
 		return false, "", nil
 	}
+	// 禁用黑名单：节点覆盖优先（effConfig），否则取 worker.config（disabledToolNames 已处理）。
+	// 作为模型层过滤之外的兜底，worker 保存后立即生效——下一轮即使模型仍产出被禁工具调用也绝不执行。
 	o := s.agent.handleToolCalls(s.req, s.result, s.out, s.ctx, &s.messages, calls,
-		s.fingerprints, s.stagnation, s.pausedTools, s.round)
+		s.fingerprints, s.stagnation, s.pausedTools, s.round, disabledToolSet(s.disabledToolNames()))
 	if o.Cancelled {
 		return true, agentsvc.EXIT_CANCELLED, nil
 	}
@@ -530,3 +711,17 @@ type chatRequestExposer interface {
 
 // LastRequest 返回最近一次 ModelStep 组装出的模型请求（未调用过 ModelStep 时为 nil）。
 func (s *loopSessionState) LastRequest() *model.ChatRequest { return s.lastReq }
+
+// modelSubmitHook 注册「模型请求组装完成、尚未提交下游」时的回调。
+//
+// 用途：画布 model 节点在提交前把该请求即时落库（agentloop_node_runs.request_json），
+// 使调试面板在模型生成期间（乃至任务被中途停止时）就能查到「本次提交了什么」，
+// 而不是等模型返回后节点结束时才可见。
+//
+// 故意不进 agentsvc.LoopSession 接口——测试桩无需实现，只有生产 loopSessionState 实现它。
+type modelSubmitHook interface {
+	SetOnModelSubmit(func(*model.ChatRequest))
+}
+
+// SetOnModelSubmit 注册/清除（传 nil）提交前回调。引擎在单节点内同步注册，无需并发保护。
+func (s *loopSessionState) SetOnModelSubmit(fn func(*model.ChatRequest)) { s.onModelSubmit = fn }

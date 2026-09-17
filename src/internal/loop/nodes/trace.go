@@ -22,6 +22,13 @@ type lastRequestExposer interface {
 	LastRequest() *model.ChatRequest
 }
 
+// modelSubmitHookable 可注册「模型请求组装完成、尚未提交下游」回调的 LoopSession（底层 loopSessionState 实现）。
+// model 节点借此把 request_json 在提交前即时落库，使调试面板在模型生成期间即可查到，而非等返回后。
+// 同样在 nodes 包内声明，避免反向依赖 agent/impl。
+type modelSubmitHookable interface {
+	SetOnModelSubmit(func(*model.ChatRequest))
+}
+
 const (
 	previewSys   = 1500 // 系统提示截断阈值（节点覆盖的 worker 配置，对排查 override 最有价值）
 	previewText  = 1000 // 用户文本 / 模型回复截断阈值

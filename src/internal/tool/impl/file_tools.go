@@ -127,12 +127,12 @@ func (t *writeFileTool) Execute(args jsonx.Object, ctx *services.ToolContext) (s
 	}
 	// 目录被当成文件写：给出可操作的提示而不是抛出底层错误。
 	if fileIsDir(p) {
-		return "这是一个已存在的目录，不能当文件写入: " + ctx.Rel(p) + "（如需创建文件请用 create_files；如需创建目录请用 create_dirs）", nil
+		return "", fmt.Errorf("这是一个已存在的目录，不能当文件写入: %s（如需创建文件请用 create_files；如需创建目录请用 create_dirs）", ctx.Rel(p))
 	}
 	content := pickStr(args, contentKeys...)
 	existed := fileExists(p)
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-		return "写入文件失败: " + err.Error() + " —— " + ctx.Rel(p), nil
+		return "", fmt.Errorf("写入文件失败: %s —— %s", err, ctx.Rel(p))
 	}
 	lines := 0
 	if content != "" {
@@ -263,7 +263,7 @@ func NewGrepTool() *grepTool {
 		true, "search",
 		services.Schema(services.Obj(
 			"pattern", services.Str("正则表达式；当只想按文件名查找时可传 .*"),
-			"path", services.Str("检索起始目录，默认工作区根"),
+			"path", services.Str("检索起始路径，可以是目录或具体文件；传文件时只查该文件，忽略 glob"),
 			"glob", services.Str("文件名过滤，如 *.java、**/*.js"),
 			"output_mode", services.Obj("type", "string", "enum", jsonx.StrArray([]string{"content", "files"}),
 				"description", "content=返回匹配行；files=只返回文件路径。默认 content"),
@@ -311,12 +311,19 @@ func (t *grepTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string
 	}
 	hidden := args.BoolOr("hidden", true)
 
+	// path 指向单个文件时，glob 对其无意义，忽略以避免误过滤。
+	glob := args.Str("glob")
+	rootIsFile := fileIsRegular(root)
+	if rootIsFile {
+		glob = ""
+	}
+
 	// —— 引擎 B：ripgrep 子进程（优先）；不可用时回退纯 Go 遍历（引擎 A） ——
 	if rg := resolveRGPath(); rg != "" {
 		if out, fb := t.runRG(rg, rgOptions{
 			pattern:    patternStr,
 			root:       root,
-			glob:       args.Str("glob"),
+			glob:       glob,
 			filesOnly:  filesOnly,
 			ci:         ci,
 			literal:    literal,
@@ -329,7 +336,6 @@ func (t *grepTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string
 		}
 	}
 
-	glob := args.Str("glob")
 	matcher := compileGlob(glob)
 
 	patternStrCompiled := patternStr
@@ -338,7 +344,7 @@ func (t *grepTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string
 	}
 	pattern, err := regexp.Compile(patternStrCompiled)
 	if err != nil {
-		return "pattern 不是合法正则: " + err.Error(), nil
+		return "", fmt.Errorf("pattern 不是合法正则: %s", err)
 	}
 
 	var out []string
@@ -451,10 +457,10 @@ func (t *searchReplaceTool) Execute(args jsonx.Object, ctx *services.ToolContext
 
 	raw, err := os.ReadFile(p)
 	if err != nil {
-		return "读取文件失败: " + err.Error() + " —— " + ctx.Rel(p), nil
+		return "", fmt.Errorf("读取文件失败: %s —— %s", err, ctx.Rel(p))
 	}
 	if !utf8.Valid(raw) {
-		return "文件无法以 UTF-8 解码，可能是二进制文件，无法替换: " + ctx.Rel(p), nil
+		return "", fmt.Errorf("文件无法以 UTF-8 解码，可能是二进制文件，无法替换: %s", ctx.Rel(p))
 	}
 
 	// BOM 与 CRLF 保护：匹配在 LF 空间进行，写回时还原。
@@ -477,13 +483,13 @@ func (t *searchReplaceTool) Execute(args jsonx.Object, ctx *services.ToolContext
 		return buildNoMatchHint(content, oldStr, ctx.Rel(p)), nil
 	}
 	if len(matches) > 1 && !replaceAll {
-		return fmt.Sprintf("old_string 在 %s 中匹配到 %d 处，不唯一。请补充上下文，或设置 replace_all=true。\n匹配位置:\n%s",
-			ctx.Rel(p), len(matches), formatMatchLocations(content, matches)), nil
+		return "", fmt.Errorf("old_string 在 %s 中匹配到 %d 处，不唯一。请补充上下文，或设置 replace_all=true。\n匹配位置:\n%s",
+			ctx.Rel(p), len(matches), formatMatchLocations(content, matches))
 	}
 	// 过大匹配守卫：模糊匹配可能吞掉过多内容，命中则拒绝。
 	for _, m := range matches {
 		if isDisproportionate(content, m, oldStr) {
-			return "拒绝替换：匹配到的文本块远大于 old_string，疑似模糊匹配吞掉了过多内容，请扩充 old_string 上下文后重试。", nil
+			return "", fmt.Errorf("拒绝替换：匹配到的文本块远大于 old_string，疑似模糊匹配吞掉了过多内容，请扩充 old_string 上下文后重试。")
 		}
 	}
 
@@ -510,11 +516,11 @@ func (t *searchReplaceTool) Execute(args jsonx.Object, ctx *services.ToolContext
 		return msg, nil
 	}
 	if err := os.WriteFile(p, outBytes, 0o644); err != nil {
-		return "写入文件失败: " + err.Error() + " —— " + ctx.Rel(p), nil
+		return "", fmt.Errorf("写入文件失败: %s —— %s", err, ctx.Rel(p))
 	}
 	// 写后校验（hermes 风格）：读回比对，捕获静默持久化失败。
 	if reread, rerr := os.ReadFile(p); rerr == nil && !bytes.Equal(reread, outBytes) {
-		return "写入后校验失败：磁盘内容与预期不一致（可能被外部进程改动），请重新读取文件后重试。", nil
+		return "", fmt.Errorf("写入后校验失败：磁盘内容与预期不一致（可能被外部进程改动），请重新读取文件后重试。")
 	}
 	return fmt.Sprintf("已修改 %s，替换 %d 处（匹配策略：%s）。", ctx.Rel(p), replaced, strategy), nil
 }

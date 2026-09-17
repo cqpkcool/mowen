@@ -30,6 +30,7 @@ func (h *FileHandler) register(r *services.Router) {
 		r.Get(p+"/:id/files", h.filesList)
 		r.Post(p+"/:id/files", h.filesCreate)
 		r.Get(p+"/:id/files/read", h.filesRead)
+		r.Get(p+"/:id/files/raw", h.filesRaw)
 		r.Post(p+"/:id/files/write", h.filesWrite)
 		r.Post(p+"/:id/files/delete", h.filesDelete)
 		r.Post(p+"/:id/files/open", h.filesOpen)
@@ -135,6 +136,52 @@ func (h *FileHandler) filesRead(c *services.Ctx) error {
 
 // maxFileReadBytes 单文件读取上限（8MB）。
 const maxFileReadBytes = 8 << 20
+
+// maxRawFileBytes 原始内容（图片预览）单文件上限（30MB）。
+const maxRawFileBytes = 30 << 20
+
+// imageContentTypes 图片扩展名 → HTTP Content-Type 白名单（小写扩展名，不含点）。
+var imageContentTypes = map[string]string{
+	"png":  "image/png",
+	"jpg":  "image/jpeg",
+	"jpeg": "image/jpeg",
+	"gif":  "image/gif",
+	"webp": "image/webp",
+	"bmp":  "image/bmp",
+	"svg":  "image/svg+xml",
+	"ico":  "image/x-icon",
+	"avif": "image/avif",
+}
+
+// filesRaw 以原始字节输出图片文件（供前端 <img> 预览）。
+// 只放行图片扩展名白名单 + 体积护栏，路径解析复用工具层越权校验。
+func (h *FileHandler) filesRaw(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	ctx := h.fileCtxFor(w)
+	abs, err := ctx.Resolve(c.Require("path", "path"))
+	if err != nil {
+		panic(common.ErrBadRequest(err.Error()))
+	}
+	info, statErr := os.Stat(abs)
+	if statErr != nil || info.IsDir() {
+		panic(common.ErrNotFound("文件不存在: " + ctx.Rel(abs)))
+	}
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(abs)), ".")
+	contentType, ok := imageContentTypes[ext]
+	if !ok {
+		panic(common.ErrBadRequest("仅支持图片预览: " + ctx.Rel(abs)))
+	}
+	if info.Size() > maxRawFileBytes {
+		panic(common.ErrBadRequest("文件过大，不支持预览（上限 30MB）: " + ctx.Rel(abs)))
+	}
+	content, rerr := os.ReadFile(abs)
+	if rerr != nil {
+		rethrow(rerr, "读取文件失败")
+	}
+	c.W.Header().Set("Cache-Control", "no-store")
+	c.Write(200, contentType, content)
+	return nil
+}
 
 func (h *FileHandler) filesWrite(c *services.Ctx) error {
 	w := h.owner.mustWorker(c)

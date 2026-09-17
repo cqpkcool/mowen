@@ -300,6 +300,9 @@ func (e *Engine) TestNode(workerID, nodeID, task string) (*TestNodeResult, error
 	lastJudge := (*loopnodes.Judgment)(nil)
 	lastToolCalls := []model.ToolCall{}
 	taskInjected := false
+	// R-18·A：节点测试模式强制视为「已产出产物」，使 e2e 节点走真实 eval 路径（不被零成本闸门误跳过）。
+	artifactsProducedTest := true
+	artifactsTest := []string{}
 
 	cur := entry
 	execCount := 0
@@ -337,8 +340,11 @@ func (e *Engine) TestNode(workerID, nodeID, task string) (*TestNodeResult, error
 			LastOutput:     &lastOutput,
 			LastJudge:      &lastJudge,
 			LastToolCalls:  &lastToolCalls,
+			ArtifactsProduced: &artifactsProducedTest,
+			Artifacts:         &artifactsTest,
 			Calls:          &calls,
 			StartTime:      startTime,
+			Step:           execCount,
 			Agent:          e.deps.Agent,
 			NowMs:          nowMs,
 			Persist:        false,
@@ -446,7 +452,7 @@ func (e *Engine) buildNodeTrace(node *loopdao.LoopNode, nr *loopdao.LoopNodeRun,
 		}
 		flowing.Put("output", lastOutput)
 
-	case loopdao.LoopNodeJudge, loopdao.LoopNodeValidate:
+	case loopdao.LoopNodeJudge, loopdao.LoopNodeValidate, loopdao.LoopNodeE2E:
 		for _, s := range steps {
 			if s.Kind == "model" {
 				if s.Request != nil {

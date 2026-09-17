@@ -1,6 +1,7 @@
 package services_test
 
 import (
+	"encoding/json"
 	"strconv"
 	"testing"
 	"time"
@@ -10,7 +11,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/loop/services"
 )
 
-// TestLoopTemplateGraphs 验证四种默认 agentloop 模板：
+// TestLoopTemplateGraphs 验证五种默认 agentloop 模板：
 //  1. 各自 seeds 出预期节点数 / 边数 / 节点类型分布；
 //  2. loop_type 列正确落库；
 //  3. 每种模板都满足运行前静态校验 ValidateForRun（保证「切换类型 = 不同 agentloop」且可安全执行）。
@@ -42,6 +43,7 @@ func TestLoopTemplateGraphs(t *testing.T) {
 		{loopdao.LoopTypeSimple, 3, 2, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeEnd: 1}},
 		{loopdao.LoopTypeReflection, 5, 5, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeJudge: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeEnd: 1}},
 		{loopdao.LoopTypePlanExec, 6, 5, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 2, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1}},
+		{loopdao.LoopTypeE2ETest, 7, 8, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeBranch: 2, loopdao.LoopNodeTools: 1, loopdao.LoopNodeE2E: 1, loopdao.LoopNodeEnd: 1}},
 	}
 	for i, c := range cases {
 		wid := "w" + strconv.Itoa(i)
@@ -271,6 +273,90 @@ func TestApplyDerivesReflectFromWorkConfig(t *testing.T) {
 	wc.Apply(n3)
 	if n3.ReflectRole != "节点审查员" || n3.ReflectPrompt != "节点提示词" || n3.ReflectModelJSON != `{"model":"node"}` {
 		t.Fatalf("节点显式反思配置被覆盖: %+v", n3)
+	}
+}
+
+// TestSeedE2EDefaultToolWhitelist 验证「E2E 测试节点」seeds 时即自带工具白名单：
+//  1. E2E 节点的 WorkRole 为「E2E测试专家」；
+//  2. 其 WorkConfigJSON 含 tools.enabled=true 且 tools.selected 为白名单（selected 语义，不是 disabled 黑名单）；
+//  3. selected 与 loop/dao.E2EDefaultToolNames 完全一致（精确集合，不多不少）；
+//  4. 即便 worker 全量启用工具（enabled:true），E2E 节点也只暴露白名单内的工具，
+//     证明是「节点级白名单覆盖」而非「继承 worker 全量」——这正是「默认选中测试节点应使用的工具」的落地点。
+func TestSeedE2EDefaultToolWhitelist(t *testing.T) {
+	dir := t.TempDir()
+	ds, err := impl.NewDataStore(dir + "/app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	db := ds.DB()
+
+	now := time.Now().UnixMilli()
+	mc := `{"provider":"openai","model":"gpt-4"}`
+	// worker 全量启用工具（enabled:true 表示所有内置工具可用），用于反证 E2E 节点不会继承全量。
+	workerCfg := `{"tools":{"enabled":true}}`
+	if _, e := db.Exec(`INSERT INTO workers(id,name,role,system_prompt,mode,model_config,config,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+		"w_e2e", "w-e2e", "W角色", "W提示词", "plan", mc, workerCfg, now, now); e != nil {
+		t.Fatalf("insert worker: %v", e)
+	}
+	wc := loopdao.WorkerConfig{Role: "W角色", SystemPrompt: "W提示词", Mode: "plan", ModelConfig: mc, Config: workerCfg}
+	if err := loopdao.SeedAgentLoopOfType(db, "w_e2e", loopdao.LoopTypeE2ETest, wc); err != nil {
+		t.Fatal(err)
+	}
+	_, ns, _, e := loopdao.ListLoopGraph(db, "w_e2e")
+	if e != nil {
+		t.Fatal(e)
+	}
+	var e2e *loopdao.LoopNode
+	for _, n := range ns {
+		if n.Type == loopdao.LoopNodeE2E {
+			e2e = n
+		}
+	}
+	if e2e == nil {
+		t.Fatal("e2e 模板无 e2e 节点")
+	}
+	if e2e.WorkRole != "E2E测试专家" {
+		t.Fatalf("e2e.WorkRole=%q want E2E测试专家", e2e.WorkRole)
+	}
+	if e2e.WorkConfigJSON == "" || e2e.WorkConfigJSON == "{}" {
+		t.Fatalf("e2e.WorkConfigJSON 为空，未注入默认工具白名单: %q", e2e.WorkConfigJSON)
+	}
+	var cfg struct {
+		Tools struct {
+			Enabled  bool     `json:"enabled"`
+			Selected []string `json:"selected"`
+			Disabled []string `json:"disabled"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal([]byte(e2e.WorkConfigJSON), &cfg); err != nil {
+		t.Fatalf("解析 e2e.WorkConfigJSON 失败: %v (raw=%s)", err, e2e.WorkConfigJSON)
+	}
+	if !cfg.Tools.Enabled {
+		t.Fatalf("e2e tools.enabled 应为 true，实际 %v", cfg.Tools.Enabled)
+	}
+	if len(cfg.Tools.Selected) == 0 {
+		t.Fatal("e2e tools.selected 为空，未默认选中测试节点应使用的工具")
+	}
+	if len(cfg.Tools.Disabled) != 0 {
+		t.Fatalf("e2e 应使用 selected 白名单语义，不应出现 disabled 黑名单: %v", cfg.Tools.Disabled)
+	}
+	// 精确集合相等：selected 与 E2EDefaultToolNames 一一对应（不多选、不漏选）。
+	want := map[string]bool{}
+	for _, n := range loopdao.E2EDefaultToolNames {
+		want[n] = true
+	}
+	if len(cfg.Tools.Selected) != len(want) {
+		t.Fatalf("e2e selected 数量=%d want %d (可能漏选/多选)", len(cfg.Tools.Selected), len(want))
+	}
+	for _, s := range cfg.Tools.Selected {
+		if !want[s] {
+			t.Fatalf("e2e selected 含非默认工具 %q", s)
+		}
+	}
+	// 反证：worker 全量启用，E2E 节点不应简单继承 worker 的 config（白名单限制必须生效）。
+	if e2e.WorkConfigJSON == workerCfg {
+		t.Fatalf("e2e 节点未覆盖 worker 默认工具配置，白名单限制失效（workConfig=%s）", e2e.WorkConfigJSON)
 	}
 }
 

@@ -279,12 +279,17 @@ if isBlank(text) { h.consumeStream(c, w) } else { h.produceStream(c, w) }
 
 ## 6. 阶段三 · 执行：Agent 主循环与工具
 
-### 6.1 唯一分发点 `RunChat` — `worker_handler.go:182`
+> **执行路径唯一（2026-09-12 重构）**：`DefaultAgent.Run` 及其内置自循环 `runAgentLoop/runRound/processResponse`
+> 已**彻底删除**，`agentsvc.Agent` 接口不再有 `Run`。所有对话（含团队编排、冒烟工具）统一走
+> **agentloop 画布引擎**驱动 `LoopSession`。没有可用画布的 worker 由引擎自动 seeds 默认图
+> （`ensureRunnableGraph`），不存在"回退内置循环"的第二条路径。
+
+### 6.1 唯一分发点 `RunChat` — `worker_handler.go:206`
 
 ```go
 func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest,
                                 listener agentsvc.AgentListener) *agentsvc.ChatResult {
-    if h.loopEngine == nil { return h.agent.Run(req, listener) }     // 内置 loop
+    if h.loopEngine == nil { return noLoopFallback(listener, sid, "引擎未注入") }  // 明确报错，不再回退
     cancelCh := make(chan struct{})
     go func(){ ticker 200ms; if h.cancels.Cancelled(workerID, sid) { close(cancelCh) } }()
     run, err := h.loopEngine.RunForWorker(workerID, req.UserText, sid, loopsvc.RunOptions{
@@ -294,24 +299,35 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
         Stream: req.Stream,   // 透传流式偏好
         TaskID: req.TaskID,
     })
-    if err == loopsvc.ErrLoopDisabled { return h.agent.Run(req, listener) }  // 回退
+    // 引擎内部 ensureRunnableGraph 保证画布可用：缺失/关闭/校验不通过 → 自动 seeds 默认图
     ...
 }
 ```
 
 > **红线（来自项目记忆）**：`RunOptions` 加字段必须同时检查 `RunChat` 与 `loop_handler.go` 两处透传——`Stream` 曾漏传导致 SSE 失效。
 
+> **红线（自动建图）**：`ensureRunnableGraph` 必须**先 upsert `worker_agentloop` 父行、再 seeds 节点/连线**。
+> `agentloop_nodes/edges.worker_id` 外键引用 `worker_agentloop(worker_id)`，顺序颠倒会让
+> 「从未建过画布的 worker」直接 `FOREIGN KEY constraint failed` 而无法对话。已由
+> `TestEngineAutoSeedsGraphForWorkerWithoutCanvas` 锁住。
 
-### 6.2 内置主循环 `DefaultAgent`
+
+### 6.2 画布驱动的执行链（取代原内置主循环）
 
 ```
-Run (default_agent.go:68)
- └─ runAgentLoop (:227)      for round <= maxRounds
-     ├─ runRound (:332)      发 ROUND 事件 → 调模型（流式/非流式）
-     ├─ processResponse (:390) 落库 assistant、截断续写、文本空转检测
-     └─ handleToolCalls (:476)
-         └─ execTool (:812)  发 TOOL_START → Invoke → 落库 → 发 TOOL_END
+Engine.RunForWorker (loop/services/engine.go)
+ └─ ensureRunnableGraph    画布缺失/关闭/校验失败 → 自动 seeds 默认图
+ └─ runGraph               按节点逐步驱动
+     ├─ model 节点   → LoopSession.ModelStep  发 ROUND → 调模型（流式/非流式）
+     ├─ branch 节点  → 有工具调用? tools / 无则 end
+     ├─ tools 节点   → LoopSession.ToolStep
+     │                  └─ handleToolCalls → execTool
+     │                      └─ 发 TOOL_START → Invoke → 落库 → 发 TOOL_END
+     └─ end 节点
 ```
+
+`ModelStep` / `ToolStep` 复用 `default_agent.go` 的 `handleToolCalls`（含禁用工具兜底拦截），
+因此事件序列与删除前的内置循环完全一致，前端无需区分。
 
 工具执行与事件产出（`execTool` `:812-830`）：
 

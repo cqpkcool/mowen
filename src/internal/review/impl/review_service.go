@@ -38,7 +38,6 @@ const defaultMaxRevisions = 3
 
 // ReviewServiceImpl 评审编排实现（无工作室容器：评审直接按 worker_id 归属）。
 type ReviewServiceImpl struct {
-	agent     agentsvc.Agent
 	dispatcher ReviewDispatcher
 	memory    msvc.MemoryStore
 	config    cfg.ConfigService
@@ -133,7 +132,6 @@ const maxReviewerFindings = 5
 
 // Deps ReviewServiceImpl 的装配依赖（语义上等价于工厂参数列表）。
 type Deps struct {
-	Agent      agentsvc.Agent
 	Dispatcher ReviewDispatcher
 	Memory     msvc.MemoryStore
 	Config     cfg.ConfigService
@@ -160,7 +158,6 @@ type Deps struct {
 // NewReviewService 装配 ReviewServiceImpl（唯一 new 入口）。
 func NewReviewService(d Deps) *ReviewServiceImpl {
 	s := &ReviewServiceImpl{
-		agent:      d.Agent,
 		dispatcher: d.Dispatcher,
 		memory:     d.Memory,
 		config:     d.Config,

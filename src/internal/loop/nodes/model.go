@@ -1,6 +1,8 @@
 package nodes
 
 import (
+	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
+	"github.com/mowen/mowen-go/src/internal/client/model"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 )
 
@@ -30,11 +32,38 @@ func (e *ModelExecutor) Execute(ctx *NodeContext) (string, string, error) {
 	// 注意：模型不做节点级覆盖——model/tools 节点始终使用 worker 当前生效模型（见 NodeModelOverride 文档）。
 	ctx.ApplyNodeOverride(NodeModelOverride(ctx.Node, ctx.Req.Model))
 
+	// 标记当前节点：model 节点流式期间把 delta / reasoning 帧打上节点标签，
+	// 供前端把模型输出归位到「模型思考」轨迹节点（仅 loopSessionState 实现该能力，测试桩自动跳过）。
+	if tagger, ok := ctx.LS.(agentsvc.NodeTaggingSession); ok {
+		tagger.SetCurNode(ctx.Node.ID, ctx.Node.Type, ctx.Step)
+		defer tagger.ClearCurNode()
+	}
+
+	// 「提交前即时落库」：请求组装完成、尚未提交下游时，就把 request_json 写入本次 node run。
+	// 目的：调试面板在模型生成期间（乃至任务被中途停止时）即可查到「本次提交了什么」，
+	// 而不是等模型返回、节点结束时才可见（见 NodeContext.PersistNow 与 loopSessionState.SetOnModelSubmit）。
+	// 仅对实现了该钩子的会话生效（生产 loopSessionState）；测试桩无此方法则自动跳过，行为不变。
+	if h, ok := ctx.LS.(modelSubmitHookable); ok {
+		h.SetOnModelSubmit(func(req *model.ChatRequest) {
+			if req == nil || ctx.NodeRun == nil {
+				return
+			}
+			ctx.NodeRun.RequestJSON = req.ToJSON().JSON()
+			ctx.PersistNow()
+		})
+		defer h.SetOnModelSubmit(nil)
+	}
+
 	resp, err := ctx.LS.ModelStep(userText)
 	// 详细日志：记录本次模型调用「提交给 LLM 的参数」（覆盖后的生效配置 + 本步注入的用户文本）
 	// 与「返回的参数」（回复内容/工具调用/结束原因/用量）。请求在 ModelStep 内部组装，故在调用后读取。
+	// （请求已在提交前落库；此处再读一次用于日志，并作为无钩子会话的兜底赋值。）
 	if exp, ok := ctx.LS.(lastRequestExposer); ok {
-		logModelSubmit("model", ctx.Node, ctx.Run, userText, exp.LastRequest())
+		req := exp.LastRequest()
+		logModelSubmit("model", ctx.Node, ctx.Run, userText, req)
+		if req != nil && ctx.NodeRun != nil {
+			ctx.NodeRun.RequestJSON = req.ToJSON().JSON()
+		}
 	}
 	logModelReturn("model", ctx.Node, ctx.Run, resp, err)
 	if err != nil {

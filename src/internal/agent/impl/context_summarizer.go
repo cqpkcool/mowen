@@ -11,6 +11,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/client/impl"
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/client/spi"
+	"github.com/mowen/mowen-go/src/internal/config"
 )
 
 // summarizationSystemPrompt 语义压缩提示词（P0-2，2026-09-11 重构，对齐 grok-build 结构化摘要）。
@@ -60,26 +61,9 @@ Rules:
 - Never omit a file path that was created or modified.
 - Output ONLY the summary, no preamble, no markdown fences.`
 
-// summaryMaxTokens 摘要本身的最大长度。
-// P0-2：2000 → 4000。9 段结构（尤其 §3 文件清单、§6 用户消息、§8 当前工作）需要更多空间，
-// 否则模型会为省 token 而砍掉最关键的进度段。相对修正后的 108800 token 预算仅占 3.7%，成本可接受。
-const summaryMaxTokens = 4000
-
-// 摘要调用重试与退化地板（对齐 grok-build sample_summary_with_retries：max_attempts=2、retry_delay_secs=3、
-// MIN_SUMMARY_SEED_CHARS 退化地板）。
-const (
-	summaryMaxAttempts    = 2   // 退化（过短）最多重试次数
-	summaryRetryDelaySecs = 3   // 退化重试间隔（秒）
-	summaryMinChars       = 200 // 清洗后字符数低于此值视为「退化摘要」，重试后仍不足则放弃
-)
-
-// 冷却参数（P1-1）：用「连续失败阈值 + 时间冷却」替代旧的「一次失败即永久熔断」。
-const (
-	// summaryFailThreshold 连续失败达此次数才进入冷却（容忍偶发抖动）。
-	summaryFailThreshold = 3
-	// summaryCooldown 冷却窗口时长；期间 Summarize 直接跳过，窗口过后自动重试。
-	summaryCooldown = 60 * time.Second
-)
+// 摘要运行期策略（摘要最大 token / 退化重试 / 冷却窗口等）此前为文件顶部写死常量，
+// 现统一收口到 config.SummaryPolicy（全局 ai.context.summary*，并支持 worker 局部覆盖 summary*），
+// 由 newLLMSummarizer 构造时解析并存入 llmSummarizer.policy，不再此处硬编码。
 
 // cleanSummary 清洗 LLM 原始摘要输出（对齐 grok-build format_compact_summary）：
 //   - 去掉 ```lang … ``` markdown 围栏；
@@ -137,6 +121,9 @@ type llmSummarizer struct {
 	agent  *DefaultAgent
 	req    *agentsvc.AgentRequest
 	client spi.ModelClient
+	// policy 语义摘要运行期策略（摘要 token 上限 / 退化重试 / 冷却等），来自全局 ai.context.summary* 配置，
+	// 并叠加 worker 局部覆盖（summary*）；取代原本散落于文件顶部的写死常量。
+	policy config.SummaryPolicy
 	mu     sync.Mutex
 	// consecutiveFails 连续失败计数（成功即清零）。
 	consecutiveFails int
@@ -156,7 +143,12 @@ func newLLMSummarizer(agent *DefaultAgent, req *agentsvc.AgentRequest) buildmess
 		agent.dbg.Event("", "context_summarizer_unavailable", "err", err.Error())
 		return nil
 	}
-	return &llmSummarizer{agent: agent, req: req, client: client}
+	return &llmSummarizer{
+		agent:  agent,
+		req:    req,
+		client: client,
+		policy: config.NewMergedConfig(agent.config, req.Worker.ConfigJSON()).SummaryPolicy(),
+	}
 }
 
 // Summarize 对中段消息做语义摘要（对齐 grok-build Shared 摘要核心：清洗 + 退化拒绝 + 重试）。
@@ -175,7 +167,7 @@ func (s *llmSummarizer) Summarize(middle []model.ChatMessage) string {
 
 	// 收紧模型规格：小 maxTokens、关闭 thinking、不发送图片（图片对摘要价值低且费 token），提速并控成本。
 	sumModel := s.req.Model
-	sumModel.MaxTokens = summaryMaxTokens
+	sumModel.MaxTokens = s.policy.MaxTokens
 	sumModel.Thinking = false
 	sumModel.ReasoningEffort = ""
 	sumModel.ImageURLEnabled = false
@@ -190,9 +182,9 @@ func (s *llmSummarizer) Summarize(middle []model.ChatMessage) string {
 		return ""
 	}
 
-	// 重试环：退化（清洗后过短）视为瞬时，重试至多 summaryMaxAttempts 次；确定性/瞬时限流错误直接熔断。
+	// 重试环：退化（清洗后过短）视为瞬时，重试至多 policy.MaxAttempts 次；确定性/瞬时限流错误直接熔断。
 	var last string
-	for attempt := 1; attempt <= summaryMaxAttempts; attempt++ {
+	for attempt := 1; attempt <= s.policy.MaxAttempts; attempt++ {
 		resp, err := s.client.Chat(cr)
 		if err != nil {
 			s.noteFailure(err.Error())
@@ -200,7 +192,7 @@ func (s *llmSummarizer) Summarize(middle []model.ChatMessage) string {
 			return ""
 		}
 		cleaned := cleanSummary(resp.Content)
-		if utf8.RuneCountInString(cleaned) >= summaryMinChars {
+		if utf8.RuneCountInString(cleaned) >= s.policy.MinChars {
 			s.noteSuccess() // 成功即清零连续失败计数
 			return cleaned
 		}
@@ -208,14 +200,14 @@ func (s *llmSummarizer) Summarize(middle []model.ChatMessage) string {
 		last = cleaned
 		s.agent.dbg.Event("", "context_summarize_degenerate",
 			"attempt", itoa(attempt), "len", itoa(utf8.RuneCountInString(cleaned)))
-		if attempt < summaryMaxAttempts {
-			time.Sleep(time.Duration(summaryRetryDelaySecs) * time.Second)
+		if attempt < s.policy.MaxAttempts {
+			time.Sleep(time.Duration(s.policy.RetryDelaySecs) * time.Second)
 		}
 	}
 	// 重试耗尽仍退化：进入冷却窗口（而非永久禁用）——窗口过后仍会再试，
 	// 因为模型输出过短往往与当次输入内容相关，换一段内容未必再退化。
 	s.mu.Lock()
-	s.cooldownUntil = time.Now().Add(summaryCooldown)
+	s.cooldownUntil = time.Now().Add(time.Duration(s.policy.CooldownMs) * time.Millisecond)
 	s.mu.Unlock()
 	s.agent.dbg.Event("", "context_summarize_degenerate_exhausted", "len", itoa(utf8.RuneCountInString(last)))
 	return ""
@@ -227,8 +219,8 @@ func (s *llmSummarizer) noteFailure(errMsg string) {
 	s.consecutiveFails++
 	s.failsTotal++
 	entered := false
-	if s.consecutiveFails >= summaryFailThreshold {
-		s.cooldownUntil = time.Now().Add(summaryCooldown)
+	if s.consecutiveFails >= s.policy.FailThreshold {
+		s.cooldownUntil = time.Now().Add(time.Duration(s.policy.CooldownMs) * time.Millisecond)
 		s.consecutiveFails = 0
 		entered = true
 	}

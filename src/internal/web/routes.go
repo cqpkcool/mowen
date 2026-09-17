@@ -55,6 +55,7 @@ var RouteTable = []RouteDef{
 	{"GET", "/api/ai/workers/:id/files", "worker"},
 	{"POST", "/api/ai/workers/:id/files", "worker"},
 	{"GET", "/api/ai/workers/:id/files/read", "worker"},
+	{"GET", "/api/ai/workers/:id/files/raw", "worker"},
 	{"POST", "/api/ai/workers/:id/files/write", "worker"},
 	{"POST", "/api/ai/workers/:id/files/delete", "worker"},
 	{"POST", "/api/ai/workers/:id/files/open", "worker"},
