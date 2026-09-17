@@ -91,6 +91,7 @@ func NewAiManagementConfig(rootDir string) ConfigService {
 	c.ensureDirs()
 	c.seedUserFileIfAbsent()
 	c.loadUserFile()
+	c.backfillMissingDefaults()
 	c.applyEnvOverrides()
 	log.Info("配置就绪 rootDir=" + c.rootDir)
 	return c
@@ -134,6 +135,33 @@ func (c *aiManagementConfig) loadUserFile() {
 	p := newProps()
 	p.load(string(b))
 	c.props.putAll(p)
+}
+
+// backfillMissingDefaults 启动自愈：老版本 seed 出来的 config.properties 缺少新键时，
+// 用当前合并值（用户值优先、缺失取内置默认）回写磁盘，避免「新配置项改了不生效/重启丢失」。
+// 注意：不能检查内存 props（loadDefaults 已预填全部默认值），必须检查磁盘文件实际含有的键。
+func (c *aiManagementConfig) backfillMissingDefaults() {
+	b, err := os.ReadFile(c.userFile)
+	if err != nil {
+		return
+	}
+	disk := newProps()
+	disk.load(string(b))
+	missing := 0
+	for _, k := range userFileKeys {
+		if _, ok := disk[k]; !ok {
+			missing++
+		}
+	}
+	if missing == 0 {
+		return
+	}
+	log.Info("配置自愈：磁盘缺失键 " + strconv.Itoa(missing) + " 项，已按当前值回写")
+	if body := c.renderUserFile(); body != "" {
+		if err := os.WriteFile(c.userFile, []byte(body), 0o644); err != nil {
+			log.Warn("配置自愈回写失败: " + err.Error())
+		}
+	}
 }
 
 func (c *aiManagementConfig) applyEnvOverrides() {
@@ -218,7 +246,7 @@ func (c *aiManagementConfig) MaxLoopRounds() int {
 }
 
 func (c *aiManagementConfig) ModelRetryCount() int {
-	return c.num("ai.agent.modelRetryCount", 3) // 默认重试 3 次
+	return c.num("ai.agent.modelRetryCount", parseInt(defaultOf("ai.agent.modelRetryCount")))
 }
 
 // ModelRetryBackoffMs 模型调用失败重试之间的退避间隔（毫秒）。默认 2000ms。
@@ -538,7 +566,7 @@ type field struct {
 var fields = []field{
 	{"ai.queue.maxPerSession", "queueMaxPerSession", "int", 1, 10000, "调度与连接", "单会话入站队列上限", "条", nil},
 	{"ai.queue.evictIdleMs", "queueEvictIdleMs", "long", 1, 3600, "调度与连接", "空闲回收阈值", "秒", nil},
-	{"ai.sse.idleMs", "sseIdleMs", "long", 1, 600, "调度与连接", "SSE 空闲保活时长", "秒", nil},
+	{"ai.sse.idleMs", "sseIdleMs", "long", 1, 3600, "调度与连接", "SSE 空闲保活时长", "秒", nil},
 	{"ai.sse.wireIdleMs", "wireIdleMs", "long", 60000, 3600000, "调度与连接", "上游流式线路静默看门狗超时", "毫秒", nil},
 	{"ai.agent.loopThreshold", "loopThreshold", "int", 2, 100, "护栏与安全", "重复调用打转阈值", "次", nil},
 	{"ai.agent.stagnationThreshold", "stagnationThreshold", "int", 2, 100, "护栏与安全", "停滞检测阈值", "次", nil},
@@ -555,11 +583,15 @@ var fields = []field{
 	{"ai.agent.resumeMaxWaitMs", "resumeMaxWaitMs", "int", 10, 7200, "对话模式", "连续等待上限", "秒", nil},
 	{"ai.agent.resumePollMs", "resumePollMs", "float", 0, 5, "对话模式", "连续轮询间隔", "秒", nil},
 	{"ai.context.charBudget", "contextCharBudget", "int", 2000, 500000, "上下文与工具", "上下文字符预算", "字符", nil},
+	{"ai.context.tokenBudget", "contextTokenBudget", "int", 0, 1000000, "上下文与工具", "上下文压缩触发预算（0=按窗口推导）", "tokens", nil},
 	{"ai.context.maxTokens", "contextMaxTokens", "int", 4000, 1000000, "上下文与工具", "上下文 Token 上限", "tokens", nil},
 	{"ai.context.headProtect", "contextHeadProtect", "int", 0, 50, "上下文与工具", "头部保护条数", "条", nil},
 	{"ai.context.tailRatio", "contextTailRatio", "int", 0, 60, "上下文与工具", "尾部窗口占比", "%", nil},
 	{"ai.context.toolResultMaxChars", "contextToolResultMaxChars", "int", 0, 50000, "上下文与工具", "工具结果折叠阈值", "字符", nil},
 	{"ai.context.compactEvery", "contextCompactEvery", "int", 0, 500, "上下文与工具", "长任务上下文压缩间隔", "轮", nil},
+	{"ai.context.compactTriggerPercent", "contextCompactTriggerPercent", "float", 0.1, 1.0, "上下文与工具", "压缩触发阈值（预算占比）", "", nil},
+	{"ai.context.compactMinSavedTokens", "contextCompactMinSavedTokens", "int", 0, 100000, "上下文与工具", "最小节省阈值", "token", nil},
+	{"ai.context.compactMinNewTokens", "contextCompactMinNewTokens", "int", 0, 100000, "上下文与工具", "周期压缩新增门槛", "token", nil},
 	{"ai.context.compactMode", "contextCompactMode", "enum", 0, 0, "上下文与工具", "压缩模式", "", []string{"fullreplace", "headtail"}},
 	{"ai.context.compactMaxReductionRatio", "contextCompactMaxReductionRatio", "float", 0.1, 1.0, "上下文与工具", "收缩护栏比例", "", nil},
 	{"ai.context.compactMinCompactableTokens", "contextCompactMinCompactableTokens", "int", 0, 100000, "上下文与工具", "最小可压 token 下限", "token", nil},
@@ -574,6 +606,9 @@ var fields = []field{
 	{"ai.context.summaryMinChars", "summaryMinChars", "int", 0, 4000, "上下文与工具", "摘要退化判定字符下限", "字符", nil},
 	{"ai.context.summaryFailThreshold", "summaryFailThreshold", "int", 1, 20, "上下文与工具", "进入冷却的连续失败阈值", "次", nil},
 	{"ai.context.summaryCooldownMs", "summaryCooldownMs", "long", 0, 3600000, "上下文与工具", "摘要冷却窗口时长", "毫秒", nil},
+	{"reviewer.timeoutMs", "reviewerTimeoutMs", "int", 1000, 600000, "评审", "评审调用超时", "毫秒", nil},
+	{"reviewer.maxLoopRounds", "reviewerMaxLoopRounds", "int", 1, 100, "评审", "评审最大空转轮数", "轮", nil},
+	{"review.async", "reviewAsync", "bool", 0, 0, "评审", "评审异步剥离 drain", "", nil},
 }
 
 // AllConfig 完整配置快照：{ values, schema }。
@@ -713,24 +748,26 @@ func (c *aiManagementConfig) UpdateConfig(patch jsonx.Object) {
 // userFileKeys 持久化到本机 config.properties 的键列表（renderUserFile 与单测共用同一份权威）。
 // 新增可配置项时**必须**在此登记，否则用户修改不会落盘（历史上多次漏登记导致「改了不生效」）。
 var userFileKeys = []string{
-		"ai.server.host", "ai.server.port",
-		"ai.agent.maxLoopRounds", "ai.agent.defaultMode",
-		"ai.loop.timeLimitMs", "ai.loop.maxModelCalls",
-		"ai.agent.e2eMaxIterations",
-		"ai.agent.loopThreshold", "ai.agent.stagnationThreshold",
-		"ai.agent.toolOutputLimit", "ai.agent.eventOutputLimit", "ai.agent.attachTextCap",
-		"ai.agent.stagnationFeedback", "ai.agent.stagnationFeedbackAt",
-		"ai.agent.modelRetryBackoffMs", "ai.agent.resumeMaxWaitMs", "ai.agent.resumePollMs",
-		"ai.queue.maxPerSession", "ai.queue.evictIdleMs",
-		"ai.sse.idleMs", "ai.sse.wireIdleMs", "ai.context.charBudget", "ai.context.maxTokens",
-		"ai.context.headProtect", "ai.context.tailRatio", "ai.context.toolResultMaxChars",
-		"ai.context.compactMode", "ai.context.compactMaxReductionRatio", "ai.context.compactMinCompactableTokens", "ai.context.compactSummarizerBudget",
-		"ai.context.summaryMaxTokens", "ai.context.summaryMaxAttempts", "ai.context.summaryRetryDelaySecs",
-		"ai.context.summaryMinChars", "ai.context.summaryFailThreshold", "ai.context.summaryCooldownMs",
-		"ai.tool.readFile.maxLines", "ai.tool.readFile.maxLineLen",
-		"ai.skill.maxNameLen", "ai.skill.maxDescLen",
-		"ai.debug.log", "ai.log.sampling",
-		"ai.worker.defaults",
+	"ai.server.host", "ai.server.port",
+	"ai.agent.maxLoopRounds", "ai.agent.defaultMode",
+	"ai.loop.timeLimitMs", "ai.loop.maxModelCalls",
+	"ai.agent.e2eMaxIterations",
+	"ai.agent.loopThreshold", "ai.agent.stagnationThreshold",
+	"ai.agent.toolOutputLimit", "ai.agent.eventOutputLimit", "ai.agent.attachTextCap",
+	"ai.agent.stagnationFeedback", "ai.agent.stagnationFeedbackAt",
+	"ai.agent.modelRetryCount", "ai.agent.modelRetryBackoffMs", "ai.agent.resumeMaxWaitMs", "ai.agent.resumePollMs",
+	"ai.queue.maxPerSession", "ai.queue.evictIdleMs",
+	"ai.sse.idleMs", "ai.sse.wireIdleMs", "ai.context.charBudget", "ai.context.maxTokens", "ai.context.tokenBudget",
+	"ai.context.headProtect", "ai.context.tailRatio", "ai.context.toolResultMaxChars",
+	"ai.context.compactEvery", "ai.context.compactTriggerPercent", "ai.context.compactMinSavedTokens", "ai.context.compactMinNewTokens",
+	"ai.context.compactMode", "ai.context.compactMaxReductionRatio", "ai.context.compactMinCompactableTokens", "ai.context.compactSummarizerBudget",
+	"ai.context.summaryMaxTokens", "ai.context.summaryMaxAttempts", "ai.context.summaryRetryDelaySecs",
+	"ai.context.summaryMinChars", "ai.context.summaryFailThreshold", "ai.context.summaryCooldownMs",
+	"reviewer.timeoutMs", "reviewer.maxLoopRounds", "review.async",
+	"ai.tool.readFile.maxLines", "ai.tool.readFile.maxLineLen",
+	"ai.skill.maxNameLen", "ai.skill.maxDescLen",
+	"ai.debug.log", "ai.log.sampling",
+	"ai.worker.defaults",
 }
 
 // renderUserFile 渲染当前合并后的 props 为 config.properties 文本（调用方须持有锁）。

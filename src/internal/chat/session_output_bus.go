@@ -9,7 +9,9 @@ import (
 )
 
 // maxBuffer 单 (worker,session) 缓冲上限，超过丢弃最旧事件；覆盖一次完整对话足够（内部安全上限，非配置项）。
-const maxBuffer = 2000
+// 取 800 而非 2000：一轮长对话的 delta 事件数通常 < 500，重连重放只需未 finalized 部分；
+// 更大的缓冲只会让刷新重连时重放更慢、内存更高（每个事件含全文 tool 结果）。
+const maxBuffer = 800
 
 // busIdleTTL 已结束会话总线的最短保留时长；结束且空闲超过该时长的 *sessionBus 会被 evictIdle 回收，防止长期运行后 buses 无限增长。
 const busIdleTTL = 10 * time.Minute

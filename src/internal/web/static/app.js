@@ -4052,8 +4052,9 @@
           handleFrame(frame);
         }
         if (buf.length > MAX_BUF) {
-          log('err', 'frame', '单帧缓冲 > 8MB，丢弃已缓冲内容');
-          buf = '';
+          log('err', 'frame', '单帧缓冲 > 8MB，丢弃最旧一半并保留尾部待重同步');
+          buf = buf.slice(buf.length - (MAX_BUF >> 1));
+          S._frameOverflows = (S._frameOverflows || 0) + 1;
         }
         return step();
       });
@@ -4215,10 +4216,18 @@
     lv.text = normalizeContent(lv.text);   // 流式累积中持续裁首位空白，真实内容到达后即不再触发
     if (!lv.text) { ChatScroll.scroll(); return; }  // 纯空白帧：不落空气泡
     // 快路径：纯文本（无 markdown 标记）直接用 textContent，避免每帧全量重解析 md()（长回复 O(n²)）
-    if (hasMd(lv.text)) {
-      lv.bubble.innerHTML = md(lv.text);
-    } else {
+    if (!hasMd(lv.text)) {
+      lv._mdQueued = false;  // 文本已同步覆盖，挂起的 md 渲染不再需要
       lv.bubble.textContent = lv.text;
+    } else if (!lv._mdQueued) {
+      // 慢路径按帧合并：高频 delta 只排一次 rAF，避免每帧全量 md() 重解析
+      lv._mdQueued = true;
+      requestAnimationFrame(function () {
+        lv._mdQueued = false;
+        if (S.live !== lv || !lv.text) return;  // done/切会话后 live 已回收，不写游离节点
+        lv.bubble.innerHTML = md(lv.text);
+        ChatScroll.scroll();
+      });
     }
     ChatScroll.scroll();  // 流式文本：智能滚动
     requestCtxUsageRefresh();  // 上下文用量实时刷新（节流）
