@@ -13,7 +13,7 @@ import (
 const (
 	LoopTypeStandard   = "standard"   // 思考→工具→回喂→再思考→收敛（5 节点真实 loop）
 	LoopTypeSimple     = "simple"     // 单步生成，不调工具（start→model→end）
-	LoopTypeReflection = "reflection" // 生成后自审，不过则重生成（judge + branch 回环）
+	LoopTypeReflection = "reflection" // 生成后自审：有工具调用先执行，无调用才按 judge 结论分流（pass→end / fail→model 回环）
 	LoopTypePlanExec   = "plan-execute"
 	LoopTypeE2ETest    = "e2e-test" // 浏览器自动化 E2E 测试：模型生成→工具执行→E2E测试→错误回修/通过结束
 )
@@ -30,7 +30,7 @@ func LoopTemplateTypes() []LoopTypeMeta {
 	return []LoopTypeMeta{
 		{Type: LoopTypeStandard, Label: "标准循环（思考↔工具）", Description: "模型思考→调用工具→结果回喂→再思考，直到模型不再请求工具后结束。最通用。"},
 		{Type: LoopTypeSimple, Label: "单步生成", Description: "仅模型一次生成即结束，不调用任何工具。适合纯问答/写作。"},
-		{Type: LoopTypeReflection, Label: "自审回环（反思）", Description: "模型生成后由 judge 节点评定质量：通过则结束，不通过则回环重生成。"},
+		{Type: LoopTypeReflection, Label: "自审回环（反思）", Description: "模型生成后由 judge 节点评定质量：有工具调用先执行工具，无调用时通过则结束、不通过则回环重生成。"},
 		{Type: LoopTypePlanExec, Label: "先规划后执行", Description: "先用 model 节点产出规划，再经 branch 进入工具执行，最后由 model 节点汇总输出。"},
 		{Type: LoopTypeE2ETest, Label: "E2E 浏览器测试（思考↔工具→测试→修复）", Description: "标准循环 + E2E 测试节点：模型生成代码后经 E2E 自动化测试验证，发现错误回传给模型修复，通过则结束。适合前端/页面开发场景。"},
 	}
@@ -285,7 +285,9 @@ func seedSimple(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Worker
 	return nil
 }
 
-// reflection：start→model→judge→branch{pass→end / fail→model 回环}。
+// reflection：start→model→judge→branch{有工具调用→tools→model / 无调用且pass→end / 无调用且fail→model 回环}。
+// 注意：早期版本分支只有 judge 两条规则，模型产出的 tool_calls 永远得不到执行、
+// 且 fail 回环时直接蒸发（表现为 30+ 轮空转、文件类产物始终不落地）。工具调用优先执行是硬约束。
 func seedReflection(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc WorkerConfig) error {
 	start := newLoopNode(workerID, LoopNodeStart, "开始", 1)
 	if _, err := nodes.Create(start); err != nil {
@@ -306,13 +308,21 @@ func seedReflection(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Wo
 	if _, err := nodes.Create(branch); err != nil {
 		return err
 	}
-	end := newLoopNode(workerID, LoopNodeEnd, "结束", 5)
+	tools := newLoopNode(workerID, LoopNodeTools, "执行工具", 5)
+	wc.Apply(tools)
+	if _, err := nodes.Create(tools); err != nil {
+		return err
+	}
+	end := newLoopNode(workerID, LoopNodeEnd, "结束", 6)
 	if _, err := nodes.Create(end); err != nil {
 		return err
 	}
 
+	// 规则求值是「首条命中边胜出」（engine.go filterBranchEdges + 出边 seq 升序）：
+	// 有工具调用恒先走 tools（无论 judge 结论），否则按 judge 结论分流。
 	branchCond := map[string]any{
 		"rules": []any{
+			map[string]any{"type": "toolcalls", "when": "any", "to": tools.ID},
 			map[string]any{"type": "judge", "verdict": "pass", "to": end.ID},
 			map[string]any{"type": "judge", "verdict": "fail", "to": model.ID},
 		},
@@ -328,8 +338,10 @@ func seedReflection(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Wo
 		{WorkerID: workerID, FromNode: start.ID, ToNode: model.ID, Seq: 1},
 		{WorkerID: workerID, FromNode: model.ID, ToNode: judge.ID, Seq: 1},
 		{WorkerID: workerID, FromNode: judge.ID, ToNode: branch.ID, Seq: 1},
-		{WorkerID: workerID, FromNode: branch.ID, ToNode: end.ID, Seq: 1},
-		{WorkerID: workerID, FromNode: branch.ID, ToNode: model.ID, Seq: 2},
+		{WorkerID: workerID, FromNode: branch.ID, ToNode: tools.ID, Seq: 1},
+		{WorkerID: workerID, FromNode: branch.ID, ToNode: end.ID, Seq: 2},
+		{WorkerID: workerID, FromNode: branch.ID, ToNode: model.ID, Seq: 3},
+		{WorkerID: workerID, FromNode: tools.ID, ToNode: model.ID, Seq: 1},
 	} {
 		if _, err := edges.Create(e); err != nil {
 			return err
