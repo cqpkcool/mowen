@@ -41,6 +41,8 @@ type loopSessionState struct {
 	reasoning    *strings.Builder
 	fingerprints map[string]int
 	stagnation   *guard.StagnationDetector
+	// doom P0-4：同工具 + 同参数的打转检测（签名不含输出，与 stagnation 职责分离）。
+	doom         *guard.DoomLoopDetector
 	textLoop     *guard.TextLoopDetector
 	pausedTools  map[string]bool
 	round        int
@@ -196,6 +198,7 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 		ToolResultMax:         effCfg.ContextToolResultMaxChars(),
 		CompactMode:           effCfg.ContextCompactMode(),
 		SummarizerInputBudget: effCfg.ContextCompactSummarizerBudget(),
+		SummaryMinKeepRate:    effCfg.ContextSummaryMinKeepRate(),
 		Summarizer:            summarizer,
 	})
 	if berr != nil {
@@ -218,6 +221,7 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 		reasoning:       &strings.Builder{},
 		fingerprints:    map[string]int{},
 		stagnation:      guard.NewStagnationDetector(effCfg.StagnationThreshold(), effCfg.StagnationFeedbackAt(), effCfg.StagnationFeedback()),
+		doom:            guard.NewDoomLoopDetector(effCfg.DoomLoopThreshold(), effCfg.DoomLoopAction()),
 		textLoop:        guard.NewTextLoopDetector(effCfg.StagnationThreshold(), effCfg.StagnationFeedbackAt(), effCfg.StagnationFeedback()),
 		pausedTools:     map[string]bool{},
 		maxRounds:       maxIntLocal(1, effCfg.MaxLoopRounds()),
@@ -389,6 +393,11 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 	s.out.OnEvent(agentsvc.Of(agentsvc.ROUND, "round", s.round, "max", s.maxRounds))
 	s.agent.dbg.Event(s.sessionID, "round_start", "loop_index", s.round, "max", s.maxRounds)
 
+	// P0-2：先把「旧的大块工具结果」渐进瘦身为占位符（不删消息、不动 DB）。
+	// 必须在压缩之前——多数情况下 prune 就能把上下文压回阈值内，从而**避免一次整段摘要**
+	//（整段摘要是本项目最高失忆风险的动作）。详见 maybePruneToolOutputs 注释。
+	s.maybePruneToolOutputs()
+
 	// 长任务上下文护栏：进入模型调用前，按需对循环内累积的消息重跑一次压缩。
 	// 见 maybeCompactContext 注释（历史上 loop 路径只在会话启动时压缩一次）。
 	s.maybeCompactContext()
@@ -434,6 +443,43 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 		s.agent.notice(s.sessionID, s.out, tip)
 	}
 	return resp, nil
+}
+
+// maybePruneToolOutputs 每轮模型调用前，把「最近 N 轮之外」的大块旧工具结果替换为占位符（P0-2）。
+//
+// 与压缩的分工：压缩是「整段摘要」这种高失忆动作，prune 是「只抹掉已经不太可能被用到的原文」。
+// 二者共用同一个安全边界（上一轮工具结果已回喂、本轮模型调用尚未发出），但 prune 先跑：
+// 它常常能把上下文压回阈值内，于是压缩不被触发——这才是「不进上下文」路线的真正收益点。
+//
+// 副作用边界（与压缩一致）：只改内存里的 s.messages，**不落库**。
+// 于是会话重建（刷新页面）后原文会从 DB 读回、prune 收益不持久——这是**有意的 fail-safe**：
+// 比「把清理结果写死进历史、之后再也拿不回原文」安全得多（何况副仓已存了未截断原文）。
+func (s *loopSessionState) maybePruneToolOutputs() {
+	if s == nil || s.agent == nil || len(s.messages) == 0 {
+		return
+	}
+	c := s.ctxCfg
+	if c == nil {
+		c = s.agent.config
+	}
+	if c == nil {
+		return
+	}
+	opt := buildmessage.PruneOption{
+		ProtectRecentTurns: c.ContextPruneProtectTurns(),
+		MinChars:           c.ContextPruneMinChars(),
+		MinGainTokens:      c.ContextPruneMinGainTokens(),
+		// 失败信号保护**不设为可配**：清掉「已失败」这条信息会让模型重蹈覆辙，
+		// 收益（省几千 token）远小于风险（反复重试同一条命令）。
+		ProtectErrors: true,
+	}
+	out, rep := buildmessage.PruneToolOutputs(s.messages, opt)
+	if !rep.Done {
+		return
+	}
+	s.messages = out
+	s.agent.dbg.Event(s.sessionID, "tool_prune",
+		"round", s.round, "pruned", rep.Pruned, "gainTokens", rep.GainTokens, "keptErrors", rep.KeptErrors)
 }
 
 // maybeCompactContext 长任务上下文护栏：每轮模型调用前，按需对循环内累积的消息重跑一次压缩。
@@ -654,7 +700,7 @@ func (s *loopSessionState) ToolStep(calls []model.ToolCall) (bool, string, error
 	// 禁用黑名单：节点覆盖优先（effConfig），否则取 worker.config（disabledToolNames 已处理）。
 	// 作为模型层过滤之外的兜底，worker 保存后立即生效——下一轮即使模型仍产出被禁工具调用也绝不执行。
 	o := s.agent.handleToolCalls(s.req, s.result, s.out, s.ctx, &s.messages, calls,
-		s.fingerprints, s.stagnation, s.pausedTools, s.round, disabledToolSet(s.disabledToolNames()))
+		s.fingerprints, s.stagnation, s.pausedTools, s.round, disabledToolSet(s.disabledToolNames()), s.doom)
 	if o.Cancelled {
 		return true, agentsvc.EXIT_CANCELLED, nil
 	}
@@ -668,6 +714,26 @@ func (s *loopSessionState) ToolStep(calls []model.ToolCall) (bool, string, error
 
 // SessionID 底层会话 id。
 func (s *loopSessionState) SessionID() string { return s.sessionID }
+
+// ToolNames 返回当前生效的工具名称列表（按工具规格中的 function.name 提取），
+// 供开始节点在调试面板展示「配置加载 → 工具列表」。非阻塞、无副作用。
+func (s *loopSessionState) ToolNames() []string {
+	names := make([]string, 0, s.toolSpecs.Size())
+	for i := 0; i < s.toolSpecs.Size(); i++ {
+		it := s.toolSpecs.Obj(i)
+		if it == nil {
+			continue
+		}
+		name := jsonx.ToObject(it.Get("function")).Str("name")
+		if name == "" {
+			name = it.Str("name")
+		}
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
 
 // Close 释放资源。
 func (s *loopSessionState) Close() {

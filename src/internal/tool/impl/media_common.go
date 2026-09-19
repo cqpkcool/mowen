@@ -2,12 +2,14 @@ package impl
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/tool/services"
@@ -72,6 +74,44 @@ func runCmd(name string, args ...string) (stdout, stderr string, err error) {
 	runErr := cmd.Run()
 	stdout, stderr = so.String(), se.String()
 	if runErr != nil {
+		err = fmt.Errorf("%s 执行失败: %v\nstderr: %s", filepath.Base(name), runErr, tailStr(stderr, 1500))
+	}
+	return stdout, stderr, err
+}
+
+// runCmdCtx 执行命令并捕获 stdout/stderr，执行期间感知用户「停止」：
+// 用户点停止（ToolContext.Cancelled()）时立即终止子进程，
+// 使长耗时媒体处理（ffmpeg 转码/抽帧等）不再阻塞停止信号生效。
+func runCmdCtx(tc *services.ToolContext, name string, args ...string) (stdout, stderr string, err error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if tc != nil {
+		go func() {
+			ticker := time.NewTicker(200 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if tc.Cancelled() {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	var so, se bytes.Buffer
+	cmd.Stdout = &so
+	cmd.Stderr = &se
+	runErr := cmd.Run()
+	stdout, stderr = so.String(), se.String()
+	if runErr != nil {
+		if tc != nil && tc.Cancelled() {
+			return "", "", fmt.Errorf("%s 已取消（用户停止）", filepath.Base(name))
+		}
 		err = fmt.Errorf("%s 执行失败: %v\nstderr: %s", filepath.Base(name), runErr, tailStr(stderr, 1500))
 	}
 	return stdout, stderr, err

@@ -63,7 +63,8 @@ func TestHandleToolCallsSkipsDisabled(t *testing.T) {
 
 	a.handleToolCalls(req, result, agentsvc.NOOP, ctx, &[]model.ChatMessage{}, calls,
 		map[string]int{}, guard.NewStagnationDetector(0, 0, false),
-		map[string]bool{}, 1, disabledToolSet(toolDisabledNames(req, a.tools)))
+		map[string]bool{}, 1, disabledToolSet(toolDisabledNames(req, a.tools)),
+		guard.NewDoomLoopDetector(3, "warn"))
 
 	// 被禁工具绝不应被执行；其余工具正常执行。
 	for _, n := range reg.invoked {

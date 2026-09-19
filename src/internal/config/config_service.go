@@ -46,6 +46,14 @@ type ConfigService interface {
 	// WorkConfigJSON.maxIterations 单独覆盖（优先级最高）。
 	E2EMaxIterations() int
 	ToolOutputLimit() int
+	// ToolOutputMiddleRatio P0-1：工具输出中段截断时「头部占比」（0–100，默认 60）。
+	// 终端/日志类输出保头 + 保尾（尾部是失败原因），代码/文档类保头。0 = 退回纯头部截断。
+	ToolOutputMiddleRatio() int
+	// DoomLoopThreshold P0-4：同工具 + 同参数连续调用 N 次即判定为打转（默认 3，只告警不终止）。
+	// 与 StagnationThreshold（签名含输出、阈值大、可终止）职责分离。
+	DoomLoopThreshold() int
+	// DoomLoopAction P0-4：打转触发后的动作，warn（注入告警）/ pause（暂停该工具）。
+	DoomLoopAction() string
 	EventOutputLimit() int
 	AttachTextCap() int
 	StagnationFeedback() bool
@@ -113,6 +121,35 @@ type ConfigService interface {
 	// 0 = 自动 = min(ContextMaxTokens - summaryMaxTokens - 2048, 上限保护)。fullreplace 前先经 fit ladder 裁到此预算内，
 	// 避免长对话撑爆摘要 prompt（对齐 grok-build summarizer_input_budget）。
 	ContextCompactSummarizerBudget() int
+
+	// ---------------------------------------------------- 防失忆（无损副仓 + 意图召回 + 长期锚点）
+	// 详见 docs/anti-amnesia-recall-design.md：
+	// 压缩负责「装得下」，召回负责「记得住」，二者缺一不可。
+	//
+	// ContextArchiveEnabled 是否在工具输出截断**之前**把原文写入 context_archive（C1 无损副仓）。
+	ContextArchiveEnabled() bool
+	// ContextRecallEnabled 是否按用户本轮提问检索副仓并回填片段（C2/C3 召回）。
+	ContextRecallEnabled() bool
+	// ContextRecallMaxItems 单次召回最多回填多少条文档。
+	ContextRecallMaxItems() int
+	// ContextRecallMaxTokens 召回块的 token 预算上限。
+	ContextRecallMaxTokens() int
+	// ContextRecallSnippetChars 单个片段窗口的字符数。
+	ContextRecallSnippetChars() int
+	// ContextAnchorEnabled 是否每次模型调用都注入 [长期记忆] 锚点块（C4 锚点常驻）。
+	ContextAnchorEnabled() bool
+
+	// ---------------------------------------------------- P0-2 旧工具输出 prune（每轮渐进瘦身）
+	// ContextPruneProtectTurns prune 跳过最近 N 个模型轮次（默认 2）。
+	ContextPruneProtectTurns() int
+	// ContextPruneMinChars 单条工具结果小于该字符数不清理（默认 1500）。
+	ContextPruneMinChars() int
+	// ContextPruneMinGainTokens 累计收益低于该 token 数则整体不动手（默认 20000）。
+	ContextPruneMinGainTokens() int
+	// ---------------------------------------------------- P0-3 摘要验收
+	// ContextSummaryMinKeepRate 摘要 must-keep 保留率下限（0–1，默认 0.7；0 = 关闭验收）。
+	ContextSummaryMinKeepRate() float64
+
 	ToolReadFileMaxLines() int
 	ToolReadFileMaxLineLen() int
 	SkillMaxNameLen() int

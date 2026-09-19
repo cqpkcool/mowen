@@ -1,4 +1,4 @@
-package services
+﻿package services
 
 import (
 	"encoding/json"
@@ -128,12 +128,24 @@ type Engine struct {
 	params  Params
 	mu      sync.Mutex
 	cancel  map[string]chan struct{}
+	// workerCancel: workerID -> (runID -> cancelCh)，供按 worker 批量取消（对话区「停止」）。
+	workerCancel map[string]map[string]chan struct{}
 	factory *loopnodes.Factory
+}
+
+// NodeRuns 返回节点运行 DAO（供外部查询用）。
+func (e *Engine) NodeRuns() loopdao.LoopNodeRunDao {
+	return e.deps.NodeRuns
+}
+
+// Nodes 返回画布节点 DAO（供外部按 worker 查询节点名等布局信息用）。
+func (e *Engine) Nodes() loopdao.LoopNodeDao {
+	return e.deps.Nodes
 }
 
 // NewEngine 构造。
 func NewEngine(deps Deps, params Params) *Engine {
-	return &Engine{deps: deps, params: params, cancel: map[string]chan struct{}{}, factory: loopnodes.NewFactory()}
+	return &Engine{deps: deps, params: params, cancel: map[string]chan struct{}{}, workerCancel: map[string]map[string]chan struct{}{}, factory: loopnodes.NewFactory()}
 }
 
 // RunForWorker 同步驱动某 worker 的 agent loop 画布（一次用户消息触发的整轮 loop）。
@@ -332,12 +344,24 @@ func (e *Engine) startRun(workerID, task, chatSessionID string, opts RunOptions,
 	e.updateLoopStatus(loop, loopdao.LoopStatusRunning)
 	e.mu.Lock()
 	e.cancel[run.ID] = opts.CancelCh
+	wm := e.workerCancel[workerID]
+	if wm == nil {
+		wm = map[string]chan struct{}{}
+		e.workerCancel[workerID] = wm
+	}
+	wm[run.ID] = opts.CancelCh
 	e.mu.Unlock()
 
 	execute := func() {
-		abort := e.runGraph(run, loop, host, nodes, edges, task, opts, ls, req)
+		abort := e.runGraph(run, loop, host, nodes, edges, task, opts, ls, req, chatSessionID != "")
 		e.mu.Lock()
 		delete(e.cancel, run.ID)
+		if wm := e.workerCancel[workerID]; wm != nil {
+			delete(wm, run.ID)
+			if len(wm) == 0 {
+				delete(e.workerCancel, workerID)
+			}
+		}
 		e.mu.Unlock()
 		e.finalizeRun(run, loop, abort)
 		if opts.OnComplete != nil {
@@ -378,7 +402,7 @@ func (e *Engine) DeleteRunsBySessionID(sessionID string) (int, error) {
 // runGraph 编排执行主体。panic 安全：即使节点异常退出也 finalizeRun，避免画布卡在 running。
 func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *daosvc.Worker,
 	nodes []*loopdao.LoopNode, edges []*loopdao.LoopEdge, task string, opts RunOptions,
-	ls agentsvc.LoopSession, req *agentsvc.AgentRequest) (abort string) {
+	ls agentsvc.LoopSession, req *agentsvc.AgentRequest, sessionReused bool) (abort string) {
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -460,6 +484,9 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 	// 成环（model→branch→tools→model）在此模型下天然收敛：模型不再产出工具调用时，branch 路由到 end。
 	cur := entry
 	execCount := 0
+	// round：画布循环「轮次」计数，仅模型节点执行时 +1；工具 / 判断 / 验证 / E2E 节点沿用上一模型轮次。
+	// 落库到 agentloop_node_runs.round，供逐轮明细弹窗标题行显示「第 N 轮」（见 docs 逐轮明细树形改造需求 4.2）。
+	round := 0
 	// nodeCap：兜底防死循环的上限（loop.MaxIterations>0 时取其值，否则用 worker 生效的 CallLimit）。
 	nodeCap := callLimit
 	if loop.MaxIterations > 0 {
@@ -510,7 +537,10 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 			e.publishNodeRun(opts, run.ID, node, loopdao.LoopStatusRunning, execCount, nowMs(), 0, "", "", "", false)
 		}
 		tcBefore := len(lastToolCalls)
-		output, nr, finish := e.executeNode(run, loop, host, node, ls, req, task, &taskInjected, &calls, startTime, opts, &lastOutput, &lastJudge, &lastToolCalls, &artifactsProduced, &artifacts, e2eState, execCount)
+		if node.Type == loopdao.LoopNodeModel {
+			round++
+		}
+		output, nr, finish := e.executeNode(run, loop, host, node, ls, req, task, &taskInjected, &calls, startTime, opts, &lastOutput, &lastJudge, &lastToolCalls, &artifactsProduced, &artifacts, e2eState, execCount, round, sessionReused)
 		// 轨迹事件（完成）：节点结束下发终态与产出，供前端渲染产出、状态与条件分支选择。
 		// 规则 R1：同样跳过 [开始] 节点。
 		if node.Type != loopdao.LoopNodeStart && opts.Publish != nil && nr != nil {
@@ -628,6 +658,15 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 				"label", label,
 				"reason", reason,
 			))
+			// 把分支路由决策一并落库到 branch 节点的 node_run（ResponseJSON），
+			// 供逐轮明细弹窗「路由决策」子项读取（见 docs 逐轮明细树形改造需求 4.3 / 4.4.6）。
+			if nr != nil {
+				nr.ResponseJSON = jsonx.NewObject().
+					Put("nextNode", next).
+					Put("label", label).
+					Put("reason", reason).JSON()
+				e.deps.NodeRuns.Update(nr)
+			}
 		}
 	}
 
@@ -644,9 +683,9 @@ func (e *Engine) executeNode(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host
 	node *loopdao.LoopNode, ls agentsvc.LoopSession, req *agentsvc.AgentRequest, task string,
 	taskInjected *bool, calls *int, startTime time.Time, opts RunOptions,
 	lastOutput *string, lastJudge **loopnodes.Judgment, lastToolCalls *[]model.ToolCall, artifactsProduced *bool, artifacts *[]string,
-	e2eState *loopnodes.E2EState, step int) (string, *loopdao.LoopNodeRun, string) {
+	e2eState *loopnodes.E2EState, step int, round int, sessionReused bool) (string, *loopdao.LoopNodeRun, string) {
 
-	nr := &loopdao.LoopNodeRun{RunID: run.ID, NodeID: node.ID, NodeType: node.Type, SessionID: ls.SessionID(), Status: loopdao.LoopStatusRunning}
+	nr := &loopdao.LoopNodeRun{RunID: run.ID, NodeID: node.ID, NodeType: node.Type, SessionID: ls.SessionID(), Status: loopdao.LoopStatusRunning, Round: round}
 	nr.StartedAt = nowMs()
 
 	ctx := &loopnodes.NodeContext{
@@ -670,6 +709,7 @@ func (e *Engine) executeNode(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host
 		CancelCh:       opts.CancelCh,
 		Step:           step,
 		UserPersisted:  opts.UserPersisted,
+		SessionReused:  sessionReused,
 		Images:         opts.Images,
 		Attachments:    opts.Attachments,
 		Agent:          e.deps.Agent,
@@ -681,7 +721,9 @@ func (e *Engine) executeNode(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host
 	}
 	// 节点测试模式下 Persist=false，不落库（详见 Engine.TestNode）。
 	if ctx.Persist {
-		e.deps.NodeRuns.Create(nr)
+		if _, err := e.deps.NodeRuns.Create(nr); err != nil {
+			log.Infof("[agentloop] node_run 落库失败 node=%s(%s) session=%s: %v", node.ID, node.Type, ls.SessionID(), err)
+		}
 	}
 
 	executor, err := e.factory.Get(node.Type)
@@ -1026,6 +1068,29 @@ func (e *Engine) Cancel(runID string) {
 	ch, ok := e.cancel[runID]
 	e.mu.Unlock()
 	if ok {
+		select {
+		case <-ch:
+		default:
+			close(ch)
+		}
+	}
+}
+
+// CancelByWorker 中止某 worker 当前全部在飞 loop 运行（含画布手动 run）。
+// 供「停止」按钮使用：对话区停止（stop-task）同时广播到该 worker 的画布运行，
+// 使停止对后台 agentloop 立即生效。
+func (e *Engine) CancelByWorker(workerID string) {
+	e.mu.Lock()
+	wm := e.workerCancel[workerID]
+	chans := make([]chan struct{}, 0, len(wm))
+	for _, ch := range wm {
+		chans = append(chans, ch)
+	}
+	e.mu.Unlock()
+	for _, ch := range chans {
+		if ch == nil {
+			continue
+		}
 		select {
 		case <-ch:
 		default:

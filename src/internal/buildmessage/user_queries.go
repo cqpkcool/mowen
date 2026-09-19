@@ -92,6 +92,19 @@ func collectUserQueries(src []model.ChatMessage) []string {
 // attachUserQueries 把 [原始需求] 独立块注入压缩后的历史（无需求时原样返回）。
 // 位置：紧随 [历史摘要] 之后——模型读到当前轮之前，先看到「任务到底要什么」。
 func (c *DefaultCompactor) attachUserQueries(out, src []model.ChatMessage, r *Report) []model.ChatMessage {
+	pos := 0
+	if len(out) > 0 && out[0].Role == model.RoleSystem && strings.HasPrefix(out[0].Content, summaryPrefix) {
+		pos = 1
+	}
+	return c.attachUserQueriesAt(out, src, r, pos)
+}
+
+// attachUserQueriesAt 在指定下标处注入 [原始需求] 块。
+//
+// 需要显式下标的原因：structuralCompact 要保持「head 区在最前」这一既有不变量，
+// 因此把需求块插在 head + 摘要之后，而不是最前面（插最前会把 head 消息挤到第 2 条，
+// 破坏「开头若干条永远原样保留」的语义与相关断言）。
+func (c *DefaultCompactor) attachUserQueriesAt(out, src []model.ChatMessage, r *Report, pos int) []model.ChatMessage {
 	qs := collectUserQueries(src)
 	if r != nil {
 		r.UserQueriesKept = len(qs)
@@ -113,9 +126,11 @@ func (c *DefaultCompactor) attachUserQueries(out, src []model.ChatMessage, r *Re
 		b.WriteString("- " + strings.ReplaceAll(q, "\n", " ") + "\n")
 	}
 	b.WriteString("⚠️ 这些是已提出的需求；其中已完成的部分（见工作台账与任务进度）请勿重复执行。")
-	pos := 0
-	if len(filtered) > 0 && filtered[0].Role == model.RoleSystem && strings.HasPrefix(filtered[0].Content, summaryPrefix) {
-		pos = 1
+	if pos < 0 {
+		pos = 0
+	}
+	if pos > len(filtered) {
+		pos = len(filtered)
 	}
 	res := make([]model.ChatMessage, 0, len(filtered)+1)
 	res = append(res, filtered[:pos]...)

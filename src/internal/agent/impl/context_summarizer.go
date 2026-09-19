@@ -56,7 +56,15 @@ Output EXACTLY these sections, in order, using the given markdown headers:
 ## 9. Optional Next Step
 (The single next action to take, quoting the most recent work.)
 
+## 10. Constraints and Prohibitions
+(List every explicit constraint, prohibition, and rejected approach VERBATIM.
+ Include negative/modal wording exactly as stated: 不要/禁止/不得/必须/只能/除非/避免,
+ not/never/don't/must/only/avoid/forbidden/unless.
+ Also list approaches that were tried and FAILED, so they are not retried.)
+
 Rules:
+- Never drop a negation or modal word: "不要修改 X" must NOT become "可修改 X".
+- Never omit hard facts that cannot be reconstructed: file paths, ports, error codes, versions.
 - Never write "the user asked..." without stating WHAT they asked.
 - Never omit a file path that was created or modified.
 - Output ONLY the summary, no preamble, no markdown fences.`

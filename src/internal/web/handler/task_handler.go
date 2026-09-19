@@ -102,6 +102,11 @@ func (h *TaskHandler) cancel(c *services.Ctx) error {
 		h.owner.PublishEvent(common.WebEvent{Type: common.EventStatus, WorkerID: w.ID, SessionID: sid})
 	}
 	h.owner.PublishEvent(common.WebEvent{Type: common.EventSessionTasks, WorkerID: w.ID, SessionID: sid})
+	// 同时停止该 worker 在飞的 agentloop 画布运行（含手动 run），
+	// 使对话区「停止」对后台画布任务立即生效。
+	if h.owner.loopEngine != nil {
+		h.owner.loopEngine.CancelByWorker(w.ID)
+	}
 	c.OkEmpty()
 	return nil
 }

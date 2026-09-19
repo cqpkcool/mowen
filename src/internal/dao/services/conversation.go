@@ -6,42 +6,42 @@ import (
 
 // MessageRow 持久化层实体：一条对话消息，对应 messages 表。
 type MessageRow struct {
-	ID         string `json:"id"`
-	SessionID  string `json:"sessionId"`
-	TaskID     string `json:"taskId"`     // 关联的任务 id（tasks.id）
-	Role       string `json:"role"`
-	Source     string `json:"source"`     // 消息来源：user=用户原始提交；reviewer=评审委员会反馈（需求第八节）
+	ID        string `json:"id"`
+	SessionID string `json:"sessionId"`
+	TaskID    string `json:"taskId"` // 关联的任务 id（tasks.id）
+	Role      string `json:"role"`
+	Source    string `json:"source"` // 消息来源：user=用户原始提交；reviewer=评审委员会反馈（需求第八节）
 	// SourceName 本条消息发起者的角色名（需求 8.2）：user 恒为「我」；reviewer 为具体评审员名
 	// （多委员合并反馈时用「、」连接）。与 Source 配套——Source 只说「是评审员」，SourceName 才说清「是哪一个」。
-	SourceName string `json:"sourceName"`
+	SourceName  string `json:"sourceName"`
 	Content     string `json:"content"`
 	Images      string `json:"images"`      // 随用户消息上传的图片引用 JSON 数组字符串（视觉模型使用）
 	Attachments string `json:"attachments"` // 随用户消息上传的通用文件附件 JSON 数组字符串（文本类含 content，参照 grok-build）
 	ToolCalls   string `json:"toolCalls"`   // 原始 tool_calls JSON 数组字符串（assistant 消息使用）
-	ToolCallID string `json:"toolCallId"`
-	Name       string `json:"name"`
-	Reasoning  string `json:"reasoning"` // DeepSeek thinking 模式下需原样回传的思维链
+	ToolCallID  string `json:"toolCallId"`
+	Name        string `json:"name"`
+	Reasoning   string `json:"reasoning"` // DeepSeek thinking 模式下需原样回传的思维链
 	// Trace 本轮 agent loop 执行轨迹（节点运行序列 + 条件分支命中），JSON 字符串。
 	// 仅挂在「最终答复」所在的 assistant 消息上，供刷新/切会话后回看（前端以折叠轨迹渲染）。
-	Trace      string `json:"trace"`
+	Trace string `json:"trace"`
 	// ── 执行轨迹行专用字段（chat_log 的 trace_node / trace_output / trace_edge 行使用）──
 	// Guid 本次节点执行的唯一标识（runId:nodeId:step）；输出子行以 parent_id 指向它。
-	Guid     string `json:"guid"`
+	Guid string `json:"guid"`
 	// ParentID 父 guid —— 输出子行指向它所属的「执行节点」guid（节点行自身为空）。
 	ParentID string `json:"parentId"`
 	// Status 执行状态：1 正在执行 / 0 执行完成（仅轨迹行有意义）。
-	Status    int    `json:"status"`
+	Status int `json:"status"`
 	// Rendered chat_log 展示副本的预渲染内容（不出现在 model 上下文，也不对外输出）。
 	Rendered  string `json:"-"`
-	Tokens     int    `json:"tokens"`
-	InContext  bool   `json:"inContext"`
-	Seq        int    `json:"seq"`
+	Tokens    int    `json:"tokens"`
+	InContext bool   `json:"inContext"`
+	Seq       int    `json:"seq"`
 	// Round 执行轮次（仅 chat_log 轨迹行有意义）：一次 agent loop 每轮模型调用 = 一轮，
 	// 对应 messages 表里一条 assistant 消息。刷新/切会话后据 round 把轨迹行归到「该轮」的
 	// assistant 消息下，按轮渲染（与运行期实时轨迹的「第 N / M 轮」分隔对齐）。
 	// 0 表示缺失轮次（历史数据 / 非 loop 路径），回退为「全部挂最后一条 assistant」的单块渲染。
-	Round     int    `json:"round"`
-	CreatedAt  int64  `json:"createdAt"`
+	Round     int   `json:"round"`
+	CreatedAt int64 `json:"createdAt"`
 }
 
 // 执行轨迹行角色（chat_log.role）：节点行 / 输出行 / 分支命中行。
@@ -202,27 +202,27 @@ func (t *TodoRow) ToJSON() jsonx.Object {
 //   - "loop:generated"        本次 Run 循环内新生成的 assistant / tool 消息
 // loop_prev_content / loop_cur_content 在检测到文本空转（content 连续重复）时填入，供前端逐字对比。
 type RoundTrace struct {
-	ID                 string `json:"id"`
-	SessionID          string `json:"sessionId"`
-	TraceID            string `json:"traceId"`
-	TaskID             string `json:"taskId"` // 关联的任务 id（tasks.id），按任务查看逐轮明细用
-	Round              int    `json:"round"`
-	Seq                int    `json:"seq"`
-	SubmittedMessages  string `json:"submittedMessages"` // JSON 数组，每条带 role+content+source
-	SubmittedConfig    string `json:"submittedConfig"`   // 模型配置 JSON（model/temp/maxTokens/tools 数量等）
-	SubmittedTools     string `json:"submittedTools"`    // JSON 数组，本轮提交给模型的工具定义
-	ReturnedContent    string `json:"returnedContent"`
-	ReturnedReasoning  string `json:"returnedReasoning"`
-	ReturnedToolCalls  string `json:"returnedToolCalls"` // JSON 数组
+	ID                   string `json:"id"`
+	SessionID            string `json:"sessionId"`
+	TraceID              string `json:"traceId"`
+	TaskID               string `json:"taskId"` // 关联的任务 id（tasks.id），按任务查看逐轮明细用
+	Round                int    `json:"round"`
+	Seq                  int    `json:"seq"`
+	SubmittedMessages    string `json:"submittedMessages"` // JSON 数组，每条带 role+content+source
+	SubmittedConfig      string `json:"submittedConfig"`   // 模型配置 JSON（model/temp/maxTokens/tools 数量等）
+	SubmittedTools       string `json:"submittedTools"`    // JSON 数组，本轮提交给模型的工具定义
+	ReturnedContent      string `json:"returnedContent"`
+	ReturnedReasoning    string `json:"returnedReasoning"`
+	ReturnedToolCalls    string `json:"returnedToolCalls"` // JSON 数组
 	ReturnedFinishReason string `json:"returnedFinishReason"`
-	ReturnedTokens     string `json:"returnedTokens"` // JSON {prompt,completion,total}
-	LoopDetected       bool   `json:"loopDetected"`
-	LoopStreak         int    `json:"loopStreak"`
-	LoopPrevContent    string `json:"loopPrevContent"` // 上一轮 content（对比基准）
-	LoopCurContent     string `json:"loopCurContent"`  // 本轮 content
-	ToolsExecuted      string `json:"toolsExecuted"`   // JSON 数组（本轮执行的工具名）
-	DurationMs         int64  `json:"durationMs"`
-	CreatedAt          int64  `json:"createdAt"`
+	ReturnedTokens       string `json:"returnedTokens"` // JSON {prompt,completion,total}
+	LoopDetected         bool   `json:"loopDetected"`
+	LoopStreak           int    `json:"loopStreak"`
+	LoopPrevContent      string `json:"loopPrevContent"` // 上一轮 content（对比基准）
+	LoopCurContent       string `json:"loopCurContent"`  // 本轮 content
+	ToolsExecuted        string `json:"toolsExecuted"`   // JSON 数组（本轮执行的工具名）
+	DurationMs           int64  `json:"durationMs"`
+	CreatedAt            int64  `json:"createdAt"`
 }
 
 // ToJSON 对外 JSON。
@@ -280,24 +280,24 @@ func (t *RoundTrace) ToJSON() jsonx.Object {
 
 // SamplingLog 持久化层实体：一次 LLM 采样记录，对应 sampling 表。
 type SamplingLog struct {
-	ID            string `json:"id"`
-	SessionID     string `json:"sessionId"`
-	Seq           int    `json:"seq"`
-	CreatedAt     int64  `json:"createdAt"`
-	Provider      string `json:"provider"` // 供应商标识（openai / deepseek / mock）
-	Model         string `json:"model"`
-	BaseURL       string `json:"baseUrl"`
-	Kind          string `json:"kind"` // chat（非流式）/ stream（流式）
-	PromptTokens  int    `json:"promptTokens"`
-	CompletionTokens int `json:"completionTokens"`
-	TotalTokens   int    `json:"totalTokens"`
-	FirstTokenMs  int64  `json:"firstTokenMs"` // 首 token 延迟；非流式为 -1
-	LatencyMs     int64  `json:"latencyMs"`
-	FinishReason  string `json:"finishReason"`
-	Success       bool   `json:"success"`
-	Error         string `json:"error"`
-	Request       string `json:"request"`  // 请求体摘要
-	Response      string `json:"response"` // 响应摘要
+	ID               string `json:"id"`
+	SessionID        string `json:"sessionId"`
+	Seq              int    `json:"seq"`
+	CreatedAt        int64  `json:"createdAt"`
+	Provider         string `json:"provider"` // 供应商标识（openai / deepseek / mock）
+	Model            string `json:"model"`
+	BaseURL          string `json:"baseUrl"`
+	Kind             string `json:"kind"` // chat（非流式）/ stream（流式）
+	PromptTokens     int    `json:"promptTokens"`
+	CompletionTokens int    `json:"completionTokens"`
+	TotalTokens      int    `json:"totalTokens"`
+	FirstTokenMs     int64  `json:"firstTokenMs"` // 首 token 延迟；非流式为 -1
+	LatencyMs        int64  `json:"latencyMs"`
+	FinishReason     string `json:"finishReason"`
+	Success          bool   `json:"success"`
+	Error            string `json:"error"`
+	Request          string `json:"request"`  // 请求体摘要
+	Response         string `json:"response"` // 响应摘要
 }
 
 // ToJSON 对外 JSON。
@@ -329,15 +329,67 @@ func (s *SamplingLog) ToJSON() jsonx.Object {
 // 「自动压缩 N 次 / 压缩后体量」。LastEstimatedChars 为该次压缩后上下文尺寸
 // （token 模式为 token 数、字符模式为字符数），即「实际发送体量」的可靠来源。
 type ContextCompression struct {
-	SessionID        string `json:"sessionId"`
-	Compressed       bool   `json:"compressed"`
-	Count            int    `json:"count"`
-	LastDropped      int    `json:"lastDropped"`
-	LastShrunk       int    `json:"lastShrunk"`
-	LastCompacted    int    `json:"lastCompacted"`
-	LastEstimatedChars int  `json:"lastEstimatedChars"`
-	LastBudgetChars  int    `json:"lastBudgetChars"`
-	LastAt           int64  `json:"lastAt"`
+	SessionID          string `json:"sessionId"`
+	Compressed         bool   `json:"compressed"`
+	Count              int    `json:"count"`
+	LastDropped        int    `json:"lastDropped"`
+	LastShrunk         int    `json:"lastShrunk"`
+	LastCompacted      int    `json:"lastCompacted"`
+	LastEstimatedChars int    `json:"lastEstimatedChars"`
+	LastBudgetChars    int    `json:"lastBudgetChars"`
+	LastAt             int64  `json:"lastAt"`
+}
+
+// ArchiveKind 上下文副仓的内容类别（当前仅 tool；预留 user/assistant 以备后续扩展）。
+type ArchiveKind = string
+
+// 上下文副仓类别常量。
+const (
+	ArchiveKindTool = "tool"
+)
+
+// ContextArchiveRow 持久化层实体：context_archive 一行（上下文无损副仓）。
+//
+// 用途：工具结果的**原文**（未经 ai.agent.toolOutputLimit 截断）在此存一份，
+// 供「意图感知召回」在后续轮次按用户提问重新检索回来，根治多轮失忆
+// （详见 docs/anti-amnesia-recall-design.md 的 C1 承诺）。
+//
+// 与 messages 表的关系：messages.content 存的是**截断版**（送进模型窗口的那份），
+// 本表 content 存**完整版**。二者不是冗余——当一个工具输出超过回喂上限时，
+// 只有本表能让「被砍掉的那部分」在第 N 轮之后仍然可取。
+type ContextArchiveRow struct {
+	ID         string `json:"id"`
+	SessionID  string `json:"sessionId"`
+	Seq        int    `json:"seq"`  // 会话内第几次工具调用（单调）
+	Kind       string `json:"kind"` // tool
+	ToolCallID string `json:"toolCallId"`
+	ToolName   string `json:"toolName"`
+	// ArgsBrief 工具参数预览（≤200 字符）：既供软召回参与打分，
+	// 也在召回片段里告诉模型「怎么重新拿到这段内容」。
+	ArgsBrief string `json:"argsBrief"`
+	Content   string `json:"content"`  // 原文，未截断
+	Entities  string `json:"entities"` // 抽取出的关键实体，空格分隔（供实体级硬召回）
+	IsError   bool   `json:"isError"`  // 原文含失败/错误信号
+	Size      int    `json:"size"`     // 原文字符数（不含的长度信息要能回显给模型）
+	CreatedAt int64  `json:"createdAt"`
+}
+
+// ToJSON 对外 JSON。
+func (a *ContextArchiveRow) ToJSON() jsonx.Object {
+	o := jsonx.NewObject()
+	o.Put("id", a.ID)
+	o.Put("sessionId", a.SessionID)
+	o.Put("seq", a.Seq)
+	o.Put("kind", a.Kind)
+	o.Put("toolCallId", a.ToolCallID)
+	o.Put("toolName", a.ToolName)
+	o.Put("argsBrief", a.ArgsBrief)
+	o.Put("content", a.Content)
+	o.Put("entities", a.Entities)
+	o.Put("isError", a.IsError)
+	o.Put("size", a.Size)
+	o.Put("createdAt", a.CreatedAt)
+	return o
 }
 
 // IConversationDao 持久化层契约：会话子表 messages / chat_log / call_trace / todos。
@@ -414,4 +466,15 @@ type IConversationDao interface {
 	UpdateChatLogRowReasoning(id, reasoning string) bool
 	// ListTraceRows 某会话全部执行轨迹行，按插入顺序（rowid）升序返回，供历史回看重建轨迹树。
 	ListTraceRows(sessionID string) ([]*MessageRow, error)
+
+	// ── 上下文无损副仓（context_archive，防失忆 C1）──
+	//
+	// AppendArchive 落一份工具输出**原文**（未经截断）到副仓。会话父行不存在时静默跳过。
+	// seq 由实现层在插入同一临界区内分配（MAX+1），调用方不传，避免并发重复 seq。
+	AppendArchive(r *ContextArchiveRow)
+	// ListArchive 读取某会话的副仓条目，按 seq 升序。limit<=0 表示不限。
+	// 由意向召回在每轮按需调用（规模受 ai.context.recallMaxTokens 间接约束）。
+	ListArchive(sessionID string, limit int) ([]*ContextArchiveRow, error)
+	// MaxArchiveSeq 某会话副仓最大 seq，空会话返回 0。
+	MaxArchiveSeq(sessionID string) int
 }

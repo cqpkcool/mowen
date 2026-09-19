@@ -1,4 +1,4 @@
-// Agent Loop 画布前端：worker 的 agent loop 是「一对一画布属性」，复用反思图样式与交互，
+﻿// Agent Loop 画布前端：worker 的 agent loop 是「一对一画布属性」，复用反思图样式与交互，
 // 但节点类型多出 judge / branch / validate 三类用于控制流程的判定/分支/闸门节点。
 // 路由前缀：/api/ai/workers/:wid/agentloop（singular，无图列表、无 is_default）。
 // 复用 app.js 暴露的全局：api / esc / toast / fail / cmField / API_WORKER / selectWorker；
@@ -1861,6 +1861,40 @@
       });
     }, 800);
   }
+  // 树形折叠项（一级：节点）
+  function alTreeNode(title, badgeHtml, childrenHtml, defaultOpen) {
+    var open = defaultOpen ? ' open' : '';
+    var arrow = defaultOpen ? '▼' : '▶';
+    return '<div class="al-tree-node' + open + '">' +
+      '<div class="al-tree-head">' +
+        '<span class="al-tree-arrow">' + arrow + '</span>' +
+        '<span class="al-tree-title">' + title + '</span>' +
+        badgeHtml +
+      '</div>' +
+      '<div class="al-tree-body">' + childrenHtml + '</div>' +
+    '</div>';
+  }
+
+  // 树形折叠项（二级：分类）
+  function alTreeSection(title, childrenHtml, defaultOpen) {
+    var open = defaultOpen ? ' open' : '';
+    var arrow = defaultOpen ? '▼' : '▶';
+    return '<div class="al-tree-section' + open + '">' +
+      '<div class="al-tree-section-head">' +
+        '<span class="al-tree-arrow">' + arrow + '</span>' +
+        '<span class="al-tree-title">' + title + '</span>' +
+      '</div>' +
+      '<div class="al-tree-section-body">' + childrenHtml + '</div>' +
+    '</div>';
+  }
+
+  // 耗时计算
+  function alDuration(nr) {
+    if (!nr.startedAt || !nr.endedAt) return '';
+    var ms = nr.endedAt - nr.startedAt;
+    return ms + 'ms';
+  }
+
   function alOpenRunDetail(d) {
     var html = '';
     html += '<div class="rf-run-head">';
@@ -1868,22 +1902,116 @@
     html += '<div>状态：' + alStatusBadge(d.status) + ' · 模式：' + esc(d.mode || '') + '</div>';
     if (d.errorMsg) html += '<div class="rf-err">错误：' + esc(d.errorMsg) + '</div>';
     html += '</div>';
-    if (d.lastOutput) html += '<details class="rf-detail" open><summary>最终产出</summary><pre>' + esc(d.lastOutput) + '</pre></details>';
-    html += '<div class="rf-sub-title">节点运行</div>';
+
+    var maxIter = d.maxIterations || 0;
     var nrs = d.nodeRuns || [];
-    if (nrs.length) {
-      html += '<ul class="msg-list">';
-      nrs.forEach(function (nr) {
-        html += '<li class="msg-item"><div class="mtop"><span class="rf-badge rf-b-' + esc(nr.nodeType) + '">' + alNodeLabel(nr.nodeType) + '</span> ' + alStatusBadge(nr.status) + '</div>';
-        if (nr.judge) html += '<div class="mmeta">判定：' + esc(nr.judge) + '</div>';
-        if (nr.output) html += '<details class="rf-detail"><summary>输出</summary><pre>' + esc(nr.output) + '</pre></details>';
-        if (nr.errorMsg) html += '<div class="rf-err">' + esc(nr.errorMsg) + '</div>';
-        html += '</li>';
-      });
-      html += '</ul>';
-    } else html += '<div class="rf-empty">无节点运行</div>';
+    html += '<div class="al-tree-root">';
+    nrs.forEach(function (nr, idx) {
+      var nodeLabel = alNodeLabel(nr.nodeType);
+      var statusBadge = alStatusBadge(nr.status);
+      var duration = alDuration(nr);
+      var roundInfo = nr.round ? '轮数 ' + nr.round + '/' + maxIter : '';
+
+      var badges = statusBadge;
+      if (roundInfo) badges += ' <span class="rf-badge">' + roundInfo + '</span>';
+      if (duration) badges += ' <span class="rf-badge">' + duration + '</span>';
+
+      var rts = nr.roundTraces || [];
+      var rt = rts[0] || {};
+      var children = '';
+
+      // 流入数据
+      var inflowChildren = '';
+      if (rt.submittedMessages) {
+        var msgs = typeof rt.submittedMessages === 'string' ? JSON.parse(rt.submittedMessages) : rt.submittedMessages;
+        inflowChildren += alTreeSection('提交消息（' + (msgs ? msgs.length : 0) + ' 条）',
+          '<pre class="al-tree-pre">' + esc(JSON.stringify(msgs, null, 2)) + '</pre>', false);
+      }
+      if (nr.output) {
+        inflowChildren += alTreeSection('上一节点输出',
+          '<pre class="al-tree-pre">' + esc(nr.output) + '</pre>', false);
+      }
+      if (inflowChildren) {
+        children += alTreeSection('流入数据（上游输入）', inflowChildren, false);
+      }
+
+      // 节点配置
+      if (rt.submittedConfig) {
+        var cfg = typeof rt.submittedConfig === 'string' ? JSON.parse(rt.submittedConfig) : rt.submittedConfig;
+        children += alTreeSection('节点配置（模型/温度/工具）',
+          '<pre class="al-tree-pre">' + esc(JSON.stringify(cfg, null, 2)) + '</pre>', false);
+      }
+
+      // 可用工具
+      if (rt.submittedTools) {
+        var tools = typeof rt.submittedTools === 'string' ? JSON.parse(rt.submittedTools) : rt.submittedTools;
+        children += alTreeSection('可用工具（' + (tools ? tools.length : 0) + ' 个）',
+          '<pre class="al-tree-pre">' + esc(JSON.stringify(tools, null, 2)) + '</pre>', false);
+      }
+
+      // 流出数据
+      var outflowChildren = '';
+      if (rt.returnedContent) {
+        outflowChildren += alTreeSection('模型返回文本',
+          '<pre class="al-tree-pre">' + esc(rt.returnedContent) + '</pre>', false);
+      }
+      if (rt.returnedToolCalls) {
+        var calls = typeof rt.returnedToolCalls === 'string' ? JSON.parse(rt.returnedToolCalls) : rt.returnedToolCalls;
+        outflowChildren += alTreeSection('工具调用请求（' + (calls ? calls.length : 0) + ' 次）',
+          '<pre class="al-tree-pre">' + esc(JSON.stringify(calls, null, 2)) + '</pre>', false);
+      }
+      if (nr.judge) {
+        outflowChildren += alTreeSection('判定结果',
+          '<pre class="al-tree-pre">' + esc(JSON.stringify(nr.judge, null, 2)) + '</pre>', false);
+      }
+      if (outflowChildren) {
+        children += alTreeSection('流出数据（本节点产出）', outflowChildren, false);
+      }
+
+      // 工具执行结果
+      if (rt.toolsExecuted) {
+        var execs = typeof rt.toolsExecuted === 'string' ? JSON.parse(rt.toolsExecuted) : rt.toolsExecuted;
+        children += alTreeSection('工具执行结果（' + (execs ? execs.length : 0) + ' 个）',
+          '<pre class="al-tree-pre">' + esc(JSON.stringify(execs, null, 2)) + '</pre>', false);
+      }
+
+      // 报错信息
+      var errHtml = '';
+      if (nr.errorMsg) {
+        errHtml = '<div class="rf-err">' + esc(nr.errorMsg) + '</div>';
+      } else if (rt.loopDetected) {
+        errHtml = '<div class="rf-warn">⚠ 空转检测：streak=' + (rt.loopStreak || '') + '</div>';
+      } else {
+        errHtml = '<span class="rf-empty">无</span>';
+      }
+      children += alTreeSection('报错信息', errHtml, false);
+
+      var defaultOpen = (idx === 0);
+      html += alTreeNode(nodeLabel + '节点', badges, children, defaultOpen);
+    });
+    html += '</div>';
+
+    if (d.lastOutput) {
+      html += alTreeSection('最终产出',
+        '<pre class="al-tree-pre">' + esc(d.lastOutput) + '</pre>', true);
+    }
+
     alMakeModal('运行详情', html, '');
+
+    // 绑定折叠/展开事件
+    var modal = document.querySelector('.rf-modal:last-child .modal-body');
+    if (modal) {
+      modal.querySelectorAll('.al-tree-head, .al-tree-section-head').forEach(function (head) {
+        head.addEventListener('click', function () {
+          var node = this.parentElement;
+          node.classList.toggle('open');
+          var arrow = this.querySelector('.al-tree-arrow');
+          if (arrow) arrow.textContent = node.classList.contains('open') ? '▼' : '▶';
+        });
+      });
+    }
   }
+
 
   function loadAgentLoopRuns() {
     if (!alWid()) return Promise.resolve([]);

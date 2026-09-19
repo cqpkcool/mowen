@@ -1,4 +1,4 @@
-// Package impl 持久化层实现：SQLite 连接 / schema 管理 / 行映射器 / 各 DAO 实现。
+﻿// Package impl 持久化层实现：SQLite 连接 / schema 管理 / 行映射器 / 各 DAO 实现。
 package impl
 
 import (
@@ -231,6 +231,8 @@ func (ds *DataStore) migrate() error {
 	ds.backfillAgentLoopPassScore()
 	// v26：agentloop_node_runs 补 request_json 列，记录 model 节点本次真正提交给 LLM 的请求体。
 	ds.ensureColumn("agentloop_node_runs", "request_json", "TEXT NOT NULL DEFAULT '{}'")
+	// v28：agentloop_node_runs 补 response_json 列，记录模型返回的 content/tool_calls/token 等。
+	ds.ensureColumn("agentloop_node_runs", "response_json", "TEXT NOT NULL DEFAULT '{}'")
 
 	// v27：chat_log 承载「执行轨迹」行 —— 每次节点执行一行（role=trace_node），
 	// 其输出内容作为子行（role=trace_output，parent_id=执行节点 guid）落库。

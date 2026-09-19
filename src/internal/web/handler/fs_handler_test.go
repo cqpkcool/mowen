@@ -33,6 +33,9 @@ func (c *stubConfig) SummaryPolicy() config.SummaryPolicy      { return config.S
 func (c *stubConfig) LoopThreshold() int                       { return 0 }
 func (c *stubConfig) StagnationThreshold() int                 { return 0 }
 func (c *stubConfig) ToolOutputLimit() int                     { return 0 }
+func (c *stubConfig) ToolOutputMiddleRatio() int               { return 60 }
+func (c *stubConfig) DoomLoopThreshold() int                   { return 3 }
+func (c *stubConfig) DoomLoopAction() string                   { return "warn" }
 func (c *stubConfig) EventOutputLimit() int                    { return 0 }
 func (c *stubConfig) AttachTextCap() int                       { return 0 }
 func (c *stubConfig) StagnationFeedback() bool                 { return false }
@@ -61,6 +64,16 @@ func (c *stubConfig) ContextCompactMode() string               { return "fullrep
 func (c *stubConfig) ContextCompactMaxReductionRatio() float64 { return 0.8 }
 func (c *stubConfig) ContextCompactMinCompactableTokens() int  { return 5000 }
 func (c *stubConfig) ContextCompactSummarizerBudget() int      { return 0 }
+func (c *stubConfig) ContextArchiveEnabled() bool              { return true }
+func (c *stubConfig) ContextRecallEnabled() bool               { return true }
+func (c *stubConfig) ContextRecallMaxItems() int               { return 6 }
+func (c *stubConfig) ContextRecallMaxTokens() int              { return 4000 }
+func (c *stubConfig) ContextRecallSnippetChars() int           { return 900 }
+func (c *stubConfig) ContextAnchorEnabled() bool               { return true }
+func (c *stubConfig) ContextPruneProtectTurns() int            { return 2 }
+func (c *stubConfig) ContextPruneMinChars() int                { return 1500 }
+func (c *stubConfig) ContextPruneMinGainTokens() int           { return 20000 }
+func (c *stubConfig) ContextSummaryMinKeepRate() float64       { return 0.7 }
 func (c *stubConfig) LoopTimeLimitMs() int64                   { return 48 * 60 * 60 * 1000 }
 func (c *stubConfig) LoopMaxModelCalls() int                   { return 5000 }
 func (c *stubConfig) E2EMaxIterations() int                    { return 12 }

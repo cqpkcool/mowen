@@ -57,7 +57,7 @@ func (t *videoCompressTool) Execute(args jsonx.Object, ctx *services.ToolContext
 	default:
 		vbr, abr = "2M", "96k"
 	}
-	_, _, e2 := runCmd(ff, "-hide_banner", "-i", inAbs,
+	_, _, e2 := runCmdCtx(ctx, ff, "-hide_banner", "-i", inAbs,
 		"-c:v", "libx264", "-b:v", vbr, "-c:a", "aac", "-b:a", abr, "-y", outAbs)
 	if e2 != nil {
 		return e2.Error(), nil
@@ -113,7 +113,7 @@ func (t *videoExtractAudioTool) Execute(args jsonx.Object, ctx *services.ToolCon
 		args2 = append(args2, "-acodec", "libmp3lame", "-ab", "192k")
 	}
 	args2 = append(args2, "-y", outAbs)
-	if _, _, e2 := runCmd(ff, args2...); e2 != nil {
+	if _, _, e2 := runCmdCtx(ctx, ff, args2...); e2 != nil {
 		return e2.Error(), nil
 	}
 	return jsonResult(map[string]any{"output": outRel, "format": fmt2, "size_after": fileSize(outAbs)}), nil
@@ -157,7 +157,7 @@ func (t *videoExtractFramesTool) Execute(args jsonx.Object, ctx *services.ToolCo
 	}
 	vf := fmt.Sprintf("fps=1/%s", strconv.FormatFloat(interval, 'f', -1, 64))
 	pattern := filepath.Join(outAbs, "frame_%04d.jpg")
-	if _, _, e2 := runCmd(ff, "-hide_banner", "-i", inAbs, "-vf", vf, "-q:v", "2", "-y", pattern); e2 != nil {
+	if _, _, e2 := runCmdCtx(ctx, ff, "-hide_banner", "-i", inAbs, "-vf", vf, "-q:v", "2", "-y", pattern); e2 != nil {
 		return e2.Error(), nil
 	}
 	n := countFiles(outAbs)
@@ -217,7 +217,7 @@ func (t *videoInfoTool) Execute(args jsonx.Object, ctx *services.ToolContext) (s
 	if e != nil {
 		return e.Error(), nil
 	}
-	stdout, _, e2 := runCmd(fp, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", inAbs)
+	stdout, _, e2 := runCmdCtx(ctx, fp, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", inAbs)
 	if e2 != nil {
 		return e2.Error(), nil
 	}
@@ -298,11 +298,11 @@ func (t *videoToGifTool) Execute(args jsonx.Object, ctx *services.ToolContext) (
 	}
 	vf := fmt.Sprintf("fps=%s,scale=%d:-1:flags=lanczos", strconv.FormatFloat(fps, 'f', -1, 64), scale)
 	palette := strings.TrimSuffix(outAbs, filepath.Ext(outAbs)) + ".palette.png"
-	if _, _, e2 := runCmd(ff, "-hide_banner", "-i", inAbs, "-vf", vf+",palettegen", "-y", palette); e2 != nil {
+	if _, _, e2 := runCmdCtx(ctx, ff, "-hide_banner", "-i", inAbs, "-vf", vf+",palettegen", "-y", palette); e2 != nil {
 		return e2.Error(), nil
 	}
 	defer os.Remove(palette)
-	if _, _, e3 := runCmd(ff, "-hide_banner", "-i", inAbs, "-i", palette, "-lavfi", vf+"[x];[x][1:v]paletteuse", "-y", outAbs); e3 != nil {
+	if _, _, e3 := runCmdCtx(ctx, ff, "-hide_banner", "-i", inAbs, "-i", palette, "-lavfi", vf+"[x];[x][1:v]paletteuse", "-y", outAbs); e3 != nil {
 		return e3.Error(), nil
 	}
 	sb, sa := fileSize(inAbs), fileSize(outAbs)
@@ -358,7 +358,7 @@ func (t *videoCutTool) Execute(args jsonx.Object, ctx *services.ToolContext) (st
 		cmd = append(cmd, "-to", strconv.FormatFloat(end, 'f', -1, 64))
 	}
 	cmd = append(cmd, "-y", outAbs)
-	if _, _, e2 := runCmd(ff, cmd...); e2 != nil {
+	if _, _, e2 := runCmdCtx(ctx, ff, cmd...); e2 != nil {
 		return e2.Error(), nil
 	}
 	return jsonResult(map[string]any{
@@ -424,7 +424,7 @@ func (t *audioConvertTool) Execute(args jsonx.Object, ctx *services.ToolContext)
 		cmd = append(cmd, "-c:a", "flac")
 	}
 	cmd = append(cmd, "-y", outAbs)
-	if _, _, e2 := runCmd(ff, cmd...); e2 != nil {
+	if _, _, e2 := runCmdCtx(ctx, ff, cmd...); e2 != nil {
 		return e2.Error(), nil
 	}
 	return jsonResult(map[string]any{"output": outRel, "format": ext, "size_bytes": fileSize(outAbs)}), nil

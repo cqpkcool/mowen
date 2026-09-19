@@ -1,4 +1,4 @@
-/*
+﻿/*
  * mowen-chatroom 前端 SPA（worker 单聊）
  *
  * 约定：
@@ -6064,33 +6064,838 @@
       '&sessionId=' + encodeURIComponent(sessionId) +
       (traceId ? '&traceId=' + encodeURIComponent(traceId) : '') +
       (taskId ? '&taskId=' + encodeURIComponent(taskId) : '');
-    api('GET', url).then(function (list) {
-      renderRoundTraces(list || []);
+    api('GET', url).then(function (data) {
+      // 接口同时返回 roundTraces 和 nodeRuns
+      var roundTraces = (data && data.roundTraces) || [];
+      var nodeRuns = (data && data.nodeRuns) || [];
+      renderRoundTraces(roundTraces, nodeRuns);
     }).catch(function (e) {
       panel.innerHTML = '<div class="rt-empty">逐轮明细加载失败：' + (e && e.message ? e.message : e) + '</div>';
     });
   }
 
-  // 渲染逐轮追踪列表：每轮一个 tl-node，纵向 timeline 形式（与 #traceTimeline 共用样式系统）。
-  function renderRoundTraces(list) {
+  // 渲染逐轮追踪列表：优先按节点分组树形折叠，无 node_runs 时退化为按轮次平铺。
+  function renderRoundTraces(list, nodeRuns) {
     var panel = $('#roundTraceList');
     if (!panel) return;
     panel.innerHTML = '';
-    if (!list.length) {
+    if (!list.length && !(nodeRuns && nodeRuns.length)) {
       panel.appendChild(el('div', 'rt-empty', '本轮运行暂无逐轮追踪记录（可能调用在进入循环前已失败）。'));
       return;
     }
+    // 有 node_runs 时，按节点分组渲染树形结构
+    if (nodeRuns && nodeRuns.length) {
+      renderNodeTree(list, nodeRuns, panel);
+      return;
+    }
+    // 无 node_runs 时，退化为原来的按轮次平铺
     var nodes = [];
     list.forEach(function (rt) {
       var n = renderRoundCard(rt);
       panel.appendChild(n);
       nodes.push(n);
     });
-    // 默认全部折叠（用户点击 head 自行展开所需轮次）
     for (var i = 0; i < nodes.length; i++) nodes[i].classList.add('collapsed');
   }
 
-  // 宽容解析：字段可能是结构化数组/对象，也可能是 JSON 字符串（旧数据/旧接口），两者都能吃。
+  // 节点类型 → 中文名称映射
+  function nodeTypeLabel(type) {
+    var map = {
+      'start': '开始节点',
+      'model': '模型节点',
+      'tools': '工具节点',
+      'judge': '判断节点',
+      'branch': '分支节点',
+      'validate': '验证节点',
+      'e2e': '端到端节点',
+      'end': '结束节点'
+    };
+    return map[type] || (type ? type + '节点' : '未知节点');
+  }
+
+  // 节点状态 → 徽章样式
+  function nodeStatusBadge(status) {
+    var cls = 'rt-node-badge';
+    var label = status || '未知';
+    if (status === 'done' || status === 'completed') { cls += ' done'; label = '完成'; }
+    else if (status === 'error' || status === 'failed') { cls += ' error'; label = '出错'; }
+    else if (status === 'running') { cls += ' running'; label = '运行中'; }
+    else if (status === 'skipped') { cls += ' skipped'; label = '跳过'; }
+    else if (status === 'stopped' || status === 'aborted') { cls += ' stopped'; label = '已停止'; }
+    else if (status === 'pending') { cls += ' pending'; label = '待执行'; }
+    return '<span class="' + cls + '">' + label + '</span>';
+  }
+
+  // 全局执行序号 → 带圈数字角标 ① ② ③ …
+  function circledNum(n) {
+    var circled = ['①','②','③','④','⑤','⑥','⑦','⑧','⑨','⑩','⑪','⑫','⑬','⑭','⑮','⑯','⑰','⑱','⑲','⑳'];
+    if (n >= 1 && n <= 20) return circled[n - 1];
+    return '(' + n + ')';
+  }
+
+  // 节点是否调用大模型（来自需求文档 4.4 索引）：true=调LLM / false=纯逻辑 / 'skip'=命中 skipped 三态未调
+  function nodePowerInfo(type, nr) {
+    var judge = (nr && nr.judge) || {};
+    switch (type) {
+      case 'model': return { cls: 'llm', tag: '调LLM' };
+      case 'judge': return { cls: 'llm', tag: '调LLM' };
+      case 'validate': return { cls: 'llm', tag: '调LLM' };
+      case 'e2e':
+        if (judge.skipped) return { cls: 'skip', tag: '跳过·未调LLM' };
+        return { cls: 'llm', tag: '调LLM' };
+      default: return { cls: 'logic', tag: '纯逻辑' };
+    }
+  }
+
+  // 通用折叠/展开绑定
+  function bindToggle(headEl, bodyEl, arrowEl) {
+    headEl.style.cursor = 'pointer';
+    headEl.addEventListener('click', function () {
+      var isOpen = bodyEl.style.display !== 'none';
+      bodyEl.style.display = isOpen ? 'none' : 'block';
+      if (arrowEl) arrowEl.textContent = isOpen ? '▶' : '▼';
+    });
+  }
+
+  // 判断节点细化：解析 Judgment JSON，显示详细判定信息
+  function renderJudgeDetail(judgeJson) {
+    var frag = document.createDocumentFragment();
+    if (!judgeJson || !Object.keys(judgeJson).length) {
+      frag.appendChild(el('div', 'rt-empty', '无判定结果'));
+      return frag;
+    }
+
+    // 判定结果概览
+    var pass = judgeJson.pass;
+    var score = judgeJson.score;
+    var skipped = judgeJson.skipped;
+    var skipReason = judgeJson.skipReason;
+    var issues = judgeJson.issues || [];
+
+    // 结果徽章
+    var resultRow = el('div', 'rt-judge-result');
+    if (skipped) {
+      resultRow.appendChild(el('span', 'rt-judge-badge skipped', '⚠ 不适用'));
+      if (skipReason) {
+        resultRow.appendChild(el('span', 'rt-judge-reason', '原因：' + skipReason));
+      }
+    } else if (pass) {
+      resultRow.appendChild(el('span', 'rt-judge-badge pass', '✓ 通过'));
+      if (score !== undefined) {
+        resultRow.appendChild(el('span', 'rt-judge-score', '分数：' + score));
+      }
+    } else {
+      resultRow.appendChild(el('span', 'rt-judge-badge fail', '✗ 不通过'));
+      if (score !== undefined) {
+        resultRow.appendChild(el('span', 'rt-judge-score', '分数：' + score));
+      }
+    }
+    frag.appendChild(resultRow);
+
+    // 问题列表
+    if (issues.length) {
+      frag.appendChild(el('div', 'rt-sub sub2', '发现的问题（' + issues.length + ' 个）'));
+      var issuesWrap = el('div', 'rt-issues');
+      issues.forEach(function (issue, i) {
+        var row = el('div', 'rt-issue-item', (i + 1) + '. ' + issue);
+        issuesWrap.appendChild(row);
+      });
+      frag.appendChild(issuesWrap);
+    }
+
+    // 原始 JSON
+    var rawSec = el('div', 'rt-node-subsection');
+    var rawHead = el('div', 'rt-node-subsection-head');
+    rawHead.appendChild(el('span', 'rt-node-subsection-arrow', '▶'));
+    rawHead.appendChild(el('span', 'rt-node-subsection-title', '原始判定数据'));
+    var rawBody = el('div', 'rt-node-subsection-body');
+    rawBody.style.display = 'none';
+    var rawPre = el('pre', 'rt-node-pre');
+    rawPre.textContent = JSON.stringify(judgeJson, null, 2);
+    rawBody.appendChild(rawPre);
+    rawSec.appendChild(rawHead);
+    rawSec.appendChild(rawBody);
+    frag.appendChild(rawSec);
+    bindToggle(rawHead, rawBody, rawHead.querySelector('.rt-node-subsection-arrow'));
+
+    return frag;
+  }
+
+  // 按节点分组渲染树形结构
+  // ========== 工具函数：创建二级折叠区 ==========
+  function makeSection(title, contentBuilder) {
+    var sec = el('div', 'rt-node-section');
+    var head = el('div', 'rt-node-section-head');
+    head.appendChild(el('span', 'rt-node-section-arrow', '▶'));
+    head.appendChild(el('span', 'rt-node-section-title', title));
+    var body = el('div', 'rt-node-section-body');
+    body.style.display = 'none';
+    
+    if (typeof contentBuilder === 'function') {
+      contentBuilder(body);
+    }
+    
+    sec.appendChild(head);
+    sec.appendChild(body);
+    bindToggle(head, body, head.querySelector('.rt-node-section-arrow'));
+    return sec;
+  }
+
+  // ========== 工具函数：创建「键 → 值」行（复用 .rt-cfg-kv 样式）==========
+  function makeKV(label, value) {
+    var kv = el('div', 'rt-cfg-kv');
+    kv.appendChild(el('span', 'rt-cfg-k', label));
+    kv.appendChild(el('span', 'rt-cfg-v', value == null ? '' : String(value)));
+    return kv;
+  }
+
+  // ========== 工具函数：创建 JSON 预览区 ==========
+  function makeJsonPre(obj) {
+    var pre = el('pre', 'rt-node-pre');
+    pre.textContent = JSON.stringify(obj, null, 2);
+    return pre;
+  }
+
+  // ========== 工具函数：创建子折叠区 ==========
+  function makeSubSection(title, contentBuilder) {
+    var sec = el('div', 'rt-node-subsection');
+    var head = el('div', 'rt-node-subsection-head');
+    head.appendChild(el('span', 'rt-node-subsection-arrow', '▶'));
+    head.appendChild(el('span', 'rt-node-subsection-title', title));
+    var body = el('div', 'rt-node-subsection-body');
+    body.style.display = 'none';
+    
+    if (typeof contentBuilder === 'function') {
+      contentBuilder(body);
+    }
+    
+    sec.appendChild(head);
+    sec.appendChild(body);
+    bindToggle(head, body, head.querySelector('.rt-node-subsection-arrow'));
+    return sec;
+  }
+
+  function renderNodeTree(roundTraces, nodeRuns, panel) {
+    var rtList = roundTraces.slice();
+    var modelRtIdx = 0;
+    var treeRoot = el('div', 'rt-node-tree-root');
+
+    nodeRuns.forEach(function (nr, idx) {
+      if (nr.status === 'pending') return;
+
+      var nodeType = nr.nodeType || nr.node_type || 'unknown';
+      // 执行过程以「节点名称」为标题：轨迹重建路径带 name（如「模型思考」「是否调用工具」），
+      // 画布引擎路径无独立 name 时回退到类型标签。有 name 时再附一个类型小标签，便于对照节点类型。
+      var nodeName = nr.name || nodeTypeLabel(nodeType);
+      var statusBadge = nodeStatusBadge(nr.status);
+      var duration = nr.endedAt && nr.startedAt ? (nr.endedAt - nr.startedAt) + 'ms' : '—';
+      var roundInfo = nr.round ? '第 ' + nr.round + ' 轮' : '';
+
+      // 模型节点按顺序取对应的 round_trace
+      var rt = {};
+      if (nodeType === 'model' && modelRtIdx < rtList.length) {
+        rt = rtList[modelRtIdx];
+        modelRtIdx++;
+      }
+
+      var rtMsgs = rtArray(rt.submittedMessages);
+      var rtCfg = rtObject(rt.submittedConfig);
+      var rtTools = rtArray(rt.submittedTools);
+      var rtTokens = rtObject(rt.returnedTokens);
+      var rtToolCalls = rtArray(rt.returnedToolCalls);
+      var rtToolsExec = rtArray(rt.toolsExecuted);
+
+      // round_trace 缺失回退：agentloop 画布路径不写 round_trace（仅旧 DefaultAgent 写），
+      // 模型节点的 rt 恒为空。提交参数改从节点自带 request_json 取（ModelExecutor 在
+      // 「请求已组装、尚未提交」时即时落库的真实请求体），返回详情从 response_json 取，
+      // 保证「模型思考」节点始终能对照「本次提交了什么 ↔ 产出了什么」。
+      var modelReqJ = (nodeType === 'model' && nr.requestJson) || {};
+      var modelRespJ = (nodeType === 'model' && nr.responseJson) || {};
+      var effMsgs = rtMsgs.length ? rtMsgs : rtArray(modelReqJ.messages);
+      var effCfg = rtCfg;
+      if (!Object.keys(effCfg).length && (modelReqJ.model || modelReqJ.temperature != null)) {
+        effCfg = {};
+        if (modelReqJ.model) effCfg.model = modelReqJ.model;
+        if (modelReqJ.temperature != null) effCfg.temperature = modelReqJ.temperature;
+        if (modelReqJ.max_tokens) effCfg.max_tokens = modelReqJ.max_tokens;
+        if (modelReqJ.tool_choice) effCfg.tool_choice = modelReqJ.tool_choice;
+        if (modelReqJ.reasoning_effort) effCfg.reasoning_effort = modelReqJ.reasoning_effort;
+        if (modelReqJ.thinking) effCfg.thinking = 'enabled';
+        if (modelReqJ.stream != null) effCfg.stream = modelReqJ.stream;
+      }
+      // request/response 里的 tools / toolCalls 是 OpenAI 线上格式（function 内嵌），摊平成渲染器期望的结构
+      var effTools = rtTools.length ? rtTools : rtArray(modelReqJ.tools).map(function (t) {
+        var fn = (t && t.function) || {};
+        return { name: fn.name || (t && t.name) || 'unknown', description: fn.description || (t && t.description) || '', parameters: fn.parameters || (t && t.parameters) || {} };
+      });
+      var effToolCalls = rtToolCalls.length ? rtToolCalls : rtArray(modelRespJ.toolCalls).map(function (tc) {
+        var fn = (tc && tc.function) || {};
+        return { name: fn.name || (tc && tc.name) || 'unknown', arguments: fn.arguments != null ? fn.arguments : (tc && tc.arguments) };
+      });
+      var effTokens = (rtTokens.prompt || rtTokens.completion || rtTokens.total) ? rtTokens : {
+        prompt: modelRespJ.usage && modelRespJ.usage.promptTokens,
+        completion: modelRespJ.usage && modelRespJ.usage.completionTokens,
+        total: modelRespJ.usage && modelRespJ.usage.totalTokens
+      };
+      var effContent = rt.returnedContent || modelRespJ.content || '';
+      var effReasoning = rt.returnedReasoning || modelRespJ.reasoning || '';
+
+      // 构建一级节点
+      var nodeWrap = el('div', 'rt-node-tree-node');
+
+      // 标题行
+      var head = el('div', 'rt-node-tree-head');
+      var arrow = el('span', 'rt-node-tree-arrow', idx === 0 ? '▼' : '▶');
+      var idxBadge = el('span', 'rt-node-idx', circledNum(idx + 1));
+      var title = el('span', 'rt-node-tree-title', nodeName);
+      var meta = el('span', 'rt-node-tree-meta');
+      var power = nodePowerInfo(nodeType, nr);
+      var toolCount = (nodeType === 'model') ? effToolCalls.length : 0;
+      meta.innerHTML = statusBadge +
+        (roundInfo ? ' <span class="rt-node-round">' + roundInfo + '</span>' : '') +
+        ' <span class="rt-node-duration">' + duration + '</span>' +
+        ' <span class="rt-node-power ' + power.cls + '">' + power.tag + '</span>' +
+        (nr.name ? ' <span class="rt-node-type">' + nodeTypeLabel(nodeType) + '</span>' : '') +
+        (toolCount ? ' <span class="rt-node-tools">⚙' + toolCount + '</span>' : '');
+      head.appendChild(arrow);
+      head.appendChild(idxBadge);
+      head.appendChild(title);
+      head.appendChild(meta);
+
+      // 内容区
+      var body = el('div', 'rt-node-tree-body');
+      if (idx !== 0) body.style.display = 'none';
+
+      // ==========================================
+      //  1. 开始节点（start）：展示会话创建/复用、任务注入、配置加载、上下文初始化
+      // ==========================================
+      if (nodeType === 'start') {
+        var startReq = nr.requestJson || {};
+        var sess = startReq.session || {};
+        var taskInj = startReq.taskInjection || {};
+        var cfg = startReq.config || {};
+        var ctxInit = startReq.contextInit || {};
+
+        // ① 会话创建 / 复用
+        body.appendChild(makeSection('会话创建 / 复用', function (body) {
+          body.appendChild(makeKV('会话 ID', sess.id || '—'));
+          body.appendChild(makeKV('Worker ID', sess.workerId || '—'));
+          body.appendChild(makeKV('类型', sess.reused ? '复用既有会话' : '新建会话'));
+        }));
+
+        // ② 任务注入
+        body.appendChild(makeSection('任务注入', function (body) {
+          var status = taskInj.injected
+            ? '已注入（跳过重复）'
+            : (taskInj.userPersisted ? '用户消息已由调度器落库（跳过重复落库）' : '待注入为首条 user 消息');
+          body.appendChild(makeKV('状态', status));
+          if (taskInj.text) {
+            var pre = el('pre', 'rt-node-pre');
+            pre.textContent = String(taskInj.text);
+            body.appendChild(pre);
+          }
+        }));
+
+        // ③ 配置加载（系统提示词 / 模型 / 工具）
+        body.appendChild(makeSection('配置加载（系统提示词 / 模型 / 工具）', function (body) {
+          body.appendChild(makeKV('模型', (cfg.provider ? cfg.provider + '/' : '') + (cfg.model || '—')));
+          body.appendChild(makeKV('模式', cfg.mode || '—'));
+          body.appendChild(makeKV('系统提示词', cfg.systemPromptLen ? (cfg.systemPromptLen + ' 字符') : '空'));
+          var tools = (cfg.tools || []);
+          body.appendChild(makeKV('工具数', String(tools.length)));
+          if (tools.length) {
+            var tw = el('div', 'rt-cfg');
+            tools.forEach(function (t) {
+              var chip = el('span', 'rt-cfg-kv');
+              chip.appendChild(el('span', 'rt-cfg-k', '工具'));
+              chip.appendChild(el('span', 'rt-cfg-v', t));
+              tw.appendChild(chip);
+            });
+            body.appendChild(tw);
+          }
+        }));
+
+        // ④ 上下文初始化（system + user）
+        body.appendChild(makeSection('上下文初始化（system + user）', function (body) {
+          if (ctxInit.systemPrompt) {
+            body.appendChild(makeSubSection('system 提示词', function (b) {
+              var pre = el('pre', 'rt-node-pre');
+              pre.textContent = String(ctxInit.systemPrompt);
+              b.appendChild(pre);
+            }));
+          }
+          if (ctxInit.user) {
+            body.appendChild(makeSubSection('user（首条消息）', function (b) {
+              var pre = el('pre', 'rt-node-pre');
+              pre.textContent = String(ctxInit.user);
+              b.appendChild(pre);
+            }));
+          } else {
+            body.appendChild(makeKV('user', '（已注入，不重复追加）'));
+          }
+        }));
+
+        // ⑤ 流出数据（初始消息列表 → 流向模型节点）
+        body.appendChild(makeSection('流出数据（初始消息列表 → 流向模型节点）', function (body) {
+          if (nr.output) {
+            var pre = el('pre', 'rt-node-pre');
+            pre.textContent = formatRawText(nr.output);
+            body.appendChild(pre);
+          }
+        }));
+      }
+
+      // ==========================================
+      //  2. 模型节点（model）
+      // ==========================================
+      if (nodeType === 'model') {
+        // ① 流入数据（上游输入）：模型节点的真实流入 = 本次提交给 LLM 的完整消息列表
+        //（request_json.messages，含系统提示/历史/工具结果回喂），无记录时给出占位提示。
+        // 注：不再展示「上一节点输出」—— nr.output 是本节点自身产出（已在流出数据展示），
+        // 挂在流入下会与「模型产出」重复且标签错位。
+        body.appendChild(makeSection('流入数据（提交消息）', function (body) {
+          // 提交消息
+          if (effMsgs.length) {
+            body.appendChild(makeSubSection('提交消息（' + effMsgs.length + ' 条）', function (body) {
+              // 来源统计
+              var srcCount = {};
+              effMsgs.forEach(function (m) { var s = m && m.source ? m.source : 'other'; srcCount[s] = (srcCount[s] || 0) + 1; });
+              if (Object.keys(srcCount).length) {
+                var statWrap = el('div', 'rt-src-stat');
+                Object.keys(srcCount).sort().forEach(function (s) {
+                  statWrap.appendChild(el('span', 'rt-src rt-src-' + srcClass(s), s + ' × ' + srcCount[s]));
+                });
+                body.appendChild(statWrap);
+              }
+              // 每条消息详情
+              var subWrap = el('div', 'rt-msgs');
+              effMsgs.forEach(function (m, mi) {
+                var row = el('div', 'rt-msg');
+                row.appendChild(el('span', 'rt-msg-idx', '#' + (mi + 1)));
+                row.appendChild(el('span', 'rt-src rt-src-' + srcClass(m && m.source), (m && m.source) || 'other'));
+                row.appendChild(el('span', 'rt-msg-role', (m && m.role) || '?'));
+                var c = el('div', 'rt-msg-content');
+                c.textContent = (!m || m.content == null ? '' : String(m.content));
+                row.appendChild(c);
+                subWrap.appendChild(row);
+              });
+              body.appendChild(subWrap);
+            }));
+          } else {
+            body.appendChild(el('div', 'rt-empty', '无提交消息记录（该节点未落库 request_json）'));
+          }
+        }));
+
+        // ② 节点配置（模型/温度/工具）
+        var cfgKeys = Object.keys(effCfg);
+        if (cfgKeys.length) {
+          body.appendChild(makeSection('节点配置（模型/温度/工具）', function (body) {
+            var cfgWrap = el('div', 'rt-cfg');
+            cfgKeys.sort().forEach(function (k) {
+              var row = el('div', 'rt-cfg-row');
+              row.appendChild(el('span', 'rt-cfg-key', k));
+              row.appendChild(el('span', 'rt-cfg-val', String(effCfg[k])));
+              cfgWrap.appendChild(row);
+            });
+            body.appendChild(cfgWrap);
+          }));
+        }
+
+        // ③ 可用工具
+        if (effTools.length) {
+          body.appendChild(makeSection('可用工具（' + effTools.length + ' 个）', function (body) {
+            var toolsWrap = el('div', 'rt-tools-list');
+            effTools.forEach(function (tool, i) {
+              var row = el('div', 'rt-tool-item');
+              row.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
+              row.appendChild(el('span', 'rt-tool-name', tool.name || 'unknown'));
+              if (tool.description) {
+                row.appendChild(el('span', 'rt-tool-desc', tool.description));
+              }
+              // 参数 schema 可展开
+              var hasParams = tool.parameters && Object.keys(tool.parameters).length;
+              if (hasParams) {
+                var detail = el('div', 'rt-tool-detail');
+                var detailInner = el('pre', 'rt-tool-params');
+                detailInner.textContent = JSON.stringify(tool.parameters, null, 2);
+                detail.appendChild(detailInner);
+                row.appendChild(detail);
+                row.style.cursor = 'pointer';
+                row.title = '点击展开/收起参数 schema';
+                row.addEventListener('click', function () { detail.classList.toggle('active'); });
+              }
+              toolsWrap.appendChild(row);
+            });
+            body.appendChild(toolsWrap);
+          }));
+        }
+
+        // ④ 流出数据（本节点产出）
+        var hasOutflow = effContent || effReasoning || effToolCalls.length || effTokens.prompt || nr.output;
+        if (hasOutflow) {
+          body.appendChild(makeSection('流出数据（本节点产出）', function (body) {
+            // 模型返回文本
+            if (effContent || effReasoning) {
+              body.appendChild(makeSubSection('模型返回文本', function (body) {
+                if (effContent) {
+                  var contentBox = el('div', 'rt-returned');
+                  contentBox.textContent = effContent;
+                  body.appendChild(contentBox);
+                }
+                if (effReasoning) {
+                  body.appendChild(el('div', 'rt-sub sub2', '推理 (reasoning)'));
+                  var rb = el('div', 'rt-returned reasoning');
+                  rb.textContent = effReasoning;
+                  body.appendChild(rb);
+                }
+              }));
+            }
+            // 来自 chat_log 轨迹重建（内置 loop 无 round_trace 映射）：直接展示节点输出
+            if (!effContent && !effReasoning && nr.output) {
+              body.appendChild(makeSubSection('模型产出（节点输出）', function (body) {
+                var pre = el('pre', 'rt-node-pre');
+                pre.textContent = formatRawText(nr.output);
+                body.appendChild(pre);
+              }));
+            }
+            // 工具调用请求
+            if (effToolCalls.length) {
+              body.appendChild(makeSubSection('工具调用请求（' + effToolCalls.length + ' 次）', function (body) {
+                var tcWrap = el('div', 'rt-tool-calls');
+                effToolCalls.forEach(function (tc, i) {
+                  var tcRow = el('div', 'rt-tool-call');
+                  tcRow.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
+                  tcRow.appendChild(el('span', 'rt-tool-name', tc.name || 'unknown'));
+                  if (tc.arguments) {
+                    var paramsDetail = el('div', 'rt-tool-detail');
+                    var paramsPre = el('pre', 'rt-tool-params');
+                    paramsPre.textContent = typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments, null, 2);
+                    paramsDetail.appendChild(paramsPre);
+                    tcRow.appendChild(paramsDetail);
+                    tcRow.style.cursor = 'pointer';
+                    tcRow.addEventListener('click', function () { paramsDetail.classList.toggle('active'); });
+                  }
+                  tcWrap.appendChild(tcRow);
+                });
+                body.appendChild(tcWrap);
+              }));
+            }
+            // Token 用量
+            if (effTokens.prompt || effTokens.completion || effTokens.total) {
+              body.appendChild(makeSubSection('Token 用量', function (body) {
+                var tokRow = el('div', 'rt-tokens');
+                tokRow.appendChild(el('span', 'rt-token', 'Prompt: ' + (effTokens.prompt || 0)));
+                tokRow.appendChild(el('span', 'rt-token', 'Completion: ' + (effTokens.completion || 0)));
+                tokRow.appendChild(el('span', 'rt-token', 'Total: ' + (effTokens.total || 0)));
+                body.appendChild(tokRow);
+              }));
+            }
+          }));
+        }
+
+        // ⑤ 工具执行结果
+        if (rtToolsExec.length) {
+          body.appendChild(makeSection('工具执行结果（' + rtToolsExec.length + ' 个）', function (body) {
+            var execWrap = el('div', 'rt-tools-exec');
+            rtToolsExec.forEach(function (toolName, i) {
+              var row = el('div', 'rt-exec-item');
+              row.appendChild(el('span', 'rt-exec-idx', '#' + (i + 1)));
+              row.appendChild(el('span', 'rt-exec-name', toolName));
+              execWrap.appendChild(row);
+            });
+            body.appendChild(execWrap);
+          }));
+        }
+      }
+
+      // ==========================================
+      //  3. 判断 / 验证节点（judge / validate）
+      // ==========================================
+      if (nodeType === 'judge' || nodeType === 'validate') {
+        // ① 流入数据（上游输入）
+        body.appendChild(makeSection('流入数据（上游输入）', function (body) {
+          if (nr.output) {
+            body.appendChild(makeSubSection('判断输入（上一节点输出）', function (body) {
+              var pre = el('pre', 'rt-node-pre');
+              pre.textContent = formatRawText(nr.output);
+              body.appendChild(pre);
+            }));
+          }
+        }));
+
+        // ② 流出数据（判定结果）
+        if (nr.judge && Object.keys(nr.judge).length) {
+          body.appendChild(makeSection('流出数据（判定结果）', function (body) {
+            // 最终判定结果
+            body.appendChild(makeSubSection('最终判定结果', function (body) {
+              body.appendChild(renderJudgeDetail(nr.judge));
+            }));
+          }));
+        }
+
+        // ③ 模型调用详情（独立 eval 会话）
+        var hasReq = nr.requestJson && Object.keys(nr.requestJson).length;
+        var hasResp = nr.responseJson && Object.keys(nr.responseJson).length;
+        if (hasReq || hasResp) {
+          body.appendChild(makeSection('模型调用详情（独立 eval 会话）', function (body) {
+            // 提交给 LLM 的请求
+            if (hasReq) {
+              body.appendChild(makeSubSection('提交给 LLM 的请求', function (body) {
+                var reqMsgs = nr.requestJson.messages || [];
+                if (reqMsgs.length) {
+                  body.appendChild(el('div', 'rt-sub sub2', '提交消息（' + reqMsgs.length + ' 条）'));
+                  var reqMsgWrap = el('div', 'rt-msgs');
+                  reqMsgs.forEach(function (m, mi) {
+                    var row = el('div', 'rt-msg');
+                    row.appendChild(el('span', 'rt-msg-idx', '#' + (mi + 1)));
+                    row.appendChild(el('span', 'rt-msg-role', (m && m.role) || '?'));
+                    var c = el('div', 'rt-msg-content');
+                    c.textContent = (!m || m.content == null ? '' : String(m.content));
+                    row.appendChild(c);
+                    reqMsgWrap.appendChild(row);
+                  });
+                  body.appendChild(reqMsgWrap);
+                }
+              }));
+            }
+            // LLM 返回的结果
+            if (hasResp) {
+              body.appendChild(makeSubSection('LLM 返回结果', function (body) {
+                if (nr.responseJson.content) {
+                  body.appendChild(el('div', 'rt-sub sub2', '返回文本'));
+                  var respContent = el('div', 'rt-returned');
+                  respContent.textContent = nr.responseJson.content;
+                  body.appendChild(respContent);
+                }
+                if (nr.responseJson.tokens) {
+                  var tok = nr.responseJson.tokens;
+                  body.appendChild(el('div', 'rt-sub sub2', 'Token 用量'));
+                  var tokRow = el('div', 'rt-tokens');
+                  tokRow.appendChild(el('span', 'rt-token', 'Prompt: ' + (tok.prompt || 0)));
+                  tokRow.appendChild(el('span', 'rt-token', 'Completion: ' + (tok.completion || 0)));
+                  tokRow.appendChild(el('span', 'rt-token', 'Total: ' + (tok.total || 0)));
+                  body.appendChild(tokRow);
+                }
+              }));
+            }
+          }));
+        }
+      }
+
+      // ==========================================
+      //  4. 分支节点（branch）：自身仅透传，路由决策来自引擎 EDGE_TAKEN（已落库 nodeRun.responseJson）
+      // ==========================================
+      if (nodeType === 'branch') {
+        // ① 流入数据（上游输出文本，branch 透传 lastOutput）
+        if (nr.output) {
+          body.appendChild(makeSection('流入数据（上游输出文本）', function (body) {
+            var pre = el('pre', 'rt-node-pre');
+            pre.textContent = formatRawText(nr.output);
+            body.appendChild(pre);
+          }));
+        }
+
+        // ② 路由决策（来自运行时 EDGE_TAKEN：命中规则 label + 理由 + 目标节点）
+        var dec = nr.responseJson || {};
+        var decSec = makeSection('路由决策', function (body) {
+          if (dec.label) {
+            body.appendChild(el('div', 'rt-route-label-row', '命中规则：' + dec.label));
+          }
+          if (dec.reason) {
+            body.appendChild(el('div', 'rt-route-reason-row', '理由：' + dec.reason));
+          }
+          if (dec.nextNode) {
+            var nextRow = el('div', 'rt-route-next-row');
+            nextRow.appendChild(el('span', 'rt-route-label', '走向：'));
+            nextRow.appendChild(el('span', 'rt-route-target', nodeTypeLabel(dec.nextNode) + '（' + dec.nextNode + '）'));
+            body.appendChild(nextRow);
+          }
+          if (!dec.label && !dec.reason && !dec.nextNode) {
+            body.appendChild(el('div', 'rt-empty', '无路由决策记录（运行时未下发 EDGE_TAKEN 或未落库）'));
+          }
+        });
+        body.appendChild(decSec);
+      }
+
+      // ==========================================
+      //  5. 工具节点（tools）
+      // ==========================================
+      if (nodeType === 'tools') {
+        // ① 流入数据（工具调用参数）—— 仅画布引擎路径带 requestJson.toolCalls
+        var toolReqs = (nr.requestJson && nr.requestJson.toolCalls) || [];
+        if (toolReqs.length) {
+          body.appendChild(makeSection('流入数据（工具调用参数）', function (body) {
+            var tcWrap = el('div', 'rt-tool-calls');
+            toolReqs.forEach(function (tc, i) {
+              var tcRow = el('div', 'rt-tool-call');
+              tcRow.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
+              tcRow.appendChild(el('span', 'rt-tool-name', tc.name || 'unknown'));
+              if (tc.arguments) {
+                var paramsDetail = el('div', 'rt-tool-detail');
+                var paramsPre = el('pre', 'rt-tool-params');
+                paramsPre.textContent = typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments, null, 2);
+                paramsDetail.appendChild(paramsPre);
+                tcRow.appendChild(paramsDetail);
+                tcRow.style.cursor = 'pointer';
+                tcRow.addEventListener('click', function () { paramsDetail.classList.toggle('active'); });
+              }
+              tcWrap.appendChild(tcRow);
+            });
+            body.appendChild(tcWrap);
+          }));
+        }
+
+        // ② 流出数据（执行结果）—— 内置 loop 重建路径的产出（执行结果）挂这里；
+        //    画布引擎路径再补 responseJson.toolResults。两层都归属到当前「执行节点」之下。
+        var toolResults = (nr.responseJson && nr.responseJson.toolResults) || [];
+        if (nr.output || toolResults.length) {
+          body.appendChild(makeSection('流出数据（执行结果）', function (body) {
+            // 执行结果（原始数据）—— 轨迹重建路径此处为工具实际产出
+            if (nr.output) {
+              var pre = el('pre', 'rt-node-pre');
+              pre.textContent = formatRawText(nr.output);
+              body.appendChild(pre);
+            }
+            // 画布引擎路径的结构化结果清单
+            if (toolResults.length) {
+              var trWrap = el('div', 'rt-tool-results');
+              toolResults.forEach(function (tr, i) {
+                var trRow = el('div', 'rt-tool-result');
+                trRow.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
+                trRow.appendChild(el('span', 'rt-tool-name', tr.name || 'unknown'));
+                var statusBadge = el('span', 'rt-status-badge ' + (tr.success ? 'success' : 'fail'));
+                statusBadge.textContent = tr.success ? '✓ 成功' : '✗ 失败';
+                trRow.appendChild(statusBadge);
+                if (tr.result || tr.error) {
+                  var resultDetail = el('div', 'rt-tool-detail');
+                  var resultPre = el('pre', 'rt-tool-params');
+                  resultPre.textContent = tr.error ? ('错误：' + tr.error) : (typeof tr.result === 'string' ? tr.result : JSON.stringify(tr.result, null, 2));
+                  resultDetail.appendChild(resultPre);
+                  trRow.appendChild(resultDetail);
+                  trRow.style.cursor = 'pointer';
+                  trRow.addEventListener('click', function () { resultDetail.classList.toggle('active'); });
+                }
+                trWrap.appendChild(trRow);
+              });
+              body.appendChild(trWrap);
+            }
+          }));
+        }
+      }
+
+      // ==========================================
+      //  6. 结束节点（end）
+      // ==========================================
+      if (nodeType === 'end') {
+        // 流出数据：最终输出
+        body.appendChild(makeSection('流出数据（最终输出）', function (body) {
+          if (nr.output) {
+            var pre = el('pre', 'rt-node-pre');
+            pre.textContent = formatRawText(nr.output);
+            body.appendChild(pre);
+          }
+        }));
+      }
+
+      // ==========================================
+      //  7. E2E 测试节点（e2e）
+      // ==========================================
+      if (nodeType === 'e2e') {
+        // ① 待测产物清单（运行时写产物路径，未单独落库则给出说明，详见测试摘要）
+        body.appendChild(makeSection('待测产物清单', function (body) {
+          body.appendChild(el('div', 'rt-empty', '运行时写产物路径（write_file / create_files / search_replace / browser_*）未单独落库，详见下方「测试摘要」中的产物清单。'));
+        }));
+
+        // ② 评估输入（上游输出）+ ③ 评估请求 / 响应（独立 eval 会话）
+        var e2eReq = nr.requestJson || {};
+        var e2eResp = nr.responseJson || {};
+        if (Object.keys(e2eReq).length || Object.keys(e2eResp).length) {
+          body.appendChild(makeSection('评估请求 / 响应（独立 eval 会话）', function (body) {
+            if (e2eReq.messages && e2eReq.messages.length) {
+              body.appendChild(makeSubSection('提交给 LLM 的请求（' + e2eReq.messages.length + ' 条，含上游产出 + E2E 提示）', function (body) {
+                var reqMsgWrap = el('div', 'rt-msgs');
+                e2eReq.messages.forEach(function (m, mi) {
+                  var row = el('div', 'rt-msg');
+                  row.appendChild(el('span', 'rt-msg-idx', '#' + (mi + 1)));
+                  row.appendChild(el('span', 'rt-msg-role', (m && m.role) || '?'));
+                  var c = el('div', 'rt-msg-content');
+                  c.textContent = (!m || m.content == null ? '' : String(m.content));
+                  row.appendChild(c);
+                  reqMsgWrap.appendChild(row);
+                });
+                body.appendChild(reqMsgWrap);
+              }));
+            }
+            if (e2eResp.content) {
+              body.appendChild(makeSubSection('LLM 返回结果', function (body) {
+                var rc = el('div', 'rt-returned');
+                rc.textContent = e2eResp.content;
+                body.appendChild(rc);
+              }));
+            }
+          }));
+        }
+
+        // ④ 判定结果（三态：pass / score / skipped）
+        if (nr.judge && Object.keys(nr.judge).length) {
+          body.appendChild(makeSection('判定结果（三态）', function (body) {
+            body.appendChild(makeSubSection('最终判定结果', function (body) {
+              body.appendChild(renderJudgeDetail(nr.judge));
+            }));
+          }));
+        }
+
+        // ⑤ 测试摘要（NodeRun.Output = e2eResultSummary 写入）
+        if (nr.output) {
+          body.appendChild(makeSection('测试摘要', function (body) {
+            var pre = el('pre', 'rt-node-pre');
+            pre.textContent = formatRawText(nr.output);
+            body.appendChild(pre);
+          }));
+        }
+
+        // ⑥ 工具执行（修复）结果：eval 会话内的 tool_calls
+        var e2eToolCalls = e2eResp.toolCalls || e2eResp.tool_calls || [];
+        if (e2eToolCalls.length) {
+          body.appendChild(makeSection('工具执行（修复）结果（' + e2eToolCalls.length + ' 次）', function (body) {
+            var tcWrap = el('div', 'rt-tool-calls');
+            e2eToolCalls.forEach(function (tc, i) {
+              var tcRow = el('div', 'rt-tool-call');
+              tcRow.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
+              tcRow.appendChild(el('span', 'rt-tool-name', tc.name || 'unknown'));
+              tcWrap.appendChild(tcRow);
+            });
+            body.appendChild(tcWrap);
+          }));
+        }
+      }
+
+      // ==========================================
+      //  通用：报错信息（有错才显示）
+      // ==========================================
+      if (nr.errorMsg) {
+        body.appendChild(makeSection('报错信息', function (body) {
+          var errBox = el('div', 'rt-error-box');
+          errBox.textContent = nr.errorMsg;
+          body.appendChild(errBox);
+        }));
+      }
+
+      // 组装节点
+      nodeWrap.appendChild(head);
+      nodeWrap.appendChild(body);
+      treeRoot.appendChild(nodeWrap);
+
+      // 绑定一级折叠
+      head.addEventListener('click', function () {
+        body.style.display = body.style.display === 'none' ? '' : 'none';
+        arrow.textContent = body.style.display === 'none' ? '▶' : '▼';
+      });
+    });
+
+    panel.appendChild(treeRoot);
+  }
+
   function rtArray(v) {
     if (!v) return [];
     if (Array.isArray(v)) return v;
@@ -6184,10 +6989,40 @@
     metaWrap.appendChild(el('span', 'rt-chip', '消息×' + rtMsgs.length));
     if (rt.loopDetected) metaWrap.appendChild(el('span', 'rt-chip loop', '⚠ 空转 streak=' + rt.loopStreak));
 
-    // ---- body 主体 ----
+    // ---- body 主体：树形分类结构 ----
     var body = el('div', 'tl-round-body');
 
-    // 提交配置
+    // ====== 流入数据（上游输入）======
+    var inflowWrap = el('div', 'rt-tree-group');
+
+    // 提交消息（来源标注）
+    var srcCount = {};
+    rtMsgs.forEach(function (m) { var s = m && m.source ? m.source : 'other'; srcCount[s] = (srcCount[s] || 0) + 1; });
+    var msgsFrag = document.createDocumentFragment();
+    if (Object.keys(srcCount).length) {
+      var statWrap = el('div', 'rt-src-stat');
+      Object.keys(srcCount).sort().forEach(function (s) {
+        statWrap.appendChild(el('span', 'rt-src rt-src-' + srcClass(s), s + ' × ' + srcCount[s]));
+      });
+      msgsFrag.appendChild(statWrap);
+    }
+    var subWrap = el('div', 'rt-msgs');
+    rtMsgs.forEach(function (m, mi) {
+      var row = el('div', 'rt-msg');
+      row.appendChild(el('span', 'rt-msg-idx', '#' + (mi + 1)));
+      row.appendChild(el('span', 'rt-src rt-src-' + srcClass(m && m.source), (m && m.source) || 'other'));
+      row.appendChild(el('span', 'rt-msg-role', (m && m.role) || '?'));
+      var c = el('div', 'rt-msg-content');
+      c.textContent = (!m || m.content == null ? '' : String(m.content));
+      row.appendChild(c);
+      subWrap.appendChild(row);
+    });
+    msgsFrag.appendChild(subWrap);
+    inflowWrap.appendChild(collapsibleSection('提交消息（' + rtMsgs.length + ' 条）', msgsFrag, false));
+
+    body.appendChild(collapsibleSection('流入数据（上游输入）', inflowWrap, false));
+
+    // ====== 节点配置 ======
     var cfgKeys = Object.keys(rtCfg);
     if (cfgKeys.length) {
       var cfgWrap = el('div', 'rt-cfg');
@@ -6197,10 +7032,10 @@
         kv.appendChild(el('span', 'rt-cfg-v', String(rtCfg[k])));
         cfgWrap.appendChild(kv);
       });
-      body.appendChild(collapsibleSection('提交配置（来源：配置层）', cfgWrap, true));
+      body.appendChild(collapsibleSection('节点配置（模型/温度/工具）', cfgWrap, false));
     }
 
-    // 注册提交的工具（tool definitions）
+    // ====== 可用工具（tool definitions）======
     if (rtTools.length) {
       var toolsWrap = el('div', 'rt-tools');
       rtTools.forEach(function (t, ti) {
@@ -6257,30 +7092,8 @@
       body.appendChild(collapsibleSection('注册提交的工具（' + rtTools.length + ' 个）', toolsWrap, true));
     }
 
-    // 提交消息（来源标注）
-    var srcCount = {};
-    rtMsgs.forEach(function (m) { var s = m && m.source ? m.source : 'other'; srcCount[s] = (srcCount[s] || 0) + 1; });
-    var msgsFrag = document.createDocumentFragment();
-    if (Object.keys(srcCount).length) {
-      var statWrap = el('div', 'rt-src-stat');
-      Object.keys(srcCount).sort().forEach(function (s) {
-        statWrap.appendChild(el('span', 'rt-src rt-src-' + srcClass(s), s + ' × ' + srcCount[s]));
-      });
-      msgsFrag.appendChild(statWrap);
-    }
-    var subWrap = el('div', 'rt-msgs');
-    rtMsgs.forEach(function (m, mi) {
-      var row = el('div', 'rt-msg');
-      row.appendChild(el('span', 'rt-msg-idx', '#' + (mi + 1)));
-      row.appendChild(el('span', 'rt-src rt-src-' + srcClass(m && m.source), (m && m.source) || 'other'));
-      row.appendChild(el('span', 'rt-msg-role', (m && m.role) || '?'));
-      var c = el('div', 'rt-msg-content');
-      c.textContent = (!m || m.content == null ? '' : String(m.content));
-      row.appendChild(c);
-      subWrap.appendChild(row);
-    });
-    msgsFrag.appendChild(subWrap);
-    body.appendChild(collapsibleSection('提交消息（' + rtMsgs.length + ' 条）', msgsFrag, true));
+    // ====== 流出数据（本节点产出）======
+    var outflowWrap = el('div', 'rt-tree-group');
 
     // 模型返回
     var respFrag = document.createDocumentFragment();
@@ -6326,14 +7139,34 @@
       });
       respFrag.appendChild(tcWrap);
     }
-    if (rtToolsExec.length) {
-      respFrag.appendChild(el('div', 'rt-sub sub2', '本轮已执行工具：' + rtToolsExec.join('、')));
-    }
+
     if (rtTokens.prompt || rtTokens.completion || rtTokens.total) {
       respFrag.appendChild(el('div', 'rt-sub sub2', 'Token：prompt=' + (rtTokens.prompt || 0) +
         ' completion=' + (rtTokens.completion || 0) + ' total=' + (rtTokens.total || 0)));
     }
-    body.appendChild(collapsibleSection('模型返回', respFrag, true));
+
+    // 模型返回文本（从 respFrag 中提取出来作为流出数据的子项）
+    outflowWrap.appendChild(collapsibleSection('模型返回文本', respFrag, false));
+
+    // ====== 工具执行结果 ======
+    if (rtToolsExec.length) {
+      var execWrap = el('div', 'rt-tools-exec');
+      rtToolsExec.forEach(function (te, i) {
+        execWrap.appendChild(el('div', 'rt-tool-exec-item', (i+1) + '. ' + te));
+      });
+      body.appendChild(collapsibleSection('工具执行结果（' + rtToolsExec.length + ' 个）', execWrap, false));
+    }
+
+    body.appendChild(collapsibleSection('流出数据（本节点产出）', outflowWrap, false));
+
+    // ====== 报错信息 ======
+    var errWrap = el('div', 'rt-error-group');
+    if (rt.loopDetected) {
+      errWrap.appendChild(el('div', 'rt-err', '⚠ 空转检测：streak=' + (rt.loopStreak || '')));
+    } else {
+      errWrap.appendChild(el('div', 'rt-empty', '无'));
+    }
+    body.appendChild(collapsibleSection('报错信息', errWrap, false));
 
     // 重复对比
     if (rt.loopDetected) {
@@ -9505,6 +10338,22 @@
   // 全局默认配置的能力编辑态（与 S_capEdit 独立，用于 modalBasicInfo 的 defaults 面板）
   var S_globalCapEdit = null;
 
+  // 新建 worker 时的默认工具勾选集（function calling 白名单）：
+  // 与系统内置管理 worker 的默认工具一致（用户指定）：视频7 + 管理2 + 命令行4 + nuphus2。
+  // 新建时默认只勾选这些、不全部勾选；其余工具由用户按需手动勾选。
+  // 与后端 create_worker 工具（misc_tools.go defaultToolSelection）保持一致。
+  var DEFAULT_TOOL_SELECTION = [
+    // 视频（7）
+    'video_compress', 'video_extract_audio', 'video_extract_frames', 'video_info',
+    'video_to_gif', 'video_cut', 'audio_convert',
+    // 管理（2）
+    'create_role_preset', 'create_worker',
+    // 命令行（4）
+    'run_terminal_cmd', 'get_task_output', 'kill_task', 'list_tasks',
+    // nuphus（2）
+    'image_ocr', 'semantic_search'
+  ];
+
   /** 拉取三类能力的服务端全量清单（一次拉取，多次复用）。 */
   function loadCapabilityCatalogs() {
     return Promise.all([
@@ -9575,6 +10424,12 @@
       skills: capFromCfg(ov, 'skills', wd.skills),
       mcp: capFromCfg(ov, 'mcp', wd.mcp)
     };
+    // 新建 worker 且工具能力未显式限定（无 selected 白名单）时，
+    // 默认只勾选核心工具集、不全部勾选；编辑已有 worker
+    // 或全局默认已配置 selected 时保持原样。
+    if (!w && S_capEdit.tools.enabled && !Array.isArray(S_capEdit.tools.selected)) {
+      S_capEdit.tools.selected = DEFAULT_TOOL_SELECTION.slice();
+    }
     ['tools', 'skills', 'mcp'].forEach(function (key) {
       var cb = $('#cap_' + key + '_enabled');
       if (cb) cb.checked = S_capEdit[key].enabled;

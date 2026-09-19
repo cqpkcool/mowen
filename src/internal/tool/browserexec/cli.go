@@ -36,12 +36,30 @@ func IsAvailable() bool {
 }
 
 // Exec 把 code 经 stdin 喂给 CLI，返回结构化结果。超时抛 error（由调用方作为工具错误翻译）。
-func Exec(cmd []string, code string, timeoutS int, cfg *BrowserExecConfig, env map[string]string) (*BrowserExecResult, error) {
+func Exec(cmd []string, code string, timeoutS int, cfg *BrowserExecConfig, env map[string]string, stop func() bool) (*BrowserExecResult, error) {
 	if timeoutS <= 0 {
 		timeoutS = defaultTimeoutS
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutS)*time.Second)
 	defer cancel()
+	// 用户点「停止」时立即取消底层进程（与超时共用 cancel），避免长浏览器执行阻塞停止。
+	if stop != nil {
+		go func() {
+			ticker := time.NewTicker(200 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if stop() {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+	}
 
 	full := append([]string{}, cmd...)
 	ecmd := exec.CommandContext(ctx, full[0], full[1:]...)
@@ -83,6 +101,9 @@ func Exec(cmd []string, code string, timeoutS int, cfg *BrowserExecConfig, env m
 	}()
 
 	waitErr := ecmd.Wait()
+	if ctx.Err() == context.Canceled {
+		return nil, fmt.Errorf("浏览器执行已取消（用户停止）")
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, fmt.Errorf("浏览器执行超时（%ds）。可增大 timeout_s，或把任务拆分为多次、将中间结果追加到工作区文件后分批执行。", timeoutS)
 	}

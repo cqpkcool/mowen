@@ -1,4 +1,4 @@
-package web
+﻿package web
 
 // 路由表 ↔ 真实路由一致性校验：保证 web/routes.go 的 RouteTable 与「生产装配出的真实路由表」
 // 永不漂移。任何「代码加了路由没同步表」或「表里多写了不存在的路由」都会让测试失败。
@@ -35,7 +35,7 @@ func TestRouteTableSync(t *testing.T) {
 	// 调试代理（评审跑次「▶ 测试本次请求」弹窗用）。
 	handler.NewTestRequestHandler().Register(router)
 	// loop handler 在生产里条件注册；这里全 nil 装配纳入审计。
-	handler.NewAgentLoopHandler(nil, wh, nil, nil, nil, nil, nil).Register(router)
+	handler.NewAgentLoopHandler(nil, wh, nil, nil, nil, nil, nil, nil).Register(router)
 	// factory 内联注册的两个系统路由。
 	router.Get("/api/tools", func(c *services.Ctx) error { return nil })
 	router.Get("/api/health", func(c *services.Ctx) error { return nil })

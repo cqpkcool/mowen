@@ -194,6 +194,29 @@ func (t *createWorkerTool) Execute(args jsonx.Object, ctx *services.ToolContext)
 	}
 	w.ModelConfig = mergeWorkerModelConfig(modelBase, modelIn).JSON()
 	w.MemoryConfig = jsonField(args.Get("memoryConfig"))
+	// 默认工具白名单：与系统内置管理 worker 的默认工具一致（用户指定），
+	// 与前端新建 worker 的 DEFAULT_TOOL_SELECTION（app.js）保持一致。
+	// 使模型经 create_worker 创建的角色与前端新建 worker 行为一致：
+	// 只注册默认工具（视频7 + 管理2 + 命令行4 + nuphus2），而非全部工具。
+	defaultToolSelection := []string{
+		"video_compress", "video_extract_audio", "video_extract_frames", "video_info",
+		"video_to_gif", "video_cut", "audio_convert",
+		"create_role_preset", "create_worker",
+		"run_terminal_cmd", "get_task_output", "kill_task", "list_tasks",
+		"image_ocr", "semantic_search",
+	}
+	toolsCfg := jsonx.NewObject().Put("enabled", true)
+	arr := jsonx.NewArray()
+	for _, n := range defaultToolSelection {
+		arr.Add(n)
+	}
+	toolsCfg.Put("selected", arr)
+	cfgObj := jsonx.ParseObject(w.Config)
+	if cfgObj == nil {
+		cfgObj = jsonx.NewObject()
+	}
+	cfgObj.Put("tools", toolsCfg)
+	w.Config = cfgObj.JSON()
 
 	// 自动创建工作目录（默认 ./.mowen/workspace/<拼音> 或显式指定），不存在则建。
 	if !common.IsBlank(w.WorkingDir) {

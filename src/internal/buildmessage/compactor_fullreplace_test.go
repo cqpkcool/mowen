@@ -1,6 +1,7 @@
 package buildmessage
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,8 +14,8 @@ type stubSummarizer struct{ text string }
 func (s stubSummarizer) Summarize([]model.ChatMessage) string { return s.text }
 
 // countInjectedBlocks 统计 out 中「压缩层确定性注入」的系统块数量（原始需求 / 工作台账 /
-// 已读文件 / 任务进度）。这些块**源历史里并不存在**，是压缩新造出来的，故计算
-// 「Compacted + 保留条数 = 原始条数」恒等式时必须排除（P0-3~P0-5 引入注入块后新增）。
+// 已读文件 / 任务进度 / 压缩后重述提醒）。这些块**源历史里并不存在**，是压缩新造出来的，
+// 故计算「Compacted + 保留条数 = 原始条数」恒等式时必须排除（P0-3~P0-6 引入注入块后新增）。
 // 注意不含 [历史摘要]——摘要是「被折叠内容的替代品」，历来计入该恒等式。
 func countInjectedBlocks(ms []model.ChatMessage) int {
 	n := 0
@@ -26,7 +27,8 @@ func countInjectedBlocks(ms []model.ChatMessage) int {
 		case strings.HasPrefix(m.Content, queriesPrefix),
 			strings.HasPrefix(m.Content, ledgerPrefix),
 			strings.HasPrefix(m.Content, readPrefix),
-			strings.HasPrefix(m.Content, todoPrefix):
+			strings.HasPrefix(m.Content, todoPrefix),
+			strings.HasPrefix(m.Content, compactReminderPrefix):
 			n++
 		}
 	}
@@ -304,6 +306,128 @@ func TestFitForSummarizer_KeepsFirstUser(t *testing.T) {
 	if !found {
 		t.Fatalf("拟合片段必须保留原始 user 请求（否则摘要器看不到任务目标），fitted=%d 条", len(fitted))
 	}
+}
+
+// TestRecentWorkTail_RescuesFirstUser P0-5：单轮长任务被预算封顶裁掉最旧部分后，
+// 首条 user（唯一的任务说明）必须被补回 tail 头部。
+//
+// 场景：单条 user + 30 条工具结果（无后续 user）→ lastUser=0 → tail 覆盖全部 →
+// 50% 封顶从最旧一端裁 → 首条 user 首当其冲被丢。丢掉它等于让模型在摘要里猜任务目标。
+func TestRecentWorkTail_RescuesFirstUser(t *testing.T) {
+	c := NewDefaultCompactor()
+	const origin = "原始任务：重构压缩器，注意不要修改 package.json"
+	src := []model.ChatMessage{model.UserMessage(origin)}
+	for i := 0; i < 30; i++ {
+		src = append(src, model.ToolMessage("call-"+strconv.Itoa(i), "run_terminal_cmd", strings.Repeat("输出内容", 300)))
+	}
+	// 50% 封顶：tail 必然被裁掉开头若干条
+	tail := c.recentWorkTail(src, defaultFullReplaceTailBudgetPct)
+	if len(tail) >= len(src) {
+		t.Fatalf("本用例的前提是 tail 被预算封顶裁过，got tail=%d src=%d", len(tail), len(src))
+	}
+	if tail[0].Role != model.RoleUser || !strings.Contains(tail[0].Content, origin) {
+		t.Fatalf("首条 user 必须被补回 tail 头部（它是单轮长任务唯一的任务说明），got role=%s content=%.40q",
+			tail[0].Role, tail[0].Content)
+	}
+	// 不得重复叠加：补回后 tail 中该 user 只能出现一次
+	n := 0
+	for _, m := range tail {
+		if m.Role == model.RoleUser && m.Content == origin {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("首条 user 补回后出现 %d 次，应恰好 1 次", n)
+	}
+}
+
+// TestStructuralCompact_AttachesUserQueriesBlock P0-6(b)：回退路径（structuralCompact）
+// 必须与 fullReplace 同构——也要产出 [原始需求] 独立块，且带一次性「重述计划」提醒。
+//
+// 背景：两条路径会交替发生（摘要器冷却/失败时回退）。此前 structuralCompact 只把需求
+// 内嵌进摘要文本的 <user_queries>，那会被下一次摘要改写。
+func TestStructuralCompact_AttachesUserQueriesBlock(t *testing.T) {
+	hist := []model.ChatMessage{
+		model.UserMessage("原始任务：做一个 X 工具，不要修改 package.json"),
+		model.AssistantMessage(strings.Repeat("中间内容", 500), nil),
+		model.ToolMessage("call-1", "write_file", "已创建 x.go"),
+		model.AssistantMessage(strings.Repeat("收尾内容", 500), nil),
+	}
+	// Summarizer=nil → 走 structuralCompact（回退路径）
+	req := Request{CharBudget: 500, CompactMode: CompactModeHeadTail}
+	out, rpt := NewDefaultCompactor().Compact(hist, req)
+
+	hasQueries, hasReminder := false, false
+	for _, m := range out {
+		if m.Role != model.RoleSystem {
+			continue
+		}
+		if strings.HasPrefix(m.Content, queriesPrefix) {
+			hasQueries = true
+		}
+		if strings.HasPrefix(m.Content, compactReminderPrefix) {
+			hasReminder = true
+		}
+	}
+	if !hasQueries {
+		t.Fatalf("structuralCompact 必须注入 [原始需求] 独立块（两条压缩路径需同构），out=%d 条：%s",
+			len(out), dumpRoles(out))
+	}
+	if rpt.UserQueriesKept <= 0 {
+		t.Fatalf("UserQueriesKept 应 > 0，got %d", rpt.UserQueriesKept)
+	}
+	if !hasReminder {
+		t.Fatalf("压缩后必须带一次性「重述计划」提醒块（P0-6）")
+	}
+}
+
+// TestFullReplace_AttachesCompactReminder P0-6(a)：默认路径压缩后也要带提醒块，且位置必须是
+//「紧跟摘要」而非「整个上下文末尾」——末尾要留给最近的工作成果（模型对末条消息注意力最强）。
+func TestFullReplace_AttachesCompactReminder(t *testing.T) {
+	hist := []model.ChatMessage{
+		model.UserMessage(strings.Repeat("u", 800)),
+		model.AssistantMessage(strings.Repeat("a", 800), nil),
+		model.UserMessage(strings.Repeat("u", 800)),
+		model.AssistantMessage(strings.Repeat("a", 800), nil),
+	}
+	req := Request{CharBudget: 100, CompactMode: CompactModeFullReplace, Summarizer: stubSummarizer{text: "摘要"}}
+	out, _ := NewDefaultCompactor().Compact(hist, req)
+	if !strings.HasPrefix(out[0].Content, summaryPrefix) {
+		t.Fatalf("首条应为摘要，got %.40q", out[0].Content)
+	}
+	found := -1
+	for i, m := range out {
+		if m.Role == model.RoleSystem && strings.HasPrefix(m.Content, compactReminderPrefix) {
+			found = i
+			break
+		}
+	}
+	if found < 0 {
+		t.Fatalf("压缩后必须带一次性「重述计划」提醒块")
+	}
+	if found == len(out)-1 {
+		t.Fatalf("提醒块不应占据末条（末条要留给最近的工作成果），out=%d 条，提醒在 %d", len(out), found)
+	}
+}
+
+// dumpRoles 测试诊断用：把输出的消息角色/前缀拼成一行。
+func dumpRoles(ms []model.ChatMessage) string {
+	var sb strings.Builder
+	for _, m := range ms {
+		sb.WriteString(m.Role)
+		sb.WriteString(":")
+		sb.WriteString(firstRunesForTest(m.Content, 16))
+		sb.WriteString(" | ")
+	}
+	return sb.String()
+}
+
+func firstRunesForTest(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
 }
 
 // TestFitForSummarizer_InBudgetNoOp 预算充足时原样返回（段 0），且不得无谓补入重复消息。

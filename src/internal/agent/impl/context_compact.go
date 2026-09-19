@@ -272,6 +272,8 @@ func (a *DefaultAgent) contextBuildRequest(c cfg.ConfigService, systemPrompt str
 		r.ToolResultMax = c.ContextToolResultMaxChars()
 		r.CompactMode = c.ContextCompactMode()
 		r.SummarizerInputBudget = c.ContextCompactSummarizerBudget()
+		// P0-3：摘要验收下限（0 = 关闭）。
+		r.SummaryMinKeepRate = c.ContextSummaryMinKeepRate()
 	}
 	return r
 }

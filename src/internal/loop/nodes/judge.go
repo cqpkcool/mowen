@@ -1,4 +1,4 @@
-package nodes
+﻿package nodes
 
 import (
 	"encoding/json"
@@ -48,7 +48,12 @@ func (e *JudgeExecutor) runEval(ctx *NodeContext, phase string) (string, string,
 
 	// 详细日志：记录 eval 评估「提交给 LLM 的参数」（独立评估会话 + 判定提示）与「返回参数」。
 	if exp, ok := evalLS.(lastRequestExposer); ok {
-		logModelSubmit(phase, ctx.Node, ctx.Run, judgePrompt(last), exp.LastRequest())
+		req := exp.LastRequest()
+		logModelSubmit(phase, ctx.Node, ctx.Run, judgePrompt(last), req)
+		// 记录判定节点提交给 LLM 的请求详情
+		if req != nil && ctx.NodeRun != nil {
+			ctx.NodeRun.RequestJSON = req.ToJSON().JSON()
+		}
 	}
 	resp, err := evalLS.ModelStep(judgePrompt(last))
 	logModelReturn(phase, ctx.Node, ctx.Run, resp, err)
@@ -72,6 +77,10 @@ func (e *JudgeExecutor) runEval(ctx *NodeContext, phase string) (string, string,
 	b, _ := json.Marshal(j)
 	ctx.NodeRun.JudgeJSON = string(b)
 	ctx.NodeRun.Output = last
+	// 记录判定节点模型返回的完整响应详情
+	if resp != nil && ctx.NodeRun != nil {
+		ctx.NodeRun.ResponseJSON = resp.ToJSON().JSON()
+	}
 	ctx.MarkDone(last)
 	return last, "passed", nil
 }

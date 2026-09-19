@@ -116,6 +116,11 @@ const (
 	// 做到哪一步」，从摘要重启后重做同一工作（如重复写同一 solar-system.html）；保留当前轮则可无缝续干。
 	// 为防止当前轮本身就撑爆预算（长轮 = 海量工具结果），再按整体规模的百分比给窗口封顶（超出丢最旧、留最新）。
 	defaultFullReplaceTailBudgetPct = 0.5
+	// recentWorkTailFirstUserRescueTokens 首条 user 的补回上限（token）。
+	//
+	// 只在「首条 user 足够短」时补回：它是任务说明（短小但关键），
+	// 若它本身是一篇长文，补回会挤掉整个工作窗口，那就得不偿失——此时交给摘要与 [原始需求] 块。
+	recentWorkTailFirstUserRescueTokens = 2000
 )
 
 // Compact 实现 Compactor：按模式分流。
@@ -198,9 +203,15 @@ func (c *DefaultCompactor) fullReplace(src []model.ChatMessage, req Request, r *
 		b, tm := resolveBudget(req)
 		return c.structuralCompact(src, req, b, c.sizer(tm), r)
 	}
+	var patch []model.ChatMessage
 	summary := req.Summarizer.Summarize(fitted)
 	if summary != "" && r != nil {
 		r.SummaryChars = len(summary)
+	}
+	// P0-3：摘要验收闸门。摘要把「不要修改 X」压成「可调整 X」这类事故无法靠提示词 100% 杜绝，
+	// 故在**事后再做一次确定性校验**；留不住关键约束就重试一次，仍不足则补确定性原句块。
+	if summary != "" {
+		summary, patch = c.guardSummary(fitted, summary, req, r)
 	}
 	if summary == "" {
 		// 摘要失败/退化：退化为结构压缩（仍受预算约束，保底不丢消息）。
@@ -216,8 +227,13 @@ func (c *DefaultCompactor) fullReplace(src []model.ChatMessage, req Request, r *
 	if r.Compacted < 0 {
 		r.Compacted = 0
 	}
-	out := make([]model.ChatMessage, 0, 1+len(kept))
+	out := make([]model.ChatMessage, 0, 3+len(kept))
 	out = append(out, summaryMsg)
+	// P0-6(a)：提醒块紧随摘要（而非整个上下文的末尾）——末尾必须留给「最近的工作成果」，
+	// 模型读到最新工具结果时注意力最强；把提醒塞到最后会挤掉这个位置。
+	out = append(out, compactReminder())
+	// P0-3：验收仍不足时把缺失约束的**原句**贴回上下文（确定性补块）。
+	out = append(out, patch...)
 	out = append(out, kept...)
 	// 注入确定性「工作台账」：让模型在摘要后仍看得到本会话已产出的文件，
 	// 避免失忆后把整个交付物从头重做（对齐 grok-build「不重复做同一任务」的根因修复）。
@@ -232,6 +248,69 @@ func (c *DefaultCompactor) fullReplace(src []model.ChatMessage, req Request, r *
 	r.EstimatedChars = c.sizeList(out)
 	r.Truncated = true
 	return out, r
+}
+
+// guardSummary 摘要 must-keep 验收（P0-3 事后防线）。
+//
+// 流程：VerifySummary → Pass 则原样放行；不通过则把缺失 token 明列进补充指令**重试一次**；
+// 重试仍不足则用确定性的「原句补块」兜底（不再无限重试——摘要是纯成本，补块既便宜又 100% 保真）。
+//
+// 返回 (最终摘要, 需要追加到上下文的补块)。req.SummaryMinKeepRate <= 0 时整体关闭（零开销）。
+func (c *DefaultCompactor) guardSummary(fitted []model.ChatMessage, summary string, req Request, r *Report) (string, []model.ChatMessage) {
+	if req.Summarizer == nil || req.SummaryMinKeepRate <= 0 {
+		return summary, nil
+	}
+	v := VerifySummary(fitted, summary, req.SummaryMinKeepRate)
+	if r != nil {
+		r.MustKeepRate = v.Rate
+		r.MustKeepMissing = len(v.Missing)
+	}
+	if v.Pass {
+		return summary, nil
+	}
+	// 重试一次：把缺失 token 明列为「必须逐字保留」的补充指令。
+	if r != nil {
+		r.MustKeepRetried = true
+	}
+	retry := append(append([]model.ChatMessage(nil), fitted...), model.SystemMessage(mustKeepSupplement(v.Missing)))
+	if s2 := req.Summarizer.Summarize(retry); s2 != "" {
+		v2 := VerifySummary(fitted, s2, req.SummaryMinKeepRate)
+		if r != nil {
+			r.MustKeepRate = v2.Rate
+			r.MustKeepMissing = len(v2.Missing)
+		}
+		if v2.Pass {
+			return s2, nil
+		}
+		v = v2
+		summary = s2
+	}
+	// 仍不足：确定性补块（贴原句，绝不改写）。
+	block := ConstraintPatchBlock(v.Missing, fitted)
+	if block == "" {
+		return summary, nil
+	}
+	if r != nil {
+		r.MustKeepPatched = true
+	}
+	return summary, []model.ChatMessage{model.SystemMessage(block)}
+}
+
+// compactReminderPrefix 压缩后提醒块的前缀（供识别与去重，勿改写文案前缀）。
+const compactReminderPrefix = "[上下文已压缩]"
+
+// compactReminder 构造压缩后的一次性提醒。
+//
+// 注入位置是**尾部**（不动 system 前缀，保 prompt cache）；生命周期为一次性：
+// splitForResummary 会在下一次压缩时把它剔除，不会随摘要链累积。
+//
+// 三条明确出路（而不是泛化的「你重复了」）：重述已完成 / 剩余待办 / 下一步唯一动作。
+func compactReminder() model.ChatMessage {
+	return model.SystemMessage(compactReminderPrefix + ` 上面的对话历史刚刚被压缩为摘要。续做前请先用 3–5 条要点重述：
+① 已完成（见 [工作台账] / [任务进度]）
+② 剩余待办
+③ 下一步唯一动作
+⚠️ 已完成项请勿重复执行；修改已有文件前先 read_file 确认最新内容，只做最小增量修改。`)
 }
 
 // recentWorkTail 取「当前轮」工作窗口（对齐 grok-build recent_messages）：
@@ -280,6 +359,18 @@ func (c *DefaultCompactor) recentWorkTail(src []model.ChatMessage, budgetPct flo
 			out = append([]model.ChatMessage{tail[i]}, out...)
 		}
 		tail = out
+	}
+
+	// P0-5：保住首条 user（单轮长任务的唯一任务说明）。
+	//
+	// 单轮长任务里 lastUser=0 → start=0 → tail 覆盖全部历史，随后被 budgetPct 封顶
+	// 从最旧一端裁掉——而最旧的正是首条 user。对这类任务而言它就是唯一的需求说明，
+	// 丢掉后模型只能从摘要里猜任务目标，于是重推计划、重做已完成步骤。
+	// 首条 user 通常很短（< 1k token），补回的代价相对收益可忽略。
+	if fu := indexOfFirstUser(src); fu >= 0 && !containsSameUser(tail, src[fu]) {
+		if c.sizeOfMessage(src[fu]) <= recentWorkTailFirstUserRescueTokens {
+			tail = append([]model.ChatMessage{src[fu]}, tail...)
+		}
 	}
 
 	// 兜底保证含 user 角色（极端情形：窗口内恰好无 user，如起始就是 tool 结果）。
@@ -387,6 +478,17 @@ func (c *DefaultCompactor) fitForSummarizer(hist []model.ChatMessage, budget int
 		fitted = append([]model.ChatMessage(nil), hist[len(hist)-1])
 	}
 	return fitted
+}
+
+// containsSameUser 判断 tail 中是否已含同内容的 user 消息（避免 P0-5 补回时重复叠加）。
+// 按「角色 + 正文」判等——消息是值类型且可能被拷贝，不能用指针比较。
+func containsSameUser(tail []model.ChatMessage, m model.ChatMessage) bool {
+	for _, x := range tail {
+		if x.Role == model.RoleUser && x.Content == m.Content {
+			return true
+		}
+	}
+	return false
 }
 
 // indexOfFirstUser 返回首条 user 消息的下标（无则 -1）。
@@ -500,10 +602,17 @@ func (c *DefaultCompactor) structuralCompact(history []model.ChatMessage, req Re
 	}
 
 	var summaryMsg []model.ChatMessage
+	var patch []model.ChatMessage
+	// reminderAdded 提醒块是否已随摘要一起挂上（无摘要时需另行插入）。
+	reminderAdded := false
 	if req.Summarizer != nil && len(feed) >= 1 {
 		// P3：仅把「原始中段 feed」送摘要器，旧摘要块原样保留、不参与二次摘要——
 		// 避免「摘要的摘要」链式退化（摘要癌），且每次只凝练本轮新增内容，质量稳定。
 		summary := req.Summarizer.Summarize(feed)
+		// P0-3：与 fullReplace 同构的验收闸门（两条路径会交替发生，防护必须对称）。
+		if summary != "" {
+			summary, patch = c.guardSummary(feed, summary, req, r)
+		}
 		if summary != "" {
 			// 旧摘要块按原样并入，新摘要追加其后；<user_queries> 单独保留防雪崩。
 			parts := append([]string{}, priorSummaries...)
@@ -513,6 +622,11 @@ func (c *DefaultCompactor) structuralCompact(history []model.ChatMessage, req Re
 				content += "\n\n<user_queries>\n" + strings.Join(userQueries, "\n") + "\n</user_queries>"
 			}
 			summaryMsg = []model.ChatMessage{model.SystemMessage(content)}
+			// P0-3：验收不足时把缺失约束的原句贴在摘要之后（与 fullReplace 同构）。
+			summaryMsg = append(summaryMsg, patch...)
+			// P0-6(a)：提醒块紧跟摘要，同样不占用「尾部最近工作成果」的位置。
+			summaryMsg = append(summaryMsg, compactReminder())
+			reminderAdded = true
 			r.Compacted = len(middle)
 			middle = []model.ChatMessage{} // 中段已被摘要折叠
 		}
@@ -530,20 +644,59 @@ func (c *DefaultCompactor) structuralCompact(history []model.ChatMessage, req Re
 
 	// 7) 预算兜底：仍超预算则从中段/最旧 tail 侧丢弃（tool 组原子、用户消息同权）
 	assembled = enforceBudget(assembled, len(head)+len(summaryMsg), budget, r, size)
+	// ⚠️ Dropped 的恒等式必须在**注入块之前**取快照：
+	// 台账/进度/需求/提醒这些块是压缩新造出来的，不是「保留下来的历史」，
+	// 把它们算进 base 会让 Dropped 变成 0，进而使 Truncated=false（压缩明明发生了却报没发生）。
+	base := len(assembled)
+	if r.Compacted > 0 {
+		base = n - r.Compacted
+	}
+	r.Dropped = maxInt(0, n-base)
+	truncated := r.Dropped > 0 || r.Compacted > 0 || r.ToolResultsShrunk > 0 || r.ToolResultsDeduped > 0
+
+	// 注入块的位置：紧随 head + 摘要之后（保持「head 在最前」这一既有不变量）。
+	// 退化场景（head 之外的内容已被预算兜底全部丢弃）下 pos 会越界到末尾，
+	// 此时改插最前——否则注入块会顶掉「末条 = 最近工作成果」这个位置，
+	// 而模型对末条消息的注意力最强，那正是防失忆最该留给工具结果的地方。
+	pos := len(head) + len(summaryMsg)
+	if pos >= len(assembled) {
+		pos = 0
+	}
+
+	// P0-6(b)：回退路径也必须带 [原始需求] 独立块。
+	// 两条压缩路径会交替发生（摘要器冷却/失败时回退），此前 structuralCompact 只把它
+	// 内嵌进摘要文本的 <user_queries>——那会被下一次摘要改写；补上独立块后两条路径同构。
+	assembled = c.attachUserQueriesAt(assembled, history, r, pos)
+	// P0-6(a)：无摘要（摘要器不可用的纯丢弃路径）时补上一次性「重述计划」提醒——
+	// 这条路径丢掉的是原文，比摘要更需要「先重述再动手」的提醒。
+	if !reminderAdded && truncated {
+		at := minInt(pos+1, len(assembled))
+		assembled = insertAt(assembled, at, compactReminder())
+	}
 	// 注入确定性「工作台账」（同 fullReplace：跨压缩保留已产出文件，避免失忆重做整个交付物）。
 	assembled = c.attachWorkLedger(assembled, history, r)
 	// P0-4：任务进度快照（同 fullReplace 路径，两条压缩路径必须同构，否则回退路径会丢失进度防护）。
 	assembled = c.attachTodoSnapshot(assembled, history, r)
 
 	r.Kept = len(assembled)
-	base := len(assembled)
-	if r.Compacted > 0 {
-		base = n - r.Compacted
-	}
-	r.Dropped = maxInt(0, n-base)
 	r.EstimatedChars = size(assembled)
-	r.Truncated = r.Dropped > 0 || r.Compacted > 0 || r.ToolResultsShrunk > 0 || r.ToolResultsDeduped > 0
+	r.Truncated = truncated
 	return assembled, r
+}
+
+// insertAt 在下标 i 处插入一条消息（写时复制，不改动入参底层数组）。
+func insertAt(ms []model.ChatMessage, i int, m model.ChatMessage) []model.ChatMessage {
+	if i < 0 {
+		i = 0
+	}
+	if i > len(ms) {
+		i = len(ms)
+	}
+	out := make([]model.ChatMessage, 0, len(ms)+1)
+	out = append(out, ms[:i]...)
+	out = append(out, m)
+	out = append(out, ms[i:]...)
+	return out
 }
 
 // sizer 返回尺寸估算闭包：token 模式经 TokenEstimator，字符模式数字符；
@@ -579,6 +732,9 @@ func splitForResummary(middle []model.ChatMessage) (prior []string, queries []st
 		switch {
 		case m.Role == model.RoleSystem && strings.HasPrefix(m.Content, ledgerPrefix):
 			// 工作台账由 Compact 末尾统一重建，不参与中段摘要（避免被摘要器改写/丢弃）。
+		case m.Role == model.RoleSystem && strings.HasPrefix(m.Content, compactReminderPrefix):
+			// P0-6：压缩提醒是一次性的（只对紧随其后的那次模型调用有意义），
+			// 不进摘要 feed——否则它会被写进摘要文本，随压缩链反复累积。
 		case m.Role == model.RoleSystem && strings.HasPrefix(m.Content, "[历史摘要]"):
 			prior = append(prior, strings.TrimPrefix(m.Content, "[历史摘要]\n"))
 		case m.Role == model.RoleUser:

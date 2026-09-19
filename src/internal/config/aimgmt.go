@@ -286,6 +286,23 @@ func (c *aiManagementConfig) ToolOutputLimit() int {
 	return c.num("ai.agent.toolOutputLimit", parseInt(defaultOf("ai.agent.toolOutputLimit")))
 }
 
+// ToolOutputMiddleRatio P0-1：中段截断时「头部占比」（0–100，默认 60）。
+// 0 = 退回纯头部截断（等价旧的 clip 行为，作为回退开关保留）。
+func (c *aiManagementConfig) ToolOutputMiddleRatio() int {
+	return c.num("ai.agent.toolOutputMiddleRatio", parseInt(defaultOf("ai.agent.toolOutputMiddleRatio")))
+}
+
+// DoomLoopThreshold P0-4：同工具 + 同参数连续调用多少次即判定为打转（默认 3）。
+// 与 stagnationThreshold（含输出、阈值大）职责分离：这条专抓「参数一动没动」的真打转。
+func (c *aiManagementConfig) DoomLoopThreshold() int {
+	return c.num("ai.agent.doomLoopThreshold", parseInt(defaultOf("ai.agent.doomLoopThreshold")))
+}
+
+// DoomLoopAction P0-4：触发后的动作（warn = 仅注入告警；pause = 暂停该工具）。
+func (c *aiManagementConfig) DoomLoopAction() string {
+	return c.str("ai.agent.doomLoopAction", defaultOf("ai.agent.doomLoopAction"))
+}
+
 func (c *aiManagementConfig) EventOutputLimit() int {
 	return c.num("ai.agent.eventOutputLimit", parseInt(defaultOf("ai.agent.eventOutputLimit")))
 }
@@ -410,6 +427,78 @@ func (c *aiManagementConfig) ContextTokenBudget() int {
 		return b / 4
 	}
 	return 0
+}
+
+// ---------------------------------------------------- 防失忆（无损副仓 + 意图召回 + 长期锚点）
+//
+// 这一组开关对应 docs/anti-amnesia-recall-design.md。一句话背景：
+// 压缩机制回答的是「上下文装不下怎么办」（答案是丢掉一部分），
+// 召回机制回答的是「用户现在问的东西已经被丢了怎么办」（答案是按当前提问取回来）。
+// 只做前者，做得再精致也只是「丢得更优雅」。
+
+// ContextArchiveEnabled 是否把工具输出**原文**写入 context_archive（默认开）。
+//
+// 写入时机红线：必须在 default_agent.execTool 里 clip/truncateOutput **之前**写。
+// 用截断后的版本入库，本表就退化成 messages 的副本，失去全部意义。
+func (c *aiManagementConfig) ContextArchiveEnabled() bool {
+	return c.boolean("ai.context.archiveEnabled", parseBool(defaultOf("ai.context.archiveEnabled")))
+}
+
+// ContextRecallEnabled 是否启用「按用户本轮提问检索历史原文并回填」（默认开）。
+func (c *aiManagementConfig) ContextRecallEnabled() bool {
+	return c.boolean("ai.context.recallEnabled", parseBool(defaultOf("ai.context.recallEnabled")))
+}
+
+// ContextRecallMaxItems 单次召回最多回填的文档条数（默认 6）。
+func (c *aiManagementConfig) ContextRecallMaxItems() int {
+	return c.num("ai.context.recallMaxItems", parseInt(defaultOf("ai.context.recallMaxItems")))
+}
+
+// ContextRecallMaxTokens 召回块的 token 预算（默认 4000）。
+func (c *aiManagementConfig) ContextRecallMaxTokens() int {
+	return c.num("ai.context.recallMaxTokens", parseInt(defaultOf("ai.context.recallMaxTokens")))
+}
+
+// ContextRecallSnippetChars 单个片段窗口的字符数（默认 900）。
+func (c *aiManagementConfig) ContextRecallSnippetChars() int {
+	return c.num("ai.context.recallSnippetChars", parseInt(defaultOf("ai.context.recallSnippetChars")))
+}
+
+// ---------------------------------------------------- P0-2 旧工具输出 prune（每轮渐进瘦身）
+//
+// prune 与压缩的关系：压缩是「整段摘要」这种高失忆动作，prune 只抹掉「最近 N 轮之外、
+// 已不太可能被用到的工具结果原文」。prune 先跑，常常能把上下文压回阈值内，从而避免一次整段摘要。
+
+// ContextPruneProtectTurns prune 跳过最近 N 个模型轮次（默认 2）。
+func (c *aiManagementConfig) ContextPruneProtectTurns() int {
+	return c.num("ai.context.pruneProtectTurns", parseInt(defaultOf("ai.context.pruneProtectTurns")))
+}
+
+// ContextPruneMinChars 单条工具结果小于该字符数不清理（默认 1500）。
+func (c *aiManagementConfig) ContextPruneMinChars() int {
+	return c.num("ai.context.pruneMinChars", parseInt(defaultOf("ai.context.pruneMinChars")))
+}
+
+// ContextPruneMinGainTokens 累计收益低于该 token 数则整体不动手（默认 20000，防抖动）。
+func (c *aiManagementConfig) ContextPruneMinGainTokens() int {
+	return c.num("ai.context.pruneMinGainTokens", parseInt(defaultOf("ai.context.pruneMinGainTokens")))
+}
+
+// ContextSummaryMinKeepRate P0-3：摘要验收下限（0–1，默认 0.7）。
+// 原文里「丢了会翻转语义」的 token（否定/情态词 + 硬实体）在摘要中的保留率低于该值 →
+// 先重试一次摘要，仍不足则用确定性的 [关键约束] 原句块补齐。0 = 关闭验收。
+func (c *aiManagementConfig) ContextSummaryMinKeepRate() float64 {
+	return c.numFloat("ai.context.summaryMinKeepRate", parseFloat(defaultOf("ai.context.summaryMinKeepRate")))
+}
+
+// ContextAnchorEnabled 是否每次模型调用都注入 [长期记忆] 锚点块（默认开）。
+//
+// 与压缩期注入的 [原始需求]/[工作台账]/[任务进度] 的区别：
+// 那些只在**压缩发生时**注入（上下文没超预算时模型反而看不到），且是名字级（文件名清单）；
+// 锚点块每次都注入，且包含用户明确说过的约束原句（「不要修改 package.json」这类一旦被
+// 摘要改写就会反向错误的内容）。
+func (c *aiManagementConfig) ContextAnchorEnabled() bool {
+	return c.boolean("ai.context.anchorEnabled", parseBool(defaultOf("ai.context.anchorEnabled")))
 }
 
 func (c *aiManagementConfig) ContextMaxTokens() int {
@@ -571,6 +660,11 @@ var fields = []field{
 	{"ai.agent.loopThreshold", "loopThreshold", "int", 2, 100, "护栏与安全", "重复调用打转阈值", "次", nil},
 	{"ai.agent.stagnationThreshold", "stagnationThreshold", "int", 2, 100, "护栏与安全", "停滞检测阈值", "次", nil},
 	{"ai.agent.toolOutputLimit", "toolOutputLimit", "int", 200, 500000, "护栏与安全", "工具结果回喂上限", "字符", nil},
+	// ── P0-1：工具输出分类型截断（终端/日志保头+保尾，尾部是失败原因）──
+	{"ai.agent.toolOutputMiddleRatio", "toolOutputMiddleRatio", "int", 0, 100, "护栏与安全", "中段截断头部占比（0=纯保头）", "%", nil},
+	// ── P0-4：doom-loop（同工具+同参数打转，与停滞分离）──
+	{"ai.agent.doomLoopThreshold", "doomLoopThreshold", "int", 2, 50, "护栏与安全", "同参数打转告警阈值", "次", nil},
+	{"ai.agent.doomLoopAction", "doomLoopAction", "enum", 0, 0, "护栏与安全", "打转触发动作", "", []string{"warn", "pause"}},
 	{"ai.agent.eventOutputLimit", "eventOutputLimit", "int", 200, 100000, "护栏与安全", "事件输出回传上限", "字符", nil},
 	{"ai.agent.attachTextCap", "attachTextCap", "int", 2000, 1000000, "护栏与安全", "附件文本注入上限", "字符", nil},
 	{"ai.agent.defaultMode", "defaultMode", "enum", 0, 0, "对话模式", "默认工作模式", "", []string{"assistant", "ask", "plan", "agent"}},
@@ -596,6 +690,19 @@ var fields = []field{
 	{"ai.context.compactMaxReductionRatio", "contextCompactMaxReductionRatio", "float", 0.1, 1.0, "上下文与工具", "收缩护栏比例", "", nil},
 	{"ai.context.compactMinCompactableTokens", "contextCompactMinCompactableTokens", "int", 0, 100000, "上下文与工具", "最小可压 token 下限", "token", nil},
 	{"ai.context.compactSummarizerBudget", "contextCompactSummarizerBudget", "int", 0, 200000, "上下文与工具", "摘要器输入预算", "token", nil},
+	// ── 防失忆：无损副仓 / 意图召回 / 长期锚点 ──
+	{"ai.context.archiveEnabled", "contextArchiveEnabled", "bool", 0, 0, "防失忆", "工具原文写入无损副仓", "", nil},
+	{"ai.context.recallEnabled", "contextRecallEnabled", "bool", 0, 0, "防失忆", "按意图召回历史原文片段", "", nil},
+	{"ai.context.recallMaxItems", "contextRecallMaxItems", "int", 1, 30, "防失忆", "单次召回最多回填条数", "条", nil},
+	{"ai.context.recallMaxTokens", "contextRecallMaxTokens", "int", 500, 40000, "防失忆", "召回块 token 预算", "token", nil},
+	{"ai.context.recallSnippetChars", "contextRecallSnippetChars", "int", 200, 8000, "防失忆", "单个片段窗口字符数", "字符", nil},
+	{"ai.context.anchorEnabled", "contextAnchorEnabled", "bool", 0, 0, "防失忆", "长期记忆锚点常驻注入", "", nil},
+	// ── P0-2：旧工具输出 prune（每轮渐进瘦身，先于压缩执行）──
+	{"ai.context.pruneProtectTurns", "pruneProtectTurns", "int", 0, 20, "上下文与工具", "prune 保护最近轮数", "轮", nil},
+	{"ai.context.pruneMinChars", "pruneMinChars", "int", 0, 100000, "上下文与工具", "prune 单条最小字符", "字符", nil},
+	{"ai.context.pruneMinGainTokens", "pruneMinGainTokens", "int", 0, 200000, "上下文与工具", "prune 收益门槛", "token", nil},
+	// ── P0-3：摘要 must-keep 验收 ──
+	{"ai.context.summaryMinKeepRate", "summaryMinKeepRate", "float", 0, 1.0, "上下文与工具", "摘要约束保留率下限（0=关闭）", "", nil},
 	{"ai.tool.readFile.maxLines", "toolReadFileMaxLines", "int", 1, 100000, "上下文与工具", "read_file 行数上限", "行", nil},
 	{"ai.tool.readFile.maxLineLen", "toolReadFileMaxLineLen", "int", 1, 20000, "上下文与工具", "read_file 单行上限", "字符", nil},
 	{"ai.skill.maxNameLen", "skillMaxNameLen", "int", 8, 256, "上下文与工具", "skill 名称最大长度", "字符", nil},
@@ -754,6 +861,11 @@ var userFileKeys = []string{
 	"ai.agent.e2eMaxIterations",
 	"ai.agent.loopThreshold", "ai.agent.stagnationThreshold",
 	"ai.agent.toolOutputLimit", "ai.agent.eventOutputLimit", "ai.agent.attachTextCap",
+	// P0-1 分类型截断 / P0-4 打转检测
+	"ai.agent.toolOutputMiddleRatio", "ai.agent.doomLoopThreshold", "ai.agent.doomLoopAction",
+	// P0-2 prune / P0-3 摘要验收
+	"ai.context.pruneProtectTurns", "ai.context.pruneMinChars", "ai.context.pruneMinGainTokens",
+	"ai.context.summaryMinKeepRate",
 	"ai.agent.stagnationFeedback", "ai.agent.stagnationFeedbackAt",
 	"ai.agent.modelRetryCount", "ai.agent.modelRetryBackoffMs", "ai.agent.resumeMaxWaitMs", "ai.agent.resumePollMs",
 	"ai.queue.maxPerSession", "ai.queue.evictIdleMs",
@@ -761,6 +873,9 @@ var userFileKeys = []string{
 	"ai.context.headProtect", "ai.context.tailRatio", "ai.context.toolResultMaxChars",
 	"ai.context.compactEvery", "ai.context.compactTriggerPercent", "ai.context.compactMinSavedTokens", "ai.context.compactMinNewTokens",
 	"ai.context.compactMode", "ai.context.compactMaxReductionRatio", "ai.context.compactMinCompactableTokens", "ai.context.compactSummarizerBudget",
+	// 防失忆（无损副仓 + 意图召回 + 长期锚点）
+	"ai.context.archiveEnabled", "ai.context.recallEnabled", "ai.context.recallMaxItems",
+	"ai.context.recallMaxTokens", "ai.context.recallSnippetChars", "ai.context.anchorEnabled",
 	"ai.context.summaryMaxTokens", "ai.context.summaryMaxAttempts", "ai.context.summaryRetryDelaySecs",
 	"ai.context.summaryMinChars", "ai.context.summaryFailThreshold", "ai.context.summaryCooldownMs",
 	"reviewer.timeoutMs", "reviewer.maxLoopRounds", "review.async",

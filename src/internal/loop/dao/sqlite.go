@@ -1,4 +1,4 @@
-package dao
+﻿package dao
 
 import (
 	"database/sql"
@@ -403,9 +403,9 @@ type sqliteLoopNodeRunDao struct{ db *sql.DB }
 func (d *sqliteLoopNodeRunDao) Create(nr *LoopNodeRun) (*LoopNodeRun, error) {
 	nr.ID = common.IDOf("lnr")
 	_, err := d.db.Exec(`INSERT INTO agentloop_node_runs
-		(id, run_id, node_id, node_type, session_id, status, round, started_at, ended_at, output, judge_json, error_msg, request_json)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		nr.ID, nr.RunID, nr.NodeID, nr.NodeType, nr.SessionID, nr.Status, nr.Round, nr.StartedAt, nr.EndedAt, nr.Output, nr.JudgeJSON, nr.ErrorMsg, nr.RequestJSON)
+		(id, run_id, node_id, node_type, session_id, status, round, started_at, ended_at, output, judge_json, error_msg, request_json, response_json)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		nr.ID, nr.RunID, nr.NodeID, nr.NodeType, nr.SessionID, nr.Status, nr.Round, nr.StartedAt, nr.EndedAt, nr.Output, nr.JudgeJSON, nr.ErrorMsg, nr.RequestJSON, nr.ResponseJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -413,14 +413,33 @@ func (d *sqliteLoopNodeRunDao) Create(nr *LoopNodeRun) (*LoopNodeRun, error) {
 }
 
 func (d *sqliteLoopNodeRunDao) FindByID(id string) (*LoopNodeRun, error) {
-	row := d.db.QueryRow(`SELECT id, run_id, node_id, node_type, session_id, status, round, started_at, ended_at, output, judge_json, error_msg, request_json
+	row := d.db.QueryRow(`SELECT id, run_id, node_id, node_type, session_id, status, round, started_at, ended_at, output, judge_json, error_msg, request_json, response_json
 		FROM agentloop_node_runs WHERE id=?`, id)
 	return scanLoopNodeRun(row)
 }
 
 func (d *sqliteLoopNodeRunDao) ListByRun(runID string) ([]*LoopNodeRun, error) {
-	rows, err := d.db.Query(`SELECT id, run_id, node_id, node_type, session_id, status, round, started_at, ended_at, output, judge_json, error_msg, request_json
+	rows, err := d.db.Query(`SELECT id, run_id, node_id, node_type, session_id, status, round, started_at, ended_at, output, judge_json, error_msg, request_json, response_json
 		FROM agentloop_node_runs WHERE run_id=? ORDER BY started_at ASC`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*LoopNodeRun
+	for rows.Next() {
+		nr, err := scanLoopNodeRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, nr)
+	}
+	return out, nil
+}
+
+// ListBySessionID 按会话 ID 查询所有节点运行记录，按开始时间正序。
+func (d *sqliteLoopNodeRunDao) ListBySessionID(sessionID string) ([]*LoopNodeRun, error) {
+	rows, err := d.db.Query(`SELECT id, run_id, node_id, node_type, session_id, status, round, started_at, ended_at, output, judge_json, error_msg, request_json, response_json
+		FROM agentloop_node_runs WHERE session_id=? ORDER BY started_at ASC`, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -438,9 +457,9 @@ func (d *sqliteLoopNodeRunDao) ListByRun(runID string) ([]*LoopNodeRun, error) {
 
 func (d *sqliteLoopNodeRunDao) Update(nr *LoopNodeRun) (*LoopNodeRun, error) {
 	_, err := d.db.Exec(`UPDATE agentloop_node_runs SET
-		node_type=?, session_id=?, status=?, round=?, started_at=?, ended_at=?, output=?, judge_json=?, error_msg=?, request_json=?
+		node_type=?, session_id=?, status=?, round=?, started_at=?, ended_at=?, output=?, judge_json=?, error_msg=?, request_json=?, response_json=?
 		WHERE id=?`,
-		nr.NodeType, nr.SessionID, nr.Status, nr.Round, nr.StartedAt, nr.EndedAt, nr.Output, nr.JudgeJSON, nr.ErrorMsg, nr.RequestJSON, nr.ID)
+		nr.NodeType, nr.SessionID, nr.Status, nr.Round, nr.StartedAt, nr.EndedAt, nr.Output, nr.JudgeJSON, nr.ErrorMsg, nr.RequestJSON, nr.ResponseJSON, nr.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -449,7 +468,7 @@ func (d *sqliteLoopNodeRunDao) Update(nr *LoopNodeRun) (*LoopNodeRun, error) {
 
 func scanLoopNodeRun(s scanner) (*LoopNodeRun, error) {
 	nr := &LoopNodeRun{}
-	err := s.Scan(&nr.ID, &nr.RunID, &nr.NodeID, &nr.NodeType, &nr.SessionID, &nr.Status, &nr.Round, &nr.StartedAt, &nr.EndedAt, &nr.Output, &nr.JudgeJSON, &nr.ErrorMsg, &nr.RequestJSON)
+	err := s.Scan(&nr.ID, &nr.RunID, &nr.NodeID, &nr.NodeType, &nr.SessionID, &nr.Status, &nr.Round, &nr.StartedAt, &nr.EndedAt, &nr.Output, &nr.JudgeJSON, &nr.ErrorMsg, &nr.RequestJSON, &nr.ResponseJSON)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil

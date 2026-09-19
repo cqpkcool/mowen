@@ -1,4 +1,4 @@
-// Package dao worker agent loop 画布持久化层：实体（值对象）+ 接口契约 + sqlite 实现。
+﻿// Package dao worker agent loop 画布持久化层：实体（值对象）+ 接口契约 + sqlite 实现。
 //
 // 刻意与反思图（src/internal/reflect/dao）同构：节点/连线实体语义一致，便于前端画布复用。
 // 但 agent loop 画布是 worker 的「一对一属性」——没有「图列表」、没有 is_default、没有复制图：
@@ -258,6 +258,7 @@ type LoopNodeRun struct {
 	JudgeJSON   string `json:"judgeJson"`
 	ErrorMsg    string `json:"errorMsg"`
 	RequestJSON string `json:"requestJson"`
+	ResponseJSON string `json:"responseJson"` // 模型返回的 content/tool_calls/token 等
 }
 
 // ToJSON 对外 JSON。
@@ -282,6 +283,8 @@ func (nr *LoopNodeRun) ToJSON() jsonx.Object {
 	o.Put("error_msg", nr.ErrorMsg)
 	o.Put("requestJson", jsonx.ParseObject(nr.RequestJSON))
 	o.Put("request_json", jsonx.ParseObject(nr.RequestJSON))
+	o.Put("responseJson", jsonx.ParseObject(nr.ResponseJSON))
+	o.Put("response_json", jsonx.ParseObject(nr.ResponseJSON))
 	return o
 }
 
@@ -348,5 +351,6 @@ type LoopNodeRunDao interface {
 	Create(nr *LoopNodeRun) (*LoopNodeRun, error)
 	FindByID(id string) (*LoopNodeRun, error)
 	ListByRun(runID string) ([]*LoopNodeRun, error)
+	ListBySessionID(sessionID string) ([]*LoopNodeRun, error) // 新增：按会话 ID 查询所有节点运行记录
 	Update(nr *LoopNodeRun) (*LoopNodeRun, error)
 }

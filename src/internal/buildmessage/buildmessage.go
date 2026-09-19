@@ -67,6 +67,10 @@ type Request struct {
 	// SummarizerInputBudget 摘要器输入预算（token）：喂给 LLM 摘要的对话片段上限；
 	// 0 = 由压缩器按 ContextMaxTokens 自动推导。fullreplace 前先经 fit ladder 裁到此预算内。
 	SummarizerInputBudget int
+	// SummaryMinKeepRate 摘要验收下限（0–1）：原文里「丢了会翻转语义」的 token
+	//（否定/情态词 + 硬实体）在摘要中的保留率低于该值 → 先重试一次，仍不足则补确定性 [关键约束] 块。
+	// <=0 表示关闭验收（P0-3）。对应 ai.context.summaryMinKeepRate。
+	SummaryMinKeepRate float64
 }
 
 // 压缩模式常量（对齐 grok-build IntraCompactionMode）。
@@ -107,6 +111,16 @@ type Report struct {
 	LedgerFilesBefore int
 	// RepeatSuspects 疑似「被从零重复重建」的文件数（P2-1，仅观测）。
 	RepeatSuspects int
+
+	// ------------------------------------------------ P0-3 摘要验收（must-keep）
+	// MustKeepRate 摘要对「关键约束 token」的保留率（0–1）；1 = 全部保留。
+	MustKeepRate float64
+	// MustKeepMissing 缺失的 token 数（>0 说明摘要丢了不该丢的东西）。
+	MustKeepMissing int
+	// MustKeepRetried 是否因验收不通过而重试过一次摘要。
+	MustKeepRetried bool
+	// MustKeepPatched 是否最终用确定性的 [关键约束] 块补齐。
+	MustKeepPatched bool
 }
 
 // Summarizer 摘要钩子：把中段消息折叠为摘要文本（可选）。

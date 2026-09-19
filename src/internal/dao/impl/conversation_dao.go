@@ -489,6 +489,7 @@ func (d *ConversationDao) SetMessageSource(id, source, sourceName string) {
 		return e
 	})
 }
+
 //
 // 注意两点历史缺陷：
 //  1. 表清单里曾有 `call_trace`（该表已在 v56 移除），DELETE 报 no such table 后直接 return，
@@ -496,7 +497,7 @@ func (d *ConversationDao) SetMessageSource(id, source, sourceName string) {
 //  2. 因此改为「逐表删除、记录错误、继续下一张」，单表失败不影响其余表清理。
 func (d *ConversationDao) ClearSession(sessionID string) {
 	_ = d.ds.Exec(func(db *sql.DB) error {
-		for _, t := range []string{"messages", "chat_log", "todos", "sampling", "round_trace"} {
+		for _, t := range []string{"messages", "chat_log", "todos", "sampling", "round_trace", "context_archive"} {
 			if _, e := db.Exec("DELETE FROM "+t+" WHERE session_id=?", sessionID); e != nil {
 				convLog.Error("ClearSession 清理表失败 table=" + t + " session=" + sessionID + " err=" + e.Error())
 			}
@@ -643,7 +644,6 @@ func (d *ConversationDao) ListTodos(sessionID string) ([]*services.TodoRow, erro
 	return out, nil
 }
 
-
 // AppendSampling 追加一条 LLM 采样记录。
 func (d *ConversationDao) AppendSampling(s *services.SamplingLog) {
 	if !d.sessionExists(s.SessionID) {
@@ -788,15 +788,15 @@ func (d *ConversationDao) AppendRoundTrace(t *services.RoundTrace) {
 	}
 	_ = d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
-		"INSERT INTO round_trace(id,session_id,trace_id,task_id,round,seq,submitted_messages,submitted_config,submitted_tools,"+
-			"returned_content,returned_reasoning,returned_tool_calls,returned_finish_reason,returned_tokens,"+
-			"loop_detected,loop_streak,loop_prev_content,loop_cur_content,tools_executed,duration_ms,created_at) "+
-			"VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-		t.ID, t.SessionID, orEmpty(t.TraceID), orEmpty(t.TaskID), t.Round, t.Seq, orEmpty(t.SubmittedMessages),
-		orEmpty(t.SubmittedConfig), orEmpty2(t.SubmittedTools, "[]"), orEmpty(t.ReturnedContent), orEmpty(t.ReturnedReasoning),
-		orEmpty2(t.ReturnedToolCalls, "[]"), orEmpty(t.ReturnedFinishReason), orEmpty(t.ReturnedTokens),
-		boolToInt(t.LoopDetected), t.LoopStreak, orEmpty(t.LoopPrevContent), orEmpty(t.LoopCurContent),
-		orEmpty2(t.ToolsExecuted, "[]"), t.DurationMs, t.CreatedAt)
+			"INSERT INTO round_trace(id,session_id,trace_id,task_id,round,seq,submitted_messages,submitted_config,submitted_tools,"+
+				"returned_content,returned_reasoning,returned_tool_calls,returned_finish_reason,returned_tokens,"+
+				"loop_detected,loop_streak,loop_prev_content,loop_cur_content,tools_executed,duration_ms,created_at) "+
+				"VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			t.ID, t.SessionID, orEmpty(t.TraceID), orEmpty(t.TaskID), t.Round, t.Seq, orEmpty(t.SubmittedMessages),
+			orEmpty(t.SubmittedConfig), orEmpty2(t.SubmittedTools, "[]"), orEmpty(t.ReturnedContent), orEmpty(t.ReturnedReasoning),
+			orEmpty2(t.ReturnedToolCalls, "[]"), orEmpty(t.ReturnedFinishReason), orEmpty(t.ReturnedTokens),
+			boolToInt(t.LoopDetected), t.LoopStreak, orEmpty(t.LoopPrevContent), orEmpty(t.LoopCurContent),
+			orEmpty2(t.ToolsExecuted, "[]"), t.DurationMs, t.CreatedAt)
 		return e
 	})
 }
@@ -952,4 +952,115 @@ func (d *ConversationDao) UpdateLastAssistantTrace(sessionID, traceJSON string) 
 		return nil
 	})
 	return updated
+}
+
+// ------------------------------------------------------------ 上下文无损副仓（context_archive）
+
+const archiveCols = "id,session_id,seq,kind,tool_call_id,tool_name,args_brief,content,entities,is_error,size,created_at"
+
+// AppendArchive 落一份工具输出原文**到无损副仓**（防失忆 C1）。
+//
+// 并发契约（与 AppendMessage 同源教训）：「父行校验 → 取 MAX(seq) → INSERT」必须在
+// **同一次** ds.Exec 内完成。ds.mu 只保证单个 Exec 原子，三次独立 Exec 会因
+// 「读-算-写」非原子而在并发下产出重复 seq（context_archive.seq 无唯一约束）。
+//
+// 失败语义（红线：fail-open）：父行不存在静默跳过；其余 DB 故障记 Error 并返回，
+// 调用方（agent 主循环）不得因副仓写失败而中断工具执行。
+func (d *ConversationDao) AppendArchive(r *services.ContextArchiveRow) {
+	if r == nil || r.SessionID == "" {
+		return
+	}
+	if r.ID == "" {
+		r.ID = common.IDMessage()
+	}
+	if r.CreatedAt == 0 {
+		r.CreatedAt = time.Now().UnixMilli()
+	}
+	kind := r.Kind
+	if kind == "" {
+		kind = services.ArchiveKindTool
+	}
+	err := d.ds.Exec(func(db *sql.DB) error {
+		var exists int
+		if err := db.QueryRow(
+			"SELECT 1 FROM worker_sessions WHERE id=? LIMIT 1", r.SessionID).Scan(&exists); err != nil {
+			if err == sql.ErrNoRows {
+				return errSkipNoParent
+			}
+			return fmt.Errorf("校验会话父行失败: %w", err)
+		}
+		if r.Seq <= 0 {
+			var mx int
+			if err := db.QueryRow(
+				"SELECT COALESCE(MAX(seq),0) FROM context_archive WHERE session_id=?", r.SessionID).Scan(&mx); err != nil {
+				return fmt.Errorf("读取副仓最大 seq 失败: %w", err)
+			}
+			r.Seq = mx + 1
+		}
+		_, e := db.Exec(
+			"INSERT INTO context_archive("+archiveCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+			r.ID, r.SessionID, r.Seq, kind, orEmpty(r.ToolCallID), orEmpty(r.ToolName), orEmpty(r.ArgsBrief),
+			r.Content, orEmpty(r.Entities), boolToInt(r.IsError), r.Size, r.CreatedAt)
+		return e
+	})
+	switch {
+	case err == nil:
+		return
+	case errors.Is(err, errSkipNoParent):
+		d.log.Warn("跳过副仓落库：会话父行不存在 sessionId=" + r.SessionID)
+	default:
+		d.log.Error("副仓落库失败 sessionId=" + r.SessionID + " tool=" + r.ToolName + ": " + err.Error())
+	}
+}
+
+// ListArchive 某会话的副仓条目（按 seq 升序）。limit<=0 表示不限。
+// 注意：调用方（意向召回）应对结果规模负责——本方法不做隐式截断。
+func (d *ConversationDao) ListArchive(sessionID string, limit int) ([]*services.ContextArchiveRow, error) {
+	if sessionID == "" {
+		return nil, nil
+	}
+	var out []*services.ContextArchiveRow
+	err := d.ds.Exec(func(db *sql.DB) error {
+		q := "SELECT " + archiveCols + " FROM context_archive WHERE session_id=? ORDER BY seq ASC"
+		args := []any{sessionID}
+		if limit > 0 {
+			q += " LIMIT ?"
+			args = append(args, limit)
+		}
+		rows, e := db.Query(q, args...)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				r     services.ContextArchiveRow
+				isErr int
+			)
+			if e2 := rows.Scan(&r.ID, &r.SessionID, &r.Seq, &r.Kind, &r.ToolCallID, &r.ToolName,
+				&r.ArgsBrief, &r.Content, &r.Entities, &isErr, &r.Size, &r.CreatedAt); e2 != nil {
+				return e2
+			}
+			r.IsError = isErr != 0
+			out = append(out, &r)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// MaxArchiveSeq 某会话副仓最大 seq，空会话返回 0。
+func (d *ConversationDao) MaxArchiveSeq(sessionID string) int {
+	if sessionID == "" {
+		return 0
+	}
+	var n int
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		return db.QueryRow(
+			"SELECT COALESCE(MAX(seq),0) FROM context_archive WHERE session_id=?", sessionID).Scan(&n)
+	})
+	return n
 }

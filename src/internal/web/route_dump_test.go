@@ -1,4 +1,4 @@
-package web
+﻿package web
 
 // 路由表 dump：给「前后端路由交叉审计」提供**运行期真实**路由表。
 //
@@ -48,7 +48,7 @@ func TestDumpRoutes(t *testing.T) {
 	// 调试代理（评审跑次「▶ 测试本次请求」弹窗用）。
 	handler.NewTestRequestHandler().Register(router)
 	// agent loop 画布：生产里条件注册（需 engine 非空），这里全 nil 装配纳入审计，与 RouteTable 对齐。
-	handler.NewAgentLoopHandler(nil, wh, nil, nil, nil, nil, nil).Register(router)
+	handler.NewAgentLoopHandler(nil, wh, nil, nil, nil, nil, nil, nil).Register(router)
 	router.Get("/api/tools", func(c *services.Ctx) error { return nil })
 
 	router.Get("/api/health", func(c *services.Ctx) error { return nil })

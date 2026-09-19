@@ -134,6 +134,38 @@ func (m *mergedConfig) ToolOutputLimit() int {
 	return m.oi("toolOutputLimit", m.base.ToolOutputLimit())
 }
 
+// ToolOutputMiddleRatio P0-1 中段截断头部占比：worker 经 toolOutputMiddleRatio 局部覆盖。
+func (m *mergedConfig) ToolOutputMiddleRatio() int {
+	return m.oi("toolOutputMiddleRatio", m.base.ToolOutputMiddleRatio())
+}
+
+// DoomLoopThreshold / DoomLoopAction P0-4 打转检测：worker 可局部覆盖。
+func (m *mergedConfig) DoomLoopThreshold() int {
+	return m.oi("doomLoopThreshold", m.base.DoomLoopThreshold())
+}
+
+func (m *mergedConfig) DoomLoopAction() string {
+	return m.os("doomLoopAction", m.base.DoomLoopAction())
+}
+
+// ContextPrune* P0-2 旧工具输出 prune：worker 可局部覆盖。
+func (m *mergedConfig) ContextPruneProtectTurns() int {
+	return m.oi("pruneProtectTurns", m.base.ContextPruneProtectTurns())
+}
+
+func (m *mergedConfig) ContextPruneMinChars() int {
+	return m.oi("pruneMinChars", m.base.ContextPruneMinChars())
+}
+
+func (m *mergedConfig) ContextPruneMinGainTokens() int {
+	return m.oi("pruneMinGainTokens", m.base.ContextPruneMinGainTokens())
+}
+
+// ContextSummaryMinKeepRate P0-3 摘要验收下限：worker 可局部覆盖。
+func (m *mergedConfig) ContextSummaryMinKeepRate() float64 {
+	return m.of("summaryMinKeepRate", m.base.ContextSummaryMinKeepRate())
+}
+
 func (m *mergedConfig) EventOutputLimit() int {
 	return m.oi("eventOutputLimit", m.base.EventOutputLimit())
 }
@@ -279,6 +311,32 @@ func (m *mergedConfig) ContextCompactMinCompactableTokens() int {
 
 func (m *mergedConfig) ContextCompactSummarizerBudget() int {
 	return m.oi("contextCompactSummarizerBudget", m.base.ContextCompactSummarizerBudget())
+}
+
+// ---------------------------------------------------- 防失忆（副仓 / 召回 / 锚点）
+
+func (m *mergedConfig) ContextArchiveEnabled() bool {
+	return m.ob("contextArchiveEnabled", m.base.ContextArchiveEnabled())
+}
+
+func (m *mergedConfig) ContextRecallEnabled() bool {
+	return m.ob("contextRecallEnabled", m.base.ContextRecallEnabled())
+}
+
+func (m *mergedConfig) ContextRecallMaxItems() int {
+	return m.oi("contextRecallMaxItems", m.base.ContextRecallMaxItems())
+}
+
+func (m *mergedConfig) ContextRecallMaxTokens() int {
+	return m.oi("contextRecallMaxTokens", m.base.ContextRecallMaxTokens())
+}
+
+func (m *mergedConfig) ContextRecallSnippetChars() int {
+	return m.oi("contextRecallSnippetChars", m.base.ContextRecallSnippetChars())
+}
+
+func (m *mergedConfig) ContextAnchorEnabled() bool {
+	return m.ob("contextAnchorEnabled", m.base.ContextAnchorEnabled())
 }
 
 func (m *mergedConfig) ToolReadFileMaxLines() int {

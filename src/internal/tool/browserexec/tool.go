@@ -90,11 +90,11 @@ func (t *BrowserExecTool) Execute(args jsonx.Object, ctx *services.ToolContext) 
 	timeout := t.cfg.ClampTimeout(args.IntOr("timeout_s", t.cfg.DefaultTimeoutS()))
 
 	// 5. 执行（本地 Chromium 缺失或版本不匹配时，尝试自动下载后重试一次）
-	r, err := Exec(cmd, code, timeout, t.cfg, env)
+	r, err := Exec(cmd, code, timeout, t.cfg, env, func() bool { return ctx.Cancelled() })
 	if err != nil {
 		browserMissing := !t.cfg.HasLocalChromium()
 		if browserMissing && ProvisionChromium(t.cfg) {
-			r, err = Exec(cmd, code, timeout, t.cfg, env)
+			r, err = Exec(cmd, code, timeout, t.cfg, env, func() bool { return ctx.Cancelled() })
 		}
 		if err != nil {
 			return "", err

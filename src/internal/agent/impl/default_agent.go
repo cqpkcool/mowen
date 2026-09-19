@@ -47,6 +47,10 @@ type DefaultAgent struct {
 	workerReloader func(workerID string) *daosvc.Worker
 	// builder buildmessage 算法（最优实现）：负责历史压缩 + 消息组装，由工厂创建。
 	builder buildmessage.MessageBuilder
+	// rr / rrOnce 防失忆能力的会话级缓存（无损副仓索引 + 召回/锚点块缓存）。
+	// 见 recall.go：这里必须是惰性初始化——既有构造方式与测试桩大量使用字面量构造 DefaultAgent。
+	rr     *recallRuntime
+	rrOnce sync.Once
 }
 
 // NewDefaultAgent 构造。
@@ -169,7 +173,8 @@ func runErrStr(o *roundOutcome) string {
 func (a *DefaultAgent) handleToolCalls(req *agentsvc.AgentRequest, result *agentsvc.ChatResult, out agentsvc.AgentListener, ctx *tsvc.ToolContext,
 	messages *[]model.ChatMessage, toolCalls []model.ToolCall,
 	fingerprints map[string]int, stagnation *guard.StagnationDetector,
-	pausedTools map[string]bool, round int, denied map[string]bool) *roundOutcome {
+	pausedTools map[string]bool, round int, denied map[string]bool,
+	doom *guard.DoomLoopDetector) *roundOutcome {
 
 	// worker 生效配置（全局默认叠加 workers.config 覆盖）：打转阈值 / 工具输出截断上限按此读取。
 	effCfg := resolveContextConfig(a.config, req.Worker)
@@ -238,7 +243,26 @@ func (a *DefaultAgent) handleToolCalls(req *agentsvc.AgentRequest, result *agent
 				break
 			}
 		}
-		r := a.execTool(result, out, ctx, messages, tc, effCfg.ToolOutputLimit(), effCfg.EventOutputLimit())
+		r := a.execTool(result, out, ctx, messages, tc,
+			effCfg.ToolOutputLimit(), effCfg.EventOutputLimit(), effCfg.ToolOutputMiddleRatio())
+		// P0-4 doom-loop 护栏：签名 = 工具名 + 参数（**不含输出**），
+		// 专抓「同参数反复重试但每次输出略有不同」的真打转——那类情况 StagnationDetector 永远命中不了。
+		if doom != nil {
+			if streak, hit := doom.Observe(tc, sem); hit {
+				tip := doom.FeedbackMessage(tc, streak)
+				loopLog.Infof("[loop:doom-loop] worker=%s session=%s tool=%s streak=%d action=%s",
+					wid, result.SessionID, tc.Name, streak, doom.Action())
+				if doom.IsPause() {
+					// 与停滞暂停同构：暂停该工具，下一轮起跳过执行（本轮已执行，不重复回写 tool 结果）。
+					pausedTools[tc.Name] = true
+					tip = "⏸️ 工具「" + tc.Name + "」已暂时禁用：连续 " + strconv.Itoa(streak) +
+						" 次用完全相同的参数调用，已给模型一次换路机会。"
+					out.OnEvent(agentsvc.Of(agentsvc.STAGNATION_PAUSED, "message", tip, "tool", tc.Name, "streak", streak))
+					a.memory.AppendNotice(result.SessionID, tip)
+				}
+				feedback = append(feedback, tip)
+			}
+		}
 		// 停滞护栏：使用 StagnationDetector 判定（签名含参数指纹+输出）。只读工具已在上游豁免。
 		v := stagnation.Observe(tc, r, sem)
 
@@ -315,7 +339,7 @@ func (a *DefaultAgent) buildChatRequest(req *agentsvc.AgentRequest, systemPrompt
 	}
 	// 最优 buildmessage 算法：轻量归一化（孤儿工具对修复 / 合并 user / 多模态降级）+ 系统提示缓存注入 + 组装。
 	// systemPrompt 由调用方确定（worker 默认提示词，或画布节点逐节点覆盖后的提示词）。
-	return a.builder.BuildRequest(messages, buildmessage.Request{
+	cr, err := a.builder.BuildRequest(messages, buildmessage.Request{
 		SystemPrompt: systemPrompt,
 		Model: buildmessage.ModelSpec{
 			Model:           req.Model.Model,
@@ -329,6 +353,44 @@ func (a *DefaultAgent) buildChatRequest(req *agentsvc.AgentRequest, systemPrompt
 		},
 		ToolSpecs: toolSpecs,
 	})
+	if err != nil || cr == nil {
+		return cr, err
+	}
+	// 防失忆 C2/C3/C4：注入 [召回记忆] + [长期记忆] 两块。
+	//
+	// 这里是**唯一注入点**（buildChatRequest 是所有模型调用的共同漏斗：
+	// Agent.Run 主循环与 loopSessionState.ModelStep 都走这里），且只改本次请求、
+	// **不写回 messages**——写回会导致：①同一轮的第 2、3…次模型调用各自再注一次，逐轮膨胀；
+	// ②随 messages 落进 chat_log，污染历史展示；③在下一次压缩里被二次摘要。
+	a.injectAntiAmnesia(req, cr, messages)
+	return cr, nil
+}
+
+// injectAntiAmnesia 把记忆块插入模型请求（紧跟系统提示之后）。
+//
+// 位置选择：索引 1（系统提示之后、历史之前）。
+//   - 不挤掉 conv[0]：ensureSystemPrefix 依赖 conv[0] 可能是 [历史摘要] 的语义；
+//   - 紧跟系统提示：使「长期事实」处在模型阅读路径的最前段，不会被长历史淹没。
+//
+// 失败语义：任何情况下都不改变原有请求（nil 守卫 + 无块则直接返回）。
+func (a *DefaultAgent) injectAntiAmnesia(req *agentsvc.AgentRequest, cr *model.ChatRequest, messages []model.ChatMessage) {
+	if a == nil || cr == nil || req == nil || req.Session == nil {
+		return
+	}
+	c := resolveContextConfig(a.config, req.Worker)
+	blocks := a.buildMemoryMessages(req.Session.ID, messages, c)
+	if len(blocks) == 0 {
+		return
+	}
+	out := make([]model.ChatMessage, 0, len(cr.Messages)+len(blocks))
+	at := 1
+	if len(cr.Messages) == 0 {
+		at = 0
+	}
+	out = append(out, cr.Messages[:min(at, len(cr.Messages))]...)
+	out = append(out, blocks...)
+	out = append(out, cr.Messages[min(at, len(cr.Messages)):]...)
+	cr.Messages = out
 }
 
 // fillVisionDataUrls 视觉模型：把用户消息里的图片引用读成 base64 data URL，供模型直接识别。
@@ -513,8 +575,11 @@ func (a *DefaultAgent) finalizeResult(result *agentsvc.ChatResult, req *agentsvc
 // ------------------------------------------------------------ 工具执行
 
 // execTool 执行一次工具调用并回喂模型上下文。
+//
+// middleRatio 中段截断时「头部占比」的生效值（0 = 退回纯头部截断，等价旧 clip 行为）；
+// 取 worker 生效配置（全局默认叠加 workers.config 覆盖），与 toolOutputLimit 同口径。
 func (a *DefaultAgent) execTool(result *agentsvc.ChatResult, out agentsvc.AgentListener, ctx *tsvc.ToolContext,
-	messages *[]model.ChatMessage, tc model.ToolCall, toolOutputLimit, eventOutputLimit int) tsvc.ToolResult {
+	messages *[]model.ChatMessage, tc model.ToolCall, toolOutputLimit, eventOutputLimit, middleRatio int) tsvc.ToolResult {
 	args := tc.Args()
 	out.OnEvent(agentsvc.Of(agentsvc.TOOL_START, "id", tc.ID, "name", tc.Name, "args", args))
 	a.dbg.Event(result.SessionID, "tool_start", "id", tc.ID, "name", tc.Name)
@@ -522,8 +587,16 @@ func (a *DefaultAgent) execTool(result *agentsvc.ChatResult, out agentsvc.AgentL
 	r := a.tools.Invoke(tc.Name, args, ctx)
 	result.ToolsCalled = append(result.ToolsCalled, tc.Name)
 
-	// 工具结果截断上限取 worker 生效值（全局默认叠加 workers.config 覆盖），使 worker 弹窗配置生效。
-	forModel := clip(r.Output, toolOutputLimit)
+	// 防失忆 C1：把**完整原文**写入无损副仓，必须在截断之前。
+	// 一旦用截断后的版本入库，被砍掉的部分就永久拿不回来了——后续「按意图召回」因此失去意义。
+	// 配置取全局值（ai.context.archiveEnabled）：本调用点拿不到 worker 句柄，
+	// 且「是否存档」属运维开关而非每员工差异化调参项，用全局配置语义更清晰。
+	a.archiveToolOutput(result.SessionID, tc.ID, tc.Name, tc.Arguments, r.Output, a.config)
+
+	// 工具结果截断取 worker 生效值（全局默认叠加 workers.config 覆盖），使 worker 弹窗配置生效。
+	// P0-1：按工具语义分类型截断——终端/日志类保头 + 保尾（尾部是失败原因），
+	// 代码/文档类保头。旧实现 clip() 一律保头丢尾，模型永远看不到错误堆栈，只能反复重跑同一条命令。
+	forModel := truncateOutput(r.Output, toolOutputLimit, modeOfTool(tc.Name), middleRatio)
 	a.memory.AppendTool(result.SessionID, tc.ID, tc.Name, forModel)
 	*messages = append(*messages, model.ToolMessage(tc.ID, tc.Name, forModel))
 

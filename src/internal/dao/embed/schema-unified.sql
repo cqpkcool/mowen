@@ -548,3 +548,32 @@ CREATE TABLE IF NOT EXISTS team_run_items (
 CREATE INDEX IF NOT EXISTS idx_tri_run    ON team_run_items(run_id, seq);
 CREATE INDEX IF NOT EXISTS idx_tri_worker ON team_run_items(worker_id);
 
+-- 上下文无损副仓（防失忆 · C1）
+-- 目的：工具结果的**原文**落入窗口之前先在此存一份，使后续无论发生
+--   · 工具输出截断（ai.agent.toolOutputLimit）→ 中段永久不可见
+--   · 旧工具结果清理（prune）→ 换占位符
+--   · 上下文压缩（fullReplace / structuralCompact）→ 整段摘要为单条
+-- 哪一种，原文都还能被「按用户本轮意图」重新检索回来。
+-- 与之配套的是「意图感知召回」：见 src/internal/buildmessage/recall.go。
+--
+-- ⚠️ 写入红线：必须在 clip/truncateOutput **之前**写全文。
+--    default_agent.go execTool 里 forModel := clip(...) 之后的 content 已是残废版本，
+--    若用那个版本入库，本表就退化成 messages 表的副本，失去全部意义。
+CREATE TABLE IF NOT EXISTS context_archive (
+  id           TEXT PRIMARY KEY,
+  session_id   TEXT NOT NULL,
+  seq          INTEGER NOT NULL DEFAULT 0,
+  kind         TEXT NOT NULL DEFAULT 'tool',
+  tool_call_id TEXT NOT NULL DEFAULT '',
+  tool_name    TEXT NOT NULL DEFAULT '',
+  args_brief   TEXT NOT NULL DEFAULT '',
+  content      TEXT NOT NULL DEFAULT '',
+  entities     TEXT NOT NULL DEFAULT '',
+  is_error     INTEGER NOT NULL DEFAULT 0,
+  size         INTEGER NOT NULL DEFAULT 0,
+  created_at   INTEGER NOT NULL,
+  CONSTRAINT fk_ctxarch_session FOREIGN KEY(session_id) REFERENCES worker_sessions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_ctxarch_session ON context_archive(session_id, seq);
+
+

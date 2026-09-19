@@ -715,7 +715,7 @@
           <span class="rt-section-title">逐轮明细</span>
           <span class="rt-section-sub">运行到第几轮 · 提交什么（来源标注）· 返回什么 · 重复逐字对比</span>
         </div>
-        <div class="rt-section-store">存放位置：DB 表 <code>round_trace</code> · SQLite <code>&lt;rootDir&gt;/worker.db</code>（清空会话会一并删除该会话全部 round_trace 行）</div>
+        <div class="rt-section-store">存放位置：DB 表 <code>round_trace</code> + <code>agentloop_node_runs</code> · SQLite <code>&lt;rootDir&gt;/worker.db</code>（清空会话会一并删除该会话全部 round_trace / node_runs 行）</div>
         <div id="roundTraceList" class="round-trace-list"></div>
       </div>
     </div>
@@ -1414,7 +1414,7 @@
 
 <div id="toasts" class="toasts"></div>
 
-<script src="app.js?v=20260918v1"></script>
+<script src="app.js?v=20260919v3"></script>
 <script src="agentloop.js?v=20260917v10"></script>
 <script src="trace.js?v=20260917v10"></script>
 </body>

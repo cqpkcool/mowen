@@ -16,6 +16,37 @@ import (
 	"github.com/mowen/mowen-go/src/internal/tool/services"
 )
 
+// runBrowser 执行一次 chromedp 操作；用户点「停止」时（ToolContext.Cancelled()）
+// 立即取消本次操作（中断底层 CDP 调用），使停止信号在长浏览器操作（页面加载/
+// 元素等待等）中即时生效，不必等操作自然完成或超时。
+// timeout > 0 时叠加超时（与既有 timeout_ms 语义一致）。
+func runBrowser(tab context.Context, tc *services.ToolContext, timeout time.Duration, actions ...chromedp.Action) error {
+	runCtx, cancel := context.WithCancel(tab)
+	defer cancel()
+	if timeout > 0 {
+		runCtx, cancel = context.WithTimeout(runCtx, timeout)
+		defer cancel()
+	}
+	if tc != nil {
+		go func() {
+			ticker := time.NewTicker(150 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-ticker.C:
+					if tc.Cancelled() {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+	}
+	return chromedp.Run(runCtx, actions...)
+}
+
 // ───────────────────────── 23 个浏览器工具（chromedp 实现） ─────────────────────────
 
 // normalizeBrowserURL 对浏览器导航 URL 做容错。
@@ -276,7 +307,7 @@ func browserNavigate(args jsonx.Object, ctx *services.ToolContext) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if err := chromedp.Run(tab, chromedp.Navigate(url)); err != nil {
+	if err := runBrowser(tab, ctx, 0, chromedp.Navigate(url)); err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("navigated", url).Put("ok", true).JSON(), nil
@@ -305,7 +336,7 @@ func browserSnapshot(args jsonx.Object, ctx *services.ToolContext) (string, erro
 	}
 	var snap string
 	a := chromedp.Evaluate(snapshotJS, &snap)
-	if err := chromedp.Run(tab, a); err != nil {
+	if err := runBrowser(tab, ctx, 0, a); err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("snapshot", snap).JSON(), nil
@@ -323,7 +354,7 @@ func browserExec(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	var res any
 	// 直接执行脚本并返回其结果（nuphus 的 window.__nuphus 助手在纯 chromedp 下不存在，
 	// 这里退化为执行任意 JS 并返回 JSON 序列化结果）。
-	if err := chromedp.Run(tab, chromedp.Evaluate(script, &res)); err != nil {
+	if err := runBrowser(tab, ctx, 0, chromedp.Evaluate(script, &res)); err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("result", res).JSON(), nil
@@ -351,7 +382,7 @@ func browserClick(args jsonx.Object, ctx *services.ToolContext) (string, error) 
 		var snap string
 		opts = append(opts, chromedp.Evaluate(snapshotJS, &snap))
 	}
-	if err := chromedp.Run(tab, opts...); err != nil {
+	if err := runBrowser(tab, ctx, 0, opts...); err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("clicked", sel).Put("ok", true).JSON(), nil
@@ -372,7 +403,7 @@ func browserType(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := chromedp.Run(tab, chromedp.SendKeys(sel, text, chromedp.ByQuery)); err != nil {
+	if err := runBrowser(tab, ctx, 0, chromedp.SendKeys(sel, text, chromedp.ByQuery)); err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("typed", text).Put("selector", sel).Put("ok", true).JSON(), nil
@@ -413,7 +444,7 @@ func browserPress(args jsonx.Object, ctx *services.ToolContext) (string, error) 
 	if len(mods) > 0 {
 		act = chromedp.KeyEvent(mainKey, chromedp.KeyModifiers(mods...))
 	}
-	if err := chromedp.Run(tab, act); err != nil {
+	if err := runBrowser(tab, ctx, 0, act); err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("pressed", key).Put("ok", true).JSON(), nil
@@ -465,7 +496,7 @@ func browserScroll(args jsonx.Object, ctx *services.ToolContext) (string, error)
 		return "", err
 	}
 	js := fmt.Sprintf("window.scrollBy(0, %d)", delta)
-	if err := chromedp.Run(tab, chromedp.Evaluate(js, nil)); err != nil {
+	if err := runBrowser(tab, ctx, 0, chromedp.Evaluate(js, nil)); err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("direction", direction).Put("amount", amount).Put("ok", true).JSON(), nil
@@ -478,7 +509,7 @@ func browserExtract(args jsonx.Object, ctx *services.ToolContext) (string, error
 		return "", err
 	}
 	var text string
-	if err := chromedp.Run(tab, chromedp.Evaluate("document.body.innerText", &text)); err != nil {
+	if err := runBrowser(tab, ctx, 0, chromedp.Evaluate("document.body.innerText", &text)); err != nil {
 		return "", err
 	}
 	if len(text) > maxChars {
@@ -505,7 +536,7 @@ func browserScreenshot(args jsonx.Object, ctx *services.ToolContext) (string, er
 		return "", err
 	}
 	var buf []byte
-	if err := chromedp.Run(tab, chromedp.CaptureScreenshot(&buf)); err != nil {
+	if err := runBrowser(tab, ctx, 0, chromedp.CaptureScreenshot(&buf)); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(path, buf, 0o644); err != nil {
@@ -529,7 +560,7 @@ func browserEvaluate(args jsonx.Object, ctx *services.ToolContext) (string, erro
 		return "", err
 	}
 	var res any
-	if err := chromedp.Run(tab, chromedp.Evaluate(script, &res)); err != nil {
+	if err := runBrowser(tab, ctx, 0, chromedp.Evaluate(script, &res)); err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("result", res).JSON(), nil
@@ -540,7 +571,7 @@ func browserBack(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := chromedp.Run(tab, chromedp.NavigateBack()); err != nil {
+	if err := runBrowser(tab, ctx, 0, chromedp.NavigateBack()); err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("back", true).JSON(), nil
@@ -551,7 +582,7 @@ func browserForward(args jsonx.Object, ctx *services.ToolContext) (string, error
 	if err != nil {
 		return "", err
 	}
-	if err := chromedp.Run(tab, chromedp.NavigateForward()); err != nil {
+	if err := runBrowser(tab, ctx, 0, chromedp.NavigateForward()); err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("forward", true).JSON(), nil
@@ -567,9 +598,7 @@ func browserWaitFor(args jsonx.Object, ctx *services.ToolContext) (string, error
 	if err != nil {
 		return "", err
 	}
-	ctx2, cancel := context.WithTimeout(tab, time.Duration(timeoutMs)*time.Millisecond)
-	defer cancel()
-	state := args.StrOr("state", "attached")
+		state := args.StrOr("state", "attached")
 	var a chromedp.Action
 	switch state {
 	case "visible":
@@ -579,7 +608,7 @@ func browserWaitFor(args jsonx.Object, ctx *services.ToolContext) (string, error
 	default:
 		a = chromedp.WaitEnabled(sel, chromedp.ByQuery)
 	}
-	if err := chromedp.Run(ctx2, a); err != nil {
+	if err := runBrowser(tab, ctx, time.Duration(timeoutMs)*time.Millisecond, a); err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("waited", sel).Put("state", state).Put("ok", true).JSON(), nil
@@ -643,7 +672,7 @@ func browserUpload(args jsonx.Object, ctx *services.ToolContext) (string, error)
 	if err != nil {
 		return "", err
 	}
-	if err := chromedp.Run(tab, chromedp.SetUploadFiles(sel, []string{fp}, chromedp.ByQuery)); err != nil {
+	if err := runBrowser(tab, ctx, 0, chromedp.SetUploadFiles(sel, []string{fp}, chromedp.ByQuery)); err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("uploaded", fp).Put("ok", true).JSON(), nil
@@ -672,7 +701,7 @@ func browserDragFiles(args jsonx.Object, ctx *services.ToolContext) (string, err
 		return "", err
 	}
 	// 纯 chromedp 退化为对文件输入设置文件（Drag&Drop 需原生事件，尽力以 SetUploadFiles 兜底）。
-	if err := chromedp.Run(tab, chromedp.SetUploadFiles(sel, files, chromedp.ByQuery)); err != nil {
+	if err := runBrowser(tab, ctx, 0, chromedp.SetUploadFiles(sel, files, chromedp.ByQuery)); err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("dropped", files).Put("ok", true).JSON(), nil

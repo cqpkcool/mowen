@@ -1,4 +1,4 @@
-package web
+﻿package web
 
 import (
 	"strings"
@@ -243,7 +243,7 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		// 注入聊天主链路：worker 有启用的 agent loop 画布时，对话按画布驱动（RunChat 内分发）。
 		workerHandler.SetLoopEngine(d.LoopEngine)
 		handler.NewAgentLoopHandler(d.LoopEngine, workerHandler,
-			d.LoopAgentLoops, d.LoopNodes, d.LoopEdges, d.LoopRuns, d.LoopNodeRuns).Register(router)
+			d.LoopAgentLoops, d.LoopNodes, d.LoopEdges, d.LoopRuns, d.LoopNodeRuns, d.Conversations).Register(router)
 	}
 
 	// 可选扩展路由：mcp / skill / tools / debug（注册表由 cmd/server 装配后传入，未装配则跳过）

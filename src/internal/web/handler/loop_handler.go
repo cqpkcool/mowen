@@ -1,4 +1,4 @@
-package handler
+﻿package handler
 
 import (
 	"encoding/json"
@@ -10,6 +10,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
 
@@ -35,6 +36,7 @@ type AgentLoopHandler struct {
 	edges    loopdao.LoopEdgeDao
 	runs     loopdao.LoopRunDao
 	nodeRuns loopdao.LoopNodeRunDao
+	convDao  daosvc.IConversationDao
 
 	// 撤销/重做：服务端快照缓冲（按 worker 隔离），撤销存「变更前」整图、重做存「变更后」整图。
 	// 用服务端快照而非前端回传，避免前端 ToJSON 脱敏的模型配置在恢复时丢失真实 apiKey。
@@ -46,9 +48,10 @@ type AgentLoopHandler struct {
 // NewAgentLoopHandler 构造。
 func NewAgentLoopHandler(engine *loopsvc.Engine, owner *WorkerHandler,
 	loops loopdao.AgentLoopDao, nodes loopdao.LoopNodeDao, edges loopdao.LoopEdgeDao,
-	runs loopdao.LoopRunDao, nodeRuns loopdao.LoopNodeRunDao) *AgentLoopHandler {
+	runs loopdao.LoopRunDao, nodeRuns loopdao.LoopNodeRunDao,
+	convDao daosvc.IConversationDao) *AgentLoopHandler {
 	return &AgentLoopHandler{engine: engine, owner: owner, loops: loops, nodes: nodes, edges: edges,
-		runs: runs, nodeRuns: nodeRuns}
+		runs: runs, nodeRuns: nodeRuns, convDao: convDao}
 }
 
 // Register 编排注册路由（全部按 :workerId 寻址，singular）。

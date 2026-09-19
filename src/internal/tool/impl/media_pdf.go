@@ -230,7 +230,7 @@ func (t *pdfExtractTextTool) Execute(args jsonx.Object, ctx *services.ToolContex
 		ocrUsed := false
 		// 文本层缺失或疑似乱码，且用户允许 + 后端可用 → OCR 兜底
 		if ocrWanted && ocrAvailable && (!hasText || suspect) {
-			if ot, oerr := pdfOcrPage(raster, ocrBin, inAbs, i, ocrLang); oerr == nil && strings.TrimSpace(ot) != "" {
+			if ot, oerr := pdfOcrPage(ctx, raster, ocrBin, inAbs, i, ocrLang); oerr == nil && strings.TrimSpace(ot) != "" {
 				pageText = ot
 				ocrUsed = true
 				ocrApplied = true
@@ -336,7 +336,7 @@ func findOcrBackend() (raster, ocr string, err error) {
 
 // pdfOcrPage 将 PDF 第 page 页栅格化后用 tesseract 识别，返回识别文本。
 // 指定语言失败时回退到 tesseract 默认语言（eng），仍失败则返回错误交由上层决定是否兜底。
-func pdfOcrPage(raster, ocr, inPDF string, page int, lang string) (string, error) {
+func pdfOcrPage(ctx *services.ToolContext, raster, ocr, inPDF string, page int, lang string) (string, error) {
 	dir, err := os.MkdirTemp("", "pdfocr")
 	if err != nil {
 		return "", err
@@ -344,7 +344,7 @@ func pdfOcrPage(raster, ocr, inPDF string, page int, lang string) (string, error
 	defer os.RemoveAll(dir)
 	prefix := filepath.Join(dir, "page")
 	// pdftoppm：用 -f/-l 指定单页范围，-r 分辨率，-png 输出到 prefix
-	if _, _, e := runCmd(raster, "-f", strconv.Itoa(page), "-l", strconv.Itoa(page), "-r", "300", "-png", inPDF, prefix); e != nil {
+	if _, _, e := runCmdCtx(ctx, raster, "-f", strconv.Itoa(page), "-l", strconv.Itoa(page), "-r", "300", "-png", inPDF, prefix); e != nil {
 		return "", fmt.Errorf("栅格化第 %d 页失败: %s", page, e)
 	}
 	matches, _ := filepath.Glob(filepath.Join(dir, "*.png"))
@@ -357,10 +357,10 @@ func pdfOcrPage(raster, ocr, inPDF string, page int, lang string) (string, error
 	if lang != "" {
 		args = append(args, "-l", lang)
 	}
-	if _, _, e := runCmd(ocr, args...); e != nil {
+	if _, _, e := runCmdCtx(ctx, ocr, args...); e != nil {
 		if lang != "" {
 			// 回退默认语言
-			if _, _, e2 := runCmd(ocr, pngPath, outPrefix); e2 != nil {
+			if _, _, e2 := runCmdCtx(ctx, ocr, pngPath, outPrefix); e2 != nil {
 				return "", fmt.Errorf("tesseract 识别第 %d 页失败: %s", page, e2)
 			}
 		} else {

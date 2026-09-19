@@ -114,6 +114,9 @@ type NodeContext struct {
 
 	// 聊天主链路透传项
 	UserPersisted bool
+	// SessionReused 当前会话是否复用既有工作区会话（chatSessionID 非空）而非新建。
+	// 开始节点据此在调试面板展示「会话复用」而非「会话创建」。
+	SessionReused bool
 	Images        []model.ImageRef
 	Attachments   []jsonx.Object
 

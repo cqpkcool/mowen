@@ -1,4 +1,4 @@
-package nodes
+﻿package nodes
 
 import (
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
@@ -79,6 +79,10 @@ func (e *ModelExecutor) Execute(ctx *NodeContext) (string, string, error) {
 	ctx.SetLastOutput(out)
 	ctx.SetLastToolCalls(resp.ToolCalls)
 	ctx.NodeRun.Output = out
+	// 记录模型返回的完整响应详情（content/tool_calls/reasoning/token）
+	if ctx.NodeRun != nil {
+		ctx.NodeRun.ResponseJSON = resp.ToJSON().JSON()
+	}
 	ctx.MarkDone(out)
 	return out, "passed", nil
 }

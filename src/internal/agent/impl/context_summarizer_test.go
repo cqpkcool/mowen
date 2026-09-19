@@ -97,6 +97,7 @@ func TestSummarizer_SuccessResetsConsecutiveFails(t *testing.T) {
 
 // TestSummarizer_StructuredPromptSections P0-2：摘要提示词必须强制 9 段结构，
 // 其中 §7/§8/§9（Pending Tasks / Current Work / Next Step）是防重复执行的核心。
+// §10（约束与禁令）为 P0-3 新增：要求逐字保留否定/情态词与已失败方案。
 func TestSummarizer_StructuredPromptSections(t *testing.T) {
 	want := []string{
 		"## 1. Primary Request and Intent",
@@ -108,6 +109,7 @@ func TestSummarizer_StructuredPromptSections(t *testing.T) {
 		"## 7. Pending Tasks",
 		"## 8. Current Work",
 		"## 9. Optional Next Step",
+		"## 10. Constraints and Prohibitions",
 	}
 	for _, h := range want {
 		if !strings.Contains(summarizationSystemPrompt, h) {
