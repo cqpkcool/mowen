@@ -506,8 +506,29 @@
         }
 
         // 按 Worker 偏好走同步或流式提交（与 send() 末尾一致）
-        if (!getWorkerStreamPref(S.worker && S.worker.id)) submitSync(payload);
-        else submitStreaming(payload);
+        var doResubmit = function () {
+          if (!getWorkerStreamPref(S.worker && S.worker.id)) submitSync(payload);
+          else submitStreaming(payload);
+        };
+        // 重发语义：先删除该消息此前提交的任务及关联消息，再提交新文本。
+        // 接口同任务列表 pdel-btn（DELETE pending-tasks/:taskId）/ tdel-btn（DELETE session-tasks/:taskId，
+        // 后端级联删 messages + chat_log + agentloop 运行记录）；排队删除失败（任务已不在队列）直接忽略。
+        // 删完先重载历史清掉旧气泡，再提交，避免新旧气泡并存。
+        var oldTaskId = targetWrap.getAttribute('data-task-id') || '';
+        if (oldTaskId && S.worker) {
+          var delUrls = [
+            API + '/' + S.worker.id + '/pending-tasks/' + oldTaskId,
+            API + '/' + S.worker.id + '/session-tasks/' + oldTaskId
+          ];
+          Promise.all(delUrls.map(function (u) {
+            return fetch(u, { method: 'DELETE' }).then(function (r) { return r.json(); }).catch(function () { return null; });
+          })).then(function () {
+            loadHistory().catch(function () {});
+            doResubmit();
+          });
+        } else {
+          doResubmit();
+        }
 
       } catch (e) {
         log('err', 'ui', 'edit-send 发送异常:', e && e.message);
