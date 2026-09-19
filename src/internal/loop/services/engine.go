@@ -143,6 +143,11 @@ func (e *Engine) Nodes() loopdao.LoopNodeDao {
 	return e.deps.Nodes
 }
 
+// Runs 返回运行记录 DAO（供外部按任务链查询运行及节点运行用）。
+func (e *Engine) Runs() loopdao.LoopRunDao {
+	return e.deps.Runs
+}
+
 // NewEngine 构造。
 func NewEngine(deps Deps, params Params) *Engine {
 	return &Engine{deps: deps, params: params, cancel: map[string]chan struct{}{}, workerCancel: map[string]map[string]chan struct{}{}, factory: loopnodes.NewFactory()}

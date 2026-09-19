@@ -364,6 +364,61 @@ func (d *ConversationDao) ListTraceRows(sessionID string) ([]*services.MessageRo
 	return out, nil
 }
 
+// ListTraceRowsByTasks 按 session + 任务链过滤执行轨迹行（与 ListTraceRows 同序，按 seq 升序）。
+// 用于任务行「明细」按 root_task_id 展开整链查看。
+func (d *ConversationDao) ListTraceRowsByTasks(sessionID string, taskIDs []string) ([]*services.MessageRow, error) {
+	if sessionID == "" || len(taskIDs) == 0 {
+		return nil, nil
+	}
+	var out []*services.MessageRow
+	for i := 0; i < len(taskIDs); i += deleteBatchSize {
+		end := i + deleteBatchSize
+		if end > len(taskIDs) {
+			end = len(taskIDs)
+		}
+		batch, err := d.listTraceRowsByTaskBatch(sessionID, taskIDs[i:end])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, batch...)
+	}
+	return out, nil
+}
+
+// listTraceRowsByTaskBatch 单批查询，供 ListTraceRowsByTasks 分批调用。
+func (d *ConversationDao) listTraceRowsByTaskBatch(sessionID string, taskIDs []string) ([]*services.MessageRow, error) {
+	ph := make([]string, len(taskIDs))
+	args := make([]interface{}, 0, len(taskIDs)+1)
+	args = append(args, sessionID)
+	for i, id := range taskIDs {
+		ph[i] = "?"
+		args = append(args, id)
+	}
+	var out []*services.MessageRow
+	err := d.ds.Exec(func(db *sql.DB) error {
+		rows, e := db.Query(
+			"SELECT "+chatLogCols+" FROM chat_log WHERE session_id=?"+traceTraceRoleFilter+
+				" AND task_id IN ("+strings.Join(ph, ",")+") ORDER BY seq ASC",
+			args...)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			m, e2 := mapChatLogRow(rows)
+			if e2 != nil {
+				return e2
+			}
+			out = append(out, m)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ListChatLog 展示用聊天记录（不含执行轨迹行）。
 func (d *ConversationDao) ListChatLog(sessionID string) ([]*services.MessageRow, error) {
 	var out []*services.MessageRow
@@ -828,6 +883,72 @@ func (d *ConversationDao) ListRoundTraces(sessionID, traceID, taskID string, lim
 			where += " AND task_id=?"
 			args = append(args, taskID)
 		}
+		rows, e := db.Query(
+			"SELECT "+roundTraceCols+" FROM round_trace WHERE "+where+" ORDER BY seq ASC, round ASC LIMIT ?",
+			append(args, lim)...)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			t, e2 := mapRoundTrace(rows)
+			if e2 != nil {
+				return e2
+			}
+			out = append(out, t)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListRoundTracesByTasks 按 session + 任务链（多个 task_id）过滤逐轮追踪（默认 200，上限 500）。
+// seq 会话内单调递增，按 seq 正序即真实时间顺序（跨任务链混合查询依然成立）。
+func (d *ConversationDao) ListRoundTracesByTasks(sessionID, traceID string, taskIDs []string, limit int) ([]*services.RoundTrace, error) {
+	lim := limit
+	if lim <= 0 {
+		lim = 200
+	} else if lim > 500 {
+		lim = 500
+	}
+	if sessionID == "" || len(taskIDs) == 0 {
+		return nil, nil
+	}
+	var out []*services.RoundTrace
+	for i := 0; i < len(taskIDs); i += deleteBatchSize {
+		end := i + deleteBatchSize
+		if end > len(taskIDs) {
+			end = len(taskIDs)
+		}
+		batch, err := d.listRoundTracesByTaskBatch(sessionID, traceID, taskIDs[i:end], lim)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, batch...)
+	}
+	return out, nil
+}
+
+// listRoundTracesByTaskBatch 单批（≤deleteBatchSize 个 task）查询，供 ListRoundTracesByTasks 分批调用。
+func (d *ConversationDao) listRoundTracesByTaskBatch(sessionID, traceID string, taskIDs []string, lim int) ([]*services.RoundTrace, error) {
+	ph := make([]string, len(taskIDs))
+	args := make([]interface{}, 0, len(taskIDs)+3)
+	args = append(args, sessionID)
+	where := "session_id=?"
+	if traceID != "" {
+		where += " AND trace_id=?"
+		args = append(args, traceID)
+	}
+	for i, id := range taskIDs {
+		ph[i] = "?"
+		args = append(args, id)
+	}
+	where += " AND task_id IN (" + strings.Join(ph, ",") + ")"
+	var out []*services.RoundTrace
+	err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(
 			"SELECT "+roundTraceCols+" FROM round_trace WHERE "+where+" ORDER BY seq ASC, round ASC LIMIT ?",
 			append(args, lim)...)

@@ -440,6 +440,9 @@ type IConversationDao interface {
 	// AppendRoundTrace 追加一条逐轮调用追踪记录（细粒度，始终记录）。
 	AppendRoundTrace(t *RoundTrace)
 	ListRoundTraces(sessionID, traceID, taskID string, limit int) ([]*RoundTrace, error)
+	// ListRoundTracesByTasks 按 session + 任务链（多个 task_id）过滤逐轮追踪，按 seq 升序。
+	// 用于任务行「明细」按 root_task_id 展开整链查看（根任务 + 评审修订子任务，需求 8.7）。
+	ListRoundTracesByTasks(sessionID, traceID string, taskIDs []string, limit int) ([]*RoundTrace, error)
 	MaxRoundTraceSeq(sessionID string) int
 	// AppendSampling 追加一条 LLM 采样记录。
 	AppendSampling(s *SamplingLog)
@@ -466,6 +469,9 @@ type IConversationDao interface {
 	UpdateChatLogRowReasoning(id, reasoning string) bool
 	// ListTraceRows 某会话全部执行轨迹行，按插入顺序（rowid）升序返回，供历史回看重建轨迹树。
 	ListTraceRows(sessionID string) ([]*MessageRow, error)
+	// ListTraceRowsByTasks 按 session + 任务链过滤执行轨迹行（与 ListTraceRows 同序）。
+	// 用于任务行「明细」按 root_task_id 展开整链查看。
+	ListTraceRowsByTasks(sessionID string, taskIDs []string) ([]*MessageRow, error)
 
 	// ── 上下文无损副仓（context_archive，防失忆 C1）──
 	//

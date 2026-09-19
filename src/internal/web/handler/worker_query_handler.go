@@ -2,6 +2,7 @@
 
 import (
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -328,6 +329,9 @@ func (h *WorkerQueryHandler) clear(c *services.Ctx) error {
 
 // roundTraces 回看某会话（可选 traceId / taskId）的逐轮调用追踪，正序便于前端按轮渲染。
 // 同时返回 node_runs（步骤轨迹），前端可直接按节点分组渲染树形结构。
+// taskId 视角按任务链过滤：任务行点的明细可能落在子任务（评审修订）上，
+// 此处经 tasks.root_task_id 解析到根任务并展开整链（workerId + sessionId + rootTaskId 三维过滤），
+// round_trace / node_runs / chat_log 轨迹行三处统一按链过滤，避免子任务视角丢数据。
 func (h *WorkerQueryHandler) roundTraces(c *services.Ctx) error {
 	w := h.owner.mustWorker(c)
 	sid := c.QOr("sessionId", c.Q("session_id"))
@@ -336,7 +340,26 @@ func (h *WorkerQueryHandler) roundTraces(c *services.Ctx) error {
 	}
 	traceID := c.QOr("traceId", c.Q("trace_id"))
 	taskID := c.QOr("taskId", c.Q("task_id"))
-	list, err := h.owner.conversations.ListRoundTraces(sid, traceID, taskID, c.QInt("limit", 200))
+	// 任务链展开：根任务自身 root 即自身；历史数据 root 为空时 RootTaskID 回退自身。
+	chain := []string{}
+	if taskID != "" {
+		root := h.owner.tasks.RootTaskID(taskID)
+		chain = h.owner.tasks.ListChain(root)
+		if len(chain) == 0 {
+			chain = h.owner.tasks.ChainFromRoot(taskID)
+		}
+		if len(chain) == 0 {
+			chain = []string{taskID}
+		}
+	}
+	limit := c.QInt("limit", 200)
+	var list []*daosvc.RoundTrace
+	var err error
+	if len(chain) > 0 {
+		list, err = h.owner.conversations.ListRoundTracesByTasks(sid, traceID, chain, limit)
+	} else {
+		list, err = h.owner.conversations.ListRoundTraces(sid, traceID, "", limit)
+	}
 	if err != nil {
 		rethrow(err, "列出逐轮追踪失败")
 	}
@@ -348,7 +371,35 @@ func (h *WorkerQueryHandler) roundTraces(c *services.Ctx) error {
 	// 同时返回 node_runs（按会话 ID 查询），前端直接用于按节点分组渲染
 	var nrs []*loopdao.LoopNodeRun
 	if h.owner.loopEngine != nil {
-		nrs, err = h.owner.loopEngine.NodeRuns().ListBySessionID(sid)
+		if len(chain) > 0 {
+			// 任务链视角：经 runs.task_id 定位本链各任务的运行，再取其节点运行（按开始时间排序）。
+			seenRun := map[string]bool{}
+			for _, tid := range chain {
+				runs, rerr := h.owner.loopEngine.Runs().ListByTaskID(tid)
+				if rerr != nil {
+					continue
+				}
+				for _, r := range runs {
+					if r == nil || seenRun[r.ID] {
+						continue
+					}
+					seenRun[r.ID] = true
+					rs, rerr2 := h.owner.loopEngine.NodeRuns().ListByRun(r.ID)
+					if rerr2 != nil {
+						continue
+					}
+					nrs = append(nrs, rs...)
+				}
+			}
+			sort.Slice(nrs, func(i, j int) bool {
+				if nrs[i].StartedAt != nrs[j].StartedAt {
+					return nrs[i].StartedAt < nrs[j].StartedAt
+				}
+				return nrs[i].ID < nrs[j].ID
+			})
+		} else {
+			nrs, err = h.owner.loopEngine.NodeRuns().ListBySessionID(sid)
+		}
 	}
 	if err != nil {
 		// 查询失败不阻塞主流程，nodeRuns 为空数组即可
@@ -379,7 +430,7 @@ func (h *WorkerQueryHandler) roundTraces(c *services.Ctx) error {
 			}
 			nodeRunsArr.Add(o)
 		}
-	} else if traceRows, e := h.owner.conversations.ListTraceRows(sid); e == nil && len(traceRows) > 0 {
+	} else if traceRows, e := h.traceRowsForChain(sid, chain); e == nil && len(traceRows) > 0 {
 		// 内置 loop（画布未启用）不写 agentloop_node_runs，但两类 loop 都会写 chat_log 执行轨迹行
 		// （trace_node / trace_output / trace_edge）。据此重建与 renderNodeTree 兼容的 nodeRuns，
 		// 使「逐轮明细」对任意会话都统一渲染为节点实例树，而不是退化为旧平铺卡片。
@@ -394,6 +445,14 @@ func (h *WorkerQueryHandler) roundTraces(c *services.Ctx) error {
 	result.Put("nodeRuns", nodeRunsArr)
 	c.Ok(result)
 	return nil
+}
+
+// traceRowsForChain 取执行轨迹行：任务链视角按链过滤（root_task_id 展开），整会话视角取全部。
+func (h *WorkerQueryHandler) traceRowsForChain(sid string, chain []string) ([]*daosvc.MessageRow, error) {
+	if len(chain) > 0 {
+		return h.owner.conversations.ListTraceRowsByTasks(sid, chain)
+	}
+	return h.owner.conversations.ListTraceRows(sid)
 }
 
 // buildNodeRunsFromTraceRows 从 chat_log 执行轨迹行重建与前端 renderNodeTree 兼容的 nodeRuns 数组。
