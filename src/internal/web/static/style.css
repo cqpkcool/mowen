@@ -5600,18 +5600,7 @@ input[type="number"] { -moz-appearance: textfield; }
 .rt-node-duration { color: var(--text-dim); font-family: monospace; }
 .rt-node-type { color: var(--text-dim); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; font-size: 11px; line-height: 16px; }
 .rt-node-idx {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 2px;
-  border-radius: 10px;
-  background: var(--panel-2);
-  color: var(--text-dim);
-  font-size: 12px;
-  font-weight: 600;
-  flex-shrink: 0;
+  display: none; /* 执行序号角标已隐藏（保留 DOM 供调试） */
 }
 .rt-node-power {
   display: inline-block;
