@@ -42,7 +42,7 @@ func TestLoopTemplateGraphs(t *testing.T) {
 		{loopdao.LoopTypeStandard, 5, 5, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1}},
 		{loopdao.LoopTypeSimple, 3, 2, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeEnd: 1}},
 		{loopdao.LoopTypeReflection, 6, 7, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeJudge: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1}},
-		{loopdao.LoopTypePlanExec, 6, 5, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 2, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1}},
+		{loopdao.LoopTypePlanExec, 6, 6, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 2, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1}},
 		{loopdao.LoopTypeE2ETest, 7, 8, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeBranch: 2, loopdao.LoopNodeTools: 1, loopdao.LoopNodeE2E: 1, loopdao.LoopNodeEnd: 1}},
 	}
 	for i, c := range cases {

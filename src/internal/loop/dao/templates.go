@@ -31,7 +31,7 @@ func LoopTemplateTypes() []LoopTypeMeta {
 		{Type: LoopTypeStandard, Label: "标准循环（思考↔工具）", Description: "模型思考→调用工具→结果回喂→再思考，直到模型不再请求工具后结束。最通用。"},
 		{Type: LoopTypeSimple, Label: "单步生成", Description: "仅模型一次生成即结束，不调用任何工具。适合纯问答/写作。"},
 		{Type: LoopTypeReflection, Label: "自审回环（反思）", Description: "模型生成后由 judge 节点评定质量：有工具调用先执行工具，无调用时通过则结束、不通过则回环重生成。"},
-		{Type: LoopTypePlanExec, Label: "先规划后执行", Description: "先用 model 节点产出规划，再经 branch 进入工具执行，最后由 model 节点汇总输出。"},
+		{Type: LoopTypePlanExec, Label: "先规划后执行", Description: "先用 model 节点产出规划，再经 branch 进入工具执行，最后由 model 节点汇总输出；汇总仍需工具时回环继续执行。"},
 		{Type: LoopTypeE2ETest, Label: "E2E 浏览器测试（思考↔工具→测试→修复）", Description: "标准循环 + E2E 测试节点：模型生成代码后经 E2E 自动化测试验证，发现错误回传给模型修复，通过则结束。适合前端/页面开发场景。"},
 	}
 }
@@ -351,6 +351,9 @@ func seedReflection(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Wo
 }
 
 // plan-execute：start→model(规划)→branch(always→tools)→tools→model(执行)→end。
+// 注意：汇总 model 若仍产出 tool_calls，必须回环到 tools 执行，否则调用在 end 处蒸发
+// （与旧 reflection 模板同类缺陷）。exec→tools 边排 Seq1：有调用走 tools（引擎 model 路由
+// 无调用时自动跳过 tools 类目标），无调用走 end。
 func seedPlanExec(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc WorkerConfig) error {
 	start := newLoopNode(workerID, LoopNodeStart, "开始", 1)
 	if _, err := nodes.Create(start); err != nil {
@@ -402,7 +405,8 @@ func seedPlanExec(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Work
 		{WorkerID: workerID, FromNode: plan.ID, ToNode: branch.ID, Seq: 1},
 		{WorkerID: workerID, FromNode: branch.ID, ToNode: tools.ID, Seq: 1},
 		{WorkerID: workerID, FromNode: tools.ID, ToNode: exec.ID, Seq: 1},
-		{WorkerID: workerID, FromNode: exec.ID, ToNode: end.ID, Seq: 1},
+		{WorkerID: workerID, FromNode: exec.ID, ToNode: tools.ID, Seq: 1},
+		{WorkerID: workerID, FromNode: exec.ID, ToNode: end.ID, Seq: 2},
 	} {
 		if _, err := edges.Create(e); err != nil {
 			return err
