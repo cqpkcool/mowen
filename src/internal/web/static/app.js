@@ -522,10 +522,11 @@
           ];
           Promise.all(delUrls.map(function (u) {
             return fetch(u, { method: 'DELETE' }).then(function (r) { return r.json(); }).catch(function () { return null; });
+          // 必须等历史重载落定后再提交：loadHistory 是异步的，不等待就直接提交会导致
+          // 本地乐观气泡与重载后的服务端气泡并存（双气泡/残留），刷新后才恢复正常。
           })).then(function () {
-            loadHistory().catch(function () {});
-            doResubmit();
-          });
+            return loadHistory().catch(function () {});
+          }).then(doResubmit);
         } else {
           doResubmit();
         }
