@@ -129,10 +129,10 @@ const results = [];
     H.check(results, 'A1 模型节点渲染出提交消息（≥1 条，回退自 request_json.messages）',
       msgCount > 0, 'msgRows=' + msgCount);
 
-    // ── A2 流入数据（提交消息）标题 ──
-    H.check(results, 'A2 渲染「流入数据（提交消息）」section',
-      modelNode.indexOf('流入数据（提交消息）') >= 0,
-      'hasSec=' + (modelNode.indexOf('流入数据（提交消息）') >= 0));
+    // ── A2 输入（上游消息上下文）标题 ──
+    H.check(results, 'A2 渲染「输入（上游消息上下文）」section',
+      modelNode.indexOf('输入（上游消息上下文）') >= 0,
+      'hasSec=' + (modelNode.indexOf('输入（上游消息上下文）') >= 0));
 
     // ── A3 节点配置回退（request_json 的 model/temperature 等）──
     H.check(results, 'A3 「节点配置（模型/温度/工具）」渲染出 model 键值',

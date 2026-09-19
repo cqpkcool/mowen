@@ -6280,7 +6280,32 @@
     var modelRtIdx = 0;
     var treeRoot = el('div', 'rt-node-tree-root');
 
-    nodeRuns.forEach(function (nr, idx) {
+    // 运行级汇总（供结束节点「结果汇总」与工具节点结果 join 用，一次遍历算完）：
+    // maxRound 全运行最大轮次；totalTokens 各模型节点 usage.total 累加；
+    // toolCallCount 各模型节点 responseJson.toolCalls 计数累加；
+    // modelReqMsgsByRound[round] 模型节点 requestJson.messages（ToAPI 形状，tool 结果带 tool_call_id/name）；
+    // modelRespCallsByRound[round] 模型节点 responseJson.toolCalls 原文（{id,function:{name,arguments}}）。
+    var runAgg = { maxRound: 0, nodeCount: 0, totalTokens: 0, toolCallCount: 0 };
+    var modelReqMsgsByRound = {};
+    var modelRespCallsByRound = {};
+    nodeRuns.forEach(function (r) {
+      if (!r || r.status === 'pending') return;
+      runAgg.nodeCount++;
+      if (r.round > runAgg.maxRound) runAgg.maxRound = r.round;
+      if ((r.nodeType || r.node_type) !== 'model') return;
+      var resp = r.responseJson || r.response_json || {};
+      var usage = resp.usage || {};
+      runAgg.totalTokens += (+usage.total) || 0;
+      var tcs = Array.isArray(resp.toolCalls) ? resp.toolCalls : [];
+      runAgg.toolCallCount += tcs.length;
+      if (r.round != null) {
+        modelRespCallsByRound[r.round] = tcs;
+        var rq = r.requestJson || r.request_json || {};
+        if (Array.isArray(rq.messages)) modelReqMsgsByRound[r.round] = rq.messages;
+      }
+    });
+
+    nodeRuns.forEach(function (nr, idx, arr) {
       if (nr.status === 'pending') return;
 
       var nodeType = nr.nodeType || nr.node_type || 'unknown';
@@ -6453,11 +6478,11 @@
       //  2. 模型节点（model）
       // ==========================================
       if (nodeType === 'model') {
-        // ① 流入数据（上游输入）：模型节点的真实流入 = 本次提交给 LLM 的完整消息列表
+        // 输入（上游消息上下文）：模型节点的真实流入 = 本次提交给 LLM 的完整消息列表
         //（request_json.messages，含系统提示/历史/工具结果回喂），无记录时给出占位提示。
         // 注：不再展示「上一节点输出」—— nr.output 是本节点自身产出（已在流出数据展示），
         // 挂在流入下会与「模型产出」重复且标签错位。
-        body.appendChild(makeSection('流入数据（提交消息）', function (body) {
+        body.appendChild(makeSection('输入（上游消息上下文）', function (body) {
           // 提交消息
           if (effMsgs.length) {
             body.appendChild(makeSubSection('提交消息（' + effMsgs.length + ' 条）', function (body) {
@@ -6488,6 +6513,37 @@
           } else {
             body.appendChild(el('div', 'rt-empty', '无提交消息记录（该节点未落库 request_json）'));
           }
+        }));
+
+        // 任务注入检查：首轮（round<=1）由首节点注入用户任务文本，非首轮不重复注入
+        //（任务文本已在首轮进入会话历史）。注入文本取本轮提交消息中的首条 user 消息。
+        body.appendChild(makeSection('任务注入检查', function (body) {
+          if (nr.round != null && nr.round > 1) {
+            body.appendChild(el('div', 'rt-sub sub2', '非首轮，不重复注入（任务文本已在首轮进入会话历史）'));
+            return;
+          }
+          var firstUser = null;
+          for (var ui = 0; ui < effMsgs.length; ui++) {
+            if (effMsgs[ui] && effMsgs[ui].role === 'user') { firstUser = effMsgs[ui]; break; }
+          }
+          if (firstUser && firstUser.content) {
+            body.appendChild(el('div', 'rt-sub sub2', '首轮已注入用户任务文本'));
+            var injPre = el('pre', 'rt-node-pre');
+            injPre.textContent = String(firstUser.content);
+            body.appendChild(injPre);
+          } else {
+            body.appendChild(el('div', 'rt-empty', '未找到可注入的用户任务文本'));
+          }
+        }));
+
+        // 执行节拍：调用计数（轮次）/ 节点标签（流式打标）/ 提交前落库状态。
+        // 全局累计调用计数未持久化，这里展示本轮轮次；流式 delta/reasoning 帧打标用 nodeId。
+        body.appendChild(makeSection('执行节拍', function (body) {
+          body.appendChild(makeKV('调用轮次', nr.round != null ? ('第 ' + nr.round + ' 轮模型调用') : '未知'));
+          body.appendChild(makeKV('流式标签', nr.nodeId || nr.node_id || '—'));
+          body.appendChild(makeKV('提交前落库', effMsgs.length
+            ? ('request_json 已在请求组装完成时落库（' + effMsgs.length + ' 条消息 · ' + effTools.length + ' 个工具）')
+            : '未落库（该节点缺失 request_json）'));
         }));
 
         // ② 节点配置（模型/温度/工具）
@@ -6610,6 +6666,26 @@
             body.appendChild(execWrap);
           }));
         }
+        // ⑥ 输出更新与流向：lastOutput/lastToolCalls 写回会话上下文；
+        // 有工具调用 → 工具节点（下一轮），否则 → 结束节点（直接答复）。
+        body.appendChild(makeSection('输出更新与流向', function (body) {
+          body.appendChild(makeKV('lastOutput', '已更新（' + (effContent || '').length + ' 字符）'));
+          body.appendChild(makeKV('lastToolCalls', '已更新（' + effToolCalls.length + ' 个）'));
+          body.appendChild(makeKV('流向', effToolCalls.length ? '→ 工具节点（存在工具调用请求）' : '→ 结束节点（无工具调用，直接答复）'));
+        }));
+
+        // ⑦ 错误处理：API 调用失败 / 空响应（nr.errorMsg 由 MarkError 写入）。
+        if (nr.errorMsg) {
+          body.appendChild(makeSection('错误处理', function (body) {
+            var kind = '上游 API 调用失败';
+            if (/空响应/.test(nr.errorMsg)) kind = '空响应（模型返回为空）';
+            else if (/取消|cancel/i.test(nr.errorMsg)) kind = '用户手动终止';
+            body.appendChild(makeKV('错误类型', kind));
+            var errPre = el('pre', 'rt-node-pre');
+            errPre.textContent = String(nr.errorMsg);
+            body.appendChild(errPre);
+          }));
+        }
       }
 
       // ==========================================
@@ -6725,19 +6801,46 @@
       //  5. 工具节点（tools）
       // ==========================================
       if (nodeType === 'tools') {
-        // ① 流入数据（工具调用参数）—— 仅画布引擎路径带 requestJson.toolCalls
-        var toolReqs = (nr.requestJson && nr.requestJson.toolCalls) || [];
-        if (toolReqs.length) {
-          body.appendChild(makeSection('流入数据（工具调用参数）', function (body) {
+        // 输入：同轮模型节点返回的 tool_calls（{id, function:{name, arguments}}）；
+        // 回退本节点 requestJson.toolCalls（轨迹重建路径）。无调用时为空转透传。
+        var sameRoundCalls = modelRespCallsByRound[nr.round] || [];
+        var ownReq = (nr.requestJson || nr.request_json) || {};
+        var ownReqCalls = Array.isArray(ownReq.toolCalls) ? ownReq.toolCalls : [];
+        var inCalls = sameRoundCalls.length ? sameRoundCalls : ownReqCalls;
+        // 执行结果：下一轮（round+1）模型请求中的 role=tool 消息，
+        // 按 tool_call_id 精确 join（兼容 toolCallId 写法），取不到时按工具名回退。
+        var nextMsgs = modelReqMsgsByRound[(nr.round || 0) + 1] || [];
+        var findToolResult = function (callId, callName) {
+          for (var ri = 0; ri < nextMsgs.length; ri++) {
+            var m = nextMsgs[ri];
+            if (!m || m.role !== 'tool') continue;
+            if (callId && (m.tool_call_id === callId || m.toolCallId === callId)) return m;
+          }
+          for (var rj = 0; rj < nextMsgs.length; rj++) {
+            var m2 = nextMsgs[rj];
+            if (m2 && m2.role === 'tool' && callName && m2.name === callName) return m2;
+          }
+          return null;
+        };
+        var normInCall = function (tc) {
+          if (typeof tc === 'string') return { id: '', name: tc, args: '' };
+          var fn = (tc && tc.function) || {};
+          var args = fn.arguments != null ? fn.arguments : ((tc && tc.arguments) || '');
+          return { id: (tc && (tc.id || tc.callId)) || '', name: fn.name || (tc && tc.name) || 'unknown', args: args };
+        };
+        if (inCalls.length) {
+          body.appendChild(makeSection('输入（模型返回的 tool_calls · ' + inCalls.length + ' 个）', function (body) {
             var tcWrap = el('div', 'rt-tool-calls');
-            toolReqs.forEach(function (tc, i) {
+            inCalls.forEach(function (rawTc, i) {
+              var tc = normInCall(rawTc);
               var tcRow = el('div', 'rt-tool-call');
               tcRow.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
-              tcRow.appendChild(el('span', 'rt-tool-name', tc.name || 'unknown'));
-              if (tc.arguments) {
+              tcRow.appendChild(el('span', 'rt-tool-name', tc.name));
+              if (tc.id) tcRow.appendChild(el('span', 'mmeta', tc.id));
+              if (tc.args) {
                 var paramsDetail = el('div', 'rt-tool-detail');
                 var paramsPre = el('pre', 'rt-tool-params');
-                paramsPre.textContent = typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments, null, 2);
+                paramsPre.textContent = typeof tc.args === 'string' ? tc.args : JSON.stringify(tc.args, null, 2);
                 paramsDetail.appendChild(paramsPre);
                 tcRow.appendChild(paramsDetail);
                 tcRow.style.cursor = 'pointer';
@@ -6747,20 +6850,54 @@
             });
             body.appendChild(tcWrap);
           }));
+        } else {
+          body.appendChild(makeSection('输入（模型返回的 tool_calls）', function (body) {
+            body.appendChild(el('div', 'rt-empty', '本轮无工具调用请求（空转透传上游输出）'));
+          }));
         }
 
-        // ② 流出数据（执行结果）—— 内置 loop 重建路径的产出（执行结果）挂这里；
-        //    画布引擎路径再补 responseJson.toolResults。两层都归属到当前「执行节点」之下。
+        // 逐个执行与结果：逐调用展示执行结果（role=tool 回灌内容），
+        // 兼容轨迹重建路径的结构化 toolResults（含成功态）。
         var toolResults = (nr.responseJson && nr.responseJson.toolResults) || [];
-        if (nr.output || toolResults.length) {
-          body.appendChild(makeSection('流出数据（执行结果）', function (body) {
-            // 执行结果（原始数据）—— 轨迹重建路径此处为工具实际产出
-            if (nr.output) {
-              var pre = el('pre', 'rt-node-pre');
-              pre.textContent = formatRawText(nr.output);
-              body.appendChild(pre);
+        var fedCount = 0;
+        for (var fi = 0; fi < inCalls.length; fi++) {
+          var fc = normInCall(inCalls[fi]);
+          if (findToolResult(fc.id, fc.name)) fedCount++;
+        }
+        if (inCalls.length || nr.output || toolResults.length) {
+          body.appendChild(makeSection('逐个执行与结果', function (body) {
+            // 画布引擎路径：按调用 join 结果
+            if (inCalls.length) {
+              var tcWrap2 = el('div', 'rt-tool-calls');
+              inCalls.forEach(function (rawTc, i) {
+                var tc = normInCall(rawTc);
+                var res = findToolResult(tc.id, tc.name);
+                var tcRow = el('div', 'rt-tool-call');
+                tcRow.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
+                tcRow.appendChild(el('span', 'rt-tool-name', tc.name));
+                tcRow.appendChild(el('span', 'rt-status-badge ' + (res ? 'success' : 'pending'), res ? '✓ 已回灌' : '… 待回灌'));
+                if (res && res.content != null) {
+                  var resultDetail = el('div', 'rt-tool-detail');
+                  var resultPre = el('pre', 'rt-tool-params');
+                  resultPre.textContent = '【role=tool' + (res.tool_call_id || res.toolCallId ? ' · ' + (res.tool_call_id || res.toolCallId) : '') + '】\n' + String(res.content);
+                  resultDetail.appendChild(resultPre);
+                  tcRow.appendChild(resultDetail);
+                  tcRow.style.cursor = 'pointer';
+                  tcRow.addEventListener('click', function () { resultDetail.classList.toggle('active'); });
+                }
+                tcWrap2.appendChild(tcRow);
+              });
+              body.appendChild(tcWrap2);
             }
-            // 画布引擎路径的结构化结果清单
+            // 执行结果原文（本节点输出透传）
+            if (nr.output) {
+              body.appendChild(makeSubSection('节点输出原文', function (body) {
+                var pre = el('pre', 'rt-node-pre');
+                pre.textContent = formatRawText(nr.output);
+                body.appendChild(pre);
+              }));
+            }
+            // 轨迹重建路径的结构化结果清单（含成功态）
             if (toolResults.length) {
               var trWrap = el('div', 'rt-tool-results');
               toolResults.forEach(function (tr, i) {
@@ -6771,18 +6908,50 @@
                 statusBadge.textContent = tr.success ? '✓ 成功' : '✗ 失败';
                 trRow.appendChild(statusBadge);
                 if (tr.result || tr.error) {
-                  var resultDetail = el('div', 'rt-tool-detail');
-                  var resultPre = el('pre', 'rt-tool-params');
-                  resultPre.textContent = tr.error ? ('错误：' + tr.error) : (typeof tr.result === 'string' ? tr.result : JSON.stringify(tr.result, null, 2));
-                  resultDetail.appendChild(resultPre);
-                  trRow.appendChild(resultDetail);
+                  var resultDetail2 = el('div', 'rt-tool-detail');
+                  var resultPre2 = el('pre', 'rt-tool-params');
+                  resultPre2.textContent = tr.error ? ('错误：' + tr.error) : (typeof tr.result === 'string' ? tr.result : JSON.stringify(tr.result, null, 2));
+                  resultDetail2.appendChild(resultPre2);
+                  trRow.appendChild(resultDetail2);
                   trRow.style.cursor = 'pointer';
-                  trRow.addEventListener('click', function () { resultDetail.classList.toggle('active'); });
+                  trRow.addEventListener('click', function () { resultDetail2.classList.toggle('active'); });
                 }
                 trWrap.appendChild(trRow);
               });
               body.appendChild(trWrap);
             }
+          }));
+        }
+
+        // 结果格式化与历史回灌：工具结果已格式化为 role=tool 消息追加到会话历史，供下一轮模型调用。
+        body.appendChild(makeSection('结果格式化与历史回灌', function (body) {
+          body.appendChild(makeKV('回灌消息', fedCount + ' / ' + inCalls.length + ' 条 role=tool 消息已追加到会话历史'));
+          body.appendChild(el('div', 'rt-sub sub2', '供下一轮模型调用使用'));
+        }));
+
+        // 输出流向与终止：有下一轮模型请求 → 回到模型节点；aborted → 护栏停止/用户终止。
+        body.appendChild(makeSection('输出流向', function (body) {
+          if (nr.status === 'aborted') {
+            body.appendChild(makeKV('流向', '循环中止（工具护栏停止 / 用户终止，属正常终止）'));
+          } else if (modelReqMsgsByRound[(nr.round || 0) + 1]) {
+            body.appendChild(makeKV('流向', '→ 模型节点（第 ' + ((nr.round || 0) + 1) + ' 轮）'));
+          } else {
+            body.appendChild(makeKV('流向', '→ 模型节点（等待下一轮模型调用）'));
+          }
+        }));
+
+        // 错误处理：工具不存在 / 参数解析失败 / 执行超时（由 errorMsg 携带）；aborted 属正常终止。
+        if (nr.errorMsg) {
+          body.appendChild(makeSection(nr.status === 'aborted' ? '终止说明' : '错误处理', function (body) {
+            var kind = '工具执行失败';
+            if (/未知工具/.test(nr.errorMsg)) kind = '工具不存在（已回错误消息给模型）';
+            else if (/参数/.test(nr.errorMsg)) kind = '参数解析失败（已回参数错误给模型）';
+            else if (/超时|timeout/i.test(nr.errorMsg)) kind = '执行超时（已回超时错误给模型）';
+            else if (nr.status === 'aborted') kind = '护栏停止 / 用户终止（正常终止，非错误）';
+            body.appendChild(makeKV('类型', kind));
+            var errPre2 = el('pre', 'rt-node-pre');
+            errPre2.textContent = String(nr.errorMsg);
+            body.appendChild(errPre2);
           }));
         }
       }
@@ -6791,13 +6960,57 @@
       //  6. 结束节点（end）
       // ==========================================
       if (nodeType === 'end') {
-        // 流出数据：最终输出
-        body.appendChild(makeSection('流出数据（最终输出）', function (body) {
-          if (nr.output) {
-            var pre = el('pre', 'rt-node-pre');
-            pre.textContent = formatRawText(nr.output);
-            body.appendChild(pre);
+        // 输入：上游节点输出（按执行顺序取前一个节点实例的产出）。
+        var prevNr = (arr && idx > 0) ? arr[idx - 1] : null;
+        body.appendChild(makeSection('输入（上游节点输出）', function (body) {
+          if (prevNr && prevNr.output) {
+            body.appendChild(el('div', 'rt-sub sub2', '来自：' + (prevNr.name || nodeTypeLabel(prevNr.nodeType || prevNr.node_type || ''))));
+            var inPre = el('pre', 'rt-node-pre');
+            inPre.textContent = formatRawText(prevNr.output);
+            body.appendChild(inPre);
+          } else {
+            body.appendChild(el('div', 'rt-empty', '无上游输出记录'));
           }
+        }));
+
+        // 结果汇总：最终输出文本 + 运行轮次统计 + 总 token 用量 + 工具调用次数（同次运行聚合）。
+        body.appendChild(makeSection('结果汇总', function (body) {
+          if (nr.output) {
+            body.appendChild(makeSubSection('最终输出文本', function (body) {
+              var outPre = el('pre', 'rt-node-pre');
+              outPre.textContent = formatRawText(nr.output);
+              body.appendChild(outPre);
+            }));
+          }
+          body.appendChild(makeKV('运行轮次统计', '共 ' + runAgg.maxRound + ' 轮 · ' + runAgg.nodeCount + ' 个节点实例'));
+          body.appendChild(makeKV('总 Token 用量', runAgg.totalTokens || 0));
+          body.appendChild(makeKV('工具调用次数', runAgg.toolCallCount || 0));
+        }));
+
+        // 状态持久化：node_run 行已标记 status=done。
+        body.appendChild(makeSection('状态持久化', function (body) {
+          body.appendChild(makeKV('node_run', (nr.id || '—')));
+          body.appendChild(makeKV('status', nr.status === 'done' ? 'done（将会话标记为结束）' : (nr.status || '—')));
+          body.appendChild(makeKV('落库时间', nr.endedAt ? fmtTime(nr.endedAt) : '—'));
+        }));
+
+        // 资源释放：会话关闭、临时资源释放（后端 Close 路径）。
+        body.appendChild(makeSection('资源释放', function (body) {
+          body.appendChild(el('div', 'rt-sub sub2', '会话已关闭，临时资源已释放，最终结果已给用户'));
+        }));
+
+        // 触发场景推断：按本次运行此前节点状态区分正常路由结束 / 手动终止或护栏停止后收尾。
+        // 三种触发场景：分支路由到 end / 达到最大迭代次数强制结束 / 用户手动终止。
+        body.appendChild(makeSection('触发场景', function (body) {
+          var sawError = false, sawAbort = false;
+          for (var ti = 0; ti < idx; ti++) {
+            var pn = arr ? arr[ti] : null;
+            if (!pn) continue;
+            if (pn.status === 'error') sawError = true;
+            if (pn.status === 'aborted' || pn.status === 'stopped') sawAbort = true;
+          }
+          body.appendChild(makeKV('推断', sawError ? '异常收尾（存在失败节点）'
+            : (sawAbort ? '用户手动终止 / 护栏停止后收尾' : '分支路由到 end，正常结束')));
         }));
       }
 

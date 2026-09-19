@@ -5863,6 +5863,10 @@ input[type="number"] { -moz-appearance: textfield; }
   background: #f8d7da;
   color: #721c24;
 }
+.rt-status-badge.pending {
+  background: rgba(128, 128, 128, .15);
+  color: #888;
+}
 
 /* 工具详情展开 */
 .rt-tool-detail {
