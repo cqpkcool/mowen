@@ -23,8 +23,13 @@ type WorkerQueryHandler struct {
 	owner *WorkerHandler
 }
 
-// artifactRe 从 tool 结果中提取「已创建/已覆盖写入/已修改 <rel>」的产物相对路径（高频复用，提升为包级常量）。
+// artifactRe 从 tool 结果中提取产物文件相对路径（高频复用，提升为包级常量）。
+// 覆盖两种回执格式：write_file 的「已创建/已覆盖写入 <rel>」和 search_replace 的「已修改 <rel>」。
 var artifactRe = regexp.MustCompile(`(?:已创建|已覆盖写入|已修改)\s+([^，。\n]+)`)
+
+// artifactBracketRe 提取 create_files/create_dirs 回执「[新建/覆盖] 文件: <rel> —— …」中的路径。
+// 「跳过/失败」与目录行不计入产物。
+var artifactBracketRe = regexp.MustCompile(`\[(?:新建|覆盖)\] 文件:\s*([^\s—\n]+)`)
 
 func NewWorkerQueryHandler(owner *WorkerHandler) *WorkerQueryHandler {
 	return &WorkerQueryHandler{owner: owner}
@@ -220,7 +225,17 @@ func (h *WorkerQueryHandler) taskArtifacts(c *services.Ctx) error {
 		c.Fail(404, common.CodeNotFound, "任务不存在")
 		return nil
 	}
-	artifacts := parseTaskArtifactsFromLog(h.owner.conversations, sid, taskId)
+	// 产物按任务链聚合：子任务（评审修订）产出的文件同样归属本次任务视图，
+	// 与逐轮明细的 root_task_id 链过滤口径一致。
+	chain := []string{taskId}
+	if root := h.owner.tasks.RootTaskID(taskId); root != "" {
+		if c := h.owner.tasks.ListChain(root); len(c) > 0 {
+			chain = c
+		} else if c := h.owner.tasks.ChainFromRoot(taskId); len(c) > 0 {
+			chain = c
+		}
+	}
+	artifacts := parseTaskArtifactsFromLog(h.owner.conversations, sid, chain)
 	arr := jsonx.NewArray()
 	for _, f := range artifacts {
 		arr.Add(f)
@@ -234,14 +249,14 @@ func (h *WorkerQueryHandler) taskArtifacts(c *services.Ctx) error {
 }
 
 // parseTaskArtifactsFromLog 从 chat_log 的 tool 结果中提取产物文件相对路径（共享工具函数）。
-// 正则匹配 write_file 返回的「已创建/已覆盖写入 <rel>」和 search_replace 的「已修改 <rel>」。
-func parseTaskArtifactsFromLog(convDao daosvc.IConversationDao, sessionID, taskID string) []string {
+// taskIDs 为任务链（根任务 + 子任务），覆盖整链的工具产出；单任务调用传单个 id 即可。
+func parseTaskArtifactsFromLog(convDao daosvc.IConversationDao, sessionID string, taskIDs []string) []string {
 	seen := make(map[string]bool)
 	out := make([]string, 0)
-	if convDao == nil || sessionID == "" || taskID == "" {
+	if convDao == nil || sessionID == "" || len(taskIDs) == 0 {
 		return out
 	}
-	rows, err := convDao.ListChatLogByTask(sessionID, taskID)
+	rows, err := convDao.ListChatLogByTasks(sessionID, taskIDs)
 	if err != nil {
 		return out
 	}
@@ -250,15 +265,27 @@ func parseTaskArtifactsFromLog(convDao daosvc.IConversationDao, sessionID, taskI
 			continue
 		}
 		for _, fm := range artifactRe.FindAllStringSubmatch(m.Content, -1) {
-			rel := strings.TrimSpace(fm[1])
-			if rel == "" || seen[rel] {
-				continue
+			if addArtifactPath(seen, fm[1]) {
+				out = append(out, strings.TrimSpace(fm[1]))
 			}
-			seen[rel] = true
-			out = append(out, rel)
+		}
+		for _, fm := range artifactBracketRe.FindAllStringSubmatch(m.Content, -1) {
+			if addArtifactPath(seen, fm[1]) {
+				out = append(out, strings.TrimSpace(fm[1]))
+			}
 		}
 	}
 	return out
+}
+
+// addArtifactPath 去重记账：有效且未见过返回 true（调用方负责 append 修剪后的值）。
+func addArtifactPath(seen map[string]bool, raw string) bool {
+	rel := strings.TrimSpace(raw)
+	if rel == "" || seen[rel] {
+		return false
+	}
+	seen[rel] = true
+	return true
 }
 
 func (h *WorkerQueryHandler) history(c *services.Ctx) error {

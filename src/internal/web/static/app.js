@@ -5937,10 +5937,16 @@
         var list = el('ul', 'art-file-list');
         files.forEach(function (f) {
           var item = el('li', 'art-file-item');
-          var icon = el('span', 'art-file-icon', '\uD83D\uDCC4'); // 📄
+          var icon = el('span', 'art-file-icon', '📄'); // 📄
           var name = el('span', 'art-file-name', f);
           item.appendChild(icon);
           item.appendChild(name);
+          // 产物直达：点击经文件弹窗打开（html 可渲染预览）。
+          item.title = '点击打开：' + f;
+          item.style.cursor = 'pointer';
+          (function (path) {
+            item.addEventListener('click', function () { openFile(path); });
+          })(f);
           list.appendChild(item);
         });
         var header = el('div', 'art-header');
@@ -6469,38 +6475,6 @@
       head.appendChild(idxBadge);
       head.appendChild(title);
       head.appendChild(meta);
-
-      // 行头文件产物项：含文件路径挂 📁 产物 chip（IO 摘要已精简掉，行头只留 chip）。
-      (function () {
-        var files = [];
-        var pushCallFiles = function (arr) {
-          (arr || []).forEach(function (t) {
-            var a = (t && t.function && t.function.arguments != null) ? t.function.arguments : ((t && t.arguments) || '');
-            extractFilePaths(a, '').forEach(function (p) { if (files.indexOf(p) < 0) files.push(p); });
-          });
-        };
-        if (nodeType === 'model') {
-          pushCallFiles(effToolCalls);
-        } else if (nodeType === 'tools') {
-          var tRaw = modelRespCallsByRound[nr.round] || [];
-          var tOwn = ((nr.requestJson || nr.request_json) || {}).toolCalls;
-          pushCallFiles(tRaw.length ? tRaw : (Array.isArray(tOwn) ? tOwn : []));
-        }
-        if (files.length) {
-          var label = files.length > 1 ? ('📁 ' + files.length + '个文件') : ('📁 ' + files[0].split(/[\\/]/).pop());
-          var chip = el('span', 'rt-file-chip', label);
-          // 单个文件：点击直接经文件弹窗打开；多个：点击展开本节点到文件入口行。
-          chip.title = files.length > 1
-            ? ('文件产物（共' + files.length + '个），点击展开节点查看打开入口')
-            : ('文件产物，点击直接打开：' + files[0]);
-          chip.addEventListener('click', function (e) {
-            e.stopPropagation();
-            if (files.length === 1) { openFile(files[0]); return; }
-            if (body.style.display === 'none') head.click();
-          });
-          meta.appendChild(chip);
-        }
-      })();
 
       // 内容区
       var body = el('div', 'rt-node-tree-body');
