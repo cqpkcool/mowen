@@ -6938,11 +6938,18 @@
                 tcRow.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
                 tcRow.appendChild(el('span', 'rt-tool-name', tc.name));
                 var badgeCls = 'pending', badgeTxt = '… 待回灌';
+                // 占位结果（normalize.go 系统补齐）：该调用从未执行——分支未路由到工具节点，
+                // 文件不会被创建。必须先判，否则会误显示 ✓ 成功。
+                var missingStub = res && resText.indexOf('工具结果缺失') >= 0;
                 if (res) {
-                  if (toolFailRe.test(resText)) { badgeCls = 'fail'; badgeTxt = '✗ 失败'; }
+                  if (missingStub) { badgeCls = 'pending'; badgeTxt = '⚠ 未执行'; }
+                  else if (toolFailRe.test(resText)) { badgeCls = 'fail'; badgeTxt = '✗ 失败'; }
                   else { badgeCls = 'success'; badgeTxt = '✓ 成功'; }
                 }
                 tcRow.appendChild(el('span', 'rt-status-badge ' + badgeCls, badgeTxt));
+                if (missingStub) {
+                  tcRow.appendChild(el('div', 'rt-sub sub2', '该调用未被执行（分支未路由到工具节点），对应文件未创建'));
+                }
                 // 涉及文件：调用参数 + 结果文本中提取路径，点击经文件弹窗打开（html 可渲染预览）。
                 appendTraceFileRow(tcRow, extractFilePaths(tc.args, resText));
                 if (res && res.content != null) {
