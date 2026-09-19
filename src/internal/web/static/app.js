@@ -6366,11 +6366,9 @@
     var runAgg = { maxRound: 0, nodeCount: 0, totalTokens: 0, toolCallCount: 0 };
     var modelReqMsgsByRound = {};
     var modelRespCallsByRound = {};
-    var nameByNodeId = {};
     nodeRuns.forEach(function (r) {
       if (!r || r.status === 'pending') return;
       runAgg.nodeCount++;
-      if (r.nodeId && r.name) nameByNodeId[r.nodeId] = r.name;
       if (r.round > runAgg.maxRound) runAgg.maxRound = r.round;
       if ((r.nodeType || r.node_type) !== 'model') return;
       var resp = r.responseJson || r.response_json || {};
@@ -6472,10 +6470,9 @@
       head.appendChild(title);
       head.appendChild(meta);
 
-      // 行头输入输出摘要 + 文件产物项：输入→输出一句话；含文件路径挂 📁 产物 chip。
-      // chip 随整行点击展开（冒泡到 head 切换），仅作视觉提示与计数。
+      // 行头文件产物项：含文件路径挂 📁 产物 chip（IO 摘要已精简掉，行头只留 chip）。
       (function () {
-        var ioTxt = '', files = [];
+        var files = [];
         var pushCallFiles = function (arr) {
           (arr || []).forEach(function (t) {
             var a = (t && t.function && t.function.arguments != null) ? t.function.arguments : ((t && t.arguments) || '');
@@ -6483,34 +6480,12 @@
           });
         };
         if (nodeType === 'model') {
-          var op = [];
-          if (effContent) op.push('文本');
-          if (effReasoning) op.push('推理');
-          if (effToolCalls.length) op.push(effToolCalls.length + '调用');
-          ioTxt = '入' + effMsgs.length + '条消息 · 出' + (op.join('+') || '—');
           pushCallFiles(effToolCalls);
         } else if (nodeType === 'tools') {
           var tRaw = modelRespCallsByRound[nr.round] || [];
           var tOwn = ((nr.requestJson || nr.request_json) || {}).toolCalls;
-          var tArr = tRaw.length ? tRaw : (Array.isArray(tOwn) ? tOwn : []);
-          var nm = modelReqMsgsByRound[(nr.round || 0) + 1] || [];
-          var hit = 0;
-          for (var hi = 0; hi < nm.length; hi++) { if (nm[hi] && nm[hi].role === 'tool') hit++; }
-          ioTxt = tArr.length ? ('入' + tArr.length + '调用 · 出' + hit + '结果') : (nr.output ? '透传上游输出' : '—');
-          pushCallFiles(tArr);
-        } else if (nodeType === 'branch') {
-          var bj = nr.responseJson || nr.response_json || {};
-          var tgt = bj.nextNode || '';
-          ioTxt = '入透传 · 出→ ' + (tgt ? (nameByNodeId[tgt] || tgt) : '—');
-        } else if (nodeType === 'judge' || nodeType === 'validate') {
-          var jj = nr.judge || {};
-          ioTxt = '入判断 · 出' + (jj.pass ? '✓ 通过' : '✗ 未通过') + (jj.score != null ? ' ' + jj.score + '分' : '');
-        } else if (nodeType === 'start') {
-          ioTxt = '会话初始化';
-        } else if (nodeType === 'end') {
-          ioTxt = '出最终输出' + (nr.output ? ('' + String(nr.output).length + '字符') : '');
+          pushCallFiles(tRaw.length ? tRaw : (Array.isArray(tOwn) ? tOwn : []));
         }
-        if (ioTxt) meta.appendChild(el('span', 'rt-node-io', ioTxt));
         if (files.length) {
           var label = files.length > 1 ? ('📁 ' + files.length + '个文件') : ('📁 ' + files[0].split(/[\\/]/).pop());
           var chip = el('span', 'rt-file-chip', label);

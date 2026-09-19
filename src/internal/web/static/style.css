@@ -5599,8 +5599,7 @@ input[type="number"] { -moz-appearance: textfield; }
 .rt-node-round { color: var(--text-dim); }
 .rt-node-duration { color: var(--text-dim); font-family: monospace; }
 .rt-node-type { color: var(--text-dim); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; font-size: 11px; line-height: 16px; }
-/* 行头输入输出摘要 + 文件产物 chip（随整行点击展开，仅视觉提示） */
-.rt-node-io { color: var(--text-dim); font-size: 11px; }
+/* 行头文件产物 chip（点击行为见 app.js：单个直开文件，多个展开节点） */
 .rt-file-chip { color: #7db8ff; border: 1px solid rgba(125,184,255,.4); border-radius: 4px; padding: 0 5px; font-size: 11px; line-height: 16px; cursor: pointer; }
 .rt-file-chip:hover { background: rgba(125,184,255,.12); }
 .rt-node-idx {
