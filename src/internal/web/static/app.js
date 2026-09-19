@@ -6754,40 +6754,6 @@
                   var tcRow = el('div', 'rt-tool-call');
                   tcRow.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
                   tcRow.appendChild(el('span', 'rt-tool-name', tc.name || 'unknown'));
-                  // 测试执行：按原参数重跑该工具调用（结果仅展示，不写入历史、不触发后续 loop）。
-                  // 用于分支未路由到工具节点等「请求了但没执行」的场景手动补执行。
-                  var runBtn = el('button', 'rt-cfg-btn', '▶ 测试执行');
-                  runBtn.title = '按原参数重新执行该工具（结果仅展示，不写入历史）';
-                  runBtn.addEventListener('click', function (e) {
-                    e.stopPropagation();
-                    if (!tc.name || tc.name === 'unknown') { toast('工具名未知，无法执行', 'warn'); return; }
-                    if (!S.worker) { toast('请先选择 worker', 'warn'); return; }
-                    var args = tc.arguments;
-                    if (typeof args === 'string') {
-                      try { args = args ? JSON.parse(args) : {}; } catch (ex) { toast('工具参数不是合法 JSON，无法执行', 'warn'); return; }
-                    }
-                    if (!args || typeof args !== 'object') args = {};
-                    runBtn.disabled = true;
-                    runBtn.textContent = '执行中…';
-                    var resetBtn = function () { runBtn.disabled = false; runBtn.textContent = '▶ 测试执行'; };
-                    api('POST', '/api/tools/execute', { name: tc.name, args: args, workerId: S.worker.id })
-                      .then(function (r) {
-                        resetBtn();
-                        var prev = tcRow.querySelector('.rt-tool-result');
-                        if (prev) prev.remove();
-                        var box = el('div', 'rt-tool-result');
-                        box.appendChild(el('span', 'rt-status-badge ' + (r && r.ok ? 'success' : 'fail'),
-                          (r && r.ok ? '✓ 成功' : '✗ 失败') + (r && r.durationMs != null ? ' · ' + r.durationMs + 'ms' : '')));
-                        var resPre = el('pre', 'rt-tool-params');
-                        resPre.textContent = (r && r.result) || '(空输出)';
-                        box.appendChild(resPre);
-                        tcRow.appendChild(box);
-                      })
-                      .catch(function (err) { resetBtn(); fail(err); });
-                  });
-                  tcRow.appendChild(runBtn);
-                  // 涉及文件：与工具节点执行行同一套提取+打开逻辑（此处只有请求参数，无结果文本）。
-                  appendTraceFileRow(tcRow, extractFilePaths(tc.arguments, ''));
                   if (tc.arguments) {
                     var paramsDetail = el('div', 'rt-tool-detail');
                     var paramsPre = el('pre', 'rt-tool-params');
