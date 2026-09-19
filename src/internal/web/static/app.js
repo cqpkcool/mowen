@@ -4331,8 +4331,7 @@
     }
     finishLive(data);
     loadSessionTasks().catch(function () {}); // 任务完成（含 done/stopped/cancelled）后刷新会话任务列表
-    // 最终刷新逐轮追踪：所有轮次数据已落库，立即更新右侧面板（不等延迟定时器）
-    if (_rtSessionId()) { loadRoundTraces(S._rtSessionId, S._rtTraceId, S._rtTaskId); }
+    // 逐轮明细 modal 不自动刷新（会冲掉用户手动折叠态），由标题栏 ⟳ 按钮手动刷新。
   }
 
   function onEventFrame(data) {
@@ -4340,10 +4339,9 @@
     if (ev === 'tool_start') { toolStart(data); return; }
     if (ev === 'tool_end') { toolEnd(data); return; }
     // 执行轨迹（Reflection Graph Trace）：节点进入/结束 + 条件分支命中。
-    // 画布引擎只写 agentloop_node_runs、不发 round/round_ready，逐轮明细 modal 靠这里续刷
-    // （scheduleRtRefresh 自带 1s 防抖 + modal 未打开时静默跳过；节点结束事件在落库后下发，时序安全）。
-    if (ev === 'node_run') { if (window.Trace) Trace.onNodeRun(data); scheduleRtRefresh(); return; }
-    if (ev === 'edge_taken') { if (window.Trace) Trace.onEdgeTaken(data); scheduleRtRefresh(); return; }
+    // 逐轮明细 modal 不自动刷新，轨迹事件只驱动左侧执行轨迹。
+    if (ev === 'node_run') { if (window.Trace) Trace.onNodeRun(data); return; }
+    if (ev === 'edge_taken') { if (window.Trace) Trace.onEdgeTaken(data); return; }
     if (ev === 'round') { roundSep(data); return; }
     if (ev === 'error') { appendError(data.message || data.text || '对话出错'); return; }
     if (ev === 'notice') { appendNotice(data, data.text || '', data.detail || ''); return; }
@@ -4361,11 +4359,8 @@
     if (ev === 'user_msg') { onUserMsgFrame(data); return; }
     // tool_delta 等暂不渲染
     //    // trace_ready 事件不再发出（一级调用追踪面板已删除）。
-    // round_ready：每轮 round_trace 已落库，若逐轮追踪 modal 打开则一并刷新。
-    if (ev === 'round_ready') {
-      if (_rtSessionId()) loadRoundTraces(S._rtSessionId, S._rtTraceId, S._rtTaskId);
-      return;
-    }
+    // round_ready：逐轮明细 modal 改为纯手动刷新，这里只消费事件不拉取。
+    if (ev === 'round_ready') { return; }
     // 评审阶段级可见（P0-1）：review_start 渲染「正在审查」气泡，review_done/review_error 把它原地
     // 更新为结束态。评审过程（评审员思考 / 工具调用）一律不下发、不渲染；审查结论也不写
     // 「通过 / 未通过」判定——有改进意见时，意见本身会作为评审员消息出现在下方。
@@ -4674,24 +4669,80 @@
     ChatScroll.scroll();
   }
 
-  // Round trace 自动刷新：节流定时器句柄
-  var _rtRefreshTimer = null;
-  var _RT_REFRESH_DELAY = 1000; // round 事件后延迟 1s 刷新（等后端 recordRoundTrace 落库）
-
-
   // 判断 trace modal 是否处于打开状态且有查询条件
   function _rtSessionId() {
     return $('#traceModal') && $('#traceModal').classList.contains('active') ? (S._rtSessionId || '') : '';
   }
 
-  // round 事件后延迟刷新逐轮追踪面板（等后端 recordRoundTrace 落库）。
-  // 防抖：连续 round 帧只保留最后一次；modal 未打开时静默跳过。
-  function scheduleRtRefresh() {
-    if (_rtRefreshTimer) { clearTimeout(_rtRefreshTimer); _rtRefreshTimer = null; }
-    _rtRefreshTimer = setTimeout(function () {
-      _rtRefreshTimer = null;
-      if (_rtSessionId()) { loadRoundTraces(S._rtSessionId, S._rtTraceId, S._rtTaskId); }
-    }, _RT_REFRESH_DELAY);
+  // 手动刷新逐轮明细：先记录当前折叠态，拉取后原样恢复（刷新不再冲掉手动折叠）。
+  function manualTraceRefresh() {
+    if (!_rtSessionId()) return;
+    S._rtOpenState = collectRtOpenState();
+    loadRoundTraces(S._rtSessionId, S._rtTraceId, S._rtTaskId);
+  }
+
+  // 收集当前弹窗的展开态：顶层节点（data-nrid）+ 各级 section（节点 key + 标题）。
+  function collectRtOpenState() {
+    var open = { nodes: {}, secs: {} };
+    var list = document.querySelectorAll('#roundTraceList .rt-node-tree-node');
+    for (var i = 0; i < list.length; i++) {
+      var n = list[i];
+      var key = n.getAttribute('data-nrid');
+      if (!key) continue;
+      var b = n.querySelector('.rt-node-tree-body');
+      var nodeOpen = b && b.style.display !== 'none';
+      if (nodeOpen) open.nodes[key] = true;
+      var secs = n.querySelectorAll('.rt-node-section');
+      for (var si = 0; si < secs.length; si++) {
+        var st = secs[si].querySelector('.rt-node-section-title');
+        var sbody = secs[si].querySelector('.rt-node-section-body');
+        if (st && sbody && sbody.style.display !== 'none') open.secs[key + '|' + st.textContent] = true;
+        var subs = secs[si].querySelectorAll('.rt-node-subsection');
+        for (var ui = 0; ui < subs.length; ui++) {
+          var ut = subs[ui].querySelector('.rt-node-subsection-title');
+          var ubody = subs[ui].querySelector('.rt-node-subsection-body');
+          if (ut && ubody && ubody.style.display !== 'none' && st) {
+            open.secs[key + '|' + st.textContent + '|' + ut.textContent] = true;
+          }
+        }
+      }
+    }
+    return open;
+  }
+
+  // 恢复折叠态（manualTraceRefresh 拉取后调用；无记录时走默认首节点展开）。
+  function restoreRtOpenState(open) {
+    if (!open) return false;
+    var list = document.querySelectorAll('#roundTraceList .rt-node-tree-node');
+    for (var i = 0; i < list.length; i++) {
+      var n = list[i];
+      var key = n.getAttribute('data-nrid');
+      if (!key) continue;
+      var b = n.querySelector('.rt-node-tree-body');
+      var arrow = n.querySelector('.rt-node-tree-arrow');
+      var show = !!open.nodes[key];
+      if (b) b.style.display = show ? '' : 'none';
+      if (arrow) arrow.textContent = show ? '▼' : '▶';
+      var secs = n.querySelectorAll('.rt-node-section');
+      for (var si = 0; si < secs.length; si++) {
+        var st = secs[si].querySelector('.rt-node-section-title');
+        var sbody = secs[si].querySelector('.rt-node-section-body');
+        var sarrow = secs[si].querySelector('.rt-node-section-arrow');
+        var sshow = !!(st && open.secs[key + '|' + st.textContent]);
+        if (sbody) sbody.style.display = sshow ? 'block' : 'none';
+        if (sarrow) sarrow.textContent = sshow ? '▼' : '▶';
+        var subs = secs[si].querySelectorAll('.rt-node-subsection');
+        for (var ui = 0; ui < subs.length; ui++) {
+          var ut = subs[ui].querySelector('.rt-node-subsection-title');
+          var ubody = subs[ui].querySelector('.rt-node-subsection-body');
+          var uarrow = subs[ui].querySelector('.rt-node-subsection-arrow');
+          var ushow = !!(ut && st && open.secs[key + '|' + st.textContent + '|' + ut.textContent]);
+          if (ubody) ubody.style.display = ushow ? 'block' : 'none';
+          if (uarrow) uarrow.textContent = ushow ? '▼' : '▶';
+        }
+      }
+    }
+    return true;
   }
 
   // 打开「逐轮明细」modal。
@@ -4740,7 +4791,7 @@
     if (liveEl) body.insertBefore(sep, liveEl);
     else body.appendChild(sep);
     ChatScroll.scroll();  // 轮次分隔：智能滚动
-    scheduleRtRefresh();   // 自动刷新右侧逐轮追踪面板
+    // 逐轮明细 modal 不自动刷新（手动 ⟳ 按钮负责）。
   }
 
   // openRoundMessage：轮次边界处立即创建本轮助手 live 消息，并把 Trace 缓冲的本轮 node_run
@@ -5280,9 +5331,11 @@
       S._rtSessionId = '';
       S._rtTraceId = '';
       S._rtTaskId = '';
-      if (_rtRefreshTimer) { clearTimeout(_rtRefreshTimer); _rtRefreshTimer = null; }
+      S._rtOpenState = null;
     }
     $('#traceClose').addEventListener('click', function () { closeTraceModal(); });
+    var rtBtn = $('#traceRefresh');
+    if (rtBtn) rtBtn.addEventListener('click', function () { manualTraceRefresh(); });
     $('#traceModal').addEventListener('click', function (e) {
       if (e.target.id === 'traceModal') closeTraceModal();
     });
@@ -6279,6 +6332,9 @@
     var rtList = roundTraces.slice();
     var modelRtIdx = 0;
     var treeRoot = el('div', 'rt-node-tree-root');
+    // 手动刷新携带的折叠态（manualTraceRefresh 收集）；初次打开为 null，走默认首节点展开。
+    var rtOpen = S._rtOpenState || null;
+    S._rtOpenState = null;
 
     // 运行级汇总（供结束节点「结果汇总」与工具节点结果 join 用，一次遍历算完）：
     // maxRound 全运行最大轮次；totalTokens 各模型节点 usage.total 累加；
@@ -6371,6 +6427,7 @@
 
       // 构建一级节点
       var nodeWrap = el('div', 'rt-node-tree-node');
+      nodeWrap.setAttribute('data-nrid', nr.id || ('idx' + idx));
 
       // 标题行
       var head = el('div', 'rt-node-tree-head');
@@ -6828,6 +6885,36 @@
           var args = fn.arguments != null ? fn.arguments : ((tc && tc.arguments) || '');
           return { id: (tc && (tc.id || tc.callId)) || '', name: fn.name || (tc && tc.name) || 'unknown', args: args };
         };
+        // 结果文本是否命中失败标记（role=tool 消息不带成功位，只能按文案启发式判定）。
+        var toolFailRe = /未知工具|执行失败|参数错误|执行超时|timeout|timed out/i;
+        // 从调用参数与结果文本中提取文件路径（可点击打开）：
+        // 参数常见字段 path/file_path/target_file/paths，结果文本匹配「已创建/已覆盖写入/已修改」与绝对路径。
+        var extractFilePaths = function (argsVal, resultText) {
+          var out = [];
+          var push = function (p) {
+            p = String(p == null ? '' : p).trim().replace(/[\s）】」’”'"，。、；：!?.]+$/, '');
+            if (!p || out.indexOf(p) >= 0) return;
+            out.push(p);
+          };
+          var grabArgs = function (o) {
+            if (!o || typeof o !== 'object') return;
+            ['path', 'file_path', 'target_file', 'file', 'filename'].forEach(function (k) {
+              if (typeof o[k] === 'string') push(o[k]);
+            });
+            ['paths', 'files', 'dirs', 'targets'].forEach(function (k) {
+              if (Array.isArray(o[k])) o[k].forEach(function (v) { if (typeof v === 'string') push(v); });
+            });
+          };
+          if (typeof argsVal === 'string') {
+            try { grabArgs(JSON.parse(argsVal)); } catch (e) { /* 非 JSON 参数不解析 */ }
+          } else grabArgs(argsVal);
+          var s = String(resultText || ''), m;
+          var re1 = /(?:已创建|已覆盖写入|已修改)\s*([^，。\n]+)/g;
+          while ((m = re1.exec(s))) push(m[1]);
+          var re2 = /[A-Za-z]:\\[^\s"'<>|]+/g;
+          while ((m = re2.exec(s))) push(m[0]);
+          return out;
+        };
         if (inCalls.length) {
           body.appendChild(makeSection('输入（模型返回的 tool_calls · ' + inCalls.length + ' 个）', function (body) {
             var tcWrap = el('div', 'rt-tool-calls');
@@ -6872,10 +6959,34 @@
               inCalls.forEach(function (rawTc, i) {
                 var tc = normInCall(rawTc);
                 var res = findToolResult(tc.id, tc.name);
+                var resText = res && res.content != null ? String(res.content) : '';
                 var tcRow = el('div', 'rt-tool-call');
                 tcRow.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
                 tcRow.appendChild(el('span', 'rt-tool-name', tc.name));
-                tcRow.appendChild(el('span', 'rt-status-badge ' + (res ? 'success' : 'pending'), res ? '✓ 已回灌' : '… 待回灌'));
+                var badgeCls = 'pending', badgeTxt = '… 待回灌';
+                if (res) {
+                  if (toolFailRe.test(resText)) { badgeCls = 'fail'; badgeTxt = '✗ 失败'; }
+                  else { badgeCls = 'success'; badgeTxt = '✓ 成功'; }
+                }
+                tcRow.appendChild(el('span', 'rt-status-badge ' + badgeCls, badgeTxt));
+                // 涉及文件：调用参数 + 结果文本中提取路径，点击经文件弹窗打开（html 可渲染预览）。
+                var filePaths = extractFilePaths(tc.args, resText);
+                if (filePaths.length) {
+                  var filesRow = el('div', 'rt-tool-files');
+                  filesRow.appendChild(el('span', 'rt-sub sub2', '📁 文件：'));
+                  filePaths.forEach(function (fp) {
+                    var link = el('span', 'rt-file-link', fp.length > 60 ? '…' + fp.slice(-60) : fp);
+                    link.title = '点击打开：' + fp;
+                    (function (path) {
+                      link.addEventListener('click', function (e) {
+                        e.stopPropagation();
+                        openFile(path);
+                      });
+                    })(fp);
+                    filesRow.appendChild(link);
+                  });
+                  tcRow.appendChild(filesRow);
+                }
                 if (res && res.content != null) {
                   var resultDetail = el('div', 'rt-tool-detail');
                   var resultPre = el('pre', 'rt-tool-params');
@@ -7111,6 +7222,8 @@
     });
 
     panel.appendChild(treeRoot);
+    // 手动刷新：恢复收集到的折叠态（无记录时保持默认首节点展开）。
+    if (rtOpen) restoreRtOpenState(rtOpen);
   }
 
   function rtArray(v) {
