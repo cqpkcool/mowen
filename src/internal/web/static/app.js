@@ -4340,8 +4340,10 @@
     if (ev === 'tool_start') { toolStart(data); return; }
     if (ev === 'tool_end') { toolEnd(data); return; }
     // 执行轨迹（Reflection Graph Trace）：节点进入/结束 + 条件分支命中。
-    if (ev === 'node_run') { if (window.Trace) Trace.onNodeRun(data); return; }
-    if (ev === 'edge_taken') { if (window.Trace) Trace.onEdgeTaken(data); return; }
+    // 画布引擎只写 agentloop_node_runs、不发 round/round_ready，逐轮明细 modal 靠这里续刷
+    // （scheduleRtRefresh 自带 1s 防抖 + modal 未打开时静默跳过；节点结束事件在落库后下发，时序安全）。
+    if (ev === 'node_run') { if (window.Trace) Trace.onNodeRun(data); scheduleRtRefresh(); return; }
+    if (ev === 'edge_taken') { if (window.Trace) Trace.onEdgeTaken(data); scheduleRtRefresh(); return; }
     if (ev === 'round') { roundSep(data); return; }
     if (ev === 'error') { appendError(data.message || data.text || '对话出错'); return; }
     if (ev === 'notice') { appendNotice(data, data.text || '', data.detail || ''); return; }
