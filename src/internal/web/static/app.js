@@ -6514,7 +6514,15 @@
         if (files.length) {
           var label = files.length > 1 ? ('📁 ' + files.length + '个文件') : ('📁 ' + files[0].split(/[\\/]/).pop());
           var chip = el('span', 'rt-file-chip', label);
-          chip.title = '文件产物（共' + files.length + '个）：\n' + files.join('\n') + '\n点击展开节点查看打开入口';
+          // 单个文件：点击直接经文件弹窗打开；多个：点击展开本节点到文件入口行。
+          chip.title = files.length > 1
+            ? ('文件产物（共' + files.length + '个），点击展开节点查看打开入口')
+            : ('文件产物，点击直接打开：' + files[0]);
+          chip.addEventListener('click', function (e) {
+            e.stopPropagation();
+            if (files.length === 1) { openFile(files[0]); return; }
+            if (body.style.display === 'none') head.click();
+          });
           meta.appendChild(chip);
         }
       })();
