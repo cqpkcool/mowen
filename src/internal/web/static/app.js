@@ -6683,6 +6683,8 @@
                   var tcRow = el('div', 'rt-tool-call');
                   tcRow.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
                   tcRow.appendChild(el('span', 'rt-tool-name', tc.name || 'unknown'));
+                  // 涉及文件：与工具节点执行行同一套提取+打开逻辑（此处只有请求参数，无结果文本）。
+                  appendTraceFileRow(tcRow, extractFilePaths(tc.arguments, ''));
                   if (tc.arguments) {
                     var paramsDetail = el('div', 'rt-tool-detail');
                     var paramsPre = el('pre', 'rt-tool-params');
@@ -6887,34 +6889,6 @@
         };
         // 结果文本是否命中失败标记（role=tool 消息不带成功位，只能按文案启发式判定）。
         var toolFailRe = /未知工具|执行失败|参数错误|执行超时|timeout|timed out/i;
-        // 从调用参数与结果文本中提取文件路径（可点击打开）：
-        // 参数常见字段 path/file_path/target_file/paths，结果文本匹配「已创建/已覆盖写入/已修改」与绝对路径。
-        var extractFilePaths = function (argsVal, resultText) {
-          var out = [];
-          var push = function (p) {
-            p = String(p == null ? '' : p).trim().replace(/[\s）】」’”'"，。、；：!?.]+$/, '');
-            if (!p || out.indexOf(p) >= 0) return;
-            out.push(p);
-          };
-          var grabArgs = function (o) {
-            if (!o || typeof o !== 'object') return;
-            ['path', 'file_path', 'target_file', 'file', 'filename'].forEach(function (k) {
-              if (typeof o[k] === 'string') push(o[k]);
-            });
-            ['paths', 'files', 'dirs', 'targets'].forEach(function (k) {
-              if (Array.isArray(o[k])) o[k].forEach(function (v) { if (typeof v === 'string') push(v); });
-            });
-          };
-          if (typeof argsVal === 'string') {
-            try { grabArgs(JSON.parse(argsVal)); } catch (e) { /* 非 JSON 参数不解析 */ }
-          } else grabArgs(argsVal);
-          var s = String(resultText || ''), m;
-          var re1 = /(?:已创建|已覆盖写入|已修改)\s*([^，。\n]+)/g;
-          while ((m = re1.exec(s))) push(m[1]);
-          var re2 = /[A-Za-z]:\\[^\s"'<>|]+/g;
-          while ((m = re2.exec(s))) push(m[0]);
-          return out;
-        };
         if (inCalls.length) {
           body.appendChild(makeSection('输入（模型返回的 tool_calls · ' + inCalls.length + ' 个）', function (body) {
             var tcWrap = el('div', 'rt-tool-calls');
@@ -6970,23 +6944,7 @@
                 }
                 tcRow.appendChild(el('span', 'rt-status-badge ' + badgeCls, badgeTxt));
                 // 涉及文件：调用参数 + 结果文本中提取路径，点击经文件弹窗打开（html 可渲染预览）。
-                var filePaths = extractFilePaths(tc.args, resText);
-                if (filePaths.length) {
-                  var filesRow = el('div', 'rt-tool-files');
-                  filesRow.appendChild(el('span', 'rt-sub sub2', '📁 文件：'));
-                  filePaths.forEach(function (fp) {
-                    var link = el('span', 'rt-file-link', fp.length > 60 ? '…' + fp.slice(-60) : fp);
-                    link.title = '点击打开：' + fp;
-                    (function (path) {
-                      link.addEventListener('click', function (e) {
-                        e.stopPropagation();
-                        openFile(path);
-                      });
-                    })(fp);
-                    filesRow.appendChild(link);
-                  });
-                  tcRow.appendChild(filesRow);
-                }
+                appendTraceFileRow(tcRow, extractFilePaths(tc.args, resText));
                 if (res && res.content != null) {
                   var resultDetail = el('div', 'rt-tool-detail');
                   var resultPre = el('pre', 'rt-tool-params');
@@ -7224,6 +7182,55 @@
     panel.appendChild(treeRoot);
     // 手动刷新：恢复收集到的折叠态（无记录时保持默认首节点展开）。
     if (rtOpen) restoreRtOpenState(rtOpen);
+  }
+
+  // 从调用参数与结果文本中提取文件路径（可点击打开）：
+  // 参数常见字段 path/file_path/target_file/paths，结果文本匹配「已创建/已覆盖写入/已修改」与绝对路径。
+  // 工具节点执行行与模型节点调用请求行共用（后者 resultText 传空，只从参数提取）。
+  function extractFilePaths(argsVal, resultText) {
+    var out = [];
+    var push = function (p) {
+      p = String(p == null ? '' : p).trim().replace(/[\s）】」’”'"，。、；：!?.]+$/, '');
+      if (!p || out.indexOf(p) >= 0) return;
+      out.push(p);
+    };
+    var grabArgs = function (o) {
+      if (!o || typeof o !== 'object') return;
+      ['path', 'file_path', 'target_file', 'file', 'filename'].forEach(function (k) {
+        if (typeof o[k] === 'string') push(o[k]);
+      });
+      ['paths', 'files', 'dirs', 'targets'].forEach(function (k) {
+        if (Array.isArray(o[k])) o[k].forEach(function (v) { if (typeof v === 'string') push(v); });
+      });
+    };
+    if (typeof argsVal === 'string') {
+      try { grabArgs(JSON.parse(argsVal)); } catch (e) { /* 非 JSON 参数不解析 */ }
+    } else grabArgs(argsVal);
+    var s = String(resultText || ''), m;
+    var re1 = /(?:已创建|已覆盖写入|已修改)\s*([^，。\n]+)/g;
+    while ((m = re1.exec(s))) push(m[1]);
+    var re2 = /[A-Za-z]:\\[^\s"'<>|]+/g;
+    while ((m = re2.exec(s))) push(m[0]);
+    return out;
+  }
+
+  // 工具调用行下的文件行：📁 文件 + 可点击路径（经 openFile 文件弹窗打开，可渲染预览 html）。
+  function appendTraceFileRow(tcRow, filePaths) {
+    if (!filePaths.length) return;
+    var filesRow = el('div', 'rt-tool-files');
+    filesRow.appendChild(el('span', 'rt-sub sub2', '📁 文件：'));
+    filePaths.forEach(function (fp) {
+      var link = el('span', 'rt-file-link', fp.length > 60 ? '…' + fp.slice(-60) : fp);
+      link.title = '点击打开：' + fp;
+      (function (path) {
+        link.addEventListener('click', function (e) {
+          e.stopPropagation();
+          openFile(path);
+        });
+      })(fp);
+      filesRow.appendChild(link);
+    });
+    tcRow.appendChild(filesRow);
   }
 
   function rtArray(v) {
