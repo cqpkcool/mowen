@@ -419,9 +419,17 @@
     function nodeNameIn(nid) { var n = findNodeIn(nid); if (!n) return nid; return alNodeLabel(n.type) + (n.taskDesc ? '·' + n.taskDesc : ''); }
     function nodeOut(n) { return { x: n.posX + RF_CV_W, y: n.posY + RF_CV_PORT_Y }; }
     function nodeIn(n) { return { x: n.posX, y: n.posY + RF_CV_PORT_Y }; }
-    function edgePath(x1, y1, x2, y2) {
+    function edgePath(x1, y1, x2, y2, bow) {
       var dx = Math.max(40, Math.abs(x2 - x1) / 2);
-      return 'M' + x1 + ',' + y1 + ' C' + (x1 + dx) + ',' + y1 + ' ' + (x2 - dx) + ',' + y2 + ' ' + x2 + ',' + y2;
+      bow = bow || 0;
+      var nx = 0, ny = 0;
+      if (bow) {
+        // 法向错开：同一对节点的双向边用同值 bow 即分居直线两侧成透镜形
+        //（反向边的方向向量取反，非法向取反，故同值反而异侧；异值会落回同侧重叠）。
+        var bl = Math.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1)) || 1;
+        nx = -(y2 - y1) / bl * bow; ny = (x2 - x1) / bl * bow;
+      }
+      return 'M' + x1 + ',' + y1 + ' C' + (x1 + dx + nx) + ',' + (y1 + ny) + ' ' + (x2 - dx + nx) + ',' + (y2 + ny) + ' ' + x2 + ',' + y2;
     }
     function snap(v) { return Math.round(v / RF_CV_GRID) * RF_CV_GRID; }
 
@@ -439,16 +447,26 @@
       // visible SVG（z-index:5）在节点上方，负责可见连线/箭头/标签。
       while (svgHit.firstChild) svgHit.removeChild(svgHit.firstChild);
       while (svg.firstChild) svg.removeChild(svg.firstChild);
+      // 双向边预检：同一对节点同时存在 A→B 与 B→A（如执行工具↔汇总输出回环）时，
+      // 两条线用同值 bow 错开成透镜形，避免完全重叠与箭头互撞。
+      var pairDirs = {};
+      (cv.g.edges || []).forEach(function (e) {
+        var k = e.fromNode < e.toNode ? e.fromNode + '' + e.toNode : e.toNode + '' + e.fromNode;
+        var d = pairDirs[k] || (pairDirs[k] = {});
+        d[e.fromNode + '>' + e.toNode] = true;
+      });
       (cv.g.edges || []).forEach(function (e) {
         var a = findNodeIn(e.fromNode), b = findNodeIn(e.toNode);
         if (!a || !b) return;
+        var pk = e.fromNode < e.toNode ? e.fromNode + '' + e.toNode : e.toNode + '' + e.fromNode;
+        var bow = Object.keys(pairDirs[pk] || {}).length > 1 ? 30 : 0;
         var p1 = nodeOut(a), p2 = nodeIn(b);
         var dx = p2.x - p1.x, dy = p2.y - p1.y;
         var len = Math.sqrt(dx * dx + dy * dy) || 1;
         var ux = dx / len, uy = dy / len;
         // 终点退让：线条停在节点边缘前 18px，留出一段开放空间画显式箭头。
         var ex = p2.x - ux * 18, ey = p2.y - uy * 18;
-        var d = edgePath(p1.x, p1.y, ex, ey);
+        var d = edgePath(p1.x, p1.y, ex, ey, bow);
         var grpCls = 'rf-cv-edge-group' + (cv.selEdges[e.id] ? ' rf-sel' : '');
         if (a.type === 'branch') grpCls += ' rf-branch';
 
