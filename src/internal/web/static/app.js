@@ -6323,11 +6323,15 @@
         if (modelReqJ.thinking) effCfg.thinking = 'enabled';
         if (modelReqJ.stream != null) effCfg.stream = modelReqJ.stream;
       }
-      // request/response 里的 tools / toolCalls 是 OpenAI 线上格式（function 内嵌），摊平成渲染器期望的结构
-      var effTools = rtTools.length ? rtTools : rtArray(modelReqJ.tools).map(function (t) {
+      // request/response 里的 tools / toolCalls 是 OpenAI 线上格式（function 内嵌），摊平成渲染器期望的结构。
+      // 注意：round_trace 存的 submittedTools 与 request_json 存的 tools 是同一形状，都必须过归一化；
+      // 此前只有回退分支做映射，round_trace 非空时直接用原文导致全部渲染成 unknown。
+      var normTool = function (t) {
+        if (typeof t === 'string') return { name: t, description: '', parameters: {} };
         var fn = (t && t.function) || {};
         return { name: fn.name || (t && t.name) || 'unknown', description: fn.description || (t && t.description) || '', parameters: fn.parameters || (t && t.parameters) || {} };
-      });
+      };
+      var effTools = (rtTools.length ? rtTools : rtArray(modelReqJ.tools)).map(normTool);
       var effToolCalls = rtToolCalls.length ? rtToolCalls : rtArray(modelRespJ.toolCalls).map(function (tc) {
         var fn = (tc && tc.function) || {};
         return { name: fn.name || (tc && tc.name) || 'unknown', arguments: fn.arguments != null ? fn.arguments : (tc && tc.arguments) };
