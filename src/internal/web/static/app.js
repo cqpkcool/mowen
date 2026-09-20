@@ -3311,8 +3311,9 @@
     // 解析单行边语句（含节点定义）：返回 true 表示消费成功，无法识别返回 false（整行忽略）。
     function parseMermaidEdgeLine(line, nodes, order, edges) {
       // 节点定义必须出现在行首（锚定 ^）：否则 `T --> A[xxx]` 会把行尾的 A 定义误判成行首，
-      // 整行提前返回，边永远解析不出来。
-      var reNode = /^([A-Za-z0-9_\u4e00-\u9fa5]+)\s*(\[\[|\[|\(\(|\(|\{)([\s\S]*)$/;
+      // 整行提前返回，边永远解析不出来。注意 alternation 把两字符 opener 放前面，
+      // 否则 `[(` 会被 `[` 抢先匹配，圆柱节点永远解析成带括号文本的方框。
+      var reNode = /^([A-Za-z0-9_\u4e00-\u9fa5]+)\s*(\[\[|\[\(|\(\(|\[|\(|\{)([\s\S]*)$/;
       var m = line.match(reNode);
       var rest = line, firstId = null;
       if (m && (rest = m[3], true)) {
@@ -3347,7 +3348,7 @@
         var label = (e[2] != null ? e[2] : (e[3] != null ? e[3] : (e[4] != null ? e[4] : ''))).trim();
         var dotted = rest.charAt(0) === '-' && rest.charAt(1) === '.';
         rest = rest.slice(e[0].length).trim();
-        var nm = rest.match(/^([A-Za-z0-9_\u4e00-\u9fa5]+)\s*(\[\[|\[|\(\(|\(|\{)?/);
+        var nm = rest.match(/^([A-Za-z0-9_\u4e00-\u9fa5]+)\s*(\[\[|\[\(|\(\(|\[|\(|\{)?/);
         if (!nm) return true;
         var nid = nm[1], nshape = null, nlabel = null;
         if (nm[2]) {
@@ -3424,7 +3425,7 @@
         n._lines = ls.length ? ls : [''];
         var tw = 0;
         n._lines.forEach(function (l) { tw = Math.max(tw, mmTextW(l)); });
-        n._w = Math.min(320, Math.max(130, tw + 48));
+        n._w = Math.min(320, Math.max(140, tw + 60));
         n._h = Math.max(60, n._lines.length * 22 + 26);
         if (n.shape === 'diamond') { n._w = Math.max(n._w, 140); n._h = Math.max(n._h, 84); }
       });
@@ -3435,19 +3436,70 @@
         L._w = w;
         if (w > maxW) maxW = w;
       });
-      // 坐标：层内居中 spread
-      var pos = {}, totalW = 0, totalH = 0;
-      layers.forEach(function (L, d) {
-        var n = L.length, x = 0;
-        L.forEach(function (nd, k) {
-          var cx = totalW + maxW / 2 + (k - (n - 1) / 2) * (L._w + GX);
-          var cy = d * (84 + GY) + 42;
-          if (horiz) { pos[nd.id] = { x: d * (maxW + 150) + maxW / 2, y: 60 + (k - (n - 1) / 2) * (110) }; }
-          else { pos[nd.id] = { x: cx, y: cy }; }
-          if (k === 0) x = cx;
-        });
-        if (!horiz) totalW = Math.max(totalW, maxW);
+      // 坐标：每层独立宽度、整层居中；再自底向上把父节点拉到子节点均值处（对称扇出），
+      // 同层重叠时右移消解，最后整体归一化到 padding。
+      var pos = {};
+      var layerW = layers.map(function (L) {
+        var w = 0;
+        L.forEach(function (n) { w += n._w; });
+        return w + GX * (L.length - 1);
       });
+      var canvasW = Math.max.apply(null, layerW.concat([0]));
+      // LR 纵向主轴：按最宽层（节点最多层）定中线，各层对称扇出
+      var lrRows = 1;
+      layers.forEach(function (L) { lrRows = Math.max(lrRows, L.length); });
+      var lrMidY = 70 + (lrRows - 1) * 116 / 2;
+      var layerY = [];
+      if (!horiz) {
+        var accY = 60, li;
+        for (li = 0; li < layers.length; li++) {
+          var mh = 0;
+          layers[li].forEach(function (n) { mh = Math.max(mh, n._h); });
+          layers[li]._mh = mh;
+          layerY[li] = accY + mh / 2;
+          accY += mh + 66;
+        }
+      }
+      layers.forEach(function (L, d) {
+        var x = (canvasW - layerW[d]) / 2;
+        L.forEach(function (nd, k) {
+          if (horiz) {
+            // 同层节点以画布纵向中线为轴对称扇出：单节点落主轴，多节点上下对称
+            pos[nd.id] = { x: d * (maxW + 150) + maxW / 2, y: lrMidY + (k - (L.length - 1) / 2) * 116 };
+          } else {
+            pos[nd.id] = { x: x + nd._w / 2, y: layerY[d] };
+            x += nd._w + GX;
+          }
+        });
+      });
+      if (!horiz) {
+        var dd, k, j;
+        for (dd = maxD - 1; dd >= 0; dd--) {
+          var Ld = layers[dd] || [];
+          Ld.forEach(function (nd) {
+            var kids = (adj[nd.id] || []).filter(function (c) { return depth[c] === dd + 1 && pos[c]; });
+            if (!kids.length) return;
+            var mean = 0;
+            kids.forEach(function (c) { mean += pos[c].x; });
+            pos[nd.id].x = mean / kids.length;
+          });
+          var sorted = Ld.slice().sort(function (a, b) { return pos[a.id].x - pos[b.id].x; });
+          for (k = 1; k < sorted.length; k++) {
+            var need = (sorted[k - 1]._w + sorted[k]._w) / 2 + 26;
+            if (pos[sorted[k].id].x - pos[sorted[k - 1].id].x < need) {
+              var shift = need - (pos[sorted[k].id].x - pos[sorted[k - 1].id].x);
+              for (j = k; j < sorted.length; j++) pos[sorted[j].id].x += shift;
+            }
+          }
+        }
+        // 归一化：最左盒边距到 40
+        var minX = Infinity;
+        g.nodes.forEach(function (n) { if (pos[n.id]) minX = Math.min(minX, pos[n.id].x - n._w / 2); });
+        if (minX !== Infinity && minX < 40) {
+          var dx0 = 40 - minX;
+          g.nodes.forEach(function (n) { if (pos[n.id]) pos[n.id].x += dx0; });
+        }
+      }
       var uid = 'mm' + (++__mmuid) + '_';
       var s = '';
       var maxX = 0, maxY = 0;
