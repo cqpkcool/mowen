@@ -4447,47 +4447,53 @@ input[type="number"] { -moz-appearance: textfield; }
 .fullscreen-modal .mowen-content pre,
 .fullscreen-modal .mowen-content code { margin: 0; padding: 0; font-family: inherit; }
 
-/* Markdown 文件预览（非代码高亮，走 md() 渲染器） */
+/* Markdown 文件预览（n8n 深色文档风：居中文档列 + 白标题 + 蓝链接 + 细分隔线） */
 .fullscreen-modal .md-preview {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  color: var(--text, #d4d4d4); line-height: 1.7; padding: 16px 20px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Microsoft YaHei", sans-serif;
+  color: #c9c9c9; line-height: 1.75; font-size: 15px;
+  max-width: 980px; margin: 0 auto; padding: 28px 36px 60px;
 }
 .fullscreen-modal .md-preview h1,.fullscreen-modal .md-preview h2,
 .fullscreen-modal .md-preview h3,.fullscreen-modal .md-preview h4 {
-  color: var(--text-bright, #e8e8e8); margin: 1em 0 0.5em; font-weight: 600;
+  color: #ffffff; margin: 1.2em 0 0.6em; font-weight: 700; line-height: 1.4;
 }
-.fullscreen-modal .md-preview h1 { font-size: 1.6em; border-bottom: 1px solid #444; padding-bottom: 0.3em; }
-.fullscreen-modal .md-preview h2 { font-size: 1.35em; border-bottom: 1px solid #3a3a3a; padding-bottom: 0.25em; }
-.fullscreen-modal .md-preview h3 { font-size: 1.15em; }
-.fullscreen-modal .md-preview p { margin: 0.6em 0; }
+.fullscreen-modal .md-preview h1 { font-size: 28px; border-bottom: 1px solid #2e2e2e; padding-bottom: 0.4em; margin-top: 0.2em; }
+.fullscreen-modal .md-preview h2 { font-size: 22px; border-bottom: 1px solid #2e2e2e; padding-bottom: 0.35em; }
+.fullscreen-modal .md-preview h3 { font-size: 18px; }
+.fullscreen-modal .md-preview h4 { font-size: 16px; }
+.fullscreen-modal .md-preview p { margin: 0.7em 0; }
+.fullscreen-modal .md-preview strong { color: #e8e8e8; }
 .fullscreen-modal .md-preview ul,.fullscreen-modal .md-preview ol {
-  margin: 0.5em 0; padding-left: 1.8em;
+  margin: 0.6em 0; padding-left: 1.8em;
 }
-.fullscreen-modal .md-preview li { margin: 0.2em 0; }
+.fullscreen-modal .md-preview li { margin: 0.3em 0; }
+.fullscreen-modal .md-preview li::marker { color: #8a8a8a; }
 .fullscreen-modal .md-preview blockquote {
-  border-left: 3px solid #555; margin: 0.8em 0; padding: 0.3em 1em;
-  color: var(--text-dim, #9e9e9e);
+  border-left: 3px solid #4a4a4a; margin: 1em 0; padding: 0.4em 1.2em;
+  color: #9a9a9a;
 }
+.fullscreen-modal .md-preview blockquote p { margin: 0.3em 0; }
 .fullscreen-modal .md-preview pre {
-  background: #1e1e1e; border: 1px solid #333; border-radius: 6px;
-  padding: 12px 14px; overflow-x: auto; margin: 0.8em 0;
-  font-family: var(--mono, "JetBrains Mono", Consolas, monospace); font-size: 13px; line-height: 1.5;
+  background: #161616; border: 1px solid #2c2c2c; border-radius: 8px;
+  padding: 14px 16px; overflow-x: auto; margin: 1em 0;
+  font-family: var(--mono, "JetBrains Mono", Consolas, monospace); font-size: 13px; line-height: 1.6;
 }
 .fullscreen-modal .md-preview code {
-  background: #333; border-radius: 3px; padding: 0.15em 0.35em;
-  font-family: var(--mono, "JetBrains Mono", Consolas, monospace); font-size: 0.88em;
+  background: #2a2a2a; border-radius: 4px; padding: 0.15em 0.4em;
+  font-family: var(--mono, "JetBrains Mono", Consolas, monospace); font-size: 0.88em; color: #e0e0e0;
 }
 .fullscreen-modal .md-preview pre code { background: none; padding: 0; font-size: inherit; }
 .fullscreen-modal .md-preview table {
-  border-collapse: collapse; width: 100%; margin: 0.8em 0;
+  border-collapse: collapse; width: 100%; margin: 1em 0; font-size: 14px;
 }
 .fullscreen-modal .md-preview th,.fullscreen-modal .md-preview td {
-  border: 1px solid #444; padding: 6px 10px; text-align: left;
+  border: 1px solid #333; padding: 8px 12px; text-align: left;
 }
-.fullscreen-modal .md-preview th { background: #2a2a2a; font-weight: 600; }
-.fullscreen-modal .md-preview a { color: #58a6ff; text-decoration: none; }
+.fullscreen-modal .md-preview th { background: #222222; font-weight: 600; color: #ffffff; }
+.fullscreen-modal .md-preview tr:nth-child(even) td { background: rgba(255,255,255,.02); }
+.fullscreen-modal .md-preview a { color: #6aa9ff; text-decoration: none; }
 .fullscreen-modal .md-preview a:hover { text-decoration: underline; }
-.fullscreen-modal .md-preview hr { border: none; border-top: 1px solid #444; margin: 1.5em 0; }
+.fullscreen-modal .md-preview hr { border: none; border-top: 1px solid #2e2e2e; margin: 1.8em 0; }
 .fullscreen-modal .md-preview img { max-width: 100%; border-radius: 4px; }
 .fullscreen-modal .code-line { display: flex; min-height: 1.6em; }
 .fullscreen-modal .line-num {
