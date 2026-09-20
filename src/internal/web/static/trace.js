@@ -28,7 +28,8 @@
 
   var NODE_TYPE_LABEL = {
     start: '开始', end: '结束', model: '模型思考', tools: '执行工具',
-    judge: '判定', branch: '条件分支', validate: '校验', e2e: 'E2E 测试'
+    judge: '判定', branch: '条件分支', validate: '校验', e2e: 'E2E 测试', intent: '意图分流',
+    plan: '规划', summarize: '观察摘要', repl: '代码执行'
   };
   function typeLabel(t) { return NODE_TYPE_LABEL[t] || t || '节点'; }
 
@@ -412,6 +413,10 @@
     if (!judgeStr) return '';
     try {
       var j = JSON.parse(judgeStr);
+      // 意图分流节点：判定通道承载的是分类标签，而非 pass/score。
+      if (typeof j.intent === 'string') {
+        return j.intent ? '识别意图：' + j.intent : '意图未识别（走默认走向）';
+      }
       var s = '判定：' + (j.pass === true ? '通过' : '未通过');
       if (typeof j.score === 'number') s += ' · 分数 ' + j.score;
       if (Array.isArray(j.issues) && j.issues.length) s += ' · ' + j.issues.join('；');
@@ -431,6 +436,8 @@
       else if (d.nodeType === 'branch') { /* 分支节点正文留空：命中详情单独一行展示 */ }
       else parts.push('（无文本产出）');
     }
+    // 引擎标记本节点 node_run 落库失败：逐轮明细里该行可能缺失或停留在旧状态，需在此可见。
+    if (d.persistError) parts.push('⚠ 节点明细落库失败，逐轮明细中本行可能缺失或过期');
     b.textContent = parts.join('\n\n');
   }
 
@@ -446,8 +453,9 @@
       var rowEl = rec.inline;
       var det = rowEl ? rowEl.querySelector('.trace-branch-detail') : null;
       if (det) {
+        var isIntent = d.fromNodeType === 'intent';
         det.style.display = '';
-        det.innerHTML = '已选分支：' + esc(d.label || '分支') +
+        det.innerHTML = (isIntent ? '意图路由：' : '已选分支：') + esc(d.label || (isIntent ? '意图' : '分支')) +
           (d.reason ? ' <span class="tb-reason">' + esc(d.reason) + '</span>' : '');
       }
     }

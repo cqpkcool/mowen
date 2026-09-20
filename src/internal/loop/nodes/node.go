@@ -1,14 +1,14 @@
 package nodes
 
-import (
-	"fmt"
-
-	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
-)
+import "fmt"
 
 // NodeExecutor 单个画布节点的执行器接口。
 // 每个节点类型对应一个独立实现类；工厂按 node.Type 创建实例。
-// Execute 返回：output（节点输出给下游的文本）、finish（"passed" 继续 / "error" 中断整轮）、error（同 error 语义）。
+// Execute 返回：output（节点输出给下游的文本）、finish、err。
+// finish 三态："passed" 继续路由 / "error" 中断整轮按失败收尾 / "stopped" 护栏或取消触发的
+// 正常终止（run 记 aborted 而非 error）；终态经 NodeContext.MarkError/MarkStopped 同时写入
+// NodeRun 的 Status/ErrorMsg。内置实现均以 finish 表达失败、err 恒为 nil，引擎对违约的
+// 非 nil err 有兜底（见 Engine.executeNode）。
 type NodeExecutor interface {
 	Type() string
 	Execute(ctx *NodeContext) (output string, finish string, err error)
@@ -28,6 +28,10 @@ func NewFactory() *Factory {
 	f.register(&JudgeExecutor{})
 	f.register(&ValidateExecutor{})
 	f.register(&BranchExecutor{})
+	f.register(&IntentExecutor{})
+	f.register(&PlanExecutor{})
+	f.register(&SummarizeExecutor{})
+	f.register(&ReplExecutor{})
 	f.register(&E2EExecutor{})
 	f.register(&EndExecutor{})
 	return f
@@ -58,18 +62,4 @@ func (f *Factory) Types() []string {
 func (f *Factory) IsValidType(nodeType string) bool {
 	_, ok := f.registry[nodeType]
 	return ok
-}
-
-// AllNodeTypes 返回全部支持的节点类型常量（供校验/前端枚举）。
-func AllNodeTypes() []string {
-	return []string{
-		loopdao.LoopNodeStart,
-		loopdao.LoopNodeModel,
-		loopdao.LoopNodeTools,
-		loopdao.LoopNodeJudge,
-		loopdao.LoopNodeBranch,
-		loopdao.LoopNodeValidate,
-		loopdao.LoopNodeE2E,
-		loopdao.LoopNodeEnd,
-	}
 }

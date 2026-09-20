@@ -145,4 +145,3 @@ func TestParseJudgmentSkipped(t *testing.T) {
 		})
 	}
 }
-

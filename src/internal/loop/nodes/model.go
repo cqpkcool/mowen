@@ -1,10 +1,26 @@
-﻿package nodes
+package nodes
 
 import (
+	"encoding/json"
+	"strings"
+
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 )
+
+// modelSpeaker 该 model 节点在多角色讨论中的发言者名字（workConfig.speaker）。
+// 留空表示普通单角色节点，不做轮次标注。
+func modelSpeaker(n *loopdao.LoopNode) string {
+	if n == nil || strings.TrimSpace(n.WorkConfigJSON) == "" {
+		return ""
+	}
+	var c struct {
+		Speaker string `json:"speaker"`
+	}
+	_ = json.Unmarshal([]byte(n.WorkConfigJSON), &c)
+	return strings.TrimSpace(c.Speaker)
+}
 
 // ModelExecutor 模型节点：单步调 LLM。
 // 仅生成回复并捕获 tool_calls，不执行工具——工具执行交给 ToolsExecutor。
@@ -21,6 +37,14 @@ func (e *ModelExecutor) Execute(ctx *NodeContext) (string, string, error) {
 			userText = ctx.Task
 		}
 		*ctx.TaskInjected = true
+	}
+	// 上游节点投递的话（plan 的当前步骤、judge 的失败归因、repl 的执行观察、
+	// summarize 的压缩要点、Peer 的角色轮转）必须在这里落到 userText 才真进得到模型：
+	// lastOutput 本身从不进上下文，它只是节点间的数据通道。
+	userText = joinText(userText, ctx.TakeInject())
+	// 角色发言（架构 6 Peer）：登记轮次并把「上一位是谁、现在轮到你」投进去。
+	if sp := modelSpeaker(ctx.Node); sp != "" {
+		userText = joinText(userText, ctx.Dialog.NextTurn(sp))
 	}
 
 	// 产生一次模型调用（计入上限）。

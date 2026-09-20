@@ -8,8 +8,8 @@ import (
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/client/model"
-	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/dao/impl"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	"github.com/mowen/mowen-go/src/internal/loop/services"
 )
@@ -34,7 +34,7 @@ func (s *scriptedLS) ToolStep(calls []model.ToolCall) (bool, string, error) {
 	return false, "", nil
 }
 func (s *scriptedLS) SessionID() string { return "sess-test" }
-func (s *scriptedLS) Close()             {}
+func (s *scriptedLS) Close()            {}
 
 type fakeAgentLoop struct{ ls agentsvc.LoopSession }
 
@@ -143,7 +143,7 @@ func (s *stoppingLS) ToolStep(calls []model.ToolCall) (bool, string, error) {
 	return true, "loop_detected", nil // 模拟护栏触发停止（透传 EXIT 原因）
 }
 func (s *stoppingLS) SessionID() string { return "sess-stop" }
-func (s *stoppingLS) Close()             {}
+func (s *stoppingLS) Close()            {}
 
 // TestEngineToolStopIsCleanAbort 验证：工具护栏触发 stop 时，整轮 agent loop 以「干净终止」
 // （status=aborted，带原因）收尾，而不会被判死为 status=error。修复前 tools 节点把 stop 当成
@@ -197,7 +197,6 @@ func TestEngineToolStopIsCleanAbort(t *testing.T) {
 		t.Fatalf("干净终止应保留原因（工具执行触发停滞/取消，已终止），实际 ErrorMsg 为空")
 	}
 }
-
 
 // blockingLS 受控 LoopSession：ModelStep 进入后阻塞，直到测试放行。
 // 用于在「模型调用进行中」这一时刻断言停止信号是否已透传到 LoopSession 的 listener。

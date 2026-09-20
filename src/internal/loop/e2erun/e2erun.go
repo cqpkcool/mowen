@@ -12,6 +12,7 @@
 package e2erun
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -29,9 +30,9 @@ import (
 var runnerJS []byte
 
 var (
-	runnerOnce  sync.Once
-	runnerPath  string
-	runnerErr   error
+	runnerOnce sync.Once
+	runnerPath string
+	runnerErr  error
 
 	// dataRoot 是 E2E spec 的持久化基目录（应为 config.RootDir()，默认 ./mowen）。
 	// 由 server 启动时 SetDataRoot 设定一次；未设定时 SpecDir 回落系统临时目录，
@@ -188,25 +189,35 @@ type Failure struct {
 // RunResult runner 产出的结构化测试结果（字段与 mowen_e2e_runner.js 输出对齐）。
 // OK=false 表示「运行器自身出错」（浏览器起不来 / spec 语法错），与「断言失败」（Failed>0）严格区分。
 type RunResult struct {
-	OK            bool     `json:"ok"`
-	Passed        int      `json:"passed"`
-	Failed        int      `json:"failed"`
-	Total         int      `json:"total"`
+	OK            bool      `json:"ok"`
+	Passed        int       `json:"passed"`
+	Failed        int       `json:"failed"`
+	Total         int       `json:"total"`
 	Failures      []Failure `json:"failures"`
-	ConsoleErrors []string `json:"consoleErrors"`
-	PageErrors    []string `json:"pageErrors"`
-	Screenshot    string   `json:"screenshot"`
-	Error         string   `json:"error"`
+	ConsoleErrors []string  `json:"consoleErrors"`
+	PageErrors    []string  `json:"pageErrors"`
+	Screenshot    string    `json:"screenshot"`
+	Error         string    `json:"error"`
 }
 
 // RunSpecRequest 执行一次 spec 的请求参数。
 type RunSpecRequest struct {
-	SpecPath       string // spec 脚本绝对路径（CommonJS 模块）
-	BaseURL        string // 待测页面 baseURL（静态服务地址；为空则 spec 自行 goto file:// 或远程地址）
-	Env            EnvReport
-	TimeoutMs      int
-	ScreenshotPath string // 失败时截图落盘路径（可选）
+	SpecPath  string // spec 脚本绝对路径（CommonJS 模块）
+	BaseURL   string // 待测页面 baseURL（静态服务地址；为空则 spec 自行 goto file:// 或远程地址）
+	Env       EnvReport
+	TimeoutMs int // <=0 时回落 DefaultSpecTimeoutMs
+	// ScreenshotPath 失败时截图落盘路径（可选）
+	ScreenshotPath string
 }
+
+// DefaultSpecTimeoutMs 单次 spec 执行的默认上限（毫秒）。
+// 可被 e2e 节点的 WorkConfigJSON.timeoutMs 覆盖（见 loop/nodes/e2e.go 的 e2eSpecTimeoutMs）：
+// 断言多、页面重的被测产物需要更长的跑测时间，写死的 120s 会让复杂 spec 永远跑不完并被当成跳过。
+const DefaultSpecTimeoutMs = 120000
+
+// runnerGraceMs Go 侧强杀相对 runner 自身 --timeout 的额外宽限（毫秒）：
+// 留给 runner 按自己的超时正常收尾（关浏览器、写结果 JSON），只有真卡死才被强杀。
+const runnerGraceMs = 15000
 
 // RunSpec 执行 spec 脚本并把结果结构化返回。
 //   - spec 文件不存在 → 返回 (nil, error)，调用方应据此判为「未产出可测 spec」；
@@ -225,7 +236,7 @@ func RunSpec(req RunSpecRequest) (*RunResult, error) {
 	}
 	timeout := req.TimeoutMs
 	if timeout <= 0 {
-		timeout = 120000
+		timeout = DefaultSpecTimeoutMs
 	}
 	outPath := req.SpecPath + ".result.json"
 
@@ -244,25 +255,49 @@ func RunSpec(req RunSpecRequest) (*RunResult, error) {
 	}
 	args = append(args, "--timeout", fmt.Sprintf("%d", timeout))
 
-	cmd := exec.Command(req.Env.NodePath, args...)
 	// 让 runner 内的 require('playwright-core') 能解析：NODE_PATH 指向 playwright-core 的父目录（node_modules）。
+	var env []string
 	if req.Env.PlaywrightMod != "" {
-		cmd.Env = append(os.Environ(), "NODE_PATH="+filepath.Dir(req.Env.PlaywrightMod))
+		env = append(os.Environ(), "NODE_PATH="+filepath.Dir(req.Env.PlaywrightMod))
 	}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	// runner 自身异常（非 0 退出）时仍会把 JSON 写到 outPath / stdout，这里不把退出码当失败。
-	_ = cmd.Run()
+
+	timedOut, stderr := runBounded(req.Env.NodePath, args, env, timeout, runnerGraceMs)
 
 	data, rerr := os.ReadFile(outPath)
 	if rerr != nil {
-		return &RunResult{OK: false, Error: "无法读取 runner 结果: " + rerr.Error() + "; stderr=" + firstLines(stderr.String(), 3)}, nil
+		if timedOut {
+			return &RunResult{OK: false, Error: fmt.Sprintf("spec 执行超过 %dms 已被强制终止（未产出结果文件）", timeout)}, nil
+		}
+		return &RunResult{OK: false, Error: "无法读取 runner 结果: " + rerr.Error() + "; stderr=" + firstLines(stderr, 3)}, nil
 	}
 	var r RunResult
 	if err := json.Unmarshal(data, &r); err != nil {
-		return &RunResult{OK: false, Error: "runner 结果解析失败: " + err.Error() + "; stderr=" + firstLines(stderr.String(), 3)}, nil
+		return &RunResult{OK: false, Error: "runner 结果解析失败: " + err.Error() + "; stderr=" + firstLines(stderr, 3)}, nil
 	}
 	return &r, nil
+}
+
+// runBounded 启动 runner 子进程，并保证至多 timeoutMs+graceMs 后必定返回（timedOut 标识是否被强杀）。
+//
+// 超时必须由 Go 侧强制生效，不能只把 --timeout 托付给子进程：runner 若卡死在原生调用 / 泄漏的浏览器里
+// 就再也不会退出，而 agent loop 引擎只在**节点之间**检查取消与上限（见 loop/services.mustAbort），
+// 一个卡住的 e2e 子进程会把整轮长任务永久钉死在这个节点上。
+// CommandContext 到点默认 Kill 掉进程；WaitDelay 再兜住「进程已被杀、但 stderr 管道仍被它继承出去的
+// 浏览器进程握着」导致 cmd.Wait 悬挂的情况。graceMs 留给 runner 按自身 --timeout 正常收尾
+// （关浏览器 + 把结果 JSON 落盘），使强杀只用于真卡死，不误伤正常收尾。
+func runBounded(nodePath string, args, env []string, timeoutMs, graceMs int) (timedOut bool, stderr string) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs+graceMs)*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, nodePath, args...)
+	if len(env) > 0 {
+		cmd.Env = env
+	}
+	var sb strings.Builder
+	cmd.Stderr = &sb
+	cmd.WaitDelay = time.Duration(graceMs) * time.Millisecond
+	// runner 自身异常（非 0 退出）时仍会把 JSON 写到 outPath / stdout，这里不把退出码当失败。
+	_ = cmd.Run()
+	return ctx.Err() == context.DeadlineExceeded, sb.String()
 }
 
 // ServeDir 在 127.0.0.1 临时端口起一个静态文件服务，根目录为 root，返回 baseURL 与停止函数。
@@ -331,9 +366,4 @@ func sanitize(s string) string {
 		return "run"
 	}
 	return b.String()
-}
-
-// IsTimeout 判断一次运行是否超过给定毫秒（供调用方做超时兜底）。
-func IsTimeout(start time.Time, ms int) bool {
-	return ms > 0 && time.Since(start) > time.Duration(ms)*time.Millisecond
 }

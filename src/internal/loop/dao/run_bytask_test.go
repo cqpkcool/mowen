@@ -77,3 +77,67 @@ func TestLoopRunDao_ListByTaskID(t *testing.T) {
 		t.Fatalf("不存在任务应返回 0 条，got %d err=%v", len(listNone), err)
 	}
 }
+
+// TestLoopRunDao_ListByWorker 锁定 ListByWorker 契约：按 worker 过滤、created_at 降序，
+// 且**每一列都能被 scanLoopRun 扫出**（运行记录列表接口 500 过一次：SELECT 漏了 task_id，
+// 列数比 Scan 的目标少一个，rows.Next 之后立刻 ErrColumnCountMismatch）。
+func TestLoopRunDao_ListByWorker(t *testing.T) {
+	dir := t.TempDir()
+	ds, err := impl.NewDataStore(dir + "/app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	db := ds.DB()
+	db.SetMaxOpenConns(4)
+
+	wid := "w-listbyworker-test"
+	now := int64(1789041000000)
+	if _, err := db.Exec(
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?)`,
+		wid, "test-worker", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO worker_agentloop(worker_id, enabled, mode, max_iterations, status, layout_version, loop_type, updated_at)
+		 VALUES(?,?,?,?,?,?,?,?)`,
+		wid, 1, "strict", 0, "idle", 0, "standard", now); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, _, runs, _ := loopdao.NewSqliteLoopDaos(db)
+	for i, taskID := range []string{"t1", "t2", "t3"} {
+		if _, err := runs.Create(&loopdao.LoopRun{
+			WorkerID: wid, Task: "任务", Mode: "strict", Status: "done",
+			StartedAt: int64(100 + i), EndedAt: int64(200 + i), TotalCalls: i,
+			CreatedAt: int64(100 + i), TaskID: taskID, LastOutput: "输出",
+		}); err != nil {
+			t.Fatalf("create run %d: %v", i, err)
+		}
+	}
+
+	list, err := runs.ListByWorker(wid)
+	if err != nil {
+		t.Fatalf("ListByWorker: %v", err)
+	}
+	if len(list) != 3 {
+		t.Fatalf("应有 3 条 run，got %d", len(list))
+	}
+	// Create 会用 loopNowMs() 覆写 CreatedAt，同毫秒插入时并列，故只要求降序而非严格次序。
+	for i := 1; i < len(list); i++ {
+		if list[i-1].CreatedAt < list[i].CreatedAt {
+			t.Fatalf("ListByWorker 应按 created_at 降序，got %d < %d", list[i-1].CreatedAt, list[i].CreatedAt)
+		}
+	}
+	seen := map[string]bool{}
+	for _, r := range list {
+		seen[r.TaskID] = true
+		if r.LastOutput != "输出" || r.WorkerID != wid {
+			t.Fatalf("扫描列错位/丢列：id=%s taskId=%q lastOutput=%q workerId=%q", r.ID, r.TaskID, r.LastOutput, r.WorkerID)
+		}
+	}
+	if !seen["t1"] || !seen["t2"] || !seen["t3"] {
+		t.Fatalf("task_id 列未完整扫出，got %v", seen)
+	}
+}

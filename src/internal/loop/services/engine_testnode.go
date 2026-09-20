@@ -62,13 +62,13 @@ func (r *testRecorder) stepsFor(nodeID string) []*traceStep {
 
 // traceStep 单次对下游 LLM 的调用记录。
 type traceStep struct {
-	Kind     string // "model" | "tool"
-	UserText string
-	Request  *model.ChatRequest
-	Response *model.ChatResponse
+	Kind      string // "model" | "tool"
+	UserText  string
+	Request   *model.ChatRequest
+	Response  *model.ChatResponse
 	ToolCalls []model.ToolCall
-	Stop     bool
-	Err      error
+	Stop      bool
+	Err       error
 }
 
 // tracingSession 包装底层 LoopSession：每次 ModelStep/ToolStep 都通过 StepRecorder 记录，
@@ -95,7 +95,7 @@ func (t *tracingSession) ToolStep(calls []model.ToolCall) (bool, string, error) 
 }
 
 func (t *tracingSession) SessionID() string { return t.inner.SessionID() }
-func (t *tracingSession) Close()             { t.inner.Close() }
+func (t *tracingSession) Close()            { t.inner.Close() }
 
 // ----------------------------------------------------------- 结果类型
 
@@ -113,13 +113,13 @@ type NodeIOTrace struct {
 
 // TestNodeResult 单节点测试结果：从入口走到目标节点的路径追踪 + 目标节点聚焦（提交/返回/流入）。
 type TestNodeResult struct {
-	WorkerID string
-	NodeID   string
-	NodeType string
-	Task     string
-	Reached  bool
-	Error    string
-	Path     []*NodeIOTrace
+	WorkerID  string
+	NodeID    string
+	NodeType  string
+	Task      string
+	Reached   bool
+	Error     string
+	Path      []*NodeIOTrace
 	Submitted jsonx.Object
 	Returned  jsonx.Object
 	Flowing   jsonx.Object
@@ -162,12 +162,12 @@ func (t *NodeIOTrace) ToJSON() jsonx.Object {
 // routeNextNode 与 runGraph 完全一致的「单路径选边」逻辑：从当前节点按出边 + 分支/工具规则选出下一节点。
 // 抽出来供 TestNode 与 buildNodeTrace 共用，确保测试路由与真实运行路由一字不差。
 func routeNextNode(node *loopdao.LoopNode, outEdges map[string][]*loopdao.LoopEdge,
-	nodeByID map[string]*loopdao.LoopNode, lastJudge *loopnodes.Judgment,
-	lastOutput string, toolCalls int) string {
+	nodeByID map[string]*loopdao.LoopNode, env *ruleEnv) string {
 	outs := outEdges[node.ID]
 	switch node.Type {
-	case loopdao.LoopNodeBranch:
-		outs = filterBranchEdges(node, outs, lastJudge, lastOutput, toolCalls)
+	case loopdao.LoopNodeBranch, loopdao.LoopNodeIntent:
+		// intent 节点的分类结果已由 IntentExecutor 写入 lastJudge.Intent，选边与 branch 同机制。
+		outs = filterBranchEdges(node, outs, env)
 		if len(outs) == 0 {
 			if d := defaultEdge(node, outEdges[node.ID]); d != nil {
 				outs = []*loopdao.LoopEdge{d}
@@ -176,7 +176,7 @@ func routeNextNode(node *loopdao.LoopNode, outEdges map[string][]*loopdao.LoopEd
 			}
 		}
 	case loopdao.LoopNodeModel:
-		hasTC := toolCalls > 0
+		hasTC := env.toolCalls > 0
 		var kept []*loopdao.LoopEdge
 		for _, ed := range outs {
 			tgt := nodeByID[ed.ToNode]
@@ -294,27 +294,22 @@ func (e *Engine) TestNode(workerID, nodeID, task string) (*TestNodeResult, error
 
 	res := &TestNodeResult{WorkerID: workerID, NodeID: nodeID, NodeType: nodeByID[nodeID].Type, Task: task}
 
-	calls := 0
 	startTime := time.Now()
-	lastOutput := ""
-	lastJudge := (*loopnodes.Judgment)(nil)
-	lastToolCalls := []model.ToolCall{}
-	taskInjected := false
-	// R-18·A：节点测试模式强制视为「已产出产物」，使 e2e 节点走真实 eval 路径（不被零成本闸门误跳过）。
-	artifactsProducedTest := true
-	artifactsTest := []string{}
+	// 与真实运行同一套运行态容器；节点测试强制视为「已产出产物」，
+	// 使 e2e 节点走真实 eval 路径（不被 R-18·A 零成本闸门误跳过）。
+	st := newRunState(0)
+	st.artifactsProduced = true
+	defer st.kernel.CloseAll()
 
 	cur := entry
 	execCount := 0
-	nodeCap := e.params.CallLimit
-	if loop.MaxIterations > 0 {
-		nodeCap = loop.MaxIterations * 8
-	}
+	// 节点执行次数熔断：与 runGraph 同一套推导（见 nodeExecCap），避免「试跑」比正式跑更早撞 cap。
+	nodeCap := nodeExecCap(len(nodes), loop.MaxIterations, e.params.CallLimit, e.params.ExecLimit)
 
 	var pathTraces []*NodeIOTrace
 
 	for cur != "" {
-		if execCount > nodeCap {
+		if nodeCap > 0 && execCount > nodeCap {
 			res.Error = "运行节点执行次数超过上限（疑似画布成环未收敛）"
 			break
 		}
@@ -325,29 +320,22 @@ func (e *Engine) TestNode(workerID, nodeID, task string) (*TestNodeResult, error
 		}
 
 		rec.SetNode(node.ID)
+		st.counts.Bump(node.ID)
 		nr := &loopdao.LoopNodeRun{RunID: run.ID, NodeID: node.ID, NodeType: node.Type, SessionID: ls.SessionID(), Status: loopdao.LoopStatusRunning}
 		nr.StartedAt = nowMs()
 		ctx := &loopnodes.NodeContext{
-			Node:           node,
-			NodeRun:        nr,
-			Run:            run,
-			Loop:           loop,
-			Host:           host,
-			LS:             ls,
-			Req:            req,
-			Task:           task,
-			TaskInjected:   &taskInjected,
-			LastOutput:     &lastOutput,
-			LastJudge:      &lastJudge,
-			LastToolCalls:  &lastToolCalls,
-			ArtifactsProduced: &artifactsProducedTest,
-			Artifacts:         &artifactsTest,
-			Calls:          &calls,
-			StartTime:      startTime,
-			Step:           execCount,
-			Agent:          e.deps.Agent,
-			NowMs:          nowMs,
-			Persist:        false,
+			Node:    node,
+			NodeRun: nr,
+			Run:     run,
+			Loop:    loop,
+			Host:    host,
+			LS:      ls,
+			Req:     req,
+			Task:    task,
+			Step:    execCount,
+			Agent:   e.deps.Agent,
+			NowMs:   nowMs,
+			Persist: false,
 			NewEvalSession: func(r *agentsvc.AgentRequest, l agentsvc.AgentListener, sid string) (agentsvc.LoopSession, error) {
 				inner, e2 := e.deps.Agent.NewLoopSession(r, l, sid)
 				if e2 != nil {
@@ -356,6 +344,8 @@ func (e *Engine) TestNode(workerID, nodeID, task string) (*TestNodeResult, error
 				return &tracingSession{inner: inner, rec: rec}, nil
 			},
 		}
+		// 共享运行态与真实运行同源（见 runState.bind）：试跑也能读到 plan 进度、反思计数。
+		st.bind(ctx, startTime, nil)
 		executor, eerr := e.factory.Get(node.Type)
 		if eerr != nil {
 			nr.Status = loopdao.LoopStatusError
@@ -371,7 +361,7 @@ func (e *Engine) TestNode(workerID, nodeID, task string) (*TestNodeResult, error
 		}
 		nr.EndedAt = nowMs()
 
-		tr := e.buildNodeTrace(node, nr, rec, lastOutput, lastJudge, lastToolCalls, nodeByID, outEdges)
+		tr := e.buildNodeTrace(node, nr, rec, st, nodeByID, outEdges)
 		pathTraces = append(pathTraces, tr)
 
 		// 目标节点：记录聚焦数据后停止（不再路由到后继）。
@@ -388,7 +378,7 @@ func (e *Engine) TestNode(workerID, nodeID, task string) (*TestNodeResult, error
 			break
 		}
 		// 路由到下一节点（与 runGraph 一致）。
-		cur = routeNextNode(node, outEdges, nodeByID, lastJudge, lastOutput, len(lastToolCalls))
+		cur = routeNextNode(node, outEdges, nodeByID, st.ruleEnv(node.ID))
 	}
 
 	res.Path = pathTraces
@@ -400,11 +390,13 @@ func (e *Engine) TestNode(workerID, nodeID, task string) (*TestNodeResult, error
 
 // buildNodeTrace 把单个节点的 I/O 整理成结构化追踪：提交给下游的数据 / 从下游返回的数据 / 流入下个节点的数据。
 func (e *Engine) buildNodeTrace(node *loopdao.LoopNode, nr *loopdao.LoopNodeRun, rec *testRecorder,
-	lastOutput string, lastJudge *loopnodes.Judgment, lastToolCalls []model.ToolCall,
-	nodeByID map[string]*loopdao.LoopNode, outEdges map[string][]*loopdao.LoopEdge) *NodeIOTrace {
+	st *runState, nodeByID map[string]*loopdao.LoopNode, outEdges map[string][]*loopdao.LoopEdge) *NodeIOTrace {
 
 	tr := &NodeIOTrace{NodeID: node.ID, NodeType: node.Type, TaskDesc: node.TaskDesc, Status: nr.Status, ErrorMsg: nr.ErrorMsg}
 	steps := rec.stepsFor(node.ID)
+	lastOutput := st.lastOutput
+	lastToolCalls := st.lastToolCalls
+	env := st.ruleEnv(node.ID)
 
 	submitted := jsonx.NewObject()
 	returned := jsonx.NewObject()
@@ -452,7 +444,7 @@ func (e *Engine) buildNodeTrace(node *loopdao.LoopNode, nr *loopdao.LoopNodeRun,
 		}
 		flowing.Put("output", lastOutput)
 
-	case loopdao.LoopNodeJudge, loopdao.LoopNodeValidate, loopdao.LoopNodeE2E:
+	case loopdao.LoopNodeJudge, loopdao.LoopNodeValidate, loopdao.LoopNodeE2E, loopdao.LoopNodeIntent:
 		for _, s := range steps {
 			if s.Kind == "model" {
 				if s.Request != nil {
@@ -473,22 +465,60 @@ func (e *Engine) buildNodeTrace(node *loopdao.LoopNode, nr *loopdao.LoopNodeRun,
 			returned.Put("judge", j)
 		}
 
+	case loopdao.LoopNodePlan, loopdao.LoopNodeSummarize:
+		// 两类节点都在独立 eval 会话上跑单次调用（探针已捕获），产出重点是 ResponseJSON
+		// （步骤队列 / 摘要结果）而非判定，故不与 judge 同组。
+		for _, s := range steps {
+			if s.Kind == "model" {
+				if s.Request != nil {
+					submitted = chatRequestToJSON(s.Request)
+				}
+				if s.Response != nil {
+					returned = s.Response.ToJSON()
+				} else if s.Err != nil {
+					returned.Put("error", s.Err.Error())
+				}
+				break
+			}
+		}
+		if nr.ResponseJSON != "" {
+			returned.Put("state", jsonx.ParseObject(nr.ResponseJSON))
+		}
+		flowing.Put("output", lastOutput)
+
+	case loopdao.LoopNodeRepl:
+		submitted.Put("note", "代码执行节点不调用 LLM，把上游代码交给常驻内核")
+		if nr.ResponseJSON != "" {
+			returned = jsonx.ParseObject(nr.ResponseJSON)
+		}
+		flowing.Put("output", lastOutput)
+
 	case loopdao.LoopNodeBranch:
 		submitted.Put("note", "分支节点不调用 LLM，仅按 branch_cond_json 选边")
 		returned.Put("note", "分支节点不调用 LLM")
 		flowing.Put("output", lastOutput)
-		next := routeNextNode(node, outEdges, nodeByID, lastJudge, lastOutput, len(lastToolCalls))
+		next := routeNextNode(node, outEdges, nodeByID, env)
 		if next != "" {
 			flowing.Put("nextNode", next)
 			if n := nodeByID[next]; n != nil {
 				flowing.Put("nextNodeType", n.Type)
 			}
 		}
-
 	case loopdao.LoopNodeStart, loopdao.LoopNodeEnd:
 		submitted.Put("note", "本节点不调用 LLM")
 		returned.Put("note", "本节点不调用 LLM")
 		flowing.Put("output", lastOutput)
+	}
+
+	// intent 节点：除 I/O 外还要呈现选边结果（分类标签 → 下游流程），与真实路由一字不差。
+	if node.Type == loopdao.LoopNodeIntent {
+		next := routeNextNode(node, outEdges, nodeByID, env)
+		if next != "" {
+			flowing.Put("nextNode", next)
+			if n := nodeByID[next]; n != nil {
+				flowing.Put("nextNodeType", n.Type)
+			}
+		}
 	}
 
 	tr.Submitted = submitted

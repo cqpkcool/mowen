@@ -21,9 +21,11 @@ type e2eZeroCostSession struct{}
 func (e *e2eZeroCostSession) ModelStep(userText string) (*model.ChatResponse, error) {
 	return nil, fmt.Errorf("unexpected ModelStep: 该路径不应发起 LLM 调用")
 }
-func (e *e2eZeroCostSession) ToolStep(calls []model.ToolCall) (bool, string, error) { return false, "", nil }
-func (e *e2eZeroCostSession) SessionID() string                                     { return "e2e-zero" }
-func (e *e2eZeroCostSession) Close()                                               {}
+func (e *e2eZeroCostSession) ToolStep(calls []model.ToolCall) (bool, string, error) {
+	return false, "", nil
+}
+func (e *e2eZeroCostSession) SessionID() string { return "e2e-zero" }
+func (e *e2eZeroCostSession) Close()            {}
 
 // e2eProceedSession 测试桩：返回 skipped 判定（验证 A 闸门不误伤「有产物」的情形）。
 type e2eProceedSession struct{ called *bool }
@@ -32,16 +34,18 @@ func (e *e2eProceedSession) ModelStep(userText string) (*model.ChatResponse, err
 	*e.called = true
 	return &model.ChatResponse{Content: `{"skipped": true, "skipReason": "纯后端 API，无可测 UI", "score": 0}`}, nil
 }
-func (e *e2eProceedSession) ToolStep(calls []model.ToolCall) (bool, string, error) { return false, "", nil }
-func (e *e2eProceedSession) SessionID() string                                     { return "e2e-proceed" }
-func (e *e2eProceedSession) Close()                                               {}
+func (e *e2eProceedSession) ToolStep(calls []model.ToolCall) (bool, string, error) {
+	return false, "", nil
+}
+func (e *e2eProceedSession) SessionID() string { return "e2e-proceed" }
+func (e *e2eProceedSession) Close()            {}
 
 // e2eSpecSession 测试桩：返回一次把 spec 写入磁盘的 write_file 工具调用（脚本化验证循环）。
 type e2eSpecSession struct {
-	called    *bool
+	called     *bool
 	toolCalled *bool
-	specPath  string
-	content   string
+	specPath   string
+	content    string
 }
 
 func (e *e2eSpecSession) ModelStep(userText string) (*model.ChatResponse, error) {
@@ -59,7 +63,7 @@ func (e *e2eSpecSession) ToolStep(calls []model.ToolCall) (bool, string, error) 
 	return false, "", nil
 }
 func (e *e2eSpecSession) SessionID() string { return "e2e-spec" }
-func (e *e2eSpecSession) Close()             {}
+func (e *e2eSpecSession) Close()            {}
 
 // newE2ETestContext 构造 e2e 节点测试上下文；artifacts 控制 A 闸门输入，called 接收 eval 调用标记。
 func newE2ETestContext(artifacts, called *bool, newEval func(*agentsvc.AgentRequest, agentsvc.AgentListener, string) (agentsvc.LoopSession, error)) *NodeContext {
@@ -67,20 +71,20 @@ func newE2ETestContext(artifacts, called *bool, newEval func(*agentsvc.AgentRequ
 	lastJudge := (*Judgment)(nil)
 	lastTC := []model.ToolCall{}
 	return &NodeContext{
-		Node:           &loopdao.LoopNode{},
-		NodeRun:        &loopdao.LoopNodeRun{RunID: "run", NodeID: "e2e"},
-		Run:            &loopdao.LoopRun{ID: "run"},
-		Host:           &daosvc.Worker{},
-		Req:            &agentsvc.AgentRequest{},
-		Task:           "hello",
-		LastOutput:     &lastOut,
-		LastJudge:      &lastJudge,
-		LastToolCalls:  &lastTC,
+		Node:              &loopdao.LoopNode{},
+		NodeRun:           &loopdao.LoopNodeRun{RunID: "run", NodeID: "e2e"},
+		Run:               &loopdao.LoopRun{ID: "run"},
+		Host:              &daosvc.Worker{},
+		Req:               &agentsvc.AgentRequest{},
+		Task:              "hello",
+		LastOutput:        &lastOut,
+		LastJudge:         &lastJudge,
+		LastToolCalls:     &lastTC,
 		ArtifactsProduced: artifacts,
 		Artifacts:         &[]string{},
-		NowMs:          func() int64 { return 0 },
-		Persist:        false,
-		NewEvalSession: newEval,
+		NowMs:             func() int64 { return 0 },
+		Persist:           false,
+		NewEvalSession:    newEval,
 	}
 }
 
@@ -193,7 +197,9 @@ func TestE2EExecutor_ScriptedLoopPass(t *testing.T) {
 		return &e2eSpecSession{called: &called, toolCalled: &toolCalled, specPath: specPath, content: "测试通过"}, nil
 	})
 	exec := &E2EExecutor{
-		Probe: func() e2erun.EnvReport { return e2erun.EnvReport{OK: true, NodePath: "node", ChromePath: "c", PlaywrightMod: "p"} },
+		Probe: func() e2erun.EnvReport {
+			return e2erun.EnvReport{OK: true, NodePath: "node", ChromePath: "c", PlaywrightMod: "p"}
+		},
 		RunSpec: func(req e2erun.RunSpecRequest) (*e2erun.RunResult, error) {
 			return &e2erun.RunResult{OK: true, Passed: 1, Failed: 0, Total: 1}, nil
 		},
@@ -239,11 +245,13 @@ func TestE2EExecutor_ScriptedLoopFail(t *testing.T) {
 		return &e2eSpecSession{called: &called, toolCalled: &toolCalled, specPath: specPath, content: "发现一处 UI 错位"}, nil
 	})
 	exec := &E2EExecutor{
-		Probe: func() e2erun.EnvReport { return e2erun.EnvReport{OK: true, NodePath: "node", ChromePath: "c", PlaywrightMod: "p"} },
+		Probe: func() e2erun.EnvReport {
+			return e2erun.EnvReport{OK: true, NodePath: "node", ChromePath: "c", PlaywrightMod: "p"}
+		},
 		RunSpec: func(req e2erun.RunSpecRequest) (*e2erun.RunResult, error) {
 			return &e2erun.RunResult{
 				OK: true, Passed: 0, Failed: 1, Total: 1,
-				Failures:  []e2erun.Failure{{Name: "标题正确", Error: "t=Login 期望 Signin"}},
+				Failures:      []e2erun.Failure{{Name: "标题正确", Error: "t=Login 期望 Signin"}},
 				ConsoleErrors: []string{"Uncaught TypeError: x is not defined"},
 			}, nil
 		},
@@ -315,7 +323,7 @@ func TestE2EExecutor_IterationCapForcesConvergence(t *testing.T) {
 	ctx := newE2ETestContext(&art, &called, func(_ *agentsvc.AgentRequest, _ agentsvc.AgentListener, _ string) (agentsvc.LoopSession, error) {
 		return &e2eZeroCostSession{}, nil // 达限后再调 ModelStep 直接报错
 	})
-	ctx.E2EState = NewE2EState(0) // 未注入配置 → 回落内置兜底上限
+	ctx.E2EState = NewE2EState(0)                             // 未注入配置 → 回落内置兜底上限
 	ctx.E2EState.Iterations[ctx.Node.ID] = ctx.E2EState.Max() // 已跑满上限（默认 12）
 	out, finish, err := (&E2EExecutor{}).Execute(ctx)
 	if err != nil {

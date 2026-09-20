@@ -75,7 +75,8 @@ func (c *stubConfig) ContextPruneMinChars() int                { return 1500 }
 func (c *stubConfig) ContextPruneMinGainTokens() int           { return 20000 }
 func (c *stubConfig) ContextSummaryMinKeepRate() float64       { return 0.7 }
 func (c *stubConfig) LoopTimeLimitMs() int64                   { return 48 * 60 * 60 * 1000 }
-func (c *stubConfig) LoopMaxModelCalls() int                   { return 5000 }
+func (c *stubConfig) LoopMaxModelCalls() int                   { return 20000 }
+func (c *stubConfig) LoopMaxNodeExecs() int                    { return 0 }
 func (c *stubConfig) E2EMaxIterations() int                    { return 12 }
 func (c *stubConfig) ToolReadFileMaxLines() int                { return 0 }
 func (c *stubConfig) ToolReadFileMaxLineLen() int              { return 0 }

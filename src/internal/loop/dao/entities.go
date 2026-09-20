@@ -1,4 +1,4 @@
-﻿// Package dao worker agent loop 画布持久化层：实体（值对象）+ 接口契约 + sqlite 实现。
+// Package dao worker agent loop 画布持久化层：实体（值对象）+ 接口契约 + sqlite 实现。
 //
 // 刻意与反思图（src/internal/reflect/dao）同构：节点/连线实体语义一致，便于前端画布复用。
 // 但 agent loop 画布是 worker 的「一对一属性」——没有「图列表」、没有 is_default、没有复制图：
@@ -12,12 +12,12 @@ import (
 
 // LoopStatus agent loop 画布/运行状态常量（与反思图同义，单图维度）。
 const (
-	LoopStatusIdle     = "idle"
-	LoopStatusRunning  = "running"
-	LoopStatusDone     = "done"
-	LoopStatusAborted  = "aborted"
-	LoopStatusError    = "error"
-	LoopStatusLimit    = "limit"
+	LoopStatusIdle      = "idle"
+	LoopStatusRunning   = "running"
+	LoopStatusDone      = "done"
+	LoopStatusAborted   = "aborted"
+	LoopStatusError     = "error"
+	LoopStatusLimit     = "limit"
 	LoopStatusExhausted = "exhausted"
 )
 
@@ -29,14 +29,18 @@ const (
 
 // LoopNodeType 节点类型。
 const (
-	LoopNodeStart    = "start"    // 循环入口：建会话、注入用户消息
-	LoopNodeModel    = "model"    // 调 LLM 生成回复（复用 worker 的 agent loop）
-	LoopNodeTools    = "tools"    // 执行工具（复用 worker 的 agent loop，继续/重跑工具步骤）
-	LoopNodeJudge    = "judge"    // 判断节点：对上一步产出做质量判定，产出 pass/score/issues
-	LoopNodeBranch   = "branch"   // 分支节点：按 branch_cond_json 选一条出边（自身不执行）
-	LoopNodeValidate = "validate" // 校验闸门：等价于 judge + 通过/不通过语义，供 branch 路由
-	LoopNodeE2E      = "e2e"      // E2E 浏览器自动化测试：调 LLM 生成测试脚本并执行，产出 pass/fail + issues
-	LoopNodeEnd      = "end"      // 循环出口：产出最终答案并停止
+	LoopNodeStart     = "start"     // 循环入口：建会话、注入用户消息
+	LoopNodeModel     = "model"     // 调 LLM 生成回复（复用 worker 的 agent loop）
+	LoopNodeTools     = "tools"     // 执行工具（复用 worker 的 agent loop，继续/重跑工具步骤）
+	LoopNodeJudge     = "judge"     // 判断节点：对上一步产出做质量判定，产出 pass/score/issues
+	LoopNodeBranch    = "branch"    // 分支节点：按 branch_cond_json 选一条出边（自身不执行）
+	LoopNodeIntent    = "intent"    // 意图分流节点：单次 LLM 意图分类，按 branch_cond_json 的 intent 规则把不同意图路由到不同下游流程（Router 架构）
+	LoopNodePlan      = "plan"      // 计划节点：产出/推进结构化步骤队列与游标（Plan-and-Execute 架构）
+	LoopNodeSummarize = "summarize" // 观察摘要节点：把上游产出压成要点再入上下文（ReAct 工具返回压缩 / Peer 讨论滚动摘要）
+	LoopNodeRepl      = "repl"      // 代码执行节点：常驻内核跑模型写出的代码，变量跨轮保留（CodeAct 架构）
+	LoopNodeValidate  = "validate"  // 校验闸门：等价于 judge + 通过/不通过语义，供 branch 路由
+	LoopNodeE2E       = "e2e"       // E2E 浏览器自动化测试：调 LLM 生成测试脚本并执行，产出 pass/fail + issues
+	LoopNodeEnd       = "end"       // 循环出口：产出最终答案并停止
 )
 
 // AgentLoop worker agent loop 画布实体，对应 worker_agentloop 表（1:1，worker_id 主键）。
@@ -90,29 +94,29 @@ func (g *AgentLoop) ToJSON() jsonx.Object {
 
 // LoopNode agent loop 节点实体，对应 agentloop_nodes 表。
 type LoopNode struct {
-	ID                      string `json:"id"`
-	WorkerID                string `json:"workerId"`
-	Type                    string `json:"type"`
-	OrderNo                 int    `json:"orderNo"`
-	TaskDesc                string `json:"taskDesc"`
-	WorkModelJSON           string `json:"workModelJson"`
-	WorkRole                string `json:"workRole"`
-	WorkSystemPrompt        string `json:"workSystemPrompt"`
-	WorkMode                string `json:"workMode"`
-	WorkMemoryConfigJSON    string `json:"workMemoryConfigJson"`
-	WorkConfigJSON          string `json:"workConfigJson"`
-	WorkUserMemory          string `json:"workUserMemory"`
-	WorkClientConfig        string `json:"workClientConfig"`
-	EnableReflect           bool   `json:"enableReflect"`
-	ReflectRole             string `json:"reflectRole"`
-	ReflectPrompt           string `json:"reflectPrompt"`
-	ReflectModelJSON        string `json:"reflectModelJson"`
-	PassScore               int    `json:"passScore"`
-	BranchCondJSON          string `json:"branchCondJson"`
-	PosX                    int    `json:"posX"`
-	PosY                    int    `json:"posY"`
-	CreatedAt               int64  `json:"createdAt"`
-	UpdatedAt               int64  `json:"updatedAt"`
+	ID                   string `json:"id"`
+	WorkerID             string `json:"workerId"`
+	Type                 string `json:"type"`
+	OrderNo              int    `json:"orderNo"`
+	TaskDesc             string `json:"taskDesc"`
+	WorkModelJSON        string `json:"workModelJson"`
+	WorkRole             string `json:"workRole"`
+	WorkSystemPrompt     string `json:"workSystemPrompt"`
+	WorkMode             string `json:"workMode"`
+	WorkMemoryConfigJSON string `json:"workMemoryConfigJson"`
+	WorkConfigJSON       string `json:"workConfigJson"`
+	WorkUserMemory       string `json:"workUserMemory"`
+	WorkClientConfig     string `json:"workClientConfig"`
+	EnableReflect        bool   `json:"enableReflect"`
+	ReflectRole          string `json:"reflectRole"`
+	ReflectPrompt        string `json:"reflectPrompt"`
+	ReflectModelJSON     string `json:"reflectModelJson"`
+	PassScore            int    `json:"passScore"`
+	BranchCondJSON       string `json:"branchCondJson"`
+	PosX                 int    `json:"posX"`
+	PosY                 int    `json:"posY"`
+	CreatedAt            int64  `json:"createdAt"`
+	UpdatedAt            int64  `json:"updatedAt"`
 }
 
 // WorkModel 解析干活阶段模型覆盖 JSON（失败返回空对象）。
@@ -245,19 +249,19 @@ func (r *LoopRun) ToJSON() jsonx.Object {
 
 // LoopNodeRun agent loop 节点运行实体，对应 agentloop_node_runs 表。
 type LoopNodeRun struct {
-	ID          string `json:"id"`
-	RunID       string `json:"runId"`
-	NodeID      string `json:"nodeId"`
-	NodeType    string `json:"nodeType"`
-	SessionID   string `json:"sessionId"`
-	Status      string `json:"status"`
-	Round       int    `json:"round"`
-	StartedAt   int64  `json:"startedAt"`
-	EndedAt     int64  `json:"endedAt"`
-	Output      string `json:"output"`
-	JudgeJSON   string `json:"judgeJson"`
-	ErrorMsg    string `json:"errorMsg"`
-	RequestJSON string `json:"requestJson"`
+	ID           string `json:"id"`
+	RunID        string `json:"runId"`
+	NodeID       string `json:"nodeId"`
+	NodeType     string `json:"nodeType"`
+	SessionID    string `json:"sessionId"`
+	Status       string `json:"status"`
+	Round        int    `json:"round"`
+	StartedAt    int64  `json:"startedAt"`
+	EndedAt      int64  `json:"endedAt"`
+	Output       string `json:"output"`
+	JudgeJSON    string `json:"judgeJson"`
+	ErrorMsg     string `json:"errorMsg"`
+	RequestJSON  string `json:"requestJson"`
 	ResponseJSON string `json:"responseJson"` // 模型返回的 content/tool_calls/token 等
 }
 

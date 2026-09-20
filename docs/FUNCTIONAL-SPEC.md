@@ -898,7 +898,8 @@
 |           | `ai.agent.eventOutputLimit`                                             | 4000             | SSE 事件输出上限                   |
 |           | `ai.agent.attachTextCap`                                                | 50000            | 附件文本注入上限                     |
 | loop      | `ai.loop.timeLimitMs`                                                   | 172800000        | 48h 时长上限                     |
-|           | `ai.loop.maxModelCalls`                                                 | 5000             | 模型调用次数上限                     |
+|           | `ai.loop.maxModelCalls`                                                 | 20000            | 模型调用次数上限（≈28 次/分钟撑满 12h）  |
+|           | `ai.loop.maxNodeExecs`                                                  | 0                | 节点执行熔断上限（0=按画布宽度自动推导）      |
 | 队列 / SSE  | `ai.queue.maxPerSession`                                                | 100              | 会话队列上限（409 QUEUE\_FULL）      |
 |           | `ai.queue.evictIdleMs`                                                  | 3600             | 空闲回收                         |
 |           | `ai.sse.idleMs`                                                         | 3600             | 保活时长                         |

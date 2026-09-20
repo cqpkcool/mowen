@@ -6538,7 +6538,11 @@
       'tools': '工具节点',
       'judge': '判断节点',
       'branch': '分支节点',
+      'intent': '意图分流节点',
       'validate': '验证节点',
+      'plan': '规划节点',
+      'summarize': '观察摘要节点',
+      'repl': '代码执行节点',
       'e2e': '端到端节点',
       'end': '结束节点'
     };
@@ -6575,6 +6579,20 @@
       case 'e2e':
         if (judge.skipped) return { cls: 'skip', tag: '跳过·未调LLM' };
         return { cls: 'llm', tag: '调LLM' };
+      case 'intent':
+        if (judge.intent === undefined) return { cls: 'logic', tag: '纯逻辑' }; // 未配意图规则：透传不调模型
+        return { cls: 'llm', tag: '调LLM·意图分类' };
+      // plan 只在 generate/replan 时调模型（responseJson.raw 有值）；queue 模式纯推进游标。
+      case 'plan':
+        if (!(nr && nr.responseJson && nr.responseJson.raw)) return { cls: 'logic', tag: '纯逻辑·取下一步' };
+        return { cls: 'llm', tag: '调LLM·规划' };
+      // summarize 在上游产出不长时零成本透传（不写 responseJson）。
+      case 'summarize':
+        if (!(nr && nr.responseJson && Object.keys(nr.responseJson).length)) return { cls: 'logic', tag: '纯逻辑·透传' };
+        return { cls: 'llm', tag: '调LLM·压缩' };
+      // repl 自身不调模型，只把代码投进常驻内核执行。
+      case 'repl':
+        return { cls: 'logic', tag: '纯逻辑·内核执行' };
       default: return { cls: 'logic', tag: '纯逻辑' };
     }
   }
@@ -6594,6 +6612,24 @@
     var frag = document.createDocumentFragment();
     if (!judgeJson || !Object.keys(judgeJson).length) {
       frag.appendChild(el('div', 'rt-empty', '无判定结果'));
+      return frag;
+    }
+
+    // 意图分流节点：判定通道里放的是分类结果（intent + raw），没有 pass/score 语义。
+    if (judgeJson.intent !== undefined) {
+      var iRow = el('div', 'rt-judge-result');
+      if (judgeJson.intent) {
+        iRow.appendChild(el('span', 'rt-judge-badge pass', '意图：' + judgeJson.intent));
+      } else {
+        iRow.appendChild(el('span', 'rt-judge-badge skipped', '⚠ 未识别意图（走默认走向）'));
+      }
+      frag.appendChild(iRow);
+      if (judgeJson.raw) {
+        frag.appendChild(el('div', 'rt-sub sub2', '模型原始输出'));
+        var rawPre0 = el('pre', 'rt-node-pre');
+        rawPre0.textContent = String(judgeJson.raw);
+        frag.appendChild(rawPre0);
+      }
       return frag;
     }
 
@@ -7199,10 +7235,11 @@
       }
 
       // ==========================================
-      //  4. 分支节点（branch）：自身仅透传，路由决策来自引擎 EDGE_TAKEN（已落库 nodeRun.responseJson）
+      //  4. 分支/意图分流节点（branch/intent）：自身仅透传，路由决策来自引擎 EDGE_TAKEN（已落库 nodeRun.responseJson）
+      //     intent 的 responseJson 同时含分类模型返回，这里增量合并了 nextNode/label/reason。
       // ==========================================
-      if (nodeType === 'branch') {
-        // ① 流入数据（上游输出文本，branch 透传 lastOutput）
+      if (nodeType === 'branch' || nodeType === 'intent') {
+        // ① 流入数据（上游输出文本，branch/intent 透传 lastOutput）
         if (nr.output) {
           body.appendChild(makeSection('流入数据（上游输出文本）', function (body) {
             var pre = el('pre', 'rt-node-pre');
@@ -7231,6 +7268,13 @@
           }
         });
         body.appendChild(decSec);
+      }
+
+      //  4b. 意图分流节点：分类结果（标签 + 模型原始输出）与被分类的输入文本
+      if (nodeType === 'intent' && nr.judge && nr.judge.intent !== undefined) {
+        body.appendChild(makeSection('流出数据（意图分类）', function (body) {
+          body.appendChild(renderJudgeDetail(nr.judge));
+        }));
       }
 
       // ==========================================
@@ -7536,6 +7580,103 @@
               tcWrap.appendChild(tcRow);
             });
             body.appendChild(tcWrap);
+          }));
+        }
+      }
+
+      // ==========================================
+      //  8. 规划 / 观察摘要 / 代码执行（plan / summarize / repl）
+      //     三者的结构化状态都落在 NodeRun.responseJson（见 loop/nodes 对应执行器）。
+      // ==========================================
+      function rtPre(text) {
+        var pre = el('pre', 'rt-node-pre');
+        pre.textContent = text == null ? '' : String(text);
+        return pre;
+      }
+      // 独立 eval 会话（plan / summarize）提交给 LLM 的最后一条消息即完整 prompt。
+      function rtEvalPromptSec(nr, title) {
+        var msgs = (nr.requestJson && nr.requestJson.messages) || [];
+        if (!msgs.length) return null;
+        var last = msgs[msgs.length - 1];
+        return makeSection(title, function (body) {
+          body.appendChild(rtPre(last && last.content != null ? String(last.content) : ''));
+        });
+      }
+      if (nodeType === 'plan') {
+        var pState = nr.responseJson || {};
+        var pSteps = pState.steps || [];
+        body.appendChild(makeSection('步骤队列与进度（引擎侧事实，不靠模型自己数）', function (body) {
+          body.appendChild(makeKV('进度', '第 ' + ((pState.cursor || 0) + 1) + ' / ' + pSteps.length + ' 步' +
+            (pState.replans ? ' · 已重规划 ' + pState.replans + ' 次' : '')));
+          if (!pSteps.length) {
+            body.appendChild(el('div', 'rt-empty', '本次未产出步骤清单（取队列模式或规划失败）'));
+            return;
+          }
+          pSteps.forEach(function (s, i) {
+            if (!s) return;
+            body.appendChild(makeKV((s.done ? '✓ ' : '· ') + '第' + (i + 1) + '步',
+              (s.title || '') + (s.result ? ' → ' + String(s.result).replace(/\s+/g, ' ').slice(0, 200) : '')));
+          });
+        }));
+        if (pState.raw) {
+          body.appendChild(makeSection('规划模型原始输出', function (body) {
+            body.appendChild(rtPre(pState.raw));
+          }));
+          var pPrompt = rtEvalPromptSec(nr, '提交给 LLM 的规划 prompt（独立 eval 会话）');
+          if (pPrompt) body.appendChild(pPrompt);
+        }
+      }
+      if (nodeType === 'summarize') {
+        var sState = nr.responseJson || {};
+        if (Object.keys(sState).length) {
+          body.appendChild(makeSection('压缩情况（长产出 → 短结论）', function (body) {
+            body.appendChild(makeKV('模式', sState.mode === 'rolling' ? '滚动摘要（并入本轮既有摘要）' : '单次压缩'));
+            body.appendChild(makeKV('字符数', (sState.fromChars || 0) + ' → ' + (sState.toChars || 0)));
+          }));
+        } else {
+          body.appendChild(makeSection('压缩情况（长产出 → 短结论）', function (body) {
+            body.appendChild(el('div', 'rt-empty', '上游产出不长，本节点零成本透传（未调用模型）'));
+          }));
+        }
+        if (nr.output) {
+          body.appendChild(makeSection('流出数据（摘要 / 透传文本）', function (body) {
+            body.appendChild(rtPre(nr.output));
+          }));
+        }
+        if (sState.raw) {
+          var sPrompt = rtEvalPromptSec(nr, '提交给 LLM 的压缩 prompt（独立 eval 会话）');
+          if (sPrompt) body.appendChild(sPrompt);
+        }
+      }
+      if (nodeType === 'repl') {
+        var rState = nr.responseJson || {};
+        if (Object.keys(rState).length) {
+          body.appendChild(makeSection('内核执行', function (body) {
+            body.appendChild(makeKV('内核', (rState.kernel || 'node') + (rState.restarted ? '（本轮重启，命名空间已丢失）' : '（常驻，跨轮共享变量）')));
+            body.appendChild(makeKV('结果', rState.ok ? '成功' : '失败'));
+            if (rState.durationMs != null) body.appendChild(makeKV('耗时', rState.durationMs + ' ms'));
+          }));
+          if (rState.code) {
+            body.appendChild(makeSection('提交的代码', function (body) { body.appendChild(rtPre(rState.code)); }));
+          }
+          if (rState.logs) {
+            body.appendChild(makeSection('stdout / 日志', function (body) { body.appendChild(rtPre(rState.logs)); }));
+          }
+          if (rState.value) {
+            body.appendChild(makeSection('返回值', function (body) { body.appendChild(rtPre(rState.value)); }));
+          }
+          if (rState.error) {
+            body.appendChild(makeSection('异常栈（回喂模型用于修复）', function (body) { body.appendChild(rtPre(rState.error)); }));
+          }
+        }
+        if (nr.judge && Object.keys(nr.judge).length) {
+          body.appendChild(makeSection('判定结果（供分支按失败次数回环）', function (body) {
+            body.appendChild(renderJudgeDetail(nr.judge));
+          }));
+        }
+        if (nr.output) {
+          body.appendChild(makeSection('流出数据（观察文本）', function (body) {
+            body.appendChild(rtPre(nr.output));
           }));
         }
       }
@@ -10655,8 +10796,8 @@
     $('#mtFApiKey').placeholder = '输入 API Key';
     $('#mtFTemp').value = m.temperature !== undefined ? m.temperature : 0.7;
     $('#mtFMaxTokens').value = m.maxTokens || 100000;
-    // 超时：界面「秒」（后端毫秒），读时 ÷1000
-    $('#mtFTimeoutMs').value = (m.timeoutMs > 0) ? Math.round(m.timeoutMs / 1000) : 120;
+    // 超时：界面「秒」（后端毫秒），读时 ÷1000；兜底 600s 与 model.timeoutMs 默认一致
+    $('#mtFTimeoutMs').value = (m.timeoutMs > 0) ? Math.round(m.timeoutMs / 1000) : 600;
     $('#mtFConnMs').value = (m.connectTimeoutMs > 0) ? Math.round(m.connectTimeoutMs / 1000) : 8;
     $('#mtFRetries').value = m.maxRetries != null ? m.maxRetries : 1;
     $('#mtFRetryCap').value = m.maxRetryAttemptsCap != null ? m.maxRetryAttemptsCap : 5;
@@ -10682,7 +10823,7 @@
     $('#mtFTemp').value = r.temperature != null ? r.temperature : 0.7;
     $('#mtFMaxTokens').value = r.maxTokens || 100000;
     // 超时：界面「秒」（后端毫秒），读时 ÷1000
-    $('#mtFTimeoutMs').value = (r.timeoutMs > 0) ? Math.round(r.timeoutMs / 1000) : 120;
+    $('#mtFTimeoutMs').value = (r.timeoutMs > 0) ? Math.round(r.timeoutMs / 1000) : 600;
     $('#mtFConnMs').value = (r.connectTimeoutMs > 0) ? Math.round(r.connectTimeoutMs / 1000) : 8;
     $('#mtFRetries').value = r.maxRetries != null ? r.maxRetries : 1;
     $('#mtFRetryCap').value = r.maxRetryAttemptsCap != null ? r.maxRetryAttemptsCap : 5;

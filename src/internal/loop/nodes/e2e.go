@@ -29,8 +29,8 @@ import (
 // 不再依赖「本轮是否产出工具调用」间接信号——测没测、过没过在画布上一目了然。
 type E2EExecutor struct {
 	// Probe / RunSpec 可注入（测试用）；生产为 nil 时回落 e2erun 真实实现。
-	Probe    func() e2erun.EnvReport
-	RunSpec  func(e2erun.RunSpecRequest) (*e2erun.RunResult, error)
+	Probe   func() e2erun.EnvReport
+	RunSpec func(e2erun.RunSpecRequest) (*e2erun.RunResult, error)
 }
 
 // defaultMaxE2EIterations 「配置缺失时的兜底」上限（正常路径由 ai.agent.e2eMaxIterations 配置决定，
@@ -199,11 +199,14 @@ func (e *E2EExecutor) Execute(ctx *NodeContext) (string, string, error) {
 	}
 
 	// 运行 spec（若模型按指示把 spec 写入了 specPath）：runner 驱动真实浏览器，返回结构化结果。
-	res, runErr := e.runSpecIfPresent(specPath, baseURL, env)
+	res, runErr := e.runSpecIfPresent(ctx.Node, specPath, baseURL, env)
 	j := buildE2EJudgment(res, runErr, out)
 	applyPassScore(ctx.Node, j)
 	normalizeJudgment(j)
 	ctx.SetLastJudge(j)
+	if ctx.Reflect != nil {
+		ctx.Reflect.Record(ctx.Node.ID, judgeSource(ctx.Node, "e2e"), j, ctx.Step)
+	}
 	b, _ := json.Marshal(j)
 	ctx.NodeRun.JudgeJSON = string(b)
 
@@ -212,6 +215,13 @@ func (e *E2EExecutor) Execute(ctx *NodeContext) (string, string, error) {
 	ctx.NodeRun.Output = out + "\n\n" + summary
 	if ctx.E2EState != nil {
 		ctx.E2EState.LastSummary[ctx.Node.ID] = summary
+	}
+	// 失败时把「测出来挂在哪」投递给下一次模型生成：E2EState 的注入只覆盖 e2e 自环，
+	// 而 e2e→branch→model 的修复回环走的是 PendingInject（Reflexion 归因贯通）。
+	if ctx.Reflect != nil && !j.Pass && !j.Skipped {
+		ctx.Inject(ctx.Reflect.Render())
+	} else if !j.Pass && !j.Skipped {
+		ctx.Inject(summary)
 	}
 
 	ctx.MarkDone(ctx.NodeRun.Output)
@@ -261,7 +271,7 @@ func (e *E2EExecutor) prepareArtifacts(ctx *NodeContext) (string, string, func()
 
 // runSpecIfPresent 仅当模型按指示把 spec 写入 specPath 时才执行；否则返回 (nil, nil)，
 // 交由 buildE2EJudgment 回退到「解析模型结论 / 视为无 spec」。
-func (e *E2EExecutor) runSpecIfPresent(specPath, baseURL string, env e2erun.EnvReport) (*e2erun.RunResult, error) {
+func (e *E2EExecutor) runSpecIfPresent(n *loopdao.LoopNode, specPath, baseURL string, env e2erun.EnvReport) (*e2erun.RunResult, error) {
 	if _, err := os.Stat(specPath); err != nil {
 		return nil, nil
 	}
@@ -270,9 +280,25 @@ func (e *E2EExecutor) runSpecIfPresent(specPath, baseURL string, env e2erun.EnvR
 		SpecPath:       specPath,
 		BaseURL:        baseURL,
 		Env:            env,
-		TimeoutMs:      120000,
+		TimeoutMs:      e2eSpecTimeoutMs(n),
 		ScreenshotPath: shot,
 	})
+}
+
+// e2eSpecTimeoutMs 生效的 spec 执行上限（毫秒）：节点 WorkConfigJSON.timeoutMs（>0）优先，
+// 否则回落 e2erun 的默认。断言多 / 页面重的产物需要更长的跑测时间——写死上限会让复杂 spec
+// 永远跑不完，并被 buildE2EJudgment 当成「基础设施问题」静默跳过，反而比失败更危险。
+func e2eSpecTimeoutMs(n *loopdao.LoopNode) int {
+	if n == nil || n.WorkConfigJSON == "" {
+		return e2erun.DefaultSpecTimeoutMs
+	}
+	var cfg struct {
+		TimeoutMs int `json:"timeoutMs"`
+	}
+	if err := json.Unmarshal([]byte(n.WorkConfigJSON), &cfg); err != nil || cfg.TimeoutMs <= 0 {
+		return e2erun.DefaultSpecTimeoutMs
+	}
+	return cfg.TimeoutMs
 }
 
 // buildE2EJudgment 由 runner 结果 / 模型结论构造判定三态。优先级：spec 执行结果 > 模型 skipped 结论。

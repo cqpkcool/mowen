@@ -6,8 +6,8 @@ import (
 	"time"
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
-	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/dao/impl"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	"github.com/mowen/mowen-go/src/internal/loop/services"
 )
@@ -15,6 +15,7 @@ import (
 // TestEngineEmitsTraceEvents 验证 agent loop 引擎在驱动默认画布时，实时下发执行轨迹事件：
 //   - node_run：每个非 [开始] 节点进入/结束各下发一次（规则 R1：[开始] 不下发）；
 //   - edge_taken：branch 节点命中「有工具 / 无工具」两条出边时分别下发（FR-4 / §3）。
+//
 // 复用 engine_loop_test.go 的 scriptedLS / fakeAgentLoop：首轮 model 产出工具调用→走 tools 回环→
 // 次轮 model 无工具调用→走 end，从而覆盖两种分支走向。
 func TestEngineEmitsTraceEvents(t *testing.T) {

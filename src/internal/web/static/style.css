@@ -5132,10 +5132,17 @@ input[type="number"] { -moz-appearance: textfield; }
 .al-section-title { font-size: 12px; font-weight: 600; color: var(--text-strong); margin: 10px 0 6px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
 .al-section-title:first-child { margin-top: 0; }
 .al-rule-list { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
-.al-rule-item { display: flex; align-items: center; gap: 6px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+.al-rule-item { display: block; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+.al-rule-line { display: flex; align-items: center; gap: 6px; }
 .al-rule-item select { min-width: 100px; }
 .al-rule-item input { flex: 1; min-width: 60px; }
+.al-rule-line select.al-rule-value { flex: 1; min-width: 90px; }
 .al-rule-item .btn { flex: none; }
+/* count 规则的附加行：统计对象 / 比较符 / 目标节点 / 判定过滤 */
+.al-rule-extra { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border); font-size: 11px; color: var(--text-dim); }
+.al-rule-extra select { min-width: 78px; flex: none; }
+.al-rule-extra .al-rule-count-node { flex: 1; min-width: 130px; }
+.al-rule-extra-hint { flex-basis: 100%; opacity: .8; }
 .al-hint { font-size: 11px; color: var(--text-dim); margin-top: 4px; line-height: 1.5; }
 
 /* Agent Loop 节点编辑弹窗：帮助 Tab */
@@ -5373,7 +5380,11 @@ input[type="number"] { -moz-appearance: textfield; }
 .rf-cnode.rf-tools   .rf-cicon { background: rgba(194,168,240,.18); color: #c2a8f0; }
 .rf-cnode.rf-judge   .rf-cicon { background: rgba(240,168,165,.18); color: #f0a8a5; }
 .rf-cnode.rf-branch  .rf-cicon { background: rgba(231,196,121,.18); color: #e7c479; }
+.rf-cnode.rf-intent  .rf-cicon { background: rgba(110,208,192,.18); color: #6ed0c0; }
 .rf-cnode.rf-validate .rf-cicon { background: rgba(143,189,239,.18); color: #8fbdef; }
+.rf-cnode.rf-plan    .rf-cicon { background: rgba(126,166,255,.18); color: #7ea6ff; }
+.rf-cnode.rf-summarize .rf-cicon { background: rgba(125,209,134,.18); color: #7dd186; }
+.rf-cnode.rf-repl    .rf-cicon { background: rgba(255,193,107,.18); color: #ffc16b; }
 .rf-ctext { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .rf-ctitle { display: flex; align-items: center; }
 .rf-cdesc { font-size: 11px; color: var(--text-dim); line-height: 1.35; max-height: 2.6em; overflow: hidden;
@@ -5403,17 +5414,29 @@ input[type="number"] { -moz-appearance: textfield; }
 .rf-badge.rf-b-tools { background: rgba(120,90,200,.22); color: #C2A8F0; }
 .rf-badge.rf-b-judge { background: rgba(214,120,120,.22); color: #F0A8A5; }
 .rf-badge.rf-b-branch { background: rgba(220,170,60,.22); color: #E7C479; }
+.rf-badge.rf-b-intent { background: rgba(60,170,155,.22); color: #6ED0C0; }
 .rf-badge.rf-b-validate { background: rgba(74,134,232,.22); color: #8FBDEF; }
+.rf-badge.rf-b-plan { background: rgba(126,166,255,.22); color: #7EA6FF; }
+.rf-badge.rf-b-summarize { background: rgba(125,209,134,.22); color: #7DD186; }
+.rf-badge.rf-b-repl { background: rgba(255,193,107,.22); color: #FFC16B; }
+.rf-cv-pal-item.rf-plan { color: #7EA6FF; }
+.rf-cv-pal-item.rf-summarize { color: #7DD186; }
+.rf-cv-pal-item.rf-repl { color: #FFC16B; }
 .rf-cv-pal-item.rf-start { color: #ff6d5a; }
 .rf-cv-pal-item.rf-end { color: #8fbdef; }
 .rf-cv-pal-item.rf-model { color: #9AD17F; }
 .rf-cv-pal-item.rf-tools { color: #C2A8F0; }
 .rf-cv-pal-item.rf-judge { color: #F0A8A5; }
 .rf-cv-pal-item.rf-branch { color: #E7C479; }
+.rf-cv-pal-item.rf-intent { color: #6ED0C0; }
 .rf-cv-pal-item.rf-validate { color: #8FBDEF; }
 /* 判断/分支节点的条件摘要徽标 */
 .rf-cnode .rf-cjudge { font-size: 11px; color: #E7C479; margin-top: 3px; }
 .rf-cnode .rf-cbranch { font-size: 11px; color: #8FBDEF; margin-top: 3px; }
+.rf-cnode .rf-cintent { color: #6ED0C0; }
+.rf-cnode .rf-cplan { color: #7EA6FF; }
+.rf-cnode .rf-csummarize { color: #7DD186; }
+.rf-cnode .rf-crepl { color: #FFC16B; }
 
 /* 加载默认画布弹窗：模板卡片网格 */
 .rf-looptype-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 4px; }

@@ -1,0 +1,390 @@
+package nodes
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"embed"
+)
+
+//go:embed kernel_harness.mjs kernel_harness.py
+var kernelFS embed.FS
+
+// CodeAct 持久内核（架构 8）。
+//
+// 与 run_terminal_cmd 的区别是本质的：终端工具是「一次调用一个进程」，变量、已加载的
+// 数据帧、打开的连接在两次调用之间全部丢失——文档 §8 明说「维持持久化 REPL 会话，
+// 否则优势丢一半」。这里每个 repl 节点在**一次 run 内**持有同一个内核进程，
+// 跨画布回环复用同一命名空间，大数据留在内核里、只有摘要进上下文。
+//
+// 隔离边界（诚实声明）：Node 内核跑在 vm 沙箱（无 require/process/fetch），Python 内核
+// 是普通解释器进程。这只能挡误操作与越界 import 的便利路径，**不是安全沙箱**；
+// 真正的强隔离要容器/gVisor 级，见 docs/8种ai agent架构.md §8 工程要点。
+
+const (
+	// KernelNode 使用内置 Node 解释器（项目已依赖 node 跑 e2e runner，默认可用面最大）。
+	KernelNode = "node"
+	// KernelPython 使用本机 python3/python。
+	KernelPython = "python"
+
+	// DefaultKernelTimeoutMs 单次代码执行上限。
+	DefaultKernelTimeoutMs = 30000
+	// kernelGraceMs 请求-响应往返的额外宽限：超过即判内核失忆并重启。
+	kernelGraceMs = 2000
+	// kernelOutputCap 单次执行回喂上下文的字符上限（stdout/stderr/值合计前各自截断）。
+	kernelOutputCap = 8000
+)
+
+// KernelResult 一次代码执行的结构化结果。
+type KernelResult struct {
+	OK         bool   `json:"ok"`
+	Logs       string `json:"logs"`
+	Value      string `json:"value"`
+	Error      string `json:"error"`
+	DurationMs int64  `json:"durationMs"`
+	// Restarted 本次执行前内核是否因超时/崩溃被重启（true = 之前的变量已丢失，必须让模型知道）。
+	Restarted bool `json:"restarted,omitempty"`
+}
+
+// Render 把结果渲染成回喂模型的观察文本（stdout / 返回值 / 异常栈三段，按需出现）。
+func (r KernelResult) Render() string {
+	var sb strings.Builder
+	if r.Restarted {
+		sb.WriteString("（注意：上一次执行卡死或崩溃，内核已重启，此前定义的变量全部丢失，需要重新准备数据。）\n")
+	}
+	if strings.TrimSpace(r.Logs) != "" {
+		sb.WriteString("stdout:\n" + clip(r.Logs, kernelOutputCap) + "\n")
+	}
+	if strings.TrimSpace(r.Value) != "" && r.Value != "undefined" && r.Value != "None" {
+		sb.WriteString("=> " + clip(r.Value, kernelOutputCap) + "\n")
+	}
+	if strings.TrimSpace(r.Error) != "" {
+		sb.WriteString("异常:\n" + clip(r.Error, kernelOutputCap) + "\n")
+	}
+	if sb.Len() == 0 {
+		return "（执行成功，无输出）"
+	}
+	return sb.String()
+}
+
+// KernelState run 级内核池：按节点 ID 持有常驻进程，run 结束统一 CloseAll。
+type KernelState struct {
+	mu     sync.Mutex
+	procs  map[string]*Kernel
+	dir    string
+	dirErr error
+}
+
+// NewKernelState 构造空内核池（惰性建临时目录）。
+func NewKernelState() *KernelState { return &KernelState{procs: map[string]*Kernel{}} }
+
+// Acquire 取该节点的内核；不存在或已死则重启一个。
+// 返回的 Kernel 并发不安全，但画布是顺序单路径漫游，同一时刻只有一个节点在跑。
+func (s *KernelState) Acquire(nodeID, kind string, env []string) (*Kernel, bool, error) {
+	if s == nil {
+		return nil, false, fmt.Errorf("内核状态未初始化")
+	}
+	if kind == "" {
+		kind = KernelNode
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if k := s.procs[nodeID]; k != nil && !k.dead && k.kind == kind {
+		return k, false, nil
+	}
+	restarted := s.procs[nodeID] != nil
+	dir, err := s.workDirLocked()
+	if err != nil {
+		return nil, restarted, err
+	}
+	k, err := startKernel(dir, kind, env)
+	if err != nil {
+		delete(s.procs, nodeID)
+		return nil, restarted, err
+	}
+	if old := s.procs[nodeID]; old != nil {
+		old.close()
+	}
+	s.procs[nodeID] = k
+	return k, restarted, nil
+}
+
+// workDirLocked 内核脚本的落盘目录（go:embed 的内容需写成真实文件才能被解释器执行）。
+func (s *KernelState) workDirLocked() (string, error) {
+	if s.dirErr != nil {
+		return "", s.dirErr
+	}
+	if s.dir != "" {
+		return s.dir, nil
+	}
+	d, err := os.MkdirTemp("", "mowen-kernel-")
+	if err != nil {
+		s.dirErr = err
+		return "", err
+	}
+	s.dir = d
+	return d, nil
+}
+
+// CloseAll 关闭全部内核并清理临时目录（引擎在 run 收尾时调用；幂等）。
+func (s *KernelState) CloseAll() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, k := range s.procs {
+		k.close()
+		delete(s.procs, id)
+	}
+	if s.dir != "" {
+		_ = os.RemoveAll(s.dir)
+		s.dir = ""
+	}
+}
+
+// Kernel 一个常驻内核进程（JSON-line 协议）。
+type Kernel struct {
+	kind   string
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	lines  chan string
+	stderr *syncBuffer
+	pid    int
+
+	seq  int
+	dead bool
+	mu   sync.Mutex
+}
+
+func startKernel(dir, kind string, env []string) (*Kernel, error) {
+	var exe string
+	switch kind {
+	case KernelPython:
+		exe = firstWorkingInterpreter("python3", "python")
+	default:
+		exe = firstWorkingInterpreter("node")
+	}
+	if exe == "" {
+		return nil, fmt.Errorf("内核解释器不可用（kind=%s）：本机未找到可执行文件", kind)
+	}
+	name := "kernel_harness.mjs"
+	if kind == KernelPython {
+		name = "kernel_harness.py"
+	}
+	data, err := kernelFS.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	path := dir + string(os.PathSeparator) + name
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return nil, err
+	}
+
+	cmd := exec.Command(exe, path)
+	if len(env) > 0 {
+		cmd.Env = env
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	k := &Kernel{kind: kind, cmd: cmd, stdin: stdin, lines: make(chan string, 1), stderr: &syncBuffer{}, pid: -1}
+	cmd.Stderr = k.stderr
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	k.pid = cmd.Process.Pid
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			k.lines <- line
+		}
+		close(k.lines)
+	}()
+	go func() { _ = cmd.Wait() }()
+	return k, nil
+}
+
+var (
+	interpMu    sync.Mutex
+	interpCache = map[string]string{}
+)
+
+// firstWorkingInterpreter 返回首个**真能启动**的解释器路径（全不可用返回空串）。
+//
+// 为什么不能只看 PATH：Windows 自带的 `python3` 常是「应用执行别名」占位程序，
+// LookPath 命中但进程一启动就退出（9009），CodeAct 的 Python 内核于是永远起不来。
+// 这里对每个候选跑一次 --version 探活，结果按候选串缓存（探活要起子进程，不该每次提交都做）。
+func firstWorkingInterpreter(names ...string) string {
+	key := strings.Join(names, "\x00")
+	interpMu.Lock()
+	defer interpMu.Unlock()
+	if p, ok := interpCache[key]; ok {
+		return p
+	}
+	for _, n := range names {
+		p, err := exec.LookPath(n)
+		if err != nil {
+			continue
+		}
+		probe := exec.Command(p, "--version")
+		probe.Stdout = io.Discard
+		probe.Stderr = io.Discard
+		if err := probe.Run(); err != nil {
+			continue
+		}
+		interpCache[key] = p
+		return p
+	}
+	interpCache[key] = ""
+	return ""
+}
+
+// Exec 提交一段代码并等结构化响应；超时即判死并重启（下次调用会新建进程）。
+func (k *Kernel) Exec(code string, timeoutMs int) (KernelResult, error) {
+	if k == nil {
+		return KernelResult{}, fmt.Errorf("内核未启动")
+	}
+	if timeoutMs <= 0 {
+		timeoutMs = DefaultKernelTimeoutMs
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	// 已关闭/已判死的内核不能再提交：closeLocked 会置空 stdin，直接写会 nil 解引用 panic
+	// （run 收尾与仍在途的节点执行撞上时，宁可回一个错误让上层重建）。
+	if k.dead || k.stdin == nil {
+		return KernelResult{}, fmt.Errorf("内核已关闭，需重建")
+	}
+	k.seq++
+	id := k.seq
+	req, _ := json.Marshal(map[string]any{"id": id, "code": code, "timeoutMs": timeoutMs})
+	if _, err := k.stdin.Write(append(req, '\n')); err != nil {
+		k.dead = true
+		return KernelResult{}, fmt.Errorf("内核写入失败: %w", err)
+	}
+	deadline := time.NewTimer(time.Duration(timeoutMs+kernelGraceMs) * time.Millisecond)
+	defer deadline.Stop()
+	select {
+	case line, ok := <-k.lines:
+		if !ok {
+			k.dead = true
+			// stderr 只能取一次（Drain 会清空），否则错误消息里就没了故障线索。
+			trail := firstLine(k.stderr.Drain())
+			return KernelResult{Error: trail}, fmt.Errorf("内核已退出: %s", trail)
+		}
+		var resp KernelResult
+		if err := json.Unmarshal([]byte(line), &resp); err != nil {
+			k.dead = true
+			return KernelResult{}, fmt.Errorf("内核响应解析失败: %v; 原文=%s", err, clip(line, 400))
+		}
+		resp.Logs = strings.TrimSpace(resp.Logs)
+		resp.Error = strings.TrimSpace(resp.Error)
+		return resp, nil
+	case <-deadline.C:
+		// 卡死的代码没法中途打断解释器主循环，只能整进程杀掉——命名空间随之丢失。
+		k.dead = true
+		k.closeLocked()
+		return KernelResult{
+			Error: fmt.Sprintf("执行超过 %dms，内核已被强制重启（此前定义的变量全部丢失）", timeoutMs),
+		}, nil
+	}
+}
+
+// MarkDead 显式标记内核不可用（协议错乱时由调用方置位）。
+func (k *Kernel) MarkDead() {
+	if k == nil {
+		return
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.dead = true
+	k.closeLocked()
+}
+
+func (k *Kernel) close() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.closeLocked()
+}
+
+func (k *Kernel) closeLocked() {
+	// 顺序有讲究：先关 stdin，两个 harness 都是「stdin EOF 即自行退出」，
+	// 这样即使 Kill 打不到真解释器（node 被 nvmd/nvm 的 shim 包装时，Kill 只终结包装进程，
+	// 孙进程仍活着），内核也会自己收摊；Kill 只是兜底。
+	if k.stdin != nil {
+		_ = k.stdin.Close()
+		k.stdin = nil
+	}
+	if k.cmd != nil && k.cmd.Process != nil {
+		_ = k.cmd.Process.Kill()
+	}
+}
+
+// syncBuffer 并发安全的 stderr 缓冲（内核进程的报错线索不能丢）。
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+// Drain 取出并清空当前缓冲内容。
+func (b *syncBuffer) Drain() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.buf.String()
+	b.buf.Reset()
+	return s
+}
+
+// firstLine 取多行文本首行（错误摘要用）。
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+// errNameLine 异常栈里真正说明「错在哪」的行：ReferenceError: ... / NameError: ... / ZeroDivisionError: ...
+var errNameLine = regexp.MustCompile(`^[A-Za-z_][\w.]*(?:Error|Exception|Warning)[:：]`)
+
+// errorSummary 从异常栈里挑出可行动的那一行。
+//
+// 栈首行往往只是位置头（Node 的 `repl.js:1` + 源码行 + `^`，Python 的
+// `Traceback (most recent call last):`），把它当 issue 回灌给模型等于什么都没回灌——
+// 修复轮只会照着位置头瞎猜。这里优先取首个 `XxxError: 说明` 行，取不到才退回首行。
+func errorSummary(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if errNameLine.MatchString(line) {
+			return clip(line, 400)
+		}
+	}
+	return clip(firstLine(s), 400)
+}

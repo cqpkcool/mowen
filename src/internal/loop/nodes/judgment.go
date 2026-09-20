@@ -24,6 +24,18 @@ type Judgment struct {
 	Skipped bool `json:"skipped,omitempty"`
 	// SkipReason 不适用的原因（一句话，用于日志与运行详情展示）。
 	SkipReason string `json:"skipReason,omitempty"`
+	// Intent 意图分流节点的分类结果标签（judge/e2e 等节点留空）。
+	// 供引擎按 branch_cond_json 的 intent 规则选边；复用判定通道避免为路由再开一条共享状态。
+	Intent string `json:"intent,omitempty"`
+}
+
+// judgeSource 归因来源标签：优先用节点任务描述，回落阶段名。
+// 写进反思记忆时带上「是谁挑的错」，模型才知道该针对哪一路反馈改。
+func judgeSource(n *loopdao.LoopNode, phase string) string {
+	if n != nil && strings.TrimSpace(n.TaskDesc) != "" {
+		return phase + "「" + strings.TrimSpace(n.TaskDesc) + "」"
+	}
+	return phase
 }
 
 // applyPassScore 应用节点通过阈值：passScore>0 且判定分数低于阈值时，强制判为不通过。

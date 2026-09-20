@@ -1,4 +1,4 @@
-﻿package dao
+package dao
 
 import (
 	"database/sql"
@@ -298,7 +298,7 @@ func (d *sqliteLoopRunDao) FindByID(id string) (*LoopRun, error) {
 }
 
 func (d *sqliteLoopRunDao) ListByWorker(workerID string) ([]*LoopRun, error) {
-	rows, err := d.db.Query(`SELECT id, worker_id, task, mode, status, started_at, ended_at, total_calls, last_output, error_msg, created_at
+	rows, err := d.db.Query(`SELECT id, worker_id, task, mode, status, started_at, ended_at, total_calls, last_output, error_msg, created_at, task_id
 		FROM agentloop_runs WHERE worker_id=? ORDER BY created_at DESC`, workerID)
 	if err != nil {
 		return nil, err

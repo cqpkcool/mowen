@@ -3,6 +3,7 @@ package services_test
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,10 +12,11 @@ import (
 	"github.com/mowen/mowen-go/src/internal/loop/services"
 )
 
-// TestLoopTemplateGraphs 验证五种默认 agentloop 模板：
+// TestLoopTemplateGraphs 验证每种默认 agentloop 模板：
 //  1. 各自 seeds 出预期节点数 / 边数 / 节点类型分布；
 //  2. loop_type 列正确落库；
-//  3. 每种模板都满足运行前静态校验 ValidateForRun（保证「切换类型 = 不同 agentloop」且可安全执行）。
+//  3. 每个非入口节点都有入边（回环 / 分流目标的边不可漏）；
+//  4. 每种模板都满足运行前静态校验 ValidateForRun（保证「切换类型 = 不同 agentloop」且可安全执行）。
 func TestLoopTemplateGraphs(t *testing.T) {
 	dir := t.TempDir()
 	ds, err := impl.NewDataStore(dir + "/app.db")
@@ -38,12 +40,34 @@ func TestLoopTemplateGraphs(t *testing.T) {
 		edges    int
 		types    map[string]int
 	}
+	// 清单与用例表必须一一对应：新增模板却漏写用例（或漏接 SeedTemplateGraph 分支）时，
+	// 播种会静默回退成 standard 拓扑——只有「穷尽比对」能发现这类漂移。
+	advertised := map[string]bool{}
+	for _, m := range loopdao.LoopTemplateTypes() {
+		advertised[m.Type] = true
+		if !loopdao.IsValidLoopType(m.Type) {
+			t.Fatalf("模板 %s 在展示清单里，但 IsValidLoopType 判为非法（会被回退成 standard）", m.Type)
+		}
+	}
 	cases := []expect{
 		{loopdao.LoopTypeStandard, 5, 5, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1}},
 		{loopdao.LoopTypeSimple, 3, 2, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeEnd: 1}},
 		{loopdao.LoopTypeReflection, 6, 7, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeJudge: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1}},
-		{loopdao.LoopTypePlanExec, 6, 6, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 2, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1}},
+		{loopdao.LoopTypePlanExec, 7, 8, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 2, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1, loopdao.LoopNodePlan: 1}},
 		{loopdao.LoopTypeE2ETest, 7, 8, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeBranch: 2, loopdao.LoopNodeTools: 1, loopdao.LoopNodeE2E: 1, loopdao.LoopNodeEnd: 1}},
+		{loopdao.LoopTypeReact, 6, 6, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1, loopdao.LoopNodeSummarize: 1}},
+		{loopdao.LoopTypePeer, 6, 6, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 2, loopdao.LoopNodeJudge: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeEnd: 1}},
+		{loopdao.LoopTypeCodeAct, 5, 5, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeRepl: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeEnd: 1}},
+		{loopdao.LoopTypeRouter, 10, 13, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeIntent: 1, loopdao.LoopNodeModel: 3, loopdao.LoopNodeBranch: 2, loopdao.LoopNodeTools: 1, loopdao.LoopNodeRepl: 1, loopdao.LoopNodeEnd: 1}},
+	}
+	for _, c := range cases {
+		if !advertised[c.loopType] {
+			t.Fatalf("用例里的模板 %s 未出现在 LoopTemplateTypes 展示清单（前端选不到）", c.loopType)
+		}
+		delete(advertised, c.loopType)
+	}
+	for leftover := range advertised {
+		t.Fatalf("模板 %s 已对外展示但没有任何拓扑用例", leftover)
 	}
 	for i, c := range cases {
 		wid := "w" + strconv.Itoa(i)
@@ -71,15 +95,121 @@ func TestLoopTemplateGraphs(t *testing.T) {
 		for _, n := range ns {
 			got[n.Type]++
 		}
+		// types 表必须穷尽：既不缺也不多（防止模板悄悄多出一种节点）。
+		if len(got) != len(c.types) {
+			t.Fatalf("type %s: node types set mismatch: got %v want %v", c.loopType, got, c.types)
+		}
 		for typ, want := range c.types {
 			if got[typ] != want {
 				t.Fatalf("type %s: node type %s count=%d want %d (got=%v)", c.loopType, typ, got[typ], want, got)
+			}
+		}
+		// 每个非入口节点都要有入边：漏一条边会让 ValidateForRun 报错，
+		// 进而使 ensureRunnableGraph 在运行时把整张画布删掉重建（模板等于白写）。
+		inDeg := map[string]int{}
+		for _, e := range es {
+			inDeg[e.ToNode]++
+		}
+		for _, n := range ns {
+			if n.Type == loopdao.LoopNodeStart {
+				continue
+			}
+			if inDeg[n.ID] == 0 {
+				t.Fatalf("type %s: node %s(%s) has no in-edge", c.loopType, n.TaskDesc, n.Type)
 			}
 		}
 		viol := services.ValidateForRun(g, ns, es)
 		if len(viol) != 0 {
 			t.Fatalf("type %s: ValidateForRun failed: %+v", c.loopType, viol)
 		}
+	}
+}
+
+// TestPeerDebateAndCodeActTemplateWiring 锁住架构 6 / 8 模板的「接线」而不是文案：
+// peer-debate 的两个 model 节点必须各带 speaker（否则 DialogState 的轮转说明永远不会注入，
+// 讨论会退化成「互相点赞」）；codeact 的内核节点必须配 kernel、写代码节点必须关工具
+// （否则模型退回逐个调工具的老路，CodeAct 名存实亡）。
+func TestPeerDebateAndCodeActTemplateWiring(t *testing.T) {
+	dir := t.TempDir()
+	ds, err := impl.NewDataStore(dir + "/app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	db := ds.DB()
+
+	mkWorker := func(id string) {
+		now := time.Now().UnixMilli()
+		if _, e := db.Exec(`INSERT INTO workers(id,name,created_at,updated_at) VALUES(?,?,?,?)`, id, id, now, now); e != nil {
+			t.Fatalf("insert worker %s: %v", id, e)
+		}
+	}
+
+	// 架构 6：两个发言者节点。
+	mkWorker("w_peer")
+	if err := loopdao.SeedAgentLoopOfType(db, "w_peer", loopdao.LoopTypePeer, loopdao.WorkerConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	_, ns, _, err := loopdao.ListLoopGraph(db, "w_peer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	speakers := map[string]bool{}
+	for _, n := range ns {
+		if n.Type != loopdao.LoopNodeModel {
+			continue
+		}
+		var c struct {
+			Speaker string `json:"speaker"`
+		}
+		if e := json.Unmarshal([]byte(n.WorkConfigJSON), &c); e != nil {
+			t.Fatalf("peer model 节点 workConfig 不是合法 JSON：%q", n.WorkConfigJSON)
+		}
+		if c.Speaker == "" {
+			t.Fatalf("peer 模板的 model 节点 %s 未配 speaker，角色轮转不会注入", n.TaskDesc)
+		}
+		speakers[c.Speaker] = true
+	}
+	if len(speakers) < 2 {
+		t.Fatalf("peer 模板至少要有两个不同发言者，实际 %v", speakers)
+	}
+
+	// 架构 8：repl 节点带内核配置，写代码节点关掉工具。
+	mkWorker("w_act")
+	if err := loopdao.SeedAgentLoopOfType(db, "w_act", loopdao.LoopTypeCodeAct, loopdao.WorkerConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	_, ns2, _, err := loopdao.ListLoopGraph(db, "w_act")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replNode, coderNode *loopdao.LoopNode
+	for _, n := range ns2 {
+		switch n.Type {
+		case loopdao.LoopNodeRepl:
+			replNode = n
+		case loopdao.LoopNodeModel:
+			coderNode = n
+		}
+	}
+	if replNode == nil || coderNode == nil {
+		t.Fatal("codeact 模板缺 repl 或 model 节点")
+	}
+	if !json.Valid([]byte(replNode.WorkConfigJSON)) || replNode.WorkConfigJSON == "" {
+		t.Fatalf("repl 节点应带 workConfig（kernel/timeout 可配），实际 %q", replNode.WorkConfigJSON)
+	}
+	var rc struct {
+		Kernel    string `json:"kernel"`
+		TimeoutMs int    `json:"timeoutMs"`
+	}
+	if err := json.Unmarshal([]byte(replNode.WorkConfigJSON), &rc); err != nil || rc.Kernel == "" {
+		t.Fatalf("repl.kernel 未配置：%q (err=%v)", replNode.WorkConfigJSON, err)
+	}
+	if rc.TimeoutMs <= 0 {
+		t.Fatalf("repl.timeoutMs 应为正数，实际 %d", rc.TimeoutMs)
+	}
+	if !strings.Contains(coderNode.WorkConfigJSON, `"enabled":false`) {
+		t.Fatalf("写代码节点应关掉工具，否则模型会退回逐个工具调用，实际 %q", coderNode.WorkConfigJSON)
 	}
 }
 
@@ -97,8 +227,159 @@ func TestLoopTypeNormalize(t *testing.T) {
 	if !loopdao.IsValidLoopType(loopdao.LoopTypePlanExec) {
 		t.Fatal("plan-execute valid")
 	}
+	if !loopdao.IsValidLoopType(loopdao.LoopTypeRouter) {
+		t.Fatal("intent-router valid")
+	}
 	if loopdao.IsValidLoopType("nope") {
 		t.Fatal("nope invalid")
+	}
+}
+
+// TestIntentRouterTemplateWiring 锁住「意图路由」画布（架构 4 Router）的接线，而不是文案：
+//   - 分类域 = 路由域：每条 intent 规则的标签非空且互不相同，目标节点真实存在且互不相同；
+//   - default 必须落在「直接回答」model 节点而不是 end——未识别意图时 end 拿不到任何模型产出，
+//     聊天区会直接把 start 的上下文预览回显给用户；
+//   - 直答与写代码两个 model 节点必须关工具（前者要一次成型，后者不关就退回逐个工具调用、
+//     内核永远拿不到代码）；任务处理节点必须保留工具，否则这条支路名存实亡；
+//   - 代码支路的写代码提示词与 codeact 模板同源（两处各抄一份必然漂移）。
+func TestIntentRouterTemplateWiring(t *testing.T) {
+	dir := t.TempDir()
+	ds, err := impl.NewDataStore(dir + "/app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	db := ds.DB()
+
+	now := time.Now().UnixMilli()
+	for _, wid := range []string{"w_router", "w_act"} {
+		if _, e := db.Exec(`INSERT INTO workers(id,name,created_at,updated_at) VALUES(?,?,?,?)`, wid, wid, now, now); e != nil {
+			t.Fatalf("insert worker %s: %v", wid, e)
+		}
+	}
+	if err := loopdao.SeedAgentLoopOfType(db, "w_router", loopdao.LoopTypeRouter, loopdao.WorkerConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := loopdao.SeedAgentLoopOfType(db, "w_act", loopdao.LoopTypeCodeAct, loopdao.WorkerConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	_, ns, es, err := loopdao.ListLoopGraph(db, "w_router")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]*loopdao.LoopNode{}
+	var intentNode, replNode *loopdao.LoopNode
+	endID := ""
+	coderPrompt := ""
+	for _, n := range ns {
+		byID[n.ID] = n
+		switch n.Type {
+		case loopdao.LoopNodeIntent:
+			intentNode = n
+		case loopdao.LoopNodeRepl:
+			replNode = n
+		case loopdao.LoopNodeEnd:
+			endID = n.ID
+		}
+	}
+	if intentNode == nil {
+		t.Fatal("router 模板缺 intent 节点")
+	}
+	if replNode == nil {
+		t.Fatal("router 模板缺 repl 节点（代码支路）")
+	}
+	var cond struct {
+		Default string `json:"default"`
+		Rules   []struct {
+			Type string `json:"type"`
+			Is   string `json:"is"`
+			To   string `json:"to"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal([]byte(intentNode.BranchCondJSON), &cond); err != nil {
+		t.Fatalf("intent 节点 branch_cond_json 非法：%v (%s)", err, intentNode.BranchCondJSON)
+	}
+	labels := map[string]bool{}
+	targets := map[string]bool{}
+	toolFree := map[string]bool{}
+	for _, r := range cond.Rules {
+		if r.Type != "intent" {
+			t.Fatalf("router 的分流规则应全是 intent，实际 %q", r.Type)
+		}
+		if strings.TrimSpace(r.Is) == "" {
+			t.Fatal("intent 规则标签为空 → 分类域与路由域脱钩")
+		}
+		if labels[r.Is] {
+			t.Fatalf("intent 标签重复：%s", r.Is)
+		}
+		labels[r.Is] = true
+		tgt := byID[r.To]
+		if tgt == nil {
+			t.Fatalf("intent 规则 %s 指向不存在的节点 %s", r.Is, r.To)
+		}
+		if targets[r.To] {
+			t.Fatalf("两条意图走了同一节点 %s，等于没分流", r.To)
+		}
+		targets[r.To] = true
+		if tgt.Type == loopdao.LoopNodeModel && strings.Contains(tgt.WorkConfigJSON, `"enabled":false`) {
+			toolFree[r.To] = true
+		}
+	}
+	if len(labels) < 3 {
+		t.Fatalf("意图路由至少要有 3 类出口才谈得上「选架构」，实际 %v", labels)
+	}
+	def := byID[cond.Default]
+	if def == nil {
+		t.Fatalf("default 指向不存在的节点 %q", cond.Default)
+	}
+	if def.Type != loopdao.LoopNodeModel {
+		t.Fatalf("未识别意图应回落到「直接回答」model 节点，实际落到 %s(%s)", def.TaskDesc, def.Type)
+	}
+	if cond.Default == endID {
+		t.Fatal("default 不得指向 end：end 拿不到模型产出，会把 start 的上下文预览回显给用户")
+	}
+	// default 还必须是该节点的一条**真实出边**：engine.defaultEdge 只在现有出边里找，
+	// 指到没连边的节点等于没配 default（会静默退化成「取首条出边」）。
+	hasDefaultEdge := false
+	for _, e := range es {
+		if e.FromNode == intentNode.ID && e.ToNode == cond.Default {
+			hasDefaultEdge = true
+		}
+	}
+	if !hasDefaultEdge {
+		t.Fatalf("intent 节点缺一条指向 default(%s) 的出边，default 形同虚设", cond.Default)
+	}
+	// 三条出口里必须恰好有一条走「工具循环」（model→branch→tools→回同一 model）。
+	if len(toolFree) < 2 {
+		t.Fatalf("直答与写代码两个节点都应关工具，实际关工具的只有 %v", toolFree)
+	}
+	// 代码支路的提示词与 codeact 模板同源。
+	_, actNodes, _, err := loopdao.ListLoopGraph(db, "w_act")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actCoder := ""
+	for _, n := range actNodes {
+		if n.Type == loopdao.LoopNodeModel {
+			actCoder = n.WorkSystemPrompt
+		}
+	}
+	for _, n := range ns {
+		if n.Type == loopdao.LoopNodeModel && strings.Contains(n.WorkSystemPrompt, "```js") {
+			coderPrompt = n.WorkSystemPrompt
+		}
+	}
+	if coderPrompt == "" {
+		t.Fatal("router 的代码支路缺写代码节点")
+	}
+	if coderPrompt != actCoder {
+		t.Fatal("router 与 codeact 的写代码提示词漂移（应共用同一份常量）")
+	}
+	// 提示词必须交代「交付物不是可运行程序时怎么办」——CodeAct 静默退化的根因。
+	for _, want := range []string{"JavaScript", "Python", "HTML"} {
+		if !strings.Contains(coderPrompt, want) {
+			t.Fatalf("写代码提示词应提到 %s（约束模型不要产出内核跑不了的东西），实际 %q", want, coderPrompt)
+		}
 	}
 }
 
@@ -185,20 +466,30 @@ func TestSeedCopiesWorkerConfig(t *testing.T) {
 	if e2 != nil {
 		t.Fatal(e2)
 	}
-	var planNode *loopdao.LoopNode
+	var execNode, planNode2 *loopdao.LoopNode
 	for _, n := range ns2 {
-		if n.Type == loopdao.LoopNodeModel && n.TaskDesc == "规划" {
-			planNode = n
+		switch n.TaskDesc {
+		case "执行当前步骤":
+			execNode = n
+		case "规划":
+			planNode2 = n
 		}
 	}
-	if planNode == nil {
-		t.Fatal("plan-execute: no 规划 node")
+	if execNode == nil {
+		t.Fatal("plan-execute: no 执行当前步骤 node")
 	}
-	if planNode.WorkRole != "规划者" {
-		t.Fatalf("plan-execute plan.WorkRole=%q want 规划者 (模板值应保留)", planNode.WorkRole)
+	if execNode.WorkRole != "执行者" {
+		t.Fatalf("plan-execute exec.WorkRole=%q want 执行者 (模板值应保留)", execNode.WorkRole)
 	}
-	if planNode.WorkModelJSON != wc.ModelConfig {
-		t.Fatalf("plan-execute plan.WorkModelJSON=%q want %q (worker 模型应拷贝)", planNode.WorkModelJSON, wc.ModelConfig)
+	if execNode.WorkModelJSON != wc.ModelConfig {
+		t.Fatalf("plan-execute exec.WorkModelJSON=%q want %q (worker 模型应拷贝)", execNode.WorkModelJSON, wc.ModelConfig)
+	}
+	// 规划节点（架构 2 的队列驱动器）必须带 workConfig，否则 mode/maxSteps 全靠默认值。
+	if planNode2 == nil || planNode2.Type != loopdao.LoopNodePlan {
+		t.Fatal("plan-execute: no plan node")
+	}
+	if !json.Valid([]byte(planNode2.WorkConfigJSON)) {
+		t.Fatalf("plan node workConfig not JSON: %q", planNode2.WorkConfigJSON)
 	}
 
 	// 3) Apply 应把节点空 / 仅 "{}" 的 workConfig 视为未提供，仍拷贝 worker 配置。
@@ -222,14 +513,14 @@ func TestSeedCopiesWorkerConfig(t *testing.T) {
 //  3. 节点自身已设置时不覆盖。
 func TestApplyDerivesReflectFromWorkConfig(t *testing.T) {
 	wc := loopdao.WorkerConfig{
-		Role:          "W角色",
-		SystemPrompt:  "W提示词",
-		Mode:          "plan",
-		ModelConfig:   `{"provider":"openai","model":"gpt-4","apiKey":"sk-plain"}`,
-		MemoryConfig:  `{"window":10}`,
-		Config:        `{"tools":{"disabled":["x"]}}`,
-		UserMemory:    "W用户记忆",
-		ClientConfig:  "W客户配置",
+		Role:         "W角色",
+		SystemPrompt: "W提示词",
+		Mode:         "plan",
+		ModelConfig:  `{"provider":"openai","model":"gpt-4","apiKey":"sk-plain"}`,
+		MemoryConfig: `{"window":10}`,
+		Config:       `{"tools":{"disabled":["x"]}}`,
+		UserMemory:   "W用户记忆",
+		ClientConfig: "W客户配置",
 		// 刻意不填 ReflectRole / ReflectPrompt / ReflectModel。
 	}
 

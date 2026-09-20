@@ -536,7 +536,7 @@
                         <div class="worker-form-grid2 grid-row3">
                             <div class="form-group">
                                 <label for="fTimeout">超时（秒）</label>
-                                <input id="fTimeout" type="number" min="1" step="1" placeholder="120" />
+                                <input id="fTimeout" type="number" min="1" step="1" placeholder="600" />
                             </div>
                             <div class="form-group">
                                 <label for="fConn">连接超时（秒）</label>
@@ -661,7 +661,7 @@
       <!-- 超时参数：统一以「秒」为单位（后端按毫秒存储，JS 换算）。
            本弹窗字段统一使用 gm* 前缀（global model），避免与员工弹窗的 f* id 冲突。 -->
       <div class="grid2 grid3">
-        <label for="mTimeout">超时（秒） <input id="mTimeout" type="number" min="1" step="1" placeholder="120"></label>
+        <label for="mTimeout">超时（秒） <input id="mTimeout" type="number" min="1" step="1" placeholder="600"></label>
         <label for="mConn">连接超时（秒） <input id="mConn" type="number" min="1" step="1" placeholder="8"></label>
         <label for="mRetries">失败重试次数 <input id="mRetries" type="number" min="0" max="5" step="1" placeholder="1"></label>
       </div>
@@ -1104,7 +1104,7 @@
         <div class="mf-row">
           <!-- 超时统一以「秒」为单位展示与输入（后端仍按毫秒存储，JS 读写时换算）；
                此前这里直接填毫秒大数（120000），与「超时」的直觉单位不符，也和员工/评审员界面不一致。 -->
-          <div class="mf-cell mf-cell-sm"><label for="mtFTimeoutMs">超时（秒）</label><input id="mtFTimeoutMs" type="number" min="1" step="1" value="120" /></div>
+          <div class="mf-cell mf-cell-sm"><label for="mtFTimeoutMs">超时（秒）</label><input id="mtFTimeoutMs" type="number" min="1" step="1" value="600" /></div>
           <div class="mf-cell mf-cell-sm"><label for="mtFConnMs">连接超时（秒）</label><input id="mtFConnMs" type="number" min="1" step="1" value="8" /></div>
           <div class="mf-cell mf-cell-sm"><label for="mtFRetries">失败重试次数</label><input id="mtFRetries" type="number" min="0" max="5" value="1" /></div>
         </div>

@@ -1,6 +1,7 @@
 package nodes
 
 import (
+	"strings"
 	"time"
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
@@ -103,6 +104,26 @@ type NodeContext struct {
 	// E2EState e2e 测试节点 run 级共享状态（引擎分配，跨自环迭代保持；节点测试路径为 nil，内部 nil 安全）。
 	E2EState *E2EState
 
+	// Plan plan 节点 run 级共享状态：结构化步骤队列 + 游标（架构 2 Plan-and-Execute）。
+	Plan *PlanState
+	// Reflect 判定节点的失败归因记忆（架构 3 Reflexion）+ 共识计数，run 级共享。
+	Reflect *ReflectState
+	// Dialog 多角色讨论的轮次与上一位发言者（架构 6 Peer Multi-Agent），run 级共享。
+	Dialog *DialogState
+	// Counts 节点执行次数统计，供 count 分支规则做「按节点限轮 → 走降级边」的收敛语义。
+	Counts *CountState
+	// Kernel CodeAct 持久内核（repl 节点用）：同一 run 内跨轮复用同一进程，变量得以保留。
+	Kernel *KernelState
+
+	// PendingInject 「待交给下一次模型生成的话」。
+	//
+	// 为什么需要：model 节点此前只在首轮注入 task，之后一律传空串——于是 plan/summarize/
+	// judge 这些上游节点写进 lastOutput 的新信息**从来没有到达生成方**（工具结果例外，
+	// 它由 ToolStep 直接落进会话历史）。各节点通过 Inject() 投递，model 节点消费后清空。
+	// 用显式投递而不是「自动把 lastOutput 当 userText」，是为了不给工具回环重复喂一遍
+	// 已经在历史里的内容。
+	PendingInject *string
+
 	// 计数/取消/时间（Engine 负责检查上限，Executor 负责在产生模型调用时自增 Calls）
 	Calls     *int
 	StartTime time.Time
@@ -145,6 +166,50 @@ func (c *NodeContext) SetLastOutput(v string) {
 	if c.LastOutput != nil {
 		*c.LastOutput = v
 	}
+}
+
+// AppendInject 把 text 追加到待注入文本（空文本忽略，多段按顺序以空行拼接）。
+// 供 NodeContext.Inject 与引擎侧（runState）共用同一套拼接语义，避免两处各写一遍。
+func AppendInject(dst *string, text string) {
+	if dst == nil {
+		return
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	if *dst == "" {
+		*dst = text
+		return
+	}
+	*dst += "\n\n" + text
+}
+
+// Inject 投递一段文本给「下一次模型生成」（见 NodeContext.PendingInject 文档）。
+// 多次投递按顺序拼接；nil 指针安全。
+func (c *NodeContext) Inject(text string) {
+	if c == nil {
+		return
+	}
+	AppendInject(c.PendingInject, text)
+}
+
+// TakeInject 取走并清空待注入文本（model 节点消费时调用）。
+func (c *NodeContext) TakeInject() string {
+	if c == nil || c.PendingInject == nil {
+		return ""
+	}
+	v := *c.PendingInject
+	*c.PendingInject = ""
+	return v
+}
+
+// BumpCount 本节点执行次数 +1 并返回新值（nil 安全，节点测试路径返回 1）。
+func (c *NodeContext) BumpCount(nodeID string) int {
+	if c == nil {
+		return 1
+	}
+	return c.Counts.Bump(nodeID)
 }
 
 // LastOutputVal 读取上一节点输出（可能为空）。

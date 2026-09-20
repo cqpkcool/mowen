@@ -35,7 +35,7 @@ func TestLoopDefaultPositionsAlignsWithNodeSize(t *testing.T) {
 		"model":  {expectChainX(1), loopLayoutRowMain},
 		"branch": {expectChainX(2), loopLayoutRowMain},
 		"end":    {expectChainX(3), loopLayoutRowMain},
-		"tools": {(centerXOf(2) + centerXOf(1))/2 - loopLayoutNodeW/2, loopLayoutRowAux},
+		"tools":  {(centerXOf(2)+centerXOf(1))/2 - loopLayoutNodeW/2, loopLayoutRowAux},
 	}
 	for id, w := range want {
 		got, ok := pos[id]
@@ -116,12 +116,12 @@ func TestLoopDefaultPositionsE2ETemplate(t *testing.T) {
 	edges := []*LoopEdge{
 		{FromNode: "start", ToNode: "model", Seq: 1},
 		{FromNode: "model", ToNode: "branch", Seq: 1},
-		{FromNode: "branch", ToNode: "e2e", Seq: 2},      // 无工具 → 进 e2e（主链，seq 最高）
-		{FromNode: "branch", ToNode: "tools", Seq: 1},     // 有工具 → 执行工具（旁路回环）
-		{FromNode: "tools", ToNode: "model", Seq: 1},      // 回边
+		{FromNode: "branch", ToNode: "e2e", Seq: 2},   // 无工具 → 进 e2e（主链，seq 最高）
+		{FromNode: "branch", ToNode: "tools", Seq: 1}, // 有工具 → 执行工具（旁路回环）
+		{FromNode: "tools", ToNode: "model", Seq: 1},  // 回边
 		{FromNode: "e2e", ToNode: "branch2", Seq: 1},
-		{FromNode: "branch2", ToNode: "end", Seq: 2},      // 无工具调用 → 结束（主延续，seq 最高）
-		{FromNode: "branch2", ToNode: "e2e", Seq: 1},      // 有工具调用 → 自环继续测试（回边）
+		{FromNode: "branch2", ToNode: "end", Seq: 2}, // 无工具调用 → 结束（主延续，seq 最高）
+		{FromNode: "branch2", ToNode: "e2e", Seq: 1}, // 有工具调用 → 自环继续测试（回边）
 	}
 	pos := LoopDefaultPositions(nodes, edges)
 	for _, n := range nodes {
@@ -137,7 +137,7 @@ func TestLoopDefaultPositionsE2ETemplate(t *testing.T) {
 		}
 	}
 	// tools 旁路：主链上方一行，x 在 model(idx1) 与 branch(idx2) 中心之间
-	wantToolsX := (centerXOf(1) + centerXOf(2))/2 - loopLayoutNodeW/2
+	wantToolsX := (centerXOf(1)+centerXOf(2))/2 - loopLayoutNodeW/2
 	if pos["tools"][0] != wantToolsX || pos["tools"][1] != loopLayoutRowAux {
 		t.Errorf("旁路节点 tools 坐标不符：期望 (%d,%d)，实际 (%d,%d)",
 			wantToolsX, loopLayoutRowAux, pos["tools"][0], pos["tools"][1])

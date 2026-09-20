@@ -93,4 +93,3 @@ func ListLoopGraph(db *sql.DB, workerID string) (*AgentLoop, []*LoopNode, []*Loo
 	}
 	return g, ns, es, nil
 }
-

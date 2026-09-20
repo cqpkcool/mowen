@@ -1,4 +1,4 @@
-﻿package nodes
+package nodes
 
 import (
 	"encoding/json"
@@ -71,6 +71,15 @@ func (e *JudgeExecutor) runEval(ctx *NodeContext, phase string) (string, string,
 	// 默认模板 seeds 出的判定节点即为 0，因此本改动对既有一切行为零影响。
 	applyPassScore(ctx.Node, j)
 	ctx.SetLastJudge(j)
+	// Reflexion（架构 3）：把「差在哪」这段语言化归因记进 run 级反思记忆，并投递给下一次生成。
+	// 缺了这一步，回环后的 model 节点传的是空 userText、eval 会话又用完即关，
+	// 判定结论从来没有回到生成方眼里——每轮都是从零重试，反思等于没发生。
+	if ctx.Reflect != nil {
+		ctx.Reflect.Record(ctx.Node.ID, judgeSource(ctx.Node, phase), j, ctx.Step)
+		if !j.Pass && !j.Skipped {
+			ctx.Inject(ctx.Reflect.Render())
+		}
+	}
 	// 详细日志：记录 judge/validate 判定结果（pass/score/issues），供排查分支回环为何触发。
 	logJudgeReturn(ctx.Node, ctx.Run, phase, j, nil)
 
