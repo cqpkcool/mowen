@@ -3238,6 +3238,10 @@
   function md(text) {
     var src = String(text === undefined || text === null ? '' : text);
     if (!src) return '';
+    // 换行归一化：Windows 文件是 CRLF，split('\n') 会留下行尾 \r，
+    // 导致 `$` 锚定的标题/分隔线等判定失效、而 isBlockStart（无 `$` 锚点）仍命中，
+    // 段落循环一次都不消费 → 外层死循环 push 直到 Invalid array length（双击 .md 文件必现）。
+    src = src.replace(/\r\n?/g, '\n');
 
     // 1) 抽取围栏代码块（内容不解析行内 markdown），用占位符保护
     var blocks = [];
