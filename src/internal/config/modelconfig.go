@@ -76,7 +76,7 @@ func DefaultModelConfig() ModelConfig {
 	return ModelConfig{
 		Temperature:         s.float("model.temperature", 0.7),
 		MaxTokens:           s.num("model.maxTokens", 100000),
-		TimeoutMs:           s.num("model.timeoutMs", 120000),
+		TimeoutMs:           s.num("model.timeoutMs", 600000),
 		ConnectTimeoutMs:    s.num("model.connectTimeoutMs", 8000),
 		MaxRetries:          s.num("model.maxRetries", 1),
 		MaxRetryAttemptsCap: s.num("model.maxRetryAttemptsCap", 5),

@@ -365,7 +365,7 @@ func (c *OpenAiCompatClient) postJson(url, payload string, stream bool, acc *str
 func (c *OpenAiCompatClient) newHTTPClient() *http.Client {
 	to := c.cfg.TimeoutMs
 	if to <= 0 {
-		to = 120000 // 兜底 120s
+		to = 600000 // 兜底 600s：与 model.timeoutMs 默认保持一致（见 model-default-specs.properties）
 	}
 	// 私有/回环 LLM 端点强制直连，不穿代理：
 	// 服务进程常从运行环境继承 HTTP_PROXY（如本机 transit 代理），

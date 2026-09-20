@@ -18,8 +18,10 @@ func TestDefaultModelConfigFromResource(t *testing.T) {
 	if got.MaxTokens != 100000 {
 		t.Errorf("MaxTokens = %v, want 100000", got.MaxTokens)
 	}
-	if got.TimeoutMs != 120000 {
-		t.Errorf("TimeoutMs = %v, want 120000", got.TimeoutMs)
+	// 非流式总超时 600s：长任务上下文膨胀后，judge/validate/intent 与压缩摘要这类非流式调用
+	// 单次可超过 2 分钟，旧的 120s 会让压缩静默失败。
+	if got.TimeoutMs != 600000 {
+		t.Errorf("TimeoutMs = %v, want 600000", got.TimeoutMs)
 	}
 	if got.ConnectTimeoutMs != 8000 {
 		t.Errorf("ConnectTimeoutMs = %v, want 8000", got.ConnectTimeoutMs)

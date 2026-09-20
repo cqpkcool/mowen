@@ -79,10 +79,12 @@ func Build(config cfg.ConfigService, dbPath string, port int) (*Assembly, error)
 		Runs:     loopRunDao,
 		NodeRuns: loopNodeRunDao,
 	}, loopsvc.Params{
-		// agent loop 引擎上限：对齐「48 小时长任务」默认配置（ai.loop.timeLimitMs / ai.loop.maxModelCalls），
-		// 由 ConfigService 读取 resources 默认值（48h / 5000），支持后台 UI 热改。
+		// agent loop 引擎上限：对齐「24 小时以上长任务」默认配置
+		// （ai.loop.timeLimitMs / ai.loop.maxModelCalls / ai.loop.maxNodeExecs），
+		// 由 ConfigService 读取 resources 默认值（48h / 20000 / 0=按画布宽度自动推导），支持后台 UI 热改。
 		CallLimit:    config.LoopMaxModelCalls(),
 		TimeLimitMs:  config.LoopTimeLimitMs(),
+		ExecLimit:    config.LoopMaxNodeExecs(),
 		RunRetention: 20,
 	})
 

@@ -115,13 +115,18 @@ func (m *mergedConfig) StagnationThreshold() int {
 }
 
 // LoopTimeLimitMs / LoopMaxModelCalls：agent loop 引擎时长与调用次数上限，
-// 回落基类（aiManagementConfig）的 48h / 5000 默认，支持 worker 局部覆盖。
+// 回落基类（aiManagementConfig）的 48h / 20000 默认，支持 worker 局部覆盖。
 func (m *mergedConfig) LoopTimeLimitMs() int64 {
 	return m.ol("loopTimeLimitMs", m.base.LoopTimeLimitMs())
 }
 
 func (m *mergedConfig) LoopMaxModelCalls() int {
 	return m.oi("loopMaxModelCalls", m.base.LoopMaxModelCalls())
+}
+
+// LoopMaxNodeExecs 节点执行次数熔断：worker 级 loopMaxNodeExecs 覆盖，0 = 交给引擎按画布宽度推导。
+func (m *mergedConfig) LoopMaxNodeExecs() int {
+	return m.oi("loopMaxNodeExecs", m.base.LoopMaxNodeExecs())
 }
 
 // E2EMaxIterations E2E 测试节点迭代上限：worker 经 e2eMaxIterations 局部覆盖，否则回落全局（默认 12）。

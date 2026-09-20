@@ -38,8 +38,12 @@ type ConfigService interface {
 	// 对应 engine.Params.TimeLimitMs。默认 172800000（48h），支持超长任务（对齐「48 小时长任务」默认配置）。
 	LoopTimeLimitMs() int64
 	// LoopMaxModelCalls agent loop 模型调用次数上限（兜底防死循环）：单任务模型调用累计达到该值即终止，
-	// 对应 engine.Params.CallLimit。默认 5000，避免 48h 长任务被调用次数提前卡死。
+	// 对应 engine.Params.CallLimit。默认 20000，避免 24h+ 长任务被调用次数提前卡死。
 	LoopMaxModelCalls() int
+	// LoopMaxNodeExecs agent loop 节点执行次数熔断上限，对应 engine.Params.ExecLimit：
+	// 引擎每执行一个节点（含不消耗模型调用的 branch/start）计数 +1，用于切断「不含模型调用的
+	// 画布死循环」。默认 0 = 由引擎按「调用上限 × 每轮节点数」自动推导，> 0 才作为显式上限。
+	LoopMaxNodeExecs() int
 	// E2EMaxIterations 单个 E2E 测试节点（e2e-test 画布）的测试迭代上限：浏览器 E2E「测试↔修复」
 	// 自环达到该轮数后强制收敛走结束节点，防测试自环空转烧调用。默认 12 轮。
 	// 对应 ai.agent.e2eMaxIterations，支持 worker 局部覆盖（e2eMaxIterations）；节点级还可用

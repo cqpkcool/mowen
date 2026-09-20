@@ -267,13 +267,21 @@ func (c *aiManagementConfig) StagnationThreshold() int {
 // LoopTimeLimitMs agent loop 引擎总时长上限（毫秒）：单任务超过该时长被引擎终止（limit 状态）。
 // 默认 48h（172800000ms），支持超长任务；对应 engine.Params.TimeLimitMs。
 func (c *aiManagementConfig) LoopTimeLimitMs() int64 {
-	return c.numLong("ai.loop.timeLimitMs", 48*60*60*1000)
+	return c.numLong("ai.loop.timeLimitMs", parseLong(defaultOf("ai.loop.timeLimitMs")))
 }
 
 // LoopMaxModelCalls agent loop 模型调用次数上限（兜底防死循环）：单任务模型调用累计达到该值即终止。
-// 默认 5000，避免 48h 长任务被调用次数提前卡死；对应 engine.Params.CallLimit。
+// 默认 20000，避免 24h+ 连续任务被调用次数提前卡死；对应 engine.Params.CallLimit。
 func (c *aiManagementConfig) LoopMaxModelCalls() int {
-	return c.num("ai.loop.maxModelCalls", 5000)
+	return c.num("ai.loop.maxModelCalls", parseInt(defaultOf("ai.loop.maxModelCalls")))
+}
+
+// LoopMaxNodeExecs agent loop 节点执行次数熔断上限（对应 engine.Params.ExecLimit）。
+// 引擎每执行一个节点计数 +1（含 branch/start 这类不消耗模型调用的节点），用于切断
+// 「不含模型调用的画布死循环」——那种循环 calls 永远不增长，只有这道熔断拦得住。
+// 默认 0 = 不显式设限，由 runGraph 按「调用上限 × 每轮节点数」推导 nodeCap；> 0 才生效。
+func (c *aiManagementConfig) LoopMaxNodeExecs() int {
+	return c.num("ai.loop.maxNodeExecs", parseInt(defaultOf("ai.loop.maxNodeExecs")))
 }
 
 // E2EMaxIterations 单个 E2E 测试节点的测试迭代上限（默认 12 轮）。
@@ -673,8 +681,9 @@ var fields = []field{
 	{"ai.agent.maxLoopRounds", "maxLoopRounds", "int", 1, 5000, "对话模式", "最大工具循环轮数", "轮", nil},
 	{"ai.loop.timeLimitMs", "loopTimeLimitMs", "long", 0, 7 * 24 * 60 * 60 * 1000, "对话模式", "agent loop 总时长上限", "ms", nil},
 	{"ai.loop.maxModelCalls", "loopMaxModelCalls", "int", 0, 100000, "对话模式", "agent loop 模型调用上限", "次", nil},
+	{"ai.loop.maxNodeExecs", "loopMaxNodeExecs", "int", 0, 2000000, "对话模式", "agent loop 节点执行熔断上限（0=按画布宽度自动推导）", "次", nil},
 	{"ai.agent.e2eMaxIterations", "e2eMaxIterations", "int", 1, 100, "对话模式", "E2E 测试节点迭代上限", "轮", nil},
-	{"ai.agent.resumeMaxWaitMs", "resumeMaxWaitMs", "int", 10, 7200, "对话模式", "连续等待上限", "秒", nil},
+	{"ai.agent.resumeMaxWaitMs", "resumeMaxWaitMs", "int", 10, 604800, "对话模式", "连续等待上限", "秒", nil},
 	{"ai.agent.resumePollMs", "resumePollMs", "float", 0, 5, "对话模式", "连续轮询间隔", "秒", nil},
 	{"ai.context.charBudget", "contextCharBudget", "int", 2000, 500000, "上下文与工具", "上下文字符预算", "字符", nil},
 	{"ai.context.tokenBudget", "contextTokenBudget", "int", 0, 1000000, "上下文与工具", "上下文压缩触发预算（0=按窗口推导）", "tokens", nil},
@@ -857,7 +866,7 @@ func (c *aiManagementConfig) UpdateConfig(patch jsonx.Object) {
 var userFileKeys = []string{
 	"ai.server.host", "ai.server.port",
 	"ai.agent.maxLoopRounds", "ai.agent.defaultMode",
-	"ai.loop.timeLimitMs", "ai.loop.maxModelCalls",
+	"ai.loop.timeLimitMs", "ai.loop.maxModelCalls", "ai.loop.maxNodeExecs",
 	"ai.agent.e2eMaxIterations",
 	"ai.agent.loopThreshold", "ai.agent.stagnationThreshold",
 	"ai.agent.toolOutputLimit", "ai.agent.eventOutputLimit", "ai.agent.attachTextCap",
