@@ -1803,6 +1803,9 @@ input[type="number"] { -moz-appearance: textfield; }
 .bubble th { background: rgba(255, 255, 255, .04); font-weight: 600; }
 .bubble tr:nth-child(even) td { background: rgba(255, 255, 255, .02); }
 .md-table-wrap { overflow-x: auto; max-width: 100%; }
+/* mermaid flowchart 原生渲染容器：宽图横向滚动，浅色节点在深色主题下保持米色 */
+.md-mermaid { overflow-x: auto; max-width: 100%; padding: 12px 8px; }
+.md-mermaid svg text { font-family: inherit; }
 
 /* ---- 工具调用 / 推理：折叠行（默认纯文本，点击展开卡片） ---- */
 .tool-inline {

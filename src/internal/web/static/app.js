@@ -3255,7 +3255,254 @@
     var i = 0;
 
     function codeBlockHtml(b) {
+      if ((b.lang || '').toLowerCase() === 'mermaid') {
+        var svg = renderMermaidFlowchart(b.body);
+        if (svg) return '<div class="md-mermaid">' + svg + '</div>';
+      }
       return '<pre class="md-pre"' + (b.lang ? ' data-lang="' + esc(b.lang) + '"' : '') + '><code>' + esc(b.body) + '</code></pre>';
+    }
+
+    // mermaid flowchart 子集渲染（零依赖 SVG）：支持 flowchart LR/TD，
+    // 节点 A[框]/A(体育场)/A{菱形}/A[(圆柱回退体育场)]/A[[子程序回退方框]]，
+    // 边 A-->B、A-->|文|B、A -- 文 --> B、A-.文.->B（虚线）。
+    // 解析失败返回 ''，调用方回退为代码块展示。纯字符串拼接，可在 node 下单测。
+    var __mmuid = 0;
+    function renderMermaidFlowchart(body) {
+      try {
+        var g = parseMermaidFlowchart(String(body || ''));
+        if (!g || !g.nodes.length || !g.edges.length) return '';
+        return layoutMermaidSvg(g);
+      } catch (e) { return ''; }
+    }
+    function parseMermaidFlowchart(text) {
+      var lines = String(text).split('\n');
+      var dir = 'TD', nodes = {}, order = [], edges = [];
+      var i, line;
+      for (i = 0; i < lines.length; i++) {
+        line = lines[i].trim();
+        if (!line || line.indexOf('%%') === 0) continue;
+        var dm = line.match(/^flowchart\s+(LR|RL|TD|TB|BT)$/i);
+        if (dm) { dir = dm[1].toUpperCase(); continue; }
+        if (/^flowchart\s*$/i.test(line)) continue;
+        parseMermaidEdgeLine(line, nodes, order, edges);
+      }
+      if (!order.length) return null;
+      return { dir: dir, nodes: order.map(function (id) { return nodes[id]; }), edges: edges };
+    }
+    function mmNode(nodes, order, id, label, shape) {
+      id = (id || '').trim();
+      if (!id) return null;
+      if (!nodes[id]) {
+        nodes[id] = { id: id, label: label != null ? label : id, shape: shape || 'rect' };
+        order.push(id);
+      } else if (label != null && (nodes[id].label === nodes[id].id)) {
+        nodes[id].label = label;
+        if (shape) nodes[id].shape = shape;
+      } else if (label != null && shape && nodes[id].shape === 'rect') {
+        nodes[id].shape = shape;
+      }
+      return nodes[id];
+    }
+    function mmUnquote(s) {
+      s = (s || '').trim();
+      if (s.length >= 2 && s.charAt(0) === '"' && s.charAt(s.length - 1) === '"') return s.slice(1, -1);
+      return s;
+    }
+    // 解析单行边语句（含节点定义）：返回 true 表示消费成功，无法识别返回 false（整行忽略）。
+    function parseMermaidEdgeLine(line, nodes, order, edges) {
+      // 节点定义必须出现在行首（锚定 ^）：否则 `T --> A[xxx]` 会把行尾的 A 定义误判成行首，
+      // 整行提前返回，边永远解析不出来。
+      var reNode = /^([A-Za-z0-9_\u4e00-\u9fa5]+)\s*(\[\[|\[|\(\(|\(|\{)([\s\S]*)$/;
+      var m = line.match(reNode);
+      var rest = line, firstId = null;
+      if (m && (rest = m[3], true)) {
+        firstId = m[1];
+        var open = m[2], closeRe, shape = 'rect';
+        if (open === '[[') { closeRe = /\]\]/; }
+        else if (open === '[(') { closeRe = /\)\]/; shape = 'stadium'; }
+        else if (open === '[') { closeRe = /\]/; }
+        else if (open === '((') { closeRe = /\)\)/; shape = 'stadium'; }
+        else if (open === '(') { closeRe = /\)/; shape = 'stadium'; }
+        else if (open === '{') { closeRe = /\}/; shape = 'diamond'; }
+        var ci = rest.search(closeRe);
+        if (ci < 0) return false;
+        mmNode(nodes, order, firstId, mmUnquote(rest.slice(0, ci)), shape);
+        rest = rest.slice(ci + (open === '[[' || open === '[(' || open === '((' ? 2 : 1)).trim();
+        if (!rest) return true;
+      }
+      // 边链：A --> B / A -->|t| B / A -- t --> B / A -.t.-> B / A ==> B
+      var reEdge = /^(--[=>]\s*(?:\|([^|]*)\|\s*)?|--\s+([^-]+?)\s+--[=>]\s*|-\.\s*([^-.]*?)\s*\.-?>\s*)/;
+      var cur = firstId;
+      var guard = 0;
+      while (rest && guard++ < 32) {
+        var e = rest.match(reEdge);
+        if (!e || !cur) {
+          // 行首裸 ID（A --> ... 中 A 无预定义）：尝试取 ID 开头
+          var im = rest.match(/^([A-Za-z0-9_\u4e00-\u9fa5]+)\s*(.*)$/);
+          if (!im) return cur ? true : false;
+          cur = mmNode(nodes, order, im[1], null, null) ? im[1] : null;
+          rest = (im[2] || '').trim();
+          continue;
+        }
+        var label = (e[2] != null ? e[2] : (e[3] != null ? e[3] : (e[4] != null ? e[4] : ''))).trim();
+        var dotted = rest.charAt(0) === '-' && rest.charAt(1) === '.';
+        rest = rest.slice(e[0].length).trim();
+        var nm = rest.match(/^([A-Za-z0-9_\u4e00-\u9fa5]+)\s*(\[\[|\[|\(\(|\(|\{)?/);
+        if (!nm) return true;
+        var nid = nm[1], nshape = null, nlabel = null;
+        if (nm[2]) {
+          // 目标带内联形状：复用节点定义解析
+          var sub = rest.slice(nm[0].length);
+          var closer = nm[2] === '[[' ? /\]\]/ : nm[2] === '[(' ? /\)\]/ : nm[2] === '((' ? /\)\)/ : nm[2] === '[' ? /\]/ : nm[2] === '(' ? /\)/ : /\}/;
+          var si = sub.search(closer);
+          if (si >= 0) {
+            nlabel = mmUnquote(sub.slice(0, si));
+            nshape = nm[2] === '{' ? 'diamond' : (nm[2] === '(' || nm[2] === '((' || nm[2] === '[(' ? 'stadium' : 'rect');
+            rest = sub.slice(si + (nm[2].length > 1 ? 2 : 1)).trim();
+          } else { rest = ''; }
+          mmNode(nodes, order, nid, nlabel, nshape);
+        } else {
+          mmNode(nodes, order, nid, null, null);
+          rest = rest.slice(nm[1].length).trim();
+        }
+        edges.push({ from: cur, to: nid, label: label, dotted: dotted });
+        cur = nid;
+      }
+      return true;
+    }
+    // 文本宽度估算（13px 字体：CJK 14px，其余 7px），用于盒宽与 label 背景。
+    function mmTextW(s) {
+      var w = 0, i, c;
+      s = String(s == null ? '' : s);
+      for (i = 0; i < s.length; i++) { c = s.charCodeAt(i); w += c > 255 ? 14 : 7; }
+      return w;
+    }
+    function mmWrap(label, maxW) {
+      var out = [''], cur = '';
+      var curW = 0, i, ch, w;
+      label = String(label == null ? '' : label);
+      for (i = 0; i < label.length; i++) {
+        ch = label[i]; w = label.charCodeAt(i) > 255 ? 14 : 7;
+        if (curW + w > maxW && cur) { out.push(''); curW = 0; }
+        if (!cur) out[out.length - 1] = '';
+        out[out.length - 1] += ch; cur = out[out.length - 1]; curW += w;
+        if (out.length >= 3) {
+          // 最多 3 行，超长截断
+          var rest = label.slice(i + 1);
+          if (rest) out[out.length - 1] += '…';
+          break;
+        }
+      }
+      return out.filter(function (l, li) { return li === 0 || l; });
+    }
+    function layoutMermaidSvg(g) {
+      var horiz = (g.dir === 'LR' || g.dir === 'RL');
+      var W = 170, H = 64, GX = 70, GY = 90;
+      // BFS 分层（环边忽略已访问，保证终止）
+      var incoming = {}, i, e, id;
+      g.nodes.forEach(function (n) { incoming[n.id] = 0; });
+      g.edges.forEach(function (ed) { if (incoming[ed.to] != null && ed.from !== ed.to) incoming[ed.to]++; });
+      var depth = {}, queue = [];
+      g.nodes.forEach(function (n) { if (!incoming[n.id]) { depth[n.id] = 0; queue.push(n.id); } });
+      if (!queue.length) { depth[g.nodes[0].id] = 0; queue.push(g.nodes[0].id); }
+      var adj = {};
+      g.edges.forEach(function (ed) { (adj[ed.from] = adj[ed.from] || []).push(ed.to); });
+      while (queue.length) {
+        var cur = queue.shift();
+        (adj[cur] || []).forEach(function (nx) {
+          if (depth[nx] == null) { depth[nx] = depth[cur] + 1; queue.push(nx); }
+        });
+      }
+      g.nodes.forEach(function (n) { if (depth[n.id] == null) depth[n.id] = 0; });
+      var maxD = 0;
+      g.nodes.forEach(function (n) { if (depth[n.id] > maxD) maxD = depth[n.id]; });
+      var layers = [];
+      g.nodes.forEach(function (n) { (layers[depth[n.id]] = layers[depth[n.id]] || []).push(n); });
+      // 盒尺寸（按文本估算，label 最多折 3 行）
+      g.nodes.forEach(function (n) {
+        var ls = mmWrap(n.label, 150);
+        n._lines = ls.length ? ls : [''];
+        var tw = 0;
+        n._lines.forEach(function (l) { tw = Math.max(tw, mmTextW(l)); });
+        n._w = Math.min(300, Math.max(120, tw + 44));
+        n._h = Math.max(56, n._lines.length * 20 + 24);
+        if (n.shape === 'diamond') { n._w = Math.max(n._w, 130); n._h = Math.max(n._h, 76); }
+      });
+      var maxW = 0;
+      layers.forEach(function (L) {
+        var w = 0;
+        L.forEach(function (n) { w = Math.max(w, n._w); });
+        L._w = w;
+        if (w > maxW) maxW = w;
+      });
+      // 坐标：层内居中 spread
+      var pos = {}, totalW = 0, totalH = 0;
+      layers.forEach(function (L, d) {
+        var n = L.length, x = 0;
+        L.forEach(function (nd, k) {
+          var cx = totalW + maxW / 2 + (k - (n - 1) / 2) * (L._w + GX);
+          var cy = d * (84 + GY) + 42;
+          if (horiz) { pos[nd.id] = { x: d * (maxW + 150) + maxW / 2, y: 60 + (k - (n - 1) / 2) * (110) }; }
+          else { pos[nd.id] = { x: cx, y: cy }; }
+          if (k === 0) x = cx;
+        });
+        if (!horiz) totalW = Math.max(totalW, maxW);
+      });
+      var uid = 'mm' + (++__mmuid) + '_';
+      var s = '';
+      var maxX = 0, maxY = 0;
+      g.nodes.forEach(function (n) {
+        var p = pos[n.id], hw = n._w / 2, hh = n._h / 2;
+        maxX = Math.max(maxX, p.x + hw); maxY = Math.max(maxY, p.y + hh);
+      });
+      maxX += 40; maxY += 40;
+      s += '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + maxX + ' ' + maxY + '" width="100%" style="max-width:900px;height:auto;display:block;">';
+      s += '<defs><marker id="' + uid + 'ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a7f63"></path></marker></defs>';
+      var escT = function (t) { return esc(t); };
+      // 边（肘形：TD 先竖后横再竖；LR 先横后竖再横）
+      g.edges.forEach(function (ed) {
+        var a = pos[ed.from], b = pos[ed.to];
+        if (!a || !b) return;
+        var na = g.nodes.filter(function (n) { return n.id === ed.from; })[0];
+        var nb = g.nodes.filter(function (n) { return n.id === ed.to; })[0];
+        var ax = a.x, ay = a.y + (na ? na._h / 2 : 26), bx = b.x, by = b.y - (nb ? nb._h / 2 : 26);
+        var d;
+        if (horiz) {
+          ax = a.x + (na ? na._w / 2 : 60); ay = a.y;
+          bx = b.x - (nb ? nb._w / 2 : 60); by = b.y;
+          var mx = (ax + bx) / 2;
+          d = 'M' + ax + ',' + ay + ' L' + mx + ',' + ay + ' L' + mx + ',' + by + ' L' + bx + ',' + by;
+        } else {
+          var my = (ay + by) / 2;
+          d = 'M' + ax + ',' + ay + ' L' + ax + ',' + my + ' L' + bx + ',' + my + ' L' + bx + ',' + by;
+        }
+        s += '<path d="' + d + '" fill="none" stroke="#8a7f63" stroke-width="1.6"' + (ed.dotted ? ' stroke-dasharray="5,4"' : '') + ' marker-end="url(#' + uid + 'ar)"></path>';
+        if (ed.label) {
+          var lx = horiz ? (ax + bx) / 2 : (ax + bx) / 2, ly = horiz ? (ay + by) / 2 : (ay + by) / 2;
+          var lw = mmTextW(ed.label) + 16;
+          s += '<g><rect x="' + (lx - lw / 2) + '" y="' + (ly - 10) + '" width="' + lw + '" height="20" rx="10" fill="#2b2b2b" stroke="#8a7f63" stroke-width="1"></rect>';
+          s += '<text x="' + lx + '" y="' + (ly + 4.5) + '" text-anchor="middle" font-size="12" fill="#d8cfb8">' + escT(ed.label) + '</text></g>';
+        }
+      });
+      // 节点
+      g.nodes.forEach(function (n) {
+        var p = pos[n.id], hw = n._w / 2, hh = n._h / 2;
+        var box = '#f2ecdc', ink = '#4a4234', line = '#8a7f63';
+        var inner = '';
+        n._lines.forEach(function (ln, li) {
+          var ty = p.y - ((n._lines.length - 1) * 20) / 2 + li * 20 + 5;
+          inner += '<text x="' + p.x + '" y="' + ty + '" text-anchor="middle" font-size="13" fill="' + ink + '">' + escT(ln) + '</text>';
+        });
+        if (n.shape === 'diamond') {
+          s += '<polygon points="' + p.x + ',' + (p.y - hh) + ' ' + (p.x + hw) + ',' + p.y + ' ' + p.x + ',' + (p.y + hh) + ' ' + (p.x - hw) + ',' + p.y + '" fill="' + box + '" stroke="' + line + '" stroke-width="1.6"></polygon>' + inner;
+        } else if (n.shape === 'stadium') {
+          s += '<rect x="' + (p.x - hw) + '" y="' + (p.y - hh) + '" width="' + n._w + '" height="' + n._h + '" rx="' + hh + '" fill="' + box + '" stroke="' + line + '" stroke-width="1.6"></rect>' + inner;
+        } else {
+          s += '<rect x="' + (p.x - hw) + '" y="' + (p.y - hh) + '" width="' + n._w + '" height="' + n._h + '" rx="3" fill="' + box + '" stroke="' + line + '" stroke-width="1.6"></rect>' + inner;
+        }
+      });
+      s += '</svg>';
+      return s;
     }
 
     while (i < lines.length) {
