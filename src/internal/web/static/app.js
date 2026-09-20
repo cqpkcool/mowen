@@ -3507,6 +3507,28 @@
         var p = pos[n.id], hw = n._w / 2, hh = n._h / 2;
         maxX = Math.max(maxX, p.x + hw); maxY = Math.max(maxY, p.y + hh);
       });
+      // 逆流边（TD 往上）右侧绕行通道预留：必须在 viewBox 写出前计入，否则绕行线被裁剪。
+      if (!horiz) {
+        g.edges.forEach(function (ed) {
+          var pa = pos[ed.from], pb = pos[ed.to];
+          if (pa && pb && pb.y < pa.y - 10) { maxX += 150; return; }
+        });
+      } else {
+        // LR 逆流回边下方绕行（下偏 D 按跨度加深，保证 U 形底部低于途中所有盒子）：
+        // 短回边 D=110，多层长回边按跨度加深（上限 260），viewBox 按实际最大下潜预留。
+        var needPadY = 0;
+        g.edges.forEach(function (ed) {
+          var pa = pos[ed.from], pb = pos[ed.to];
+          if (pa && pb && pb.x < pa.x - 10) {
+            var na2 = null, nb2 = null;
+            g.nodes.forEach(function (n) { if (n.id === ed.from) na2 = n; if (n.id === ed.to) nb2 = n; });
+            var ax2 = pa.x + (na2 ? na2._w / 2 : 60), bx2 = pb.x - (nb2 ? nb2._w / 2 : 60);
+            var dd = Math.min(260, 110 + (ax2 - bx2) * 0.12);
+            needPadY = Math.max(needPadY, Math.max(pa.y, pb.y) + dd);
+          }
+        });
+        if (needPadY > 0) maxY = Math.max(maxY, needPadY);
+      }
       maxX += 40; maxY += 40;
       // 配色对齐 mermaid 官方 flowchart-v2（claude.ai 渲染实测）：
       // 节点 #f4efe4 / 描边 #7a6c52 / 1px，边线与箭头 #8a7f6d / 1px，
@@ -3515,7 +3537,9 @@
       s += '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + maxX + ' ' + maxY + '" width="100%" style="max-width:900px;height:auto;display:block;font-family:' + mmFont + ';">';
       s += '<defs><marker id="' + uid + 'ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a7f6d"></path></marker></defs>';
       var escT = function (t) { return esc(t); };
-      // 边（平滑贝塞尔：TD 纵向 S 形，LR 横向 S 形；回边同样适用）
+      // 边（平滑贝塞尔：TD 纵向 S 形，LR 横向 S 形；回边同样适用）。
+      // 逆流边（TD 往上 / LR 往左）走绕行通道，禁止直线横穿节点盒：
+      // TD 从右侧绕（控制点右偏 D），LR 从下方绕（控制点下偏 D）。
       g.edges.forEach(function (ed) {
         var a = pos[ed.from], b = pos[ed.to];
         if (!a || !b) return;
@@ -3526,13 +3550,25 @@
         if (horiz) {
           ax = a.x + (na ? na._w / 2 : 60); ay = a.y;
           bx = b.x - (nb ? nb._w / 2 : 60); by = b.y;
-          var mx = (ax + bx) / 2;
-          d = 'M' + ax + ',' + ay + ' C' + mx + ',' + ay + ' ' + mx + ',' + by + ' ' + bx + ',' + by;
-          lx = (ax + bx) / 2; ly = (ay + by) / 2;
+          var c1x = ax, c1y = ay, c2x = bx, c2y = by;
+          if (bx < ax - 10) {
+            // 逆流回边：下方绕行 U 形，下潜深度与预留算法一致（跨度越大越深）
+            var spanD = Math.min(260, 110 + (ax - bx) * 0.12);
+            c1y = ay + spanD; c2y = by + spanD;
+          } else {
+            var mx = (ax + bx) / 2;
+            c1x = mx; c2x = mx;
+          }
+          d = 'M' + ax + ',' + ay + ' C' + c1x + ',' + c1y + ' ' + c2x + ',' + c2y + ' ' + bx + ',' + by;
+          lx = (ax + 3 * c1x + 3 * c2x + bx) / 8; ly = (ay + 3 * c1y + 3 * c2y + by) / 8;
         } else {
+          var dUp = by < ay - 10;
+          var dd = dUp ? 130 : 0;
+          var cc1x = ax + (dUp ? dd : 0), cc2x = bx + (dUp ? dd : 0);
           var my = (ay + by) / 2;
-          d = 'M' + ax + ',' + ay + ' C' + ax + ',' + my + ' ' + bx + ',' + my + ' ' + bx + ',' + by;
-          lx = (ax + bx) / 2; ly = (ay + by) / 2;
+          var ccy1 = dUp ? ay : my, ccy2 = dUp ? by : my;
+          d = 'M' + ax + ',' + ay + ' C' + cc1x + ',' + ccy1 + ' ' + cc2x + ',' + ccy2 + ' ' + bx + ',' + by;
+          lx = (ax + 3 * cc1x + 3 * cc2x + bx) / 8; ly = (ay + 3 * ccy1 + 3 * ccy2 + by) / 8;
         }
         s += '<path d="' + d + '" fill="none" stroke="#8a7f6d" stroke-width="1"' + (ed.dotted ? ' stroke-dasharray="5,4"' : '') + ' marker-end="url(#' + uid + 'ar)"></path>';
         if (ed.label) {
