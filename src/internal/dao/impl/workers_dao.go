@@ -9,8 +9,8 @@ import (
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 )
 
-const workersCols = "id,name,role,system_prompt,model_config,config_dir,working_dir,mode," +
-	"memory_config,default_session_id,config,user_memory,client_config,created_at,updated_at"
+const workersCols = "id,name,role,system_prompt,model_config_json,config_dir,working_dir,mode," +
+	"memory_config_json,default_session_id,config_json,user_memory,client_config,created_at,updated_at"
 
 // WorkersDao 持久化层实现：workers 表。
 type WorkersDao struct {
@@ -73,14 +73,6 @@ func (d *WorkersDao) FindByID(id string) (*services.Worker, error) {
 	return d.queryOne("SELECT "+workersCols+" FROM workers WHERE id=?", id)
 }
 
-// FindByName 不存在返回 nil。
-func (d *WorkersDao) FindByName(name string) (*services.Worker, error) {
-	if name == "" {
-		return nil, nil
-	}
-	return d.queryOne("SELECT "+workersCols+" FROM workers WHERE name=?", name)
-}
-
 func (d *WorkersDao) queryOne(query string, args ...any) (*services.Worker, error) {
 	var out *services.Worker
 	err := d.ds.Exec(func(db *sql.DB) error {
@@ -135,8 +127,8 @@ func (d *WorkersDao) Update(w *services.Worker) (*services.Worker, error) {
 	var affected int64
 	err := d.ds.Exec(func(db *sql.DB) error {
 		res, e := db.Exec(
-			"UPDATE workers SET name=?,role=?,system_prompt=?,model_config=?,"+
-				"config_dir=?,working_dir=?,mode=?,memory_config=?,default_session_id=?,config=?,user_memory=?,client_config=?,updated_at=? "+
+			"UPDATE workers SET name=?,role=?,system_prompt=?,model_config_json=?,"+
+				"config_dir=?,working_dir=?,mode=?,memory_config_json=?,default_session_id=?,config_json=?,user_memory=?,client_config=?,updated_at=? "+
 				"WHERE id=?",
 			w.Name, w.Role, w.SystemPrompt, w.ModelConfig,
 			w.ConfigDir, w.WorkingDir, w.Mode, w.MemoryConfig, w.DefaultSessionID, w.Config,

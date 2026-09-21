@@ -11,8 +11,9 @@ import (
 // 分挂到各自轮的 assistant 消息，并标 round / roundTotal；中间轮 tool 结果打 bundled 折叠，
 // 用户与各轮 assistant 保留可见。
 //
-// 关键：轮次由 assignTraceRounds 从轨迹行的执行顺序推导（首个 trace_node 名重出现即新一轮），
-// **不依赖 chat_log.round 列**——故这里故意把 round 全部留 0（真实历史数据形态）。
+// 关键：这里故意把 round 全部留 0（真实历史数据形态），走 traceRounds 的兜底分支 —— 轮次由
+// assignTraceRounds 从轨迹行的执行顺序推导（首个 trace_node 名重出现即新一轮）。
+// 入口节点每轮重跑的画布（普通 ReAct）才适用该兜底，见 TestAttachTraceRows_IntentRouterRounds。
 func TestAttachTraceRows_RoundGrouping(t *testing.T) {
 	conv, sid := newRecorderTestConv(t)
 	h := &WorkerHandler{conversations: conv}
@@ -23,7 +24,7 @@ func TestAttachTraceRows_RoundGrouping(t *testing.T) {
 	conv.AppendMessage(&daosvc.MessageRow{SessionID: sid, TaskID: "t1", Role: "tool", Name: "Bash", Content: "工具结果"})
 	conv.AppendMessage(&daosvc.MessageRow{SessionID: sid, TaskID: "t1", Role: "assistant", Content: "最终答复"})
 
-	// chat_log 轨迹行（round 恒 0，模拟历史库）：轮1 = 模型节点+输出+工具节点+输出；轮2 = 模型节点+输出。
+	// chat_events 轨迹行（round 恒 0，模拟历史库）：轮1 = 模型节点+输出+工具节点+输出；轮2 = 模型节点+输出。
 	// 轮边界 = 「模型思考」这一入口节点名再次出现（第 5 行）。
 	seed := func(role, name, guid, parent, content string) {
 		conv.AppendChatLogRow(&daosvc.MessageRow{
@@ -86,10 +87,11 @@ func TestAttachTraceRows_RoundGrouping(t *testing.T) {
 	}
 }
 
-// TestAttachTraceRows_RoundsIgnoringStoredRound 锁定「不信任存储 round」：即使 chat_log.round
-// 同轮内不一致（模型节点 round=0、其输出 round=1，真实中因模型重试 ROUND 事件晚到所致），
-// 也应按执行顺序把它们归到同一轮，节点与其输出不被拆到不同消息。
-func TestAttachTraceRows_RoundsIgnoringStoredRound(t *testing.T) {
+// TestAttachTraceRows_RoundsFromStoredRound 锁定「同一次执行内 round 错位」的归位：模型节点行
+// round=0、其输出行 round=1（引擎的 running node_run 先于 ROUND 帧，录制器逐行打号所致）。
+// 归组单位是「一次节点执行」（parent_id 指回节点行 guid），取组内最大 round —— 节点与其输出
+// 必须落在同一条 assistant 上，不被拆到不同消息。
+func TestAttachTraceRows_RoundsFromStoredRound(t *testing.T) {
 	conv, sid := newRecorderTestConv(t)
 	h := &WorkerHandler{conversations: conv}
 
@@ -202,6 +204,89 @@ func TestAttachTraceRows_InflightRoundNotAttachedToPrevious(t *testing.T) {
 }
 
 // TestAttachTraceRows_NoTaskIDFallback 退化路径：轨迹行缺失 task_id 时全部挂到最后一条 assistant（单块）。
+// TestAttachTraceRows_IntentRouterRounds 覆盖意图路由画布的刷新分轮（用户截图「刷新后所有轮次
+// 挤进一条回复」的现场）：入口节点「意图识别」只在第 1 轮执行一次，第 2 轮起从下游「任务处理」
+// 进入 —— 「入口节点名重出现」这条兜底规则在此永不成立，整段轨迹会被并成一轮。
+// 权威来源只能是 round 列（按一次执行取最大值归位）。
+func TestAttachTraceRows_IntentRouterRounds(t *testing.T) {
+	conv, sid := newRecorderTestConv(t)
+	h := &WorkerHandler{conversations: conv}
+
+	// 3 轮 = 3 条 assistant（每轮模型调用落一条）
+	conv.AppendMessage(&daosvc.MessageRow{SessionID: sid, TaskID: "t1", Role: "user", Content: "用html模拟k线图"})
+	conv.AppendMessage(&daosvc.MessageRow{SessionID: sid, TaskID: "t1", Role: "assistant", Content: "轮1"})
+	conv.AppendMessage(&daosvc.MessageRow{SessionID: sid, TaskID: "t1", Role: "assistant", Content: "轮2"})
+	conv.AppendMessage(&daosvc.MessageRow{SessionID: sid, TaskID: "t1", Role: "assistant", Content: "轮3"})
+
+	// 与运行库实测同构：节点行拿上一轮的号、输出行拿本轮号；首个模型调用前的意图识别整组为 0。
+	seed := func(role, name, guid, parent string, round int) {
+		conv.AppendChatLogRow(&daosvc.MessageRow{
+			SessionID: sid, TaskID: "t1", Role: role, Name: name, Guid: guid,
+			ParentID: parent, Status: daosvc.TraceDone, Round: round,
+		})
+	}
+	exec := func(node string, step, nodeRound, outRound int) {
+		g := nodeExecGuid("run-1", node, step)
+		nm := map[string]string{"n-intent": "意图识别", "n-model": "任务处理", "n-judge": "是否调用工具", "n-tool": "执行工具"}[node]
+		seed(daosvc.RoleTraceNode, nm, g, "", nodeRound)
+		seed(daosvc.RoleTraceOutput, nm, g+":out", g, outRound)
+		if node == "n-intent" || node == "n-judge" {
+			seed(daosvc.RoleTraceEdge, nm, g+":edge", g, outRound)
+		}
+	}
+	// 第 1 轮：意图识别(0/0) → 任务处理(0/1) → 是否调用工具(1/1) → 执行工具(1/1) = 10 行
+	exec("n-intent", 1, 0, 0)
+	exec("n-model", 2, 0, 1)
+	exec("n-judge", 3, 1, 1)
+	exec("n-tool", 4, 1, 1)
+	// 第 2 轮：任务处理(1/2) → 是否调用工具(2/2) → 执行工具(2/2) = 7 行
+	exec("n-model", 5, 1, 2)
+	exec("n-judge", 6, 2, 2)
+	exec("n-tool", 7, 2, 2)
+	// 第 3 轮：任务处理(2/3) = 2 行
+	exec("n-model", 8, 2, 3)
+
+	rows, err := conv.ListHistory(sid, 0, 0)
+	if err != nil {
+		t.Fatalf("ListHistory 失败: %v", err)
+	}
+	arr := jsonx.NewArray()
+	for _, r := range rows {
+		arr.Add(r.ToJSON())
+	}
+	h.attachTraceRows(sid, rows, arr)
+
+	want := []struct {
+		idx   int
+		rows  int
+		round int
+	}{
+		{1, 10, 1}, // 意图识别留在第 1 轮，不被单切成一块、也不被丢掉
+		{2, 7, 2},
+		{3, 2, 3},
+	}
+	for _, w := range want {
+		obj := arr.Obj(w.idx)
+		if got := obj.Arr("traceRows").Size(); got != w.rows {
+			t.Fatalf("assistant#%d 应挂 %d 条轨迹行，实际 %d", w.idx, w.rows, got)
+		}
+		if obj.Int("round") != w.round {
+			t.Fatalf("assistant#%d round 应为 %d，实际 %d", w.idx, w.round, obj.Int("round"))
+		}
+		if obj.Int("roundTotal") != 3 {
+			t.Fatalf("assistant#%d roundTotal 应为 3，实际 %d", w.idx, obj.Int("roundTotal"))
+		}
+	}
+	// 第 2 轮的首行必须真的是第 2 轮那一次执行（step=5），而不是第 1 轮尾部被错切过来的
+	trs := arr.Obj(2).Arr("traceRows")
+	if trs.Obj(0).Str("name") != "任务处理" {
+		t.Fatalf("第 2 轮首行应为任务处理，实际 %s", trs.Obj(0).Str("name"))
+	}
+	if trs.Obj(0).Str("guid") != nodeExecGuid("run-1", "n-model", 5) {
+		t.Fatalf("第 2 轮应挂 step=5 那次模型执行，实际 %s", trs.Obj(0).Str("guid"))
+	}
+}
+
 func TestAttachTraceRows_NoTaskIDFallback(t *testing.T) {
 	conv, sid := newRecorderTestConv(t)
 	h := &WorkerHandler{conversations: conv}

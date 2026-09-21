@@ -110,13 +110,13 @@ func mapWorker(rows *sql.Rows) (*services.Worker, error) {
 	w.Name = str(m, "name")
 	w.Role = str(m, "role")
 	w.SystemPrompt = str(m, "system_prompt")
-	w.ModelConfig = str(m, "model_config")
+	w.ModelConfig = str(m, "model_config_json")
 	w.ConfigDir = str(m, "config_dir")
 	w.WorkingDir = str(m, "working_dir")
 	w.Mode = str(m, "mode")
-	w.MemoryConfig = str(m, "memory_config")
+	w.MemoryConfig = str(m, "memory_config_json")
 	w.DefaultSessionID = str(m, "default_session_id")
-	cfg := str(m, "config")
+	cfg := str(m, "config_json")
 	w.Config = cfg
 	if w.Config == "" {
 		w.Config = "{}"
@@ -164,13 +164,13 @@ func mapMessage(rows *sql.Rows) (*services.MessageRow, error) {
 	msg.Source = str(m, "source")
 	msg.SourceName = str(m, "source_name")
 	msg.Content = str(m, "content")
-	msg.Images = str(m, "images")
-	msg.Attachments = str(m, "attachments")
+	msg.Images = str(m, "images_json")
+	msg.Attachments = str(m, "attachments_json")
 	msg.ToolCalls = str(m, "tool_calls")
 	msg.ToolCallID = str(m, "tool_call_id")
 	msg.Name = str(m, "name")
 	msg.Reasoning = str(m, "reasoning")
-	msg.Trace = str(m, "trace")
+	msg.Trace = str(m, "trace_json")
 	msg.Tokens = intv(m, "tokens")
 	msg.InContext = boolv(m, "in_context")
 	msg.Seq = intv(m, "seq")
@@ -178,7 +178,7 @@ func mapMessage(rows *sql.Rows) (*services.MessageRow, error) {
 	return msg, nil
 }
 
-// mapChatLogRow chat_log 行 → 实体（含执行轨迹行字段：节点名 / 执行 guid / 父 guid / 状态）。
+// mapChatLogRow chat_events 行 → 实体（含执行轨迹行字段：节点名 / 执行 guid / 父 guid / 状态）。
 func mapChatLogRow(rows *sql.Rows) (*services.MessageRow, error) {
 	m, err := scanRow(rows)
 	if err != nil {
@@ -214,7 +214,7 @@ func mapTodo(rows *sql.Rows) (*services.TodoRow, error) {
 	t.Description = str(m, "description")
 	t.Status = str(m, "status")
 	t.ActiveForm = str(m, "active_form")
-	t.Metadata = str(m, "metadata")
+	t.Metadata = str(m, "metadata_json")
 	if t.Metadata == "" {
 		t.Metadata = "{}"
 	}
@@ -225,35 +225,7 @@ func mapTodo(rows *sql.Rows) (*services.TodoRow, error) {
 }
 
 
-// mapSampling sampling 行 → 实体。
-func mapSampling(rows *sql.Rows) (*services.SamplingLog, error) {
-	m, err := scanRow(rows)
-	if err != nil {
-		return nil, err
-	}
-	s := &services.SamplingLog{}
-	s.ID = str(m, "id")
-	s.SessionID = str(m, "session_id")
-	s.Seq = intv(m, "seq")
-	s.CreatedAt = int64v(m, "created_at")
-	s.Provider = str(m, "provider")
-	s.Model = str(m, "model")
-	s.BaseURL = str(m, "base_url")
-	s.Kind = str(m, "kind")
-	s.PromptTokens = intv(m, "prompt_tokens")
-	s.CompletionTokens = intv(m, "completion_tokens")
-	s.TotalTokens = intv(m, "total_tokens")
-	s.FirstTokenMs = int64v(m, "first_token_ms")
-	s.LatencyMs = int64v(m, "latency_ms")
-	s.FinishReason = str(m, "finish_reason")
-	s.Success = boolv(m, "success")
-	s.Error = str(m, "error")
-	s.Request = str(m, "request")
-	s.Response = str(m, "response")
-	return s, nil
-}
-
-// mapRoundTrace round_trace 行 → 实体。
+// mapRoundTrace round_traces 行 → 实体。
 func mapRoundTrace(rows *sql.Rows) (*services.RoundTrace, error) {
 	m, err := scanRow(rows)
 	if err != nil {
@@ -341,7 +313,7 @@ func mapModelConfig(rows *sql.Rows) (*services.ModelConfigRow, error) {
 	return r, nil
 }
 
-// mapGlobalDefault global_default_model 行 → 实体。
+// mapGlobalDefault model_defaults 行 → 实体。
 func mapGlobalDefault(rows *sql.Rows) (*services.GlobalDefaultModelRow, error) {
 	m, err := scanRow(rows)
 	if err != nil {

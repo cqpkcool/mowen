@@ -26,7 +26,7 @@ var modelDefaultSpecs = func() props {
 
 // ModelConfig 配置层：一次模型调用所需的完整参数（值对象）。
 //
-// 运行期的真实默认值来自数据库 global_default_model 表（可运行时修改）；
+// 运行期的真实默认值来自数据库 model_defaults 表（可运行时修改）；
 // 单个 worker 可通过 workers.model_config 局部覆盖，覆盖逻辑见 Merge。
 // 新建预设 / 前端兜底渲染所需的缺省初始值由 DefaultModelConfig() 提供，
 // 与 schema-unified.sql 的列 DEFAULT 保持一致。

@@ -1,4 +1,4 @@
-﻿package handler
+package handler
 
 import (
 	"encoding/json"
@@ -7,10 +7,10 @@ import (
 
 	"github.com/mowen/mowen-go/src/internal/common"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
-	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
 
@@ -80,7 +80,7 @@ func (h *AgentLoopHandler) Register(r *services.Router) {
 	r.Get(p+"/runs", h.listRuns)
 	r.Get(p+"/runs/:rid", h.runDetail)
 	r.Delete(p+"/runs/:rid", h.deleteRun)
-	// 任务运行统计：通过 agentloop_runs / agentloop_node_runs / chat_log 三表聚合某任务的运行摘要与步骤轨迹。
+	// 任务运行统计：通过 agentloop_runs / agentloop_node_runs / chat_events 三表聚合某任务的运行摘要与步骤轨迹。
 	r.Get(WORKER_LOOP_PREFIX+"/:workerId/tasks/:taskId/run-stats", h.getTaskRunStats)
 	// 撤销 / 重做（服务端快照，保护真实模型配置不被脱敏回传覆盖）。
 	r.Post(p+"/undo", h.undoLoop)
@@ -1001,7 +1001,7 @@ func (h *AgentLoopHandler) deleteRun(c *services.Ctx) error {
 	return nil
 }
 
-// getTaskRunStats 通过 agentloop_runs / agentloop_node_runs / chat_log 三表，聚合某任务的一次运行摘要与步骤轨迹。
+// getTaskRunStats 通过 agentloop_runs / agentloop_node_runs / chat_events 三表，聚合某任务的一次运行摘要与步骤轨迹。
 //
 // 关联策略（兼容「未落 task_id 的历史 run」与「经引擎的新 run」）：
 //   - 优先按 worker_id + run.started_at 时间窗（任务创建时刻 ±2min）匹配：run 的 started_at 即 runOne 开始处理该任务的时刻，
@@ -1012,7 +1012,7 @@ func (h *AgentLoopHandler) deleteRun(c *services.Ctx) error {
 //   - 模型调用次数 = model 类型节点运行数（每个 model 节点执行 = 一次 LLM 调用）。
 //   - 完成步数 = 非 pending 的节点运行总数（每个节点执行 = 一步）。
 //   - 使用模型 = worker 当前生效模型配置（引擎修复后 model 节点恒跟随 worker，故即实际所用模型）。
-//   - 无 run（如内置 loop 路径未走引擎）→ 全部指标改由 chat_log 推导，保证「用 chat_log 统计」的诉求成立。
+//   - 无 run（如内置 loop 路径未走引擎）→ 全部指标改由 chat_events 推导，保证「用 chat_events 统计」的诉求成立。
 func (h *AgentLoopHandler) getTaskRunStats(c *services.Ctx) error {
 	wid := c.Param("workerId")
 	tid := c.Param("taskId")
@@ -1089,7 +1089,7 @@ func (h *AgentLoopHandler) getTaskRunStats(c *services.Ctx) error {
 		}
 	}
 
-	// 4) chat_log 时间线（兜底推导 + 交叉验证「用 chat_log 统计」）。
+	// 4) chat_events 时间线（兜底推导 + 交叉验证「用 chat_events 统计」）。
 	var chatFirst, chatLast int64
 	msgRoles := make([]string, 0, 8)
 	if task != nil && task.SessionID != "" {
@@ -1115,7 +1115,7 @@ func (h *AgentLoopHandler) getTaskRunStats(c *services.Ctx) error {
 		}
 	}
 
-	// 5) 无 run 路径（内置 loop 未走引擎）：用 chat_log 推导指标。
+	// 5) 无 run 路径（内置 loop 未走引擎）：用 chat_events 推导指标。
 	if !hasRun {
 		startTime = chatFirst
 		endTime = chatLast

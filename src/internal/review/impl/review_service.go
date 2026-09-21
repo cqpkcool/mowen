@@ -8,7 +8,7 @@
 //
 // 评审委员以「独立会话」运行（sessionID=review:<worker>:<persona>:<cycle>），
 // 复用 agent.Run(Internal=true) 跑真实的 LLM 评审；其完整过程数据落在 conversations 表的隔离会话中，
-// 绝不进入员工的会话/任务；结构化裁决（verdict/findings）落 studio_review_* 表，供委员会面板读取。
+// 绝不进入员工的会话/任务；结构化裁决（verdict/findings）落 task_review_* 表，供委员会面板读取。
 package impl
 
 import (
@@ -42,11 +42,10 @@ type ReviewServiceImpl struct {
 	memory    msvc.MemoryStore
 	config    cfg.ConfigService
 
-	cycles    daosvc.IReviewCycleDao
-	verdicts  daosvc.IReviewVerdictDao
-	artifacts daosvc.IReviewArtifactDao
-	tasks     daosvc.ITaskDao
-	workers   daosvc.IWorkersDao
+	cycles   daosvc.IReviewCycleDao
+	verdicts daosvc.IReviewVerdictDao
+	tasks    daosvc.ITaskDao
+	workers  daosvc.IWorkersDao
 
 	// reviewerRun 评审调度服务（深抽：独立包 src/internal/reviewer）。worker 完成 task 后由其
 	// 串行调度各评审员（独立 agent loop + 独立存储），返回本次决策列表供本服务做 gate 决策。
@@ -137,7 +136,6 @@ type Deps struct {
 	Config     cfg.ConfigService
 	Cycles     daosvc.IReviewCycleDao
 	Verdicts   daosvc.IReviewVerdictDao
-	Artifacts  daosvc.IReviewArtifactDao
 	Tasks      daosvc.ITaskDao
 	Workers    daosvc.IWorkersDao
 	// ReviewerRun 评审调度服务（深抽：独立包 src/internal/reviewer）。
@@ -162,10 +160,9 @@ func NewReviewService(d Deps) *ReviewServiceImpl {
 		memory:     d.Memory,
 		config:     d.Config,
 		cycles:     d.Cycles,
-		verdicts:   d.Verdicts,
-		artifacts:  d.Artifacts,
-		tasks:      d.Tasks,
-		workers:    d.Workers,
+		verdicts:  d.Verdicts,
+		tasks:     d.Tasks,
+		workers:   d.Workers,
 		reviewerRun:       d.ReviewerRun,
 		reviewerDao:       d.ReviewerDao,
 		reviewerRuns:      d.ReviewerRuns,

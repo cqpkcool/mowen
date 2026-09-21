@@ -20,11 +20,16 @@ type routerLS struct {
 	biz     []string // 业务模型每次调用的产出，用完即返回空串
 	seq     []string // 调用序列，元素为 intent / model
 	prompts []string // 业务模型实收的 userText（验证注入通路）
+	// intentPrompts 分类调用实收的 prompt。必须有这一路记录：桩若无视 prompt 直接吐脚本标签，
+	// 「任务原文到底有没有送进分类器」就完全没被覆盖——生产上正是这里空着（start 不写
+	// lastOutput），于是对空串归类、稳定落到第一个标签，而所有路径断言照样全绿。
+	intentPrompts []string
 }
 
 func (s *routerLS) ModelStep(userText string) (*model.ChatResponse, error) {
 	if strings.Contains(userText, "归类到以下意图标签") {
 		s.seq = append(s.seq, "intent")
+		s.intentPrompts = append(s.intentPrompts, userText)
 		return &model.ChatResponse{Content: `{"intent":"` + s.label + `"}`, FinishReason: "stop"}, nil
 	}
 	s.seq = append(s.seq, "model")
@@ -53,7 +58,7 @@ func newRouterEngine(t *testing.T, ls *routerLS) (*services.Engine, func(runID s
 	wid := "w-router"
 	now := time.Now().UnixMilli()
 	if _, err := db.Exec(
-		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config_json,mode,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?)`,
 		wid, "router", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
 		t.Fatal(err)
@@ -151,6 +156,10 @@ func TestRouterCanvasDispatchesByIntent(t *testing.T) {
 			if strings.Join(ls.seq, ",") != "intent,model" {
 				t.Fatalf("应恰好一次分类 + 一次业务生成，实际 %v", ls.seq)
 			}
+			// 分类器的输入侧：任务原文必须真的出现在分类 prompt 里。
+			if len(ls.intentPrompts) != 1 || !strings.Contains(ls.intentPrompts[0], "任务文本") {
+				t.Fatalf("分类 prompt 应含本次任务原文（否则是对空串归类），实际 %#v", ls.intentPrompts)
+			}
 		})
 	}
 }
@@ -184,6 +193,11 @@ func TestRouterCodeBranchKeepsDeliverableOnSkip(t *testing.T) {
 	if !strings.Contains(replJudge, `"skipped":true`) {
 		t.Fatalf("应记 skipped 而非 fail，实际判定 %q", replJudge)
 	}
+	// 截图那一战的输入侧：分类器必须真的看到「用html模拟k线图」，而不是空串。
+	// 空串下模型只能凭分类口径自己挑，表现就是稳定落到第一个标签（问答 → 直答支路，产物不落盘）。
+	if len(ls.intentPrompts) != 1 || !strings.Contains(ls.intentPrompts[0], "用html模拟k线图") {
+		t.Fatalf("分类 prompt 应含本次任务原文（否则是对空串归类），实际 %#v", ls.intentPrompts)
+	}
 	// 跳过说明走的是上下文注入通路，不是内容通路。
 	if len(ls.prompts) != 1 || strings.Contains(ls.prompts[0], "未检测到可执行代码") {
 		t.Fatalf("skip 说明不该出现在本轮生成请求里（本轮就是产出 HTML 的那次）：%v", ls.prompts)
@@ -206,6 +220,9 @@ func TestRouterIntentNoticeReachesModel(t *testing.T) {
 	}
 	if strings.Contains(ls.prompts[0], `"intent"`) {
 		t.Fatalf("分类结果不得混进业务上下文，实际 %q", ls.prompts[0])
+	}
+	if len(ls.intentPrompts) != 1 || !strings.Contains(ls.intentPrompts[0], "蜡烛图的上下影线是什么意思") {
+		t.Fatalf("分类器也应收到用户原文，实际 %#v", ls.intentPrompts)
 	}
 }
 

@@ -32,7 +32,7 @@
 | ① ReAct | `react`（6 节点 / 6 边） | `start→model→branch{有工具→tools→summarize→model / 无工具→end}` | 文档点名的两个失效模式是「工具大返回撑爆窗口」和「无限调工具」。前者由新 `summarize` 观察摘要节点压缩后再回喂；后者由 `toolcalls` 规则 + 无调用时引擎自动跳过 tools 类出边保证 |
 | ② Plan-and-Execute | `plan-execute`（7 节点 / 8 边） | `start→plan→branch{steps:pending→执行步→(tools 回环)→plan / steps:done→汇总→end}` | 新 `plan` 节点持有步骤队列 + 游标（`PlanState`）：每次回环先结账（把上游产出记为该步结果、游标 +1）再取下一步；`mode=auto` 下取步零模型调用。进度分流交给 `steps` 规则，模型不再负责数步子 |
 | ③ Reflexion | `reflection`（6 节点 / 7 边） | `start→model→judge→branch{有工具→tools→model / 通过→end / 失败且<3轮→model / 否则→end}` | 新 `ReflectState` 反思记忆：judge 失败的 `issues` 作为「自然语言梯度」经 `Inject` 回灌下一轮生成（此前它只用于选边，用完即弃，等于每轮从零重试）；轮次上限交给 `count:attempts` 规则。出边顺序即语义：回炉边排在结束边之前，且 `toolcalls` 恒先命中（模型写出的调用不因 fail 而蒸发——曾经 30+ 轮空转的根因） |
-| ④ Router（意图分流） | `intent-router`（10 节点 / 13 边） | `start→intent{问答→直答→end / 任务→model→branch{有工具→tools→model / 无工具→end} / 代码→写代码→repl→branch{异常且<3次→写代码 / 否则→end}}`，未识别意图落 default→直答 | 分流的不是「同一条链的下一步」，而是**整条 agent 架构**：一次轻量分类决定本次走单步生成、ReAct 工具循环还是 CodeAct，避免「用重型画布跑轻任务」。三条出口各有硬约束（`templates_test.go` 逐条锁）：default 必须指向「直接回答」而非 `end`（否则未识别时 `end` 拿 `lastOutput` 当答案 = 回显 start 的上下文预览）、直答与写代码都要 `{"tools":{"enabled":false}}`、写代码节点与 `codeact` 模板共用同一份 `codeActCoderPrompt`（漂移即红）。代价是每轮多一次分类调用；仍缺的是「独立分类模型 + 置信度/多标签」，见上表该行待优化项 |
+| ④ Router（意图分流） | `intent-router`（10 节点 / 13 边） | `start→intent{问答→直答→end / 任务→model→branch{有工具→tools→model / 无工具→end} / 代码→写代码→repl→branch{异常且<3次→写代码 / 否则→end}}`，未识别意图落 default→直答 | 分流的不是「同一条链的下一步」，而是**整条 agent 架构**：一次轻量分类决定本次走单步生成、ReAct 工具循环还是 CodeAct，避免「用重型画布跑轻任务」。三条出口各有硬约束（`templates_test.go` 逐条锁）：default 必须指向「直接回答」而非 `end`（否则未识别时 `end` 拿 `lastOutput` 当答案 = 回显 start 的上下文预览）、直答与写代码都要 `{"tools":{"enabled":false}}`、写代码节点与 `codeact` 模板共用同一份 `codeActCoderPrompt`（漂移即红）；分类口径以「要不要动工作区」为主轴，交付文件/页面不得落进「问答」（见下节）。代价是每轮多一次分类调用；仍缺的是「独立分类模型 + 置信度/多标签」，见上表该行待优化项 |
 | ⑤ Supervisor（编排者-工作者） | 部分：可用 `intent`/`branch` + 多个带独立 `workSystemPrompt` 的 model 节点近似 | 编排节点 → 若干专业节点 → 汇总节点 | 真正的 gap 是「一个节点 = 一个独立子 agent（自带会话与预算）」，当前引擎只有单会话漫游。本轮范围外 |
 | ⑥ Peer Multi-Agent | `peer-debate`（6 节点 / 6 边） | `start→提案者→批评者→共识判定→branch{连过≥2→end / 讨论<8轮→提案者 / 否则 default→end}` | `DialogState` 记录「上一位是谁、第几轮」并注入发言提示，破解群体一致性偏差；「达成共识」= 判定节点 `passStreak≥2`（`count:streak`），硬轮次上限 = `count:turns<8`。讨论历史由 `summarize` 的 `mode=rolling` 做滚动摘要 |
 | ⑦ Tree Search | **不支持** | — | `runGraph` 是顺序单路径漫游：一个节点只选一条出边、只有一个共享会话，没有「并行展开 k 个候选 → 评估 → 回选最优」的原语。要支持需在引擎层加候选集与回选策略，属结构性改造。本轮范围外 |
@@ -59,11 +59,31 @@
 
 防回归：`nodes/pipeline_inject_test.go::TestReplSkipOnHTMLFenceNamesSupportedLangs`（说明点名语言 + `lastOutput` 未被覆盖 + 节点产出=说明）、`services/engine_router_canvas_test.go::TestRouterCodeBranchKeepsDeliverableOnSkip`（引擎级：`run.LastOutput == HTML` 且 `JudgeJSON` 含 `"skipped":true`）。变异验证：把 `skipWith` 改回 `SetLastOutput(notice)` 或用 `intent.go` 的原始输入，上述用例立刻红。
 
+## 意图路由：三处缺陷（两处显示/口径，一处空输入根因）
+
+用户拿「用 html 模拟 k 线图」跑 `intent-router`，轨迹显示 `已选分支：意图:问答` 与「判定: 未通过」，且 HTML 只被打印进聊天、没有落盘。查下来是三个独立缺陷（③ 才是根因，①② 先被误当成根因）：
+
+**① 分类口径把交付物类任务吸进「问答」。** 旧口径把「问答」定义成「凭现有知识就能答完（解释/**写作**/翻译/总结）」——生成一个自包含 HTML 页面在模型眼里正是"不需要外部信息的写作"；而「任务」要求"必须读文件/查外部信息/改动环境"、「代码」被限定为"js/python 算出结果的计算"，两条都不命中。单选分类于是稳定落「问答」，而该支路的「直接回答」节点配了 `{"tools":{"enabled":false}}`，**永远不会写文件**。现把主轴换成「要不要动工作区」：不产出文件才是「问答」，要落盘成页面/前端产物的归「任务」，「代码」仍只指可执行计算；并显式写一句「判据是要不要动工作区，不是模型会不会写」。
+
+**② 「判定: 未通过」是显示造假。** 意图节点的 `judge_json` 里放的是分类标签（`{"intent":"…","raw":…}`），**根本没有 `pass` 字段**（`intent.go:180`）。前端 `fmtJudge` 先认 intent（`trace.js:417`），后端预置轨迹行文本的 `judgeText` 没有这一支（`trace_recorder.go:452`），于是 `j.Bool("pass")` 把缺失字段读成 false → 每个意图节点都被印成「判定：未通过」，而它实际 `Pass:true` 且路由正常命中。现 `judgeText` 补 intent 分支，与前端同口径。
+
+顺带确认：**内置 loop 的轨迹重建路径不受影响**——`buildNodeRunsFromTraceRows`/`inferTraceNodeType` 只在画布未启用（无 `agentloop_node_runs`）时使用，画布 run 直接读 node_runs 的 `judge_json`。
+
+**③ 上面两条都不是根因：分类器收到的是空串。** 换了口径、重播种、重启后同一条任务照旧走「问答」。于是去看生产库里那次 run 的 `agentloop_node_runs.request_json`（run `lr-mua09syt5d2d2d1`）：新文案确实作为 system 消息进去了，但 user 消息以「输入：」结尾、后面什么都没有；对照各节点 `output` 长度是 start=141、intent=0、model=0。**`start` 节点只写自己的 `node_run.output`（那段 `[system] …\n[user] …` 调试预览），从不写 `lastOutput`**（全图只有 `ctx.SetLastOutput` 会写），而 `intent` 紧跟 start，于是它归类的是空内容通道。空输入下模型只能凭 prompt 里那段分类口径自己挑一个，表现就是「问什么都稳定落到第一个标签」——这也解释了为什么换文案完全没用。`intentSource()` 现在把两种「上游没给东西」的形态都回落到本次任务原文（`ctx.Task`）：内容通道为空、或 start 预览的 user 段是「(已注入，不重复追加)」占位。注意它只改送进分类 prompt 的内容，不动 `lastOutput`（下游仍需完整原文）。
+
+这也暴露了此前的两处测试盲区：`newIntentTestContext` 永远给非空 `lastOut`，`routerLS` 无论收到什么 prompt 都返回脚本站好的标签——所以「prompt 里到底有没有任务原文」在节点级和引擎级都没人管。现在两侧都锁住了。
+
+**改完代码为什么画布还是旧行为（模板文案的陈旧性）**：节点提示词是**播种那一刻抄进 `agentloop_nodes.work_system_prompt`** 的，改 `templates.go` 的常量对存量画布永不生效；`SeedAgentLoopOfType` 又是幂等跳过的（`store.go:46`，已有画布直接 return）。所以模板文案类修正要「重新 build → 重启 → 画布上重新加载默认画布」三步齐全才见效，缺一步都是旧行为。为降低这个缺口，分类的**通用判据**已从节点提示词上移到 `intentPrompt()`（代码侧每次运行现拼）：「判据是输入本身要求交付什么，不是模型能不能凭知识顺手做完；多个标签都说得通时选对交付物要求更具体的那个」——任何存量画布、任何一版 DB 文案都吃得到，只有标签专属定义仍留在 `workSystemPrompt`。
+
+防回归：`handler/trace_recorder_test.go::TestJudgeTextIntentNotPrintedAsFail`（表驱动，含「intent JSON 不得出现『判定』『未通过』」）、`nodes/intent_test.go::TestIntentPromptCarriesCodeSideTieBreaker`（判据必须在代码侧现拼、且排在候选标签之前）、`web/static_contract_test.go::TestStaticJudgeTextMatchesGoFormatter` 抽出两侧函数体的**展示文案字面量集合**做双向比对（只比含非 ASCII 的，滤掉 JSON 字段名与 `typeof` 类型名），任一侧改词或删分支即红；`services/templates_test.go` 锁住分类口径与标签同源、必须点名「写文件/HTML」、且「问答」定义里不得出现「写作」。
+
+空输入这条（③）在**两侧**都锁：节点级 `nodes/intent_test.go` 的 `TestIntentSourceStripsStartPreview`（表驱动，新增「内容通道为空 → 用任务原文」一行）与 `TestIntentClassifiesTaskWhenContentChannelEmpty`（断言 prompt 含任务原文、且不以孤零零的「输入：」结尾，同时 `Judgment.Intent` 已写入）；引擎级给 `routerLS` 加了 `intentPrompts` 捕获（只记分类那一次请求），三个画布用例都断言**任务原文真的出现在分类 prompt 里**——不再因为脚本化标签而放过空串。变异验证：删掉 `intentSource` 的空通道回落，上述 5 个用例立刻红（节点 2 + 引擎 3）。多处经变异验证（改文案/加回「写作」/删 intent 分支立刻红）。
+
 ## 跨节点共性优化（引擎层）
 
 按优先级排序，前两批对应此前优化方案的第二/三期：
 
-1. ~~**并发状态隔离**~~：已完成。`Engine.workerRuns`（`workerID → 在飞 run 数`，`e.mu` 保护）在 `startRun` 建 run 时 +1、`execute` 收口时 -1，`finalizeRun` 只在计数归零时把 `worker_agentloop.status` 收回 `idle`。此前同 worker 并发两 run（对话 inbox 的 `(worker,session)` 单飞只管同一会话，手动「运行画布」与任务派发各开各的 run）时，先完成者会把仍在运行的画布展示态覆盖成 idle。
+1. ~~**并发状态隔离**~~：已完成。`Engine.workerRuns`（`workerID → 在飞 run 数`，`e.mu` 保护）在 `startRun` 建 run 时 +1、`execute` 收口时 -1，`finalizeRun` 只在计数归零时把 `agentloop_graphs.status` 收回 `idle`。此前同 worker 并发两 run（对话 inbox 的 `(worker,session)` 单飞只管同一会话，手动「运行画布」与任务派发各开各的 run）时，先完成者会把仍在运行的画布展示态覆盖成 idle。
 2. ~~**skip 三态贯通**~~：已完成。`judge`/`e2e`/`count` 规则均支持 `verdict:skip` 显式分流，前端判定下拉含「不适用（skip）」，`ReflectState.Record` 对 skipped 两边不记（既不计失败也不计共识）——回归防线见 `engine_matchrule_internal_test.go` 与 `engine_steps_count_internal_test.go`。
 3. **节点声明式超时/重试**：`LoopNode` 增加 `TimeoutMs/RetryPolicy`，`executeNode` 外包 `context.WithTimeout` + 指数退避（仅对可重试错误：429/超时/5xx），消除 model 挂死与瞬时错误整轮判死。
 4. **类型扩展收敛**：新增节点需改 Factory、`loopNodeTypeLabel` switch、`runGraph` type switch、前端 `AL_PALETTE`/`NODE_DESCRIPTIONS`/`NODE_HELP`/`alNodeLabel`/`nodePowerInfo`/`NODE_TYPE_LABEL` 共 8+ 处。本轮加 `plan/summarize/repl` 三种节点实地复现了这种漂移（前端漏一处就是调色板有节点但轨迹不显示），宜让 `NodeExecutor` 接口自带 `Label()/Description()/Routes()`，引擎按接口路由，前端枚举改接口下发。**已先行补上检测侧**：`src/internal/web/static_contract_test.go` 以 Go 源码（`LoopNode*` 常量、`matchRule` 的 case 集）为权威，逐一对齐内嵌 JS 的 6 处枚举，漏一处即测试红——把「点了才静默出错」提前到编译期。接口化重构本身仍未做。
@@ -87,15 +107,124 @@
 
 **刻意保持不变**（它们是「死连接/卡死」护栏，不是任务长度上限，放宽等于失去保护）：流式线路静默 `ai.sse.wireIdleMs`→900s、MCP 60s、terminal 600s、browserexec 1800s、grep 30s、停滞/doom 计数、`ReadHeader/ReadTimeout`、SQLite `busy_timeout` 8s。流式没有「总耗时上限」这个概念，只有内容空闲 `ai.sse.idleMs`（本批从静默 0 修回 3600s）与线路静默两把空闲钟。
 
-**运维注意**：`model_configs.timeout_ms` / `global_default_model.timeout_ms` 的列默认值已改 600000，但**已建库的存量行仍是 120000**（不做数据迁移，避免覆盖用户显式设置）——老库需在「模型配置」界面把超时抬到 600s。
+**运维注意**：`model_configs.timeout_ms` / `model_defaults.timeout_ms` 的列默认值已改 600000，但**已建库的存量行仍是 120000**（不做数据迁移，避免覆盖用户显式设置）——老库需在「模型配置」界面把超时抬到 600s。
 
-**覆盖层级**：节点 `workConfig` > worker `config` > 全局默认。`ai.loop.maxNodeExecs` 已进 `fields` schema，故自动出现在 AI 管理页、worker「运行参数」面板和节点「参数」Tab 三处；e2e 的 `timeoutMs`、`maxIterations` 仍为节点级 API 字段（画布 UI 未暴露）。
+**覆盖层级**：节点 `workConfig` > worker `config` > 全局默认。`ai.loop.maxNodeExecs` 已进 `fields` schema，故自动出现在 AI 管理页与 worker「运行参数」面板两处；e2e 的 `timeoutMs`、`maxIterations` 仍为节点级 API 字段（画布 UI 未暴露）。
+
+> 更正（本批）：原文此处还写了「节点『参数』Tab」。节点编辑器从来没有这个 Tab —— `alWorkConfigParamFieldsHTML` / `alBindWorkConfigParams` 在 HEAD 里就是**零调用点**的孤儿函数（它们渲染的 `#alParamsPanel` 在 `tabs` 数组里没有落点），本批随死码一并删除。`workConfig.params` 只能经 API 设置。
 
 防回归：`src/internal/config/loop_limit_test.go` 锁住「默认值必须是可解析字面量且落在 UI 量程内」+ 长任务量级断言；`engine_nodecap_internal_test.go`/`engine_nodecap_test.go` 锁住推导公式与「无模型死循环必须被熔断」；`e2erun_timeout_test.go` 锁住卡死 runner 会被强杀。
 
+## 数据库命名规范 v5：表/列/索引收敛
+
+此前库面的问题是**声明与实态脱节**：`schema-unified.sql` 声明的只是一副骨架，三十多个列靠 `ensureColumn` 在启动时补上，表名里还留着早已下线的品牌（`studio_review_*`、`worker_agentloop`），同时存在四张没有任何 UI 入口的写侧死表。本批把三件事一次做完。
+
+**规范（4 条，写进了 `.sql` 文件头）**：表名一律复数；`_json` 只用于 JSON 文档列（纯文本块如 `work_system_prompt` 不加）；索引名 `idx_<表>_<列…>`，且不得与主键/唯一键的隐式索引重复、不得保留无查询路径的索引；外键约束名 `fk_*` **冻结**（改名要重建全表，收益为零）。
+
+| 动作 | 对象 | 说明 |
+|---|---|---|
+| 删表 | `sampling`、`team_runs`、`team_run_items`、`studio_review_artifacts` | 无 UI 入口；连同写链与不可达端点一并删除。团队编排运行态改为只在内存 |
+| 改表名 | `chat_log→chat_events`、`round_trace→round_traces`、`context_archive→context_archives`、`context_compression→compression_snapshots`、`global_default_model→model_defaults`、`studio_review_cycles/verdicts→task_review_*`、`worker_agentloop→agentloop_graphs` | 共 8 张。最终 26 张表 |
+| 改列名 | `workers.model_config/memory_config/config→*_json`、`messages.images/attachments/trace→*_json`、`todos.metadata→metadata_json`、`tasks/studio_review_cycles.finished_at→ended_at`、`compression_snapshots.last_at→last_compressed_at` | 共 10 列 |
+| 索引重建 | 迁移时 `DROP` 所有不在白名单里的历史索引，由 `.sql` 统一建 | 现 31 个。生产库实测清掉 43 个陈旧命名索引 |
+| 补声明 | 25+ 个原本只靠 `ensureColumn` 存在的列写进 `.sql` | `ensureSchema` 与真实结构从此一致；`migrate()` 只做列回填与数据回填，不再建任何索引 |
+
+**执行顺序不可调换**：`NewDataStore → migrateV5() → ensureSchema() → migrate() → stamp v5`。`migrateV5` 必须在 `ensureSchema` 之前，否则 `.sql` 会先 `CREATE TABLE IF NOT EXISTS` 建出新名空表，`ALTER TABLE … RENAME TO` 就没有落点。迁移全程 `PRAGMA foreign_keys=OFF`（结束后 defer 复原），并逐项 `hasTable/hasColumn` 守卫 ⇒ 新库执行是零操作，跑两遍也零操作。
+
+**两处已知的取舍**：① 删掉 v21 的 `studio_id` 兼容垫片后，pre-v21 且 `studio_id` 未删的极老库在迁移后写评审周期会因该列缺值报错，按报错列名 `ALTER` 掉那一列即可（本机库早已过了 v21，实测无残留列）；② Go 侧标识符与 API 的 camelCase JSON 键**刻意不改**（`ChatLog*`、`Studio*` 等），只改 SQL 字面量与 `rowmap` 读取键，避免把 DB 规范变成一次前端契约变更。
+
+防回归：`schema_v5_contract_test.go` 三条用例 —— 新库结构 == `.sql` 声明、`v5IndexSet` == 声明索引集、迁移库结构 == 新库结构（逐列比对 `name|TYPE|nn=|pk=`）、迁移幂等。迁移库这一侧用的是 `testdata/pre_v5_live.sql`——从**真实备份库** `sqlite_master` 导出的 30 张表 + 50 个索引原文，不依赖本次改名清单，因此改坏名单一定会红。已对三处做变异验证（漏改表名 / 漏改列名 / 索引白名单少一项）均被捕获。
+
+## 前端体积与静态资源缓存
+
+前端是 `//go:embed all:static` 进二进制的三文件 SPA（app.js / agentloop.js / trace.js + style.css + index.html），没有打包器，也没有任何编译期信号告诉后端「这个 class / 这个函数已经没人用了」。本批做两件事：**先让每次导航不必重传 1MB**，**再把已经没人用的删掉**。
+
+**① 缓存与压缩**（`src/internal/web/handler/static_handler.go`）
+
+| 项 | 旧 | 新 | 理由 |
+|---|---|---|---|
+| `Cache-Control` | `no-store` | `no-cache` | 允许浏览器存副本，但每次仍必须带 ETag 回来校验 —— `no-store` 等于每次切页面全量重传整个 bundle |
+| 校验 | 无 | 强 ETag + `If-None-Match` → `304` 空响应体 | ETag 由 `(文件名, 体积, 启动时间, 编码变体)` 做 fnv32：`go build` 后启动时间变 → 旧缓存自动失效，不需要内容哈希也不需要改 `?v=` |
+| 压缩 | 每个请求现压（或不压） | 首次请求一次性预压缩并常驻 | embed 内容进程生命周期内不变，`BestCompression` 只算一次，之后每请求零压缩 CPU。<1KB 的文件不压（`gzipMinBytes`）；压完不更小的也不压 |
+| 变体 | — | raw 与 gzip 各有独立 ETag + `Vary: Accept-Encoding` | 同一 URL 两种编码共用 ETag 时，代理缓存会把 gzip 副本发给不支持编码的客户端 |
+
+实测（Chromium + 真库副本，`performance.getEntriesByType`）：**首屏五资源传输 317,426 B（gzip 后，原文 1,132,128 B = 27.5%）→ 二次导航四个 JS/CSS 全部 `304`，整页传输 1,200 B**。
+
+**要说清收益来源**：删死码本身几乎不省传输 —— gzip 早把那些重复模式压没了（改动前 1,169,838 → 319,948 B，改动后 1,132,128 → 311,821 B，只少 8 KB）。真正省的是**缓存语义**（`no-store` → `no-cache`+ETag：每次切页面从 300KB 降到 1.2KB）和**预压缩常驻**（每请求零压缩 CPU）。删 37 KB 源码的收益落在可维护性与「画布上静默失能的控件」上，不在带宽上。
+
+**② 死码删除**（判据保守，四条规则同时成立才算死）
+
+| 对象 | 数量 | 表现 |
+|---|---|---|
+| `style.css` 死 class | 125 个 class / 726 行 | 选择器里的必需 class 在 3 个 JS + index.html + e2e + `web/*.go` 全语料里零出现 → 该规则永不匹配 |
+| `app.js` 顶层声明 | 12 个（221 行） | 含整条模型徽章链 `renderModelBadge`/`showModelDropdown`/`switchToModel` 等 —— 「当前模型」徽章的 DOM 早已删掉，只剩点击绑定在 `#modelBadge`（不存在）上 |
+| `agentloop.js` 顶层声明 | 14 个（147 行） | 含 `alRender`、`alLoadConfigSchema`、`#alParamsPanel` 一族（见上一节的「参数 Tab」更正） |
+
+判据细节：class 令牌还须不属于**拼接前缀族**（`'rf-b-' + x` 保护全部 `rf-b-*`）、不是 map 值前缀；JS 声明的标识符在整个语料里的出现次数 ≤ 它自身声明次数，且**必须迭代到不动点** —— 删掉一个函数会让它的私有 helper 变成新的死码（`alLoadConfigSchema` 一删，`_alConfigSchema/_alConfigValues/_alConfigPromise` 同时失去唯一消费者）。带死 class 的复合选择器一并删除（`.pending-row .pdel-btn` 可删，独立 `.pdel-btn` 保留）。
+
+**顺带修掉的两处既有缺陷**（不修就是把坏状态锁进契约测试）：
+1. `style.css` 里 `ts-*` 统计面板的十条后代选择器挂在**已不存在的祖先** `.task-stats-panel` 上 —— 面板迁进 `#taskStatsModal` 时去掉了包装层 class，这批规则从此永不匹配，「任务运行统计」弹窗是无样式的。已改挂真实容器 `#taskStatsBody`。
+2. `ApplyCors` 用 `Set("Vary","Origin")` **抹掉**处理程序已声明的 `Vary: Accept-Encoding`（`Vary` 是逗号列表，且 `ApplyCors` 在写出前最后一步才跑）。改为 `addVary` 并入既有值。丢了这一维，共享缓存就会把 gzip 副本发给不支持编码的客户端。
+3. `index.html` 有一段 `<!--` 未闭合的注释（把后面的 DOM 整段吞进注释里，工作室标题元素因此长期「删不掉」），以及 `.ts-modal-hint` 块后一个多余的 `}`（使后续规则整体错位一级）。
+
+防回归：`handler/static_handler_test.go` 13 例（编码变体选择、304 五种 If-None-Match 形态、per-variant ETag 互异、门槛与「不更小就不压」、资产缓存常驻且变体共享、SPA 回退与 404、`/api/` 透传、路径穿越、`acceptsGzip` 表驱动含 `q=0`）；`frontend_deadcode_test.go` 两例把「死码不得复活」做成常驻栅栏 —— 新增一条无人使用的 CSS 规则或零引用顶层函数即红。变异验证 7/7 全被捕获（死 CSS 规则、死 JS 函数、304 分支失效、两变体共用 ETag、`Vary` 被抹、无脑压缩、绕过体积门槛）。
+
+浏览器冒烟（真库副本 + 新起服务，Chromium）：员工弹窗 7 个 Tab（每屏 33~60 个可见控件，运行参数含 `maxNodeExecs`）、全局模型配置值表（4 行）、Agent Loop 画布（5 节点 / 12 调色板项 / `.rf-cnode` 背景+圆角样式命中，`rf-b-*` 拼接族未被误删）、轨迹弹窗（128 个节点块）、任务运行统计弹窗（`#taskStatsBody` 实测 `font-size:12px`、`.ts-grid` `display:grid`、`.ts-traj th` `font-weight:600` ⇒ 改挂容器后样式确实重新命中）。全程 `console.error` 与 `pageerror` 均为 0。
+
+**③ HTML 侧与「类名写错」的反向漂移（追加）**
+
+前两条栅栏都朝一个方向（CSS/JS 里有人用才算活）。「删除没有使用的**元素**」需要反向口径，所以补了 `TestNoUnstyledClassTokens`：**JS/HTML 写出的每个 class 必须在 `style.css` 里有规则**，除非落在带理由的豁免表里；同时反向校验豁免表不得留下已无人使用的条目（否则失守的条目会伪装成已审）。抓取只认四种 class 赋值写法（`el(tag,'cls')` 第二参、`class="…"`、`className='…'`、`classList.add/remove/toggle` 的**首个**实参 —— 后面的 `getAttribute('data-cat')` 不是 class），以 `-` 结尾的拼接前缀整体放过，口径与前缀族豁免一致。
+
+| 对象 | 处置 | 依据 |
+|---|---|---|
+| `<footer class="statusbar">` + 6 条规则 | 删（HTML 6 行 / CSS 36 行 −893 B） | 三个插槽 `#sbLeft/#sbCenter/#sbRight` 全仓零 JS 引用，左槽写死 `mexchange · workspace` 且永不更新 —— 唯一真正的死元素 |
+| `index.html` 其余 | 不动 | 1,017 个标签 / 346 个带 id 元素：永久隐藏外壳 **0**、零引用交互控件 **0**；另有 9 个死 id（`connStatus/rpTable/mtTable/…`）元素本身在渲染，只删属性收益为零 |
+| `rt-cfg-row/key/val` → `makeKV()` | 修 | 三个类名 CSS 里根本不存在，而同一个 `.rt-cfg` 容器其余 11 处都用 `rt-cfg-kv/-k/-v` ⇒ 「节点配置」一节此前是裸文本竖排，没有琥珀 chip 外观 |
+| `rt-tools-list`/`rt-tool-item` → `rt-tools`/`rt-tool`；`rt-exec-item/idx/name` → `rt-tool-exec-item/rt-tool-idx/rt-tool-name`；`rt-tokens`+3×`rt-token`（两处）→ `rt-cfg`+`makeKV`；`ct-field-checkbox` 属性删 | 修（4 组共 8 个 token） | CSS 里对应族**早就存在**（`style.css:3361/3362/4910/5133/3423/4191`），且同一段代码的兄弟元素用的就是这些名字 —— 只有这一处用了 invented 名，是改名漏改 |
+| 其余 30 个无规则 class | 登记豁免（① 同元素有基类承担样式 / ② 纯行为钩子 / ③ 已可见欠账） | 例：`modal-btn-ghost` 靠 `.modal-btn`；`bgt-kill/tdel-btn` 是点击代理；`rt-error-box/rt-err/rf-warn/field/tl-round-body` 属 **③ 视觉欠账**（无配色或靠 UA 默认堆叠），本轮只登记不扩大改动面 |
+
+漂移检查从 46 个候选起，8 个判为真漂移并修掉，`TestNoDeadCSSClasses` 与 `TestNoDeadJSDeclarations` 改后仍绿（说明重命名没把任何 CSS 族变成孤儿、删 statusbar 没留孤儿规则，括号 1743/1743 平衡）。变异验证 2/2：把 `ctx-menu` 写成 `ctx-menuX` → 红；往豁免表塞一条无人使用的 `zz-not-used` → 红。
+
+**这轮没跑的测试**：只动了 `static/` 三件套与一个 `_test.go`，Go 运行时代码零改动，且 `statusbar` 在 `e2e/` 下 grep 零命中 ⇒ 未重跑 e2e 套件（`go vet ./internal/web/...` + `go build ./cmd/server` + `go test ./internal/...` 已过，仍只有 `bg/impl TestRunningTasksNotReaped` 那条既有红）。首屏体积只报了原文增量（1,132,128 → 1,130,510 B，−1.6 KB），未重跑浏览器 gzip 计量 —— 这个量级不值得为它重开一次冒烟，别再拿它当第二个「311,821 B」引用。
+
+## Mermaid 布局：换成 vendor dagre，深色配色只作用于全屏预览
+
+md 里的 ` ```mermaid ` 原先由 `app.js` 手写的零依赖 SVG 渲染（自研分层：先按出度排 rank，再逐层摆放）。它能画但缺 dagre 的两件关键东西 —— **跨层边的虚拟节点链**和**迭代式减交叉排序**，于是长边直接横穿节点、回流边把整张图拉歪。参考页（`8 种 AI Agent 架构.html`）用的是 mermaid 11.16.1 的 flowchart-v2 = dagre-wrapper，所以这轮按选定路线把**真包 vendor 进来**，手写渲染器降级为兜底。
+
+**① 双轨与加载时机**
+
+| 环节 | 做法 | 为什么 |
+|---|---|---|
+| 产物 | `static/vendor/mermaid.min.js` 3,566,058 B（gzip −9 后 971,244 B） | IIFE + `globalThis["mermaid"]` 赋值，不是 ESM ⇒ 直接 `<script src>` 即可，无需打包器 |
+| 加载 | 只在页面真的出现 mermaid 代码块时由 JS 注入一次；加载失败/离线置 `MM_DEAD` | 不进 `index.html`，首屏传输不变（上一节实测的 317,426 B 不含它）；二进制 33,583,104 → 37,171,200 B（+3.59 MB，`//go:embed`） |
+| 渲染 | `md()` 同步出**手写 SVG 占位**，`MutationObserver` 抓到 `.md-mermaid[data-mm]` 后异步整块替换 | `mermaid.render` 是异步的，`md()` 不是。占位保证「图一定在、立刻可见」，替换成功则 `data-mm-done=1` |
+| 流式 | 升级排程带 400 ms 静默期，且跳过已被下一帧顶替掉的节点 | 逐 token 排版会把一段流中的图排上百次半成品版；静默期后只排最终那一版 |
+| 内存 | 源码登记表封顶 400 条、只留最新一半；id 用单调序号不用数组下标 | 每来一帧就登记一条「更长一截」的新源码，不封顶则长会话攒几十 MB 死字符串；下标平移会把 A 图画到 B 块上 |
+| 安全 | `securityLevel` 保持默认 `strict`，并有测试禁止 `loose` | 气泡里的 mermaid 源码是模型输出，`loose` 会让 htmlLabels 走 `innerHTML` |
+
+**② 深色配色只落在 `.fullscreen-modal .md-preview`**（气泡仍是白底纸面风，作用域越界本身就是断言项）
+
+mermaid 把自带样式表以 `#渲染id .node rect{…}` 内联进 SVG —— ID 选择器压过这里的 class 链，所以覆盖必须 `!important`。类名清单**不是照文档抄的，是在真页面里渲染一张 9 节点 / 8 边图（含菱形、圆柱、圆角、带标签边）后从 SVG 的 class 全集里挑出会被 paint 的那些**，两条踩坑：
+
+- flowchart-v2 的边是 `g.edgePaths > path.flowchart-link`，**没有** v1 的 `.edgePath` 包装层 —— 选了它就是写死一条永不匹配的 CSS（实测 `querySelectorAll('.edgePath').length === 0`），故单列 `mermaidDeadSelectors` 禁止它回来；
+- htmlLabels 默认开启，边标签实测结构是 `g.edgeLabel > g.label > foreignObject > div.labelBkg > span.edgeLabel > p`（mermaid 11.16）。浅紫底 `#f4ddff` 是它按 `#渲染id .edgeLabel p{background-color:…}` 画在**最内层那个没有 class 的 `<p>`** 上的 —— 类名为空的元素绕开一切类选择器，所以只整外层 `.edgeLabel` / `.labelBkg` 两层盖不住它，表现是「深色卡上边标签浅紫底 + 我们继承下去的亮字 = 文字看不见」。`p` 与 `rect`（半透明底衬，mermaid 给 `opacity:.5`）都必须各自列进选择器。无标签的边也生成 `.labelBkg`，但实测宽高为 0，整深色不会在图上留无字黑块；
+- 箭头 `<marker>` 内有 path/circle/polygon 三种形状，只整 path 时 cross 类箭头仍是近黑 `#0b0b0b`，落在深底上等于看不见。
+
+判别「这是 vendor 产物还是手画兜底」用 `svg[aria-roledescription="flowchart-v2"]`（根 svg 的 class 只是 `flowchart`，`flowchart-v2` 出现在 `marker` 的 class 里 —— 拿 `svg.flowchart-v2` 选会恒空，本轮就先踩过一次）。
+
+**③ 防回归**
+
+`src/internal/web/static/style.css` 里那条浅紫 → 深底亮字的边标签规则是后补的：用户报「深色预览里 `结果摘要` 这类边标签文字与底色一致、风格不统一」，根因见上。所以深色断言不只点测已知类名，还有一条**逐元素扫整张图卡**、不许出现 `rgb(244,221,255)` 的兜底——漏网的永远是没预料到的那一层。
+
+`src/internal/web/mermaid_theme_test.go` 4 例：JS 打出的 `mm-*` 类与 CSS 覆盖集合**相等**（多一条也算红）、深色图卡底色不得是白、vendor 包必须在且是懒加载（并禁止 `securityLevel:'loose'`、要求 `startOnLoad:false`）、15 条渲染类选择器逐条在位 + 死选择器不得复活。选择器匹配带类名字符边界（RE2 没有负向断言，自行检查后继字符），否则 `.labelBkg` 改名成 `.labelBkgX` 会因前缀相同被放过。正向死码围栏的语料把 `static/vendor/*.js` 算作 class 生产者，反向围栏**不**读 vendor（否则 mermaid 内部上千个类名会把那条测试作废）。
+
+真产品验证是新加的 e2e 套件 `bash e2e/run_mermaid_preview.sh`（19 条断言，26 s，端口 8403/8402）：vendor 资源 200 + `application/javascript` + gzip；升级前手画兜底在位（`.mm-box` 8 个、dagre 产物 0）；随后整块替换（7 节点 / 8 条 `path.flowchart-link` / `g.edgePaths` 1 / 手画 `.mm-box` 归零、无残留 pending）；深色八项逐一按 `getComputedStyle` 的 rgb 值断言（卡底 `22,22,22`、节点 `35,43,54`+描边 `93,113,137`、文字 `223,230,238`、连线与箭头 `127,139,153`、边标签底衬 `27,31,36`、边标签文字本体 `.edgeLabel p` 深底亮字、外加逐元素扫描图卡内零浅紫）；**气泡侧**用假模型流式吐同一段围栏，断言它同样走 dagre 且**没**被深色污染（节点实测 `255,244,221`、边标签 `<p>` 仍 `244,221,255`、卡底 `255,255,255`）；`console.error`/`pageerror` 均 0。变异验证 4/4：`.labelBkg` 改名 → 选择器围栏红；深色值改错 → e2e 只有「边标签底衬」那条红；删掉 `.edgeLabel p`/`.edgeLabel rect` 两个内层选择器 → Go 围栏红 + e2e 同时报出 3 个 `p{backgroundColor:rgb(244,221,255)}`（正好对应用户截图里 3 个带标签的边）；把 `.edgeLabel p` 的深色规则去掉 `.fullscreen-modal .md-preview` 作用域 → 只有「气泡未被污染」那条红（说明作用域断言不是死码）。
+
+**没做的事**：气泡里的 mermaid 配色未做定制（仍是 mermaid `base` 主题浅色，白底气泡上对比足够）；`agentloop.js` 画布的逆流边绘制期绕行（B 块）未动。
+
 ## 可靠度分层：哪些路径是「实测过」的
 
-`src/internal/loop/**` 现有 112 个顶层测试（`dao` 6、`e2erun` 6、`nodes` 55、`services` 45；`t.Run` 子用例另计）。但「有测试」不等量「实测过」，按可靠度分层如下：
+`src/internal/loop/**` 现有 115 个顶层测试（`dao` 6、`e2erun` 6、`nodes` 57、`services` 46；`t.Run` 子用例另计）。但「有测试」不等量「实测过」，按可靠度分层如下：
 
 | 层 | 状态 | 说明 |
 |---|---|---|
@@ -104,8 +233,9 @@
 | CodeAct 常驻内核（真起 node/python 进程） | 高（新增） | `kernel_exec_test.go`：跨请求变量存活、stdout/异常回喂、沙箱无 `require`、vm 级超时掐断后可继续用、进程死亡→重启→命名空间丢失、Go 侧到期强杀、`CloseAll` 清进程与临时目录 |
 | 引擎 + 真内核整画布 | 高（新增） | `services/engine_codeact_kernel_test.go`：`runGraph` 驱动 codeact 画布，第 1 轮代码先定义 `seed` 再报错、第 2 轮只用 `seed`——只有内核真跨轮存活才会收敛（把 `Acquire` 的复用条件改坏，回环立刻变成 3 轮不收敛） |
 | 引擎漫游（选边/熔断/收尾） | 中高 | 用受控 `LoopSession` 桩驱动真 `runGraph`，含标准画布与预算告知两条端到端 |
-| 意图分流整画布（架构 ④） | 高（新增） | `services/engine_router_canvas_test.go`：播种真的 `intent-router` 模板（断言 10 个节点名齐全）后驱动引擎，逐字比对四类输入的路径——问答/任务/代码/未识别；另含「HTML 产物走代码支路时最终答案仍是 HTML」与「skip 说明确实到达模型」两条 |
+| 意图分流整画布（架构 ④） | 高（新增） | `services/engine_router_canvas_test.go`：播种真的 `intent-router` 模板（断言 10 个节点名齐全）后驱动引擎，逐字比对四类输入的路径——问答/任务/代码/未识别；另含「HTML 产物走代码支路时最终答案仍是 HTML」与「skip 说明确实到达模型」两条。三个用例都从 `routerLS.intentPrompts` 断言**分类 prompt 里真的含本次任务原文**（此前桩无论收到什么都返回本站标签，空输入这条整条漏网） |
 | 真实 LLM 端到端跑某种模板 | **零覆盖** | 本机无任何 provider 密钥（`/api/ai/config` 只有 schema），所以「架构 1/2/3/6/8 在真模型下表现如何」从未被执行过，只能靠上面的通路断言推断 |
+| Schema v5（新库声明一致 + 老库就地迁移一致 + 幂等） | 高（新增） | `dao/impl/schema_v5_contract_test.go`，起点是从真实备份库 `sqlite_master` 导出的 DDL 夹具，与改名清单互相独立；另在真实库**副本**上跑过新二进制并从 5 个读接口还原过历史数据 |
 | 前端画布 | 手工 | 无 JS 单测；类型漂移由 `web/static_contract_test.go` 在 Go 侧兜底 |
 
 本轮补测顺带挖出并修掉三个此前无人发现的缺陷（都属「代码写了但从没跑过」这一类）：
@@ -123,3 +253,4 @@
 - `docs/multi-turn-context-optimization-plan.md` §91-97：终止预算不告知模型、e2e 仅前端向——与上表 ③⑥ 呼应。
 - `src/internal/bg/impl` 的 `TestRunningTasksNotReaped` 在本机恒失败：已在 HEAD `b0b932c` 的干净工作树复现同一失败，属 Windows 环境相关的既有问题，与本批长任务参数改动无关（未排查根因）。
 - `agentloop_runs` 列表接口 `GET /api/ai/workers/:wid/agentloop/runs` 恒 500（`列出运行失败`）：`sqlite.go:301` 的 `ListByWorker` SELECT 漏了 `task_id`，而 `scanLoopRun`（`sqlite.go:389`）扫 12 列 → `sql: expected 11 destination arguments in Scan, not 12`。是 `b1a39a3` 加 `task_id` 列时只补了 `FindByID`/`ListByTaskID` 两处的遗漏，任何有 run 记录的 worker 打开轨迹都会踩到。已补齐该列，并由 `dao/run_bytask_test.go:TestLoopRunDao_ListByWorker` 锁住「SELECT 列 ↔ scan 目标」成对（把列删掉即复现原错误）。
+- **意图路由画布的轨迹轮次错乱**（实时重复渲染 + 刷新后所有轮摊成一块）：根因在引擎侧而非渲染侧 —— `node_run(running)` 帧发在 `round++` 之前、且比 `ModelStep` 的 `ROUND` 帧早一个模型往返，于是同一次执行的节点行与输出行落库成 `round=N-1` / `round=N`。前端与 `assignTraceRounds` 又都以「入口节点名重出现」为轮次边界，而该画布的 `意图识别` 只执行第 1 轮，边界永远探测不到。现由帧自带 `round` 统一口径（详见 `docs/chat-render-flow.md` §12.5 与不变量 15/16）。**存量数据不必回填**：`traceRounds` 按「一次执行（`parent_id || guid`）取组内最大 round」推导，实测在生产库 `default-w-mu72ma431f2e8da` 上逐轮还原出与实时一致的块结构。

@@ -119,7 +119,6 @@ type IWorkersDao interface {
 	Create(w *Worker) (*Worker, error)
 	// FindByID 不存在返回 nil（数据库异常返回 error）。
 	FindByID(id string) (*Worker, error)
-	FindByName(name string) (*Worker, error)
 	List() ([]*Worker, error)
 	// Update 全量更新（除 id / created_at）；name 重复时返回 DUPLICATE_NAME；不存在返回 NOT_FOUND。
 	Update(w *Worker) (*Worker, error)

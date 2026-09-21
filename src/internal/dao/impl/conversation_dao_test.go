@@ -96,7 +96,7 @@ func TestConversationDao_TraceColumnRoundTrip(t *testing.T) {
 	}
 }
 
-// TestConversationDao_TraceRowsRoundTrip 覆盖 chat_log 执行轨迹行（name/guid/parent_id/status）
+// TestConversationDao_TraceRowsRoundTrip 覆盖 chat_events 执行轨迹行（name/guid/parent_id/status）
 // 的「新增→查询→更新→再查询」全链路，并验证轨迹行不会混进聊天记录消费方。
 func TestConversationDao_TraceRowsRoundTrip(t *testing.T) {
 	ds := newConvTestStore(t)
@@ -198,18 +198,18 @@ func TestConversationDao_ChatLogSeqRenumber(t *testing.T) {
 		}
 		for _, r := range rows {
 			if _, err := db.Exec(
-				"INSERT INTO chat_log(id,session_id,task_id,role,content,seq,created_at) VALUES(?,?,?,?,?,?,?)",
+				"INSERT INTO chat_events(id,session_id,task_id,role,content,seq,created_at) VALUES(?,?,?,?,?,?,?)",
 				r[0], r[1], r[2], r[3], r[4], r[5], 1); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); e != nil {
-		t.Fatalf("播种旧 chat_log 失败: %v", e)
+		t.Fatalf("播种旧 chat_events 失败: %v", e)
 	}
 
 	// 2) 触发重编号（NewDataStore 时这些 seq<=0 行还不存在，这里手动再跑 migrate 的子步骤）
-	ds.backfillChatLogSeq()
+	ds.backfillChatEventSeq()
 
 	// 3) 聊天记录消费方：user → assistant（真序），seq 重编号为 1 / 4
 	logs, err := conv.ListChatLog(sid)
@@ -236,7 +236,7 @@ func TestConversationDao_ChatLogSeqRenumber(t *testing.T) {
 	}
 
 	// 5) 幂等：再次重编号不影响已正确的行
-	ds.backfillChatLogSeq()
+	ds.backfillChatEventSeq()
 	tr2, _ := conv.ListTraceRows(sid)
 	if tr2[0].Seq != 2 || tr2[1].Seq != 3 {
 		t.Fatalf("重编号非幂等，二次执行改变了 seq: %+v", tr2)

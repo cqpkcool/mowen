@@ -22,8 +22,8 @@
 | LLM 接入 | `src/internal/client/impl/{openai_compat.go,deepseek.go,openai_effort.go,stream_accumulator.go,mock.go}` | 自研 `ModelClient: Chat/ChatStream`，OpenAI 兼容协议 |
 | 上下文 | `src/internal/buildmessage/*` | 预算组装 + 压缩（`compactor.go/fullReplace`、`work_ledger/todo_ledger/user_queries/repeat_guard`） |
 | 持久化 | `modernc.org/sqlite` 纯 Go SQLite | `src/internal/dao/{factory.go,impl/*,embed/schema-unified.sql}`，约 30 张表 |
-| 前端 | 零依赖原生 `src/internal/web/static/{app.js,index.html,style.css,agentloop.js,trace.js}` | `go:embed` 进二进制，改动必须重编 |
-| 测试 | `go test`（92+ 文件）+ `e2e/run_*.sh`（14 套）+ `src/cmd/{agent-smoke,tool_sweep,mcpdiag}` | `e2e/run_all.sh` 一键全跑 |
+| 前端 | 零依赖原生 `src/internal/web/static/{app.js,index.html,style.css,agentloop.js,trace.js}` | `go:embed` 进二进制，改动必须重编；唯一 vendored 第三方包是 `static/vendor/mermaid.min.js`（md/气泡里的 mermaid 图，懒加载） |
+| 测试 | `go test`（92+ 文件）+ `e2e/run_*.sh`（16 套）+ `src/cmd/{agent-smoke,tool_sweep,mcpdiag}` | `e2e/run_all.sh` 一键全跑 |
 
 ## 3. Worker（数字员工）
 
@@ -62,7 +62,7 @@
 
 ## 7. 模型配置
 
-- **全局模型**：`/api/ai/config/models`（增删改查）+ `global_default_model` 表；`providers/kinds` 枚举；`probe(GET/POST)` 连通性探测。
+- **全局模型**：`/api/ai/config/models`（增删改查）+ `model_defaults` 表；`providers/kinds` 枚举；`probe(GET/POST)` 连通性探测。
 - **三层合并**：`resources/ai-default-specs` 内置默认 → `<rootDir>/config.properties` 本机 → 环境变量/`--rootDir`（`config/aimgmt.go`）。
   新键缺失启动自愈回写（`backfillMissingDefaults` + `aimgmt_drift_test.go` 护栏）。
 - **运行参数面板**：`GET/PUT/POST /api/ai/config`（`handler/basic_info_handler.go`）：队列/SSE/护栏/循环/上下文/压缩/摘要器等约 40 项，越界自动夹取（`fields` 表）。
@@ -89,7 +89,7 @@
 - **MCP**：`GET /api/mcp/{servers,tools,config}`，`PUT/POST /api/mcp/config`，`POST /api/mcp/reload`。
   `stdio_transport/http_transport` 双传输；`IsBlockedURL` 拦内网/回环/云元数据（`common/netsafe.go`）；写配置需可信本地来源。
 - **Skill**：`GET /api/skills[/status/dirs/:name]`，`POST /api/skills/{reload,:name/render}`；`maxNameLen/maxDescLen` 解析护栏。
-- **Debug 探针**：`GET /api/debug/{probes,status,:name}`，`POST /api/debug/{reload,:name}`；`ai.debug.log` 落盘 `<rootDir>/debug/<session>.log`；`ai.log.sampling` 采样表。
+- **Debug 探针**：`GET /api/debug/{probes,status,:name}`，`POST /api/debug/{reload,:name}`；`ai.debug.log` 落盘 `<rootDir>/debug/<session>.log`。
 
 ## 10. 任务、后台任务与团队
 
@@ -127,13 +127,14 @@
 
 ## 15. 数据与配置
 
-- **表**（30）：`workers/worker_sessions/messages/chat_log/todos/round_trace/sampling/context_compression/role_presets/model_configs/global_default_model/tasks/studio_review_{cycles,verdicts,artifacts}/reviewers/reviewer_{runs,messages,decisions}/worker_agentloop/agentloop_{nodes,edges,runs,node_runs}/teams/team_members/team_runs/team_run_items` + `orchestration_*` + `schema_meta`。
+- **表**（26，单一声明 `dao/embed/schema-unified.sql`）：`schema_meta`、`workers`、`worker_sessions`、`messages`、`chat_events`、`todos`、`context_archives`、`compression_snapshots`、`round_traces`、`role_presets`、`model_configs`、`model_defaults`、`tasks`、`task_review_cycles`、`task_review_verdicts`、`reviewers`、`reviewer_runs`、`reviewer_messages`、`reviewer_decisions`、`agentloop_graphs`、`agentloop_nodes`、`agentloop_edges`、`agentloop_runs`、`agentloop_node_runs`、`teams`、`team_members`。命名规范（复数表名 / `_json` 后缀 / `idx_<表>_<列>`）见该文件头部。
+- **版本与迁移**：`schema_meta.version` 当前 `5`。启动顺序固定为 `migrateV5()`（改名/删冗余表/清历史索引）→ `ensureSchema()`（幂等重跑 `.sql`，建缺表缺索引）→ `migrate()`（极老库补列 + 历史回填）。契约由 `dao/impl/schema_v5_contract_test.go` 锁死：① 声明 == 新建库实态，② 线上旧库（`testdata/pre_v5_live.sql` 快照）就地迁移后结构 == 新建库且数据零丢失，③ 二次打开零改动。
 - **配置键**（`resources/ai-default-specs.properties`，约 50）：服务端口、循环轮数/时长/调用上限、打转/停滞护栏、队列/SSE 超时、上下文预算与 10+ 压缩参数、摘要器 6 参数、读写/skill 上限、评审 3 开关、worker 默认值。UI 可编辑约 40 项（`aimgmt.go:fields`），`PUT /api/ai/config` 落盘。
 
 ## 16. CLI、诊断与 E2E
 
 - **命令**：`server`（唯一生产入口，`--rootDir/--smoke`）、`agent-smoke`、`tool_sweep`（39 工具巡检）、`mcpdiag`、`mcp_mock_server`。
-- **E2E**（`e2e/run_*.sh` + `verify_*.js` + `fake_llm*.js` + `lib/harness.sh`）：`run_all` 总控、`compaction_ledger`（压缩 11 断言）、`defer_render`、`canvas_topology`、`node_capability`、`real_product`、`frontend_diag`、`model_retry`、`quick_model`、`image_preview`、`task_debug_modal`、`verify_trace`、`shot_caret`、`harness_selfcheck`。默认二进制 `../server.exe`，数据目录隔离到 `e2e/.run/`。
+- **E2E**（`e2e/run_*.sh` + `verify_*.js` + `fake_llm*.js` + `lib/harness.sh`）：`run_all` 总控、`compaction_ledger`（压缩 11 断言）、`defer_render`、`canvas_topology`、`node_capability`、`real_product`、`frontend_diag`、`model_retry`、`quick_model`、`image_preview`、`mermaid_preview`（mermaid 走 vendor dagre + 深色预览配色，md 预览与气泡双轨 17 断言）、`task_debug_modal`、`verify_trace`、`shot_caret`、`harness_selfcheck`。默认二进制 `../server.exe`，数据目录隔离到 `e2e/.run/`。
 - **冒烟**：`src/internal/smoke/` + `--smoke`（临时库 + 随机端口）。
 
 ## 17. 构建与部署

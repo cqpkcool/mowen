@@ -306,8 +306,8 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 
 > **红线（来自项目记忆）**：`RunOptions` 加字段必须同时检查 `RunChat` 与 `loop_handler.go` 两处透传——`Stream` 曾漏传导致 SSE 失效。
 
-> **红线（自动建图）**：`ensureRunnableGraph` 必须**先 upsert `worker_agentloop` 父行、再 seeds 节点/连线**。
-> `agentloop_nodes/edges.worker_id` 外键引用 `worker_agentloop(worker_id)`，顺序颠倒会让
+> **红线（自动建图）**：`ensureRunnableGraph` 必须**先 upsert `agentloop_graphs` 父行、再 seeds 节点/连线**。
+> `agentloop_nodes/edges.worker_id` 外键引用 `agentloop_graphs(worker_id)`，顺序颠倒会让
 > 「从未建过画布的 worker」直接 `FOREIGN KEY constraint failed` 而无法对话。已由
 > `TestEngineAutoSeedsGraphForWorkerWithoutCanvas` 锁住。
 
@@ -506,7 +506,7 @@ h.awaitTailEnd(sse, w.ID, sid, c.R.Context())
 
 ## 10. 阶段七 · 前端接收：手动分帧与分派
 
-### 10.1 `openTail()` — `app.js:2454`
+### 10.1 `openTail()` — `app.js:2575`
 
 ```js
 var gen = ++S._tailGen;                                    // 世代号：旧流回调据此自我作废
@@ -528,7 +528,7 @@ return fetch(url, {
 
 **关键分支**：服务端返回 `Content-Type` 不是 `text/event-stream` 时（无任务在跑），前端**不**主动 `setBusy(false)` —— 注释明确：状态流是 busy 的唯一真相源，此处误 reset 会与任务列表"执行中"产生视觉矛盾（这是已修复的历史 bug）。
 
-### 10.2 `pump(reader)` — `app.js:3836`
+### 10.2 `pump(reader)` — `app.js:4430`
 
 ```js
 function pump(reader) {
@@ -555,7 +555,7 @@ function pump(reader) {
 
 半包处理依赖 `buf` 累积 + `TextDecoder({stream:true})`：只有出现 `\n\n` 才切帧，天然容忍 TCP 分包与 UTF-8 跨块。
 
-### 10.3 `handleFrame(frame)` — `app.js:3861`
+### 10.3 `handleFrame(frame)` — `app.js:4456`
 
 ```js
 frame.split('\n').forEach(function (line) {
@@ -567,7 +567,7 @@ try { dispatch(name, data); }                    // A3：单帧异常不杀死�
 catch (e) { console.error('[frame] dispatch failed for event=' + name, e.message); }
 ```
 
-### 10.4 一级路由 `dispatch()` — `app.js:3934`
+### 10.4 一级路由 `dispatch()` — `app.js:4532`
 
 ```js
 switch (name) {
@@ -582,7 +582,7 @@ switch (name) {
 ```
 
 
-### 10.5 二级路由 `onEventFrame()` — `app.js:4060`
+### 10.5 二级路由 `onEventFrame()` — `app.js:4729`
 
 | `data.event`                   | 处理函数                    | 行号   | 渲染产物                     |
 | ------------------------------ | ----------------------- | ---- | ------------------------ |
@@ -720,7 +720,7 @@ loadCtxUsage();
 
 **错误必现保障**：`renderHistory` 会把流式期间 `onError` 已加的错误气泡冲掉，因此 `finishLive` 在重渲染**之后**重建一次（先移除同类旧气泡去重）。
 
-### 12.3 `renderHistory` — `app.js:2612`
+### 12.3 `renderHistory` — `app.js:2792`
 
 ```js
 var body = $('#chatBody');
@@ -733,7 +733,67 @@ body.innerHTML = '';            // 一次性清空
 body.appendChild(fragment);     // 离屏构建 → 单次插入，避免闪烁
 ChatScroll.scroll(true);        // 历史加载强制到底
 maybeRestorePendingSubmit();    // 补回尚未落库的用户消息
+if (S.busy && window.Trace && Trace.invalidateLive) {
+  Trace.invalidateLive();       // 只解绑，不清缓冲
+  S.live = null;
+  S._liveMountLost = true;
+  if (Trace.hasPending && Trace.hasPending()) openRoundMessage();  // 缓冲非空 → 当场重挂
+}
 ```
+
+### 12.4 历史重建与实时轨迹的冲突（两个已修缺陷）
+
+`renderHistory` 的 `body.innerHTML = ''`（`app.js:2810`）不只清空气泡，也**把挂在上一条 live 助手消息里的实时轨迹容器一起摘出文档**。这在「画布 run 期间任何一次历史刷新」都会发生（DONE 对账、切会话回来、`loadHistory` 轮询）。两个连锁故障曾在真实浏览器里表现为：用户发出任务后聊天区出现**两条内容为这句话的助手气泡，且没有执行轨迹**，点刷新才正确。
+
+**缺陷 ① — 用户消息被渲染成助手气泡。** `maybeRestorePendingSubmit` 的兜底分支原本把暂存对象直接喂给 `renderUserMessageLocal`。暂存对象 `S._pendingSubmit` 不带 `role`，而 `renderMessage` 的默认口径是 `var role = m.role || 'assistant'`（`:2872`） —— 于是「我刚发的那句话」被画成助手气泡。更糟的是回写暂存时同样不带 `role`，每重建一次该判断就再成立一次，气泡按重建次数线性增殖（截图里的两条 = `renderHistory` 内部 `:2817` 一次 + `loadHistory` 自身那次）。修复：改走 `renderUserBubble(ps, true)`（`:4902`），它把 `role` 写死为 `'user'`；`isLocal=true` 保留暂存锚点，服务端落库前任意次重建都能补回，落库后 `.tmsg.user` 扫描命中即自动作废，因此**一轮重建只会长出一个气泡**。
+
+**缺陷 ② — 实时轨迹整段消失，只有刷新才恢复。** `innerHTML=''` 之后 `state.liveWrap.isConnected` 为假，`Trace` 的 `liveReady()` 不再成立，后续 `node_run`/`edge_taken` 全部转入 `state.pending` 缓冲；同时 `S.live` 仍指向已脱离文档的孤儿节点，delta 写进看不见的地方。真正致命的是下一轮 `roundSep` 会调 `Trace.finish()` —— 它按「本轮正常结束」的语义**清空 pending 缓冲**，这批事件就再没人渲染。刷新之所以正确，是因为历史路径走 `traceRows → buildFromRows` 只读重建，与 live 挂载完全无关。
+
+修复引入与 `finish()` 语义正交的新 API：
+
+| API | 解绑 liveWrap | 清 pending | 用途 |
+|---|---|---|---|
+| `Trace.finish()` | ✅ | ✅ | 本轮正常结束（round 边界、DONE） |
+| `Trace.clear()` | ✅ | ✅ + 重置 `sawTraceEvent` | 新任务开始 |
+| **`Trace.invalidateLive()`** `trace.js:541` | ✅ | ❌ **保留** | 挂载点被外部整块重建抹掉，事件仍是本轮有效数据 |
+
+配套两处：`newLive()` 复位 `S._liveMountLost = false`（`:4522`）；`onEventFrame` 的 `node_run` 分支在 `S._liveMountLost && !S.live` 时补一次 `openRoundMessage()`（`:4740`）—— 本轮若只剩纯工具节点，既没有 round 帧也没有 delta 帧，`node_run` 是这条链上唯一还在来的帧，没人补挂载缓冲就永远不 flush。
+
+回归：`e2e/run_chat_rebuild.sh`（23 断言，真实浏览器 + `__mowen_test.onEventFrame` / `__renderHistoryForTest` 两个 seam），覆盖「连调两次 renderHistory 只一个 user 气泡」「wipe 后仅靠 node_run 帧重建轨迹」「缓冲能跨过 `finish()` 存活并在 roundSep 处完整出现」「按 round 切块后同一次执行只有一个节点行」。
+
+### 12.5 轮次边界：谁先给出 round，谁负责切块
+
+同一段轨迹有三处独立消费者各自需要「这次执行属于第几轮」，它们此前依赖三条不同来源，于是要么切错块、要么把一次执行画两遍：
+
+| 消费者 | 用途 | 曾经的数据来源 |
+|---|---|---|
+| `engine.go` 主循环 | 下发 `node_run` / `ROUND` 帧 | 局部 `round` 计数器（model 节点 `round++`） |
+| `trace_recorder.go` | 落 `chat_events.round` | 按**事件时序**维护的 `currentRound`（等 `ROUND` 帧） |
+| `trace.js` `onNodeRun` | 实时按轮切轨迹块 | 「入口节点名重出现」启发式 |
+| `worker_handler.traceRounds` | 刷新时把轨迹行分挂到各轮 assistant | 同上启发式的 Go 版 `assignTraceRounds` |
+
+**根因是一次发布顺序**：`node_run(running)` 帧在 `round++` **之前**、`ModelStep` 的 `ROUND` 帧**早一个模型往返**下发。于是同一次模型执行落库成 `trace_node round=N-1` + `trace_output round=N`，实时侧本轮的 running 行还被画进上一块、它的 done 行随后在新块里另起一行 —— 用户看到的正是「实时（图1）每轮一块带重复节点行，刷新（图2）后所有轮的轨迹摊成一大块」。
+
+「入口节点名重出现」这条启发式之所以在旧画布上侥幸成立，是因为 ReAct/反射类画布的入口节点每轮都被重新执行；**意图路由画布把它打破了**：`意图识别` 只在第 1 轮跑一次，第 2 轮起块首是 `任务处理`，名字永不重出现 → 顺序推导把 N 轮并成 1 轮（图2 的摊平形态）。
+
+修复后的契约，一句话：**轮次号由引擎在「节点进入」帧里给出，下游一律不得再猜。**
+
+- `engine.go:542` 起：`round++` 与预算告知提到 `node_run(running)` 发布**之前**，`publishNodeRun` 的 running/done 两帧都带 `"round"`，且必然同号。首个模型调用之前的节点（意图识别）带 `round=0`。
+- `trace_recorder.go` `onNodeRun`：`d.Int("round") > currentRound` 时直接采纳，`onRound` 退化为老引擎的兜底。
+- `trace.js` `onNodeRun`：`state.seenRound` 单调，`d.round > seenRound` 即 `closeRoundBlock()`（`finish()` + `onRoundBoundary` 作废当前 live 气泡），本轮 running 帧进 `pending`，等 `roundSep` → `openRoundMessage` → `bindLive` 时落进新块。帧不带 round 时才走名字启发式兜底。
+- `worker_handler.traceRounds`：以 `parent_id || guid` 为「一次执行」归组，取**组内最大** `round`，`0 → 1`，再压缩成稠密轮次；仅当整段 `round` 全为 0（历史库、或录制器没收到任何轮次信号）才退回 `assignTraceRounds`。
+
+顺序推导之所以不能反过来当主判据：它按行序猜边界，会把一次执行的节点行与其输出行拆到不同轮（父节点丢失 → 输出行整体消失）。取组内最大值天然免疫这种拆分，也正因如此，`round` 列一旦可信就比行序更可靠。
+
+回归与变异（每处各钉一条，逐条注入缺陷验证过）：
+
+| 变异 | 命中的测试 | 失败信息 |
+|---|---|---|
+| 强制走 `assignTraceRounds` | `TestAttachTraceRows_IntentRouterRounds` | 轮1 应挂 10 条，实际 19（= 图2 的摊平） |
+| 逐行照抄 `round` 而非组内取最大 | 同上 | 实际 11 |
+| 录制器忽略帧内 `round` | `TestTraceRecorder_RoundFromNodeRunFrame` | 模型节点行应打 round=1，实际 0 |
+| running 帧改发自增前的轮号 | `TestEngineNodeRunFramesCarryRound` | 同一执行 running/done 轮号 0 vs 1 |
+| `trace.js` 不读 `d.round` | `e2e/run_chat_rebuild.sh` | 块行数 5/3/1、`n-model#5` 节点行 count=2 |
 
 ---
 
@@ -749,7 +809,7 @@ maybeRestorePendingSubmit();    // 补回尚未落库的用户消息
 | `S._histGen`                 | 历史拉取世代号：仅最新响应允许 render（`app.js:2582`）                      |
 | `S.sessionId === reqSession` | 会话校验（`:2593`）                                              |
 
-### 13.2 看门狗 — `startTailWatchdog` `app.js:2272`
+### 13.2 看门狗 — `startTailWatchdog` `app.js:2386`
 
 ```js
 setInterval(5s) → if (Date.now() - _tailLastChunk > 20000) tryAutoReconnect('watchdog超时')
@@ -757,7 +817,7 @@ setInterval(5s) → if (Date.now() - _tailLastChunk > 20000) tryAutoReconnect('w
 
 `pump` 中**任何**分块到达（包括保活注释）都会刷新 `_tailLastChunk`。
 
-### 13.3 自动重连 — `tryAutoReconnect` `app.js:2288`
+### 13.3 自动重连 — `tryAutoReconnect` `app.js:2402`
 
 条件：仍 busy && `_streamDropCount < MAX_STREAM_RETRIES(5)` && 用户未请求停止 → `abortTail()` + `resumeStream()`。
 
@@ -846,7 +906,7 @@ source            -- user / reviewer
 | -------------------------------- | ---------------------- | ------------------------------------------- | ------------------------------------- |
 | **chat 内容流** `POST /chat/stream` | fetch + ReadableStream | `SessionOutputBus`（按 `(worker,session)` 隔离） | 消息气泡渲染                                |
 | **状态流** `GET /status-stream`     | `EventSource`（内建重连）    | `common.WebEventBus`（跨 worker）              | busy 圆点、委员会面板、后台任务、agent loop 列表      |
-| **团队编排** `POST /teams/:id/chat`  | 同步 HTTP                | 无 SSE                                       | 结果落 `team_runs`/`team_run_items`，前端轮询 |
+| **团队编排** `POST /teams/:id/chat`  | 同步 HTTP                | 无 SSE                                       | 运行态只在内存（DB 规范 v5 起不再落库），前端直接消费返回值 |
 
 **要点**：
 
@@ -898,6 +958,10 @@ S._tailGen / S._histGen ← 世代号防竞态
 10. **错误气泡必须在 `renderHistory` 之后重建** —— 否则被冲掉，用户看不到失败原因。
 11. **忙时不本地渲染用户气泡，且必须清空 `S._pendingSubmit`** —— 否则 `onUserMsgFrame` 判定"本地已渲染"而跳过，排队消息将彻底消失（`app.js:3320` / `app.js:4248`）。
 12. **`user_msg` 帧必须携带完整 content / images / attachments / taskId** —— 它是忙时排队消息的**唯一**渲染来源，缺字段会导致补渲染的气泡丢附件（后端 `publishUserMessage`）。
+13. **`renderHistory` 整块重建后必须作废 live 挂载** —— `Trace.invalidateLive()` + `S.live = null`，且**不能**用 `Trace.finish()` 替代（后者会清掉本轮 pending 缓冲，轨迹永久丢失，只有刷新才恢复）。见 §12.4。
+14. **恢复暂存用户消息必须走 `renderUserBubble`** —— `S._pendingSubmit` 不带 `role`，喂给 `renderMessage` 会命中 `m.role || 'assistant'` 默认值，表现为「用户自己那句话画成助手气泡」且每重建一次多一条。见 §12.4。
+15. **轮次号只能由引擎在 `node_run` 帧里给出** —— `round++` 必须在「节点进入」帧**之前**完成，running/done 两帧同号；录制器、前端 `trace.js`、刷新侧 `traceRounds` 一律优先采纳该字段，不得靠「入口节点名重出现」猜边界（意图路由画布入口只跑第 1 轮，猜不出 → 实时重复渲染、刷新摊平成一块）。见 §12.5。
+16. **一次节点执行 = 一个 `round`** —— 历史行的轮次按 `parent_id || guid` 归组后取**组内最大值**（节点行与其输出行可能因事件时序拿到不同号）；只有整段 `round` 全为 0 才退回行序推导。见 §12.5。
 
 ---
 
@@ -905,14 +969,14 @@ S._tailGen / S._histGen ← 世代号防竞态
 
 | 级别      | 位置                           | 问题                                             | 影响                      |
 | ------- | ---------------------------- | ---------------------------------------------- | ----------------------- |
-| **高**   | `onDelta` `app.js:3976-3986` | 含 markdown 时每帧 `innerHTML = md(lv.text)` 整段重解析 | 长回复 O(n²)，token 密集时明显掉帧 |
+| **高**   | `onDelta` `app.js:4588-4615` | 含 markdown 时每帧 `innerHTML = md(lv.text)` 整段重解析 | 长回复 O(n²)，token 密集时明显掉帧 |
 | **中**   | `renderMessage` / `newLive`  | 消息节点永久驻留 DOM，无虚拟化/回收                           | 长会话（数百轮）DOM 膨胀，滚动与重排变慢  |
 | **中**   | 内容流无内建重连                     | 依赖看门狗（20s 阈值）                                  | 断网后最长 20s 才感知，期间 UI 假死  |
-| **低**   | `renderHistory` `:2620`      | `body.innerHTML=''` 全量清空                       | 频繁切会话有抖动；监听器随节点 GC，无泄漏  |
+| **低**   | `renderHistory` `:2810`      | `body.innerHTML=''` 全量清空                       | 频繁切会话有抖动；监听器随节点 GC，无泄漏；**会连带摘掉实时轨迹挂载点**（§12.4，已修）  |
 | **低**   | `esc()` `:45` 不转义引号          | `data-lang` 属性理论可逃逸                            | 语言名来自 code fence，实际风险极低 |
 | **低**   | `startTailWatchdog` `:2275`  | `setInterval` 全页生命周期不清理                        | 设计意图（单例幂等），可接受          |
-| **已防护** | `pump` `:3839`               | 8MB 单帧上限                                       | 防止巨型 done 帧撑爆标签页        |
-| **已防护** | `handleFrame` `:3874`        | try/catch 包单帧                                  | 坏帧跳过不杀 pump 循环          |
+| **已防护** | `pump` `:4433`               | 8MB 单帧上限                                       | 防止巨型 done 帧撑爆标签页        |
+| **已防护** | `handleFrame` `:4472`        | try/catch 包单帧                                  | 坏帧跳过不杀 pump 循环          |
 
 ---
 

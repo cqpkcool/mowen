@@ -61,6 +61,17 @@ type RunOptions struct {
 	// TaskID 触发本次运行的任务 id（聊天主链路由 RequestFromTask 注入），
 	// 写入 LoopRun.TaskID，使「删除任务 / 清空会话」能精确级联清理运行记录，避免孤儿数据残留。
 	TaskID string
+	// CancelKey 给调用方一个「不按 worker、不按 runID」的取消寻址方式：主链路传
+	// CancelKey(workerID, sid)，这样引擎成为该通道的**唯一关闭者**（见 Engine.closeCancel）。
+	// 空 = 不登记此索引。留空且自己 close(CancelCh) 就是 close-of-closed channel panic 的来源：
+	// 引擎的 CancelByWorker 与调用方的轮询会各自关掉同一个通道。
+	CancelKey string
+}
+
+// CancelKey 取消索引的键。必须带 worker 前缀：会话 id 只在 worker 内唯一，
+// 只按 sid 寻址会跨 worker 撞键（停 A 的会话顺手打掉 B 的同名会话在飞 run）。
+func CancelKey(workerID, sessionID string) string {
+	return workerID + "|" + sessionID
 }
 
 // publishListener 把 agent 事件转发到外部 publish 回调；聊天主链路用它把节点事件推到 SSE 总线。
@@ -125,7 +136,10 @@ type Engine struct {
 	cancel map[string]chan struct{}
 	// workerCancel: workerID -> (runID -> cancelCh)，供按 worker 批量取消（对话区「停止」）。
 	workerCancel map[string]map[string]chan struct{}
-	// workerRuns: workerID -> 在飞 run 数。worker_agentloop.status 是**画布级**展示态，
+	// keyCancel: RunOptions.CancelKey -> (runID -> cancelCh)，供调用方按自己给的键取消。
+	// 与上面两个索引一起由 e.mu 保护，close 只发生在 closeCancel 一处。
+	keyCancel map[string]map[string]chan struct{}
+	// workerRuns: workerID -> 在飞 run 数。agentloop_graphs.status 是**画布级**展示态，
 	// 而一个 worker 可以同时在飞多个 run（对话 inbox 的 (worker,session) 单飞只管同一会话；
 	// 手动「运行画布」与任务派发各开各的 run）。没有这个计数，先完成的 run 会把仍在运行的
 	// 另一个 run 的画布状态覆盖成 idle。
@@ -150,7 +164,7 @@ func (e *Engine) Runs() loopdao.LoopRunDao {
 
 // NewEngine 构造。
 func NewEngine(deps Deps, params Params) *Engine {
-	return &Engine{deps: deps, params: params, cancel: map[string]chan struct{}{}, workerCancel: map[string]map[string]chan struct{}{}, workerRuns: map[string]int{}, factory: loopnodes.NewFactory()}
+	return &Engine{deps: deps, params: params, cancel: map[string]chan struct{}{}, workerCancel: map[string]map[string]chan struct{}{}, keyCancel: map[string]map[string]chan struct{}{}, workerRuns: map[string]int{}, factory: loopnodes.NewFactory()}
 }
 
 // RunForWorker 同步驱动某 worker 的 agent loop 画布（一次用户消息触发的整轮 loop）。
@@ -207,7 +221,7 @@ func (e *Engine) ensureRunnableGraph(workerID string) (*loopdao.AgentLoop, []*lo
 		loopType = loopdao.NormalizeLoopType(loop.LoopType)
 	}
 	// 先 upsert 画布元信息，再 seeds 节点/连线：agentloop_nodes / agentloop_edges 的
-	// worker_id 外键引用 worker_agentloop(worker_id)，若先插节点而父行尚不存在（全新 worker
+	// worker_id 外键引用 agentloop_graphs(worker_id)，若先插节点而父行尚不存在（全新 worker
 	// 从未建过画布），会直接触发 FOREIGN KEY constraint failed，导致该 worker 无法对话。
 	if loop == nil {
 		loop = &loopdao.AgentLoop{}
@@ -359,6 +373,14 @@ func (e *Engine) startRun(workerID, task, chatSessionID string, opts RunOptions,
 			e.workerCancel[workerID] = wm
 		}
 		wm[run.ID] = opts.CancelCh
+		if opts.CancelKey != "" {
+			km := e.keyCancel[opts.CancelKey]
+			if km == nil {
+				km = map[string]chan struct{}{}
+				e.keyCancel[opts.CancelKey] = km
+			}
+			km[run.ID] = opts.CancelCh
+		}
 		e.mu.Unlock()
 	}
 
@@ -370,6 +392,12 @@ func (e *Engine) startRun(workerID, task, chatSessionID string, opts RunOptions,
 			delete(wm, run.ID)
 			if len(wm) == 0 {
 				delete(e.workerCancel, workerID)
+			}
+		}
+		if km := e.keyCancel[opts.CancelKey]; km != nil {
+			delete(km, run.ID)
+			if len(km) == 0 {
+				delete(e.keyCancel, opts.CancelKey)
 			}
 		}
 		e.mu.Unlock()
@@ -535,13 +563,10 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 			common.LogOf("AgentLoop").Errorf("[run:exit] worker=%s run=%s reason=nodeNotFound cur=%s", run.WorkerID, run.ID, cur)
 			break
 		}
-		// 详细日志：进入某节点执行。
-		common.LogOf("AgentLoop").Infof("[node:enter] worker=%s run=%s step=%d node=%s(%s)", run.WorkerID, run.ID, execCount, node.ID, node.Type)
-		// 轨迹事件（实时）：节点进入即下发 running 态，供前端显示「当前执行节点」并加呼吸动效。
-		// 规则 R1：[开始] 节点不渲染、不计入轨迹，跳过下发。
-		if node.Type != loopdao.LoopNodeStart && opts.Publish != nil {
-			e.publishNodeRun(opts, run.ID, node, loopdao.LoopStatusRunning, execCount, nowMs(), 0, "", "", "", false, false)
-		}
+		// 轮次号必须在「节点进入」帧之前确定：ROUND 帧要等 ModelStep 开头才下发（比这里晚一次模型
+		// 往返），若本帧不带轮次，前端只能靠「入口节点名重出现」猜边界 —— 意图路由画布的入口节点
+		// 只跑第 1 轮，猜不出来，于是本轮模型节点的 running 行被画进上一块、它的 done 行又在新块
+		// 里另起一行（同一次执行渲染两遍，且本轮推理落在上一块）。
 		tcBefore := len(st.lastToolCalls)
 		if node.Type == loopdao.LoopNodeModel {
 			round++
@@ -549,6 +574,13 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 			if msg := budgetNotice(callLimit, st.calls, &budgetTier); msg != "" {
 				st.inject(msg)
 			}
+		}
+		// 详细日志：进入某节点执行。
+		common.LogOf("AgentLoop").Infof("[node:enter] worker=%s run=%s step=%d node=%s(%s)", run.WorkerID, run.ID, execCount, node.ID, node.Type)
+		// 轨迹事件（实时）：节点进入即下发 running 态，供前端显示「当前执行节点」并加呼吸动效。
+		// 规则 R1：[开始] 节点不渲染、不计入轨迹，跳过下发。
+		if node.Type != loopdao.LoopNodeStart && opts.Publish != nil {
+			e.publishNodeRun(opts, run.ID, node, loopdao.LoopStatusRunning, execCount, nowMs(), 0, "", "", "", false, false, round)
 		}
 		// 按节点执行计数（供 count 分支规则做「同一路径走过几次就走降级边」的收敛语义）。
 		st.counts.Bump(node.ID)
@@ -569,7 +601,7 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 			if node.Type == loopdao.LoopNodeModel && !nodeHadTools {
 				nodeOutput = ""
 			}
-			e.publishNodeRun(opts, run.ID, node, nodeStatus, execCount, nr.StartedAt, nr.EndedAt, nodeOutput, nr.JudgeJSON, nr.ErrorMsg, nodeHadTools, persistFailed)
+			e.publishNodeRun(opts, run.ID, node, nodeStatus, execCount, nr.StartedAt, nr.EndedAt, nodeOutput, nr.JudgeJSON, nr.ErrorMsg, nodeHadTools, persistFailed, round)
 		}
 		if finish == "error" {
 			if cancelled(opts.CancelCh) {
@@ -974,7 +1006,10 @@ func countRuleTarget(r *branchRule, env *ruleEnv) int {
 // publishNodeRun 下发单个节点的运行轨迹事件（实时）。
 // persistError=true 表示本节点的 node_run 行落库失败（Create/Update 出错），前端据此标注该行
 // 在逐轮明细里可能缺失或停留在旧状态，而非静默丢失。
-func (e *Engine) publishNodeRun(opts RunOptions, runID string, node *loopdao.LoopNode, status string, step int, startedAt, endedAt int64, output, judge, errMsg string, hasToolCalls, persistError bool) {
+//
+// round = 本次执行所属的模型轮次（running 与 done 两帧取同一个值）。前端按它切「第 N / M 轮」
+// 轨迹块，录制器按它给轨迹行打 round —— 两者都不必再等 ROUND 帧，见调用点注释。
+func (e *Engine) publishNodeRun(opts RunOptions, runID string, node *loopdao.LoopNode, status string, step int, startedAt, endedAt int64, output, judge, errMsg string, hasToolCalls, persistError bool, round int) {
 	opts.Publish(agentsvc.Of(agentsvc.NODE_RUN,
 		"runId", runID,
 		"nodeId", node.ID,
@@ -989,6 +1024,7 @@ func (e *Engine) publishNodeRun(opts RunOptions, runID string, node *loopdao.Loo
 		"errorMsg", errMsg,
 		"hasToolCalls", hasToolCalls,
 		"persistError", persistError,
+		"round", round,
 	))
 }
 
@@ -1288,16 +1324,9 @@ func budgetNotice(callLimit, calls int, tier *int) string {
 // Cancel 中止正在运行的 loop（按 runID）。
 func (e *Engine) Cancel(runID string) {
 	e.mu.Lock()
-	ch, ok := e.cancel[runID]
+	ch := e.cancel[runID]
 	e.mu.Unlock()
-	if !ok || ch == nil {
-		return
-	}
-	select {
-	case <-ch:
-	default:
-		close(ch)
-	}
+	e.closeCancel(ch)
 }
 
 // CancelByWorker 中止某 worker 当前全部在飞 loop 运行（含画布手动 run）。
@@ -1305,22 +1334,91 @@ func (e *Engine) Cancel(runID string) {
 // 使停止对后台 agentloop 立即生效。
 func (e *Engine) CancelByWorker(workerID string) {
 	e.mu.Lock()
-	wm := e.workerCancel[workerID]
-	chans := make([]chan struct{}, 0, len(wm))
-	for _, ch := range wm {
-		chans = append(chans, ch)
-	}
+	chans := collectChans(e.workerCancel[workerID])
 	e.mu.Unlock()
+	e.closeAll(chans)
+}
+
+// CancelByKey 中止某 (worker, session) 的在飞运行（键由 RunOptions.CancelKey 登记）。
+//
+// 与 CancelByWorker 的区别是**爆炸半径**：停一个会话不该顺手打掉同 worker 其他会话的
+// 画布运行。键不存在（run 还没注册上、或已经收尾）时是空操作，因此调用方可以在
+// 「取消标记已置位」之后反复调用它，等到 run 注册成功那一刻自然生效。
+func (e *Engine) CancelByKey(key string) {
+	if key == "" {
+		return
+	}
+	e.mu.Lock()
+	chans := collectChans(e.keyCancel[key])
+	e.mu.Unlock()
+	e.closeAll(chans)
+}
+
+func collectChans(m map[string]chan struct{}) []chan struct{} {
+	out := make([]chan struct{}, 0, len(m))
+	for _, ch := range m {
+		out = append(out, ch)
+	}
+	return out
+}
+
+func (e *Engine) closeAll(chans []chan struct{}) {
 	for _, ch := range chans {
-		if ch == nil {
-			continue
-		}
-		select {
-		case <-ch:
-		default:
-			close(ch)
+		e.closeCancel(ch)
+	}
+}
+
+// closeCancel 关闭取消通道，全进程只有这一处 close。
+//
+// 幂等性来自「先从索引上摘掉、再 close，两步同在 e.mu 里」：谁摘到谁关，摘不到说明这个
+// 通道已被别的取消者关过（或 run 已收尾注销），直接返回。
+// 反面教材（2026-09-21 panic 现场）：调用方拿到自己 make 的通道后也去 close，
+// 与这里的 CancelByWorker 撞在一起 —— select{<-ch; default: close(ch)} 那类「先看再关」
+// 在并发下同样会双关，只有把 close 收拢到一个持锁路径上才不会。
+func (e *Engine) closeCancel(ch chan struct{}) {
+	if ch == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.unindexCancelLocked(ch) {
+		close(ch)
+	}
+}
+
+// unindexCancelLocked 按通道身份从三个索引里摘除它，返回是否真的摘到过（= 是否该由我 close）。
+// 必须在持有 e.mu 时调用。
+func (e *Engine) unindexCancelLocked(ch chan struct{}) bool {
+	taken := false
+	for id, c := range e.cancel {
+		if c == ch {
+			delete(e.cancel, id)
+			taken = true
 		}
 	}
+	for wid, wm := range e.workerCancel {
+		for id, c := range wm {
+			if c == ch {
+				delete(wm, id)
+				taken = true
+			}
+		}
+		if len(wm) == 0 {
+			delete(e.workerCancel, wid)
+		}
+	}
+	for key, km := range e.keyCancel {
+		for id, c := range km {
+			if c == ch {
+				delete(km, id)
+				taken = true
+			}
+		}
+		if len(km) == 0 {
+			delete(e.keyCancel, key)
+		}
+	}
+	return taken
 }
 
 func (e *Engine) updateLoopStatus(loop *loopdao.AgentLoop, status string) {

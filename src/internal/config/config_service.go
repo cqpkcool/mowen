@@ -22,9 +22,8 @@ type ConfigService interface {
 	Host() string
 	Port() int
 
-	// ---------------------------------------------------- 调试 / 采样
+	// ---------------------------------------------------- 调试
 	DebugLogEnabled() bool
-	SamplingLogEnabled() bool
 
 	// ---------------------------------------------------- 循环 / 护栏
 	MaxLoopRounds() int
@@ -130,7 +129,7 @@ type ConfigService interface {
 	// 详见 docs/anti-amnesia-recall-design.md：
 	// 压缩负责「装得下」，召回负责「记得住」，二者缺一不可。
 	//
-	// ContextArchiveEnabled 是否在工具输出截断**之前**把原文写入 context_archive（C1 无损副仓）。
+	// ContextArchiveEnabled 是否在工具输出截断**之前**把原文写入 context_archives（C1 无损副仓）。
 	ContextArchiveEnabled() bool
 	// ContextRecallEnabled 是否按用户本轮提问检索副仓并回填片段（C2/C3 召回）。
 	ContextRecallEnabled() bool

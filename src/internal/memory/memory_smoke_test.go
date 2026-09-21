@@ -68,9 +68,9 @@ func TestMemorySmoke(t *testing.T) {
 		t.Fatalf("notice 不应进入上下文, size=%d", ms.ContextSize(sid))
 	}
 	if len(ms.LoadChatLog(sid)) != 3 {
-		t.Fatalf("chat_log 应含 notice, 条数=%d", len(ms.LoadChatLog(sid)))
+		t.Fatalf("chat_events 应含 notice, 条数=%d", len(ms.LoadChatLog(sid)))
 	}
-	t.Log("appendNotice   -> 不进上下文, chat_log 含 3 条")
+	t.Log("appendNotice   -> 不进上下文, chat_events 含 3 条")
 
 	// --- 清空会话 ---
 	ms.Clear(sid)

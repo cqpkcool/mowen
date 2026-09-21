@@ -13,9 +13,9 @@ import (
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	mem "github.com/mowen/mowen-go/src/internal/memory"
+	reviewimpl "github.com/mowen/mowen-go/src/internal/review/impl"
 	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
 	revmodel "github.com/mowen/mowen-go/src/internal/reviewer/model"
-	reviewimpl "github.com/mowen/mowen-go/src/internal/review/impl"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
 
@@ -28,8 +28,8 @@ type stubLLMClient struct {
 	CapturedReq *clientmodel.ChatRequest
 }
 
-func (s *stubLLMClient) Kind() string                              { return "stub" }
-func (s *stubLLMClient) Model() string                             { return "stub-model" }
+func (s *stubLLMClient) Kind() string  { return "stub" }
+func (s *stubLLMClient) Model() string { return "stub-model" }
 func (s *stubLLMClient) Chat(req *clientmodel.ChatRequest) (*clientmodel.ChatResponse, error) {
 	s.CapturedReq = req
 	return s.Resp, s.Err
@@ -57,7 +57,6 @@ func newRouterWithOwner(t *testing.T) (router *services.Router, factory *dao.Fac
 		Config:      cfg.CreateFromArgs([]string{"--rootDir", dir}),
 		Cycles:      f.Cycles,
 		Verdicts:    f.Verdicts,
-		Artifacts:   f.Artifacts,
 		Tasks:       f.Tasks,
 		ReviewerRun: &fakeReviewerRunService{decision: "pass"},
 		ReviewerDao: rDao,
@@ -86,7 +85,7 @@ func TestClearReviewers_OK(t *testing.T) {
 	defer cleanup()
 
 	workerID := "w-clear"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工"}); err != nil {
 		t.Fatalf("create worker: %v", err)
 	}
 
@@ -121,7 +120,7 @@ func TestClearReviewers_EmptyWorker(t *testing.T) {
 	defer cleanup()
 
 	workerID := "w-empty"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "空员工" }); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "空员工"}); err != nil {
 		t.Fatalf("create worker: %v", err)
 	}
 

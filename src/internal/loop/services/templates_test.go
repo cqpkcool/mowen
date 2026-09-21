@@ -26,7 +26,7 @@ func TestLoopTemplateGraphs(t *testing.T) {
 	defer ds.Close()
 	db := ds.DB()
 
-	// worker_agentloop.worker_id 有外键 → 先建 workers 行。
+	// agentloop_graphs.worker_id 有外键 → 先建 workers 行。
 	now := time.Now().UnixMilli()
 	mkWorker := func(id, name string) {
 		if _, e := db.Exec(`INSERT INTO workers(id,name,created_at,updated_at) VALUES(?,?,?,?)`, id, name, now, now); e != nil {
@@ -121,6 +121,60 @@ func TestLoopTemplateGraphs(t *testing.T) {
 		viol := services.ValidateForRun(g, ns, es)
 		if len(viol) != 0 {
 			t.Fatalf("type %s: ValidateForRun failed: %+v", c.loopType, viol)
+		}
+		// 自动布局契约（2026-09-21 分层算法）：每张出厂画布都必须铺得开——
+		// 节点盒子互不相交、且没有任何连线落在同一列内（列号 = 最长路径深度，
+		// 同列连线说明破环/分层出错，前端就会画出竖直重叠线）。
+		assertLayoutClean(t, c.loopType, ns, es)
+	}
+}
+
+// assertLayoutClean 用出厂尺寸（224×88）检查一张图的分层坐标是否可用。
+func assertLayoutClean(t *testing.T, loopType string, ns []*loopdao.LoopNode, es []*loopdao.LoopEdge) {
+	t.Helper()
+	const w, h = 224, 88 // 必须等于 dao 里的 loopLayoutNodeW/H（前端 RF_CV_W/RF_CV_H）
+	pos := loopdao.LoopDefaultPositions(ns, es)
+	type box struct {
+		id string
+		p  [2]int
+	}
+	all := make([]box, 0, len(ns))
+	for _, n := range ns {
+		p, ok := pos[n.ID]
+		if !ok {
+			t.Fatalf("type %s: 节点 %s(%s) 没有布局坐标", loopType, n.TaskDesc, n.Type)
+		}
+		all = append(all, box{n.ID, p})
+	}
+	for i := 1; i < len(all); i++ {
+		for j := 0; j < i; j++ {
+			dx, dy := all[i].p[0]-all[j].p[0], all[i].p[1]-all[j].p[1]
+			if dx < 0 {
+				dx = -dx
+			}
+			if dy < 0 {
+				dy = -dy
+			}
+			if dx < w && dy < h {
+				t.Fatalf("type %s: 节点 %s 与 %s 盒子相交 (%+d,%+d) at (%d,%d)/(%d,%d)",
+					loopType, all[i].id, all[j].id, all[i].p[0]-all[j].p[0], all[i].p[1]-all[j].p[1],
+					all[i].p[0], all[i].p[1], all[j].p[0], all[j].p[1])
+			}
+		}
+	}
+	for _, e := range es {
+		if e.FromNode == e.ToNode {
+			continue
+		}
+		if dx := pos[e.ToNode][0] - pos[e.FromNode][0]; dx == 0 {
+			t.Fatalf("type %s: 连线 %s→%s 两端同列（dx=0），无法画出前进/回环走向", loopType, e.FromNode, e.ToNode)
+		}
+	}
+	// 幂等：同一张图连算两次逐位相同（重复点「自动布局」不得洗牌）。
+	again := loopdao.LoopDefaultPositions(ns, es)
+	for id, p := range pos {
+		if again[id] != p {
+			t.Fatalf("type %s: 节点 %s 两次布局结果不同 (%d,%d) vs (%d,%d)", loopType, id, p[0], p[1], again[id][0], again[id][1])
 		}
 	}
 }
@@ -381,6 +435,23 @@ func TestIntentRouterTemplateWiring(t *testing.T) {
 			t.Fatalf("写代码提示词应提到 %s（约束模型不要产出内核跑不了的东西），实际 %q", want, coderPrompt)
 		}
 	}
+	// 分类口径：文案与标签同源，且主轴必须是「要不要动工作区」。
+	// 曾因把「问答」定义成「凭现有知识就能答完（解释/写作/翻译/总结）」，「用 html 画 K 线图」
+	// 被稳定归为问答 → 走关工具的直答节点 → 只把 HTML 打印进聊天、永不落盘。
+	rubric := intentNode.WorkSystemPrompt
+	for lbl := range labels {
+		if !strings.Contains(rubric, lbl) {
+			t.Fatalf("分类口径没解释标签 %q（模型只能凭标签字面猜，误路由无从归因）", lbl)
+		}
+	}
+	for _, want := range []string{"写文件", "HTML"} {
+		if !strings.Contains(rubric, want) {
+			t.Fatalf("分类口径应把「%s」明确划进任务支路，实际 %q", want, rubric)
+		}
+	}
+	if strings.Contains(rubric, "写作") {
+		t.Fatal("「问答」的定义里不能出现「写作」：生成页面/文档也是「写」，会把交付物类任务吸进直答支路")
+	}
 }
 
 // TestSeedCopiesWorkerConfig 验证「加载默认画布」时，worker 的对应配置项被复制到节点的干活配置：
@@ -401,7 +472,7 @@ func TestSeedCopiesWorkerConfig(t *testing.T) {
 		mc := `{"provider":"openai","model":"gpt-4"}`
 		mem := `{"window":10}`
 		cfg := `{"tools":{"disabled":["x"]},"skills":{"disabled":["y"]}}`
-		if _, e := db.Exec(`INSERT INTO workers(id,name,role,system_prompt,mode,model_config,memory_config,config,user_memory,client_config,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		if _, e := db.Exec(`INSERT INTO workers(id,name,role,system_prompt,mode,model_config_json,memory_config_json,config_json,user_memory,client_config,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 			id, id, "W角色", "W提示词", "plan", mc, mem, cfg, "W用户记忆", "W客户配置", now, now); e != nil {
 			t.Fatalf("insert worker %s: %v", id, e)
 		}
@@ -586,7 +657,7 @@ func TestSeedE2EDefaultToolWhitelist(t *testing.T) {
 	mc := `{"provider":"openai","model":"gpt-4"}`
 	// worker 全量启用工具（enabled:true 表示所有内置工具可用），用于反证 E2E 节点不会继承全量。
 	workerCfg := `{"tools":{"enabled":true}}`
-	if _, e := db.Exec(`INSERT INTO workers(id,name,role,system_prompt,mode,model_config,config,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+	if _, e := db.Exec(`INSERT INTO workers(id,name,role,system_prompt,mode,model_config_json,config_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`,
 		"w_e2e", "w-e2e", "W角色", "W提示词", "plan", mc, workerCfg, now, now); e != nil {
 		t.Fatalf("insert worker: %v", e)
 	}
@@ -664,7 +735,7 @@ func TestSeedCopiesReflectModel(t *testing.T) {
 
 	now := time.Now().UnixMilli()
 	mc := `{"provider":"openai","model":"gpt-4","apiKey":"sk-plain-key-1234"}`
-	if _, e := db.Exec(`INSERT INTO workers(id,name,role,system_prompt,mode,model_config,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`,
+	if _, e := db.Exec(`INSERT INTO workers(id,name,role,system_prompt,mode,model_config_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`,
 		"w_ref", "w-ref", "审查角色", "审查提示词", "plan", mc, now, now); e != nil {
 		t.Fatalf("insert worker: %v", e)
 	}

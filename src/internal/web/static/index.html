@@ -105,15 +105,6 @@
         <button id="btnEditEmployee" class="wx-avatar wx-avatar-sm worker-only-head" type="button" title="编辑员工配置"></button>
         <span id="chatWorkerName" class="worker-only-head">未选择 worker</span>
         <button id="btnOpenAgentLoopChatHead" class="status idle" type="button" hidden>Agent Loop</button>
-        <!-- 工作室视图的标题元素（#chatStudioName.studio-only-head）已删除：
-             工作室已合并进员工模块，S.currentStudio 恒为 null，该元素永不显示（死标记）。
-        <!-- 实现者换绑控件：仅当选中工作室时显示（复用 .chip + 下拉菜单样式，不另造界面）。
-             必须用 <div> 包住 <ul>：inline <span> 不能合法嵌套块级 <ul>，
-             否则 Chromium 会把 menu foster-parent 到 DOM 别处，
-             导致 position:absolute 锚点丢失 → 下拉跑到屏幕外，看不见。
-             同时文字外再包一层 .exec-picker-text 单独管 ellipsis，
-             让 .chip 基类的 overflow:hidden 不裁掉下方溢出菜单。 -->
-        <!-- 实现者换绑 chip 已移除：1:1 映射，执行员工=当前选中员工，无需换绑 -->
       </div>
       <div class="chat-head-actions">
         <button id="btnToggleDock" class="btn-icon" type="button" title="显示/隐藏右侧面板">
@@ -328,12 +319,6 @@
     </div><!-- /chat-main -->
   </section><!-- /col-mid -->
   </section><!-- /layout -->
-  <!-- ========================= 底部状态栏 ========================= -->
-  <footer class="statusbar" id="statusbar">
-    <span class="sb-left" id="sbLeft"><span class="sb-ws-label">mexchange</span> · <span class="sb-ws-path">workspace</span></span>
-    <span class="sb-center" id="sbCenter"></span>
-    <span class="sb-right" id="sbRight"></span>
-  </footer>
   </div>
 </main>
 
@@ -716,7 +701,7 @@
           <span class="rt-section-sub">运行到第几轮 · 提交什么（来源标注）· 返回什么 · 重复逐字对比</span>
           <button class="rt-refresh-btn" id="traceRefresh" title="手动刷新逐轮明细（运行中不会自动刷新）">⟳ 刷新</button>
         </div>
-        <div class="rt-section-store">存放位置：DB 表 <code>round_trace</code> + <code>agentloop_node_runs</code> · SQLite <code>&lt;rootDir&gt;/worker.db</code>（清空会话会一并删除该会话全部 round_trace / node_runs 行）</div>
+        <div class="rt-section-store">存放位置：DB 表 <code>round_traces</code> + <code>agentloop_node_runs</code> · SQLite <code>&lt;rootDir&gt;/worker.db</code>（清空会话会一并删除该会话全部 round_traces / node_runs 行）</div>
         <div id="roundTraceList" class="round-trace-list"></div>
       </div>
     </div>
@@ -1384,7 +1369,7 @@
     </div>
     <div class="modal-body" id="taskStatsBody"></div>
     <div class="modal-foot">
-      <span class="ts-modal-hint">数据来自 chat_log + agentloop_runs + agentloop_node_runs</span>
+      <span class="ts-modal-hint">数据来自 chat_events + agentloop_runs + agentloop_node_runs</span>
       <div class="spacer"></div>
       <button class="btn ghost" data-close type="button">关闭</button>
     </div>

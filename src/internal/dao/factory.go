@@ -20,11 +20,8 @@ type Factory struct {
 	Tasks         services.ITaskDao
 	Cycles        services.IReviewCycleDao
 	Verdicts      services.IReviewVerdictDao
-	Artifacts     services.IReviewArtifactDao
 	Teams         services.ITeamDao
 	TeamMembers   services.ITeamMemberDao
-	// Orchestration 团队编排派发记录 DAO（team_runs / team_run_items）。
-	Orchestration services.IOrchestrationDao
 }
 
 // NewFactory 打开数据库并装配全部 DAO，确保内置种子（角色预设 / 模型配置）已初始化。
@@ -43,15 +40,13 @@ func NewFactory(dbPath string) (*Factory, error) {
 		Tasks:         impl.NewTaskStore(store),
 		Cycles:        impl.NewReviewCycleDao(store),
 		Verdicts:      impl.NewReviewVerdictDao(store),
-		Artifacts:     impl.NewReviewArtifactDao(store),
 		Teams:         impl.NewTeamDao(store),
 		TeamMembers:   impl.NewTeamMemberDao(store),
-		Orchestration: impl.NewOrchestrationDao(store),
 	}
 	// 幂等播种内置数据
 	f.RolePresets.EnsureBuiltIns()
 	f.ModelConfigs.EnsureBuiltIns()
-	// 压缩快照持久化接线：Record 落 context_compression 表，Get 优先读库（跨重启耐久）。
+	// 压缩快照持久化接线：Record 落 compression_snapshots 表，Get 优先读库（跨重启耐久）。
 	compression.SetPersister(
 		func(sessionID string, s *compression.Snapshot) {
 			f.Conversations.UpsertCompression(&services.ContextCompression{

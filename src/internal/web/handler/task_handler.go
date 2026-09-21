@@ -5,6 +5,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/common"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
+	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
 
@@ -102,10 +103,17 @@ func (h *TaskHandler) cancel(c *services.Ctx) error {
 		h.owner.PublishEvent(common.WebEvent{Type: common.EventStatus, WorkerID: w.ID, SessionID: sid})
 	}
 	h.owner.PublishEvent(common.WebEvent{Type: common.EventSessionTasks, WorkerID: w.ID, SessionID: sid})
-	// 同时停止该 worker 在飞的 agentloop 画布运行（含手动 run），
-	// 使对话区「停止」对后台画布任务立即生效。
+	// 同步打断 agentloop 画布上在飞的那个 run，否则它会自己把整条图画完。
+	// 爆炸半径必须和上面的取消标记同宽：带了 sessionId 就只停这一路会话。
+	// 早期这里无条件 CancelByWorker(w.ID)，于是「停一个会话」会顺手打掉同 worker
+	// 其他会话正在跑的 run（多会话并行时表现为另一路莫名其妙地 aborted）。
+	// 画布手动 run 有自己的按 runID 停止入口（loop_handler stop），不靠这条广播。
 	if h.owner.loopEngine != nil {
-		h.owner.loopEngine.CancelByWorker(w.ID)
+		if isBlank(sid) {
+			h.owner.loopEngine.CancelByWorker(w.ID)
+		} else {
+			h.owner.loopEngine.CancelByKey(loopsvc.CancelKey(w.ID, sid))
+		}
 	}
 	c.OkEmpty()
 	return nil

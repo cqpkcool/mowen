@@ -61,7 +61,7 @@ var entityExtractors = []*regexp.Regexp{
 
 // ExtractEntities 抽取文本中的关键实体（去重、保序、低频过滤）。
 //
-// limit<=0 时用默认上限 40。返回结果可直接 Join 成 context_archive.entities。
+// limit<=0 时用默认上限 40。返回结果可直接 Join 成 context_archives.entities。
 //
 // 注意：这里刻意**不做**实体类型识别（不区分路径还是错误码），因为下游两个消费方
 // （硬召回的包含判断、锚点块的人读清单）都只需要「这个串是不是值得盯住」，分类只会带来漏召。

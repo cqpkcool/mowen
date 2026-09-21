@@ -9,11 +9,11 @@ import (
 	"github.com/mowen/mowen-go/src/internal/dao/services"
 )
 
-// ---------------- studio_review_cycles（已无 studios 表，周期直接按 worker_id 归属） ----------------
+// ---------------- task_review_cycles（已无 studios 表，周期直接按 worker_id 归属） ----------------
 
-const cyclesCols = "id,task_id,session_id,worker_id,cycle_no,status,round,reviewer_idx,reviewer_round,created_at,finished_at,updated_at"
+const cyclesCols = "id,task_id,session_id,worker_id,cycle_no,status,round,reviewer_idx,reviewer_round,created_at,ended_at,updated_at"
 
-// ReviewCycleDao 持久化层实现：studio_review_cycles 表。
+// ReviewCycleDao 持久化层实现：task_review_cycles 表。
 type ReviewCycleDao struct{ ds *DataStore }
 
 var _ services.IReviewCycleDao = (*ReviewCycleDao)(nil)
@@ -33,7 +33,7 @@ func (d *ReviewCycleDao) Create(c *services.ReviewCycle) (*services.ReviewCycle,
 		c.Status = "reviewing"
 	}
 	err := d.ds.Exec(func(db *sql.DB) error {
-		_, e := db.Exec("INSERT INTO studio_review_cycles("+cyclesCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+		_, e := db.Exec("INSERT INTO task_review_cycles("+cyclesCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
 			c.ID, c.TaskID, c.SessionID, c.WorkerID, c.CycleNo, c.Status, c.Round,
 			c.ReviewerIdx, c.ReviewerRound, c.CreatedAt, c.FinishedAt, c.UpdatedAt)
 		return e
@@ -49,7 +49,7 @@ func (d *ReviewCycleDao) FindByID(id string) (*services.ReviewCycle, error) {
 	if id == "" {
 		return nil, nil
 	}
-	return d.queryOne("SELECT " + cyclesCols + " FROM studio_review_cycles WHERE id=?", id)
+	return d.queryOne("SELECT " + cyclesCols + " FROM task_review_cycles WHERE id=?", id)
 }
 
 // FindByTask 幂等：同一 task 已存在周期则返回最新一条（避免重复评审）。
@@ -58,7 +58,7 @@ func (d *ReviewCycleDao) FindByTask(taskID string) (*services.ReviewCycle, error
 		return nil, nil
 	}
 	return d.queryOne(
-		"SELECT "+cyclesCols+" FROM studio_review_cycles WHERE task_id=? ORDER BY created_at DESC LIMIT 1", taskID)
+		"SELECT "+cyclesCols+" FROM task_review_cycles WHERE task_id=? ORDER BY created_at DESC LIMIT 1", taskID)
 }
 
 // Update 全量更新。
@@ -66,7 +66,7 @@ func (d *ReviewCycleDao) Update(c *services.ReviewCycle) (*services.ReviewCycle,
 	var affected int64
 	err := d.ds.Exec(func(db *sql.DB) error {
 		res, e := db.Exec(
-			"UPDATE studio_review_cycles SET task_id=?,session_id=?,worker_id=?,cycle_no=?,status=?,round=?,reviewer_idx=?,reviewer_round=?,finished_at=? WHERE id=?",
+			"UPDATE task_review_cycles SET task_id=?,session_id=?,worker_id=?,cycle_no=?,status=?,round=?,reviewer_idx=?,reviewer_round=?,ended_at=? WHERE id=?",
 			c.TaskID, c.SessionID, c.WorkerID, c.CycleNo, c.Status, c.Round,
 			c.ReviewerIdx, c.ReviewerRound, c.FinishedAt, c.ID)
 		if e != nil {
@@ -87,7 +87,7 @@ func (d *ReviewCycleDao) Update(c *services.ReviewCycle) (*services.ReviewCycle,
 // UpdateStatus 更新状态与结束时间；同时把 updated_at 写为同一时间戳（最后活动时间，供启动扫描滞留周期）。
 func (d *ReviewCycleDao) UpdateStatus(id, status string, finishedAt int64) error {
 	return d.ds.Exec(func(db *sql.DB) error {
-		_, e := db.Exec("UPDATE studio_review_cycles SET status=?,finished_at=?,updated_at=? WHERE id=?",
+		_, e := db.Exec("UPDATE task_review_cycles SET status=?,ended_at=?,updated_at=? WHERE id=?",
 			status, finishedAt, finishedAt, id)
 		return e
 	})
@@ -96,7 +96,7 @@ func (d *ReviewCycleDao) UpdateStatus(id, status string, finishedAt int64) error
 // UpdateStage 持久化串行阶段式进度（P1-5，R-7）：当前评审员下标 + 其内部已审轮次。
 func (d *ReviewCycleDao) UpdateStage(id string, reviewerIdx, reviewerRound int) error {
 	return d.ds.Exec(func(db *sql.DB) error {
-		_, e := db.Exec("UPDATE studio_review_cycles SET reviewer_idx=?,reviewer_round=? WHERE id=?",
+		_, e := db.Exec("UPDATE task_review_cycles SET reviewer_idx=?,reviewer_round=? WHERE id=?",
 			reviewerIdx, reviewerRound, id)
 		return e
 	})
@@ -109,7 +109,7 @@ func (d *ReviewCycleDao) ListStale(cutoffMs int64, statuses ...string) ([]*servi
 	}
 	ph := strings.Repeat("?,", len(statuses))
 	ph = ph[:len(ph)-1] // 去掉末尾逗号
-	query := "SELECT " + cyclesCols + " FROM studio_review_cycles WHERE status IN (" + ph + ") AND updated_at < ?"
+	query := "SELECT " + cyclesCols + " FROM task_review_cycles WHERE status IN (" + ph + ") AND updated_at < ?"
 	args := make([]any, 0, len(statuses)+1)
 	for _, st := range statuses {
 		args = append(args, st)
@@ -141,7 +141,7 @@ func (d *ReviewCycleDao) ListStale(cutoffMs int64, statuses ...string) ([]*servi
 func (d *ReviewCycleDao) ListByWorker(workerID string) ([]*services.ReviewCycle, error) {
 	var out []*services.ReviewCycle
 	err := d.ds.Exec(func(db *sql.DB) error {
-		rows, e := db.Query("SELECT "+cyclesCols+" FROM studio_review_cycles WHERE worker_id=? ORDER BY created_at DESC", workerID)
+		rows, e := db.Query("SELECT "+cyclesCols+" FROM task_review_cycles WHERE worker_id=? ORDER BY created_at DESC", workerID)
 		if e != nil {
 			return e
 		}
@@ -167,7 +167,7 @@ func (d *ReviewCycleDao) HasActiveCycle(workerID string) (bool, error) {
 	var n int
 	err := d.ds.Exec(func(db *sql.DB) error {
 		return db.QueryRow(
-			"SELECT COUNT(1) FROM studio_review_cycles WHERE worker_id=? AND status IN ('reviewing','revising')",
+			"SELECT COUNT(1) FROM task_review_cycles WHERE worker_id=? AND status IN ('reviewing','revising')",
 			workerID).Scan(&n)
 	})
 	if err != nil {
@@ -176,16 +176,13 @@ func (d *ReviewCycleDao) HasActiveCycle(workerID string) (bool, error) {
 	return n > 0, nil
 }
 
-// DeleteByID 级联删除：先删裁决与产物，再删周期本身。
+// DeleteByID 级联删除：先删裁决，再删周期本身。
 func (d *ReviewCycleDao) DeleteByID(id string) error {
 	return d.ds.Exec(func(db *sql.DB) error {
-		if _, e := db.Exec("DELETE FROM studio_review_verdicts WHERE cycle_id=?", id); e != nil {
+		if _, e := db.Exec("DELETE FROM task_review_verdicts WHERE cycle_id=?", id); e != nil {
 			return e
 		}
-		if _, e := db.Exec("DELETE FROM studio_review_artifacts WHERE cycle_id=?", id); e != nil {
-			return e
-		}
-		if _, e := db.Exec("DELETE FROM studio_review_cycles WHERE id=?", id); e != nil {
+		if _, e := db.Exec("DELETE FROM task_review_cycles WHERE id=?", id); e != nil {
 			return e
 		}
 		return nil
@@ -201,46 +198,38 @@ func (d *ReviewCycleDao) DeleteRound(id string, round int) error {
 	}
 	return d.ds.Exec(func(db *sql.DB) error {
 		// 1) 删该 round 的全部裁决
-		if _, e := db.Exec("DELETE FROM studio_review_verdicts WHERE cycle_id=? AND round=?", id, round); e != nil {
+		if _, e := db.Exec("DELETE FROM task_review_verdicts WHERE cycle_id=? AND round=?", id, round); e != nil {
 			return e
 		}
 		// 2) 查剩余 MAX(round)
 		var maxRound sql.NullInt64
-		if e := db.QueryRow("SELECT MAX(round) FROM studio_review_verdicts WHERE cycle_id=?", id).Scan(&maxRound); e != nil {
+		if e := db.QueryRow("SELECT MAX(round) FROM task_review_verdicts WHERE cycle_id=?", id).Scan(&maxRound); e != nil {
 			return e
 		}
 		if !maxRound.Valid {
 			// 3a) 无剩余裁决 → 级联删 cycle
-			if _, e := db.Exec("DELETE FROM studio_review_artifacts WHERE cycle_id=?", id); e != nil {
-				return e
-			}
-			if _, e := db.Exec("DELETE FROM studio_review_cycles WHERE id=?", id); e != nil {
+			if _, e := db.Exec("DELETE FROM task_review_cycles WHERE id=?", id); e != nil {
 				return e
 			}
 			return nil
 		}
 		// 3b) 仍有裁决 → 把 cycle.round 回退到最大剩余轮
-		if _, e := db.Exec("UPDATE studio_review_cycles SET round=? WHERE id=?", maxRound.Int64, id); e != nil {
+		if _, e := db.Exec("UPDATE task_review_cycles SET round=? WHERE id=?", maxRound.Int64, id); e != nil {
 			return e
 		}
 		return nil
 	})
 }
 
-// DeleteByWorker 清空某员工的全部评审周期：先按 worker 关联删裁决/产物，再删周期本身。
+// DeleteByWorker 清空某员工的全部评审周期：先按 worker 关联删裁决，再删周期本身。
 func (d *ReviewCycleDao) DeleteByWorker(workerID string) error {
 	return d.ds.Exec(func(db *sql.DB) error {
 		if _, e := db.Exec(
-			"DELETE FROM studio_review_verdicts WHERE cycle_id IN (SELECT id FROM studio_review_cycles WHERE worker_id=?)",
+			"DELETE FROM task_review_verdicts WHERE cycle_id IN (SELECT id FROM task_review_cycles WHERE worker_id=?)",
 			workerID); e != nil {
 			return e
 		}
-		if _, e := db.Exec(
-			"DELETE FROM studio_review_artifacts WHERE cycle_id IN (SELECT id FROM studio_review_cycles WHERE worker_id=?)",
-			workerID); e != nil {
-			return e
-		}
-		if _, e := db.Exec("DELETE FROM studio_review_cycles WHERE worker_id=?", workerID); e != nil {
+		if _, e := db.Exec("DELETE FROM task_review_cycles WHERE worker_id=?", workerID); e != nil {
 			return e
 		}
 		return nil
@@ -270,11 +259,11 @@ func (d *ReviewCycleDao) queryOne(query string, args ...any) (*services.ReviewCy
 	return out, nil
 }
 
-// ---------------- studio_review_verdicts ----------------
+// ---------------- task_review_verdicts ----------------
 
 const verdictsCols = "id,cycle_id,persona_id,persona_name,verdict,findings_json,opinion_text,round,created_at"
 
-// ReviewVerdictDao 持久化层实现：studio_review_verdicts 表。
+// ReviewVerdictDao 持久化层实现：task_review_verdicts 表。
 type ReviewVerdictDao struct{ ds *DataStore }
 
 var _ services.IReviewVerdictDao = (*ReviewVerdictDao)(nil)
@@ -293,7 +282,7 @@ func (d *ReviewVerdictDao) Create(v *services.ReviewVerdict) (*services.ReviewVe
 		v.FindingsJSON = "[]"
 	}
 	err := d.ds.Exec(func(db *sql.DB) error {
-		_, e := db.Exec("INSERT INTO studio_review_verdicts("+verdictsCols+") VALUES(?,?,?,?,?,?,?,?,?)",
+		_, e := db.Exec("INSERT INTO task_review_verdicts("+verdictsCols+") VALUES(?,?,?,?,?,?,?,?,?)",
 			v.ID, v.CycleID, v.PersonaID, v.PersonaName, v.Verdict, v.FindingsJSON, v.OpinionText, v.Round, v.CreatedAt)
 		return e
 	})
@@ -307,7 +296,7 @@ func (d *ReviewVerdictDao) Create(v *services.ReviewVerdict) (*services.ReviewVe
 func (d *ReviewVerdictDao) ListByCycle(cycleID string) ([]*services.ReviewVerdict, error) {
 	var out []*services.ReviewVerdict
 	err := d.ds.Exec(func(db *sql.DB) error {
-		rows, e := db.Query("SELECT "+verdictsCols+" FROM studio_review_verdicts WHERE cycle_id=? ORDER BY created_at ASC", cycleID)
+		rows, e := db.Query("SELECT "+verdictsCols+" FROM task_review_verdicts WHERE cycle_id=? ORDER BY created_at ASC", cycleID)
 		if e != nil {
 			return e
 		}
@@ -340,7 +329,7 @@ func (d *ReviewVerdictDao) ListByCycles(cycleIDs []string) ([]*services.ReviewVe
 	}
 	out := make([]*services.ReviewVerdict, 0, len(cycleIDs))
 	err := d.ds.Exec(func(db *sql.DB) error {
-		rows, e := db.Query("SELECT "+verdictsCols+" FROM studio_review_verdicts WHERE cycle_id IN ("+
+		rows, e := db.Query("SELECT "+verdictsCols+" FROM task_review_verdicts WHERE cycle_id IN ("+
 			strings.Join(placeholders, ",")+") ORDER BY created_at ASC", args...)
 		if e != nil {
 			return e
@@ -368,61 +357,10 @@ func (d *ReviewVerdictDao) DeleteByCycleAndRound(cycleID string, round int) erro
 		return common.ErrBadRequest("round 必须 >= 1")
 	}
 	return d.ds.Exec(func(db *sql.DB) error {
-		_, e := db.Exec("DELETE FROM studio_review_verdicts WHERE cycle_id=? AND round=?", cycleID, round)
+		_, e := db.Exec("DELETE FROM task_review_verdicts WHERE cycle_id=? AND round=?", cycleID, round)
 		return e
 	})
 }
 
-// ---------------- studio_review_artifacts ----------------
-
-const artifactsCols = "id,cycle_id,persona_id,artifact_path,change_kind,fingerprint,created_at"
-
-// ReviewArtifactDao 持久化层实现：studio_review_artifacts 表。
-type ReviewArtifactDao struct{ ds *DataStore }
-
-var _ services.IReviewArtifactDao = (*ReviewArtifactDao)(nil)
-
-// NewReviewArtifactDao 构造。
-func NewReviewArtifactDao(ds *DataStore) *ReviewArtifactDao { return &ReviewArtifactDao{ds: ds} }
-
-// Create 插入。
-func (d *ReviewArtifactDao) Create(a *services.ReviewArtifact) (*services.ReviewArtifact, error) {
-	now := time.Now().UnixMilli()
-	if a.ID == "" {
-		a.ID = common.IDWorker()
-	}
-	a.CreatedAt = now
-	err := d.ds.Exec(func(db *sql.DB) error {
-		_, e := db.Exec("INSERT INTO studio_review_artifacts("+artifactsCols+") VALUES(?,?,?,?,?,?,?)",
-			a.ID, a.CycleID, a.PersonaID, a.ArtifactPath, a.ChangeKind, a.Fingerprint, a.CreatedAt)
-		return e
-	})
-	if err != nil {
-		return nil, err
-	}
-	return a, nil
-}
-
-// ListByCycle 列出某周期全部产物快照（按 created_at 升序）。
-func (d *ReviewArtifactDao) ListByCycle(cycleID string) ([]*services.ReviewArtifact, error) {
-	var out []*services.ReviewArtifact
-	err := d.ds.Exec(func(db *sql.DB) error {
-		rows, e := db.Query("SELECT "+artifactsCols+" FROM studio_review_artifacts WHERE cycle_id=? ORDER BY created_at ASC", cycleID)
-		if e != nil {
-			return e
-		}
-		defer rows.Close()
-		for rows.Next() {
-			a, e2 := mapReviewArtifact(rows)
-			if e2 != nil {
-				return e2
-			}
-			out = append(out, a)
-		}
-		return rows.Err()
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
+// 产物快照表 studio_review_artifacts 已删除（DB 规范 v5）：Create / ListByCycle 从无调用点，
+// 产物清单由 chat_events 的 tool 结果实时解析（handler.parseTaskArtifactsFromLog），不需要独立落表。

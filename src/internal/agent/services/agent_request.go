@@ -38,7 +38,7 @@ type AgentRequest struct {
 	// LoopRun.TaskID，使「删除任务 / 清空会话」能精确级联清理运行记录。手动运行无任务，留空。
 	TaskID string
 	// Internal 内部评审 agent 标记：为 true 表示本次运行来自工作室评审委员会（模拟人），
-	// 而非正常用户提交。agent 内部据此决定是否计入正常统计 / 状态快照，且评审数据独立落 studio_review_* 表。
+	// 而非正常用户提交。agent 内部据此决定是否计入正常统计 / 状态快照，且评审数据独立落 task_review_* 表。
 	Internal bool
 
 	// 仅用于调用追踪

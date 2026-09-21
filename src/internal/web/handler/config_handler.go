@@ -182,6 +182,7 @@ func (h *ConfigHandler) probe(c *services.Ctx) error {
 //   - 若 body 含 workerId 且能找到 worker：以 worker 自身 model_config 为基座（含独立 apiKey），
 //     并清除可能被前端掩码占位符污染的 apiKey；空配置 / 显式 inherit 则回退全局默认。
 //   - 否则以全局默认模型配置为基座。
+//
 // 最后叠加 body 中的 provider/baseUrl 等字段，允许前端指定本次探活的端点。
 func (h *ConfigHandler) resolveProbeModelConfig(body jsonx.Object) cfg.ModelConfig {
 	var base jsonx.Object

@@ -14,7 +14,7 @@ import (
 // TestEngineAutoSeedsGraphForWorkerWithoutCanvas 是「彻底删除 DefaultAgent.Run 回退」的兜底命脉。
 //
 // 删除 Run 后所有对话都必须走 agentloop 画布，而历史 worker 与新建 worker 都可能没有可用画布
-// （根本没有 worker_agentloop 记录、画布被关闭、或校验不通过）。此时引擎必须自动 seeds 一份
+// （根本没有 agentloop_graphs 记录、画布被关闭、或校验不通过）。此时引擎必须自动 seeds 一份
 // 可运行的默认图，而不是返回 ErrLoopDisabled 让该 worker 彻底无法对话。
 //
 // 覆盖两种「没有可用画布」的初始状态，断言引擎都能自愈并完成一次运行。
@@ -39,7 +39,7 @@ func TestEngineAutoSeedsGraphForWorkerWithoutCanvas(t *testing.T) {
 				t.Fatal(err)
 			}
 			// 置为 closed 并清空节点/连线，制造「关闭且不可用」的画布。
-			if _, err := h.db.Exec(`UPDATE worker_agentloop SET enabled=0, mode='closed' WHERE worker_id=?`, h.wid); err != nil {
+			if _, err := h.db.Exec(`UPDATE agentloop_graphs SET enabled=0, mode='closed' WHERE worker_id=?`, h.wid); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := h.db.Exec(`DELETE FROM agentloop_nodes WHERE worker_id=?`, h.wid); err != nil {
@@ -90,7 +90,7 @@ func newAutoSeedHarness(t *testing.T, setup func(h *autoSeedHarness)) *autoSeedH
 	wid := "w-autoseed"
 	now := time.Now().UnixMilli()
 	if _, err := db.Exec(
-		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config_json,mode,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?)`,
 		wid, "autoseed-worker", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
 		ds.Close()

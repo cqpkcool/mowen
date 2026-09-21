@@ -66,7 +66,7 @@ const (
 	TEXT_LOOP_WARNING = "text_loop_warning"
 	// TEXT_LOOP_ABORT 纯文本空转：连续相同文本达硬阈值，判定空转并终止时发出。
 	TEXT_LOOP_ABORT = "text_loop_abort"
-	// ROUND_READY 逐轮调用追踪（round_trace 表）已落库后发出，前端订阅后刷新「逐轮追踪」面板。
+	// ROUND_READY 逐轮调用追踪（round_traces 表）已落库后发出，前端订阅后刷新「逐轮追踪」面板。
 	// 触发时机：default_agent.recordRoundTrace 落库成功（每轮模型调用结束），供 scheduleRtRefresh 即时刷新。
 	ROUND_READY = "round_ready"
 	// REVIEW_START 评审阶段开始（阶段级可见）：由评审服务在「评审员 LLM 调用阻塞前」下发

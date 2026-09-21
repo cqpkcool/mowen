@@ -25,12 +25,12 @@ func TestAttachFailReason(t *testing.T) {
 	wid := "w-afr"
 	now := time.Now().UnixMilli()
 	if _, err := db.Exec(
-		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config_json,mode,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?)`, wid, "t", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(
-		`INSERT INTO worker_agentloop(worker_id, enabled, mode, status, layout_version, loop_type, updated_at)
+		`INSERT INTO agentloop_graphs(worker_id, enabled, mode, status, layout_version, loop_type, updated_at)
 		 VALUES(?,?,?,?,?,?,?)`, wid, 1, "strict", "idle", 0, "standard", now); err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestAttachFailReason(t *testing.T) {
 	if _, err := runs.Create(&loopdao.LoopRun{
 		WorkerID: wid, Task: "验证", Mode: "strict", Status: "error",
 		StartedAt: now, EndedAt: now + 1, TotalCalls: 1,
-		ErrorMsg: `HTTP 400 {"error":{"message":"No user query found"}}`,
+		ErrorMsg:  `HTTP 400 {"error":{"message":"No user query found"}}`,
 		CreatedAt: now, TaskID: "task-afr",
 	}); err != nil {
 		t.Fatal(err)

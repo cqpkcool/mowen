@@ -44,7 +44,7 @@ func (a *DefaultReviewerAgent) Review(ctx *services.ReviewerContext) (*services.
 	if !mc.Usable() {
 		return nil, common.ErrInternal("评审员未配置可用模型: "+a.reviewer.ID, nil)
 	}
-	// 解析任务链各环的产物文件清单（从 worker 的 chat_log 提取 write_file/search_replace 记录）。
+	// 解析任务链各环的产物文件清单（从 worker 的 chat_events 提取 write_file/search_replace 记录）。
 	// 这是评审范围收敛的关键数据：评审员只评审「链上的回复文本 + 这些产物文件」，
 	// 不再有能力（list_dir/grep 已被 PolicyReviewOnly 禁用）也无动机（prompt 显式声明范围）扫描整个工作目录。
 	// 取链上并集（需求 8.8）：评审员需要打开上一轮产出的文件核对「改没改对」，但链外文件一律不可读。
@@ -232,7 +232,7 @@ func chainTaskIDs(ctx *services.ReviewerContext) []string {
 }
 
 // chainActorLabel 返回某条消息的「发起者角色名」（需求 8.2）。
-// 消息自身不存来源（chat_log 无 source 列），来源由**所属 task** 决定：
+// 消息自身不存来源（chat_events 无 source 列），来源由**所属 task** 决定：
 // 根任务的提问 =「我」；评审子任务的提问 =「评审员 XXX」。取不到时按 user 兜底为「我」。
 func chainActorLabel(ctx *services.ReviewerContext, taskID string) string {
 	for _, c := range ctx.Chain {
@@ -359,10 +359,10 @@ func (a *DefaultReviewerAgent) buildReviewPrompt(ctx *services.ReviewerContext) 
 	return b.String()
 }
 
-// parseChainArtifacts 从 worker 整条任务链的 chat_log 中提取产物文件相对路径，按环分组返回。
+// parseChainArtifacts 从 worker 整条任务链的 chat_events 中提取产物文件相对路径，按环分组返回。
 //
 // worker 调用 write_file 返回「已创建/已覆盖写入 <rel>，共 N 行 / M 字符。」、
-// search_replace 返回「已修改 <rel>，替换 N 处。」——这些 tool 结果已随 task_id 落 chat_log。
+// search_replace 返回「已修改 <rel>，替换 N 处。」——这些 tool 结果已随 task_id 落 chat_events。
 // 正则提取 <rel> 部分（相对工作目录的路径），按 task_id 分组去重，即「每一环改动了哪些文件」。
 //
 // 该清单驱动两层收敛：
@@ -375,7 +375,7 @@ func (a *DefaultReviewerAgent) parseChainArtifacts(sessionID string, taskIDs []s
 	}
 	rows, err := a.convDao.ListChatLogByTasks(sessionID, taskIDs)
 	if err != nil {
-		log.Warnf("评审产物清单解析失败（按任务链读 chat_log）session=%s: %v", sessionID, err)
+		log.Warnf("评审产物清单解析失败（按任务链读 chat_events）session=%s: %v", sessionID, err)
 		return out
 	}
 	re := artifactExtractRe

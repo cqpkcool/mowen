@@ -8,7 +8,7 @@ const (
 	RoleUser      = "user"
 	RoleAssistant = "assistant"
 	RoleTool      = "tool"
-	// RoleNotice 系统提示 / 异常结束信息：展示给用户并记入 chat_log，但不进入模型上下文。
+	// RoleNotice 系统提示 / 异常结束信息：展示给用户并记入 chat_events，但不进入模型上下文。
 	RoleNotice = "notice"
 	// RoleError 异常终止信息（模型调用失败 / 上下文准备失败等）：渲染为红色 error 气泡，
 	// 与 RoleNotice 一样仅展示、不进模型上下文；区别在于落库后会被前端以 .tmsg.error 红色样式呈现。

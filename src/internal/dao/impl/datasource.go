@@ -15,8 +15,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// schemaPath 标记当前 schema 版本（仅用于日志提示）。
-const schemaVersion = "4"
+// schemaPath 标记当前 schema 版本（落到 schema_meta 的 version 行，并打印在启动日志）。
+const schemaVersion = "5"
 
 // DataStore 持久化层：SQLite 连接与 schema 管理。
 //
@@ -48,6 +48,8 @@ func NewDataStore(dbPath string) (*DataStore, error) {
 	}
 	db.SetMaxOpenConns(1)
 	ds := &DataStore{dbPath: abs, db: db}
+	// 顺序不可调换：v5 改名必须在 ensureSchema 之前，否则新名空表先被建出来、RENAME 无处落点。
+	ds.migrateV5()
 	if err = ds.ensureSchema(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -122,137 +124,84 @@ func splitStatements(sql string) []string {
 
 // ------------------------------------------------------------ 迁移
 
-// migrate 老库补列 / 补索引。所有变更都必须幂等，可在任意版本的库上重复执行。
+// migrate 极老库的补列兜底 + 历史数据回填。所有变更都必须幂等，可在任意版本的库上重复执行。
+//
+// v5 起 schema-unified.sql 已声明全部列（含历史上靠 ensureColumn 补的那些），所以这里的补列
+// 只在「库比当前 schema 还老」时才真正动手；正常启动全部命中「列已存在」分支。
+// 建索引不再属于本函数职责：索引全部由 schema 声明，紧随 ensureSchema 幂等创建。
 func (ds *DataStore) migrate() error {
-	// v3：workers.default_session_id（老库缺失）
+	// workers：运行参数覆盖 / 用户记忆 / 客户配置（v5 / v7 列，现由 schema 声明）
 	ds.ensureColumn("workers", "default_session_id", "TEXT NOT NULL DEFAULT ''")
-	// v5：workers.config（员工运行参数覆盖，JSON）
-	ds.ensureColumn("workers", "config", "TEXT NOT NULL DEFAULT '{}'")
-	// v4：messages.reasoning —— DeepSeek thinking 模式要求带工具调用的
-	// assistant 消息把 reasoning_content 原样回传，否则接口返回 400
-	ds.ensureColumn("messages", "reasoning", "TEXT NOT NULL DEFAULT ''")
-	// v6：messages.images —— 随用户消息上传的图片引用（视觉模型）
-	ds.ensureColumn("messages", "images", "TEXT NOT NULL DEFAULT '[]'")
-	// v11：messages.attachments —— 随用户消息上传的通用文件附件（文本类含 content，参照 grok-build <file_contents>）
-	ds.ensureColumn("messages", "attachments", "TEXT NOT NULL DEFAULT '[]'")
-	// v7：workers.user_memory / client_config —— 每个 worker 的用户记忆与客户配置（纯文本）
+	ds.ensureColumn("workers", "config_json", "TEXT NOT NULL DEFAULT '{}'")
 	ds.ensureColumn("workers", "user_memory", "TEXT NOT NULL DEFAULT ''")
 	ds.ensureColumn("workers", "client_config", "TEXT NOT NULL DEFAULT ''")
-	// v8：model_configs.reasoning_effort —— 推理强度分级，空串表示不指定
+	// messages：DeepSeek thinking 需把 reasoning_content 原样回传（v4）；图片/附件/轨迹列（v6/v11/v18）
+	ds.ensureColumn("messages", "reasoning", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("messages", "images_json", "TEXT NOT NULL DEFAULT '[]'")
+	ds.ensureColumn("messages", "attachments_json", "TEXT NOT NULL DEFAULT '[]'")
+	ds.ensureColumn("messages", "trace_json", "TEXT NOT NULL DEFAULT ''")
+	// model_configs：推理强度分级，空串表示不指定（v8）；v9 的 is_default 下线见下
 	ds.ensureColumn("model_configs", "reasoning_effort", "TEXT NOT NULL DEFAULT ''")
-	// v9：移除 model_configs.is_default，全局默认配置独立到 global_default_model 表（拷贝语义）
 	ds.migrateModelConfigDefault()
-	// v10：messages.task_id / chat_log.task_id —— 任务关联外键，删除任务时级联清理消息
+	// 任务关联（v10 / v12 / v25）：删除任务时级联清理消息；逐轮追踪绑定任务与工具定义
 	ds.ensureColumn("messages", "task_id", "TEXT NOT NULL DEFAULT ''")
-	ds.ensureColumn("chat_log", "task_id", "TEXT NOT NULL DEFAULT ''")
-	// v12：round_trace.task_id —— 逐轮追踪绑定任务，前端按任务查看逐轮明细
-	ds.ensureColumn("round_trace", "task_id", "TEXT NOT NULL DEFAULT ''")
-	// v25：round_trace.submitted_tools —— 每轮提交给模型的工具定义（tool definitions）JSON 数组
-	ds.ensureColumn("round_trace", "submitted_tools", "TEXT NOT NULL DEFAULT '[]'")
-	// v13：studio_review_verdicts.round —— 裁决所属轮次，委员会面板按轮次独立展示
-	ds.ensureColumn("studio_review_verdicts", "round", "INTEGER NOT NULL DEFAULT 0")
-	// v14：studio_personas.tool_config_json —— 评审委员独立工具/技能/MCP 配置（对齐 worker.config 范式）
-	ds.ensureColumn("studio_personas", "tool_config_json", "TEXT NOT NULL DEFAULT '{}'")
-	// v15：评审员独立存储（深抽：独立包 src/internal/reviewer + 独立表）。
-	// 建 5 张表 + 幂等迁移现有 studio_personas 到 reviewers + reviewer_assignments。
-	ds.ensureReviewerTables()
-	ds.migrateReviewersFromPersonas()
-	// v-agentloop-type：worker agentloop 画布「默认类型」列（standard/simple/reflection/plan-execute）。
-	// 切换类型即重 seeds 对应流程，使不同类型 = 不同 agentloop（引擎只读图、不读类型，因此引擎零改动）。
-	ds.ensureColumn("worker_agentloop", "loop_type", "TEXT NOT NULL DEFAULT 'standard'")
-	// v16：评审员逐轮明细落库（model_config_json / tool_specs_json / token_usage_json）
+	ds.ensureColumn("chat_events", "task_id", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("round_traces", "task_id", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("round_traces", "submitted_tools", "TEXT NOT NULL DEFAULT '[]'")
+	// 裁决所属轮次（v13）：委员会面板按轮次独立展示
+	ds.ensureColumn("task_review_verdicts", "round", "INTEGER NOT NULL DEFAULT 0")
+	// 画布「默认类型」（v-agentloop-type）：切换类型即重 seeds 对应流程，引擎只读图、不读类型
+	ds.ensureColumn("agentloop_graphs", "loop_type", "TEXT NOT NULL DEFAULT 'standard'")
+	// 评审员逐轮明细（v16 / v22）：模型配置 / 工具规格 / token 用量 / 请求端点 URL
 	ds.ensureColumn("reviewer_runs", "model_config_json", "TEXT NOT NULL DEFAULT '{}'")
 	ds.ensureColumn("reviewer_runs", "tool_specs_json", "TEXT NOT NULL DEFAULT '[]'")
 	ds.ensureColumn("reviewer_runs", "token_usage_json", "TEXT NOT NULL DEFAULT '{}'")
-	// v22：评审员逐轮明细补「请求端点 URL」（每次提交给大模型的 url = <baseUrl>/chat/completions），
-	// 供委员会历史明细展示「提交给大模型的 url」维度（同一跑次各轮复用同一端点）。
 	ds.ensureColumn("reviewer_runs", "request_url", "TEXT NOT NULL DEFAULT ''")
-	// v23：agentloop_runs 补 task_id 列，使「删除任务 / 清空会话」能精确级联清理运行记录
-	// （node_runs 随外键 ON DELETE CASCADE 自动删除），避免孤儿数据残留。
+	// agentloop_runs.task_id（v23）：使「删除任务 / 清空会话」能精确级联清理运行记录
 	ds.ensureColumn("agentloop_runs", "task_id", "TEXT NOT NULL DEFAULT ''")
-	// v17：tasks.parent_task_id / tasks.source —— 评审「反馈回写→员工修订」闭环的任务链与来源区分（需求第八节）。
-	// parent_task_id 指向上一轮任务（根任务为空串）；source 区分 user(用户原始提交) 与 reviewer(评审反馈子任务)。
+	// 需求第八节「评审内容模型」（v17 / v18）：任务链 + 来源区分
 	ds.ensureColumn("tasks", "parent_task_id", "TEXT NOT NULL DEFAULT ''")
-	ds.ensureColumn("tasks", "source", "TEXT NOT NULL DEFAULT 'user'")
-	// v17：messages.source —— 区分「用户提问」与「评审员反馈」，评审上下文据此聚合任务链（需求第八节）。
-	ds.ensureColumn("messages", "source", "TEXT NOT NULL DEFAULT 'user'")
-	// v18：需求第八节「评审内容模型」三列：
-	//   tasks.root_task_id   —— 冗余存本条任务链的根任务 id（我发的第一条）。有了它，查整条链只需一次
-	//                           WHERE root_task_id=? 排序，不必从最后一环沿 parent_task_id 层层回溯。
-	//   tasks.source_name    —— 本环发起者的角色名（user→「我」；reviewer→具体评审员名，如「性能官」）。
-	//   messages.source_name —— 消息级角色名，与 messages.source 配套：source 只说「是评审员」，
-	//                           source_name 才说清「是哪一个评审员」。界面与评审上下文据此区分。
 	ds.ensureColumn("tasks", "root_task_id", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("tasks", "source", "TEXT NOT NULL DEFAULT 'user'")
 	ds.ensureColumn("tasks", "source_name", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("messages", "source", "TEXT NOT NULL DEFAULT 'user'")
 	ds.ensureColumn("messages", "source_name", "TEXT NOT NULL DEFAULT ''")
-	ds.ensureColumn("messages", "trace", "TEXT NOT NULL DEFAULT ''")
 	// 历史数据回填：v18 之前建的任务没有 root_task_id，统一回填为「自身 id」（即把自己当作链头）。
 	// 这些任务本身就是用户原始提交（评审子任务是 v17 才有的），把自己当根在语义上是正确的。
 	ds.backfillTaskRootID()
-	// v19：无工作室化（需求第十一节）——评审员直接归属员工，不再经 reviewer_assignments。
-	//   reviewers.worker_id / reviewers.order_no / reviewers.max_revisions(默认 3)
-	//   review_cycles.worker_id / reviewer_runs.worker_id / reviewer_decisions.worker_id
-	// studio_id 列保留不动（旧库兼容），但新代码一律按 worker_id 读写。
+	// 无工作室化（v19）：评审员与评审记录直接按 worker_id 归属
 	ds.ensureColumn("reviewers", "worker_id", "TEXT NOT NULL DEFAULT ''")
 	ds.ensureColumn("reviewers", "order_no", "INTEGER NOT NULL DEFAULT 0")
 	ds.ensureColumn("reviewers", "max_revisions", "INTEGER NOT NULL DEFAULT 3")
-	ds.ensureColumn("studio_review_cycles", "worker_id", "TEXT NOT NULL DEFAULT ''")
 	ds.ensureColumn("reviewer_runs", "worker_id", "TEXT NOT NULL DEFAULT ''")
 	ds.ensureColumn("reviewer_decisions", "worker_id", "TEXT NOT NULL DEFAULT ''")
-	ds.migrateReviewersToWorker()
-	// v20：评审周期进度持久化（P1-5，R-7）：reviewer_idx / reviewer_round 为串行阶段式进度（DB 为真相源，
+	ds.ensureColumn("task_review_cycles", "worker_id", "TEXT NOT NULL DEFAULT ''")
+	// 评审周期进度持久化（P1-5，R-7）：reviewer_idx / reviewer_round 为串行阶段式进度（DB 为真相源，
 	// sync.Map 仅作热缓存）；updated_at 为最后活动时间戳，供启动时扫描「滞留周期」置 errored。
-	// 注意：真实表名为 studio_review_cycles（v19 的 review_cycles 拼写是错误的、素来 no-op，此处更正）。
-	ds.ensureColumn("studio_review_cycles", "reviewer_idx", "INTEGER NOT NULL DEFAULT 0")
-	ds.ensureColumn("studio_review_cycles", "reviewer_round", "INTEGER NOT NULL DEFAULT 0")
-	ds.ensureColumn("studio_review_cycles", "updated_at", "INTEGER NOT NULL DEFAULT 0")
-
-	// v21：全量去 studio 化（需求第十一节收口）——删除 studios 实体与 studio_id 列（见 migrateDropStudio）。
-	ds.migrateDropStudio()
-
-	// 依赖迁移列的索引，必须在补列之后创建
-	ds.ensureIndex("idx_reviewers_worker", "reviewers(worker_id)")
-	ds.ensureIndex("idx_reviewer_runs_worker", "reviewer_runs(worker_id)")
-	ds.ensureIndex("idx_reviewer_decisions_worker", "reviewer_decisions(worker_id)")
-	ds.ensureIndex("idx_review_cycles_worker", "studio_review_cycles(worker_id)")
-
-	ds.ensureIndex("idx_workers_default_session", "workers(default_session_id)")
-	ds.ensureIndex("idx_messages_task", "messages(task_id)")
-	ds.ensureIndex("idx_chat_log_task", "chat_log(task_id)")
-	ds.ensureIndex("idx_chat_log_guid", "chat_log(session_id, guid)")
-	ds.ensureIndex("idx_round_trace_task", "round_trace(task_id)")
-	ds.ensureIndex("idx_tasks_parent", "tasks(parent_task_id)")
-	ds.ensureIndex("idx_tasks_root", "tasks(root_task_id)")
-
-	// v23：agentloop 判定节点的 pass_score 语义落地（此前为「UI 可配、能存、引擎零引用」的死字段）。
-	// 新语义：pass_score<=0 表示不启用阈值（完全听模型判定），>0 表示「分数低于阈值强行判不通过」。
-	// 历史库里判定节点 pass_score 默认 80（schema 旧默认），但引擎从未读取它，真实行为即「无阈值」，
-	// 故回填为 0 以保留原行为——否则存量判定节点会突然被 80 阈值卡住、可能永远不通过。
-	ds.backfillAgentLoopPassScore()
-	// v26：agentloop_node_runs 补 request_json 列，记录 model 节点本次真正提交给 LLM 的请求体。
+	ds.ensureColumn("task_review_cycles", "reviewer_idx", "INTEGER NOT NULL DEFAULT 0")
+	ds.ensureColumn("task_review_cycles", "reviewer_round", "INTEGER NOT NULL DEFAULT 0")
+	ds.ensureColumn("task_review_cycles", "updated_at", "INTEGER NOT NULL DEFAULT 0")
+	// agentloop 判定节点的 pass_score 语义落地（v23）、请求/响应留档（v26 / v28）
 	ds.ensureColumn("agentloop_node_runs", "request_json", "TEXT NOT NULL DEFAULT '{}'")
-	// v28：agentloop_node_runs 补 response_json 列，记录模型返回的 content/tool_calls/token 等。
 	ds.ensureColumn("agentloop_node_runs", "response_json", "TEXT NOT NULL DEFAULT '{}'")
-
-	// v27：chat_log 承载「执行轨迹」行 —— 每次节点执行一行（role=trace_node），
+	ds.backfillAgentLoopPassScore()
+	// chat_events 承载「执行轨迹」行（v27）—— 每次节点执行一行（role=trace_node），
 	// 其输出内容作为子行（role=trace_output，parent_id=执行节点 guid）落库。
-	//   name      执行节点名        guid      执行 guid（runId:nodeId:step）
-	//   parent_id 父 guid（输出行→执行节点）  status 1 正在执行 / 0 执行完成
+	//   name       执行节点名        guid      执行 guid（runId:nodeId:step）
+	//   parent_id  父 guid（输出行→执行节点）  status 1 正在执行 / 0 执行完成
 	//   reasoning  模型节点思维链（reasoning 事件增量累积），刷新/切会话后据此重建「推理」折叠行
-	// 既有聊天消费方（ListChatLog* / LoadChatLog / 评审上下文）按 role 过滤，不受影响。
-	ds.ensureColumn("chat_log", "name", "TEXT NOT NULL DEFAULT ''")
-	ds.ensureColumn("chat_log", "guid", "TEXT NOT NULL DEFAULT ''")
-	ds.ensureColumn("chat_log", "parent_id", "TEXT NOT NULL DEFAULT ''")
-	ds.ensureColumn("chat_log", "status", "INTEGER NOT NULL DEFAULT 0")
-	ds.ensureColumn("chat_log", "reasoning", "TEXT NOT NULL DEFAULT ''")
-	ds.ensureColumn("chat_log", "round", "INTEGER NOT NULL DEFAULT 0")
-
-	// v27b：chat_log.seq 统一为「会话内单调递增展示序」——聊天行与执行轨迹行共用同一序号空间，
+	//   round      该次执行所属轮次（前端分轮渲染的事实来源）
+	// 既有聊天消费方按 role 过滤，不受影响。
+	ds.ensureColumn("chat_events", "name", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("chat_events", "guid", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("chat_events", "parent_id", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("chat_events", "status", "INTEGER NOT NULL DEFAULT 0")
+	ds.ensureColumn("chat_events", "reasoning", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("chat_events", "round", "INTEGER NOT NULL DEFAULT 0")
+	// v27b：chat_events.seq 统一为「会话内单调递增展示序」——聊天行与执行轨迹行共用同一序号空间，
 	// ORDER BY seq 即真实先后（不再依赖 rowid 这一实现细节，也不再与 messages.seq 混用）。
-	// 历史库中轨迹行 seq 恒为 0、聊天行沿用 messages.seq，二者交错导致排序错乱（见截图反馈），
-	// 故按 rowid 顺序把每个会话的 chat_log 重编号为 1..N 连续序。
 	// 幂等：仅当仍存在 seq<=0 的旧行时才执行；重编号后每行 seq>0，后续启动直接跳过。
-	ds.backfillChatLogSeq()
+	ds.backfillChatEventSeq()
 
 	if _, err := ds.db.Exec(
 		"INSERT INTO schema_meta(key,value) VALUES('version',?) "+
@@ -277,14 +226,6 @@ func (ds *DataStore) ensureColumn(table, column, ddlType string) {
 		return
 	}
 	common.LogOf("SqliteDataSource").Infof("迁移：为 %s 补列 %s", table, column)
-}
-
-// ensureIndex 幂等建索引。
-func (ds *DataStore) ensureIndex(name, onClause string) {
-	stmt := fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s", name, onClause)
-	if _, err := ds.db.Exec(stmt); err != nil {
-		common.LogOf("SqliteDataSource").Errorf("迁移建索引失败 %s: %v", name, err)
-	}
 }
 
 // backfillTaskRootID 回填历史任务的 root_task_id（v18 新增列，存量行默认为空串）。
@@ -329,108 +270,40 @@ func (ds *DataStore) backfillAgentLoopPassScore() {
 	}
 }
 
-// backfillChatLogSeq 把 chat_log.seq 重编号为「会话内 1..N 连续序」（v27b）。
+// backfillChatEventSeq 把 chat_events.seq 重编号为「会话内 1..N 连续序」（v27b）。
 //
 // 历史库里轨迹行 seq 恒为 0、聊天行沿用 messages.seq，二者交错 → ORDER BY seq 排序错乱。
-// 按 rowid 顺序（=插入/执行先后）给每个会话的 chat_log 重编号，使 ORDER BY seq 即真实先后。
+// 按 rowid 顺序（=插入/执行先后）给每个会话的 chat_events 重编号，使 ORDER BY seq 即真实先后。
 //
 // 幂等 + 廉价：仅当存在 seq<=0 的旧行时执行全表重编号；重编号后所有行 seq>0，后续启动直接跳过，
 // 不对已正确的新数据做任何写操作。
 //
 // 关联性说明：遗留数据兼容清理（task_store.DeleteByID 第 5 步，按 session_id+seq 删 task_id='' 的旧行）
-// 依赖 chat_log.seq==messages.seq。对于「无 task_id 的遗留会话」，其 chat_log 只有聊天行、与 messages
-// 一一对应且同序插入，重编号后 chat_log 的 1..N 恰等于该会话 messages.seq 的 1..N，故关联仍然成立，
+// 依赖 chat_events.seq==messages.seq。对于「无 task_id 的遗留会话」，其 chat_events 只有聊天行、与 messages
+// 一一对应且同序插入，重编号后 chat_events 的 1..N 恰等于该会话 messages.seq 的 1..N，故关联仍然成立，
 // 无需改动 task_store。
-func (ds *DataStore) backfillChatLogSeq() {
+func (ds *DataStore) backfillChatEventSeq() {
 	var hasZero int
-	if err := ds.db.QueryRow("SELECT 1 FROM chat_log WHERE seq<=0 LIMIT 1").Scan(&hasZero); err != nil {
+	if err := ds.db.QueryRow("SELECT 1 FROM chat_events WHERE seq<=0 LIMIT 1").Scan(&hasZero); err != nil {
 		if err == sql.ErrNoRows {
 			return // 表为空，无需处理
 		}
-		common.LogOf("SqliteDataSource").Errorf("迁移：探测 chat_log.seq<=0 失败: %v", err)
+		common.LogOf("SqliteDataSource").Errorf("迁移：探测 chat_events.seq<=0 失败: %v", err)
 		return
 	}
 	if hasZero == 0 {
 		return // 已无旧行，跳过（幂等：新数据 seq 恒 >0）
 	}
 	res, err := ds.db.Exec(
-		"UPDATE chat_log SET seq = (" +
-			"SELECT COUNT(*) FROM chat_log AS c2 " +
-			"WHERE c2.session_id = chat_log.session_id AND c2.rowid <= chat_log.rowid)")
+		"UPDATE chat_events SET seq = (" +
+			"SELECT COUNT(*) FROM chat_events AS c2 " +
+			"WHERE c2.session_id = chat_events.session_id AND c2.rowid <= chat_events.rowid)")
 	if err != nil {
-		common.LogOf("SqliteDataSource").Errorf("迁移：重编号 chat_log.seq 失败: %v", err)
+		common.LogOf("SqliteDataSource").Errorf("迁移：重编号 chat_events.seq 失败: %v", err)
 		return
 	}
 	if n, e := res.RowsAffected(); e == nil && n > 0 {
-		common.LogOf("SqliteDataSource").Infof("迁移：重编号 %d 条 chat_log 行为会话内连续序", n)
-	}
-}
-
-// migrateReviewersToWorker v19 迁移（无工作室化，需求第十一节）：把旧「评审员经
-// reviewer_assignments 归属 studio」的模型，回填为「评审员直接归属员工」。
-//
-// 四个动作，全部幂等（重复执行第二次影响 0 行）：
-//  1. reviewers.worker_id  ← reviewer_assignments.studio_id → studios.executor_worker_id
-//  2. reviewers.order_no   ← reviewer_assignments.order_no（归属内排序上移为本体内排序）
-//  3. reviewer_runs / reviewer_decisions.worker_id ← 优先按 reviewer_id 反查 reviewers.worker_id，
-//     查不到再按 studio_id → studios.executor_worker_id 兜底
-//  4. review_cycles.worker_id ← studios.executor_worker_id（周期本来就带 worker_id 列，这里只兜底补空）
-//
-// 【SQLite 单连接铁律】全部用「单条 UPDATE + 标量子查询」完成，绝不在 rows.Next 内发 Exec/QueryRow，
-// 否则外层游标占用唯一连接、内层取不到连接 → all goroutines asleep - deadlock。
-func (ds *DataStore) migrateReviewersToWorker() {
-	// 无工作室化后 studios 表已删除（v21）：本迁移仅对仍含 studios 的老库有意义，已迁移/新库直接跳过。
-	if !ds.hasTable("studios") {
-		return
-	}
-	stmts := []string{
-		// 1. 评审员归属：assignment → studio → executor_worker_id
-		`UPDATE reviewers SET worker_id = COALESCE((
-			SELECT s.executor_worker_id FROM reviewer_assignments a
-			JOIN studios s ON s.id = a.studio_id
-			WHERE a.reviewer_id = reviewers.id LIMIT 1), '')
-		 WHERE worker_id = ''`,
-		// 2. 排序上移（order_no=0 时反复执行值不变，幂等）
-		`UPDATE reviewers SET order_no = COALESCE((
-			SELECT a.order_no FROM reviewer_assignments a
-			WHERE a.reviewer_id = reviewers.id LIMIT 1), 0)
-		 WHERE order_no = 0`,
-		// 3a/3b. 跑次归属：先按 reviewer 反查，再按 studio 兜底
-		`UPDATE reviewer_runs SET worker_id = COALESCE((
-			SELECT r.worker_id FROM reviewers r WHERE r.id = reviewer_runs.reviewer_id), '')
-		 WHERE worker_id = ''`,
-		`UPDATE reviewer_runs SET worker_id = COALESCE((
-			SELECT s.executor_worker_id FROM studios s WHERE s.id = reviewer_runs.studio_id), '')
-		 WHERE worker_id = '' AND studio_id <> ''`,
-		// 3c/3d. 决策归属（同上两条顺序）
-		`UPDATE reviewer_decisions SET worker_id = COALESCE((
-			SELECT r.worker_id FROM reviewers r WHERE r.id = reviewer_decisions.reviewer_id), '')
-		 WHERE worker_id = ''`,
-		`UPDATE reviewer_decisions SET worker_id = COALESCE((
-			SELECT s.executor_worker_id FROM studios s WHERE s.id = reviewer_decisions.studio_id), '')
-		 WHERE worker_id = '' AND studio_id <> ''`,
-		// 4. 周期归属：studio → executor_worker_id
-		`UPDATE studio_review_cycles SET worker_id = COALESCE((
-			SELECT s.executor_worker_id FROM studios s WHERE s.id = studio_review_cycles.studio_id), '')
-		 WHERE worker_id = '' AND studio_id <> ''`,
-	}
-	total := int64(0)
-	for _, s := range stmts {
-		if err := ds.Exec(func(db *sql.DB) error {
-			res, e := db.Exec(s)
-			if e != nil {
-				return e
-			}
-			n, _ := res.RowsAffected()
-			total += n
-			return nil
-		}); err != nil {
-			common.LogOf("SqliteDataSource").Errorf("迁移 v19 无工作室化失败: %v", err)
-			return
-		}
-	}
-	if total > 0 {
-		common.LogOf("SqliteDataSource").Infof("迁移 v19：无工作室化回填 %d 行（评审员直接归属员工）", total)
+		common.LogOf("SqliteDataSource").Infof("迁移：重编号 %d 条 chat_events 行为会话内连续序", n)
 	}
 }
 
@@ -442,94 +315,6 @@ func (ds *DataStore) hasTable(name string) bool {
 	}
 	defer rows.Close()
 	return rows.Next()
-}
-
-// migrateDropStudio v21 迁移（全量去 studio 化，需求第十一节收口）：彻底移除 studios /
-// studio_personas / reviewer_assignments 三张遗留表，并把 studio_id 列（NOT NULL + 外键指向
-// studios.id）从 studio_review_cycles / reviewer_runs / reviewer_decisions 三张表删除。
-//
-// 评审记录自此完全按 worker_id 归属，不再有「评审记录容器（studios 实体）」这一层。
-//
-// SQLite 单连接 + foreign_keys(ON) 下：带外键的表无法直接 DROP COLUMN，被外键引用的表也
-// 无法直接 DROP，故这里对带 FK 指向 studios 的表（reviewer_runs / studio_review_cycles）走
-// 「重建无 studio_id 表」的标准 workaround；reviewer_decisions.studio_id 无 FK，仅先删索引再
-// ALTER DROP COLUMN；全程 PRAGMA foreign_keys=OFF 以解除 studios 的外键约束，结束再 ON。
-// 幂等：仅当 studios 表仍存在时才执行；新库 / 已迁移库直接跳过（避免每次启动都跑一遍）。
-func (ds *DataStore) migrateDropStudio() {
-	if !ds.hasTable("studios") {
-		return
-	}
-	stmts := []string{
-		"PRAGMA foreign_keys=OFF",
-		// ---- reviewer_runs：重建去掉 studio_id（含 fk_rr_studio / idx_rr_studio）----
-		"DROP TABLE IF EXISTS reviewer_runs_new",
-		`CREATE TABLE reviewer_runs_new (
-			id TEXT PRIMARY KEY,
-			worker_id TEXT NOT NULL DEFAULT '',
-			reviewer_id TEXT NOT NULL,
-			session_id TEXT NOT NULL DEFAULT '',
-			task_id TEXT NOT NULL DEFAULT '',
-			cycle_id TEXT NOT NULL DEFAULT '',
-			round INTEGER NOT NULL DEFAULT 1,
-			status TEXT NOT NULL DEFAULT 'pending',
-			started_at INTEGER NOT NULL DEFAULT 0,
-			ended_at INTEGER NOT NULL DEFAULT 0,
-			model_config_json TEXT NOT NULL DEFAULT '{}',
-			tool_specs_json TEXT NOT NULL DEFAULT '[]',
-			token_usage_json TEXT NOT NULL DEFAULT '{}',
-			CONSTRAINT fk_rr_reviewer FOREIGN KEY(reviewer_id) REFERENCES reviewers(id) ON DELETE CASCADE
-		)`,
-		`INSERT INTO reviewer_runs_new(id,worker_id,reviewer_id,session_id,task_id,cycle_id,round,status,started_at,ended_at,model_config_json,tool_specs_json,token_usage_json)
-			SELECT id,worker_id,reviewer_id,session_id,task_id,cycle_id,round,status,started_at,ended_at,model_config_json,tool_specs_json,token_usage_json FROM reviewer_runs`,
-		"DROP TABLE reviewer_runs",
-		"ALTER TABLE reviewer_runs_new RENAME TO reviewer_runs",
-		"CREATE INDEX IF NOT EXISTS idx_rr_task ON reviewer_runs(task_id)",
-		"CREATE INDEX IF NOT EXISTS idx_rr_cycle ON reviewer_runs(cycle_id)",
-		// ---- reviewer_decisions：studio_id 无 FK，先删索引再删列 ----
-		"DROP INDEX IF EXISTS idx_rd_studio",
-		"ALTER TABLE reviewer_decisions DROP COLUMN studio_id",
-		// ---- studio_review_cycles：重建去掉 studio_id（含 fk_src_studio / idx_src_studio）----
-		"DROP TABLE IF EXISTS studio_review_cycles_new",
-		`CREATE TABLE studio_review_cycles_new (
-			id TEXT PRIMARY KEY,
-			task_id TEXT NOT NULL DEFAULT '',
-			session_id TEXT NOT NULL DEFAULT '',
-			worker_id TEXT NOT NULL DEFAULT '',
-			cycle_no INTEGER NOT NULL DEFAULT 0,
-			status TEXT NOT NULL DEFAULT 'reviewing',
-			round INTEGER NOT NULL DEFAULT 0,
-			reviewer_idx INTEGER NOT NULL DEFAULT 0,
-			reviewer_round INTEGER NOT NULL DEFAULT 0,
-			created_at INTEGER NOT NULL,
-			finished_at INTEGER NOT NULL DEFAULT 0,
-			updated_at INTEGER NOT NULL DEFAULT 0
-		)`,
-		`INSERT INTO studio_review_cycles_new(id,task_id,session_id,worker_id,cycle_no,status,round,reviewer_idx,reviewer_round,created_at,finished_at,updated_at)
-			SELECT id,task_id,session_id,worker_id,cycle_no,status,round,reviewer_idx,reviewer_round,created_at,finished_at,updated_at FROM studio_review_cycles`,
-		"DROP TABLE studio_review_cycles",
-		"ALTER TABLE studio_review_cycles_new RENAME TO studio_review_cycles",
-		"CREATE INDEX IF NOT EXISTS idx_src_task ON studio_review_cycles(task_id)",
-		// ---- 删除遗留表 ----
-		"DROP TABLE IF EXISTS studio_personas",
-		"DROP TABLE IF EXISTS reviewer_assignments",
-		"DROP TABLE IF EXISTS studios",
-		"PRAGMA foreign_keys=ON",
-	}
-	for _, s := range stmts {
-		if err := ds.Exec(func(db *sql.DB) error {
-			_, e := db.Exec(s)
-			return e
-		}); err != nil {
-			common.LogOf("SqliteDataSource").Errorf("迁移 v21 去 studio 失败: %v (stmt: %s)", err, s)
-			// 尽量恢复外键约束，避免后续操作在错乱状态下跑
-			_ = ds.Exec(func(db *sql.DB) error {
-				_, e := db.Exec("PRAGMA foreign_keys=ON")
-				return e
-			})
-			return
-		}
-	}
-	common.LogOf("SqliteDataSource").Infof("迁移 v21：已移除 studios 表与 studio_id 列（评审按 worker_id 归属）")
 }
 
 func (ds *DataStore) tableColumns(table string) map[string]bool {
@@ -553,11 +338,11 @@ func (ds *DataStore) tableColumns(table string) map[string]bool {
 }
 
 // migrateModelConfigDefault v9 迁移：全局默认配置从 model_configs 的 is_default 行解耦到独立的
-// global_default_model 表。所有步骤幂等，可在任意版本库上重复执行。
+// model_defaults 表。所有步骤幂等，可在任意版本库上重复执行。
 func (ds *DataStore) migrateModelConfigDefault() {
 	hasIsDefault := ds.hasColumn("model_configs", "is_default")
-	// 1. 老库升级：把 is_default=1 行的数据迁移到 global_default_model（仅当目标为空且列存在）
-	if hasIsDefault && ds.countRows("SELECT COUNT(*) FROM global_default_model") == 0 {
+	// 1. 老库升级：把 is_default=1 行的数据迁移到 model_defaults（仅当目标为空且列存在）
+	if hasIsDefault && ds.countRows("SELECT COUNT(*) FROM model_defaults") == 0 {
 		row := ds.db.QueryRow(
 			"SELECT provider,model,base_url,api_key,temperature,max_tokens,timeout_ms," +
 				"connect_timeout_ms,max_retries,thinking,image_url_enabled,reasoning_effort " +
@@ -589,14 +374,14 @@ func (ds *DataStore) insertGlobalDefaultFrom(provider, model, baseURL, apiKey st
 	temperature float64, maxTokens, timeoutMs, connectTimeoutMs, maxRetries, thinking, imageURLEnabled int,
 	reasoningEffort string) {
 	_, err := ds.db.Exec(
-		"INSERT INTO global_default_model(id,provider,model,base_url,api_key,temperature,"+
+		"INSERT INTO model_defaults(id,provider,model,base_url,api_key,temperature,"+
 			"max_tokens,timeout_ms,connect_timeout_ms,max_retries,thinking,"+
 			"image_url_enabled,reasoning_effort) "+
 			"VALUES('global',?,?,?,?,?,?,?,?,?,?,?,?)",
 		provider, model, baseURL, apiKey, temperature, maxTokens, timeoutMs,
 		connectTimeoutMs, maxRetries, thinking, imageURLEnabled, reasoningEffort)
 	if err != nil {
-		common.LogOf("SqliteDataSource").Errorf("迁移写入 global_default_model 失败: %v", err)
+		common.LogOf("SqliteDataSource").Errorf("迁移写入 model_defaults 失败: %v", err)
 	}
 }
 
@@ -610,128 +395,6 @@ func (ds *DataStore) countRows(sql string) int64 {
 
 func (ds *DataStore) hasColumn(table, column string) bool {
 	return ds.tableColumns(table)[strings.ToLower(column)]
-}
-
-// ensureReviewerTables 建表：评审员独立存储（幂等）。
-//
-// 无工作室化（需求第十一节）：reviewers 直接持 worker_id / order_no / max_revisions（评审员直挂员工）；
-// reviewer_runs / reviewer_decisions 按 worker_id 归属。reviewer_assignments / studio_id 已在 v21 迁移中移除。
-func (ds *DataStore) ensureReviewerTables() {
-	stmts := []string{
-		`CREATE TABLE IF NOT EXISTS reviewers (
-  id                TEXT PRIMARY KEY,
-  worker_id         TEXT NOT NULL DEFAULT '',
-  name              TEXT NOT NULL,
-  role              TEXT NOT NULL DEFAULT 'reviewer',
-  system_prompt     TEXT NOT NULL DEFAULT '',
-  model_config_json TEXT NOT NULL DEFAULT '{}',
-  tool_config_json  TEXT NOT NULL DEFAULT '{}',
-  working_dir       TEXT NOT NULL DEFAULT '',
-  enabled           INTEGER NOT NULL DEFAULT 1,
-  order_no          INTEGER NOT NULL DEFAULT 0,
-  max_revisions     INTEGER NOT NULL DEFAULT 3,
-  created_at        INTEGER NOT NULL,
-  updated_at        INTEGER NOT NULL
-)`,
-		`CREATE TABLE IF NOT EXISTS reviewer_runs (
-  id          TEXT PRIMARY KEY,
-  worker_id   TEXT NOT NULL DEFAULT '',
-  reviewer_id TEXT NOT NULL,
-  session_id  TEXT NOT NULL DEFAULT '',
-  task_id     TEXT NOT NULL DEFAULT '',
-  cycle_id    TEXT NOT NULL DEFAULT '',
-  round       INTEGER NOT NULL DEFAULT 1,
-  status      TEXT NOT NULL DEFAULT 'pending',
-  started_at  INTEGER NOT NULL DEFAULT 0,
-  ended_at    INTEGER NOT NULL DEFAULT 0
-)`,
-		`CREATE TABLE IF NOT EXISTS reviewer_messages (
-  id          TEXT PRIMARY KEY,
-  run_id      TEXT NOT NULL,
-  reviewer_id TEXT NOT NULL,
-  role        TEXT NOT NULL,
-  content     TEXT NOT NULL DEFAULT '',
-  reasoning   TEXT NOT NULL DEFAULT '',
-  tool_calls  TEXT NOT NULL DEFAULT '[]',
-  seq         INTEGER NOT NULL DEFAULT 0,
-  created_at  INTEGER NOT NULL DEFAULT 0
-)`,
-		`CREATE TABLE IF NOT EXISTS reviewer_decisions (
-  id            TEXT PRIMARY KEY,
-  run_id        TEXT NOT NULL,
-  reviewer_id   TEXT NOT NULL,
-  worker_id     TEXT NOT NULL DEFAULT '',
-  cycle_id      TEXT NOT NULL DEFAULT '',
-  task_id       TEXT NOT NULL DEFAULT '',
-  decision      TEXT NOT NULL DEFAULT '',
-  score         INTEGER NOT NULL DEFAULT 0,
-  comments      TEXT NOT NULL DEFAULT '',
-  evidence_json TEXT NOT NULL DEFAULT '[]',
-  created_at    INTEGER NOT NULL DEFAULT 0
-)`,
-	}
-	for _, s := range stmts {
-		if _, err := ds.db.Exec(s); err != nil {
-			common.LogOf("SqliteDataSource").Errorf("迁移建表失败 reviewers: %v", err)
-		}
-	}
-}
-
-
-// migrateReviewersFromPersonas v15 幂等迁移：把现有 studio_personas 行拆到
-// reviewers（本体）+ reviewer_assignments（归属）。已存在则跳过，可重复执行。
-// migrateReviewersFromPersonas v15 幂等迁移：把现有 studio_personas 行拆到
-// reviewers（本体）+ reviewer_assignments（归属）。已存在则跳过，可重复执行。
-//
-// 重要：先一次性把 persona 行读入内存并关闭游标，再执行内层 COUNT/INSERT。
-// 否则「在 rows.Next 内再发 QueryRow」会在单连接 SQLite 连接池下死锁
-// （外层游标占用唯一连接，内层取不到连接 → all goroutines asleep - deadlock）。
-func (ds *DataStore) migrateReviewersFromPersonas() {
-	// 无工作室化后 studios 表已删除（v21）：本迁移仅对仍含 studios 的老库有意义，已迁移/新库直接跳过。
-	if !ds.hasTable("studios") {
-		return
-	}
-	rows, err := ds.db.Query(
-		"SELECT id, studio_id, name, role, system_prompt, model_config_json, tool_config_json, " +
-			"working_dir, order_no, enabled, created_at, updated_at FROM studio_personas")
-	if err != nil {
-		return
-	}
-	type personaRow struct {
-		id, studioID, name, role, systemPrompt, modelConfig, toolConfig, workingDir string
-		orderNo, enabled, createdAt, updatedAt int
-	}
-	var all []personaRow
-	for rows.Next() {
-		var p personaRow
-		if err := rows.Scan(&p.id, &p.studioID, &p.name, &p.role, &p.systemPrompt, &p.modelConfig,
-			&p.toolConfig, &p.workingDir, &p.orderNo, &p.enabled, &p.createdAt, &p.updatedAt); err != nil {
-			continue
-		}
-		all = append(all, p)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return
-	}
-	for _, p := range all {
-		var exists int64
-		if err := ds.db.QueryRow("SELECT COUNT(*) FROM reviewers WHERE id=?", p.id).Scan(&exists); err == nil && exists == 0 {
-			if _, e := ds.db.Exec(
-				"INSERT INTO reviewers(id,name,role,system_prompt,model_config_json,tool_config_json,working_dir,enabled,created_at,updated_at) "+
-					"VALUES(?,?,?,?,?,?,?,?,?,?)",
-				p.id, p.name, p.role, p.systemPrompt, p.modelConfig, p.toolConfig, p.workingDir, p.enabled, p.createdAt, p.updatedAt); e != nil {
-				common.LogOf("SqliteDataSource").Errorf("迁移评审员失败 id=%s: %v", p.id, e)
-			}
-		}
-		if err := ds.db.QueryRow("SELECT COUNT(*) FROM reviewer_assignments WHERE reviewer_id=? AND studio_id=?", p.id, p.studioID).Scan(&exists); err == nil && exists == 0 {
-			if _, e := ds.db.Exec(
-				"INSERT INTO reviewer_assignments(reviewer_id,studio_id,order_no,enabled,created_at) VALUES(?,?,?,?,?)",
-				p.id, p.studioID, p.orderNo, p.enabled, p.createdAt); e != nil {
-				common.LogOf("SqliteDataSource").Errorf("迁移评审员归属失败 id=%s studio=%s: %v", p.id, p.studioID, e)
-			}
-		}
-	}
 }
 
 // DB 暴露底层连接，供独立数据层包（如 src/internal/reviewer/dao）注入使用。

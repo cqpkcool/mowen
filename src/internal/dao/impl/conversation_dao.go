@@ -14,20 +14,21 @@ import (
 // convLog 包级日志（避免各处重复 LogOf）。
 var convLog = common.LogOf("SqliteConversationDao")
 
-const messageCols = "id,session_id,task_id,role,source,source_name,content,images,attachments,tool_calls,tool_call_id,name,reasoning,trace,tokens,in_context,seq,created_at"
+const messageCols = "id,session_id,task_id,role,source,source_name,content,images_json,attachments_json,tool_calls,tool_call_id,name,reasoning,trace_json,tokens,in_context,seq,created_at"
 
-// chatLogCols chat_log 列列表（含执行轨迹行字段 name/guid/parent_id/status/round）。
+// chatLogCols chat_events 列列表（含执行轨迹行字段 name/guid/parent_id/status/round）。
 const chatLogCols = "id,session_id,task_id,role,content,rendered,seq,created_at,name,guid,parent_id,status,reasoning,round"
 
 // traceRoleExclusion 聊天记录查询排除「执行轨迹行」的 SQL 片段。
-// chat_log 同时承载两类数据：聊天展示副本 + 执行轨迹行（trace_node/trace_output/trace_edge）。
+// chat_events 同时承载两类数据：聊天展示副本 + 执行轨迹行（trace_node/trace_output/trace_edge）。
 // 任何面向「聊天内容」的消费方（历史兜底、评审上下文等）都必须过滤轨迹行，否则轨迹会混进消息流。
 const traceRoleExclusion = " AND role NOT IN ('trace_node','trace_output','trace_edge')"
 
 // traceTraceRoleFilter 只取「执行轨迹行」的 SQL 片段（与 traceRoleExclusion 互补）。
 const traceTraceRoleFilter = " AND role IN ('trace_node','trace_output','trace_edge')"
 
-// ConversationDao 持久化层实现：会话子表（messages / chat_log / todos / call_trace / sampling）。
+// ConversationDao 持久化层实现：会话子表（messages / chat_events / todos / round_traces / context_archives /
+// compression 快照）。
 //
 // 所有写入都做「父行存在性」前置校验：会话可能在对话进行中被删除，
 // 此时静默跳过而不是抛外键异常——对话主链路的健壮性优先于这条落库记录。
@@ -121,16 +122,6 @@ func (d *ConversationDao) AppendMessage(m *services.MessageRow) {
 
 // errSkipNoParent 内部哨兵：父行不存在，跳过本次写入（不是故障，不记 Error）。
 var errSkipNoParent = errors.New("session parent row not found")
-
-// MaxSeq 当前会话最大 seq，空会话返回 0。
-func (d *ConversationDao) MaxSeq(sessionID string) int {
-	var n int
-	_ = d.ds.Exec(func(db *sql.DB) error {
-		return db.QueryRow(
-			"SELECT COALESCE(MAX(seq),0) FROM messages WHERE session_id=?", sessionID).Scan(&n)
-	})
-	return n
-}
 
 func (d *ConversationDao) queryMessages(query string, args ...any) ([]*services.MessageRow, error) {
 	var out []*services.MessageRow
@@ -228,7 +219,7 @@ func (d *ConversationDao) ListByWorker(workerID string, limit int) ([]*services.
 // AppendChatLog 展示用聊天记录（含 notice 等不入上下文的消息）。
 // 聊天记录行恒为「已完成的普通消息」：轨迹字段留空、status=0（完成）。
 //
-// seq 不由调用方传入：chat_log 同时承载执行轨迹行，两类行必须共用同一序号空间，
+// seq 不由调用方传入：chat_events 同时承载执行轨迹行，两类行必须共用同一序号空间，
 // 若聊天行继续沿用 messages.seq，后插入的轨迹行会排到旧序号之前、ORDER BY seq 失效。
 // 统一由 AppendChatLogRow 在插入的同一临界区内分配「会话内单调递增」序。
 func (d *ConversationDao) AppendChatLog(sessionID, taskID, role, content, rendered string) {
@@ -239,13 +230,13 @@ func (d *ConversationDao) AppendChatLog(sessionID, taskID, role, content, render
 	})
 }
 
-// AppendChatLogRow 追加一条 chat_log 行（含执行轨迹行的节点名 / 执行 guid / 父 guid / 状态），返回行 id。
+// AppendChatLogRow 追加一条 chat_events 行（含执行轨迹行的节点名 / 执行 guid / 父 guid / 状态），返回行 id。
 //
 // 执行轨迹行（role=trace_node/trace_output/trace_edge）由 agent loop 运行期增量写入：
 //   - 节点开始执行 → trace_node 行，status=1（正在执行）
 //   - 节点完成     → 该行 status=0，并追加 trace_output 子行（parent_id=节点 guid）承载输出内容
 //
-// seq 语义（2026-09-16 统一）：chat_log.seq 是**会话内单调递增的展示序**，聊天行与轨迹行共用
+// seq 语义（2026-09-16 统一）：chat_events.seq 是**会话内单调递增的展示序**，聊天行与轨迹行共用
 // 同一序号空间——ORDER BY seq 即真实先后，不再依赖 rowid 这一实现细节。
 // 调用方传 r.Seq<=0 时在此分配（MAX(seq)+1），且「分配 + INSERT」必须在同一个 ds.Exec 内完成：
 // ds.mu 只保证单个 Exec 原子，跨 Exec 的「读-算-写」在并发追加下会算出重复 seq。
@@ -257,7 +248,7 @@ func (d *ConversationDao) AppendChatLogRow(r *services.MessageRow) string {
 		return ""
 	}
 	if !d.sessionExists(r.SessionID) {
-		d.log.Warn("跳过 chat_log 落库：会话父行不存在 sessionId=" + r.SessionID)
+		d.log.Warn("跳过 chat_events 落库：会话父行不存在 sessionId=" + r.SessionID)
 		return ""
 	}
 	if r.ID == "" {
@@ -272,13 +263,13 @@ func (d *ConversationDao) AppendChatLogRow(r *services.MessageRow) string {
 		if r.Seq <= 0 {
 			var mx int
 			if e := db.QueryRow(
-				"SELECT COALESCE(MAX(seq),0) FROM chat_log WHERE session_id=?", r.SessionID).Scan(&mx); e != nil {
-				return fmt.Errorf("读取 chat_log 最大 seq 失败: %w", e)
+				"SELECT COALESCE(MAX(seq),0) FROM chat_events WHERE session_id=?", r.SessionID).Scan(&mx); e != nil {
+				return fmt.Errorf("读取 chat_events 最大 seq 失败: %w", e)
 			}
 			r.Seq = mx + 1
 		}
 		_, e := db.Exec(
-			"INSERT INTO chat_log("+chatLogCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO chat_events("+chatLogCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 			r.ID, r.SessionID, orEmpty(r.TaskID), r.Role, orEmpty(r.Content), orEmpty(r.Rendered),
 			r.Seq, r.CreatedAt, orEmpty(r.Name), orEmpty(r.Guid), orEmpty(r.ParentID), r.Status, orEmpty(r.Reasoning), r.Round)
 		return e
@@ -299,9 +290,9 @@ func (d *ConversationDao) UpdateChatLogRow(id string, status int, content string
 			err error
 		)
 		if content != "" {
-			res, err = db.Exec("UPDATE chat_log SET status=?, content=? WHERE id=?", status, content, id)
+			res, err = db.Exec("UPDATE chat_events SET status=?, content=? WHERE id=?", status, content, id)
 		} else {
-			res, err = db.Exec("UPDATE chat_log SET status=? WHERE id=?", status, id)
+			res, err = db.Exec("UPDATE chat_events SET status=? WHERE id=?", status, id)
 		}
 		if err != nil {
 			return err
@@ -322,7 +313,7 @@ func (d *ConversationDao) UpdateChatLogRowReasoning(id string, reasoning string)
 	}
 	var updated bool
 	_ = d.ds.Exec(func(db *sql.DB) error {
-		res, err := db.Exec("UPDATE chat_log SET reasoning=? WHERE id=?", reasoning, id)
+		res, err := db.Exec("UPDATE chat_events SET reasoning=? WHERE id=?", reasoning, id)
 		if err != nil {
 			return err
 		}
@@ -343,7 +334,7 @@ func (d *ConversationDao) ListTraceRows(sessionID string) ([]*services.MessageRo
 	var out []*services.MessageRow
 	err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(
-			"SELECT "+chatLogCols+" FROM chat_log WHERE session_id=?"+traceTraceRoleFilter+
+			"SELECT "+chatLogCols+" FROM chat_events WHERE session_id=?"+traceTraceRoleFilter+
 				" ORDER BY seq ASC", sessionID)
 		if e != nil {
 			return e
@@ -397,7 +388,7 @@ func (d *ConversationDao) listTraceRowsByTaskBatch(sessionID string, taskIDs []s
 	var out []*services.MessageRow
 	err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(
-			"SELECT "+chatLogCols+" FROM chat_log WHERE session_id=?"+traceTraceRoleFilter+
+			"SELECT "+chatLogCols+" FROM chat_events WHERE session_id=?"+traceTraceRoleFilter+
 				" AND task_id IN ("+strings.Join(ph, ",")+") ORDER BY seq ASC",
 			args...)
 		if e != nil {
@@ -424,7 +415,7 @@ func (d *ConversationDao) ListChatLog(sessionID string) ([]*services.MessageRow,
 	var out []*services.MessageRow
 	err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(
-			"SELECT "+chatLogCols+" FROM chat_log "+
+			"SELECT "+chatLogCols+" FROM chat_events "+
 				"WHERE session_id=?"+traceRoleExclusion+" ORDER BY seq ASC", sessionID)
 		if e != nil {
 			return e
@@ -450,7 +441,7 @@ func (d *ConversationDao) ListChatLogByTask(sessionID, taskID string) ([]*servic
 	var out []*services.MessageRow
 	err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(
-			"SELECT "+chatLogCols+" FROM chat_log "+
+			"SELECT "+chatLogCols+" FROM chat_events "+
 				"WHERE session_id=? AND task_id=?"+traceRoleExclusion+" ORDER BY seq ASC", sessionID, taskID)
 		if e != nil {
 			return e
@@ -475,7 +466,7 @@ func (d *ConversationDao) ListChatLogByTask(sessionID, taskID string) ([]*servic
 // 用于评审上下文按任务链聚合（根任务原始请求 + 各轮修订反馈与产出，需求第八节 8.4）。
 //
 // 任务 id 数量可能较多（多轮修订），分批查询后合并，规避 SQLite 变量数上限（默认 999）。
-// 注意：chat_log 表没有 source 列——消息来源由**所属 task** 决定（tasks.source / source_name），
+// 注意：chat_events 表没有 source 列——消息来源由**所属 task** 决定（tasks.source / source_name），
 // 调用方按返回的 TaskID 分组后自行标注角色名，不需要在这里读消息级来源。
 func (d *ConversationDao) ListChatLogByTasks(sessionID string, taskIDs []string) ([]*services.MessageRow, error) {
 	out := make([]*services.MessageRow, 0)
@@ -508,7 +499,7 @@ func (d *ConversationDao) listChatLogByTaskBatch(sessionID string, taskIDs []str
 	}
 	err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(
-			"SELECT "+chatLogCols+" FROM chat_log "+
+			"SELECT "+chatLogCols+" FROM chat_events "+
 				"WHERE session_id=? AND task_id IN ("+strings.Join(ph, ",")+")"+traceRoleExclusion+" ORDER BY seq ASC", args...)
 		if e != nil {
 			return e
@@ -545,14 +536,14 @@ func (d *ConversationDao) SetMessageSource(id, source, sourceName string) {
 	})
 }
 
+// ClearSession 清空某会话的全部子数据行，保留会话行本身。
 //
-// 注意两点历史缺陷：
-//  1. 表清单里曾有 `call_trace`（该表已在 v56 移除），DELETE 报 no such table 后直接 return，
-//     导致其后的 sampling / round_trace 永远清不掉，且外层 `_ =` 又把错误吞掉，问题完全不可见。
-//  2. 因此改为「逐表删除、记录错误、继续下一张」，单表失败不影响其余表清理。
+// 注意历史缺陷：表清单里曾有 `call_trace`（该表已移除），DELETE 报 no such table 后直接 return，
+// 导致其后的逐轮追踪 / 副仓永远清不掉，且外层 `_ =` 又把错误吞掉，问题完全不可见。
+// 因此改为「逐表删除、记录错误、继续下一张」，单表失败不影响其余表清理。
 func (d *ConversationDao) ClearSession(sessionID string) {
 	_ = d.ds.Exec(func(db *sql.DB) error {
-		for _, t := range []string{"messages", "chat_log", "todos", "sampling", "round_trace", "context_archive"} {
+		for _, t := range []string{"messages", "chat_events", "todos", "round_traces", "context_archives"} {
 			if _, e := db.Exec("DELETE FROM "+t+" WHERE session_id=?", sessionID); e != nil {
 				convLog.Error("ClearSession 清理表失败 table=" + t + " session=" + sessionID + " err=" + e.Error())
 			}
@@ -598,7 +589,7 @@ func (d *ConversationDao) DeleteOldestMessages(sessionID string, count int) int 
 	return deleted
 }
 
-// DeleteByTaskID 按 task_id 删除 messages 和 chat_log 中关联记录。
+// DeleteByTaskID 按 task_id 删除 messages 和 chat_events 中关联记录。
 func (d *ConversationDao) DeleteByTaskID(taskID string) (int, int) {
 	var mDel, cDel int
 	if taskID == "" {
@@ -610,7 +601,7 @@ func (d *ConversationDao) DeleteByTaskID(taskID string) (int, int) {
 				mDel = int(n)
 			}
 		}
-		if res, e := db.Exec("DELETE FROM chat_log WHERE task_id=?", taskID); e == nil {
+		if res, e := db.Exec("DELETE FROM chat_events WHERE task_id=?", taskID); e == nil {
 			if n, _ := res.RowsAffected(); n > 0 {
 				cDel = int(n)
 			}
@@ -635,7 +626,7 @@ func (d *ConversationDao) ReplaceTodos(sessionID string, todos []*services.TodoR
 			return nil
 		}
 		stmt, e := db.Prepare(
-			"INSERT INTO todos(id,session_id,title,description,status,active_form,metadata,seq," +
+			"INSERT INTO todos(id,session_id,title,description,status,active_form,metadata_json,seq," +
 				"created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
 		if e != nil {
 			return e
@@ -678,7 +669,7 @@ func (d *ConversationDao) ListTodos(sessionID string) ([]*services.TodoRow, erro
 	var out []*services.TodoRow
 	err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(
-			"SELECT id,session_id,title,description,status,active_form,metadata,seq,created_at,updated_at "+
+			"SELECT id,session_id,title,description,status,active_form,metadata_json,seq,created_at,updated_at "+
 				"FROM todos WHERE session_id=? ORDER BY seq ASC", sessionID)
 		if e != nil {
 			return e
@@ -699,78 +690,17 @@ func (d *ConversationDao) ListTodos(sessionID string) ([]*services.TodoRow, erro
 	return out, nil
 }
 
-// AppendSampling 追加一条 LLM 采样记录。
-func (d *ConversationDao) AppendSampling(s *services.SamplingLog) {
-	if !d.sessionExists(s.SessionID) {
-		d.log.Warn("跳过 sampling 落库：会话父行不存在 sessionId=" + s.SessionID)
-		return
-	}
-	if s.ID == "" {
-		s.ID = common.IDOf("sm")
-	}
-	if s.CreatedAt == 0 {
-		s.CreatedAt = time.Now().UnixMilli()
-	}
-	if s.Seq <= 0 {
-		s.Seq = d.MaxSamplingSeq(s.SessionID) + 1
-	}
+// LatestRoundTokens 取会话最近一次模型调用上报的 token 用量 JSON（round_traces.returned_tokens），
+// 无记录返回空串。逐轮追踪始终落库，因此不需要额外的采样表即可拿到与 provider 计费一致的 promptTokens。
+func (d *ConversationDao) LatestRoundTokens(sessionID string) string {
+	var raw string
 	_ = d.ds.Exec(func(db *sql.DB) error {
-		_, e := db.Exec(
-			"INSERT INTO sampling(id,session_id,seq,created_at,provider,model,base_url,kind,"+
-				"prompt_tokens,completion_tokens,total_tokens,first_token_ms,latency_ms,"+
-				"finish_reason,success,error,request,response) "+
-				"VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-			s.ID, s.SessionID, s.Seq, s.CreatedAt, orEmpty(s.Provider), orEmpty(s.Model),
-			orEmpty(s.BaseURL), orEmpty(s.Kind), s.PromptTokens, s.CompletionTokens, s.TotalTokens,
-			s.FirstTokenMs, s.LatencyMs, orEmpty(s.FinishReason), boolToInt(s.Success),
-			orEmpty(s.Error), orEmpty(s.Request), orEmpty(s.Response))
-		return e
+		_ = db.QueryRow(
+			"SELECT returned_tokens FROM round_traces WHERE session_id=? ORDER BY seq DESC LIMIT 1",
+			sessionID).Scan(&raw)
+		return nil
 	})
-}
-
-const samplingCols = "id,session_id,seq,created_at,provider,model,base_url,kind,prompt_tokens," +
-	"completion_tokens,total_tokens,first_token_ms,latency_ms,finish_reason,success,error,request,response"
-
-// ListSampling 按会话倒序回看采样记录（默认 20，上限 200）。
-func (d *ConversationDao) ListSampling(sessionID string, limit int) ([]*services.SamplingLog, error) {
-	lim := limit
-	if lim <= 0 {
-		lim = 20
-	} else if lim > 200 {
-		lim = 200
-	}
-	var out []*services.SamplingLog
-	err := d.ds.Exec(func(db *sql.DB) error {
-		rows, e := db.Query(
-			"SELECT "+samplingCols+" FROM sampling WHERE session_id=? ORDER BY seq DESC LIMIT ?",
-			sessionID, lim)
-		if e != nil {
-			return e
-		}
-		defer rows.Close()
-		for rows.Next() {
-			s, e2 := mapSampling(rows)
-			if e2 != nil {
-				return e2
-			}
-			out = append(out, s)
-		}
-		return rows.Err()
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// MaxSamplingSeq 当前会话最大采样 seq，空会话返回 0。
-func (d *ConversationDao) MaxSamplingSeq(sessionID string) int {
-	var n int
-	_ = d.ds.Exec(func(db *sql.DB) error {
-		return db.QueryRow(
-			"SELECT COALESCE(MAX(seq),0) FROM sampling WHERE session_id=?", sessionID).Scan(&n)
-	})
-	return n
+	return raw
 }
 
 // UpsertCompression 写入/更新会话级上下文压缩快照。会话父行不存在时静默跳过（对话主链路健壮性优先）。
@@ -779,7 +709,7 @@ func (d *ConversationDao) UpsertCompression(c *services.ContextCompression) {
 		return
 	}
 	if !d.sessionExists(c.SessionID) {
-		d.log.Warn("跳过 context_compression 落库：会话父行不存在 sessionId=" + c.SessionID)
+		d.log.Warn("跳过 compression_snapshots 落库：会话父行不存在 sessionId=" + c.SessionID)
 		return
 	}
 	if c.LastAt == 0 {
@@ -787,14 +717,14 @@ func (d *ConversationDao) UpsertCompression(c *services.ContextCompression) {
 	}
 	_ = d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
-			"INSERT INTO context_compression(session_id,compressed,count,last_dropped,last_shrunk,"+
-				"last_compacted,last_estimated_chars,last_budget_chars,last_at) "+
+			"INSERT INTO compression_snapshots(session_id,compressed,count,last_dropped,last_shrunk,"+
+				"last_compacted,last_estimated_chars,last_budget_chars,last_compressed_at) "+
 				"VALUES(?,?,?,?,?,?,?,?,?) "+
 				"ON CONFLICT(session_id) DO UPDATE SET "+
 				"compressed=excluded.compressed,count=excluded.count,last_dropped=excluded.last_dropped,"+
 				"last_shrunk=excluded.last_shrunk,last_compacted=excluded.last_compacted,"+
 				"last_estimated_chars=excluded.last_estimated_chars,last_budget_chars=excluded.last_budget_chars,"+
-				"last_at=excluded.last_at",
+				"last_compressed_at=excluded.last_compressed_at",
 			c.SessionID, boolToInt(c.Compressed), c.Count, c.LastDropped, c.LastShrunk,
 			c.LastCompacted, c.LastEstimatedChars, c.LastBudgetChars, c.LastAt)
 		return e
@@ -812,7 +742,7 @@ func (d *ConversationDao) GetCompression(sessionID string) *services.ContextComp
 	_ = d.ds.Exec(func(db *sql.DB) error {
 		e := db.QueryRow(
 			"SELECT compressed,count,last_dropped,last_shrunk,last_compacted,"+
-				"last_estimated_chars,last_budget_chars,last_at FROM context_compression WHERE session_id=?",
+				"last_estimated_chars,last_budget_chars,last_compressed_at FROM compression_snapshots WHERE session_id=?",
 			sessionID).Scan(&c.Compressed, &c.Count, &c.LastDropped, &c.LastShrunk,
 			&c.LastCompacted, &c.LastEstimatedChars, &c.LastBudgetChars, &c.LastAt)
 		if e == nil {
@@ -829,7 +759,7 @@ func (d *ConversationDao) GetCompression(sessionID string) *services.ContextComp
 // AppendRoundTrace 追加一条逐轮调用追踪记录（始终记录，不受采样日志开关控制）。
 func (d *ConversationDao) AppendRoundTrace(t *services.RoundTrace) {
 	if !d.sessionExists(t.SessionID) {
-		d.log.Warn("跳过 round_trace 落库：会话父行不存在 sessionId=" + t.SessionID)
+		d.log.Warn("跳过 round_traces 落库：会话父行不存在 sessionId=" + t.SessionID)
 		return
 	}
 	if t.ID == "" {
@@ -843,7 +773,7 @@ func (d *ConversationDao) AppendRoundTrace(t *services.RoundTrace) {
 	}
 	_ = d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
-			"INSERT INTO round_trace(id,session_id,trace_id,task_id,round,seq,submitted_messages,submitted_config,submitted_tools,"+
+			"INSERT INTO round_traces(id,session_id,trace_id,task_id,round,seq,submitted_messages,submitted_config,submitted_tools,"+
 				"returned_content,returned_reasoning,returned_tool_calls,returned_finish_reason,returned_tokens,"+
 				"loop_detected,loop_streak,loop_prev_content,loop_cur_content,tools_executed,duration_ms,created_at) "+
 				"VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -884,7 +814,7 @@ func (d *ConversationDao) ListRoundTraces(sessionID, traceID, taskID string, lim
 			args = append(args, taskID)
 		}
 		rows, e := db.Query(
-			"SELECT "+roundTraceCols+" FROM round_trace WHERE "+where+" ORDER BY seq ASC, round ASC LIMIT ?",
+			"SELECT "+roundTraceCols+" FROM round_traces WHERE "+where+" ORDER BY seq ASC, round ASC LIMIT ?",
 			append(args, lim)...)
 		if e != nil {
 			return e
@@ -950,7 +880,7 @@ func (d *ConversationDao) listRoundTracesByTaskBatch(sessionID, traceID string, 
 	var out []*services.RoundTrace
 	err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(
-			"SELECT "+roundTraceCols+" FROM round_trace WHERE "+where+" ORDER BY seq ASC, round ASC LIMIT ?",
+			"SELECT "+roundTraceCols+" FROM round_traces WHERE "+where+" ORDER BY seq ASC, round ASC LIMIT ?",
 			append(args, lim)...)
 		if e != nil {
 			return e
@@ -976,7 +906,7 @@ func (d *ConversationDao) MaxRoundTraceSeq(sessionID string) int {
 	var n int
 	_ = d.ds.Exec(func(db *sql.DB) error {
 		return db.QueryRow(
-			"SELECT COALESCE(MAX(seq),0) FROM round_trace WHERE session_id=?", sessionID).Scan(&n)
+			"SELECT COALESCE(MAX(seq),0) FROM round_traces WHERE session_id=?", sessionID).Scan(&n)
 	})
 	return n
 }
@@ -1036,12 +966,12 @@ func (d *ConversationDao) UpdateLastAssistantContent(sessionID, content string) 
 		}
 		n, _ := res.RowsAffected()
 		updated = n > 0
-		// 同步更新 chat_log 展示副本（chat_log.content 供 LoadChatLog / history API 使用）。
-		// 限定 role='assistant'：chat_log 里同时有 error/notice/轨迹行，不加角色过滤会误改最后一条非 assistant 行。
-		// 【红线：2026-09-16】必须用 chat_log 自身的序定位最后一条 assistant，绝不能再用 messages.seq——
-		// chat_log.seq 已改为「会话内统一连续序」（聊天行与轨迹行共用），与 messages.seq 不再相等，
+		// 同步更新 chat_events 展示副本（chat_events.content 供 LoadChatLog / history API 使用）。
+		// 限定 role='assistant'：chat_events 里同时有 error/notice/轨迹行，不加角色过滤会误改最后一条非 assistant 行。
+		// 【红线：2026-09-16】必须用 chat_events 自身的序定位最后一条 assistant，绝不能再用 messages.seq——
+		// chat_events.seq 已改为「会话内统一连续序」（聊天行与轨迹行共用），与 messages.seq 不再相等，
 		// 沿用旧写法会按 messages 的 seq 命中错误行甚至命中轨迹行。
-		db.Exec("UPDATE chat_log SET content=?, rendered=? WHERE id=(SELECT id FROM chat_log WHERE session_id=? AND role='assistant' ORDER BY seq DESC LIMIT 1)",
+		db.Exec("UPDATE chat_events SET content=?, rendered=? WHERE id=(SELECT id FROM chat_events WHERE session_id=? AND role='assistant' ORDER BY seq DESC LIMIT 1)",
 			content, content, sessionID)
 		return nil
 	})
@@ -1064,7 +994,7 @@ func (d *ConversationDao) UpdateLastAssistantTrace(sessionID, traceJSON string) 
 		if err := row.Scan(&id); err != nil {
 			return nil // 无 assistant 消息，静默跳过
 		}
-		res, err := db.Exec("UPDATE messages SET trace=? WHERE id=?", traceJSON, id)
+		res, err := db.Exec("UPDATE messages SET trace_json=? WHERE id=?", traceJSON, id)
 		if err != nil {
 			return err
 		}
@@ -1075,7 +1005,7 @@ func (d *ConversationDao) UpdateLastAssistantTrace(sessionID, traceJSON string) 
 	return updated
 }
 
-// ------------------------------------------------------------ 上下文无损副仓（context_archive）
+// ------------------------------------------------------------ 上下文无损副仓（context_archives）
 
 const archiveCols = "id,session_id,seq,kind,tool_call_id,tool_name,args_brief,content,entities,is_error,size,created_at"
 
@@ -1083,7 +1013,7 @@ const archiveCols = "id,session_id,seq,kind,tool_call_id,tool_name,args_brief,co
 //
 // 并发契约（与 AppendMessage 同源教训）：「父行校验 → 取 MAX(seq) → INSERT」必须在
 // **同一次** ds.Exec 内完成。ds.mu 只保证单个 Exec 原子，三次独立 Exec 会因
-// 「读-算-写」非原子而在并发下产出重复 seq（context_archive.seq 无唯一约束）。
+// 「读-算-写」非原子而在并发下产出重复 seq（context_archives.seq 无唯一约束）。
 //
 // 失败语义（红线：fail-open）：父行不存在静默跳过；其余 DB 故障记 Error 并返回，
 // 调用方（agent 主循环）不得因副仓写失败而中断工具执行。
@@ -1113,13 +1043,13 @@ func (d *ConversationDao) AppendArchive(r *services.ContextArchiveRow) {
 		if r.Seq <= 0 {
 			var mx int
 			if err := db.QueryRow(
-				"SELECT COALESCE(MAX(seq),0) FROM context_archive WHERE session_id=?", r.SessionID).Scan(&mx); err != nil {
+				"SELECT COALESCE(MAX(seq),0) FROM context_archives WHERE session_id=?", r.SessionID).Scan(&mx); err != nil {
 				return fmt.Errorf("读取副仓最大 seq 失败: %w", err)
 			}
 			r.Seq = mx + 1
 		}
 		_, e := db.Exec(
-			"INSERT INTO context_archive("+archiveCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO context_archives("+archiveCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
 			r.ID, r.SessionID, r.Seq, kind, orEmpty(r.ToolCallID), orEmpty(r.ToolName), orEmpty(r.ArgsBrief),
 			r.Content, orEmpty(r.Entities), boolToInt(r.IsError), r.Size, r.CreatedAt)
 		return e
@@ -1142,7 +1072,7 @@ func (d *ConversationDao) ListArchive(sessionID string, limit int) ([]*services.
 	}
 	var out []*services.ContextArchiveRow
 	err := d.ds.Exec(func(db *sql.DB) error {
-		q := "SELECT " + archiveCols + " FROM context_archive WHERE session_id=? ORDER BY seq ASC"
+		q := "SELECT " + archiveCols + " FROM context_archives WHERE session_id=? ORDER BY seq ASC"
 		args := []any{sessionID}
 		if limit > 0 {
 			q += " LIMIT ?"
@@ -1181,7 +1111,7 @@ func (d *ConversationDao) MaxArchiveSeq(sessionID string) int {
 	var n int
 	_ = d.ds.Exec(func(db *sql.DB) error {
 		return db.QueryRow(
-			"SELECT COALESCE(MAX(seq),0) FROM context_archive WHERE session_id=?", sessionID).Scan(&n)
+			"SELECT COALESCE(MAX(seq),0) FROM context_archives WHERE session_id=?", sessionID).Scan(&n)
 	})
 	return n
 }

@@ -20,9 +20,9 @@ type RouteDef struct {
 //     既看不全也易漏（for _, p := range PREFIXES 这类写法静态扫描会漏前缀）。
 //
 // 把全部路由集中到一张表后：
-//   1. 一眼审阅全局路由分布（按 Group 归类，便于发现遗漏 / 重复）。
-//   2. web/route_table_test.go 做「生产真实路由表 ↔ 本声明表」一致性校验，
-//      路由漂移时测试立刻失败，杜绝「表里一套、代码一套」。
+//  1. 一眼审阅全局路由分布（按 Group 归类，便于发现遗漏 / 重复）。
+//  2. web/route_table_test.go 做「生产真实路由表 ↔ 本声明表」一致性校验，
+//     路由漂移时测试立刻失败，杜绝「表里一套、代码一套」。
 //
 // 设计取舍：本表是「审计用声明清单」，实际注册动作仍留在各 handler 的 Register（及其
 // 子 handler 的 register）中完成——这样保持既有测试兼容、避免一次性大改 13 个 handler
@@ -168,6 +168,8 @@ var RouteTable = []RouteDef{
 	{"POST", "/api/ai/teams/:id/members", "team"},
 	{"DELETE", "/api/ai/teams/:id/members/:workerId", "team"},
 	{"PUT", "/api/ai/teams/:id/manager", "team"},
+	// 团队对话（Phase 2）：编排器非 nil 时挂载，生产恒挂载。
+	{"POST", "/api/ai/teams/:id/chat", "team"},
 
 	// ───────────────────────── mcp：扩展（条件注册，tool 注册表非空时）
 	{"GET", "/api/mcp/servers", "mcp"},

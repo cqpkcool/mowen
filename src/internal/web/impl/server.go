@@ -33,8 +33,8 @@ type Server struct {
 // onStop 为关闭钩子（可为 nil），对应 Java JdkWebServer 的 onStop（用于关闭 WorkerHandler 线程池）。
 func New(host string, port int, handler http.Handler, onStop func()) *Server {
 	return &Server{
-		host:   host,
-		port:   port,
+		host: host,
+		port: port,
 		// 【安全】补齐服务端超时护栏。早期实现只设了 Handler，
 		// 缺少 ReadHeaderTimeout 时 Slowloris 慢头攻击可长期占用连接直到耗尽资源。
 		// 刻意**不设** WriteTimeout：SSE 是长连接流式响应，写超时会把它切断。

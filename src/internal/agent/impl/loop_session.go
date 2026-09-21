@@ -584,10 +584,6 @@ func (s *loopSessionState) callModelWithRetry(cr *model.ChatRequest) (*model.Cha
 				}
 				err = fmt.Errorf("模型返回异常乱码（%s），触发重试", preview)
 			} else {
-				// 录制 LLM 采样（与 Agent.Run 路径的 recordSampling 对齐），供 /context-usage 面板
-				// 取真实 prompt_tokens 作为「实际发送量」（sentSource=usage）。此前 loop 引擎不写
-				// sampling 表，导致走画布的会话只能回退到估算值。
-				s.agent.recordSampling(s.result, s.req, cr, resp, s.req.Stream, 0)
 				return resp, nil
 			}
 		}

@@ -11,9 +11,9 @@ import (
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 )
 
-// 执行轨迹录制器：把 agent loop 的节点执行过程增量落到 chat_log。
+// 执行轨迹录制器：把 agent loop 的节点执行过程增量落到 chat_events。
 //
-// 落库形态（chat_log 三类轨迹行）：
+// 落库形态（chat_events 三类轨迹行）：
 //
 //	trace_node    每次节点执行一行：name=执行节点名，guid=执行 guid，status=1 正在执行 / 0 执行完成
 //	trace_output  该节点的输出内容：parent_id = 执行该节点的 guid（用户要求「输出消息 parentId 指向执行节点」）
@@ -32,27 +32,27 @@ type traceRecorder struct {
 	taskID     string
 	flushEvery time.Duration
 
-	mu       sync.Mutex
-	runID    string                      // 当前运行的 runId（delta 帧不带 runId，需据此补齐 guid）
-	nodes    map[string]*traceNodeRecord // guid -> 本次节点执行记录
-	lastGuid map[string]string           // nodeId -> 最近一次执行的 guid（edge_taken 据此定位源节点）
-	lastModelGuid string                 // 最近进入 running 的模型节点 guid（reasoning 事件据此归属）
-	currentToolGuid string               // 当前正在执行的 tools 节点 guid（TOOL_END 据此归属工具结果）
-	currentRound int                     // 当前执行轮次（ROUND 事件驱动，1 起）；每条轨迹行打上此轮次
+	mu              sync.Mutex
+	runID           string                      // 当前运行的 runId（delta 帧不带 runId，需据此补齐 guid）
+	nodes           map[string]*traceNodeRecord // guid -> 本次节点执行记录
+	lastGuid        map[string]string           // nodeId -> 最近一次执行的 guid（edge_taken 据此定位源节点）
+	lastModelGuid   string                      // 最近进入 running 的模型节点 guid（reasoning 事件据此归属）
+	currentToolGuid string                      // 当前正在执行的 tools 节点 guid（TOOL_END 据此归属工具结果）
+	currentRound    int                         // 当前执行轮次（ROUND 事件驱动，1 起）；每条轨迹行打上此轮次
 }
 
 // traceNodeRecord 一次节点执行的落库状态。
 type traceNodeRecord struct {
-	rowID    string // trace_node 行 id
-	name     string // 执行节点名
-	nodeType string
-	buf      strings.Builder // 模型流式产出累积
-	flushed  int             // 已落库的长度（节流增量用）
-	outRowID string          // trace_output 子行 id（首次 flush 时创建）
-	reasonBuf strings.Builder // 模型节点思维链（reasoning 事件增量累积）
-	reasonFlushed bool        // 思维链是否已落库（done/Finish 时一次性回写）
-	lastAt   time.Time
-	done     bool
+	rowID         string // trace_node 行 id
+	name          string // 执行节点名
+	nodeType      string
+	buf           strings.Builder // 模型流式产出累积
+	flushed       int             // 已落库的长度（节流增量用）
+	outRowID      string          // trace_output 子行 id（首次 flush 时创建）
+	reasonBuf     strings.Builder // 模型节点思维链（reasoning 事件增量累积）
+	reasonFlushed bool            // 思维链是否已落库（done/Finish 时一次性回写）
+	lastAt        time.Time
+	done          bool
 }
 
 // newTraceRecorder 构造录制器；conv 为 nil 时所有写入静默跳过（测试/无持久化场景）。
@@ -97,9 +97,10 @@ func (r *traceRecorder) OnEvent(e agentsvc.AgentEvent) {
 // onRound agent loop 每轮模型调用前下发（loop_session.ModelStep 递增 s.round 后发出）。
 // 记录当前轮次，随后该轮所有节点执行产生的轨迹行（节点/输出/分支）都打上此 round。
 //
-// 注意：round 列仅供留痕/排查参考，**不是刷新渲染分轮的权威来源**——它依赖 ROUND 事件到达时机，
-// 历史数据恒为 0、新数据也可能因模型重试出现同轮内不一致。刷新按轮归组由 attachTraceRows 依
-// 轨迹行的执行顺序推导（assignTraceRounds），对历史与新数据都稳定。
+// 本方法是**兜底**：node_run 帧自带引擎算好的轮次（见 onNodeRun），比这里靠事件时序推断更准。
+// ROUND 帧只用于覆盖非 node_run 驱动的轨迹行（reasoning / tool 结果），以及老引擎不发 round
+// 字段时的兼容路径。历史数据里 round 恒为 0 或同一次执行内不一致，刷新侧靠
+// web/handler.traceRounds 按「一次执行取最大 round」归位，不依赖这里绝对正确。
 func (r *traceRecorder) onRound(d jsonx.Object) {
 	if d == nil {
 		return
@@ -131,6 +132,12 @@ func (r *traceRecorder) onNodeRun(d jsonx.Object) {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// 帧内 round 是引擎给出的「本次执行所属轮次」，优先于按事件时序维护的 currentRound：
+	// ROUND 帧要等 ModelStep 开头才发，比本节点的 running 帧晚一个模型往返，只信 currentRound
+	// 会把节点行打成上一轮的号（同一次执行 节点行=0 / 输出行=1），刷新按轮归位因此错位。
+	if v := d.Int("round"); v > r.currentRound {
+		r.currentRound = v
+	}
 	if runID != "" {
 		r.runID = runID
 	}
@@ -281,7 +288,7 @@ func (r *traceRecorder) onToolEnd(d jsonx.Object) {
 
 // onReasoning 模型节点的思维链增量 → 累积到最近进入 running 的模型节点（与 delta 同口径，
 // 均按 nodeId/step 定位）。reasoning 在节点完成时一次性回写节点行，不在流式期逐帧落库
-// （思维链较长且崩溃概率低，done/Finish 兜底即可；避免对 chat_log 的额外写压力）。
+// （思维链较长且崩溃概率低，done/Finish 兜底即可；避免对 chat_events 的额外写压力）。
 func (r *traceRecorder) onReasoning(d jsonx.Object) {
 	if d == nil {
 		return
@@ -441,6 +448,11 @@ func nodeOutputText(d jsonx.Object) string {
 
 // judgeText 判定 JSON → 单行展示文本（与前端 fmtJudge 口径一致）：
 // 「判定：通过 · 分数 92 · 问题1；问题2」。解析失败返回空串。
+//
+// 意图分流节点的判定通道里放的是分类标签（`{"intent":"…","raw":…}`，压根没有 pass 字段），
+// 必须先看 intent：否则 `j.Bool("pass")` 取缺失字段得 false，每个意图节点都被印成「判定：未通过」，
+// 而它实际 Pass=true 且路由正常命中——用户据此以为分类失败，是纯粹的显示造假。
+// 两侧字面量由 web/static_contract_test.go 锁定一致。
 func judgeText(judgeJSON string) string {
 	if judgeJSON == "" {
 		return ""
@@ -448,6 +460,12 @@ func judgeText(judgeJSON string) string {
 	j := jsonx.ParseObject(judgeJSON)
 	if j == nil {
 		return ""
+	}
+	if label, ok := j.Get("intent").(string); ok {
+		if strings.TrimSpace(label) == "" {
+			return "意图未识别（走默认走向）"
+		}
+		return "识别意图：" + label
 	}
 	s := "判定：" + map[bool]string{true: "通过", false: "未通过"}[j.Bool("pass")]
 	if sc, ok := j.Get("score").(float64); ok {

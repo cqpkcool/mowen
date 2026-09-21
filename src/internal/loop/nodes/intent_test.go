@@ -168,6 +168,9 @@ func TestIntentClassifiesAndRoutes(t *testing.T) {
 // 整段调试预览里塞着最多 600 字的系统提示词，直接拿去分类会抢走注意力（Router 误路由的主要来源）。
 func TestIntentSourceStripsStartPreview(t *testing.T) {
 	cases := []struct{ name, last, task, want string }{
+		// 生产实证：start 只写自己的 node_run.output，从不写 lastOutput，所以紧跟 start 的
+		// 意图节点内容通道是空的——这一条才是画布入口的真实形态。
+		{"紧跟 start：内容通道为空 → 用任务原文", "", "用html模拟k线图", "用html模拟k线图"},
 		{"start 预览只取 user 段", "[system] 你是一名资深客服……\n[user] 帮我把登录接口的报错修一下", "", "帮我把登录接口的报错修一下"},
 		{"user 段是占位时回落任务原文", "[system] 提示词\n[user] (已注入，不重复追加)", "原始任务", "原始任务"},
 		{"user 段为空时回落任务原文", "[system] 提示词\n[user]   ", "原始任务", "原始任务"},
@@ -212,6 +215,32 @@ func TestIntentClassifiesTaskNotPreview(t *testing.T) {
 	}
 }
 
+// TestIntentClassifiesTaskWhenContentChannelEmpty 画布入口的真实形态：start 不写 lastOutput，
+// 所以意图节点被走到时内容通道是空的。此时必须拿本次任务原文去分类——否则 prompt 里
+// 「输入：」后面什么都没有，模型只能凭分类口径自己挑一个，稳定落到第一个标签，
+// 而且从轨迹上完全看不出来（表现为「无论问什么都走同一条支路」）。
+func TestIntentClassifiesTaskWhenContentChannelEmpty(t *testing.T) {
+	stub := &intentStubSession{given: `{"intent":"任务"}`}
+	ctx := newIntentTestContext(intentCond("问答", "任务", "代码"),
+		func(*agentsvc.AgentRequest, agentsvc.AgentListener, string) (agentsvc.LoopSession, error) {
+			return stub, nil
+		})
+	ctx.Task = "用html模拟k线图"
+	*ctx.LastOutput = ""
+	if _, _, err := (&IntentExecutor{}).Execute(ctx); err != nil {
+		t.Fatalf("Execute 出错：%v", err)
+	}
+	if !strings.Contains(stub.gotProm, "用html模拟k线图") {
+		t.Fatalf("空内容通道时分类 prompt 必须带任务原文，实际 %q", stub.gotProm)
+	}
+	if strings.HasSuffix(stub.gotProm, "输入：\n") {
+		t.Fatalf("分类 prompt 的输入段为空（模型在对空串归类），实际 %q", stub.gotProm)
+	}
+	if j := ctx.LastJudgeVal(); j == nil || j.Intent != "任务" {
+		t.Fatalf("分类结果应写入判定通道，实际 %+v", j)
+	}
+}
+
 // TestIntentUnknownLabelIsEmpty 分类落在标签集外：Intent 置空，交由引擎走 default 兜底。
 func TestIntentUnknownLabelIsEmpty(t *testing.T) {
 	stub := &intentStubSession{given: "抱歉，我无法判断"}
@@ -225,5 +254,29 @@ func TestIntentUnknownLabelIsEmpty(t *testing.T) {
 	j := ctx.LastJudgeVal()
 	if j == nil || j.Intent != "" {
 		t.Fatalf("未识别意图应记空标签，实际 %+v", j)
+	}
+}
+
+// TestIntentPromptCarriesCodeSideTieBreaker 分类判据里那段「看交付物、不看模型会不会做」
+// 必须由 intentPrompt 现拼，而不是只写在模板的节点提示词里。
+//
+// 节点提示词是播种那一刻抄进 work_system_prompt 的：改模板常量对存量画布永不生效。
+// 曾因此让「用 html 模拟 k 线图」被旧口径里的「写作」吸进「问答」支路（关工具 → 产物不落盘），
+// 用户看到的就是「跑成功了但什么文件都没有」。判据放代码侧，任何画布、任何一版 DB 文案都吃得到。
+func TestIntentPromptCarriesCodeSideTieBreaker(t *testing.T) {
+	for _, extra := range []string{"", "节点自带的分类口径"} {
+		p := intentPrompt([]string{"问答", "任务"}, "用html模拟k线图", extra)
+		for _, want := range []string{"交付什么", "凭知识顺手做完", "更具体"} {
+			if !strings.Contains(p, want) {
+				t.Fatalf("分类判据缺通用 tie-breaker 片段 %q（extra=%q），prompt=%q", want, extra, p)
+			}
+		}
+		// 判据必须在标签清单之前：模型先读到规则再看到候选集，才可能按规则消歧。
+		if strings.Index(p, "交付什么") > strings.Index(p, "可选意图标签") {
+			t.Fatalf("判据应排在候选标签之前，prompt=%q", p)
+		}
+		if !strings.Contains(p, "用html模拟k线图") {
+			t.Fatal("输入原文应进 prompt")
+		}
 	}
 }

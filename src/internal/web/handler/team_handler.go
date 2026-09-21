@@ -22,10 +22,8 @@ type TeamHandler struct {
 	teams   daosvc.ITeamDao
 	members daosvc.ITeamMemberDao
 	workers daosvc.IWorkersDao
-	// orch 团队编排器（Phase 2）。为 nil 时 /chat 与 /runs 路由不挂载。
+	// orch 团队编排器（Phase 2）。为 nil 时 /chat 路由不挂载（团队退化为纯 CRUD）。
 	orch orchestration.Orchestrator
-	// runs 派发记录 DAO（Phase 2）。为 nil 时历史查询路由不挂载。
-	runs daosvc.IOrchestrationDao
 	// cancels 取消登记处（可为 nil）：用户在原会话点「停止」时整队中断。
 	cancels *chat.CancelRegistry
 }
@@ -34,8 +32,8 @@ type TeamHandler struct {
 var TEAM_PREFIXES = []string{"/api/ai/teams"}
 
 func NewTeamHandler(teams daosvc.ITeamDao, members daosvc.ITeamMemberDao, workers daosvc.IWorkersDao,
-	orch orchestration.Orchestrator, runs daosvc.IOrchestrationDao, cancels *chat.CancelRegistry) *TeamHandler {
-	return &TeamHandler{teams: teams, members: members, workers: workers, orch: orch, runs: runs, cancels: cancels}
+	orch orchestration.Orchestrator, cancels *chat.CancelRegistry) *TeamHandler {
+	return &TeamHandler{teams: teams, members: members, workers: workers, orch: orch, cancels: cancels}
 }
 
 // Register 绑定路由。
@@ -52,14 +50,10 @@ func (h *TeamHandler) Register(r *services.Router) {
 		r.Post(p+"/:id/members", h.addMember)
 		r.Delete(p+"/:id/members/:workerId", h.removeMember)
 
-	// 段数不同（5 vs 4），与上面的 /:id 不会互相命中；仍先注册更具体的路径以免后续改动踩坑。
-	if h.orch != nil {
-		r.Post(p+"/:id/chat", h.teamChat)
-	}
-	if h.runs != nil {
-		r.Get(p+"/:id/runs", h.listRuns)
-		r.Get(p+"/runs/:runId", h.getRun)
-	}
+		// 段数不同（5 vs 4），与上面的 /:id 不会互相命中；仍先注册更具体的路径以免后续改动踩坑。
+		if h.orch != nil {
+			r.Post(p+"/:id/chat", h.teamChat)
+		}
 
 		r.Put(p+"/:id/manager", h.setManager)
 	}
@@ -80,9 +74,9 @@ func (h *TeamHandler) list(c *services.Ctx) error {
 func (h *TeamHandler) create(c *services.Ctx) error {
 	b := c.Body()
 	t := &daosvc.Team{
-		Name:        c.Require("name", "name"),
-		Description: b.StrOr("description", b.StrOr("desc", "")),
-		SystemPrompt: b.StrOr("systemPrompt", b.StrOr("system_prompt", "")),
+		Name:            c.Require("name", "name"),
+		Description:     b.StrOr("description", b.StrOr("desc", "")),
+		SystemPrompt:    b.StrOr("systemPrompt", b.StrOr("system_prompt", "")),
 		ManagerWorkerID: b.StrOr("managerWorkerId", b.StrOr("manager_worker_id", "")),
 	}
 	if t.ManagerWorkerID != "" {
@@ -301,45 +295,16 @@ func (h *TeamHandler) teamChat(c *services.Ctx) error {
 	return nil
 }
 
-// listRuns 列出团队的历史派发（倒序）。
-func (h *TeamHandler) listRuns(c *services.Ctx) error {
-	id := c.Param("id")
-	h.mustTeam(id)
-	limit := c.QInt("limit", 20)
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
-	arr := jsonx.NewArray()
-	for _, r := range h.runs.ListRuns(id, limit) {
-		o := r.ToJSON()
-		o.Put("itemCount", h.runs.CountItems(r.ID))
-		o.Put("item_count", h.runs.CountItems(r.ID))
-		arr.Add(o)
-	}
-	c.Ok(arr)
-	return nil
-}
-
-// getRun 单次派发详情（含各成员产出）。
-func (h *TeamHandler) getRun(c *services.Ctx) error {
-	runID := c.Param("runId")
-	r := h.runs.FindRun(runID)
-	if r == nil {
-		panic(common.ErrNotFound("派发记录不存在: " + runID))
-	}
-	o := r.ToJSON()
-	arr := jsonx.NewArray()
-	for _, it := range h.runs.ListItems(runID) {
-		arr.Add(h.itemJSON(it))
-	}
-	o.Put("items", arr)
-	c.Ok(o)
-	return nil
-}
-
-// itemJSON 派发项 JSON，补上 worker 名称便于前端直接渲染。
-func (h *TeamHandler) itemJSON(it *daosvc.TeamRunItem) jsonx.Object {
-	o := it.ToJSON()
+// itemJSON 单个成员的一次派发结果。
+//
+// 只暴露 UI 实际渲染的字段（成员名/状态/产出/错误）；运行过程不落库，
+// 因此没有「历史派发列表」接口，派发详情即本次 /chat 的响应体。
+func (h *TeamHandler) itemJSON(it *orchestration.Item) jsonx.Object {
+	o := jsonx.NewObject()
+	o.Put("workerId", it.WorkerID)
+	o.Put("status", it.Status)
+	o.Put("output", it.Output)
+	o.Put("error", it.Error)
 	if w, err := h.workers.FindByID(it.WorkerID); err == nil && w != nil {
 		o.Put("workerName", w.Name)
 	}

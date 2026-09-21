@@ -638,10 +638,12 @@ const (
 func seedIntentRouter(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc WorkerConfig) error {
 	start := newLoopNode(workerID, LoopNodeStart, "开始", 1)
 	rt := newLoopNode(workerID, LoopNodeIntent, "意图识别", 2)
-	rt.WorkSystemPrompt = "按「本次要产出什么」分类，不要按话题或语气分类：" +
-		"只要凭现有知识就能答完（解释/写作/翻译/总结）选「问答」；" +
-		"必须读文件、查外部信息或改动环境才能答的选「任务」；" +
-		"答案是一段能用 js/python 算出结果的计算、数据处理或算法验证的选「代码」。"
+	rt.WorkSystemPrompt = "先问「光靠一段文字能不能把东西交付完」，再问「交付物是什么形态」，不要按话题或语气分类：" +
+		"「问答」= 不产出文件、不改动任何东西，一段文字就交付完了（解释/翻译/总结/咨询）；" +
+		"「任务」= 需要写文件、改工作区、读已有文件或查外部信息才能交付，" +
+		"一切要落成页面或前端产物的（HTML/CSS/JS 页面、组件、配置文件）都算；" +
+		"「代码」= 交付物本身就是一段能用 js/python 直接跑并算出结果的计算、数据处理或算法验证，不要求落盘成页面。" +
+		"判据是「要不要动工作区」，不是「模型会不会写」：能凭知识写出 HTML 也仍属于「任务」。"
 
 	ask := newLoopNode(workerID, LoopNodeModel, "直接回答", 3)
 	ask.WorkRole = "问答助手"

@@ -1,4 +1,4 @@
-﻿package web
+package web
 
 // 路由表 dump：给「前后端路由交叉审计」提供**运行期真实**路由表。
 //

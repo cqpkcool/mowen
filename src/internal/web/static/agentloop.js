@@ -24,10 +24,6 @@
   // 工具清单缓存（供节点「工具」Tab 的禁用工具 UI 使用）。
   var _alToolsCache = null;
   var _alToolsPromise = null;
-  // 全局运行参数 schema 缓存（供节点「参数」Tab 友好表单使用）。
-  var _alConfigSchema = null;
-  var _alConfigValues = null;
-  var _alConfigPromise = null;
 
   // 画布尺寸常量（与反思图一致）。
   var RF_CV_W = 224, RF_CV_H = 88, RF_CV_PORT_Y = 44, RF_CV_MIN = 0.2, RF_CV_MAX = 2.0, RF_CV_GRID = 20;
@@ -37,14 +33,6 @@
   function alBase() { return API_WORKER + '/' + encodeURIComponent(alWid()) + '/agentloop'; }
   // 画布弹窗内的 reloadCanvas（编辑/新建节点保存后刷新画布；弹窗关闭后引用仍在但无害）。
   var _alCanvasReload = null;
-  // 对象/字符串统一转可编辑文本（对象 JSON 化，避免 textarea 显示 [object Object]）。
-  function jsTxt(v) {
-    if (v === null || v === undefined) return '';
-    if (typeof v === 'string') return v;
-    try { return JSON.stringify(v, null, 2); } catch (e) { return ''; }
-  }
-  function alFindNode(nid) { if (!_alLoop || !_alLoop.nodes) return null; for (var i = 0; i < _alLoop.nodes.length; i++) if (_alLoop.nodes[i].id === nid) return _alLoop.nodes[i]; return null; }
-  function alNodeName(nid) { var n = alFindNode(nid); if (!n) return nid; return alNodeLabel(n.type) + (n.taskDesc ? '·' + n.taskDesc : ''); }
 
   var AL_STATUS_LABELS = { idle: '空闲', running: '运行中', done: '完成', aborted: '已取消', error: '出错', limit: '超限停止', skipped: '跳过', passed: '已通过' };
   var AL_STATUS_CLASS = { running: 'st-run', done: 'st-ok', error: 'st-err', aborted: 'st-warn', limit: 'st-warn', skipped: 'st-warn', idle: '' };
@@ -262,22 +250,6 @@
     return _alToolsPromise;
   }
 
-  // 加载全局运行参数 schema 与默认值（缓存）。
-  function alLoadConfigSchema() {
-    if (_alConfigSchema) return Promise.resolve({ schema: _alConfigSchema, values: _alConfigValues });
-    if (_alConfigPromise) return _alConfigPromise;
-    _alConfigPromise = api('GET', '/api/ai/config').then(function (d) {
-      _alConfigSchema = (d && d.schema) || [];
-      _alConfigValues = (d && d.values) || {};
-      return { schema: _alConfigSchema, values: _alConfigValues };
-    }).catch(function (e) {
-      _alConfigSchema = [];
-      _alConfigValues = {};
-      return { schema: _alConfigSchema, values: _alConfigValues };
-    });
-    return _alConfigPromise;
-  }
-
   // ---------- 加载 + 渲染 ----------
   // 入口：从 worker 编辑面板调用，打开该 worker 的 agent loop 画布。
   function openAgentLoopCanvas(wid) {
@@ -318,11 +290,6 @@
   }
   window.setAgentLoopType = setAgentLoopType;
   function alBaseOf(wid) { return API_WORKER + '/' + encodeURIComponent(wid) + '/agentloop'; }
-
-  function alRender() {
-    // 简洁列表视图（可选）：这里直接走画布，故仅刷新画布侧栏。
-    if (_alLoop && _alLoop._modal) { /* 画布已开 */ }
-  }
 
   // ---------- 画布弹窗 ----------
   function alRenderCanvasModal() {
@@ -1310,72 +1277,7 @@
     });
   }
 
-  function alFillProviderSelect(m, id, current) {
-    var sel = m.body.querySelector('#' + id); if (!sel) return;
-    function fill(kinds) {
-      var opts = (kinds || []).slice();
-      if (current && opts.indexOf(current) < 0) opts.unshift(current);
-      var oldVal = sel.value;
-      var html = '<option value="">继承 worker 默认</option>';
-      opts.forEach(function (k) { html += '<option value="' + esc(k) + '"' + (k === oldVal || k === current ? ' selected' : '') + '>' + esc(k) + '</option>'; });
-      sel.innerHTML = html;
-      sel.value = oldVal || current || '';
-    }
-    if (S.kinds && S.kinds.length) { fill(S.kinds); return; }
-    api('GET', '/api/ai/config/kinds').then(function (ks) { S.kinds = ks || []; fill(S.kinds); }).catch(function () { fill([]); });
-  }
-  var AL_REASONING_OPTIONS = ['minimal', 'low', 'medium', 'high', 'maximum'];
   var AL_WORK_MODE_OPTIONS = ['assistant', 'ask', 'plan'];
-
-  // 模型配置结构化表单（复用 ModelConfig 字段名：provider/model/baseUrl/apiKey/temperature/...）。
-  function alModelConfigFields(prefix, obj, apiKeySet) {
-    obj = obj || {};
-    var p = prefix;
-    var placeholder = apiKeySet ? '已配置（留空不修改）' : '';
-    return '<div class="rf-grid-2">' +
-        alSelectField(p + 'Provider', '服务商(provider)', (obj.provider ? [obj.provider] : []), obj.provider || '', '继承 worker 默认') +
-        cmField(p + 'Model', '模型名(model)', obj.model || '') +
-      '</div>' +
-      '<div class="form-group"><label>服务地址(baseUrl)</label><input type="text" id="' + p + 'BaseUrl" class="input" value="' + esc(obj.baseUrl || '') + '"></div>' +
-      '<div class="form-group"><label>API 密钥(apiKey)</label><input type="password" id="' + p + 'ApiKey" class="input" placeholder="' + esc(placeholder) + '" value=""></div>' +
-      '<div class="rf-grid-3">' +
-        alNumberField(p + 'Temperature', '温度(temperature)', obj.temperature, 0, 0.1, '0.0 - 2.0') +
-        alNumberField(p + 'MaxTokens', '最大 Token(maxTokens)', obj.maxTokens, 1, 1) +
-        alNumberField(p + 'MaxRetries', '重试次数(maxRetries)', obj.maxRetries, 0, 1) +
-      '</div>' +
-      '<div class="rf-grid-3">' +
-        alNumberField(p + 'TimeoutMs', '总超时(ms)', obj.timeoutMs, 1, 1) +
-        alNumberField(p + 'ConnectTimeoutMs', '连接超时(ms)', obj.connectTimeoutMs, 1, 1) +
-        alNumberField(p + 'SseIdleMs', '流式空闲超时(ms)', obj.sseIdleMs, 1, 1) +
-        alNumberField(p + 'WireIdleMs', '线路静默看门狗(ms)', obj.wireIdleMs, 1, 1) +
-      '</div>' +
-      '<div class="rf-grid-2">' +
-        '<div class="form-group"><label class="switch"><input type="checkbox" id="' + p + 'Thinking" ' + (obj.thinking ? 'checked' : '') + '> 启用推理(thinking)</label></div>' +
-        '<div class="form-group"><label class="switch"><input type="checkbox" id="' + p + 'ImageUrlEnabled" ' + (obj.imageUrlEnabled ? 'checked' : '') + '> 启用图片 URL(imageUrlEnabled)</label></div>' +
-      '</div>' +
-      alSelectField(p + 'ReasoningEffort', '推理强度(reasoningEffort)', AL_REASONING_OPTIONS, obj.reasoningEffort || '', '继承 worker 默认');
-  }
-  function alReadModelConfig(m, prefix) {
-    var p = prefix;
-    function num(id) { var v = parseFloat(val(m, p + id)); return isNaN(v) ? undefined : v; }
-    function intVal(id) { var v = parseInt(val(m, p + id), 10); return isNaN(v) || v <= 0 ? undefined : v; }
-    var o = {};
-    var provider = val(m, p + 'Provider').trim(); if (provider) o.provider = provider;
-    var model = val(m, p + 'Model').trim(); if (model) o.model = model;
-    var baseUrl = (m.body.querySelector('#' + p + 'BaseUrl') || {}).value.trim(); if (baseUrl) o.baseUrl = baseUrl;
-    var apiKey = (m.body.querySelector('#' + p + 'ApiKey') || {}).value.trim(); if (apiKey) o.apiKey = apiKey;
-    var temperature = num('Temperature'); if (temperature !== undefined) o.temperature = temperature;
-    var maxTokens = intVal('MaxTokens'); if (maxTokens !== undefined) o.maxTokens = maxTokens;
-    var timeoutMs = intVal('TimeoutMs'); if (timeoutMs !== undefined) o.timeoutMs = timeoutMs;
-    var connectTimeoutMs = intVal('ConnectTimeoutMs'); if (connectTimeoutMs !== undefined) o.connectTimeoutMs = connectTimeoutMs;
-    var maxRetries = intVal('MaxRetries'); if (maxRetries !== undefined) o.maxRetries = maxRetries;
-    var sseIdleMs = intVal('SseIdleMs'); if (sseIdleMs !== undefined) o.sseIdleMs = sseIdleMs;
-    var wireIdleMs = intVal('WireIdleMs'); if (wireIdleMs !== undefined) o.wireIdleMs = wireIdleMs;
-    var thinkingEl = m.body.querySelector('#' + p + 'Thinking'); if (thinkingEl) o.thinking = thinkingEl.checked;
-    var imageEl = m.body.querySelector('#' + p + 'ImageUrlEnabled'); if (imageEl) o.imageUrlEnabled = imageEl.checked;
-    var reasoningEffort = (m.body.querySelector('#' + p + 'ReasoningEffort') || {}).value.trim(); if (reasoningEffort) o.reasoningEffort = reasoningEffort;
-    return o;
-  }
 
   // 运行参数结构化表单：用工具清单复选框 UI 配置，勾选语义与 worker 能力面板一致（勾选=启用/继承 worker，取消勾选=节点禁用）。
   // prefix 区分不同 Tab（param/skill/mcp），scope 决定工具分组过滤：
@@ -1566,54 +1468,6 @@
     return rawObj;
   }
 
-  // 节点「参数」Tab：把 workConfig 中除 tools/skills/mcp 之外的运行参数做成友好表单。
-  // 基于全局 /api/ai/config 返回的 schema 渲染，与 worker「运行参数」面板同源。
-  function alWorkConfigParamFieldsHTML() {
-    return '<div id="alParamsPanel"><div class="al-tools-loading">加载参数配置…</div></div>' +
-      '<div class="al-hint" style="margin-top:8px">未修改的项继承 worker / 全局默认；当前 Tab 保存的值会写入节点 workConfig。</div>';
-  }
-  function alBindWorkConfigParams(m, workCfgObj, workerConfig) {
-    var panel = m.body.querySelector('#alParamsPanel');
-    if (!panel) return;
-    alLoadConfigSchema().then(function (cv) {
-      var schema = (cv && cv.schema) || [];
-      var values = (cv && cv.values) || {};
-      m._paramsSchema = schema;
-      m._paramsValues = values;
-      m._paramsWorkerConfig = workerConfig || {};
-      if (!schema.length) { panel.innerHTML = '<div class="al-tools-empty">无法加载参数 schema</div>'; return; }
-      // effective values: node override > worker config > global default
-      var eff = Object.assign({}, values, workerConfig || {}, workCfgObj || {});
-      // 排除 tools/skills/mcp（在「工具/技能/MCP」Tab 管理）
-      var groups = {};
-      schema.forEach(function (f) {
-        if (['tools', 'skills', 'mcp'].indexOf(f.name) !== -1) return;
-        (groups[f.group] = groups[f.group] || []).push(f);
-      });
-      var html = '';
-      Object.keys(groups).forEach(function (g) {
-        html += '<div class="cfg-group-title">' + esc(g) + '</div>';
-        groups[g].forEach(function (f) {
-          var id = 'alCfg_' + f.name;
-          var v = eff[f.name];
-          if (v === undefined || v === null) v = f.def;
-          if (f.type === 'select' || f.type === 'enum') {
-            var opts = (f.options || []).map(function (o) { return { value: o, label: o }; });
-            html += alSelectField(id, f.label + (f.unit ? '（' + f.unit + '）' : ''), opts, String(v || ''), '继承默认');
-          } else if (f.type === 'bool') {
-            html += '<div class="form-group"><label class="switch"><input type="checkbox" id="' + id + '" ' + (v ? 'checked' : '') + '> ' + esc(f.label) + '</label></div>';
-          } else {
-            html += alNumberField(id, f.label + (f.unit ? '（' + f.unit + '）' : ''), v, f.min, f.type === 'float' ? 'any' : 1);
-          }
-        });
-      });
-      panel.innerHTML = html;
-      m._paramsRendered = true;
-      alBindNumberSteppers(m);
-    }).catch(function (e) {
-      panel.innerHTML = '<div class="al-tools-empty">加载参数配置失败：' + esc(e && e.message || '') + '</div>';
-    });
-  }
   function alReadWorkConfigParams(m) {
     if (!m._paramsRendered || !m._paramsSchema) return {};
     var out = {};
@@ -2316,7 +2170,6 @@
       });
     }
   }
-
 
   function loadAgentLoopRuns() {
     if (!alWid()) return Promise.resolve([]);

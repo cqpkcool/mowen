@@ -25,7 +25,6 @@ func (c *stubConfig) Workspace() string                        { return c.worksp
 func (c *stubConfig) Host() string                             { return "" }
 func (c *stubConfig) Port() int                                { return 0 }
 func (c *stubConfig) DebugLogEnabled() bool                    { return false }
-func (c *stubConfig) SamplingLogEnabled() bool                 { return false }
 func (c *stubConfig) MaxLoopRounds() int                       { return 0 }
 func (c *stubConfig) ModelRetryCount() int                     { return 0 }
 func (c *stubConfig) ModelRetryBackoffMs() int                 { return 0 }

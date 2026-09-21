@@ -334,7 +334,7 @@
 
 * UI 可编辑约 40 项（`aimgmt.go:fields` 表定义），越界自动夹取到合法范围；
 
-* 模型调用参数（temperature 等）不在 properties 中，其权威默认在 `model_configs / global_default_model` 表列 DEFAULT（`config.DefaultModelConfig()`）。
+* 模型调用参数（temperature 等）不在 properties 中，其权威默认在 `model_configs / model_defaults` 表列 DEFAULT（`config.DefaultModelConfig()`）。
 
 ### 3.3 持久化层（`internal/dao`）
 
@@ -410,7 +410,7 @@
 
   * `model_garbage.go` 乱码检测，中断残骸；
 
-* **召回（Recall）**（`impl/recall.go` + `docs/anti-amnesia-recall-design.md`）：工具原文写无损副仓（`context_archive` 表）→ 每轮按用户提问检索 → 相关片段 + 常驻锚点注入；
+* **召回（Recall）**（`impl/recall.go` + `docs/anti-amnesia-recall-design.md`）：工具原文写无损副仓（`context_archives` 表）→ 每轮按用户提问检索 → 相关片段 + 常驻锚点注入；
 
 * **上下文压缩触发**（`impl/context_compact.go`）：预算 × `compactTriggerPercent(0.85)` 触发 + `compactEvery=8` 周期 + `compactMinNewTokens=4000` 门槛 + `compactMinCompactableTokens=5000` 下限（详见 §3.6）。
 
@@ -478,7 +478,7 @@
 
 ### 3.8 AgentLoop 画布引擎（`internal/loop`）
 
-**画布模型**：每个 worker 一对一挂一张有向图（节点 + 边），存 `worker_agentloop / agentloop_nodes / agentloop_edges / agentloop_runs / agentloop_node_runs` 5 张表。
+**画布模型**：每个 worker 一对一挂一张有向图（节点 + 边），存 `agentloop_graphs / agentloop_nodes / agentloop_edges / agentloop_runs / agentloop_node_runs` 5 张表。
 
 **节点类型**（`loop/nodes/`，12 种）：
 
@@ -552,9 +552,9 @@
 
 
 
-* 探针：会话（sessions）、事件（events）、工具（tools）、采样（sampling）、服务器快照、arm 探针、echo 探针、扩展（extension）；
+* 探针：会话（sessions）、事件（events）、工具（tools）、服务器快照（server）、arm 探针、echo 探针、扩展（extension）；
 
-* `ai.debug.log` 落盘 `<rootDir>/debug/<session>.log`；`ai.log.sampling` 采样表记录每次模型调用。
+* `ai.debug.log` 落盘 `<rootDir>/debug/<session>.log`。
 
 ### 3.11 评审系统（`internal/review` + `internal/reviewer`）
 
@@ -615,7 +615,7 @@
 
 
 
-* **团队**（`handler/team_handler.go`）：`teams / team_members / team_runs / team_run_items` 4 张表；
+* **团队**（`handler/team_handler.go`）：`teams / team_members` 2 张表（编排运行态不落库，见 `orchestration` 包）；
 
 
   * 团队 CRUD + 成员（员工）增删 + manager 设置 + 与团队对话；
@@ -824,7 +824,7 @@
 
 ## 5. 数据库设计
 
-### 5.1 表总览（30 张，`schema-unified.sql`）
+### 5.1 表总览（26 张，`schema-unified.sql`）
 
 
 
@@ -833,32 +833,28 @@
 | 员工  | `workers`                 | worker 主表（含记忆 / 能力开关 / 工作目录） |
 | 会话  | `worker_sessions`         | 会话表                          |
 | 消息  | `messages`                | 消息正文                         |
-| 日志  | `chat_log`                | 聊天日志                         |
+| 日志  | `chat_events`             | 聊天 + 执行轨迹事件流（按 role 区分）    |
 | 待办  | `todos`                   | 待办事项                         |
-| 追踪  | `round_trace`             | 逐轮追踪                         |
-| 采样  | `sampling`                | LLM 调用采样                     |
-| 压缩  | `context_compression`     | 压缩记录                         |
-| 归档  | `context_archive`         | 工具输出无损副仓（防失忆）                |
+| 追踪  | `round_traces`             | 逐轮追踪                         |
+| 压缩  | `compression_snapshots`     | 压缩记录                         |
+| 归档  | `context_archives`         | 工具输出无损副仓（防失忆）                |
 | 角色  | `role_presets`            | 角色预设                         |
 | 模型  | `model_configs`           | 模型配置（api\_key 明文落库）          |
-| 模型  | `global_default_model`    | 全局默认模型                       |
+| 模型  | `model_defaults`    | 全局默认模型                       |
 | 任务  | `tasks`                   | 任务队列（pending/running/done）   |
-| 评审  | `studio_review_cycles`    | 评审轮次                         |
-| 评审  | `studio_review_verdicts`  | 评审裁定                         |
-| 评审  | `studio_review_artifacts` | 评审产物                         |
+| 评审  | `task_review_cycles`    | 评审轮次                         |
+| 评审  | `task_review_verdicts`  | 评审裁定                         |
 | 评审  | `reviewers`               | 评审委员会成员                      |
 | 评审  | `reviewer_runs`           | 评审跑次                         |
 | 评审  | `reviewer_messages`       | 评审消息                         |
 | 评审  | `reviewer_decisions`      | 评审决定                         |
-| 画布  | `worker_agentloop`        | worker 画布主表                  |
+| 画布  | `agentloop_graphs`        | worker 画布主表                  |
 | 画布  | `agentloop_nodes`         | 画布节点                         |
 | 画布  | `agentloop_edges`         | 画布连线                         |
 | 画布  | `agentloop_runs`          | 画布运行                         |
 | 画布  | `agentloop_node_runs`     | 节点运行（外键级联删除）                 |
 | 团队  | `teams`                   | 团队                           |
 | 团队  | `team_members`            | 团队成员                         |
-| 团队  | `team_runs`               | 团队任务运行                       |
-| 团队  | `team_run_items`          | 团队任务条目                       |
 | 元数据 | `schema_meta`             | schema 版本元数据                 |
 
 ### 5.2 设计要点
@@ -928,7 +924,7 @@
 | Skill     | `ai.skill.maxNameLen` / `maxDescLen`                                    | 64 / 1024        | 解析护栏                         |
 | 评审        | `reviewer.timeoutMs` / `reviewer.maxLoopRounds`                         | 120000 / 8       | 评审员 loop 配置                  |
 |           | `review.async`                                                          | false            | 评审异步剥离开关                     |
-| 调试        | `ai.debug.log` / `ai.log.sampling`                                      | false / false    | 调试落盘 / 采样                    |
+| 调试        | `ai.debug.log`                                                              | false          | 调试落盘                         |
 | Worker 默认 | `ai.worker.defaults`                                                    | JSON             | 记忆 + 工具 / 技能 / MCP 开关        |
 
 ### 6.2 配置分层与自愈
@@ -1039,6 +1035,8 @@
 
 * 自研 `md()` Markdown 渲染（esc 后解析 + URL 白名单）；
 
+* ` ```mermaid ` 代码块优先交 `static/vendor/mermaid.min.js`（mermaid 11 flowchart-v2 = dagre 布局）渲染，仅在页面出现该类代码块时懒加载；加载失败回落 `app.js` 手写的零依赖 SVG。这是前端唯一一处非自研代码；
+
 * 全部经 `go:embed` 编译进二进制。
 
 ### 8.2 核心交互功能
@@ -1117,6 +1115,7 @@
 | `run_model_retry.sh`         | 模型重试                    |
 | `run_quick_model.sh`         | 快速模型                    |
 | `run_image_preview.sh`       | 图片预览                    |
+| `run_mermaid_preview.sh`     | mermaid 图：vendor dagre 布局 + 深色预览配色（md 预览与气泡双轨） |
 | `run_task_debug_modal.sh`    | 任务调试弹窗                  |
 | `run_verify_trace.sh`        | 轨迹验证                    |
 | `run_shot_caret.sh`          | 光标截图                    |

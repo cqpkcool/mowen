@@ -150,16 +150,16 @@
    * 后端已经在 GET 时把 snake_case 列转 camelCase，本表按"前端的 camelCase 名"也注明 SQLite 列名。
    */
   var CFG_KEY_HINTS_GLOBAL_MODEL = {
-    // 全局默认模型（global_default_model 表，row id='global'）
-    'gProvider':           'global_default_model.provider',
-    'gModel':              'global_default_model.model',
-    'gBaseUrl':            'global_default_model.base_url',
-    'gApiKey':             'global_default_model.api_key',
-    'gReasoning':          'global_default_model.reasoning_effort',
-    'gTemp':               'global_default_model.temperature',
-    'gMaxTokens':          'global_default_model.max_tokens',
-    'gThinking':           'global_default_model.thinking',
-    'gVision':             'global_default_model.image_url_enabled',
+    // 全局默认模型（model_defaults 表，row id='global'）
+    'gProvider':           'model_defaults.provider',
+    'gModel':              'model_defaults.model',
+    'gBaseUrl':            'model_defaults.base_url',
+    'gApiKey':             'model_defaults.api_key',
+    'gReasoning':          'model_defaults.reasoning_effort',
+    'gTemp':               'model_defaults.temperature',
+    'gMaxTokens':          'model_defaults.max_tokens',
+    'gThinking':           'model_defaults.thinking',
+    'gVision':             'model_defaults.image_url_enabled',
     // 流式输出启用 → localStorage（不是 DB 列）
     'gGlobalStream':       'localStorage[LS_GLOBAL_STREAM] (流式输出启停偏好)',
     // 预设选择按钮：跳到 model_configs 表，不直接写字段
@@ -180,24 +180,24 @@
     'fPrompt':             'workers.system_prompt (TEXT 列)',
     'fWorkingDir':         'workers.working_dir (TEXT 列)',
     // 默认工作模式（mode-pick 组，无 input id，整组共用）→ workers.mode
-    // ── 模型配置面板（workers.model_config JSON 列；每个 worker 独立全量副本，不再继承全局） ──
-    'fProvider':           'workers.model_config.provider（独立副本，创建时由默认配置填充）',
-    'fModel':              'workers.model_config.model',
-    'fBaseUrl':            'workers.model_config.baseUrl',
-    'fApiKey':             'workers.model_config.apiKey',
-    'fTemp':               'workers.model_config.temperature',
-    'fMaxTokens':          'workers.model_config.maxTokens',
-    'fThinking':           'workers.model_config.thinking',
-    'fVision':             'workers.model_config.imageUrlEnabled',
-    'fReasoning':          'workers.model_config.reasoningEffort',
+    // ── 模型配置面板（workers.model_config_json JSON 列；每个 worker 独立全量副本，不再继承全局） ──
+    'fProvider':           'workers.model_config_json.provider（独立副本，创建时由默认配置填充）',
+    'fModel':              'workers.model_config_json.model',
+    'fBaseUrl':            'workers.model_config_json.baseUrl',
+    'fApiKey':             'workers.model_config_json.apiKey',
+    'fTemp':               'workers.model_config_json.temperature',
+    'fMaxTokens':          'workers.model_config_json.maxTokens',
+    'fThinking':           'workers.model_config_json.thinking',
+    'fVision':             'workers.model_config_json.imageUrlEnabled',
+    'fReasoning':          'workers.model_config_json.reasoningEffort',
     'fWorkerStream':       'localStorage[LS_WORKER_STREAM] (单 worker 流式启停偏好)',
     // ── 用户信息（原"记忆与人设 → 记忆"子面板的两个未绑定字段已删除）──
     'fUserMemory':         'workers.user_memory (TEXT 列)',
     'fClientConfig':       'workers.client_config (TEXT 列，纯文本客户配置)',
     // ── 能力面板（workers.config JSON 列 — tools / skills / mcp 子键） ──
-    'cap_tools_enabled':   'workers.config.tools.enabled (BOOLEAN)',
-    'cap_skills_enabled':  'workers.config.skills.enabled (BOOLEAN)',
-    'cap_mcp_enabled':     'workers.config.mcp.enabled (BOOLEAN)'
+    'cap_tools_enabled':   'workers.config_json.tools.enabled (BOOLEAN)',
+    'cap_skills_enabled':  'workers.config_json.skills.enabled (BOOLEAN)',
+    'cap_mcp_enabled':     'workers.config_json.mcp.enabled (BOOLEAN)'
   };
 
   var CFG_KEY_HINTS_MODEL_TABLE = {
@@ -220,20 +220,16 @@
   // 古董兼容：#modalModel（早期全局默认模型小弹窗，已被 #modalBasicInfo 模型 tab 替代但保留入口）
   var CFG_KEY_HINTS_MODAL_MODEL = {
     'fPreset':             'model_configs.id (引用预设)',
-    'fProvider':           'global_default_model.provider',
-    'fModel':              'global_default_model.model',
-    'fBaseUrl':            'global_default_model.base_url',
-    'fApiKey':             'global_default_model.api_key',
-    'fTemp':               'global_default_model.temperature',
-    'fMaxTokens':          'global_default_model.max_tokens',
-    'fThinking':           'global_default_model.thinking',
+    'fProvider':           'model_defaults.provider',
+    'fModel':              'model_defaults.model',
+    'fBaseUrl':            'model_defaults.base_url',
+    'fApiKey':             'model_defaults.api_key',
+    'fTemp':               'model_defaults.temperature',
+    'fMaxTokens':          'model_defaults.max_tokens',
+    'fThinking':           'model_defaults.thinking',
     'fGlobalStream':       'localStorage[LS_GLOBAL_STREAM] (流式输出启停偏好)',
-    'mReasoning':          'global_default_model.reasoning_effort'
+    'mReasoning':          'model_defaults.reasoning_effort'
   };
-
-
-  // 附件文件 chip 用的图标（与文件管理器 SVG_FILE 同源，但置于模块顶层供 composer 复用）
-  var ATT_FILE_ICON = '<svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13 5H8l-1-2H3a1 1 0 00-1 1v9a1 1 0 001 1h10a1 1 0 001-1V6a1 1 0 00-1-1z"/></svg>';
 
   /** 判断文件是否应作为「文本」读取并注入模型（文本 mime 或常见源码/文档扩展名）。 */
   function isTextFile(f) {
@@ -512,7 +508,7 @@
         };
         // 重发语义：先删除该消息此前提交的任务及关联消息，再提交新文本。
         // 接口同任务列表 pdel-btn（DELETE pending-tasks/:taskId）/ tdel-btn（DELETE session-tasks/:taskId，
-        // 后端级联删 messages + chat_log + agentloop 运行记录）；排队删除失败（任务已不在队列）直接忽略。
+        // 后端级联删 messages + chat_events + agentloop 运行记录）；排队删除失败（任务已不在队列）直接忽略。
         // 删完先重载历史清掉旧气泡，再提交，避免新旧气泡并存。
         var oldTaskId = targetWrap.getAttribute('data-task-id') || '';
         if (oldTaskId && S.worker) {
@@ -2247,7 +2243,7 @@
     //   · _module==='studios'  → 工作室视图（用户点了工作室 tab、尚未选具体 studio；
     //       即便此时仍有 worker 被选中也要让工作室列表/dock 可见，否则点了 tab 像没反应）
     //   · S.worker 有值        → 员工视图
-    //   · 都没有               → 都不显（dashboard：仅左员工栏 + statusbar）
+    //   · 都没有               → 都不显（dashboard：仅左员工栏）
     var wb = document.querySelector('.workbench');
     if (wb) {
       // 合并后只有「员工」模块；has-review-team 由 S.currentStudio 是否绑定决定
@@ -2282,7 +2278,6 @@
         av.style.background = '#4E5254';
       }
     }
-    renderModelBadge();
     // 上下文用量：worker / 会话切换时刷新实时进度条
     if (S.worker) loadCtxUsage();
   }
@@ -2677,12 +2672,6 @@
   }
 
   /**
-   * 续连：以「无消息 + sessionId」请求 /chat/stream。
-   * - 服务端返回非 SSE（无运行中任务）→ 保持已渲染的 history，回到空闲态。
-   * - 服务端返回 SSE（任务进行中）→ 进入 busy 态，先清空聊天体，再按总线缓冲重建当前这一轮，
-   *   既不重复渲染已落库的 history，也绝不会错流到别的 (worker,session)。
-   */
-  /**
    * 续连（页面加载 / 切换会话后调用）：打开前端「消费线程」订阅出站总线。
    * 无运行中任务则保持空闲；有运行中任务则进入 busy 态并从缓冲重建当前这一轮。
    */
@@ -2815,6 +2804,19 @@
     ChatScroll.scroll(true);  // 历史加载强制到底
     // 恢复本地提交消息（若 history 来自 DB 但新消息尚未落库，会出现短暂缺失）
     maybeRestorePendingSubmit();
+    // 聊天区刚被整块重建：上一条 live 助手消息（连同挂在它里面的实时轨迹）已脱离文档。
+    // 若此时仍有 run 在飞，必须显式作废，否则两处连锁哑故障：
+    //   ① S.live 仍指向孤儿节点 —— 后续 delta 全写进看不见的地方，流式输出整段消失；
+    //   ② Trace 因 liveReady() 为假改走 pending 缓冲，而下一次 round 帧的 finish() 会把
+    //      这批缓冲按「上一轮已结束」清空 —— 本轮轨迹永久丢失，只有刷新才恢复
+    //      （刷新走 traceRows→buildFromRows 只读重建，与 live 挂载无关）。
+    // invalidateLive 与 finish 的区别就是**保留**缓冲；缓冲非空时立即重挂，让轨迹当场回来。
+    if (S.busy && window.Trace && Trace.invalidateLive) {
+      Trace.invalidateLive();
+      S.live = null;
+      S._liveMountLost = true;
+      if (Trace.hasPending && Trace.hasPending()) openRoundMessage();
+    }
   }
   // e2e 测试 seam：verify_trace.js 用它在真实浏览器里断言「刷新按轮渲染」与实时对齐。
   // 仅暴露只读的 renderHistory 引用，无副作用；非临时钩子，保留以保证该回归可测。
@@ -2844,10 +2846,15 @@
         return;
       }
     }
-    // 未找到 — 用暂存数据重新渲染（仅恢复一次，之后 _pendingSubmit 置空防重复）
+    // 未找到 — 用暂存数据重新渲染。锚点保留：服务端落库这条之前，重建后仍能补回；
+    // 落库后上面那段 `.tmsg.user` 扫描命中即自动作废，所以一轮重建只会长出一个气泡。
     var ps = S._pendingSubmit;
     S._pendingSubmit = null;
-    renderUserMessageLocal(ps);
+    // 必须走 renderUserBubble：它把 role 写死成 'user'。暂存对象本身不带 role，直接喂给
+    // renderUserMessageLocal → renderMessage 会命中 `m.role || 'assistant'` 默认值，
+    // 于是「我刚发的那句话」被画成助手气泡（且因为回写的暂存不带 role，每重建一次就多一条）。
+    // isLocal=true 保留暂存锚点：服务端还没落库这条消息时，后续任意次重建都能补回来。
+    renderUserBubble(ps, true);
   }
 
   function renderMessage(m) {
@@ -2884,9 +2891,9 @@
     }
     wrap.appendChild(who);
     // 历史回看：本轮执行轨迹渲染为只读折叠块，置于回复内容之前，与运行期实时轨迹同构。
-    // 优先用 chat_log 持久化轨迹行（traceRows：含节点名 name / 执行 guid / 状态 / 输出 parentId 关联）；
+    // 优先用 chat_events 持久化轨迹行（traceRows：含节点名 name / 执行 guid / 状态 / 输出 parentId 关联）；
     // 回退到旧 messages.trace JSON（历史数据兼容）。二者结构不同，但都重建为「节点行 + 节点下挂输出」。
-    var traceHasReasoning = false; // 轨迹行（chat_log）是否已承载本轮推理（避免正文重复渲染）
+    var traceHasReasoning = false; // 轨迹行（chat_events）是否已承载本轮推理（避免正文重复渲染）
     if (role === 'assistant' && window.Trace) {
       var tb = null;
       if (m.traceRows && window.Trace.buildFromRows) {
@@ -2908,7 +2915,7 @@
     // 实时渲染中每一轮也会在其气泡里显示本轮回复，刷新只是把同样的「气泡 + 节点下产出」重建出来，
     // 不重复进气泡的仅是工具占位 / 工具卡片（已在节点下），而非本轮的对话回复本身。
     var body0 = normalizeContent(m.content) || ((m.tool_calls && m.tool_calls.length && !hasTrace) ? '（请求调用工具）' : '');
-    // 推理过程：折叠行显示（默认纯文本，点击展开）。若本轮执行轨迹行已带 reasoning（chat_log 持久化，
+    // 推理过程：折叠行显示（默认纯文本，点击展开）。若本轮执行轨迹行已带 reasoning（chat_events 持久化，
     // 已挂在「模型思考」节点名下），则不再于正文重复渲染一行 —— 推理只出现在节点里。
     if (m.reasoning_content && !traceHasReasoning) {
       var rtext = m.reasoning_content;
@@ -3232,6 +3239,142 @@
     return 'AI';
   }
 
+  // ---- Mermaid：优先用 vendor/mermaid.min.js（真 dagre 分层 + Brandes-Köpf 坐标），
+  // 失败回落到下面的内置手写布局。
+  //
+  // 为什么要两条轨：md() 是同步返回 HTML 字符串的，而 mermaid.render 是异步的，所以
+  // 先就地塞入手写 SVG 占位（保证「图一定在、且立刻可见」），再由 MutationObserver 把
+  // .md-mermaid[data-mm] 异步替换成 mermaid 的产物。这样 3.5MB 的库只在页面真的出现
+  // mermaid 代码块时才注入、且只注入一次；离线/加载失败/图语法超纲时占位图仍在，
+  // 不会塌成空白。流式渲染每来一帧就重建一次 DOM，所以升级排程带一个静默期（MM_QUIET_MS），
+  // 并跳过已被下一帧顶替掉的节点：一段流中的 mermaid 只按最终源码排版一次。
+  // id 用单调递增序号而不是数组下标：MM_BY_ID 会淘汰最旧的条目，下标一旦平移，
+  // DOM 里残留的 data-mm 就会指向别的图（把 A 图画在 B 块上）。
+  var MM_IDX = Object.create(null), MM_BY_ID = Object.create(null), MM_SVG = Object.create(null);
+  var MM_FAIL = Object.create(null), MM_WAIT = Object.create(null);
+  var MM_NEXT = 0, MM_OLDEST = 1, MM_SEQ = 0, MM_LIB = null, MM_DEAD = false;
+  var MM_TIMER = null;
+  var MM_QUIET_MS = 400, MM_MAX_SRC = 400;
+
+  // 三个映射都以模型输出的源码字符串为键，必须用无原型对象：否则源码恰好是
+  // 'toString' / 'constructor' 时会命中原型上的函数，下游 +idx 变 NaN，图就悄悄不升级。
+  function mmRemember(src) {
+    var id = MM_IDX[src];
+    if (id !== undefined) return id;
+    id = ++MM_NEXT;
+    MM_IDX[src] = id; MM_BY_ID[id] = src;
+    if (MM_NEXT - MM_OLDEST >= MM_MAX_SRC) mmForget();
+    return id;
+  }
+
+  // 流式渲染每来一帧都会登记一条「更长一截」的新源码，几百 token 就是几百条字符串。
+  // 不封顶的话一个会话翻几页长回答就能攒下几十 MB 的死源码，所以只保留最新一半。
+  function mmForget() {
+    var cut = MM_NEXT - (MM_MAX_SRC >> 1);
+    for (var id = MM_OLDEST; id < cut; id++) {
+      var s = MM_BY_ID[id];
+      if (s === undefined) continue;
+      delete MM_BY_ID[id]; delete MM_IDX[s]; delete MM_SVG[s]; delete MM_FAIL[s]; delete MM_WAIT[id];
+    }
+    MM_OLDEST = cut;
+  }
+
+  function mmLoadLib() {
+    if (MM_LIB) return MM_LIB;
+    MM_LIB = new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = 'vendor/mermaid.min.js?v=20260921v1';
+      s.onload = function () {
+        try {
+          // securityLevel 用默认的 strict：气泡里的 mermaid 源码来自模型输出，
+          // loose 会让 htmlLabels 走 innerHTML，等于给提示注入开了一条 XSS 通道。
+          window.mermaid.initialize({
+            startOnLoad: false,
+            theme: 'base',
+            flowchart: { nodeSpacing: 50, rankSpacing: 50, padding: 8, useMaxWidth: true },
+            themeVariables: { fontFamily: 'inherit' }
+          });
+          resolve();
+        } catch (e) { reject(e); }
+      };
+      s.onerror = function () { reject(new Error('mermaid.min.js 加载失败')); };
+      document.head.appendChild(s);
+    });
+    MM_LIB.catch(function () { MM_DEAD = true; });
+    return MM_LIB;
+  }
+
+  function mmApply(el, src, svg) {
+    MM_SVG[src] = svg;
+    if (!el.isConnected) return; // 流式重建后原节点已脱离文档，只留缓存
+    el.innerHTML = svg;
+    el.setAttribute('data-mm-done', '1');
+  }
+
+  function mmRender(el, src) {
+    mmLoadLib().then(function () {
+      if (MM_SVG[src]) { mmApply(el, src, MM_SVG[src]); return; }
+      var id = 'mm-svg-' + (++MM_SEQ);
+      return window.mermaid.render(id, src).then(function (r) { mmApply(el, src, r.svg); });
+    }).catch(function (e) {
+      MM_FAIL[src] = true; // 单张图失败只标记这张，保留它的占位布局
+      if (window.console) console.warn('mermaid 渲染失败，保留内置布局：', (e && e.message) || e);
+    });
+  }
+
+  // 每来一帧就重新排程，等源码「安静」MM_QUIET_MS 再渲染：dagre 一次几十毫秒，
+  // 若按帧渲染，一段流式 mermaid 会把中间那几十上百个半成品全排一遍版。
+  function mmSchedule() {
+    if (MM_TIMER) clearTimeout(MM_TIMER);
+    MM_TIMER = setTimeout(mmFlush, MM_QUIET_MS);
+  }
+
+  function mmFlush() {
+    MM_TIMER = null;
+    var wait = MM_WAIT;
+    MM_WAIT = Object.create(null);
+    Object.keys(wait).forEach(function (id) {
+      var el = wait[id];
+      // 节点已被更新的流式帧换掉 → 这张半成品不必再渲染（省掉大部分开销）。
+      // 真留在屏上的（历史消息、已完成的回答）照常升级。
+      if (!el.isConnected) return;
+      var src = MM_BY_ID[id];
+      if (src === undefined || MM_FAIL[src]) return;
+      if (MM_SVG[src]) { mmApply(el, src, MM_SVG[src]); return; }
+      mmRender(el, src);
+    });
+  }
+
+  function mmOne(el) {
+    var id = +el.getAttribute('data-mm');
+    var src = MM_BY_ID[id];
+    if (src === undefined || MM_FAIL[src]) return;
+    if (MM_SVG[src]) { mmApply(el, src, MM_SVG[src]); return; }
+    MM_WAIT[id] = el;
+    mmSchedule();
+  }
+
+  function mmUpgrade(root) {
+    if (MM_DEAD || !root || !root.querySelectorAll) return;
+    var list = root.querySelectorAll('.md-mermaid[data-mm]:not([data-mm-done])');
+    for (var k = 0; k < list.length; k++) mmOne(list[k]);
+  }
+
+  function mmObserve() {
+    if (!window.MutationObserver || !document.body) return;
+    new MutationObserver(function (muts) {
+      for (var a = 0; a < muts.length; a++) {
+        var nodes = muts[a].addedNodes;
+        for (var b = 0; b < nodes.length; b++) {
+          var n = nodes[b];
+          if (!n || n.nodeType !== 1) continue;
+          if (n.matches && n.matches('.md-mermaid[data-mm]:not([data-mm-done])')) mmOne(n);
+          mmUpgrade(n);
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+
   /** Markdown 渲染：先整体转义 HTML 再解析，天然防 XSS。
    *  块级：标题 #~######、分隔线、引用 >、无序/有序列表、表格、围栏代码块、段落(单换行转 <br>)。
    *  行内：行内代码、粗体 **、斜体 *、删除线 ~~、链接 [t](u)、图片 ![a](u)。 */
@@ -3256,8 +3399,10 @@
 
     function codeBlockHtml(b) {
       if ((b.lang || '').toLowerCase() === 'mermaid') {
-        var svg = renderMermaidFlowchart(b.body);
-        if (svg) return '<div class="md-mermaid">' + svg + '</div>';
+        var src = b.body;
+        // 已渲染过（流式重建同一段源码）→ 直接出终态，observer 不再插手
+        if (MM_SVG[src]) return '<div class="md-mermaid" data-mm="' + mmRemember(src) + '" data-mm-done="1">' + MM_SVG[src] + '</div>';
+        return '<div class="md-mermaid" data-mm="' + mmRemember(src) + '">' + (renderMermaidFlowchart(src) || '') + '</div>';
       }
       return '<pre class="md-pre"' + (b.lang ? ' data-lang="' + esc(b.lang) + '"' : '') + '><code>' + esc(b.body) + '</code></pre>';
     }
@@ -3535,7 +3680,7 @@
       // 边标签白底（label 白底 pill），字体系统 sans。
       var mmFont = "-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif";
       s += '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + maxX + ' ' + maxY + '" width="100%" style="max-width:900px;height:auto;display:block;font-family:' + mmFont + ';">';
-      s += '<defs><marker id="' + uid + 'ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a7f6d"></path></marker></defs>';
+      s += '<defs><marker id="' + uid + 'ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mm-arrow" d="M0,0 L10,5 L0,10 z" fill="#8a7f6d"></path></marker></defs>';
       var escT = function (t) { return esc(t); };
       // 边（平滑贝塞尔：TD 纵向 S 形，LR 横向 S 形；回边同样适用）。
       // 逆流边（TD 往上 / LR 往左）走绕行通道，禁止直线横穿节点盒：
@@ -3570,12 +3715,12 @@
           d = 'M' + ax + ',' + ay + ' C' + cc1x + ',' + ccy1 + ' ' + cc2x + ',' + ccy2 + ' ' + bx + ',' + by;
           lx = (ax + 3 * cc1x + 3 * cc2x + bx) / 8; ly = (ay + 3 * ccy1 + 3 * ccy2 + by) / 8;
         }
-        s += '<path d="' + d + '" fill="none" stroke="#8a7f6d" stroke-width="1"' + (ed.dotted ? ' stroke-dasharray="5,4"' : '') + ' marker-end="url(#' + uid + 'ar)"></path>';
+        s += '<path class="mm-edge" d="' + d + '" fill="none" stroke="#8a7f6d" stroke-width="1"' + (ed.dotted ? ' stroke-dasharray="5,4"' : '') + ' marker-end="url(#' + uid + 'ar)"></path>';
         if (ed.label) {
-          // 边标签白底（官方 edgeLabel 白底半透明），无描边
+          // 边标签底衬（官方 edgeLabel 白底半透明）；深色预览里由 CSS 换成深底 + 细描边
           var lw = mmTextW(ed.label) + 18;
-          s += '<g><rect x="' + (lx - lw / 2) + '" y="' + (ly - 11) + '" width="' + lw + '" height="22" fill="#ffffff" opacity="0.92"></rect>';
-          s += '<text x="' + lx + '" y="' + (ly + 4.5) + '" text-anchor="middle" font-size="13" fill="#42392e">' + escT(ed.label) + '</text></g>';
+          s += '<g><rect class="mm-elabel-bg" x="' + (lx - lw / 2) + '" y="' + (ly - 11) + '" width="' + lw + '" height="22" fill="#ffffff" opacity="0.92"></rect>';
+          s += '<text class="mm-label" x="' + lx + '" y="' + (ly + 4.5) + '" text-anchor="middle" font-size="13" fill="#42392e">' + escT(ed.label) + '</text></g>';
         }
       });
       // 节点
@@ -3586,19 +3731,19 @@
         var dyOff = n.shape === 'cylinder' ? 5 : 0;
         n._lines.forEach(function (ln, li) {
           var ty = p.y - ((n._lines.length - 1) * 22) / 2 + li * 22 + 5.5 + dyOff;
-          inner += '<text x="' + p.x + '" y="' + ty + '" text-anchor="middle" font-size="15" fill="' + ink + '">' + escT(ln) + '</text>';
+          inner += '<text class="mm-label" x="' + p.x + '" y="' + ty + '" text-anchor="middle" font-size="15" fill="' + ink + '">' + escT(ln) + '</text>';
         });
         if (n.shape === 'diamond') {
-          s += '<polygon points="' + p.x + ',' + (p.y - hh) + ' ' + (p.x + hw) + ',' + p.y + ' ' + p.x + ',' + (p.y + hh) + ' ' + (p.x - hw) + ',' + p.y + '" fill="' + box + '" stroke="' + line + '" stroke-width="1"></polygon>' + inner;
+          s += '<polygon class="mm-box" points="' + p.x + ',' + (p.y - hh) + ' ' + (p.x + hw) + ',' + p.y + ' ' + p.x + ',' + (p.y + hh) + ' ' + (p.x - hw) + ',' + p.y + '" fill="' + box + '" stroke="' + line + '" stroke-width="1"></polygon>' + inner;
         } else if (n.shape === 'cylinder') {
           // 数据库圆柱：顶椭圆 + 柱体 + 底弧
           var ry = Math.min(11, hh * 0.28);
-          s += '<path d="M' + (p.x - hw) + ',' + (p.y - hh + ry) + ' L' + (p.x - hw) + ',' + (p.y + hh - ry) + ' A' + hw + ',' + ry + ' 0 0 0 ' + (p.x + hw) + ',' + (p.y + hh - ry) + ' L' + (p.x + hw) + ',' + (p.y - hh + ry) + '" fill="' + box + '" stroke="' + line + '" stroke-width="1"></path>';
-          s += '<ellipse cx="' + p.x + '" cy="' + (p.y - hh + ry) + '" rx="' + hw + '" ry="' + ry + '" fill="' + box + '" stroke="' + line + '" stroke-width="1"></ellipse>' + inner;
+          s += '<path class="mm-box" d="M' + (p.x - hw) + ',' + (p.y - hh + ry) + ' L' + (p.x - hw) + ',' + (p.y + hh - ry) + ' A' + hw + ',' + ry + ' 0 0 0 ' + (p.x + hw) + ',' + (p.y + hh - ry) + ' L' + (p.x + hw) + ',' + (p.y - hh + ry) + '" fill="' + box + '" stroke="' + line + '" stroke-width="1"></path>';
+          s += '<ellipse class="mm-box" cx="' + p.x + '" cy="' + (p.y - hh + ry) + '" rx="' + hw + '" ry="' + ry + '" fill="' + box + '" stroke="' + line + '" stroke-width="1"></ellipse>' + inner;
         } else if (n.shape === 'stadium') {
-          s += '<rect x="' + (p.x - hw) + '" y="' + (p.y - hh) + '" width="' + n._w + '" height="' + n._h + '" rx="' + hh + '" fill="' + box + '" stroke="' + line + '" stroke-width="1"></rect>' + inner;
+          s += '<rect class="mm-box" x="' + (p.x - hw) + '" y="' + (p.y - hh) + '" width="' + n._w + '" height="' + n._h + '" rx="' + hh + '" fill="' + box + '" stroke="' + line + '" stroke-width="1"></rect>' + inner;
         } else {
-          s += '<rect x="' + (p.x - hw) + '" y="' + (p.y - hh) + '" width="' + n._w + '" height="' + n._h + '" rx="2" fill="' + box + '" stroke="' + line + '" stroke-width="1"></rect>' + inner;
+          s += '<rect class="mm-box" x="' + (p.x - hw) + '" y="' + (p.y - hh) + '" width="' + n._w + '" height="' + n._h + '" rx="2" fill="' + box + '" stroke="' + line + '" stroke-width="1"></rect>' + inner;
         }
       });
       s += '</svg>';
@@ -3858,8 +4003,6 @@
 
   // ============================================================ 发送 / 流式
 
-  /** 发送当前输入框内容：渲染用户气泡后，按偏好走同步或流式提交。busy 时仍可发送——服务端按 (worker,session) FIFO 排队。 */
-  /** 本地立即渲染用户提交信息（正常流程：点击发送即显示，无去重，不由服务端决定时机）。 */
   /**
    * 当前聊天是否空闲（无任务在跑）。
    * 判定以「服务端真相」为准：chatStatus 由 setChatEnabled 依据 S.busy 派生（空闲 / 生成中… / 审核中…），
@@ -3875,6 +4018,7 @@
     return !S.busy;
   }
 
+  /** 本地立即渲染用户提交信息（正常流程：点击发送即显示，无去重，不由服务端决定时机）。 */
   function renderUserMessageLocal(m) {
     if (!m || (!m.content && !(m.images && m.images.length) && !(m.attachments && m.attachments.length))) return; // 不渲染空气泡
     var wrap = renderMessage(m);
@@ -4501,6 +4645,7 @@
     // 轨迹节点已就位（缓冲的 node_run 已 flush）：把缓冲的工具帧落位到「执行工具」节点名下
     flushPendingToolFrames();
     ChatScroll.scroll();  // 智能滚动：用户上翻时不强制跟手
+    S._liveMountLost = false;  // 挂载点已复位：node_run 帧不必再补一次重挂（见 renderHistory 收尾）
     return { wrap: wrap, bubble: bubble, reasoning: reasoningWrap, rtext: rtext, rlabel: rlabel, text: '', tools: {}, _garbageCleared: false };
   }
 
@@ -4713,7 +4858,16 @@
     if (ev === 'tool_end') { toolEnd(data); return; }
     // 执行轨迹（Reflection Graph Trace）：节点进入/结束 + 条件分支命中。
     // 逐轮明细 modal 不自动刷新，轨迹事件只驱动左侧执行轨迹。
-    if (ev === 'node_run') { if (window.Trace) Trace.onNodeRun(data); return; }
+    if (ev === 'node_run') {
+      if (window.Trace) {
+        // 挂载点曾被历史重建抹掉（S._liveMountLost）：本轮接下来可能只剩纯工具节点，既没有
+        // round 也没有 delta 帧，缓冲就永远没人 flush。node_run 是这条链上唯一还在来的帧，
+        // 由它补一次重挂。正常运行期首节点不触发此分支（那时标记为假），不会打乱按轮对齐。
+        if (S._liveMountLost && !S.live) openRoundMessage();
+        Trace.onNodeRun(data);
+      }
+      return;
+    }
     if (ev === 'edge_taken') { if (window.Trace) Trace.onEdgeTaken(data); return; }
     if (ev === 'round') { roundSep(data); return; }
     if (ev === 'error') { appendError(data.message || data.text || '对话出错'); return; }
@@ -5148,9 +5302,9 @@
     }
     // 与上一轮的执行轨迹解绑：DONE 帧被后端 hold 到任务最终才下发，round 事件到来时
     // Trace 仍指向旧 live wrap；若不 finish，后续 node_run 会错画进上一轮轨迹。
-    // 注意：引擎对入口节点的 node_run 先于本 round 帧下发，正常情况下 Trace 的「新一轮边界
-    // 检测」（入口节点名重出现）已先行 finish 解绑 —— 此处 finish 幂等（已解绑则保留缓冲），
-    // 仅作为 round 帧先到的兜底。
+    // 注意：引擎对入口节点的 node_run 先于本 round 帧下发，且该帧自带 round —— Trace 的
+    // 「新一轮边界检测」（帧的 round 超过当前块轮号）已先行 finish 解绑，此处 finish 幂等
+    // （已解绑则保留缓冲），仅作为 round 帧先到的兜底。
     if (window.Trace && window.Trace.finish) Trace.finish();
     S.live = null;
     openRoundMessage();
@@ -5178,7 +5332,7 @@
   //   2) 一条消息里连续出现两个「模型思考」（本轮 done 行 + 下一轮 running 行）；
   //   3) 呼吸动效落在「上一轮消息」的行上，最新消息的行反而不呼吸。
   // ROUND 帧每轮模型执行都会下发（loop_session.ModelStep 开头），是权威轮次边界：在此立即
-  // ensureLive()，每轮轨迹严格落进各自的消息，与刷新后的按轮渲染（assignTraceRounds）口径一致。
+  // ensureLive()，每轮轨迹严格落进各自的消息，与刷新后的按轮渲染（traceRounds）口径一致。
   function openRoundMessage() {
     if (!S.busy) return;  // 仅生成中的任务开新消息；DONE 后的迟到 round 帧不再造空消息
     // 非画布任务（全程无轨迹事件）不开：保持纯文本聊天的旧行为
@@ -5425,7 +5579,7 @@
           S.live = null;
           _historyReplaceAllowed = false;  // 清空后禁止历史帧覆盖，避免残留或错位
           clearChatBody();
-          // 清空会话后，若「逐轮追踪」modal 开着且绑定当前会话，立即重载（后端 round_trace 已一并删除）。
+          // 清空会话后，若「逐轮追踪」modal 开着且绑定当前会话，立即重载（后端 round_traces 已一并删除）。
           // 任务明细视角在清空后失效（任务与追踪已删），退回整会话视角。
           if (_rtSessionId() && S._rtSessionId === S.sessionId) {
             S._rtTaskId = '';
@@ -5739,7 +5893,6 @@
   }
 
   // ============================================================ 调用追踪
-
 
   // 排队消息已并入 sessionTaskList（会话任务列表），不再有独立 pending 列表。
   // 保留 loadPending 作为兼容别名，统一刷新 sessionTaskList（含去重缓存同步）。
@@ -6238,7 +6391,7 @@
   /**
    * 发送前：只删除本会话的「空壳任务」——非运行中 **且** 无任何产出（无 assistant 回复、无气泡）。
    *
-   * ⚠️ 历史缺陷：旧实现删除「所有非运行中任务」，而后端删除任务会级联删 messages + chat_log
+   * ⚠️ 历史缺陷：旧实现删除「所有非运行中任务」，而后端删除任务会级联删 messages + chat_events
    * （task_store.go::DeleteByID），等于每发一条新消息就把上一轮的会话上下文与聊天气泡清空。
    * 现在只清「空壳」（排队未执行 / 启动即失败、什么都没留下的任务），有真实产出的任务一律保留。
    * hasOutput 由后端下发（GET /session-tasks 与 SSE 任务列表，TaskStore.TaskIDsWithOutput）；
@@ -6311,7 +6464,7 @@
   }
 
   // 任务运行统计：点击任务行「📈」按钮，展开/收起该次运行的摘要与步骤轨迹。
-  // 数据由后端 /api/ai/workers/:wid/tasks/:tid/run-stats 聚合（agentloop_runs + agentloop_node_runs + chat_log）。
+  // 数据由后端 /api/ai/workers/:wid/tasks/:tid/run-stats 聚合（agentloop_runs + agentloop_node_runs + chat_events）。
   function toggleTaskStats(taskId, rowEl, btnEl) {
     if (!S.worker) { toast('\u8BF7\u5148\u9009\u62E9 worker', 'warn'); return; }
     var modal = $('#taskStatsModal');
@@ -6358,7 +6511,7 @@
     var traj = j.stepTrajectory || [];
     var msgs = j.messages || [];
     if (traj.length === 0 && msgs.length === 0) {
-      panel.appendChild(el('div', 'ts-empty', j.hasRun ? '\uFF08\u65E0\u8282\u70B9\u8FD0\u884C\u8BB0\u5F55\uFF09' : '\uFF08\u8BE5\u4EFB\u52A1\u672A\u8D70\u5F15\u64CD\u753B\u5E03\uFF0C\u4EE5 chat_log \u63A8\u5BFC\uFF09'));
+      panel.appendChild(el('div', 'ts-empty', j.hasRun ? '\uFF08\u65E0\u8282\u70B9\u8FD0\u884C\u8BB0\u5F55\uFF09' : '\uFF08\u8BE5\u4EFB\u52A1\u672A\u8D70\u5F15\u64CD\u753B\u5E03\uFF0C\u4EE5 chat_events \u63A8\u5BFC\uFF09'));
     }
     if (traj.length > 0) {
       var tbl = el('table', 'ts-traj');
@@ -6383,7 +6536,7 @@
       panel.appendChild(cap);
       panel.appendChild(tbl);
     } else if (msgs.length > 0) {
-      // 无 run：用 chat_log 时间线作为轨迹兜底
+      // 无 run：用 chat_events 时间线作为轨迹兜底
       var mtbl = el('table', 'ts-traj');
       var mhead = el('thead');
       mhead.innerHTML = '<tr><th>#</th><th>\u89D2\u8272</th><th>\u65F6\u95F4</th><th>\u9884\u89C8</th></tr>';
@@ -6398,7 +6551,7 @@
         mbody.appendChild(tr);
       });
       mtbl.appendChild(mbody);
-      var mcap = el('div', 'ts-cap', 'chat_log \u8BB0\u5F55\uff08' + msgs.length + ' \u6761\uff0C\u65E0\u5F15\u64CD\u753B\u5E03 run\uff09');
+      var mcap = el('div', 'ts-cap', 'chat_events \u8BB0\u5F55\uff08' + msgs.length + ' \u6761\uff0C\u65E0\u5F15\u64CD\u753B\u5E03 run\uff09');
       panel.appendChild(mcap);
       panel.appendChild(mtbl);
     }
@@ -6483,7 +6636,6 @@
     }
     return n;
   }
-
 
   // 拉取并渲染逐轮调用追踪（细粒度）：每轮提交消息[来源标注] + 模型返回 + 空转逐字对比。
   // taskId 非空时仅拉取该任务的逐轮追踪（一次任务对应一次 Run 的所有轮次）。
@@ -6717,13 +6869,6 @@
     return kv;
   }
 
-  // ========== 工具函数：创建 JSON 预览区 ==========
-  function makeJsonPre(obj) {
-    var pre = el('pre', 'rt-node-pre');
-    pre.textContent = JSON.stringify(obj, null, 2);
-    return pre;
-  }
-
   // ========== 工具函数：创建子折叠区 ==========
   function makeSubSection(title, contentBuilder) {
     var sec = el('div', 'rt-node-subsection');
@@ -6787,7 +6932,7 @@
       var duration = nr.endedAt && nr.startedAt ? (nr.endedAt - nr.startedAt) + 'ms' : '—';
       var roundInfo = nr.round ? '第 ' + nr.round + ' 轮' : '';
 
-      // 模型节点按顺序取对应的 round_trace
+      // 模型节点按顺序取对应的 round_traces
       var rt = {};
       if (nodeType === 'model' && modelRtIdx < rtList.length) {
         rt = rtList[modelRtIdx];
@@ -6801,7 +6946,7 @@
       var rtToolCalls = rtArray(rt.returnedToolCalls);
       var rtToolsExec = rtArray(rt.toolsExecuted);
 
-      // round_trace 缺失回退：agentloop 画布路径不写 round_trace（仅旧 DefaultAgent 写），
+      // round_traces 缺失回退：agentloop 画布路径不写 round_traces（仅旧 DefaultAgent 写），
       // 模型节点的 rt 恒为空。提交参数改从节点自带 request_json 取（ModelExecutor 在
       // 「请求已组装、尚未提交」时即时落库的真实请求体），返回详情从 response_json 取，
       // 保证「模型思考」节点始终能对照「本次提交了什么 ↔ 产出了什么」。
@@ -6820,8 +6965,8 @@
         if (modelReqJ.stream != null) effCfg.stream = modelReqJ.stream;
       }
       // request/response 里的 tools / toolCalls 是 OpenAI 线上格式（function 内嵌），摊平成渲染器期望的结构。
-      // 注意：round_trace 存的 submittedTools 与 request_json 存的 tools 是同一形状，都必须过归一化；
-      // 此前只有回退分支做映射，round_trace 非空时直接用原文导致全部渲染成 unknown。
+      // 注意：round_traces 存的 submittedTools 与 request_json 存的 tools 是同一形状，都必须过归一化；
+      // 此前只有回退分支做映射，round_traces 非空时直接用原文导致全部渲染成 unknown。
       var normTool = function (t) {
         if (typeof t === 'string') return { name: t, description: '', parameters: {} };
         var fn = (t && t.function) || {};
@@ -7024,10 +7169,7 @@
           body.appendChild(makeSection('节点配置（模型/温度/工具）', function (body) {
             var cfgWrap = el('div', 'rt-cfg');
             cfgKeys.sort().forEach(function (k) {
-              var row = el('div', 'rt-cfg-row');
-              row.appendChild(el('span', 'rt-cfg-key', k));
-              row.appendChild(el('span', 'rt-cfg-val', String(effCfg[k])));
-              cfgWrap.appendChild(row);
+              cfgWrap.appendChild(makeKV(k, effCfg[k]));
             });
             body.appendChild(cfgWrap);
           }));
@@ -7036,9 +7178,9 @@
         // ③ 可用工具
         if (effTools.length) {
           body.appendChild(makeSection('可用工具（' + effTools.length + ' 个）', function (body) {
-            var toolsWrap = el('div', 'rt-tools-list');
+            var toolsWrap = el('div', 'rt-tools');
             effTools.forEach(function (tool, i) {
-              var row = el('div', 'rt-tool-item');
+              var row = el('div', 'rt-tool');
               row.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
               row.appendChild(el('span', 'rt-tool-name', tool.name || 'unknown'));
               if (tool.description) {
@@ -7082,7 +7224,7 @@
                 }
               }));
             }
-            // 来自 chat_log 轨迹重建（内置 loop 无 round_trace 映射）：直接展示节点输出
+            // 来自 chat_events 轨迹重建（内置 loop 无 round_traces 映射）：直接展示节点输出
             if (!effContent && !effReasoning && nr.output) {
               body.appendChild(makeSubSection('模型产出（节点输出）', function (body) {
                 var pre = el('pre', 'rt-node-pre');
@@ -7115,10 +7257,10 @@
             // Token 用量
             if (effTokens.prompt || effTokens.completion || effTokens.total) {
               body.appendChild(makeSubSection('Token 用量', function (body) {
-                var tokRow = el('div', 'rt-tokens');
-                tokRow.appendChild(el('span', 'rt-token', 'Prompt: ' + (effTokens.prompt || 0)));
-                tokRow.appendChild(el('span', 'rt-token', 'Completion: ' + (effTokens.completion || 0)));
-                tokRow.appendChild(el('span', 'rt-token', 'Total: ' + (effTokens.total || 0)));
+                var tokRow = el('div', 'rt-cfg');
+                tokRow.appendChild(makeKV('Prompt', effTokens.prompt || 0));
+                tokRow.appendChild(makeKV('Completion', effTokens.completion || 0));
+                tokRow.appendChild(makeKV('Total', effTokens.total || 0));
                 body.appendChild(tokRow);
               }));
             }
@@ -7130,9 +7272,9 @@
           body.appendChild(makeSection('工具执行结果（' + rtToolsExec.length + ' 个）', function (body) {
             var execWrap = el('div', 'rt-tools-exec');
             rtToolsExec.forEach(function (toolName, i) {
-              var row = el('div', 'rt-exec-item');
-              row.appendChild(el('span', 'rt-exec-idx', '#' + (i + 1)));
-              row.appendChild(el('span', 'rt-exec-name', toolName));
+              var row = el('div', 'rt-tool-exec-item');
+              row.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
+              row.appendChild(el('span', 'rt-tool-name', toolName));
               execWrap.appendChild(row);
             });
             body.appendChild(execWrap);
@@ -7222,10 +7364,10 @@
                 if (nr.responseJson.tokens) {
                   var tok = nr.responseJson.tokens;
                   body.appendChild(el('div', 'rt-sub sub2', 'Token 用量'));
-                  var tokRow = el('div', 'rt-tokens');
-                  tokRow.appendChild(el('span', 'rt-token', 'Prompt: ' + (tok.prompt || 0)));
-                  tokRow.appendChild(el('span', 'rt-token', 'Completion: ' + (tok.completion || 0)));
-                  tokRow.appendChild(el('span', 'rt-token', 'Total: ' + (tok.total || 0)));
+                  var tokRow = el('div', 'rt-cfg');
+                  tokRow.appendChild(makeKV('Prompt', tok.prompt || 0));
+                  tokRow.appendChild(makeKV('Completion', tok.completion || 0));
+                  tokRow.appendChild(makeKV('Total', tok.total || 0));
                   body.appendChild(tokRow);
                 }
               }));
@@ -8128,104 +8270,6 @@
 
   // ============================================================ 模型设置
 
-  /**
-   * 刷新右上角模型徽章：显示「默认模型」配置里的 model 名（来自 GET /api/ai/config/model）。
-   * 有服务商地址（baseUrl）时徽章可点击，点击后实时探活获取该服务商的模型列表；
-   * 无地址时保持静态文本。不受当前 worker 局部 modelConfig 覆盖影响。
-   */
-  function renderModelBadge() {
-    var g = S.model || {};
-    var badge = $('#modelBadge');
-    if (!badge) return;
-    var name = g.model || g.provider || '未配置默认模型';
-    badge.textContent = name;
-    badge.title = '默认模型：' + (g.provider || '?') + ' / ' + (g.model || '?') + ' @ ' + (g.baseUrl || '（未设置地址）');
-    // 有服务商地址 → 可点击下拉（点击时实时探活获取模型列表）
-    var canProbe = !!(g.baseUrl);
-    badge.className = 'badge' + (g.baseUrl ? '' : ' bad') + (canProbe ? ' clickable' : '');
-  }
-
-  /** 从当前服务商 API 实时获取模型列表并渲染下拉。 */
-  function showModelDropdown() {
-    var dd = $('#modelDropdown');
-    if (!dd) return;
-    // 显示加载中
-    dd.innerHTML = '<div class="md-item md-loading">正在获取模型列表…</div>';
-    dd.style.display = '';
-    // 调用探活端点，获取当前服务商提供的模型
-    api('POST', '/api/ai/config/probe', {})
-      .then(function (resp) {
-        if (!resp.ok) throw new Error(resp.error || '服务商不可达');
-        renderProviderModels(resp.models || {}, resp.endpoint || '');
-      })
-      .catch(function (err) {
-        dd.innerHTML = '<div class="md-item md-error">获取失败：' + (err.message || '网络错误') + '</div>';
-      });
-  }
-
-  /**
-   * 解析服务商 /models 响应（OpenAI 兼容格式 {data:[{id:...},...]}），
-   * 渲染为下拉选项。高亮当前默认模型。
-   */
-  function renderProviderModels(modelsJson, endpoint) {
-    var dd = $('#modelDropdown');
-    if (!dd) return;
-    dd.innerHTML = '';
-    var currentModel = (S.model && S.model.model) || '';
-    // 解析 OpenAI 兼容格式
-    var data = modelsJson.data;
-    if (!Array.isArray(data) || data.length === 0) {
-      dd.innerHTML = '<div class="md-item md-empty">该服务商未返回可用模型</div>';
-      return;
-    }
-    // 按 id 排序
-    data.sort(function (a, b) { return (a.id || '').localeCompare(b.id || ''); });
-    data.forEach(function (m) {
-      var id = m.id || '(unnamed)';
-      var item = el('div', 'md-item' + (id === currentModel ? ' active' : ''), '');
-      item.dataset.modelId = id;
-      item.appendChild(el('span', 'md-name', id));
-      if (m.owned_by) item.appendChild(el('span', 'md-detail', m.owned_by));
-      item.addEventListener('click', function () { switchToModel(id); });
-      dd.appendChild(item);
-    });
-    // 底部显示来源
-    var footer = el('div', 'md-footer', '来自 ' + (endpoint || '当前服务商'));
-    dd.appendChild(footer);
-  }
-
-  /** 切换默认模型：将当前服务商配置的 model 字段更新为目标模型名。 */
-  function switchToModel(modelId) {
-    hideModelDropdown();
-    if (!S.model) return;
-    var payload = { model: modelId };
-    api('PUT', '/api/ai/config/model', payload)
-      .then(function () {
-        return loadModel();
-      })
-      .then(function () {
-        toast('已切换模型：' + modelId, 'ok');
-      })
-      .catch(function (e) {
-        toast('切换失败：' + e.message, 'err');
-      });
-  }
-
-  function hideModelDropdown() {
-    var dd = $('#modelDropdown');
-    if (dd) dd.style.display = 'none';
-  }
-
-  /** 点击徽章切换下拉显隐（仅在 clickable 状态下生效）。 */
-  function toggleModelDropdown(e) {
-    var badge = e.currentTarget;
-    if (!badge.classList.contains('clickable')) return;
-    e.stopPropagation();
-    var dd = $('#modelDropdown');
-    if (dd && dd.style.display !== 'none') { hideModelDropdown(); }
-    else { showModelDropdown(); }
-  }
-
   function loadModel() {
     return Promise.all([
       api('GET', '/api/ai/config/model'),
@@ -8235,7 +8279,6 @@
       S.model = r[0] || {};
       S.modelConfigs = r[1] || [];
       S.kinds = r[2] || [];
-      renderModelBadge();
       // 预设下拉从 model_configs 数据表取（不含自定义项）
       ['#gmPreset', '#gPreset'].forEach(function (selId) {
         var sel = document.getElementById(selId);
@@ -8286,7 +8329,7 @@
       fillModelModal();
       toast('模型配置读取失败：' + e.message, 'err');
     });
-    // 注入存储键小字（古董兼容入口 #modalModel，本身仍存 global_default_model）
+    // 注入存储键小字（古董兼容入口 #modalModel，本身仍存 model_defaults）
     applyCfgKeyHints(document.getElementById('modalModel'), CFG_KEY_HINTS_MODAL_MODEL);
   }
 
@@ -8660,14 +8703,6 @@
     // 顶部「全局配置」按钮已移除（worker 模型配置改为独立副本，入口在 worker 弹窗 / 快捷模型）
     var bm = $('#btnModel');
     if (bm) bm.addEventListener('click', openGlobalConfigModal);
-    // 模型徽章点击 → 切换下拉（仅在模型列表获取成功时 clickable；徽章已移除，保留兼容）
-    var mb = $('#modelBadge');
-    if (mb) mb.addEventListener('click', toggleModelDropdown);
-    // 点击页面其他区域关闭模型下拉
-    document.addEventListener('click', function (e) {
-      var sw = $('#modelSwitcher');
-      if (sw && !sw.contains(e.target)) hideModelDropdown();
-    });
     $('#btnSaveModel').addEventListener('click', saveModel);
     $('#btnProbe').addEventListener('click', probeModel);
     var btnProbeGlobal = $('#btnProbeGlobal');
@@ -9090,7 +9125,7 @@
        *   - model 行：写 provider + model + temperature（来自被选 model_configs 行）+ 当前 reasoningEffort
        *   - reasoning 行：只更新 reasoningEffort，不动 model 相关字段
        *
-       * 端点：始终写入当前 worker 自身（workers.model_config JSON 列）。
+       * 端点：始终写入当前 worker 自身（workers.model_config_json JSON 列）。
        * 每个 worker 拥有独立模型配置，与默认配置无继承关系。
        * 失败 toast，成功静默。
        */
@@ -10328,7 +10363,6 @@
       var checkLabel = el('label', 'ct-field-check');
       var cb = document.createElement('input');
       cb.type = 'checkbox';
-      cb.className = 'ct-field-checkbox';
       cb.setAttribute('data-key', key);
       cb.checked = !!val;
       checkLabel.appendChild(cb);
@@ -11084,7 +11118,7 @@
         });
       });
       $('#biFormErr').textContent = '';
-      // 注入存储键小字（全局默认模型对应 global_default_model 表 row id='global'）
+      // 注入存储键小字（全局默认模型对应 model_defaults 表 row id='global'）
       applyCfgKeyHints(document.getElementById('biConfigMain'), CFG_KEY_HINTS_GLOBAL_MODEL);
       show('#modalBasicInfo');
     }).catch(fail);
@@ -11535,21 +11569,6 @@
   }
 
   /** 比较两个能力开关状态是否一致（enabled + selected 集合；兼容旧 disabled 映射）。 */
-  function capEquals(a, b) {
-    if (!a || !b) return false;
-    if (!!a.enabled !== !!b.enabled) return false;
-    function selArr(x) {
-      if (Array.isArray(x.selected)) return x.selected.slice().sort();
-      var d = x && x.disabled;
-      if (Array.isArray(d)) return d.slice().sort();
-      if (d && typeof d === 'object') return Object.keys(d).filter(function (k) { return d[k]; }).sort();
-      return [];
-    }
-    var da = selArr(a), db = selArr(b);
-    if (da.length !== db.length) return false;
-    for (var i = 0; i < da.length; i++) if (da[i] !== db[i]) return false;
-    return true;
-  }
 
   /** 记忆文本覆盖判断：与全局默认一致则回落（返回空串继承全局），否则返回当前值。 */
   function overrideText(v, global) {
@@ -11661,7 +11680,6 @@
   // 所有请求走 /api/ai/workers/:workerId/... 端点。
   var API_WORKER = '/api/ai/workers';
   var _committeeWorkerId = null;     // 当前选中员工 id（用于拼接 /api/ai/workers/:workerId 端点）
-  var _committeeLastTaskId = '';     // 最近一次周期的任务 id（手动触发时回传）
 
   // ---------------------------------------------------------- 委员会面板
   // 无工作室化：委员会面板随「当前选中员工」常驻显示，没有独立的工作室视图。
@@ -11685,21 +11703,6 @@
     });
   }
 
-  // 把评审周期/跑次状态映射到 dock 已有 .mrole.* 配色（assistant=绿/user=蓝/queue=橙/tool=红），不另造样式
-  function cmCycleClass(s) {
-    switch (s) {
-      case 'approved': return 'assistant';
-      case 'reviewing': return 'user';
-      case 'revising': return 'queue';
-      case 'exhausted': return 'tool';
-      case 'errored': return 'tool';
-      case 'done': return 'assistant';
-      case 'failed': return 'tool';
-      case 'running': return 'user';
-      case 'pending': return 'queue';
-      default: return '';
-    }
-  }
   function cmVerdictClass(v) {
     if (v === 'pass') return 'assistant';
     if (v === 'fail' || v === 'revise_request') return 'tool';
@@ -12204,27 +12207,6 @@
     api('POST', API_WORKER + '/' + encodeURIComponent(_committeeWorkerId) + '/reviewers/' + encodeURIComponent(id) + '/toggle', { enabled: !enabled })
       .then(function () { cmLoadReviewers(); })
       .catch(fail);
-  }
-
-  function cmBatchToggleReviewers() {
-    if (!_committeeWorkerId) return;
-    api('GET', API_WORKER + '/' + encodeURIComponent(_committeeWorkerId) + '/reviewers').then(function (list) {
-      list = list || [];
-      if (list.length === 0) { toast('尚无评审员', 'warn'); return; }
-      var anyOff = list.some(function (r) { return !r.enabled; });
-      if (!confirm(anyOff ? ('将启用全部 ' + list.length + ' 名评审员？') : ('将停用全部 ' + list.length + ' 名评审员？'))) return;
-      var target = !anyOff;
-      var chain = Promise.resolve();
-      list.forEach(function (r) {
-        chain = chain.then(function () {
-          return api('POST', API_WORKER + '/' + encodeURIComponent(_committeeWorkerId) + '/reviewers/' + encodeURIComponent(r.id) + '/toggle', { enabled: target });
-        });
-      });
-      chain.then(function () {
-        toast('已' + (target ? '启用' : '停用') + '全部评审员', 'ok');
-        cmLoadReviewers();
-      }).catch(fail);
-    }).catch(fail);
   }
 
   // 评审员能力编辑态（独立变量，避免与员工表单 S_capEdit 的 ID/状态冲突）
@@ -12999,22 +12981,10 @@
     }, true);
   }
 
-  // ---------------------------------------------------------- 工作室管理弹窗（已移除）
-  // 无工作室化后不再有「新建/编辑/删除工作室」入口，评审员直接归属员工（需求第十一节）。
-
-  // loadStudios / renderStudios / workerNameById / _studioSidebarList / renderStudiosList /
-  //   studioItemEl / selectStudio 已全部移除：
-  // 合并后工作室列表侧栏 (#studioList) 删除 → 这些函数无触发点。
-  // 工作室数据仍可通过 API 获取（by-worker committee 端点），但前端不再维护独立列表。
-
-  // ------------------- 实现者换绑 picker（已移除） -------------------
-  // 原功能：单击 chat-head「实现者」chip → 弹出员工下拉 → PUT 换绑执行员工。
-  // 因 1:1 映射（一个 worker 只对应一个评审团），执行员工=当前选中员工，无需换绑。
-  // HTML 元素（stExecPickerChip / stExecPickerMenu）已从 index.html 删除。
-  // 以下函数全部移除：renderExecPicker / _toggleExecPicker / _closeExecPickerOutside /
-  //   _buildExecPickerMenu / _rebindExecutor / bindExecPickerTrigger。
-  //   loadStudios / renderStudios / workerNameById / _studioSidebarList /
-  //   renderStudiosList / studioItemEl / selectStudio。
+  // ---------------------------------------------------------- 工作室管理弹窗 / 实现者换绑 picker（已移除）
+  // 无工作室化后不再有「新建/编辑/删除工作室」入口，评审员直接归属员工（需求第十一节）；
+  // 侧栏 #studioList 与换绑 chip 的 HTML 一并删除 → 工作室数据仍可由 by-worker committee 端点取，
+  // 但前端不再维护独立列表，也不再换绑执行员工（1:1 映射：执行员工就是当前选中员工）。
 
   // ---------------------------------------------------------- 左侧模块（合并后仅「员工」）
   var _module = 'workers';
@@ -13057,14 +13027,15 @@
   }
 
   document.addEventListener('DOMContentLoaded', function () {
+    mmObserve(); // mermaid 占位图 → 异步换成 dagre 布局（见 mmLoadLib 注释）
     try {
       bind();
       bindCommittee();
       bindLeftResizer();
       bindRightResizer();
       // bindExecPickerTrigger 已移除（实现者换绑 picker 已删除）
-      // 执行轨迹「新一轮边界」回调（与后端 assignTraceRounds 同规则，由 Trace 在入口节点名
-      // 重出现时触发）：作废当前 live 消息，使新一轮推理/正文落进新气泡；
+      // 执行轨迹「新一轮边界」回调（判据是 node_run 帧自带的 round，与后端 traceRounds 同口径）：
+      // 作废当前 live 消息，使新一轮推理/正文落进新气泡；
       // 「第 N / M 轮」分隔由随后到达的 round 帧补发（roundSep）。
       if (window.Trace && window.Trace.setRoundBoundary) {
         window.Trace.setRoundBoundary(function () { S.live = null; });
@@ -13274,6 +13245,7 @@
       uploadFiles: uploadFiles,
       getS: function () { return S; },
       roundSep: roundSep,
+      onEventFrame: onEventFrame,  // e2e：注入 node_run/edge_taken 帧必须走这里（含 live 挂载复位判定）
       toolStart: toolStart,
       toolEnd: toolEnd,
       flushPendingToolFrames: flushPendingToolFrames

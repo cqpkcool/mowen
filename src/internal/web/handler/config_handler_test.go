@@ -12,26 +12,31 @@ type stubModelConfigDao struct {
 	global *daosvc.GlobalDefaultModelRow
 }
 
-func (s *stubModelConfigDao) Create(r *daosvc.ModelConfigRow) (*daosvc.ModelConfigRow, error) { return r, nil }
-func (s *stubModelConfigDao) FindByID(id string) (*daosvc.ModelConfigRow, error)               { return nil, nil }
-func (s *stubModelConfigDao) List() ([]*daosvc.ModelConfigRow, error)                          { return nil, nil }
-func (s *stubModelConfigDao) Update(r *daosvc.ModelConfigRow) (*daosvc.ModelConfigRow, error)  { return r, nil }
-func (s *stubModelConfigDao) Delete(id string) error                                           { return nil }
-func (s *stubModelConfigDao) EnsureBuiltIns()                                                  {}
-func (s *stubModelConfigDao) GetGlobalDefault() (*daosvc.GlobalDefaultModelRow, error)          { return s.global, nil }
-func (s *stubModelConfigDao) SaveGlobalDefault(r *daosvc.GlobalDefaultModelRow) error           { return nil }
+func (s *stubModelConfigDao) Create(r *daosvc.ModelConfigRow) (*daosvc.ModelConfigRow, error) {
+	return r, nil
+}
+func (s *stubModelConfigDao) FindByID(id string) (*daosvc.ModelConfigRow, error) { return nil, nil }
+func (s *stubModelConfigDao) List() ([]*daosvc.ModelConfigRow, error)            { return nil, nil }
+func (s *stubModelConfigDao) Update(r *daosvc.ModelConfigRow) (*daosvc.ModelConfigRow, error) {
+	return r, nil
+}
+func (s *stubModelConfigDao) Delete(id string) error { return nil }
+func (s *stubModelConfigDao) EnsureBuiltIns()        {}
+func (s *stubModelConfigDao) GetGlobalDefault() (*daosvc.GlobalDefaultModelRow, error) {
+	return s.global, nil
+}
+func (s *stubModelConfigDao) SaveGlobalDefault(r *daosvc.GlobalDefaultModelRow) error { return nil }
 
 // stubWorkersDao 仅实现 probe 所需的 IWorkersDao 子集。
 type stubWorkersDao struct {
 	worker *daosvc.Worker
 }
 
-func (s *stubWorkersDao) Create(w *daosvc.Worker) (*daosvc.Worker, error)      { return w, nil }
-func (s *stubWorkersDao) FindByID(id string) (*daosvc.Worker, error)           { return s.worker, nil }
-func (s *stubWorkersDao) FindByName(name string) (*daosvc.Worker, error)       { return nil, nil }
-func (s *stubWorkersDao) List() ([]*daosvc.Worker, error)                      { return nil, nil }
-func (s *stubWorkersDao) Update(w *daosvc.Worker) (*daosvc.Worker, error)      { return w, nil }
-func (s *stubWorkersDao) Delete(id string) error                              { return nil }
+func (s *stubWorkersDao) Create(w *daosvc.Worker) (*daosvc.Worker, error)       { return w, nil }
+func (s *stubWorkersDao) FindByID(id string) (*daosvc.Worker, error)            { return s.worker, nil }
+func (s *stubWorkersDao) List() ([]*daosvc.Worker, error)                       { return nil, nil }
+func (s *stubWorkersDao) Update(w *daosvc.Worker) (*daosvc.Worker, error)       { return w, nil }
+func (s *stubWorkersDao) Delete(id string) error                                { return nil }
 func (s *stubWorkersDao) UpdateDefaultSession(workerID, sessionID string) error { return nil }
 
 func workerWithModelConfig(o jsonx.Object) *daosvc.Worker {

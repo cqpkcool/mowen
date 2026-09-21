@@ -226,7 +226,7 @@ func TestToolDisabledNames_MCPServerIDGranularity(t *testing.T) {
 }
 
 // TestLoopSession_NodeConfigWithoutCapabilityKeepsWorkerWhitelist 复现线上真实故障：
-// worker 启用了 agentloop 画布（worker_agentloop.enabled=1, mode=strict），任务走 loop 会话
+// worker 启用了 agentloop 画布（agentloop_graphs.enabled=1, mode=strict），任务走 loop 会话
 // 而非 DefaultAgent.Run。画布节点的 work_config_json 只有上下文预算等运行参数、不含
 // tools/skills/mcp；旧实现用节点 config 整体替换 worker.config，worker 能力面板勾选的
 // selected 就整体丢失 → 判定「类别未配置」→ 79 个工具全量注册。本测试锁住修复。

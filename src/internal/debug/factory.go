@@ -17,10 +17,9 @@ func Source(config config.ConfigService,
 	tools toolservices.ToolRegistry,
 	workers services.IWorkersDao,
 	sessions services.IWorkerSessionDao,
-	conv services.IConversationDao,
 	mcp spi.StatusProvider,
 	skills spi.StatusProvider) spi.DebugSource {
-	return impl.NewWorkerDebugSource(config, tools, workers, sessions, conv, mcp, skills)
+	return impl.NewWorkerDebugSource(config, tools, workers, sessions, mcp, skills)
 }
 
 // Create 按数据源装配探针扩展（不启动）。对应 Java DebugFactory.create(source)。
@@ -40,10 +39,9 @@ func Start(config config.ConfigService,
 	tools toolservices.ToolRegistry,
 	workers services.IWorkersDao,
 	sessions services.IWorkerSessionDao,
-	conv services.IConversationDao,
 	mcp spi.StatusProvider,
 	skills spi.StatusProvider) spi.DebugExtension {
-	ext := Create(Source(config, tools, workers, sessions, conv, mcp, skills))
+	ext := Create(Source(config, tools, workers, sessions, mcp, skills))
 	if err := ext.Start(); err != nil {
 		// 探针注册失败不阻断启动：沿用 Java 的 try/catch 吞掉 Throwable 的语义。
 	}

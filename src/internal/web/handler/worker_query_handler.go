@@ -1,4 +1,4 @@
-﻿package handler
+package handler
 
 import (
 	"regexp"
@@ -12,8 +12,8 @@ import (
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
-	"github.com/mowen/mowen-go/src/internal/web/services"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
+	"github.com/mowen/mowen-go/src/internal/web/services"
 	"unicode/utf8"
 )
 
@@ -113,7 +113,7 @@ func (h *WorkerQueryHandler) sessionTasks(c *services.Ctx) error {
 	}
 	arr := jsonx.NewArray()
 	// 【发送前清理的判据】只有「无任何产出」的空壳任务才允许被自动删除，
-	// 已有 assistant 回复 / 气泡的任务必须保留其 messages（会话上下文）与 chat_log。
+	// 已有 assistant 回复 / 气泡的任务必须保留其 messages（会话上下文）与 chat_events。
 	withOutput := h.owner.tasks.TaskIDsWithOutput(sid)
 	for _, t := range h.owner.tasks.ListBySession(w.ID, sid) {
 		obj := t.ToJSON()
@@ -134,7 +134,7 @@ func (h *WorkerQueryHandler) sessionTasks(c *services.Ctx) error {
 	return nil
 }
 
-// deleteSessionTask 删除单条会话任务及其关联的 messages/chat_log 数据。
+// deleteSessionTask 删除单条会话任务及其关联的 messages/chat_events 数据。
 // 如果任务正在运行，先停止再删除。
 func (h *WorkerQueryHandler) deleteSessionTask(c *services.Ctx) error {
 	w := h.owner.mustWorker(c)
@@ -198,7 +198,7 @@ func (h *WorkerQueryHandler) deleteSessionTask(c *services.Ctx) error {
 	return nil
 }
 
-// taskArtifacts 返回某任务产生的文件产物清单（从 chat_log tool 结果解析）。
+// taskArtifacts 返回某任务产生的文件产物清单（从 chat_events tool 结果解析）。
 // 与 reviewer.parseTaskArtifacts 使用同一正则逻辑：提取 write_file / search_replace 的文件路径。
 func (h *WorkerQueryHandler) taskArtifacts(c *services.Ctx) error {
 	w := h.owner.mustWorker(c)
@@ -248,7 +248,7 @@ func (h *WorkerQueryHandler) taskArtifacts(c *services.Ctx) error {
 	return nil
 }
 
-// parseTaskArtifactsFromLog 从 chat_log 的 tool 结果中提取产物文件相对路径（共享工具函数）。
+// parseTaskArtifactsFromLog 从 chat_events 的 tool 结果中提取产物文件相对路径（共享工具函数）。
 // taskIDs 为任务链（根任务 + 子任务），覆盖整链的工具产出；单任务调用传单个 id 即可。
 func parseTaskArtifactsFromLog(convDao daosvc.IConversationDao, sessionID string, taskIDs []string) []string {
 	seen := make(map[string]bool)
@@ -358,7 +358,7 @@ func (h *WorkerQueryHandler) clear(c *services.Ctx) error {
 // 同时返回 node_runs（步骤轨迹），前端可直接按节点分组渲染树形结构。
 // taskId 视角按任务链过滤：任务行点的明细可能落在子任务（评审修订）上，
 // 此处经 tasks.root_task_id 解析到根任务并展开整链（workerId + sessionId + rootTaskId 三维过滤），
-// round_trace / node_runs / chat_log 轨迹行三处统一按链过滤，避免子任务视角丢数据。
+// round_traces / node_runs / chat_events 轨迹行三处统一按链过滤，避免子任务视角丢数据。
 func (h *WorkerQueryHandler) roundTraces(c *services.Ctx) error {
 	w := h.owner.mustWorker(c)
 	sid := c.QOr("sessionId", c.Q("session_id"))
@@ -458,11 +458,11 @@ func (h *WorkerQueryHandler) roundTraces(c *services.Ctx) error {
 			nodeRunsArr.Add(o)
 		}
 	} else if traceRows, e := h.traceRowsForChain(sid, chain); e == nil && len(traceRows) > 0 {
-		// 内置 loop（画布未启用）不写 agentloop_node_runs，但两类 loop 都会写 chat_log 执行轨迹行
+		// 内置 loop（画布未启用）不写 agentloop_node_runs，但两类 loop 都会写 chat_events 执行轨迹行
 		// （trace_node / trace_output / trace_edge）。据此重建与 renderNodeTree 兼容的 nodeRuns，
 		// 使「逐轮明细」对任意会话都统一渲染为节点实例树，而不是退化为旧平铺卡片。
 		nodeRunsArr = buildNodeRunsFromTraceRows(traceRows)
-		// 轨迹重建的节点树不依赖 round_trace 的「按 model 节点序」映射（两类 loop 的 round_trace 条数与
+		// 轨迹重建的节点树不依赖 round_traces 的「按 model 节点序」映射（两类 loop 的 round_traces 条数与
 		// trace_node 条数并不一致），置空避免 model 节点错配提交消息/工具，造成展示错乱。
 		arr = jsonx.NewArray()
 	}
@@ -482,7 +482,7 @@ func (h *WorkerQueryHandler) traceRowsForChain(sid string, chain []string) ([]*d
 	return h.owner.conversations.ListTraceRows(sid)
 }
 
-// buildNodeRunsFromTraceRows 从 chat_log 执行轨迹行重建与前端 renderNodeTree 兼容的 nodeRuns 数组。
+// buildNodeRunsFromTraceRows 从 chat_events 执行轨迹行重建与前端 renderNodeTree 兼容的 nodeRuns 数组。
 // 节点类型无法从 guid 解析（内置 loop 的 guid 中段 nodeId 为不透明 id），故按 Name 推断；
 // 分支节点以「是否存在 trace_edge 子行」为权威判定。
 func buildNodeRunsFromTraceRows(rows []*daosvc.MessageRow) jsonx.Array {
@@ -711,7 +711,7 @@ func (h *WorkerQueryHandler) contextUsage(c *services.Ctx) error {
 	// R1: 分子优先真实 usage（最近一次采样上报的 promptTokens），无采样记录时回退为全量存储历史估算。
 	sentTokens, sentSource := h.resolveSentTokens(sid, w)
 
-	// R3/R4: 压缩状态来自会话级持久化快照（context_compression 表，跨重启耐久）。
+	// R3/R4: 压缩状态来自会话级持久化快照（compression_snapshots 表，跨重启耐久）。
 	// autoCompressed=是否曾生效；compression 携带次数与明细。
 	snap := compression.Get(sid)
 
@@ -766,12 +766,16 @@ func (h *WorkerQueryHandler) contextUsage(c *services.Ctx) error {
 	return nil
 }
 
-// resolveSentTokens 计算「实际发送量」：优先取该会话最近一次采样上报的 promptTokens（真实 usage，
-// 与 provider 计费一致），无采样记录时回退为「系统提示 + 会话历史」的统一口径估算（下一次请求大小）。
+// resolveSentTokens 计算「实际发送量」：优先取该会话最近一次逐轮追踪上报的 promptTokens（真实 usage，
+// 与 provider 计费一致），无逐轮记录时回退为「系统提示 + 会话历史」的统一口径估算（下一次请求大小）。
 // 返回 (tokens, source)，source ∈ {"usage","estimate"}，供前端标注数据来源。
 func (h *WorkerQueryHandler) resolveSentTokens(sid string, w *daosvc.Worker) (int, string) {
-	if samples, err := h.owner.conversations.ListSampling(sid, 1); err == nil && len(samples) > 0 && samples[0].PromptTokens > 0 {
-		return samples[0].PromptTokens, "usage"
+	if raw := h.owner.conversations.LatestRoundTokens(sid); raw != "" {
+		if o := jsonx.ParseObject(raw); o != nil {
+			if n := o.Int("prompt"); n > 0 {
+				return n, "usage"
+			}
+		}
 	}
 	est := buildmessage.EstimateTokens(w.SystemPrompt)
 	if msgs, err := h.owner.conversations.ListHistory(sid, 0, 0); err == nil {

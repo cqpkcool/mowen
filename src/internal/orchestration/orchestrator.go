@@ -1,16 +1,16 @@
 // Package orchestration 团队编排（docs/team-module-tech-design.md §9.4）。
 //
-// 一次「与团队对话」= 一条 team_run：
+// 一次「与团队对话」= 一次 manager 接需求 → 派发给成员 → 汇总：
 //  1. 解析：团队必须有 manager 与成员，否则拒绝（不发起任何 LLM 调用）；
 //  2. 派发：把需求下发给成员 worker，各自在**独立临时会话**里跑一次完整 agent.Run（Internal=true），
 //     失败隔离（单个成员失败不影响其余），并发上限受控；
 //  3. 汇总：manager 再跑一次 agent.Run，输入「原始需求 + 各成员产出」，产出最终答复。
 //
 // 设计要点：
-//   - 直接复用 agentsvc.Agent.Run 作为最小委派单元，不经 HTTP/SSE，也不经 dispatcher
-//     （dispatcher 以 (worker, session) 单飞，会把并发派发排队串行化）。
-//   - SQLite 单连接：所有 DAO 写入集中在主协程，成员 goroutine 只做 LLM 调用并把产出送回 channel。
-//   - 取消：通过自实现 AgentListener.Cancelled() 把外部探针透传给 agent 内部循环。
+//   - 委派不经 HTTP/SSE，也不经 dispatcher（dispatcher 以 (worker, session) 单飞，
+//     会把并发派发排队串行化）；成员各自在独立临时会话里跑一次 agentloop 画布。
+//   - 运行态只在内存：一次请求内完成派发与汇总，不落库（无历史派发查询入口）。
+//   - 取消：RunRequest.Cancel 探针在派发前后各查一次，命中即整队标记 cancelled。
 package orchestration
 
 import (
@@ -20,9 +20,7 @@ import (
 	"sync"
 	"time"
 
-	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/common"
-	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
@@ -31,9 +29,53 @@ import (
 const (
 	// maxConcurrentMembers 同时派发的成员数上限。过大压垮本地推理服务，过小则慢。
 	maxConcurrentMembers = 4
-	// defaultRunListLimit 默认返回的历史派发条数。
-	defaultRunListLimit = 20
 )
+
+// 运行与派发项状态（docs/team-module-tech-design.md §9.3）。
+const (
+	StatusRunning   = "running"
+	StatusDone      = "done"
+	StatusFailed    = "failed"
+	StatusCancelled = "cancelled"
+
+	ItemPending   = "pending"
+	ItemRunning   = "running"
+	ItemDone      = "done"
+	ItemFailed    = "failed"
+	ItemCancelled = "cancelled"
+)
+
+// Run 一次「与团队对话」的运行态：manager 接住需求 → 派发给成员 → 汇总。
+//
+// 只在本次请求内存活、不落库：UI 只渲染这次派发的结果，没有「历史派发列表」入口，
+// 因此曾有的 team_runs / team_run_items 两张落库表是无消费方的写路径（已删除）。
+type Run struct {
+	ID              string
+	TeamID          string
+	SessionID       string
+	ManagerWorkerID string
+	UserText        string
+	Status          string
+	Summary         string
+	Error           string
+	CreatedAt       int64
+	UpdatedAt       int64
+}
+
+// Item 派发给单个成员的一次子执行。
+type Item struct {
+	ID          string
+	RunID       string
+	WorkerID    string
+	Seq         int
+	Title       string
+	Instruction string
+	Output      string
+	Status      string
+	Error       string
+	StartedAt   int64
+	EndedAt     int64
+}
 
 // MemberTask 派发给单个成员的子任务。
 type MemberTask struct {
@@ -52,8 +94,8 @@ type RunRequest struct {
 	UserText string
 	// Members 显式子任务列表；为空则由引擎广播给全部成员（Phase 2a 默认行为）。
 	Members []MemberTask
-	// OnItem 进度回调：某个成员的派发项状态/产出落库后触发（在主协程中调用，可安全写库）。
-	OnItem func(item *daosvc.TeamRunItem)
+	// OnItem 进度回调：某个成员的派发项状态/产出更新后触发（在主协程中调用）。
+	OnItem func(item *Item)
 	// Cancel 取消探针（可空）：返回 true 时中止后续派发并标记 cancelled。
 	Cancel func() bool
 }
@@ -64,7 +106,7 @@ type RunResult struct {
 	Status  string
 	Summary string
 	Error   string
-	Items   []*daosvc.TeamRunItem
+	Items   []*Item
 }
 
 // Orchestrator 团队编排器契约。
@@ -79,21 +121,18 @@ type Orchestrator interface {
 // 因此为 nil 时派发直接失败并给出明确错误，不再回退任何第二套实现。
 type LoopRunner interface {
 	RunForWorker(workerID, task, chatSessionID string, opts loopsvc.RunOptions) (*loopdao.LoopRun, error)
+	// CancelByKey 转达取消：opts.CancelKey 登记过的那个 run。幂等，可反复调用。
+	CancelByKey(key string)
 }
 
 // Deps 编排器依赖（结构体传参，调用点自文档）。
 type Deps struct {
-	Teams    daosvc.ITeamDao
-	Members  daosvc.ITeamMemberDao
-	Workers  daosvc.IWorkersDao
+	Teams   daosvc.ITeamDao
+	Members daosvc.ITeamMemberDao
+	Workers daosvc.IWorkersDao
 	Sessions daosvc.IWorkerSessionDao
-	Runs     daosvc.IOrchestrationDao
-	Agent    agentsvc.Agent
 	// LoopEngine 委派执行器：驱动成员/Manager 的 agentloop 画布（唯一执行路径）。
 	LoopEngine LoopRunner
-	// ModelOf 解析 worker 生效模型配置。由 web 层注入（复用 WorkerHandler.MergeModelConfig），
-	// 避免在此重复实现「worker 局部覆盖 + 全局默认」的合并与掩码清理逻辑。为 nil 时用零值配置。
-	ModelOf func(w *daosvc.Worker) cfg.ModelConfig
 }
 
 // Engine 默认编排器实现。
@@ -133,53 +172,48 @@ func (e *Engine) Run(ctx context.Context, req *RunRequest) (*RunResult, error) {
 		return nil, common.ErrBadRequest("该团队暂无成员，请先添加成员")
 	}
 
-	run, err := e.deps.Runs.CreateRun(&daosvc.TeamRun{
+	now := time.Now().UnixMilli()
+	run := &Run{
+		ID:              common.IDWorker(),
 		TeamID:          team.ID,
 		SessionID:       req.SessionID,
 		ManagerWorkerID: manager.ID,
 		UserText:        text,
-		Status:          daosvc.RunStatusRunning,
-	})
-	if err != nil {
-		return nil, common.ErrInternal("创建团队派发记录失败", err)
+		Status:          StatusRunning,
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 
-	items := make([]*daosvc.TeamRunItem, 0, len(tasks))
+	items := make([]*Item, 0, len(tasks))
 	for i, t := range tasks {
-		it, ie := e.deps.Runs.CreateItem(&daosvc.TeamRunItem{
-			RunID: run.ID, WorkerID: t.WorkerID, Seq: i, Title: t.Title,
-			Instruction: t.Instruction, Status: daosvc.ItemStatusPending,
+		items = append(items, &Item{
+			ID: common.IDWorker(), RunID: run.ID, WorkerID: t.WorkerID, Seq: i,
+			Title: t.Title, Instruction: t.Instruction, Status: ItemPending,
 		})
-		if ie != nil {
-			return nil, common.ErrInternal("创建派发项失败", ie)
-		}
-		items = append(items, it)
 	}
 
 	// ---- 阶段 2：派发 ----
-	cancelled := e.dispatch(ctx, run, items, req)
+	cancelled := e.dispatch(ctx, items, req)
 
 	// ---- 阶段 3：汇总 ----
 	summary, sumErr := "", ""
 	if cancelled {
-		run.Status = daosvc.RunStatusCancelled
+		run.Status = StatusCancelled
 	} else {
-		summary, sumErr = e.summarize(ctx, run, manager, text, items)
+		summary, sumErr = e.summarize(ctx, manager, text, items)
 		switch {
 		case sumErr != "" && allFailed(items):
-			run.Status = daosvc.RunStatusFailed
+			run.Status = StatusFailed
 		case sumErr != "":
 			// 汇总失败但成员有产出：仍算 done，错误如实记录，避免用户丢失已完成的成员工作。
-			run.Status = daosvc.RunStatusDone
+			run.Status = StatusDone
 		default:
-			run.Status = daosvc.RunStatusDone
+			run.Status = StatusDone
 		}
 	}
 	run.Summary = summary
 	run.Error = sumErr
-	if uerr := e.deps.Runs.UpdateRun(run); uerr != nil {
-		common.LogOf("Orchestration").Warnf("更新派发状态失败 run=%s: %v", run.ID, uerr)
-	}
+	run.UpdatedAt = time.Now().UnixMilli()
 
 	return &RunResult{RunID: run.ID, Status: run.Status, Summary: summary, Error: sumErr, Items: items}, nil
 }
@@ -201,19 +235,21 @@ func (e *Engine) buildTasks(req *RunRequest, team *daosvc.Team) []MemberTask {
 	return out
 }
 
-// dispatchResult 派发 goroutine 回传的产出（不含 DAO 写入）。
+// dispatchResult 派发 goroutine 回传的产出（含该成员自身的起止时间）。
 type dispatchResult struct {
-	idx    int
-	output string
-	errMsg string
-	status string
+	idx       int
+	output    string
+	errMsg    string
+	status    string
+	startedAt int64
+	endedAt   int64
 }
 
 // dispatch 并发派发全部子任务。返回是否因取消而中止。
 //
-// 并发安全：goroutine 内只调 agent.Run（无 DAO 写），产出经 channel 回主协程，
-// 由主协程串行 UpdateItem + OnItem，规避 SQLite 单连接写冲突。
-func (e *Engine) dispatch(ctx context.Context, run *daosvc.TeamRun, items []*daosvc.TeamRunItem, req *RunRequest) bool {
+// 并发安全：goroutine 内只调 agent.Run（无共享态写），产出经 channel 回主协程，
+// 由主协程串行更新 item + OnItem 回调。
+func (e *Engine) dispatch(ctx context.Context, items []*Item, req *RunRequest) bool {
 	cancelled := false
 	results := make(chan dispatchResult, len(items))
 	sem := make(chan struct{}, maxConcurrentMembers)
@@ -221,17 +257,22 @@ func (e *Engine) dispatch(ctx context.Context, run *daosvc.TeamRun, items []*dao
 
 	for i, it := range items {
 		wg.Add(1)
-		go func(idx int, item *daosvc.TeamRunItem) {
+		go func(idx int, item *Item) {
 			defer wg.Done()
+			startedAt := time.Now().UnixMilli()
+			abort := func() dispatchResult {
+				return dispatchResult{idx: idx, status: ItemCancelled,
+					startedAt: startedAt, endedAt: time.Now().UnixMilli()}
+			}
 			if req.Cancel != nil && req.Cancel() {
-				results <- dispatchResult{idx: idx, status: daosvc.ItemStatusCancelled}
+				results <- abort()
 				return
 			}
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-ctx.Done():
-				results <- dispatchResult{idx: idx, status: daosvc.ItemStatusCancelled}
+				results <- abort()
 				return
 			}
 			results <- e.runMember(ctx, idx, item)
@@ -240,19 +281,15 @@ func (e *Engine) dispatch(ctx context.Context, run *daosvc.TeamRun, items []*dao
 	wg.Wait()
 	close(results)
 
-	now := time.Now().UnixMilli()
 	for r := range results {
 		item := items[r.idx]
 		item.Status = r.status
 		item.Output = r.output
 		item.Error = r.errMsg
-		item.StartedAt = now
-		item.FinishedAt = time.Now().UnixMilli()
-		if r.status == daosvc.ItemStatusCancelled {
+		item.StartedAt = r.startedAt
+		item.EndedAt = r.endedAt
+		if r.status == ItemCancelled {
 			cancelled = true
-		}
-		if uerr := e.deps.Runs.UpdateItem(item); uerr != nil {
-			common.LogOf("Orchestration").Warnf("更新派发项失败 item=%s: %v", item.ID, uerr)
 		}
 		if req.OnItem != nil {
 			req.OnItem(item)
@@ -262,20 +299,25 @@ func (e *Engine) dispatch(ctx context.Context, run *daosvc.TeamRun, items []*dao
 }
 
 // runMember 单个成员的一次委派：建独立临时会话 → 驱动该 worker 的 agentloop 画布 → 取正文。
-func (e *Engine) runMember(ctx context.Context, idx int, item *daosvc.TeamRunItem) dispatchResult {
+func (e *Engine) runMember(ctx context.Context, idx int, item *Item) dispatchResult {
+	startedAt := time.Now().UnixMilli()
+	done := func(status, output, errMsg string) dispatchResult {
+		return dispatchResult{idx: idx, status: status, output: output, errMsg: errMsg,
+			startedAt: startedAt, endedAt: time.Now().UnixMilli()}
+	}
 	worker, err := e.deps.Workers.FindByID(item.WorkerID)
 	if err != nil || worker == nil {
-		return dispatchResult{idx: idx, status: daosvc.ItemStatusFailed, errMsg: "成员对应的员工不存在"}
+		return done(ItemFailed, "", "成员对应的员工不存在")
 	}
 	sess := e.newDispatchSession(worker)
 	if sess == nil {
-		return dispatchResult{idx: idx, status: daosvc.ItemStatusFailed, errMsg: "为成员创建临时会话失败"}
+		return done(ItemFailed, "", "为成员创建临时会话失败")
 	}
 	out, errMsg := e.runOnCanvas(ctx, worker, sess.ID, item.Instruction)
 	if errMsg != "" {
-		return dispatchResult{idx: idx, status: daosvc.ItemStatusFailed, errMsg: errMsg}
+		return done(ItemFailed, "", errMsg)
 	}
-	return dispatchResult{idx: idx, status: daosvc.ItemStatusDone, output: out}
+	return done(ItemDone, out, "")
 }
 
 // runOnCanvas 在目标 worker 的 agentloop 画布上跑一次委派，返回 (最终产出, 错误描述)。
@@ -287,17 +329,34 @@ func (e *Engine) runOnCanvas(ctx context.Context, worker *daosvc.Worker, session
 		return "", "编排器未注入 agentloop 引擎，无法执行委派"
 	}
 	cancelCh := make(chan struct{})
+	// 取消信号只「转达」，不在这里 close：通道一旦有两个关闭者（本函数 + 对话区停止走的
+	// loopEngine.CancelByWorker，同一个 run 都登记在案），撞上了就是
+	// `panic: close of closed channel` 带走整个进程。关闭动作收拢给引擎（幂等）。
+	key := loopsvc.CancelKey(worker.ID, sessionID)
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
-		select {
-		case <-done:
-		case <-ctx.Done():
-			close(cancelCh)
+		t := time.NewTicker(50 * time.Millisecond)
+		defer t.Stop()
+		pending := ctx.Done() // 置为 nil（永不就绪）= 已进入「持续转达取消」状态
+		for {
+			select {
+			case <-done:
+				return
+			case <-pending:
+				pending = nil
+				e.deps.LoopEngine.CancelByKey(key)
+			case <-t.C:
+				if pending == nil {
+					// 反复转达：取消可能早于引擎登记这个 run，那一次 CancelByKey 是空操作。
+					e.deps.LoopEngine.CancelByKey(key)
+				}
+			}
 		}
 	}()
 	run, err := e.deps.LoopEngine.RunForWorker(worker.ID, task, sessionID, loopsvc.RunOptions{
-		CancelCh: cancelCh,
+		CancelCh:  cancelCh,
+		CancelKey: key,
 	})
 	if err != nil {
 		return "", firstNonBlank(err.Error(), "画布执行失败")
@@ -329,8 +388,8 @@ func cancelled(done <-chan struct{}) bool {
 
 // summarize manager 汇总：输入原始需求 + 各成员产出，输出最终答复。
 // 返回 (summary, errMsg)；两者都为空表示 manager 未产出（由调用方兜底）。
-func (e *Engine) summarize(ctx context.Context, run *daosvc.TeamRun, manager *daosvc.Worker,
-	text string, items []*daosvc.TeamRunItem) (string, string) {
+func (e *Engine) summarize(ctx context.Context, manager *daosvc.Worker,
+	text string, items []*Item) (string, string) {
 	sess := e.newDispatchSession(manager)
 	if sess == nil {
 		return "", "为 Manager 创建临时会话失败"
@@ -359,15 +418,8 @@ func (e *Engine) newDispatchSession(w *daosvc.Worker) *daosvc.WorkerSession {
 	})
 }
 
-func (e *Engine) modelOf(w *daosvc.Worker) cfg.ModelConfig {
-	if e.deps.ModelOf == nil {
-		return cfg.ModelConfig{}
-	}
-	return e.deps.ModelOf(w)
-}
-
 // buildSummaryPrompt 汇总阶段给 manager 的输入：原始需求 + 各成员产出（带成员名标注）。
-func buildSummaryPrompt(text string, items []*daosvc.TeamRunItem) string {
+func buildSummaryPrompt(text string, items []*Item) string {
 	var b strings.Builder
 	b.WriteString("你是团队 Manager。下面是用户的原始需求，以及各成员分别给出的产出。\n\n")
 	b.WriteString("## 用户原始需求\n")
@@ -395,25 +447,25 @@ func buildSummaryPrompt(text string, items []*daosvc.TeamRunItem) string {
 
 func statusLabel(s string) string {
 	switch s {
-	case daosvc.ItemStatusDone:
+	case ItemDone:
 		return "已完成"
-	case daosvc.ItemStatusFailed:
+	case ItemFailed:
 		return "失败"
-	case daosvc.ItemStatusCancelled:
+	case ItemCancelled:
 		return "已取消"
-	case daosvc.ItemStatusRunning:
+	case ItemRunning:
 		return "进行中"
 	default:
 		return "待执行"
 	}
 }
 
-func allFailed(items []*daosvc.TeamRunItem) bool {
+func allFailed(items []*Item) bool {
 	if len(items) == 0 {
 		return false
 	}
 	for _, it := range items {
-		if it.Status != daosvc.ItemStatusFailed {
+		if it.Status != ItemFailed {
 			return false
 		}
 	}
@@ -427,24 +479,4 @@ func firstNonBlank(vals ...string) string {
 		}
 	}
 	return ""
-}
-
-// cancelListener 把 context 取消透传给 agent 内部循环的停止探针。
-// OnEvent 不需要（派发过程对用户不可见，2b 接 SSE 时再扩展）。
-type cancelListener struct {
-	cancel <-chan struct{}
-}
-
-func (l *cancelListener) OnEvent(agentsvc.AgentEvent) {}
-
-func (l *cancelListener) Cancelled() bool {
-	if l == nil || l.cancel == nil {
-		return false
-	}
-	select {
-	case <-l.cancel:
-		return true
-	default:
-		return false
-	}
 }

@@ -620,7 +620,7 @@ economic         = breakevenReqs <= horizon
 
 | 编号 | 项目 | 要点 | 依赖 |
 |---|---|---|---|
-| P2-1 | prompt cache 观测 + 前缀稳定化 | ① 记录 `cached_tokens` 到 sampling 表与面板；② 工具定义按 key **字典序稳定排序**（cc-haha 教训：排序变动会击穿下游全部缓存）；③ 保证 `[历史摘要]→[原始需求]→[工作台账]→[任务进度]` 顺序恒定；④ 研究 headroom `_restore_frozen_prefix`（压完把前 N 条原样盖回去）是否值得引入 | P1-1 |
+| P2-1 | prompt cache 观测 + 前缀稳定化 | ① 记录 `cached_tokens` 到 `round_traces` 与面板；② 工具定义按 key **字典序稳定排序**（cc-haha 教训：排序变动会击穿下游全部缓存）；③ 保证 `[历史摘要]→[原始需求]→[工作台账]→[任务进度]` 顺序恒定；④ 研究 headroom `_restore_frozen_prefix`（压完把前 N 条原样盖回去）是否值得引入 | P1-1 |
 | P2-2 | 运行态常驻重注入 | 把 `[工作台账]/[任务进度]` 做成**尾部 live zone 块**（不进 system 前缀），每 N 轮或内容变化时注入。与 P0-6 的一次性提醒互补 | P0-2 |
 | P2-3 | 回退 / 文件级快照 | 只对 `write_file`/`search_replace` 影响的文件保存 before 内容到 `<rootDir>/snapshots/<session>/<round>/`，提供「回到第 N 轮」UI。成本高，先做只读预览版 | — |
 | P2-4 | 压缩审计前端面板 | `context_compact` 事件已有全部字段（`ledgerFilesBefore`/`readFiles`/`todoItems`/`userQueriesKept`/`summaryChars`/`summaryInputTrimmed`/`repeatSuspects`），差一个展示入口 | — |

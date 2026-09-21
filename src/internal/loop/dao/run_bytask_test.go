@@ -21,17 +21,17 @@ func TestLoopRunDao_ListByTaskID(t *testing.T) {
 	db := ds.DB()
 	db.SetMaxOpenConns(4)
 
-	// 外键链：agentloop_runs → worker_agentloop → workers，需按序插入父行。
+	// 外键链：agentloop_runs → agentloop_graphs → workers，需按序插入父行。
 	wid := "w-runlist-test"
 	now := int64(1789040000000)
 	if _, err := db.Exec(
-		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config_json,mode,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?)`,
 		wid, "test-worker", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(
-		`INSERT INTO worker_agentloop(worker_id, enabled, mode, max_iterations, status, layout_version, loop_type, updated_at)
+		`INSERT INTO agentloop_graphs(worker_id, enabled, mode, max_iterations, status, layout_version, loop_type, updated_at)
 		 VALUES(?,?,?,?,?,?,?,?)`,
 		wid, 1, "strict", 0, "idle", 0, "standard", now); err != nil {
 		t.Fatal(err)
@@ -94,13 +94,13 @@ func TestLoopRunDao_ListByWorker(t *testing.T) {
 	wid := "w-listbyworker-test"
 	now := int64(1789041000000)
 	if _, err := db.Exec(
-		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config_json,mode,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?)`,
 		wid, "test-worker", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(
-		`INSERT INTO worker_agentloop(worker_id, enabled, mode, max_iterations, status, layout_version, loop_type, updated_at)
+		`INSERT INTO agentloop_graphs(worker_id, enabled, mode, max_iterations, status, layout_version, loop_type, updated_at)
 		 VALUES(?,?,?,?,?,?,?,?)`,
 		wid, 1, "strict", 0, "idle", 0, "standard", now); err != nil {
 		t.Fatal(err)

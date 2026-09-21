@@ -29,6 +29,4 @@ type DebugSource interface {
 	// DebugDir 连续调试落盘目录 <rootDir>/debug；未配置或不可用时返回 ""。
 	// 对应 Java 默认的 Path debugDir()。
 	DebugDir() string
-	// SamplingLogs LLM 采样日志快照（取自 sampling 表）；sessionId 为空或接口未支持时返回空数组。
-	SamplingLogs(sessionID string, limit int) jsonx.Array
 }

@@ -207,8 +207,12 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 	if h.loopEngine == nil {
 		return noLoopFallback(listener, sid, "引擎未注入")
 	}
-	// 停止信号：worker 被取消时关闭 cancelCh，引擎据此中断当前节点。
+	// 停止信号：worker 被取消时由**引擎**关闭 cancelCh，引擎据此中断当前节点。
+	// 这里只做「发现取消标记 → 转达给引擎」，绝不自己 close：通道一旦有两个关闭者
+	// （本函数的轮询 + task_handler.cancel 里的 CancelBy*/引擎自身），就是
+	// `panic: close of closed channel` 把整个进程带走（2026-09-21 现场）。
 	cancelCh := make(chan struct{})
+	cancelKey := loopsvc.CancelKey(workerID, sid)
 	done := make(chan struct{})
 	go func() {
 		ticker := time.NewTicker(200 * time.Millisecond)
@@ -219,15 +223,16 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 				return
 			case <-ticker.C:
 				if h.cancels.Cancelled(workerID, sid) {
-					close(cancelCh)
-					return
+					// 不 return：取消标记可能在本 run 注册进引擎之前就已置位（排队中的任务），
+					// 此时 CancelByKey 是空操作。继续按 tick 重试，注册成功那一刻自然生效。
+					h.loopEngine.CancelByKey(cancelKey)
 				}
 			}
 		}
 	}()
-	// 执行轨迹录制器：把每次节点执行（节点名 / 执行 guid / 状态 / 输出 / 思维链）增量落到 chat_log，
+	// 执行轨迹录制器：把每次节点执行（节点名 / 执行 guid / 状态 / 输出 / 思维链）增量落到 chat_events，
 	// 输出内容以 parent_id = 执行该节点的 guid 落库。刷新/切会话后，前端历史回看（buildFromRows）
-	// 直接消费 chat_log 轨迹行，无需再写 messages.trace JSON —— chat_log 即刷新回看的唯一来源。
+	// 直接消费 chat_events 轨迹行，无需再写 messages.trace JSON —— chat_events 即刷新回看的唯一来源。
 	recorder := newTraceRecorder(h.conversations, sid, req.TaskID)
 	publish := func(e agentsvc.AgentEvent) {
 		recorder.OnEvent(e)
@@ -235,6 +240,7 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 	}
 	run, err := h.loopEngine.RunForWorker(workerID, req.UserText, sid, loopsvc.RunOptions{
 		CancelCh:      cancelCh,
+		CancelKey:     cancelKey, // 关闭动作的唯一所有者是引擎（见上面的取消轮询注释）
 		Publish:       publish,
 		Images:        req.Images,
 		Attachments:   req.Attachments,
@@ -395,7 +401,7 @@ func (h *WorkerHandler) WorkerByID(wid string) *daosvc.Worker {
 	}
 	cp := *w
 	h.workerCache.Store(wid, &cp) // 缓存独立副本
-	out := cp // 再拷贝一份作为本次返回值（与缓存对象不同指针）
+	out := cp                     // 再拷贝一份作为本次返回值（与缓存对象不同指针）
 	return &out
 }
 
@@ -659,16 +665,18 @@ func (h *WorkerHandler) historyJson(sid string, limit, offset int) jsonx.Array {
 	return arr
 }
 
-// attachTraceRows 把执行轨迹行（chat_log 的 trace_node / trace_output / trace_edge）按轮注入到
+// attachTraceRows 把执行轨迹行（chat_events 的 trace_node / trace_output / trace_edge）按轮注入到
 // 「产生它的那一轮」的 assistant 消息上，字段名 traceRows；并标 round / roundTotal，
 // 供前端按轮渲染（与运行期实时轨迹的「第 N / M 轮」分隔对齐）。
 //
-// 轮次从轨迹行的「执行顺序」推导（assignTraceRounds），**不信任 chat_log.round 列**：
-// 录制器写 round 依赖 ROUND 事件的到达时机，历史数据 round 恒为 0，新数据也可能因模型重试
-// 出现同轮内不一致（模型节点 round=0、其输出 round=1）——两种情况的共同后果都是「全部轨迹被
-// 归到同一条 assistant（一轮）下」，正是「统一输出到一轮下面」这一现象的根因。
-// 而 agent loop 每轮都从入口节点重新执行，故「task 首个 trace_node 的名字每次重新出现」就是
-// 一轮的边界，据此切轮对「历史 round=0」与「新数据」都稳定，不依赖任何额外落库字段。
+// 轮次按 traceRounds 推导：优先用轨迹行的 round 列（按「一次节点执行」归组取组内最大值，
+// 修掉同一次执行「节点行 N-1 / 输出行 N」的错位），整段 round 全为 0 的历史数据才退回
+// 「按执行顺序推导」（assignTraceRounds）。
+//
+// 之所以不能只靠顺序推导：它假设「入口节点每轮重新执行，其名字重出现即新一轮」，而意图路由
+// 画布的入口节点（意图识别）只在第 1 轮跑一次，第 2 轮起从下游节点进入 —— 名字永不重现，
+// 整段轨迹被并成一轮，刷新后所有轮次的节点挤进第一条 assistant 之下（用户看到的「刷新后渲染
+// 明显不对」）。
 //
 // 一次 loop 每轮模型调用 = 一条 assistant 消息（loop_session.ModelStep 每轮 AppendAssistant），
 // 故切出的第 k 轮轨迹挂到该 task 第 k 条 assistant；assistant 少于轮次说明最后一轮仍在执行中
@@ -736,7 +744,7 @@ func (h *WorkerHandler) attachTraceRows(sid string, rows []*daosvc.MessageRow, a
 		if len(idxs) == 0 {
 			continue
 		}
-		rounds := assignTraceRounds(trs) // 与 trs 同序的轮次（1 起）
+		rounds := traceRounds(trs) // 与 trs 同序的轮次（1 起）
 		// 轮次 → 目标 assistant；targetRound 记该消息承载的首轮号。
 		// 进行中的轮次（k 超出 assistant 数）直接舍弃、**不再溢出并入最后一条**：任务的
 		// assistant 在 ModelStep 完成模型调用后才落库（AppendAssistant），正在执行的第 N 轮
@@ -790,11 +798,63 @@ func (h *WorkerHandler) attachTraceRows(sid string, rows []*daosvc.MessageRow, a
 	}
 }
 
+// traceRounds 给一段轨迹行切轮（返回与入参同序、1 起的轮次）。
+//
+// 首选 round 列，但**按「一次节点执行」归组取组内最大值**：一次执行 = trace_node 行自身的 guid，
+// 其输出/分支子行用 parent_id 指回它。之所以要取最大值而不是逐行照抄，是因为引擎的 running
+// node_run 帧先于 ROUND 帧下发（ROUND 在 loop_session.ModelStep 开头才发），录制器按事件顺序打
+// round，于是同一次执行的「节点行」拿到上一轮的号、「输出行」才拿到本轮号（实测：任务处理
+// 节点行 round=0、其输出行 round=1）。组内取最大即该执行真正所属的轮次；首个模型调用之前的
+// 节点（意图识别等）整组都是 0，归入第 1 轮。
+//
+// round 列全为 0（历史数据，或录制器没收到 ROUND 帧）时退回执行顺序推导 assignTraceRounds。
+// 但反过来**不能**无条件只用顺序推导：意图路由画布下它会把整段并成一轮，
+// 见 TestAttachTraceRows_IntentRouterRounds。
+func traceRounds(rows []*daosvc.MessageRow) []int {
+	execKey := func(r *daosvc.MessageRow) string {
+		if r.ParentID != "" {
+			return r.ParentID
+		}
+		return r.Guid
+	}
+	maxRound := map[string]int{}
+	for _, r := range rows {
+		if k := execKey(r); r.Round > maxRound[k] {
+			maxRound[k] = r.Round
+		}
+	}
+	// 首次出现序 → 稠密轮次：round 列理论上可能跳号（中途取消、节点被跳过），而目标 assistant
+	// 是按「第 k 轮 = 该任务第 k 条 assistant」定位的，跳号会让轨迹错挂到更晚的消息下。
+	dense := map[int]int{}
+	out := make([]int, len(rows))
+	seen := false
+	for i, r := range rows {
+		v := maxRound[execKey(r)]
+		if v <= 0 {
+			v = 1 // 本轮之前的节点（意图识别）：0 归入第 1 轮
+		} else {
+			seen = true
+		}
+		if _, ok := dense[v]; !ok {
+			dense[v] = len(dense) + 1
+		}
+		out[i] = dense[v]
+	}
+	if !seen {
+		return assignTraceRounds(rows)
+	}
+	return out
+}
+
 // assignTraceRounds 按执行顺序把一段连续轨迹行切成若干轮，返回与入参同序的轮次（1 起）。
 //
 // 依据：agent loop 每轮都从「入口节点」重新执行，故轨迹行里「首个 trace_node 的名字」每次
 // 重新出现即进入新的一轮；同一节点在同一次执行内的重试复用同一 guid、不产生新 trace_node 行，
 // 因此不会把一次执行误切成两轮。（start/end 不入轨迹，故首行必为真实入口节点。）
+//
+// ⚠️ 只在 round 列全为 0 时兜底用：它假设「入口节点每轮都重跑」，对**意图路由画布不成立** ——
+// 意图识别只在第 1 轮执行，第 2 轮起从下游节点进入，于是入口名永不重现，整段轨迹会被并成
+// 一轮（表现为刷新后所有轮次的节点挤进第一条 assistant 的一个轨迹块）。
 func assignTraceRounds(rows []*daosvc.MessageRow) []int {
 	firstName := ""
 	for _, t := range rows {

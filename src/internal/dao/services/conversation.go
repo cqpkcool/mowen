@@ -24,19 +24,19 @@ type MessageRow struct {
 	// Trace 本轮 agent loop 执行轨迹（节点运行序列 + 条件分支命中），JSON 字符串。
 	// 仅挂在「最终答复」所在的 assistant 消息上，供刷新/切会话后回看（前端以折叠轨迹渲染）。
 	Trace string `json:"trace"`
-	// ── 执行轨迹行专用字段（chat_log 的 trace_node / trace_output / trace_edge 行使用）──
+	// ── 执行轨迹行专用字段（chat_events 的 trace_node / trace_output / trace_edge 行使用）──
 	// Guid 本次节点执行的唯一标识（runId:nodeId:step）；输出子行以 parent_id 指向它。
 	Guid string `json:"guid"`
 	// ParentID 父 guid —— 输出子行指向它所属的「执行节点」guid（节点行自身为空）。
 	ParentID string `json:"parentId"`
 	// Status 执行状态：1 正在执行 / 0 执行完成（仅轨迹行有意义）。
 	Status int `json:"status"`
-	// Rendered chat_log 展示副本的预渲染内容（不出现在 model 上下文，也不对外输出）。
+	// Rendered chat_events 展示副本的预渲染内容（不出现在 model 上下文，也不对外输出）。
 	Rendered  string `json:"-"`
 	Tokens    int    `json:"tokens"`
 	InContext bool   `json:"inContext"`
 	Seq       int    `json:"seq"`
-	// Round 执行轮次（仅 chat_log 轨迹行有意义）：一次 agent loop 每轮模型调用 = 一轮，
+	// Round 执行轮次（仅 chat_events 轨迹行有意义）：一次 agent loop 每轮模型调用 = 一轮，
 	// 对应 messages 表里一条 assistant 消息。刷新/切会话后据 round 把轨迹行归到「该轮」的
 	// assistant 消息下，按轮渲染（与运行期实时轨迹的「第 N / M 轮」分隔对齐）。
 	// 0 表示缺失轮次（历史数据 / 非 loop 路径），回退为「全部挂最后一条 assistant」的单块渲染。
@@ -44,7 +44,7 @@ type MessageRow struct {
 	CreatedAt int64 `json:"createdAt"`
 }
 
-// 执行轨迹行角色（chat_log.role）：节点行 / 输出行 / 分支命中行。
+// 执行轨迹行角色（chat_events.role）：节点行 / 输出行 / 分支命中行。
 // 这三类行只服务于「执行轨迹」展示与回看，不属于聊天消息，
 // 所有既有聊天消费方（ListChatLog* / LoadChatLog / 评审上下文）都必须按 role 过滤掉它们。
 const (
@@ -278,52 +278,6 @@ func (t *RoundTrace) ToJSON() jsonx.Object {
 	return o
 }
 
-// SamplingLog 持久化层实体：一次 LLM 采样记录，对应 sampling 表。
-type SamplingLog struct {
-	ID               string `json:"id"`
-	SessionID        string `json:"sessionId"`
-	Seq              int    `json:"seq"`
-	CreatedAt        int64  `json:"createdAt"`
-	Provider         string `json:"provider"` // 供应商标识（openai / deepseek / mock）
-	Model            string `json:"model"`
-	BaseURL          string `json:"baseUrl"`
-	Kind             string `json:"kind"` // chat（非流式）/ stream（流式）
-	PromptTokens     int    `json:"promptTokens"`
-	CompletionTokens int    `json:"completionTokens"`
-	TotalTokens      int    `json:"totalTokens"`
-	FirstTokenMs     int64  `json:"firstTokenMs"` // 首 token 延迟；非流式为 -1
-	LatencyMs        int64  `json:"latencyMs"`
-	FinishReason     string `json:"finishReason"`
-	Success          bool   `json:"success"`
-	Error            string `json:"error"`
-	Request          string `json:"request"`  // 请求体摘要
-	Response         string `json:"response"` // 响应摘要
-}
-
-// ToJSON 对外 JSON。
-func (s *SamplingLog) ToJSON() jsonx.Object {
-	o := jsonx.NewObject()
-	o.Put("id", s.ID)
-	o.Put("sessionId", s.SessionID)
-	o.Put("seq", s.Seq)
-	o.Put("createdAt", s.CreatedAt)
-	o.Put("provider", s.Provider)
-	o.Put("model", s.Model)
-	o.Put("baseUrl", s.BaseURL)
-	o.Put("kind", s.Kind)
-	o.Put("promptTokens", s.PromptTokens)
-	o.Put("completionTokens", s.CompletionTokens)
-	o.Put("totalTokens", s.TotalTokens)
-	o.Put("firstTokenMs", s.FirstTokenMs)
-	o.Put("latencyMs", s.LatencyMs)
-	o.Put("finishReason", s.FinishReason)
-	o.Put("success", s.Success)
-	o.Put("error", s.Error)
-	o.Put("request", s.Request)
-	o.Put("response", s.Response)
-	return o
-}
-
 // ContextCompression 会话级上下文压缩快照（持久化，进程重启不丢）。
 // 每次 BuildContext 截断时由 compression.Record 落库，供 /context-usage 面板展示
 // 「自动压缩 N 次 / 压缩后体量」。LastEstimatedChars 为该次压缩后上下文尺寸
@@ -348,7 +302,7 @@ const (
 	ArchiveKindTool = "tool"
 )
 
-// ContextArchiveRow 持久化层实体：context_archive 一行（上下文无损副仓）。
+// ContextArchiveRow 持久化层实体：context_archives 一行（上下文无损副仓）。
 //
 // 用途：工具结果的**原文**（未经 ai.agent.toolOutputLimit 截断）在此存一份，
 // 供「意图感知召回」在后续轮次按用户提问重新检索回来，根治多轮失忆
@@ -392,15 +346,13 @@ func (a *ContextArchiveRow) ToJSON() jsonx.Object {
 	return o
 }
 
-// IConversationDao 持久化层契约：会话子表 messages / chat_log / call_trace / todos。
+// IConversationDao 持久化层契约：会话子表 messages / chat_events / call_trace / todos。
 //
 // 所有写入都做「父行存在性」前置校验：会话可能在对话进行中被删除，此时静默跳过而不是抛外键异常
 // ——对话主链路的健壮性优先于这条落库记录。查询方法在数据库异常时返回 error。
 type IConversationDao interface {
 	// AppendMessage 追加一条模型上下文消息。会话父行不存在时静默跳过。
 	AppendMessage(m *MessageRow)
-	// MaxSeq 当前会话最大 seq，空会话返回 0。
-	MaxSeq(sessionID string) int
 	// ListContext 模型上下文消息（in_context=1），按 seq 升序。
 	// limit<=0 表示不限（返回全部，供上下文注入时保留 head-protect 截断所需的最旧消息）；
 	// offset>=0 表示从第 offset 条起取（展示分页用）。
@@ -432,7 +384,7 @@ type IConversationDao interface {
 	ClearSession(sessionID string)
 	// DeleteOldestMessages 删除某会话最旧的 N 条消息（按 seq 升序），返回实际删除条数。
 	DeleteOldestMessages(sessionID string, count int) int
-	// DeleteByTaskID 按 task_id 删除 messages 和 chat_log 中关联记录，返回 (messagesDeleted, chatLogDeleted)。
+	// DeleteByTaskID 按 task_id 删除 messages 和 chat_events 中关联记录，返回 (messagesDeleted, chatLogDeleted)。
 	DeleteByTaskID(taskID string) (int, int)
 	// ReplaceTodos 整表替换某会话的任务清单（todo_write 语义是「提交完整清单」）。
 	ReplaceTodos(sessionID string, todos []*TodoRow)
@@ -444,10 +396,8 @@ type IConversationDao interface {
 	// 用于任务行「明细」按 root_task_id 展开整链查看（根任务 + 评审修订子任务，需求 8.7）。
 	ListRoundTracesByTasks(sessionID, traceID string, taskIDs []string, limit int) ([]*RoundTrace, error)
 	MaxRoundTraceSeq(sessionID string) int
-	// AppendSampling 追加一条 LLM 采样记录。
-	AppendSampling(s *SamplingLog)
-	ListSampling(sessionID string, limit int) ([]*SamplingLog, error)
-	MaxSamplingSeq(sessionID string) int
+	// LatestRoundTokens 会话最近一次模型调用的 token 用量 JSON（round_traces.returned_tokens），无记录返回空串。
+	LatestRoundTokens(sessionID string) string
 	// UpsertCompression 写入/更新会话级上下文压缩快照（会话父行不存在时静默跳过）。
 	UpsertCompression(c *ContextCompression)
 	// GetCompression 读取会话级上下文压缩快照，无记录时返回 nil。
@@ -458,7 +408,7 @@ type IConversationDao interface {
 	// UpdateLastAssistantTrace 把本轮 agent loop 执行轨迹（JSON）挂到某会话最后一条 assistant 消息上。
 	UpdateLastAssistantTrace(sessionID, traceJSON string) bool
 
-	// ── 执行轨迹行（chat_log 的 trace_node / trace_output / trace_edge）──
+	// ── 执行轨迹行（chat_events 的 trace_node / trace_output / trace_edge）──
 	//
 	// AppendChatLogRow 追加一条展示记录（轨迹行：节点名 / 执行 guid / 父 guid / 状态）。
 	// 返回落库行 id（父行不存在时返回空串并静默跳过）。
@@ -473,7 +423,7 @@ type IConversationDao interface {
 	// 用于任务行「明细」按 root_task_id 展开整链查看。
 	ListTraceRowsByTasks(sessionID string, taskIDs []string) ([]*MessageRow, error)
 
-	// ── 上下文无损副仓（context_archive，防失忆 C1）──
+	// ── 上下文无损副仓（context_archives，防失忆 C1）──
 	//
 	// AppendArchive 落一份工具输出**原文**（未经截断）到副仓。会话父行不存在时静默跳过。
 	// seq 由实现层在插入同一临界区内分配（MAX+1），调用方不传，避免并发重复 seq。

@@ -82,30 +82,6 @@ func (v *ReviewVerdict) ToJSON() jsonx.Object {
 	return o
 }
 
-// ReviewArtifact 周期内产物快照（用于「真测」观察）。
-type ReviewArtifact struct {
-	ID           string `json:"id"`
-	CycleID      string `json:"cycleId"`
-	PersonaID    string `json:"personaId"`
-	ArtifactPath string `json:"artifactPath"`
-	ChangeKind   string `json:"changeKind"` // added / modified / deleted
-	Fingerprint  string `json:"fingerprint"`
-	CreatedAt    int64  `json:"createdAt"`
-}
-
-// ToJSON 对外 JSON。
-func (a *ReviewArtifact) ToJSON() jsonx.Object {
-	o := jsonx.NewObject()
-	o.Put("id", a.ID)
-	o.Put("cycleId", a.CycleID)
-	o.Put("personaId", a.PersonaID)
-	o.Put("artifactPath", a.ArtifactPath)
-	o.Put("changeKind", a.ChangeKind)
-	o.Put("fingerprint", a.Fingerprint)
-	o.Put("createdAt", a.CreatedAt)
-	return o
-}
-
 // ---------------- 接口契约 ----------------
 
 // IReviewCycleDao 评审周期 CRUD。
@@ -125,11 +101,11 @@ type IReviewCycleDao interface {
 	// HasActiveCycle 该员工是否存在「进行中」的评审周期（reviewing/revising 视为活跃），
 	// 用于全局状态流把「busy」细分为「审核中」（评审同步跑完时 reviewer_runs 瞬时无活跃行，需看周期态）。
 	HasActiveCycle(workerID string) (bool, error)
-	// DeleteByID 级联删除：先删 studio_review_verdicts / studio_review_artifacts，再删周期本身。
+	// DeleteByID 级联删除：先删 task_review_verdicts，再删周期本身。
 	DeleteByID(id string) error
 	// DeleteRound 精准删某 round 的裁决；剩余裁决若为空则级联删 cycle，否则把 cycle.round 回退到 MAX(verdict.round)。
 	DeleteRound(id string, round int) error
-	// DeleteByWorker 清空某员工的全部评审周期（级联删裁决/产物）。
+	// DeleteByWorker 清空某员工的全部评审周期（级联删裁决）。
 	DeleteByWorker(workerID string) error
 }
 
@@ -141,10 +117,4 @@ type IReviewVerdictDao interface {
 	ListByCycles(cycleIDs []string) ([]*ReviewVerdict, error)
 	// DeleteByCycleAndRound 精准删除某 cycle 下一 round 的全部裁决（不影响其他 round）。
 	DeleteByCycleAndRound(cycleID string, round int) error
-}
-
-// IReviewArtifactDao 产物快照 CRUD。
-type IReviewArtifactDao interface {
-	Create(a *ReviewArtifact) (*ReviewArtifact, error)
-	ListByCycle(cycleID string) ([]*ReviewArtifact, error)
 }

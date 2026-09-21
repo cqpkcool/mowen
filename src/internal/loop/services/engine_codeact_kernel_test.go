@@ -54,7 +54,7 @@ func TestEngineRunsCodeActCanvasWithRealKernel(t *testing.T) {
 	wid := "w-codeact"
 	now := time.Now().UnixMilli()
 	if _, err := db.Exec(
-		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config_json,mode,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?)`,
 		wid, "codeact", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
 		t.Fatal(err)

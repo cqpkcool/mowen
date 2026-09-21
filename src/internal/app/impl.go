@@ -94,7 +94,7 @@ func Build(config cfg.ConfigService, dbPath string, port int) (*Assembly, error)
 	// MCP / 技能桥接出来的工具整体替换进全局注册表的对应分组
 	tools.ReplaceGroup("mcp", mcpReg.AllTools())
 	tools.ReplaceGroup("skill", skills.AllTools())
-	dbg := debug.Start(config, tools, factory.Workers, factory.Sessions, factory.Conversations, mcpReg, skills)
+	dbg := debug.Start(config, tools, factory.Workers, factory.Sessions, mcpReg, skills)
 
 	// 3.5) 评审调度服务（深抽：src/internal/reviewer，独立包 + 独立表）。
 	// 总线 bus 与 HTTP 层共用同一实例：评审生命周期事件（review_start / review_done / review_error）
@@ -124,10 +124,8 @@ func Build(config cfg.ConfigService, dbPath string, port int) (*Assembly, error)
 		Tasks:         factory.Tasks,
 		Cycles:        factory.Cycles,
 		Verdicts:      factory.Verdicts,
-		Artifacts:     factory.Artifacts,
 		Teams:         factory.Teams,
 		TeamMembers:   factory.TeamMembers,
-		Orchestration: factory.Orchestration,
 		// 评审员独立存储 DAO 与调度服务（委员会面板 + worker 完成钩子串行评审）。
 		Reviewers:          revDao,
 		ReviewerRuns:       revRunDao,

@@ -15,7 +15,7 @@ type sqliteAgentLoopDao struct{ db *sql.DB }
 
 func (d *sqliteAgentLoopDao) GetByWorker(workerID string) (*AgentLoop, error) {
 	row := d.db.QueryRow(`SELECT worker_id, enabled, mode, max_iterations, status, layout_version, loop_type, updated_at
-		FROM worker_agentloop WHERE worker_id=?`, workerID)
+		FROM agentloop_graphs WHERE worker_id=?`, workerID)
 	return scanAgentLoop(row)
 }
 
@@ -30,7 +30,7 @@ func (d *sqliteAgentLoopDao) Upsert(g *AgentLoop) (*AgentLoop, error) {
 		if g.Status == "" {
 			g.Status = LoopStatusIdle
 		}
-		_, err := d.db.Exec(`INSERT INTO worker_agentloop
+		_, err := d.db.Exec(`INSERT INTO agentloop_graphs
 			(worker_id, enabled, mode, max_iterations, status, layout_version, loop_type, updated_at)
 			VALUES (?,?,?,?,?,?,?,?)`,
 			g.WorkerID, b2iLoop(g.Enabled), g.Mode, g.MaxIterations, g.Status, g.LayoutVersion, NormalizeLoopType(g.LoopType), g.UpdatedAt)
@@ -39,7 +39,7 @@ func (d *sqliteAgentLoopDao) Upsert(g *AgentLoop) (*AgentLoop, error) {
 		}
 		return g, nil
 	}
-	_, err := d.db.Exec(`UPDATE worker_agentloop SET enabled=?, mode=?, max_iterations=?, status=?, layout_version=?, loop_type=?, updated_at=? WHERE worker_id=?`,
+	_, err := d.db.Exec(`UPDATE agentloop_graphs SET enabled=?, mode=?, max_iterations=?, status=?, layout_version=?, loop_type=?, updated_at=? WHERE worker_id=?`,
 		b2iLoop(g.Enabled), g.Mode, g.MaxIterations, g.Status, g.LayoutVersion, NormalizeLoopType(g.LoopType), g.UpdatedAt, g.WorkerID)
 	if err != nil {
 		return nil, err
@@ -49,7 +49,7 @@ func (d *sqliteAgentLoopDao) Upsert(g *AgentLoop) (*AgentLoop, error) {
 
 func (d *sqliteAgentLoopDao) Update(g *AgentLoop) (*AgentLoop, error) {
 	g.UpdatedAt = loopNowMs()
-	_, err := d.db.Exec(`UPDATE worker_agentloop SET enabled=?, mode=?, max_iterations=?, status=?, layout_version=?, loop_type=?, updated_at=? WHERE worker_id=?`,
+	_, err := d.db.Exec(`UPDATE agentloop_graphs SET enabled=?, mode=?, max_iterations=?, status=?, layout_version=?, loop_type=?, updated_at=? WHERE worker_id=?`,
 		b2iLoop(g.Enabled), g.Mode, g.MaxIterations, g.Status, g.LayoutVersion, NormalizeLoopType(g.LoopType), g.UpdatedAt, g.WorkerID)
 	if err != nil {
 		return nil, err
@@ -58,7 +58,7 @@ func (d *sqliteAgentLoopDao) Update(g *AgentLoop) (*AgentLoop, error) {
 }
 
 func (d *sqliteAgentLoopDao) DeleteByWorker(workerID string) error {
-	_, err := d.db.Exec(`DELETE FROM worker_agentloop WHERE worker_id=?`, workerID)
+	_, err := d.db.Exec(`DELETE FROM agentloop_graphs WHERE worker_id=?`, workerID)
 	return err
 }
 

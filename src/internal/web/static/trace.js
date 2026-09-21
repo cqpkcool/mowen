@@ -51,7 +51,7 @@
   // 不渲染的节点类型：开始（R1）与结束（R1 扩展）。二者仅承载流程起止语义，
   // 没有用户可看的产出（结束节点的「已生成最终回复」提示无信息量），故一律不建行。
   function skipNode(nodeType) { return nodeType === 'start' || nodeType === 'end'; }
-  // chat_log 轨迹行不存 nodeType，只能按节点名兜底识别结束节点（录制器已改为不落库，
+  // chat_events 轨迹行不存 nodeType，只能按节点名兜底识别结束节点（录制器已改为不落库，
   // 此处覆盖历史遗留数据：结束节点名 = taskDesc，一般为「结束」；任务描述缺省时回退为 nodeType「end」）。
   function isEndRowName(name) { return name === '结束' || name === 'end'; }
 
@@ -120,8 +120,9 @@
     sawIntermediateModel: false, // 本轮是否已出现「调用了工具的模型节点」（中间过程）
     finalAnswerMode: false,      // 当前流式中的模型节点是否为最终答复节点（产出去气泡而非节点）
     lastModelKey: null,          // 最近一个模型节点行的复合键（nodeId#step），其产出待并入紧随的「决定」节点
-    firstNodeName: null,         // 本轮首个已渲染节点名（=入口节点名）；其名字重出现即新一轮（与后端 assignTraceRounds 同规则）
+    firstNodeName: null,         // 本轮首个已渲染节点名（=入口节点名）；其名字重出现即新一轮（旧引擎无 round 字段时的兜底）
     firstNodeKey: null,          // 上述首节点的复合键（nodeId#step）：排除同一执行自身的 running/done 更新（同键不算重执行）
+    seenRound: 1,                // 当前轨迹块所属轮次（单调递增，不随 startNewRound 复位）：node_run 帧的 round 超过它即说明进入了新一轮
     onRoundBoundary: null        // 新一轮边界回调（app.js 注册：作废当前 live 消息；「第 N / M 轮」分隔由随后的 round 帧补发）
   };
 
@@ -256,9 +257,9 @@
   }
 
   function makeRow(key, d) {
-    // 本轮首个节点行 = 入口节点：记下其显示名与复合键，供「名字重出现且非同一执行 = 新一轮」的
-    // 实时轮次边界检测（与后端 assignTraceRounds 对历史轨迹行的分轮规则同一条，保证实时与刷新
-    // 渲染口径一致；同键的 running/done 状态更新不算重执行，与「重试复用同一 guid 不误切」对齐）。
+    // 本轮首个节点行 = 入口节点：记下其显示名与复合键，供 onNodeRun 的「兜底边界检测」（入口
+    // 节点名重出现且非同一执行 = 新一轮）。帧自带 round 时走 round 判据，这里只为老引擎/老数据
+    // 兜底；同键的 running/done 状态更新不算重执行，与「重试复用同一 guid 不误切」对齐。
     if (!state.firstNodeName) {
       state.firstNodeName = labelOf(d);
       state.firstNodeKey = key;
@@ -485,20 +486,33 @@
     if (!d || !d.runId) return;
     state.sawTraceEvent = true;  // 粘性标记：本会话确有画布轨迹（含 start/end 等被跳过的节点）
     if (skipNode(d.nodeType)) return; // 规则 R1：[开始]/[结束] 节点不渲染
-    // 实时轮次边界检测（与后端 assignTraceRounds 同规则）：「本轮首个节点名」重新出现 = 入口节点
-    // 被重新执行 = 新一轮开始。引擎对入口节点的 node_run 先于 round 帧下发（ROUND 在 ModelStep
-    // 开头才发），若不在此处先解绑，新一轮首节点（及其推理）会错画进上一轮的轨迹块。
-    // 同名但同一执行（nodeId#step 相同，如该节点自身的 done 状态更新）不算重执行，不触发边界。
-    if (liveReady() && state.firstNodeName &&
-        labelOf(d) === state.firstNodeName &&
-        (d.nodeId + '#' + (d.step != null ? d.step : 0)) !== state.firstNodeKey) {
-      finish();  // 归档上一轮并解绑：本事件及后续事件转为 pending 缓冲
-      if (typeof state.onRoundBoundary === 'function') {
-        try { state.onRoundBoundary(); } catch (e) {}
-      }
+    // 轮次边界（权威口径：node_run 帧自带的 round）。引擎的 ROUND 帧要等 ModelStep 开头才下发，
+    // 比本轮模型节点的 running 帧晚一个模型往返 —— 只等 round 帧的话，本轮模型节点的 running 行
+    // 会画进上一块，它的 done 行又在新块里另起一行（同一次执行渲染两遍，且本轮推理落在上一块）。
+    // 第 1 轮不切块：round 1 的节点与首个模型调用之前的节点（意图识别 round=0）同属初始块，
+    // 与 roundSep 的口径一致（round<=1 不下分隔线）。
+    var rnd = Number(d.round) || 0;
+    if (rnd > state.seenRound) {
+      state.seenRound = rnd;
+      closeRoundBlock();
+    } else if (!rnd && liveReady() && state.firstNodeName &&
+      labelOf(d) === state.firstNodeName &&
+      (d.nodeId + '#' + (d.step != null ? d.step : 0)) !== state.firstNodeKey) {
+      // 兜底（帧不带 round 的老数据/老引擎）：「本轮首个节点名」重新出现 = 入口节点被重新执行。
+      // 对意图路由画布不成立（入口只跑第 1 轮），所以它只能当兜底，不能当主判据。
+      closeRoundBlock();
     }
     if (!liveReady()) { state.pending.push({ type: 'node', data: d }); return; }
     applyNodeRun(d);
+  }
+
+  // 本轮结束：与当前轨迹块解绑，后续事件先进 pending，等新的 live 消息（round 帧到达时由
+  // roundSep → openRoundMessage → bindLive）建立后再落位。
+  function closeRoundBlock() {
+    finish();
+    if (typeof state.onRoundBoundary === 'function') {
+      try { state.onRoundBoundary(); } catch (e) {}
+    }
   }
   function onEdgeTaken(d) {
     if (!d || !d.runId) return;
@@ -520,6 +534,18 @@
     state.pending = [];
   }
 
+  // 只解绑、**保留** pending 缓冲：聊天区被整块重建（renderHistory 的 innerHTML=''）后，
+  // 旧 live 消息已脱离文档，但已缓冲的 node_run/edge_taken 仍是这一轮的有效数据。
+  // 不能复用 finish()——它按「本轮正常结束」的语义把缓冲清空，那些事件就再没人渲染了
+  // （表现为画布 run 期间一切正常，直到某次历史重建把实时轨迹整段抹掉）。返回是否真的解绑过。
+  function invalidateLive() {
+    if (!state.liveWrap) return false;
+    state.liveWrap = null;
+    state.inlineEl = null;
+    state.reasonEl = null;
+    return true;
+  }
+
   function clear() {
     // 摘除当前 live 消息内的轨迹容器（历史消息内已归档的轨迹块由 renderHistory 重建时自然清除）
     if (state.inlineEl && state.inlineEl.parentNode) state.inlineEl.parentNode.removeChild(state.inlineEl);
@@ -536,6 +562,7 @@
     state.lastModelKey = null;
     state.firstNodeName = null;
     state.firstNodeKey = null;
+    state.seenRound = 1;  // 新任务：轮次单调标记复位，否则第二个任务的所有帧都被当成「不超过 seenRound」
     state.sawTraceEvent = false;
   }
 
@@ -600,7 +627,7 @@
     return cont;
   }
 
-  // ── 历史回看（chat_log 轨迹行）：把持久化的 trace_node / trace_output / trace_edge 行重建为
+  // ── 历史回看（chat_events 轨迹行）：把持久化的 trace_node / trace_output / trace_edge 行重建为
   // 只读折叠轨迹，与 buildReadonly 同构（节点名 + 执行中呼吸动效 + 节点下挂输出 + 条件分支命中）。
   //
   // 行字段（MessageRow.ToJSON，仅轨迹角色带值）：
@@ -684,9 +711,10 @@
 
   window.Trace = {
     onNodeRun: onNodeRun, onEdgeTaken: onEdgeTaken,
-    finish: finish, clear: clear, bindLive: bindLive,
+    finish: finish, clear: clear, bindLive: bindLive, invalidateLive: invalidateLive,
     setRoundBoundary: function (fn) { state.onRoundBoundary = fn; },
     hasTraceActivity: function () { return state.sawTraceEvent; },
+    hasPending: function () { return state.pending.length > 0; },
     appendModelOutput: appendModelOutput, isFinalAnswerMode: function () { return state.finalAnswerMode; },
     currentToolNest: currentToolNest,
     buildReadonly: buildReadonly, buildFromRows: buildFromRows, _state: state

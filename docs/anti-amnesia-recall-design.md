@@ -95,7 +95,7 @@ L3  Ignorance 链（无召回）
 
 | 承诺 | 机制 | 可断言为 |
 |---|---|---|
-| **C1 无损** | 工具输出在 `clip` **之前**写 `context_archive`（原文、未截断） | 任何被裁内容在副仓里 byte-identical 存在 |
+| **C1 无损** | 工具输出在 `clip` **之前**写 `context_archives`（原文、未截断） | 任何被裁内容在副仓里 byte-identical 存在 |
 | **C2 硬召回（确定性 100%）** | 用户提问里出现任何**已知实体**（文件名/路径/端口/错误码/符号名）→ 该实体所在的存档必召回，不参与打分竞争 | 给定 query 含实体 E ⇒ 召回结果必含 E 所在片段 |
 | **C3 软召回（统计式）** | 其余用 BM25 式词权 + 新鲜度衰减 + 多样性约束补 TopK | 语义相关片段进入 TopK |
 | **C4 锚点常驻** | 原始需求 / 显式约束禁令 / 关键实体清单，**每次模型调用都注入**，压缩与 prune 均豁免 | 任意轮次、任意上下文长度下，请求里都含 `[长期记忆]` 块 |
@@ -144,10 +144,10 @@ C1+C2 组合起来，就是「用户在第 12 轮追问第 3 轮细节不失忆�
 
 ## 4. 各层设计要点
 
-### 4.1 C1 无损副仓：`context_archive` 表（新建）
+### 4.1 C1 无损副仓：`context_archives` 表（新建）
 
 ```sql
-CREATE TABLE IF NOT EXISTS context_archive (
+CREATE TABLE IF NOT EXISTS context_archives (
   id           TEXT PRIMARY KEY,
   session_id   TEXT NOT NULL,
   seq          INTEGER NOT NULL DEFAULT 0,   -- 会话内第几次工具调用
@@ -324,7 +324,7 @@ Turn 12 user: default_agent.go 里那行 KEYFACT-8848 是什么？
 ## 8. 红线（本文新增）
 
 1. **写副仓必须在 `clip` 之前**——顺序反了则原文永久丢失，后面所有机制都是空转。
-2. **召回块绝不写回 `messages`**——写回会随轮次累积、被后续压缩二次处理，并污染 chat_log 展示。
+2. **召回块绝不写回 `messages`**——写回会随轮次累积、被后续压缩二次处理，并污染 chat_events 展示。
 3. **只要 query 命中已知实体，必须召回**——不得因「打分没进 TopK」而丢弃（C2 是硬承诺）。
 4. **锚点必须是确定性抽取**——不得调用 LLM 抽取「重要事实」（红线沿用既有的确定性原则）。
 5. **副仓写入 fail-open**——任何异常都记录日志后继续，绝不打断工具主流程。
@@ -338,9 +338,9 @@ Turn 12 user: default_agent.go 里那行 KEYFACT-8848 是什么？
 
 | 层 | 文件 | 改动 |
 |---|---|---|
-| Schema | `src/internal/dao/embed/schema-unified.sql` | 新增 `context_archive` 表（`CREATE TABLE IF NOT EXISTS`，幂等，老库安全） |
+| Schema | `src/internal/dao/embed/schema-unified.sql` | 新增 `context_archives` 表（`CREATE TABLE IF NOT EXISTS`，幂等，老库安全） |
 | DAO 契约 | `src/internal/dao/services/conversation.go` | `IConversationDao` 增加 `AppendArchive` / `ListArchive` / `MaxArchiveSeq`；`ClearSession` 同时清副仓 |
-| DAO 实现 | `src/internal/dao/impl/conversation_dao.go` | 上述三方法实现；`ClearSession` 的 `DELETE` 列表补 `context_archive` |
+| DAO 实现 | `src/internal/dao/impl/conversation_dao.go` | 上述三方法实现；`ClearSession` 的 `DELETE` 列表补 `context_archives` |
 | 锚点/实体 | `src/internal/buildmessage/anchors.go` | 确定性实体抽取（路径/文件名/标识符/错误码/host:port/版本号/issue）+ `[长期记忆]` 锚点块构建 |
 | 召回引擎 | `src/internal/buildmessage/recall.go` | 索引、BM25 式打分、滑动窗口片段抽取（覆盖尾部）、硬实体命中、去重、预算封顶 |
 | 配置 getter | `src/internal/config/aimgmt.go`、`merged.go`、`config_service.go`、`web/handler/fs_handler_test.go`（`stubConfig`）、`resources/ai-default-specs.properties` | 新增 6 个配置项（见 §5）四处联动 |

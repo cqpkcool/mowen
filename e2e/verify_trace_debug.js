@@ -600,7 +600,7 @@ const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
       JSON.stringify({ hidden: readonly.branchHiddenWhenCollapsed, visible: readonly.branchVisibleWhenExpanded }));
     ok('buildReadonly 默认全部收缩为极简列表', readonly.allCollapsed === true);
 
-    // 断言 16：buildFromRows —— 把 chat_log 持久化轨迹行（trace_node/trace_output/trace_edge）重建为
+    // 断言 16：buildFromRows —— 把 chat_events 持久化轨迹行（trace_node/trace_output/trace_edge）重建为
     // 只读折叠轨迹（对齐后端落库结构：节点名 name + 执行 guid + 状态 status + 输出 parentId 关联）。
     // 覆盖：节点行按 guid 建立、输出子行按 parentId 挂到所属节点、分支命中详情、status=1 行带「正在执行」态。
     const fromRows = await page.evaluate(() => {
@@ -683,7 +683,7 @@ const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
       JSON.stringify({ hidden: fromRows.branchHiddenWhenCollapsed, visible: fromRows.branchVisibleWhenExpanded }));
     ok('buildFromRows status=1 节点带「正在执行」呼吸态', fromRows.liveRunning === true, 'liveRunning=' + fromRows.liveRunning);
     ok('buildFromRows 默认全部收缩为极简列表（无徽标）', fromRows.allCollapsed === true && fromRows.hasBadge === false, JSON.stringify({ collapsed: fromRows.allCollapsed, badge: fromRows.hasBadge }));
-    ok('buildFromRows 重建模型节点「推理」折叠行（chat_log reasoning 列）', (fromRows.modelReasoning || '').indexOf('先分析需求') >= 0, fromRows.modelReasoning);
+    ok('buildFromRows 重建模型节点「推理」折叠行（chat_events reasoning 列）', (fromRows.modelReasoning || '').indexOf('先分析需求') >= 0, fromRows.modelReasoning);
     ok('buildFromRows 「推理」行采用 📄 推理 折叠行格式（.tool-inline + 展开按钮）',
       (fromRows.modelReasoning || '').indexOf('推理') >= 0 && fromRows.modelReasoningIsInline === true, 'isInline=' + fromRows.modelReasoningIsInline);
     ok('buildFromRows 「推理」折叠行挂节点名下随节点收缩隐藏', fromRows.modelReasoningCollapsed === true, 'collapsed=' + fromRows.modelReasoningCollapsed);

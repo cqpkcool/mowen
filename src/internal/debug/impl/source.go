@@ -23,7 +23,6 @@ type WorkerDebugSource struct {
 	tools     toolservices.ToolRegistry
 	workers   services.IWorkersDao
 	sessions  services.IWorkerSessionDao
-	conv      services.IConversationDao
 	mcp       spi.StatusProvider
 	skills    spi.StatusProvider
 }
@@ -33,7 +32,6 @@ func NewWorkerDebugSource(config config.ConfigService,
 	tools toolservices.ToolRegistry,
 	workers services.IWorkersDao,
 	sessions services.IWorkerSessionDao,
-	conv services.IConversationDao,
 	mcp spi.StatusProvider,
 	skills spi.StatusProvider) spi.DebugSource {
 	return &WorkerDebugSource{
@@ -42,7 +40,6 @@ func NewWorkerDebugSource(config config.ConfigService,
 		tools:     tools,
 		workers:   workers,
 		sessions:  sessions,
-		conv:      conv,
 		mcp:       mcp,
 		skills:    skills,
 	}
@@ -140,26 +137,6 @@ func (s *WorkerDebugSource) DebugDir() string {
 		return ""
 	}
 	return filepath.Join(rd, "debug")
-}
-
-// SamplingLogs LLM 采样日志快照（取自 sampling 表）。对应 Java samplingLogs()。
-func (s *WorkerDebugSource) SamplingLogs(sessionID string, limit int) jsonx.Array {
-	arr := jsonx.NewArray()
-	if s.conv == nil || isBlank(sessionID) {
-		return arr
-	}
-	if limit <= 0 {
-		limit = 20
-	}
-	list, err := s.conv.ListSampling(sessionID, limit)
-	if err == nil && list != nil {
-		for _, l := range list {
-			if l != nil {
-				arr.Add(l.ToJSON())
-			}
-		}
-	}
-	return arr
 }
 
 // ------------------------------------------------------------ 内部工具

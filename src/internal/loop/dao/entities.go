@@ -2,7 +2,7 @@
 //
 // 刻意与反思图（src/internal/reflect/dao）同构：节点/连线实体语义一致，便于前端画布复用。
 // 但 agent loop 画布是 worker 的「一对一属性」——没有「图列表」、没有 is_default、没有复制图：
-// 一张 worker_agentloop 行 + 其下的 nodes / edges，全部以 worker_id 关联。
+// 一张 agentloop_graphs 行 + 其下的 nodes / edges，全部以 worker_id 关联。
 package dao
 
 import (
@@ -43,7 +43,7 @@ const (
 	LoopNodeEnd       = "end"       // 循环出口：产出最终答案并停止
 )
 
-// AgentLoop worker agent loop 画布实体，对应 worker_agentloop 表（1:1，worker_id 主键）。
+// AgentLoop worker agent loop 画布实体，对应 agentloop_graphs 表（1:1，worker_id 主键）。
 type AgentLoop struct {
 	WorkerID      string `json:"workerId"`
 	Enabled       bool   `json:"enabled"`
@@ -294,7 +294,7 @@ func (nr *LoopNodeRun) ToJSON() jsonx.Object {
 
 // ----------------------------------------------------------- 接口契约
 
-// AgentLoopDao worker_agentloop 表契约（1:1）。
+// AgentLoopDao agentloop_graphs 表契约（1:1）。
 type AgentLoopDao interface {
 	// GetByWorker 取该 worker 的画布元信息（不含节点/连线）。无则 nil。
 	GetByWorker(workerID string) (*AgentLoop, error)

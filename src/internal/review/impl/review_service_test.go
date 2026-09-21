@@ -116,7 +116,6 @@ func newTestReviewService(t *testing.T, runSvc revsvc.ReviewerRunService, dispat
 		Config:      config,
 		Cycles:      factory.Cycles,
 		Verdicts:    factory.Verdicts,
-		Artifacts:   factory.Artifacts,
 		Tasks:       factory.Tasks,
 		Workers:     factory.Workers,
 		ReviewerRun: runSvc,

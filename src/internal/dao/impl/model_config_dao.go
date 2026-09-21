@@ -14,7 +14,7 @@ const modelConfigCols = "id,name,provider,model,base_url,api_key,temperature,max
 	"connect_timeout_ms,max_retries,thinking,image_url_enabled,reasoning_effort," +
 	"built_in,sort_order,created_at"
 
-// ModelConfigDao 持久化层实现：model_configs 预设值表 + global_default_model 全局默认配置。
+// ModelConfigDao 持久化层实现：model_configs 预设值表 + model_defaults 全局默认配置。
 type ModelConfigDao struct {
 	ds *DataStore
 }
@@ -73,14 +73,14 @@ func (d *ModelConfigDao) FindByID(id string) (*services.ModelConfigRow, error) {
 	return out, nil
 }
 
-// GetGlobalDefault 读取全局默认模型配置（global_default_model 单行；不存在返回 nil）。
+// GetGlobalDefault 读取全局默认模型配置（model_defaults 单行；不存在返回 nil）。
 func (d *ModelConfigDao) GetGlobalDefault() (*services.GlobalDefaultModelRow, error) {
 	var out *services.GlobalDefaultModelRow
 	err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(
 			"SELECT id,provider,model,base_url,api_key,temperature,max_tokens,timeout_ms," +
 				"connect_timeout_ms,max_retries,thinking,image_url_enabled,reasoning_effort " +
-				"FROM global_default_model WHERE id='global'")
+				"FROM model_defaults WHERE id='global'")
 		if e != nil {
 			return e
 		}
@@ -100,11 +100,11 @@ func (d *ModelConfigDao) GetGlobalDefault() (*services.GlobalDefaultModelRow, er
 	return out, nil
 }
 
-// SaveGlobalDefault 写入全局默认模型配置（global_default_model 单行，幂等 upsert）。
+// SaveGlobalDefault 写入全局默认模型配置（model_defaults 单行，幂等 upsert）。
 func (d *ModelConfigDao) SaveGlobalDefault(r *services.GlobalDefaultModelRow) error {
 	return d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
-			"INSERT INTO global_default_model(id,provider,model,base_url,api_key,temperature,"+
+			"INSERT INTO model_defaults(id,provider,model,base_url,api_key,temperature,"+
 				"max_tokens,timeout_ms,connect_timeout_ms,max_retries,thinking,"+
 				"image_url_enabled,reasoning_effort) VALUES('global',?,?,?,?,?,?,?,?,?,?,?,?) "+
 				"ON CONFLICT(id) DO UPDATE SET "+
@@ -200,7 +200,7 @@ func (d *ModelConfigDao) EnsureBuiltIns() {
 func (d *ModelConfigDao) seedBuiltIns() {
 	now := time.Now().UnixMilli()
 	order := 0
-	// 基本 URL 类型（种子）。全局默认配置独立存于 global_default_model 表。
+	// 基本 URL 类型（种子）。全局默认配置独立存于 model_defaults 表。
 	builtIns := [][4]string{
 		{"DeepSeek 官方", "deepseek", "deepseek-v4-flash", "https://api.deepseek.com"},
 		{"内网 MLX", "openai", "Qwen3.6-35B-A3B-8bit", "http://192.168.8.223:8883/v1"},

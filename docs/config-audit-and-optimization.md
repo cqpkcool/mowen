@@ -13,8 +13,8 @@
 | 层级 | 来源 | 是否运行时可改 | 说明 |
 |------|------|----------------|------|
 | L0 全局默认（资源） | `src/internal/config/resources/*.properties`（嵌入） | 否（编译期） | 出厂默认值，代码内兜底值必须与之对齐 |
-| L1 全局配置（库） | `aiManagementConfig`（内存）→ 由 `PUT /api/ai/config` 改写；对应 DB 表 `global_default` / `global_default_model` | 是 | 运行期唯一权威全局值，**热更新不换指针**（原地改 props） |
-| L2 worker 局部覆盖 | `workers.config`（JSON 列）+ `workers.model_config` | 是 | 新建 worker 时由 L1 派生种子；运行中保存即时失效缓存 |
+| L1 全局配置（库） | `aiManagementConfig`（内存）→ 由 `PUT /api/ai/config` 改写；对应 DB 表 `model_defaults` | 是 | 运行期唯一权威全局值，**热更新不换指针**（原地改 props） |
+| L2 worker 局部覆盖 | `workers.config_json`（JSON 列）+ `workers.model_config_json` | 是 | 新建 worker 时由 L1 派生种子；运行中保存即时失效缓存 |
 
 ### 关键数据流
 

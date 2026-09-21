@@ -13,7 +13,7 @@ import (
 // taskLog 任务表日志（项目统一走 common.LogOf，不用标准 log）。
 var taskLog = common.LogOf("TaskStore")
 
-const taskCols = "id,worker_id,session_id,user_text,images_json,mode,status,seq,created_at,started_at,finished_at,user_msg_id,parent_task_id,root_task_id,source,source_name"
+const taskCols = "id,worker_id,session_id,user_text,images_json,mode,status,seq,created_at,started_at,ended_at,user_msg_id,parent_task_id,root_task_id,source,source_name"
 
 // sourceNameUser 用户（真实使用者）提交时的角色名（需求 8.2：source=user 记「我」）。
 const sourceNameUser = "我"
@@ -168,7 +168,7 @@ func (d *TaskStore) MarkCancelled(id string) { d.setStatus(id, services.TaskCanc
 
 func (d *TaskStore) setStatus(id, status string) {
 	_ = d.ds.Exec(func(db *sql.DB) error {
-		_, e := db.Exec("UPDATE tasks SET status=?, finished_at=? WHERE id=?",
+		_, e := db.Exec("UPDATE tasks SET status=?, ended_at=? WHERE id=?",
 			status, time.Now().UnixMilli(), id)
 		return e
 	})
@@ -202,7 +202,7 @@ func (d *TaskStore) UserMsgID(id string) string {
 func (d *TaskStore) CancelPending(workerID, sessionID string) {
 	_ = d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
-			"UPDATE tasks SET status='cancelled', finished_at=? "+
+			"UPDATE tasks SET status='cancelled', ended_at=? "+
 				"WHERE worker_id=? AND session_id=? AND status='pending'",
 			time.Now().UnixMilli(), workerID, sessionID)
 		return e
@@ -214,7 +214,7 @@ func (d *TaskStore) CancelPending(workerID, sessionID string) {
 func (d *TaskStore) MarkStoppedBySession(workerID, sessionID string) {
 	_ = d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
-			"UPDATE tasks SET status='stopped', finished_at=? "+
+			"UPDATE tasks SET status='stopped', ended_at=? "+
 				"WHERE worker_id=? AND session_id=? AND status NOT IN ('done','cancelled','failed')",
 			time.Now().UnixMilli(), workerID, sessionID)
 		return e
@@ -225,7 +225,7 @@ func (d *TaskStore) MarkStoppedBySession(workerID, sessionID string) {
 func (d *TaskStore) MarkStoppedByID(id string) {
 	_ = d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
-			"UPDATE tasks SET status='stopped', finished_at=? "+
+			"UPDATE tasks SET status='stopped', ended_at=? "+
 				"WHERE id=? AND status NOT IN ('done','cancelled','failed')",
 			time.Now().UnixMilli(), id)
 		return e
@@ -237,7 +237,7 @@ func (d *TaskStore) MarkStoppedByID(id string) {
 func (d *TaskStore) MarkFailed(id string) {
 	_ = d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
-			"UPDATE tasks SET status='failed', finished_at=? "+
+			"UPDATE tasks SET status='failed', ended_at=? "+
 				"WHERE id=? AND status NOT IN ('done','cancelled','failed','stopped')",
 			time.Now().UnixMilli(), id)
 		return e
@@ -262,9 +262,9 @@ func (d *TaskStore) DeleteByWorker(workerID string) {
 
 // TaskIDsWithOutput 返回某会话中「已产生实际产出」的任务 id 集合。
 //
-// 判定口径：存在 role='assistant' 的 messages，或存在任意 chat_log 行（均按 task_id 归属）。
+// 判定口径：存在 role='assistant' 的 messages，或存在任意 chat_events 行（均按 task_id 归属）。
 // 用途：发送前的清理只允许删「空壳任务」（无任何产出），
-// 否则每发一条新消息就会把上一轮的 messages（会话上下文）与 chat_log（气泡）一并删掉。
+// 否则每发一条新消息就会把上一轮的 messages（会话上下文）与 chat_events（气泡）一并删掉。
 func (d *TaskStore) TaskIDsWithOutput(sessionID string) map[string]bool {
 	out := map[string]bool{}
 	if sessionID == "" {
@@ -290,14 +290,14 @@ func (d *TaskStore) TaskIDsWithOutput(sessionID string) map[string]bool {
 		}
 		// 1) 有过模型回复（assistant 消息）
 		collect("SELECT DISTINCT task_id FROM messages WHERE session_id=? AND role='assistant' AND COALESCE(task_id,'')<>''")
-		// 2) 渲染过气泡（chat_log）
-		collect("SELECT DISTINCT task_id FROM chat_log WHERE session_id=? AND COALESCE(task_id,'')<>''")
+		// 2) 渲染过气泡（chat_events）
+		collect("SELECT DISTINCT task_id FROM chat_events WHERE session_id=? AND COALESCE(task_id,'')<>''")
 		return nil
 	})
 	return out
 }
 
-// DeleteByID 物理删除单条任务及其关联数据（messages + chat_log）。
+// DeleteByID 物理删除单条任务及其关联数据（messages + chat_events）。
 // 返回 (taskDeleted, messagesDeleted, chatLogDeleted)。
 func (d *TaskStore) DeleteByID(id string) (int, int, int) {
 	var tDel, mDel, cDel int
@@ -336,21 +336,21 @@ func (d *TaskStore) DeleteByID(id string) (int, int, int) {
 		// 3. 删除任务记录
 		tDel += delExec(db, "DELETE FROM tasks WHERE id=?", id)
 
-		// 4. 用 task_id 精确删除关联的 messages 和 chat_log（主路径）
+		// 4. 用 task_id 精确删除关联的 messages 和 chat_events（主路径）
 		//    通过 conversationDao.DeleteByTaskID 统一处理
 		// （注意：TaskStore 没有直接引用 ConversationDao，这里用原生 SQL）
 		mDel += delExec(db, "DELETE FROM messages WHERE task_id=?", id)
-		cDel += delExec(db, "DELETE FROM chat_log WHERE task_id=?", id)
+		cDel += delExec(db, "DELETE FROM chat_events WHERE task_id=?", id)
 
 		// 5. 兼容旧数据（task_id 为空的行）：按 session_id + seq 区间清理
 		//    以第 2 步拿到的 seq 为起点，删到下一个 user 消息为止
 		if sessionID != "" && userMsgID != "" {
 			// 5a. 删除用户消息本身（user_msg_id 指向的行）
 			mDel += delExec(db, "DELETE FROM messages WHERE id=?", userMsgID)
-			// 5b. 删除该用户消息对应的 chat_log（按 session+seq 定位，id 前缀与 messages 不同）
+			// 5b. 删除该用户消息对应的 chat_events（按 session+seq 定位，id 前缀与 messages 不同）
 			if msgSeq > 0 {
 				cDel += delExec(db,
-					"DELETE FROM chat_log WHERE session_id=? AND seq=? AND (task_id='' OR task_id IS NULL)",
+					"DELETE FROM chat_events WHERE session_id=? AND seq=? AND (task_id='' OR task_id IS NULL)",
 					sessionID, msgSeq)
 			}
 
@@ -374,12 +374,12 @@ func (d *TaskStore) DeleteByID(id string) (int, int, int) {
 						mDel += n
 					}
 				}
-				// 清理同区间内 task_id 为空的 chat_log（回复行）
+				// 清理同区间内 task_id 为空的 chat_events（回复行）
 				if maxSeq > msgSeq {
 					if res, e2 := db.Exec(
-						"DELETE FROM chat_log WHERE session_id=? AND seq>? AND seq<=? AND (task_id='' OR task_id IS NULL)",
+						"DELETE FROM chat_events WHERE session_id=? AND seq>? AND seq<=? AND (task_id='' OR task_id IS NULL)",
 						sessionID, msgSeq, maxSeq); e2 != nil {
-						taskLog.Error("DeleteByID 删除旧 chat_log 失败: " + e2.Error())
+						taskLog.Error("DeleteByID 删除旧 chat_events 失败: " + e2.Error())
 					} else if n, _ := res.RowsAffected(); n > 0 {
 						cDel += int(n)
 					}
@@ -542,7 +542,7 @@ func deleteIDsIn(db *sql.DB, table string, ids []string) (int, error) {
 	}
 	// 表名走白名单，杜绝任何外部输入拼接进 SQL
 	switch table {
-	case "messages", "chat_log", "todos":
+	case "messages", "chat_events", "todos":
 	default:
 		return 0, common.ErrBadRequest("非法表名: " + table)
 	}
@@ -577,7 +577,7 @@ func mapTask(rows *sql.Rows) (*services.TaskRow, error) {
 	t.Seq = intv(m, "seq")
 	t.CreatedAt = int64v(m, "created_at")
 	t.StartedAt = int64v(m, "started_at")
-	t.FinishedAt = int64v(m, "finished_at")
+	t.FinishedAt = int64v(m, "ended_at")
 	t.UserMsgID = str(m, "user_msg_id")
 	t.ParentTaskID = str(m, "parent_task_id")
 	t.RootTaskID = str(m, "root_task_id")

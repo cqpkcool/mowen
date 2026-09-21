@@ -1,11 +1,11 @@
-﻿package web
+package web
 
 import (
 	"strings"
 	"time"
 
-	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	agentimpl "github.com/mowen/mowen-go/src/internal/agent/impl"
+	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/chat"
 	"github.com/mowen/mowen-go/src/internal/common"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
@@ -85,14 +85,10 @@ type Deps struct {
 	Cycles daosvc.IReviewCycleDao
 	// Verdicts 评审裁决 DAO。
 	Verdicts daosvc.IReviewVerdictDao
-	// Artifacts 评审产物（员工最后一轮输出快照）DAO。
-	Artifacts daosvc.IReviewArtifactDao
 	// Teams 团队 DAO（/api/ai/teams 系列路由）。
 	Teams daosvc.ITeamDao
 	// TeamMembers 团队成员（worker）关系 DAO。
 	TeamMembers daosvc.ITeamMemberDao
-	// Orchestration 团队编排派发记录 DAO（Phase 2：team_runs / team_run_items）。
-	Orchestration daosvc.IOrchestrationDao
 	// Reviewers 评审员本体 DAO（深抽：独立包 src/internal/reviewer，委员会面板用）。
 	Reviewers revdao.ReviewerDao
 	// ReviewerRuns 评审跑次 DAO（委员会「历史」面板用）。
@@ -181,26 +177,20 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 
 	// TeamHandler: 团队 CRUD + 成员管理（Phase 1）；团队编排对话（Phase 2）。
 	if d.Teams != nil && d.TeamMembers != nil {
-		// 编排器：仅当派发记录 DAO 与 Agent 都就绪时装配，否则团队退化为纯 CRUD（不挂载 /chat）。
+		// 编排器：内置 Run 主循环已移除，必须拿到 agentloop 引擎才能派发，否则团队退化为纯 CRUD（不挂载 /chat）。
 		var orch orchestration.Orchestrator
-		// 内置 Run 主循环已移除：编排必须拿到 agentloop 引擎才能派发，否则团队退化为纯 CRUD。
-		if d.Orchestration != nil && d.Agent != nil && d.LoopEngine != nil {
+		if d.LoopEngine != nil {
 			orch = orchestration.NewEngine(orchestration.Deps{
 				Teams:    d.Teams,
 				Members:  d.TeamMembers,
 				Workers:  d.Workers,
 				Sessions: d.Sessions,
-				Runs:     d.Orchestration,
-				Agent:    d.Agent,
 				// 委派执行器：驱动成员/Manager 的 agentloop 画布（与聊天主链路同一条执行路径）。
 				LoopEngine: d.LoopEngine,
-				// 复用 WorkerHandler 的模型合并逻辑（worker 局部覆盖 + 全局默认 + 掩码清理），
-				// 避免成员委派时重复实现一套、又与之漂移。
-				ModelOf: workerHandler.MergeModelConfig,
 			})
 		}
 		handler.NewTeamHandler(d.Teams, d.TeamMembers, d.Workers,
-			orch, d.Orchestration, workerHandler.Cancels()).Register(router)
+			orch, workerHandler.Cancels()).Register(router)
 	}
 
 	// ReviewHandler: 评审委员会 API（CRUD + 委员会监控 + 手动触发）。
@@ -211,7 +201,6 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		Config:     d.Config,
 		Cycles:     d.Cycles,
 		Verdicts:   d.Verdicts,
-		Artifacts:  d.Artifacts,
 		Tasks:      d.Tasks,
 		Workers:    d.Workers,
 		// 评审调度服务（深抽：独立包 src/internal/reviewer）：worker 完成 task 后由其串行调度评审员。

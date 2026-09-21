@@ -361,7 +361,7 @@ func (a *DefaultAgent) buildChatRequest(req *agentsvc.AgentRequest, systemPrompt
 	// 这里是**唯一注入点**（buildChatRequest 是所有模型调用的共同漏斗：
 	// Agent.Run 主循环与 loopSessionState.ModelStep 都走这里），且只改本次请求、
 	// **不写回 messages**——写回会导致：①同一轮的第 2、3…次模型调用各自再注一次，逐轮膨胀；
-	// ②随 messages 落进 chat_log，污染历史展示；③在下一次压缩里被二次摘要。
+	// ②随 messages 落进 chat_events，污染历史展示；③在下一次压缩里被二次摘要。
 	a.injectAntiAmnesia(req, cr, messages)
 	return cr, nil
 }
@@ -1028,40 +1028,7 @@ func (a *DefaultAgent) fail(result *agentsvc.ChatResult, out agentsvc.AgentListe
 	a.dbg.Event(result.SessionID, "error", "message", result.Error)
 }
 
-// recordSampling 录制一次 LLM 采样。任何写入异常静默吞掉，不阻断主链路。
-func (a *DefaultAgent) recordSampling(result *agentsvc.ChatResult, req *agentsvc.AgentRequest, cr *model.ChatRequest,
-	resp *model.ChatResponse, stream bool, firstTokenMs int64) {
-	if result.SessionID == "" {
-		return
-	}
-	defer func() { _ = recover() }()
-	s := &daosvc.SamplingLog{}
-	s.ID = common.IDOf("sm")
-	s.SessionID = result.SessionID
-	s.Seq = a.conversationDao.MaxSamplingSeq(result.SessionID) + 1
-	s.CreatedAt = time.Now().UnixMilli()
-	s.Provider = nz(req.Model.Provider)
-	s.Model = nz(req.Model.Model)
-	s.BaseURL = nz(req.Model.BaseURL)
-	if stream {
-		s.Kind = "stream"
-	} else {
-		s.Kind = "chat"
-	}
-	s.PromptTokens = resp.PromptTokens
-	s.CompletionTokens = resp.CompletionTokens
-	s.TotalTokens = resp.TotalTokens
-	s.FirstTokenMs = firstTokenMs
-	s.LatencyMs = resp.LatencyMs
-	s.FinishReason = nz(resp.FinishReason)
-	s.Success = true
-	s.Error = ""
-	s.Request = clip(cr.ToJSON().JSON(), 20000)
-	s.Response = clip(resp.ToJSON().JSON(), 20000)
-	a.conversationDao.AppendSampling(s)
-}
-
-// recordRoundTrace 录制一轮细粒度调用追踪（始终记录，不受采样日志开关控制）。
+// recordRoundTrace 录制一轮细粒度调用追踪（始终记录）。
 // 任何写入异常静默吞掉，不阻断主链路。
 // out 用于在落库后向前端推送 round_ready SSE 事件，供「逐轮追踪」面板自动刷新；可能为 nil（兼容旧调用点）。
 func (a *DefaultAgent) recordRoundTrace(req *agentsvc.AgentRequest, result *agentsvc.ChatResult,

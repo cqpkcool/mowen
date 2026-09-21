@@ -174,7 +174,7 @@ func TestStaticNodeTypeLabelsEverywhere(t *testing.T) {
 			t.Fatalf("agentloop.js alNodeLabel 缺节点类型 %s（画布卡片会显示裸类型）", typ)
 		}
 		for _, obj := range []string{"NODE_DESCRIPTIONS", "NODE_HELP"} {
-			region := regexp.MustCompile(`(?s)var\s+`+obj+`\s*=\s*\{(.*?)\n  \};`).FindString(al)
+			region := regexp.MustCompile(`(?s)var\s+` + obj + `\s*=\s*\{(.*?)\n  \};`).FindString(al)
 			if region == "" {
 				t.Fatalf("未定位到前端对象 %s", obj)
 			}
@@ -208,4 +208,47 @@ func jsObjectRegion(t *testing.T, src, prefix string) string {
 		t.Fatalf("对象 %s 未正常闭合", prefix)
 	}
 	return "{" + rest[:end]
+}
+
+// jsOrGoStrings 抽出源码片段里的字符串字面量（单/双引号两种写法），只保留含非 ASCII 的——
+// 即真正给用户看的文案。JSON 字段名（intent/pass/score/issues）与 typeof 的类型名
+// （string/number）两侧本就不必一致，滤掉才不会把契约退化成「逐字符抄一遍」。
+func jsOrGoStrings(src string) []string {
+	var out []string
+	for _, m := range regexp.MustCompile(`'([^'\n]*)'|"([^"\n]*)"`).FindAllStringSubmatch(src, -1) {
+		s := m[1]
+		if s == "" {
+			s = m[2]
+		}
+		if strings.IndexFunc(s, func(r rune) bool { return r > 127 }) >= 0 {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// TestStaticJudgeTextMatchesGoFormatter 判定文案的两份实现必须同口径。
+//
+// 后端 judgeText 把 judge_json 预置成 chat_events 轨迹行文本，前端 fmtJudge 在另一条路径上
+// 渲染同一份 JSON——各写一份的漂移表现是「同一节点在两个视图里一个显示识别意图、一个显示
+// 判定未通过」（本轮修掉的就是这个：judgeText 缺 intent 分支，把只有分类标签的判定印成
+// 「未通过」）。这里比对两侧函数体的展示文案集合，任一侧改词或删分支即红。
+func TestStaticJudgeTextMatchesGoFormatter(t *testing.T) {
+	goSrc := readGo(t, "../web/handler/trace_recorder.go")
+	goBody := regexp.MustCompile(`(?s)func judgeText\(.*?\n\}\n`).FindString(goSrc)
+	if goBody == "" {
+		t.Fatal("未定位到 Go 侧 judgeText 函数体（改名或换写法需同步本测试）")
+	}
+	jsBody := regexp.MustCompile(`(?s)function fmtJudge\(.*?\n  \}`).FindString(readStatic(t, "trace.js"))
+	if jsBody == "" {
+		t.Fatal("未定位到前端 fmtJudge 函数体")
+	}
+	// 意图节点走独立文案分支：两侧都必须先看 intent 是不是字符串。
+	if !strings.Contains(goBody, `Get("intent")`) {
+		t.Fatal("Go judgeText 未先看 intent 字段 → 意图节点会被印成「判定：未通过」")
+	}
+	if !strings.Contains(jsBody, "typeof j.intent === 'string'") {
+		t.Fatal("前端 fmtJudge 未先看 intent 字段")
+	}
+	eqSet(t, "判定展示文案 judgeText ↔ fmtJudge", jsOrGoStrings(goBody), jsOrGoStrings(jsBody))
 }

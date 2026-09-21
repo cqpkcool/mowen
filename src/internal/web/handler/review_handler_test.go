@@ -16,11 +16,11 @@ import (
 	"github.com/mowen/mowen-go/src/internal/dao"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	mem "github.com/mowen/mowen-go/src/internal/memory"
+	reviewimpl "github.com/mowen/mowen-go/src/internal/review/impl"
+	reviewsvc "github.com/mowen/mowen-go/src/internal/review/services"
 	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
 	revmodel "github.com/mowen/mowen-go/src/internal/reviewer/model"
 	revsvc "github.com/mowen/mowen-go/src/internal/reviewer/services"
-	reviewimpl "github.com/mowen/mowen-go/src/internal/review/impl"
-	reviewsvc "github.com/mowen/mowen-go/src/internal/review/services"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
 
@@ -80,7 +80,6 @@ func newTestReviewRouter(t *testing.T, content string) (*services.Router, *dao.F
 		Config:     config,
 		Cycles:     factory.Cycles,
 		Verdicts:   factory.Verdicts,
-		Artifacts:  factory.Artifacts,
 		Tasks:      factory.Tasks,
 		// 评审调度服务（深抽）：注入确定性 fake，使触发链路经独立决策 → approved。
 		ReviewerRun:       &fakeReviewerRunService{decision: "pass"},
@@ -122,7 +121,7 @@ func TestReviewHandler_CRUDCommitteeTrigger_E2E(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-http-pass"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工"}); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 
@@ -212,7 +211,7 @@ func TestReviewHandler_ReviewerCRUD(t *testing.T) {
 	defer cleanup()
 
 	workerID := "worker-revcrud"
-	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工" }); err != nil {
+	if _, err := factory.Workers.Create(&daosvc.Worker{ID: workerID, Name: "执行员工"}); err != nil {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 

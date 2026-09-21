@@ -93,7 +93,7 @@ func (r *ModelConfigRow) ToJSON() jsonx.Object {
 	return o
 }
 
-// GlobalDefaultModelRow 持久化层实体：全局默认模型配置（global_default_model 表，单行）。
+// GlobalDefaultModelRow 持久化层实体：全局默认模型配置（model_defaults 表，单行）。
 //
 // 与 model_configs「预设值表」彻底解耦：选择预设时仅把预设字段拷贝到本实体。
 type GlobalDefaultModelRow struct {
@@ -174,7 +174,7 @@ func (r *GlobalDefaultModelRow) ToJSON() jsonx.Object {
 	return o
 }
 
-// IModelConfigDao 持久化层契约：model_configs 预设值表 + global_default_model 全局默认配置。
+// IModelConfigDao 持久化层契约：model_configs 预设值表 + model_defaults 全局默认配置。
 type IModelConfigDao interface {
 	// Create 插入。
 	Create(r *ModelConfigRow) (*ModelConfigRow, error)
@@ -188,8 +188,8 @@ type IModelConfigDao interface {
 	Delete(id string) error
 	// EnsureBuiltIns 确保内置基本 URL 类型已初始化（幂等）。
 	EnsureBuiltIns()
-	// GetGlobalDefault 读取全局默认模型配置（global_default_model 单行；不存在返回 nil）。
+	// GetGlobalDefault 读取全局默认模型配置（model_defaults 单行；不存在返回 nil）。
 	GetGlobalDefault() (*GlobalDefaultModelRow, error)
-	// SaveGlobalDefault 写入全局默认模型配置（global_default_model 单行，幂等 upsert）。
+	// SaveGlobalDefault 写入全局默认模型配置（model_defaults 单行，幂等 upsert）。
 	SaveGlobalDefault(r *GlobalDefaultModelRow) error
 }

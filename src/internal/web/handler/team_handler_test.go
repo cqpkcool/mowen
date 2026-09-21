@@ -32,7 +32,7 @@ func newTestTeamRouter(t *testing.T) (*services.Router, *dao.Factory, func()) {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
 	router := services.NewRouter()
-	NewTeamHandler(factory.Teams, factory.TeamMembers, factory.Workers, newTestOrchestrator(factory), factory.Orchestration, nil).Register(router)
+	NewTeamHandler(factory.Teams, factory.TeamMembers, factory.Workers, newTestOrchestrator(factory), nil).Register(router)
 	cleanup := func() { factory.Close(); os.RemoveAll(dir) }
 	return router, factory, cleanup
 }
@@ -59,14 +59,14 @@ func teamDoReq(t *testing.T, router *services.Router, method, path, body string)
 }
 
 // stubOrchestrator 编排器桩：不调 LLM，按团队实际成员返回固定产出，供 handler 层测路由与包络。
+// 与真实 Engine 一致：运行态只在返回值里，不落库。
 type stubOrchestrator struct {
 	teams   daosvc.ITeamDao
 	members daosvc.ITeamMemberDao
-	runs    daosvc.IOrchestrationDao
 }
 
 func newTestOrchestrator(f *dao.Factory) *stubOrchestrator {
-	return &stubOrchestrator{teams: f.Teams, members: f.TeamMembers, runs: f.Orchestration}
+	return &stubOrchestrator{teams: f.Teams, members: f.TeamMembers}
 }
 
 func (s *stubOrchestrator) Run(_ context.Context, req *orchestration.RunRequest) (*orchestration.RunResult, error) {
@@ -77,25 +77,17 @@ func (s *stubOrchestrator) Run(_ context.Context, req *orchestration.RunRequest)
 	if t.ManagerWorkerID == "" {
 		return nil, common.ErrBadRequest("该团队尚未设置 Manager，无法开始团队对话")
 	}
-	run, err := s.runs.CreateRun(&daosvc.TeamRun{
-		TeamID: req.TeamID, SessionID: req.SessionID, ManagerWorkerID: t.ManagerWorkerID,
-		UserText: req.UserText, Status: daosvc.RunStatusRunning,
-	})
-	if err != nil {
-		return nil, err
-	}
-	items := make([]*daosvc.TeamRunItem, 0)
+	items := make([]*orchestration.Item, 0)
 	for i, m := range s.members.ListByTeam(req.TeamID) {
-		it, _ := s.runs.CreateItem(&daosvc.TeamRunItem{
-			RunID: run.ID, WorkerID: m.WorkerID, Seq: i, Instruction: req.UserText,
-			Status: daosvc.ItemStatusDone, Output: "产出:" + m.WorkerID,
+		items = append(items, &orchestration.Item{
+			ID: "i" + fmt.Sprint(i), WorkerID: m.WorkerID, Seq: i,
+			Instruction: req.UserText, Status: orchestration.ItemDone, Output: "产出:" + m.WorkerID,
 		})
-		items = append(items, it)
 	}
-	run.Status = daosvc.RunStatusDone
-	run.Summary = "汇总: " + req.UserText
-	_ = s.runs.UpdateRun(run)
-	return &orchestration.RunResult{RunID: run.ID, Status: run.Status, Summary: run.Summary, Items: items}, nil
+	return &orchestration.RunResult{
+		RunID: "r1", Status: orchestration.StatusDone,
+		Summary: "汇总: " + req.UserText, Items: items,
+	}, nil
 }
 
 // createTestWorker 创建一名员工，供 team_members 外键引用。
@@ -354,7 +346,7 @@ func TestWorkerHandler_TeamRefGuard(t *testing.T) {
 	}
 }
 
-// TestTeamHandler_OrchestrationAPI Phase 2 编排 API：POST /:id/chat + GET /:id/runs + GET /runs/:runId。
+// TestTeamHandler_OrchestrationAPI Phase 2 编排 API：POST /:id/chat（运行态不落库，无历史查询入口）。
 func TestTeamHandler_OrchestrationAPI(t *testing.T) {
 	router, factory, cleanup := newTestTeamRouter(t)
 	defer cleanup()
@@ -368,16 +360,13 @@ func TestTeamHandler_OrchestrationAPI(t *testing.T) {
 	}
 	id := respDataMap(resp)["id"].(string)
 
-	// 未设 manager → 拒绝，且不产生任何派发记录
+	// 未设 manager → 拒绝
 	code, resp = teamDoReq(t, router, "POST", "/api/ai/teams/"+id+"/chat", `{"text":"做登录页","sessionId":"s1"}`)
 	if code == 200 {
 		t.Fatalf("未设 manager 应拒绝，实际 %+v", resp)
 	}
 	if !strings.Contains(fmt.Sprint(resp["message"]), "Manager") {
 		t.Fatalf("错误文案应提示 Manager，实际: %+v", resp)
-	}
-	if n := len(factory.Orchestration.ListRuns(id, 10)); n != 0 {
-		t.Fatalf("拒绝后不应产生派发记录，实际 %d", n)
 	}
 
 	// 加两个成员（首个自动成为 manager）
@@ -394,7 +383,7 @@ func TestTeamHandler_OrchestrationAPI(t *testing.T) {
 		t.Fatalf("团队对话失败 code=%d resp=%+v", code, resp)
 	}
 	data := respDataMap(resp)
-	if data["status"] != daosvc.RunStatusDone {
+	if data["status"] != orchestration.StatusDone {
 		t.Fatalf("状态应为 done，实际 %+v", data["status"])
 	}
 	if data["summary"] != "汇总: 做登录页" {
@@ -404,42 +393,23 @@ func TestTeamHandler_OrchestrationAPI(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("派发项应为 2，实际 %d", len(items))
 	}
-	// 前端要直接渲染成员名，故 items 必须带 workerName
+	// 前端 renderTeamChatResult 直接渲染 workerName/workerId/status/output/error，键名即契约
 	first := items[0].(map[string]any)
-	if first["workerName"] == nil || first["status"] != daosvc.ItemStatusDone {
+	if first["workerName"] == nil || first["status"] != orchestration.ItemDone {
 		t.Fatalf("派发项应带 workerName 且成功: %+v", first)
 	}
-	runID, _ := data["runId"].(string)
-	if runID == "" {
+	if _, ok := first["output"]; !ok {
+		t.Fatalf("派发项应带 output: %+v", first)
+	}
+	if runID, _ := data["runId"].(string); runID == "" {
 		t.Fatal("应返回 runId")
 	}
 
-	// 历史列表
-	code, resp = teamDoReq(t, router, "GET", "/api/ai/teams/"+id+"/runs", "")
-	if code != 200 || !respOk(resp) {
-		t.Fatalf("列出派发失败 code=%d resp=%+v", code, resp)
-	}
-	runs := respDataArray(resp)
-	if len(runs) != 1 {
-		t.Fatalf("历史派发应为 1 条，实际 %d", len(runs))
-	}
-	if int(runs[0].(map[string]any)["itemCount"].(float64)) != 2 {
-		t.Fatalf("itemCount 应为 2，实际 %+v", runs[0])
-	}
-
-	// 详情（含 items）
-	code, resp = teamDoReq(t, router, "GET", "/api/ai/teams/runs/"+runID, "")
-	if code != 200 || !respOk(resp) {
-		t.Fatalf("查询派发详情失败 code=%d resp=%+v", code, resp)
-	}
-	detail := respDataMap(resp)
-	if detail["status"] != daosvc.RunStatusDone || len(detail["items"].([]any)) != 2 {
-		t.Fatalf("详情不符: %+v", detail)
-	}
-
-	// 不存在的派发记录 → 404
-	if code, _ = teamDoReq(t, router, "GET", "/api/ai/teams/runs/not-exist", ""); code != 404 {
-		t.Fatalf("不存在的派发记录应 404，实际 %d", code)
+	// 派发历史接口已随 team_runs / team_run_items 两表一并删除 → 404
+	for _, p := range []string{"/api/ai/teams/" + id + "/runs", "/api/ai/teams/runs/r1"} {
+		if code, _ = teamDoReq(t, router, "GET", p, ""); code != 404 {
+			t.Fatalf("%s 应已下线（404），实际 %d", p, code)
+		}
 	}
 }
 

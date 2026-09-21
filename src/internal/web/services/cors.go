@@ -84,9 +84,27 @@ func ApplyCors(w http.ResponseWriter, req *http.Request) {
 	h := w.Header()
 	h.Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
 	h.Set("Access-Control-Allow-Headers", "Content-Type,Authorization")
-	h.Set("Vary", "Origin")
+	// Vary 是逗号分隔列表，且本函数在写出前最后一步才跑：用 Set 会抹掉处理程序
+	// 已经声明的维度（静态资源的 Accept-Encoding 一旦丢失，共享缓存就会把 gzip 副本
+	// 发给不支持编码的客户端），故并入既有值。
+	addVary(h, "Origin")
 	if o := CorsOrigin(req); o != "" {
 		h.Set("Access-Control-Allow-Origin", o)
 		h.Set("Access-Control-Allow-Credentials", "true")
 	}
+}
+
+// addVary 追加一个 Vary 维度（已存在则忽略，避免同名维度重复累积）。
+func addVary(h http.Header, token string) {
+	prev := h.Get("Vary")
+	if prev == "" {
+		h.Set("Vary", token)
+		return
+	}
+	for _, p := range strings.Split(prev, ",") {
+		if strings.EqualFold(strings.TrimSpace(p), token) {
+			return
+		}
+	}
+	h.Set("Vary", prev+", "+token)
 }

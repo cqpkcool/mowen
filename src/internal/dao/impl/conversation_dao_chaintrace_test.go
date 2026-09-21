@@ -6,7 +6,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/dao/services"
 )
 
-// TestListRoundTracesByTasks 任务链过滤：同会话多任务的 round_trace 按任务链子集查询，
+// TestListRoundTracesByTasks 任务链过滤：同会话多任务的 round_traces 按任务链子集查询，
 // 只返回链内任务的行且按 seq 正序（跨任务混合依然是真实时间顺序）。
 func TestListRoundTracesByTasks(t *testing.T) {
 	ds := newConvTestStore(t)

@@ -2,20 +2,30 @@ package dao
 
 import "sort"
 
-// 画布默认布局（对齐反思图 R-78 / P-21）：存量无坐标画布首次打开时自动铺开。
+// 画布自动布局（2026-09-21 起为 Sugiyama 式分层，替代旧的「一条主链 + 两行」）。
 //
-// 布局策略（2026-09-15 起主链布局，替代旧的纯拓扑分层）：
-//  1. 主链一行铺开：从 start 节点出发，每步沿「目标未访问、seq 最大」的出边游走。
-//     分支节点的兜底规则（always 等）seq 最大，天然成为主延续；回边（tools→model、
-//     fail→model 等目标已访问）被自动跳过。主链节点等距排在一行（y = rowYMain）。
-//  2. 旁路节点挂上方：不在主链的节点（如工具回环节点 tools）排在主链上方一行
-//     （y = rowYAux），x 取「主链父节点中心」与「主链子节点中心」的中点——
-//     回环连线在视觉上呈对称的「上去、回来」，不与主链连线交叉。
-//  3. 与主链无直接连线的节点回退：排在主链下方一行，按 orderNo 等距铺开。
+// 旧算法的问题（截图实测）：主链游走每步只挑一条出边（`seq`/`orderNo` 大者），
+// 分支节点的其余分支全被甩到「上方一行」或「下方兜底一行」，其 x 由「主链父/子中心
+// 中点 + 撞了就右推」决定 —— 于是列不对齐、满屏斜线，且与主链无连线的节点按 orderNo
+// 落在最左下，它的连线要横跨整个画布。节点数 ≥8 即崩。
 //
-// 布局只算坐标、不改任何节点配置或连线结构（R-78 不变量）。
+// 新算法（借鉴 n8n 的 dagre 用法：LR 分层 + 固定层间距 + 分量堆叠，
+// 见其 useCanvasLayout.ts 的 rankdir:'LR' / nodesep 96 / ranksep 128 /
+// disableOptimalOrderHeuristic）分四步：
 //
-// 坐标常量对齐附录 A 的 P-21 / P-24。
+//  1. 破环：多根 DFS，指向「栈上节点」的边判为回边并从分层图中剔除（DFS 定理保证
+//     余下图无环）。前向/横边保留。回边只是不参与分层，节点与连线结构一律不改。
+//  2. 分层：在无环子图上做最长路径 rank（Kahn 拓扑序上松弛），列号 = rank，
+//     x = marginX + rank ×（节点宽 + HGap）。因此每条前进边的列间距恒为
+//     HGap 的整数倍，等距对齐契约（layout_test.go）继续成立。
+//  3. 层内排序：按相邻层邻居的重心（barycenter）交替下扫/上扫三轮，减少交叉；
+//     **所有 tie-break 一律落到 (orderNo, id)** —— 借 n8n 关掉 optimal-order
+//     heuristic 的理由：重复点「自动布局」不能把节点纵向洗牌，否则执行顺序不可读。
+//  4. 分量堆叠：弱连通分量各自分层铺开，再按包围盒纵向堆叠（旧算法完全没有分量
+//     概念，孤立节点只能靠 orderNo 硬塞一行）。
+//
+// 布局只算坐标、不改任何节点配置或连线结构（R-78 不变量）；纯函数，同一张图两次
+// 调用结果逐位相同（无 map 迭代参与定序）。
 //
 // 注意：loopLayoutNodeW / loopLayoutNodeH 必须与前端画布渲染尺寸保持一致
 // （agentloop.js 的 RF_CV_W / RF_CV_H，当前为 224×88）。端口中心位于节点
@@ -28,12 +38,15 @@ const (
 	loopLayoutVGap    = 60
 	loopLayoutMarginX = 80
 	loopLayoutMarginY = 60
-	// 主链行 / 旁路行的纵坐标：旁路行在上（marginY），主链行在下（隔一个节点高 + 行距）。
-	loopLayoutRowAux  = loopLayoutMarginY
-	loopLayoutRowMain = loopLayoutMarginY + loopLayoutNodeH + loopLayoutVGap
+	// 同分量内相邻两行的行距（节点高 + 行间距）。
+	loopLayoutRowPitch = loopLayoutNodeH + loopLayoutVGap
+	// 不同分量之间额外留的空行高度。
+	loopLayoutCompGap = loopLayoutVGap * 2
+	// 层内重心扫描轮数（下、上、下）。
+	loopLayoutSweeps = 3
 )
 
-// LoopDefaultPositions 返回每个节点 id → (x, y) 的主链布局。
+// LoopDefaultPositions 返回每个节点 id → (x, y) 的分层布局。
 // 输入 nodes / edges 可为空；返回 map 长度与节点数一致。
 func LoopDefaultPositions(nodes []*LoopNode, edges []*LoopEdge) map[string][2]int {
 	pos := make(map[string][2]int, len(nodes))
@@ -41,7 +54,7 @@ func LoopDefaultPositions(nodes []*LoopNode, edges []*LoopEdge) map[string][2]in
 		return pos
 	}
 
-	// ---- 确定性排序：节点按 orderNo（再按 id），边按 seq（再按 from/to）----
+	// ---- 确定性基序：节点按 (orderNo, id)，边按目标 (orderNo, id) 升序（详见 loopLessEdge） ----
 	order := make([]*LoopNode, len(nodes))
 	copy(order, nodes)
 	sort.Slice(order, func(i, j int) bool {
@@ -51,8 +64,10 @@ func LoopDefaultPositions(nodes []*LoopNode, edges []*LoopEdge) map[string][2]in
 		return order[i].ID < order[j].ID
 	})
 	byID := make(map[string]*LoopNode, len(order))
+	ids := make([]string, 0, len(order))
 	for _, n := range order {
 		byID[n.ID] = n
+		ids = append(ids, n.ID)
 	}
 
 	edgeList := make([]*LoopEdge, 0, len(edges))
@@ -63,180 +78,294 @@ func LoopDefaultPositions(nodes []*LoopNode, edges []*LoopEdge) map[string][2]in
 		if _, ok := byID[e.ToNode]; !ok {
 			continue
 		}
+		if e.FromNode == e.ToNode {
+			continue // 自环不参与分层（渲染期由前端处理）
+		}
 		edgeList = append(edgeList, e)
 	}
 	sort.Slice(edgeList, func(i, j int) bool {
-		if edgeList[i].Seq != edgeList[j].Seq {
-			return edgeList[i].Seq < edgeList[j].Seq
-		}
-		if edgeList[i].FromNode != edgeList[j].FromNode {
-			return edgeList[i].FromNode < edgeList[j].FromNode
-		}
-		return edgeList[i].ToNode < edgeList[j].ToNode
+		return loopLessEdge(edgeList[i], edgeList[j], byID)
 	})
 
-	out := make(map[string][]*LoopEdge, len(order))
-	indeg := make(map[string]int, len(order))
-	for _, n := range order {
-		indeg[n.ID] = 0
-	}
+	out := make(map[string][]*LoopEdge, len(ids))
 	for _, e := range edgeList {
 		out[e.FromNode] = append(out[e.FromNode], e)
-		indeg[e.ToNode]++
 	}
 
-	// ---- 起点：type==start 优先，其次入度 0（orderNo 最小），兜底 orderNo 最小 ----
-	startID := ""
-	for _, n := range order {
-		if n.Type == LoopNodeStart {
-			startID = n.ID
-			break
-		}
-	}
-	if startID == "" {
-		for _, n := range order {
-			if indeg[n.ID] == 0 {
-				startID = n.ID
-				break
-			}
-		}
-	}
-	if startID == "" && len(order) > 0 {
-		startID = order[0].ID
-	}
-
-	// ---- 主链游走：每步取「目标未访问」中优先级最高的出边 ----
-	// 优先级：edge.Seq 大者优先（分支规则序即执行优先序，兜底规则排最后、
-	// 天然是主延续）；seq 并列（手绘边 / 无 seq）时退而按目标 orderNo 大者——
-	// 模板节点编号沿主流程递增，旁路节点（tools）编号总是小于主延续节点（end/e2e）。
-	// 回边（目标已访问）自动跳过。
-	//
-	// 工具节点特殊处理：当选中的下一节点是 tools 时，视为「执行旁路」，继续
-	// 沿其出边找到第一个未访问的非 tools 节点作为主链延续；该 tools 节点本身
-	// 落入旁路行。这使得 E2E 模板中 branch→tools2→e2e 仍能把 e2e 排在主链，
-	// 而 tools2 像 tools1 一样挂在主链上方。
-	visited := make(map[string]bool, len(order))
-	var chain []string
-	for cur := startID; cur != "" && !visited[cur]; {
-		visited[cur] = true
-		chain = append(chain, cur)
-		var next *LoopEdge
-		for _, e := range out[cur] {
-			if visited[e.ToNode] {
-				continue
-			}
-			if next == nil || betterChainEdge(e, next, byID) {
-				next = e
-			}
-		}
-		if next == nil {
-			break
-		}
-		cur = next.ToNode
-		// 穿过连续的工具节点：它们属于旁路，把后续非工具节点接上主链。
-		for cur != "" && !visited[cur] && byID[cur].Type == LoopNodeTools {
-			visited[cur] = true
-			var nt *LoopEdge
-			for _, e := range out[cur] {
-				if visited[e.ToNode] {
-					continue
-				}
-				if byID[e.ToNode].Type == LoopNodeTools {
-					continue
-				}
-				if nt == nil || betterChainEdge(e, nt, byID) {
-					nt = e
-				}
-			}
-			if nt == nil {
-				cur = ""
-				break
-			}
-			cur = nt.ToNode
-		}
-	}
-
-	chainIdx := make(map[string]int, len(chain))
-	for i, id := range chain {
-		chainIdx[id] = i
-		pos[id] = [2]int{
-			loopLayoutMarginX + i*(loopLayoutNodeW+loopLayoutHGap),
-			loopLayoutRowMain,
-		}
-	}
-
-	// ---- 旁路节点：挂主链上方一行，x 取主链父/子中心的中点 ----
-	centerX := func(idx int) int {
-		return loopLayoutMarginX + idx*(loopLayoutNodeW+loopLayoutHGap) + loopLayoutNodeW/2
-	}
-	var auxUsedX []int // 已占用的旁路节点中心 x（防重叠）
-	placeAux := func(n *LoopNode, x int) {
-		for {
-			clash := false
-			for _, px := range auxUsedX {
-				if absInt(px-x) < loopLayoutNodeW+40 {
-					clash = true
-					break
-				}
-			}
-			if !clash {
-				break
-			}
-			x += loopLayoutNodeW + 40
-		}
-		auxUsedX = append(auxUsedX, x)
-		pos[n.ID] = [2]int{x, loopLayoutRowAux}
-	}
-	var below []*LoopNode // 与主链无直接连线的节点（回退主链下方）
-	for _, n := range order {
-		if _, on := chainIdx[n.ID]; on {
-			continue
-		}
-		pIdx, cIdx := -1, -1
-		for _, e := range edgeList {
-			if e.ToNode == n.ID {
-				if i, ok := chainIdx[e.FromNode]; ok && (pIdx < 0 || i < pIdx) {
-					pIdx = i
-				}
-			}
-			if e.FromNode == n.ID {
-				if i, ok := chainIdx[e.ToNode]; ok && (cIdx < 0 || i < cIdx) {
-					cIdx = i
-				}
-			}
-		}
-		switch {
-		case pIdx >= 0 && cIdx >= 0:
-			placeAux(n, (centerX(pIdx)+centerX(cIdx))/2-loopLayoutNodeW/2)
-		case pIdx >= 0:
-			placeAux(n, centerX(pIdx)-loopLayoutNodeW/2)
-		case cIdx >= 0:
-			placeAux(n, centerX(cIdx)-loopLayoutNodeW/2)
-		default:
-			below = append(below, n)
-		}
-	}
-	// 回退行：主链下方一行，按 orderNo 等距铺开（确定性）
-	for i, n := range below {
-		pos[n.ID] = [2]int{
-			loopLayoutMarginX + i*(loopLayoutNodeW+loopLayoutHGap),
-			loopLayoutRowMain + loopLayoutNodeH + loopLayoutVGap,
-		}
+	// ---- 分量堆叠：逐个弱连通分量布局后纵向排开 ----
+	comps := loopComponents(ids, edgeList, byID)
+	cursorY := loopLayoutMarginY
+	for _, comp := range comps {
+		rank, dagOut, dagIn := loopRank(comp, out, byID)
+		layers := loopOrderLayers(comp, rank, dagOut, dagIn, byID)
+		height := loopPlace(layers, rank, cursorY, pos)
+		cursorY += height + loopLayoutCompGap
 	}
 	return pos
 }
 
-// betterChainEdge 主链游走的出边优先级比较：seq 大者优先；seq 并列时目标
-// orderNo 大者优先；再并列按目标 id（确定性）。
-func betterChainEdge(a, b *LoopEdge, byID map[string]*LoopNode) bool {
+// loopComponents 按无向邻接求弱连通分量；分量内节点按基序（order 已排好）排列，
+// 分量之间按「最小 orderNo」排序 —— 保证输出与 map 迭代顺序无关。
+func loopComponents(ids []string, edges []*LoopEdge, byID map[string]*LoopNode) [][]string {
+	adj := make(map[string]map[string]bool, len(ids))
+	for _, e := range edges {
+		if adj[e.FromNode] == nil {
+			adj[e.FromNode] = map[string]bool{}
+		}
+		if adj[e.ToNode] == nil {
+			adj[e.ToNode] = map[string]bool{}
+		}
+		adj[e.FromNode][e.ToNode] = true
+		adj[e.ToNode][e.FromNode] = true
+	}
+	seen := make(map[string]bool, len(ids))
+	var comps [][]string
+	for _, id := range ids { // ids 已是 (orderNo, id) 序 ⇒ 分量起点与分量之间均确定
+		if seen[id] {
+			continue
+		}
+		stack := []string{id}
+		seen[id] = true
+		var comp []string
+		for len(stack) > 0 {
+			cur := stack[0]
+			stack = stack[1:]
+			comp = append(comp, cur)
+			var nbrs []string
+			for _, e := range edges {
+				var n string
+				switch {
+				case e.FromNode == cur:
+					n = e.ToNode
+				case e.ToNode == cur:
+					n = e.FromNode
+				default:
+					continue
+				}
+				if !seen[n] {
+					seen[n] = true
+					nbrs = append(nbrs, n)
+				}
+			}
+			// 逆序 push（配合队首弹出等价于栈）使 orderNo 小者先被展开
+			for i := len(nbrs) - 1; i >= 0; i-- {
+				stack = append(stack, nbrs[i])
+			}
+		}
+		sort.Slice(comp, func(i, j int) bool { return loopLessNode(comp[i], comp[j], byID) })
+		comps = append(comps, comp)
+	}
+	return comps
+}
+
+// loopRank 破环 + 最长路径分层。返回 rank（列号）与破环后的 DAG 邻接。
+func loopRank(comp []string, out map[string][]*LoopEdge, byID map[string]*LoopNode) (map[string]int, map[string][]string, map[string][]string) {
+	const (
+		white = 0 // 未访问
+		gray  = 1 // 在 DFS 栈上
+		black = 2 // 已完成
+	)
+	state := make(map[string]int, len(comp))
+	dagOut := make(map[string][]string, len(comp))
+	dagIn := make(map[string][]string, len(comp))
+	indeg := make(map[string]int, len(comp))
+	for _, id := range comp {
+		indeg[id] = 0
+	}
+
+	var visit func(string)
+	visit = func(u string) {
+		state[u] = gray
+		for _, e := range out[u] { // out 已按 (seq 降, orderNo 降, id 降) 排序 ⇒ 主流程优先成树边
+			v := e.ToNode
+			if state[v] == gray {
+				continue // 回边：成环，剔除出分层图
+			}
+			dagOut[u] = append(dagOut[u], v)
+			dagIn[v] = append(dagIn[v], u)
+			indeg[v]++
+			if state[v] == white {
+				visit(v)
+			}
+		}
+		state[u] = black
+	}
+	for _, id := range comp {
+		if state[id] == white {
+			visit(id)
+		}
+	}
+
+	// ---- Kahn 拓扑序（每轮取入度 0 中 (orderNo, id) 最小者）+ 最长路径松弛 ----
+	rank := make(map[string]int, len(comp))
+	done := make(map[string]bool, len(comp))
+	for len(done) < len(comp) {
+		pick := ""
+		for _, id := range comp {
+			if indeg[id] != 0 || done[id] {
+				continue
+			}
+			if pick == "" || loopLessNode(id, pick, byID) {
+				pick = id
+			}
+		}
+		if pick == "" {
+			// 理论上不可达（已破环）；兜底取任一未处理节点，保证不死循环。
+			for _, id := range comp {
+				if !done[id] {
+					pick = id
+					break
+				}
+			}
+		}
+		done[pick] = true
+		for _, v := range dagOut[pick] {
+			if rank[v] < rank[pick]+1 {
+				rank[v] = rank[pick] + 1
+			}
+			if !done[v] && indeg[v] > 0 {
+				indeg[v]--
+			}
+		}
+	}
+	return rank, dagOut, dagIn
+}
+
+// loopOrderLayers 建层 + 重心法层内排序。初始层内序按 (orderNo, id)，
+// 之后交替下扫/上扫；任何并列都回落到当前序（稳定），从而幂等。
+func loopOrderLayers(comp []string, rank map[string]int, dagOut, dagIn map[string][]string, byID map[string]*LoopNode) [][]string {
+	maxRank := 0
+	for _, id := range comp {
+		if rank[id] > maxRank {
+			maxRank = rank[id]
+		}
+	}
+	layers := make([][]string, maxRank+1)
+	for _, id := range comp { // comp 已按 (orderNo, id) 序
+		layers[rank[id]] = append(layers[rank[id]], id)
+	}
+	pos := func(ls [][]string) map[string]int {
+		m := make(map[string]int)
+		for _, l := range ls {
+			for i, id := range l {
+				m[id] = i
+			}
+		}
+		return m
+	}
+	for sweep := 0; sweep < loopLayoutSweeps; sweep++ {
+		down := sweep%2 == 0
+		idx := pos(layers)
+		// 重心按邻居序号均值；无邻居则保持原位（用当前序号当重心）
+		bary := func(id string, nbrs []string) float64 {
+			if len(nbrs) == 0 {
+				return float64(idx[id])
+			}
+			sum := 0.0
+			for _, n := range nbrs {
+				sum += float64(idx[n])
+			}
+			return sum / float64(len(nbrs))
+		}
+		rng := func(r int) bool { return down && r > 0 || !down && r < len(layers)-1 }
+		seq := make([]int, len(layers))
+		for i := range seq {
+			seq[i] = i
+		}
+		if !down {
+			for i, j := 0, len(seq)-1; i < j; i, j = i+1, j-1 {
+				seq[i], seq[j] = seq[j], seq[i]
+			}
+		}
+		for _, r := range seq {
+			if !rng(r) {
+				continue
+			}
+			var nbrs map[string][]string
+			if down {
+				nbrs = dagIn
+			} else {
+				nbrs = dagOut
+			}
+			l := layers[r]
+			key := make(map[string]float64, len(l))
+			for _, id := range l {
+				key[id] = bary(id, nbrs[id])
+			}
+			sort.SliceStable(l, func(i, j int) bool {
+				if key[l[i]] != key[l[j]] {
+					return key[l[i]] < key[l[j]]
+				}
+				// 并列时保持当前序（而非按 orderNo 重排）：上扫得到的「主延续贴轴」
+				// 结果不会被随后的下扫抹掉，同时保证幂等。
+				return idx[l[i]] < idx[l[j]]
+			})
+			for i, id := range l {
+				idx[id] = i
+			}
+		}
+	}
+	return layers
+}
+
+// loopPlace 按层写坐标：x 由列号决定，y 在层内等距并把每层居中到分量主轴。
+// 返回该分量的包围盒高度（不含外层 margin）。
+func loopPlace(layers [][]string, rank map[string]int, topY int, pos map[string][2]int) int {
+	maxH := 0
+	for _, l := range layers {
+		if h := loopLayerHeight(len(l)); h > maxH {
+			maxH = h
+		}
+	}
+	center := topY + maxH/2
+	for r, l := range layers {
+		y0 := center - loopLayerHeight(len(l))/2
+		for i, id := range l {
+			pos[id] = [2]int{
+				loopLayoutMarginX + r*(loopLayoutNodeW+loopLayoutHGap),
+				y0 + i*loopLayoutRowPitch,
+			}
+		}
+	}
+	return maxH
+}
+
+// loopLayerHeight n 个节点排成一层的总高（层内两行之间隔 VGap）。
+func loopLayerHeight(n int) int {
+	if n <= 0 {
+		return 0
+	}
+	return n*loopLayoutNodeH + (n-1)*loopLayoutVGap
+}
+
+// loopLessNode 节点定序基准：orderNo 小者在前，再按 id（全算法共用，保证确定性）。
+func loopLessNode(a, b string, byID map[string]*LoopNode) bool {
+	na, nb := byID[a], byID[b]
+	if na == nil || nb == nil {
+		return a < b
+	}
+	if na.OrderNo != nb.OrderNo {
+		return na.OrderNo < nb.OrderNo
+	}
+	return a < b
+}
+
+// loopLessEdge 出边定序：按「目标节点的 (orderNo, id)」升序，目标并列时 seq 大者优先
+// （分支规则序即执行优先序），再按源节点。这个序同时是破环 DFS 的邻接遍历序 ——
+// 沿 flow（orderNo 递增）优先下探，反向边（tools→model、end→branch 这类回环）才会
+// 撞上「栈上节点」而被正确剔除；若按 seq 降序遍历，DFS 可能从回环的中途进入某个
+// 分支节点，把回边错认成树边，导致该节点的列号被拉长（实测 task 被推到第 6 列）。
+func loopLessEdge(a, b *LoopEdge, byID map[string]*LoopNode) bool {
+	if loopLessNode(a.ToNode, b.ToNode, byID) {
+		return true
+	}
+	if loopLessNode(b.ToNode, a.ToNode, byID) {
+		return false
+	}
 	if a.Seq != b.Seq {
 		return a.Seq > b.Seq
 	}
-	na, nb := byID[a.ToNode], byID[b.ToNode]
-	if na.OrderNo != nb.OrderNo {
-		return na.OrderNo > nb.OrderNo
-	}
-	return na.ID > nb.ID
+	return loopLessNode(a.FromNode, b.FromNode, byID)
 }
 
 // ApplyLoopDefaultPositions 就地填充坐标：仅对「未定位」(PosX==0 && PosY==0) 的节点
@@ -263,11 +392,4 @@ func ApplyLoopDefaultPositions(nodes []*LoopNode, edges []*LoopEdge) {
 			}
 		}
 	}
-}
-
-func absInt(v int) int {
-	if v < 0 {
-		return -v
-	}
-	return v
 }

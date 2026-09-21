@@ -4,7 +4,7 @@
 # 守护的硬指标：
 #   1) agentloop 画布路径下 model 节点的 nodeRun 带 requestJson.messages（提交前即时落库）
 #   2) 逐轮明细模型节点渲染「流入数据（提交消息）/ 节点配置 / 流出数据」——
-#      数据回退自 request_json / response_json（round_trace 画布路径不写）
+#      数据回退自 request_json / response_json（round_traces 画布路径不写）
 #   3) 不再出现「上一节点输出」错位子块（本节点产出已在流出数据展示）
 #   4) console.error = 0、pageerror = 0
 #

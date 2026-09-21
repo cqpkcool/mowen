@@ -46,7 +46,7 @@ type ReviewerContext struct {
 	Chain []ChainTask
 	ExecutorSummary string // executor 最近产出摘要（可选辅助上下文）
 	// ArtifactFiles 本次评审可读取的产物文件清单（相对工作目录的路径），为**整条链各环产物的并集**。
-	// 来源：worker 执行 task 时 write_file / search_replace 落盘记录，由评审调度从 chat_log 解析得出。
+	// 来源：worker 执行 task 时 write_file / search_replace 落盘记录，由评审调度从 chat_events 解析得出。
 	// 语义：
 	//   - 非空 → 评审员可细读本清单内的文件（read_file 白名单），且 prompt 显式列出；
 	//   - 空   → 本次 task 为纯对话（如问候），无任何文件产物，评审员不给任何文件工具（PolicyNone），

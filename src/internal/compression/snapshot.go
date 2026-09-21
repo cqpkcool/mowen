@@ -6,7 +6,7 @@
 // 出现「明明压了却显示未触发 / 百分比 232%」的假象。
 //
 // 本包把「这一轮到底压没压、压了几次、压完多大」落成一个会话级快照，
-// 供面板读取；快照可经 SetPersister 落到 context_compression 表实现跨重启耐久。
+// 供面板读取；快照可经 SetPersister 落到 compression_snapshots 表实现跨重启耐久。
 package compression
 
 import (

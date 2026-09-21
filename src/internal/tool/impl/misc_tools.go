@@ -255,7 +255,7 @@ func jsonField(v any) string {
 	return string(b)
 }
 
-// resolveModelConfigBase 计算新建 worker 的模型配置基座：优先取 global_default_model 全量快照，
+// resolveModelConfigBase 计算新建 worker 的模型配置基座：优先取 model_defaults 全量快照，
 // 未配置时回退到 DefaultModelConfig() 的内置默认值。
 func (t *createWorkerTool) resolveModelConfigBase() jsonx.Object {
 	if t.modelConfigs != nil {

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +22,7 @@ func newRecorderTestConv(t *testing.T) (daosvc.IConversationDao, string) {
 	db := ds.DB()
 	now := time.Now().UnixMilli()
 	if _, err := db.Exec(
-		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config_json,mode,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?)`, "w-tr", "t", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +159,7 @@ func TestTraceRecorder_FinishMarksRunning(t *testing.T) {
 	}
 }
 
-// TestTraceRecorder_ReasoningPersisted 覆盖 chat_log 单一来源：模型节点的思维链（reasoning 事件）
+// TestTraceRecorder_ReasoningPersisted 覆盖 chat_events 单一来源：模型节点的思维链（reasoning 事件）
 // 增量累积后落库到其 trace_node 行的 reasoning 列，刷新/切会话后前端据此重建「推理」折叠行。
 // 不再依赖 messages.trace JSON 冗余落库。
 func TestTraceRecorder_ReasoningPersisted(t *testing.T) {
@@ -316,7 +317,7 @@ func TestTraceRecorder_PreviousRoundModelDone(t *testing.T) {
 // TestTraceRecorder_OnlyLatestToolsNodeRunning 覆盖「刷新后只有当前节点呼吸」的不变量：
 // 若某轮 tools 节点的 done 事件丢失（done 事件未到达 / 中途异常），该节点会残留 status=1。
 // 当新一轮 tools 节点开始执行时，录制器须把残留 running 的旧节点置为完成，保证任意时刻
-// chat_log 里至多一个「正在执行」节点——刷新后旧轮次节点不再与当前节点同时高亮呼吸。
+// chat_events 里至多一个「正在执行」节点——刷新后旧轮次节点不再与当前节点同时高亮呼吸。
 func TestTraceRecorder_OnlyLatestToolsNodeRunning(t *testing.T) {
 	conv, sid := newRecorderTestConv(t)
 	rec := newTraceRecorder(conv, sid, "t1")
@@ -421,5 +422,84 @@ func TestTraceRecorder_RoundStamping(t *testing.T) {
 	}
 	if r1 != 3 || r2 != 2 {
 		t.Fatalf("按轮分布应为 第1轮3行/第2轮2行，实际 %d/%d", r1, r2)
+	}
+}
+
+// TestTraceRecorder_RoundFromNodeRunFrame 锁定「node_run 帧自带 round 时以帧为准」：
+// 引擎的 ROUND 帧要等 ModelStep 开头才发，比本轮模型节点的 running 帧晚一个模型往返。
+// 只靠 ROUND 事件推 round，就会把同一次执行拆成「节点行 round=0 / 输出行 round=1」，
+// 刷新按轮归位因此错位（用户截图：画布 run 刷新后所有轮次挤进一条回复）。
+// 这里刻意**不发任何 ROUND 帧**，只喂带 round 的 node_run，复现新引擎的下发顺序。
+func TestTraceRecorder_RoundFromNodeRunFrame(t *testing.T) {
+	conv, sid := newRecorderTestConv(t)
+	rec := newTraceRecorder(conv, sid, "t1")
+	rec.flushEvery = 0
+
+	node := func(id, typ, name, status string, step, round int) {
+		rec.OnEvent(agentsvc.Of(agentsvc.NODE_RUN,
+			"runId", "run-1", "nodeId", id, "nodeType", typ, "taskDesc", name,
+			"status", status, "step", step, "round", round))
+	}
+	// 第 1 轮：意图识别（首个模型调用之前，引擎给 round=0）→ 任务处理（round=1）
+	node("n-intent", "intent", "意图识别", "running", 1, 0)
+	node("n-intent", "intent", "意图识别", "done", 1, 0)
+	node("n-model", "model", "任务处理", "running", 2, 1)
+	node("n-model", "model", "任务处理", "done", 2, 1)
+	// 第 2 轮：同一个模型节点再次执行，帧里的 round 递增
+	node("n-model", "model", "任务处理", "running", 3, 2)
+	node("n-model", "model", "任务处理", "done", 3, 2)
+
+	rows, err := conv.ListTraceRows(sid)
+	if err != nil {
+		t.Fatalf("ListTraceRows 失败: %v", err)
+	}
+	byExec := map[string]int{} // 一次执行（节点行 guid）→ 该行族的 round
+	for _, r := range rows {
+		k := r.Guid
+		if r.ParentID != "" {
+			k = r.ParentID
+		}
+		if prev, ok := byExec[k]; ok && prev != r.Round {
+			t.Fatalf("同一次执行 %s 的轨迹行 round 不一致（%d vs %d）：节点行与输出行会被拆到两条消息下", k, prev, r.Round)
+		}
+		byExec[k] = r.Round
+	}
+	if got := byExec[nodeExecGuid("run-1", "n-model", 2)]; got != 1 {
+		t.Fatalf("第 1 轮模型节点整次执行应打 round=1，实际 %d", got)
+	}
+	if got := byExec[nodeExecGuid("run-1", "n-model", 3)]; got != 2 {
+		t.Fatalf("第 2 轮模型节点整次执行应打 round=2，实际 %d", got)
+	}
+	// 意图识别在首个模型调用之前，帧内 round=0：留 0 即可（刷新侧归入第 1 轮），不得被后续轮次污染
+	if got := byExec[nodeExecGuid("run-1", "n-intent", 1)]; got != 0 {
+		t.Fatalf("意图识别应留在 round=0（刷新侧归第 1 轮），实际 %d", got)
+	}
+}
+
+// TestJudgeTextIntentNotPrintedAsFail 意图分流节点的 judge_json 里只有分类标签
+// （`{"intent":"…","raw":…}`，压根没有 pass 字段）。judgeText 若不看 intent，
+// `j.Bool("pass")` 会把缺失字段读成 false，于是每个意图节点都被印成「判定：未通过」——
+// 而它实际 Pass=true、路由正常命中，用户据此以为分类失败。
+func TestJudgeTextIntentNotPrintedAsFail(t *testing.T) {
+	cases := []struct{ judge, want string }{
+		{`{"intent":"问答","raw":"{\"intent\":\"问答\"}"}`, "识别意图：问答"},
+		{`{"intent":"","raw":"看不懂"}`, "意图未识别（走默认走向）"},
+		{`{"intent":"   "}`, "意图未识别（走默认走向）"},
+		// 判定类节点保持原口径。
+		{`{"pass":true,"score":92,"issues":["缺索引","超时"]}`, "判定：通过 · 分数 92 · 缺索引；超时"},
+		{`{"pass":false,"score":30}`, "判定：未通过 · 分数 30"},
+		{`{"pass":true}`, "判定：通过"},
+		// 空/非 JSON 交给上层回落（错误原因或「已生成最终回复」）。
+		{"", ""},
+		{"不是 JSON", ""},
+	}
+	for _, c := range cases {
+		if got := judgeText(c.judge); got != c.want {
+			t.Fatalf("judgeText(%s) = %q，期望 %q", c.judge, got, c.want)
+		}
+	}
+	// intent 分支绝不能漏进 pass 口径（回归防线：把 intent 判断删掉即复现原缺陷）。
+	if s := judgeText(`{"intent":"代码"}`); strings.Contains(s, "判定") || strings.Contains(s, "未通过") {
+		t.Fatalf("意图节点被印成判定文案：%q", s)
 	}
 }

@@ -116,10 +116,10 @@ type ITaskDao interface {
 	// DeleteByWorker 物理删除某 worker 的全部任务记录（不论状态）。
 	DeleteByWorker(workerID string)
 	// TaskIDsWithOutput 返回某会话中「已产生实际产出」的任务 id 集合
-	// （有 assistant 回复消息，或有任意 chat_log 行）。
+	// （有 assistant 回复消息，或有任意 chat_events 行）。
 	// 用途：发送前的清理只允许删「空壳任务」，避免把真实对话连同会话上下文一起删掉。
 	TaskIDsWithOutput(sessionID string) map[string]bool
-	// DeleteByID 物理删除单条任务及其关联数据（messages + chat_log）。
+	// DeleteByID 物理删除单条任务及其关联数据（messages + chat_events）。
 	// 返回 (taskDeleted, messagesDeleted, chatLogDeleted)。
 	DeleteByID(id string) (int, int, int)
 	// PendingCount 该会话当前 pending 数（排队上限判断）。

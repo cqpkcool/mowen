@@ -18,7 +18,6 @@ func (f *fakeWorkersDAO) Create(w *services.Worker) (*services.Worker, error) {
 	return w, nil
 }
 func (f *fakeWorkersDAO) FindByID(id string) (*services.Worker, error)    { return nil, nil }
-func (f *fakeWorkersDAO) FindByName(name string) (*services.Worker, error) { return nil, nil }
 func (f *fakeWorkersDAO) List() ([]*services.Worker, error)               { return nil, nil }
 func (f *fakeWorkersDAO) Update(w *services.Worker) (*services.Worker, error) { return w, nil }
 func (f *fakeWorkersDAO) Delete(id string) error                          { return nil }

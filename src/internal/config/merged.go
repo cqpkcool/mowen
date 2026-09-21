@@ -88,8 +88,7 @@ func (m *mergedConfig) Workspace() string { return m.base.Workspace() }
 func (m *mergedConfig) Host() string      { return m.base.Host() }
 func (m *mergedConfig) Port() int         { return m.base.Port() }
 
-func (m *mergedConfig) DebugLogEnabled() bool    { return m.base.DebugLogEnabled() }
-func (m *mergedConfig) SamplingLogEnabled() bool { return m.base.SamplingLogEnabled() }
+func (m *mergedConfig) DebugLogEnabled() bool { return m.base.DebugLogEnabled() }
 
 // ------------------------------------------------------------ 可编辑运行期参数（覆盖优先）
 

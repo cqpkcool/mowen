@@ -167,7 +167,6 @@ func (c *aiManagementConfig) backfillMissingDefaults() {
 func (c *aiManagementConfig) applyEnvOverrides() {
 	c.put("ai.server.port", pick("MOWEN_PORT", "ai.server.port"))
 	c.put("ai.debug.log", pick("MOWEN_DEBUG_LOG", "ai.debug.log"))
-	c.put("ai.log.sampling", pick("MOWEN_LOG_SAMPLING", "ai.log.sampling"))
 }
 
 // pick 环境变量优先，其次系统属性；均空返回空串。
@@ -444,7 +443,7 @@ func (c *aiManagementConfig) ContextTokenBudget() int {
 // 召回机制回答的是「用户现在问的东西已经被丢了怎么办」（答案是按当前提问取回来）。
 // 只做前者，做得再精致也只是「丢得更优雅」。
 
-// ContextArchiveEnabled 是否把工具输出**原文**写入 context_archive（默认开）。
+// ContextArchiveEnabled 是否把工具输出**原文**写入 context_archives（默认开）。
 //
 // 写入时机红线：必须在 default_agent.execTool 里 clip/truncateOutput **之前**写。
 // 用截断后的版本入库，本表就退化成 messages 的副本，失去全部意义。
@@ -603,10 +602,6 @@ func (c *aiManagementConfig) SkillMaxDescLen() int {
 
 func (c *aiManagementConfig) DebugLogEnabled() bool {
 	return c.boolean("ai.debug.log", parseBool(defaultOf("ai.debug.log")))
-}
-
-func (c *aiManagementConfig) SamplingLogEnabled() bool {
-	return c.boolean("ai.log.sampling", parseBool(defaultOf("ai.log.sampling")))
 }
 
 // WorkerDefaults 全局 worker 默认配置（记忆 + 能力开关），作为每个 worker 的基座。
@@ -890,7 +885,7 @@ var userFileKeys = []string{
 	"reviewer.timeoutMs", "reviewer.maxLoopRounds", "review.async",
 	"ai.tool.readFile.maxLines", "ai.tool.readFile.maxLineLen",
 	"ai.skill.maxNameLen", "ai.skill.maxDescLen",
-	"ai.debug.log", "ai.log.sampling",
+	"ai.debug.log",
 	"ai.worker.defaults",
 }
 

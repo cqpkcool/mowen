@@ -10,7 +10,7 @@
 // 参数交给 ServerApp.Run，并由返回码决定进程状态，自身保持极简。
 //
 // 支持的命令行参数：--rootDir=<dir>（数据根目录）、--port=<n>（覆盖配置端口）、
-// --debugLog、--logSampling、--smoke。
+// --debugLog、--smoke。
 package app
 
 // ServerApp 进程启动入口的抽象。

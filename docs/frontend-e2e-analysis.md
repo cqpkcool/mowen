@@ -38,8 +38,14 @@
 | `verify_defer_render.js` | 100 | 断言：延迟渲染 + exactly-once | ✅ |
 | `verify_frontend_diag.js` | 100 | 断言：日志门控三态 | ✅ |
 | `verify_compaction_ledger.js` | 167 | 断言：压缩防失忆 | ❌ |
+| `run_chat_rebuild.sh` | 56 | 编排：历史整块重建后的气泡角色、轨迹挂载与按轮切块（新增，端口 8401/8400） | — |
+| `verify_chat_rebuild.js` | 233 | 断言：重建后 user 气泡恰好 1 条 / 轨迹仅靠 node_run 帧重挂 / pending 缓冲跨 `finish()` 存活 / 帧内 round 切块且一次执行只一个节点行 | ✅ |
 | `fake_llm.js` | 59 | 假模型（流式，制造「忙」窗口） | — |
 | `fake_llm_compaction.js` | 179 | 假模型（非流式，识别摘要请求） | — |
+
+> 表内是首次改造（§5）时的清单。此后按同一基座陆续追加了 `model_retry`、`e2e_canvas_topology`、
+> `e2e_node_capability`、`task_debug_modal`、`verify_trace`、`quick_model`、`image_preview`、
+> `round_detail` 等套件，`run_all.sh` 现登记 **13** 个套件（每个独占一对端口 + 独立数据目录，遵守 R4）。
 
 ### 1.2 分层（已在文档与脚本注释中显式区分）
 
@@ -48,6 +54,7 @@ Layer 1  单元测试        go test ./...                      全绿
 Layer 2  集成测试        run_compaction_ledger.sh          11 断言  ← 无浏览器
 Layer 3  浏览器 e2e      run_defer_render.sh               11 断言
                         run_frontend_diag.sh              13 断言
+                        run_chat_rebuild.sh               23 断言  ← 历史重建后的气泡角色 + 轨迹挂载 + 按轮切块
 Layer 0  基座自证        run_harness_selfcheck.sh          10 断言  ← 合成 DOM，无需后端
 
 统一入口： bash e2e/run_all.sh        （串行跑 Layer 0/2/3，单一退出码）

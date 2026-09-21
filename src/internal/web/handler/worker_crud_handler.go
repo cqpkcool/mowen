@@ -45,7 +45,7 @@ func (h *WorkerCrudHandler) create(c *services.Ctx) error {
 		w.WorkingDir = WorkerDefaultWorkingDir(w.Name)
 	}
 	w.ConfigDir = c.Str("configDir", "config_dir")
-	// 模型配置：以默认配置（global_default_model 全量快照）为基座，叠加请求显式字段，
+	// 模型配置：以默认配置（model_defaults 全量快照）为基座，叠加请求显式字段，
 	// 作为该 worker 的「独立副本」存储（无 inherit 字段）。请求未提供时即等于默认配置；
 	// apiKey 前端无法回传明文，缺失/空串时保留基座值，避免独立化后丢密钥。
 	modelBase := h.resolveModelConfigBase(w)

@@ -75,7 +75,7 @@ func (a *DefaultAgent) rt() *recallRuntime {
 
 // ------------------------------------------------------------ C1：工具原文写入无损副仓
 
-// archiveToolOutput 把工具输出的**完整原文**写入 context_archive。
+// archiveToolOutput 把工具输出的**完整原文**写入 context_archives。
 //
 // ⚠️ 调用时机是整套防失忆机制的成败关键：必须在 clip/truncateOutput **之前**调用。
 // 一旦把截断后的版本入库，副仓就退化成 messages 表的副本，后续无论召回还是锚点都拿不到被砍掉的部分。

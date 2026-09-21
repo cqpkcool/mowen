@@ -78,11 +78,11 @@ func TestEngineDrivesCanvasLoop(t *testing.T) {
 	// 瞬时返回，需放开连接池让驱动可用多句柄规避该竞争。不影响被测引擎逻辑。
 	db.SetMaxOpenConns(4)
 
-	// worker_agentloop.worker_id 外键引用 workers.id，需先有父行。
+	// agentloop_graphs.worker_id 外键引用 workers.id，需先有父行。
 	wid := "w-test"
 	now := time.Now().UnixMilli()
 	if _, err := db.Exec(
-		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config_json,mode,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?)`,
 		wid, "test-worker", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestEngineToolStopIsCleanAbort(t *testing.T) {
 	wid := "w-stop"
 	now := time.Now().UnixMilli()
 	if _, err := db.Exec(
-		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config_json,mode,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?)`,
 		wid, "test-worker", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
 		t.Fatal(err)
@@ -247,7 +247,7 @@ func TestEngineCancelProbeReachesLoopSession(t *testing.T) {
 	wid := "w-cancel-probe"
 	now := time.Now().UnixMilli()
 	if _, err := db.Exec(
-		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config_json,mode,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?)`,
 		wid, "test-worker", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
 		t.Fatal(err)
@@ -332,7 +332,7 @@ func TestEngineUserCancelEndsAsAborted(t *testing.T) {
 	wid := "w-cancel-abort"
 	now := time.Now().UnixMilli()
 	if _, err := db.Exec(
-		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config_json,mode,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?)`,
 		wid, "test-worker", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
 		t.Fatal(err)

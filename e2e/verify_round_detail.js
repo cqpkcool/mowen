@@ -1,7 +1,7 @@
 // 验证【任务行 📊 trace-btn → 逐轮明细弹窗（#traceModal）】模型节点能对照「提交了什么 ↔ 产出了什么」：
 //
-//  背景：agentloop 画布路径不写 round_trace（AppendRoundTrace 仅旧 DefaultAgent 调用），
-//        「逐轮明细」的模型节点此前只从 round_trace 取提交参数 → 「提交消息 / 节点配置 / 可用工具」
+//  背景：agentloop 画布路径不写 round_traces（AppendRoundTrace 仅旧 DefaultAgent 调用），
+//        「逐轮明细」的模型节点此前只从 round_traces 取提交参数 → 「提交消息 / 节点配置 / 可用工具」
 //        恒不渲染，且「上一节点输出」子块错挂本节点自身产出（与「模型产出」重复、标签错位）。
 //  修复：模型节点回退读 agentloop_node_runs.request_json / response_json
 //        （ModelExecutor 在「请求已组装、尚未提交」时即时落库的真实请求体）。

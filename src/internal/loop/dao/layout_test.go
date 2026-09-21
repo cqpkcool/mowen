@@ -1,13 +1,20 @@
 package dao
 
-import "testing"
+import (
+	"sort"
+	"testing"
+)
 
-// TestLoopDefaultPositionsAlignsWithNodeSize 锁定自动布局与前端渲染几何的对齐契约：
-//  1. 坐标间距必须基于真实节点尺寸 loopLayoutNodeW×loopLayoutNodeH（224×88）；
-//  2. 每条连线的端口中心精确落在源/目标节点边缘中点（与前端 RF_CV_W/RF_CV_H/RF_CV_PORT_Y 一致）；
-//  3. 主链前进边的列间距必须恒等于 loopLayoutHGap，保证等距对齐；
-//  4. 主链节点同一行铺开，旁路节点（tools 回环）挂在主链上方。
-func TestLoopDefaultPositionsAlignsWithNodeSize(t *testing.T) {
+// 自动布局契约（2026-09-21 起为分层布局）。锁四件事：
+//  1. 几何对齐：列距 = 节点宽 + HGap，行距 = 节点高 + VGap，端口中心落在节点边缘中点；
+//  2. 分层正确：列号 = 最长路径深度，前进边的列间距恒为 (W+HGap) 的整数倍减节点宽；
+//  3. 回边不参与分层（tools→model、branch2→e2e 这类回环不得把主流程拖回左列）；
+//  4. 确定性：同一张图连算两次坐标逐位相同（重复点「自动布局」不得洗牌）。
+
+// layoutColX 第 col 列的 x；layoutRowY 在给定 topY/层高下第 i 行的 y（测试辅助）。
+func layoutColX(col int) int { return loopLayoutMarginX + col*(loopLayoutNodeW+loopLayoutHGap) }
+
+func TestLoopDefaultPositionsLayered(t *testing.T) {
 	nodes := []*LoopNode{
 		{ID: "start", Type: LoopNodeStart, OrderNo: 1},
 		{ID: "model", Type: LoopNodeModel, OrderNo: 2},
@@ -20,89 +27,54 @@ func TestLoopDefaultPositionsAlignsWithNodeSize(t *testing.T) {
 		{FromNode: "model", ToNode: "branch", Seq: 1},
 		{FromNode: "branch", ToNode: "tools", Seq: 1},
 		{FromNode: "branch", ToNode: "end", Seq: 2},
-		{FromNode: "tools", ToNode: "model", Seq: 1}, // 回边
+		{FromNode: "tools", ToNode: "model", Seq: 1}, // 回边：不参与分层
 	}
 	pos := LoopDefaultPositions(nodes, edges)
 
-	expectChainX := func(i int) int {
-		return loopLayoutMarginX + i*(loopLayoutNodeW+loopLayoutHGap)
-	}
-
-	// 主链布局（standard）：start→model→branch→end 一行（y=RowMain），
-	// tools 旁路节点挂在主链上方（y=RowAux），x 介于 model 与 branch 之间。
+	// 单节点层贴分量主轴（center=60+236/2=178 ⇒ y=178-44=134）；
+	// 第 3 列两个节点（tools / end）分居上下两行。
 	want := map[string][2]int{
-		"start":  {expectChainX(0), loopLayoutRowMain},
-		"model":  {expectChainX(1), loopLayoutRowMain},
-		"branch": {expectChainX(2), loopLayoutRowMain},
-		"end":    {expectChainX(3), loopLayoutRowMain},
-		"tools":  {(centerXOf(2)+centerXOf(1))/2 - loopLayoutNodeW/2, loopLayoutRowAux},
+		"start":  {layoutColX(0), 134},
+		"model":  {layoutColX(1), 134},
+		"branch": {layoutColX(2), 134},
+		"tools":  {layoutColX(3), 60},
+		"end":    {layoutColX(3), 208},
 	}
 	for id, w := range want {
-		got, ok := pos[id]
-		if !ok {
-			t.Fatalf("节点 %s 缺少布局坐标", id)
-		}
-		if got[0] != w[0] || got[1] != w[1] {
+		if got := pos[id]; got != w {
 			t.Errorf("节点 %s 坐标不符：期望 (%d,%d)，实际 (%d,%d)", id, w[0], w[1], got[0], got[1])
 		}
 	}
 
-	// 端口中心必须与前端渲染几何一致：RF_CV_W=224, RF_CV_H=88, RF_CV_PORT_Y=44
+	// 端口几何必须与前端渲染尺寸一致（RF_CV_W=224 / RF_CV_H=88 / 端口在垂直中点）。
 	const rfW, rfH, rfPortY = 224, 88, 44
 	if rfPortY != rfH/2 {
 		t.Fatalf("前端端口中心 %d 必须等于节点高度一半 %d", rfPortY, rfH/2)
+	}
+	if rfW != loopLayoutNodeW || rfH != loopLayoutNodeH {
+		t.Fatalf("布局节点尺寸 (%d,%d) 与前端 (%d,%d) 不一致", loopLayoutNodeW, loopLayoutNodeH, rfW, rfH)
 	}
 	byID := map[string]*LoopNode{}
 	for _, n := range nodes {
 		byID[n.ID] = n
 	}
 	for _, e := range edges {
-		from, to := byID[e.FromNode], byID[e.ToNode]
-		fp, ok1 := pos[from.ID]
-		tp, ok2 := pos[to.ID]
-		if !ok1 || !ok2 {
-			continue
+		fp, tp := pos[e.FromNode], pos[e.ToNode]
+		outX, outY := fp[0]+rfW, fp[1]+rfPortY
+		inX, inY := tp[0], tp[1]+rfPortY
+		if outY != fp[1]+rfH/2 || inY != tp[1]+rfH/2 {
+			t.Errorf("边 %s→%s 端口 y 未落在节点垂直中点", e.FromNode, e.ToNode)
 		}
-		// 出端口中心 = 源节点右边缘中点
-		outX := fp[0] + rfW
-		outY := fp[1] + rfPortY
-		// 入端口中心 = 目标节点左边缘中点
-		inX := tp[0]
-		inY := tp[1] + rfPortY
-
-		if outX != fp[0]+rfW {
-			t.Errorf("节点 %s 出端口 x 未落在右边缘", from.ID)
+		if inX <= outX {
+			continue // 回边：允许向左走
 		}
-		if outY != fp[1]+rfH/2 {
-			t.Errorf("节点 %s 出端口 y 未落在垂直中点", from.ID)
-		}
-		if inX != tp[0] {
-			t.Errorf("节点 %s 入端口 x 未落在左边缘", to.ID)
-		}
-		if inY != tp[1]+rfH/2 {
-			t.Errorf("节点 %s 入端口 y 未落在垂直中点", to.ID)
-		}
-		// 仅主链前进边校验列间距恒定 = HGap（旁路/回边走向特殊，跳过）
-		if inX > outX {
-			colGap := inX - outX
-			if colGap != loopLayoutHGap {
-				t.Errorf("前进边 %s→%s 列间距=%d，期望 %d（自动布局未对齐到节点宽度）",
-					from.ID, to.ID, colGap, loopLayoutHGap)
-			}
+		if gap := inX - outX; (gap+loopLayoutNodeW)%(loopLayoutNodeW+loopLayoutHGap) != 0 {
+			t.Errorf("前进边 %s→%s 列间距=%d，不是 (W+HGap)=%d 的整数倍 ⇒ 未对齐到列",
+				e.FromNode, e.ToNode, gap, loopLayoutNodeW+loopLayoutHGap)
 		}
 	}
 }
 
-// centerXOf 主链第 idx 个（0 起）节点的中心 x（测试辅助）。
-func centerXOf(idx int) int {
-	return loopLayoutMarginX + idx*(loopLayoutNodeW+loopLayoutHGap) + loopLayoutNodeW/2
-}
-
-// TestLoopDefaultPositionsE2ETemplate 锁定 E2E 浏览器测试模板的默认布局（2026-09-15 改版）：
-//
-//	主链一行：start → model → branch(是否调用工具) → e2e(测试) → branch2(测试收敛) → end
-//	旁路节点 tools(执行工具) 挂在 model 与 branch 之间上方（构建回环的视觉落点）。
-//	e2e 自环（branch2→e2e）作为回边，不破坏主链等距排布。
 func TestLoopDefaultPositionsE2ETemplate(t *testing.T) {
 	nodes := []*LoopNode{
 		{ID: "start", Type: LoopNodeStart, OrderNo: 1},
@@ -116,57 +88,144 @@ func TestLoopDefaultPositionsE2ETemplate(t *testing.T) {
 	edges := []*LoopEdge{
 		{FromNode: "start", ToNode: "model", Seq: 1},
 		{FromNode: "model", ToNode: "branch", Seq: 1},
-		{FromNode: "branch", ToNode: "e2e", Seq: 2},   // 无工具 → 进 e2e（主链，seq 最高）
-		{FromNode: "branch", ToNode: "tools", Seq: 1}, // 有工具 → 执行工具（旁路回环）
+		{FromNode: "branch", ToNode: "e2e", Seq: 2},   // 无工具 → 进 e2e
+		{FromNode: "branch", ToNode: "tools", Seq: 1}, // 有工具 → 执行工具
 		{FromNode: "tools", ToNode: "model", Seq: 1},  // 回边
 		{FromNode: "e2e", ToNode: "branch2", Seq: 1},
-		{FromNode: "branch2", ToNode: "end", Seq: 2}, // 无工具调用 → 结束（主延续，seq 最高）
-		{FromNode: "branch2", ToNode: "e2e", Seq: 1}, // 有工具调用 → 自环继续测试（回边）
+		{FromNode: "branch2", ToNode: "end", Seq: 2}, // 收敛 → 结束
+		{FromNode: "branch2", ToNode: "e2e", Seq: 1}, // 回边（自环式重试）
 	}
 	pos := LoopDefaultPositions(nodes, edges)
-	for _, n := range nodes {
-		t.Logf("pos[%s] = (%d,%d) order=%d", n.ID, pos[n.ID][0], pos[n.ID][1], n.OrderNo)
-	}
 
-	chain := []string{"start", "model", "branch", "e2e", "branch2", "end"}
-	for i, id := range chain {
-		wantX := loopLayoutMarginX + i*(loopLayoutNodeW+loopLayoutHGap)
-		if pos[id][0] != wantX || pos[id][1] != loopLayoutRowMain {
-			t.Errorf("主链节点 %s 坐标不符：期望 (%d,%d)，实际 (%d,%d)",
-				id, wantX, loopLayoutRowMain, pos[id][0], pos[id][1])
+	// 列号 = 最长路径深度：tools 与 e2e 同为 branch 的后继 ⇒ 同列；
+	// branch2 / end 依次右移。旧算法把 tools 塞进「上方一行 + 中点 x」，
+	// 列号与拓扑深度无关，是满屏斜线的根因。
+	wantCol := map[string]int{"start": 0, "model": 1, "branch": 2, "tools": 3, "e2e": 3, "branch2": 4, "end": 5}
+	for id, col := range wantCol {
+		if pos[id][0] != layoutColX(col) {
+			t.Errorf("节点 %s 应排在第 %d 列 (x=%d)，实际 x=%d", id, col, layoutColX(col), pos[id][0])
 		}
 	}
-	// tools 旁路：主链上方一行，x 在 model(idx1) 与 branch(idx2) 中心之间
-	wantToolsX := (centerXOf(1)+centerXOf(2))/2 - loopLayoutNodeW/2
-	if pos["tools"][0] != wantToolsX || pos["tools"][1] != loopLayoutRowAux {
-		t.Errorf("旁路节点 tools 坐标不符：期望 (%d,%d)，实际 (%d,%d)",
-			wantToolsX, loopLayoutRowAux, pos["tools"][0], pos["tools"][1])
+	// 两条回边必须向左指（说明它们没被当成前进边参与分层）。
+	for _, e := range edges {
+		if e.FromNode == "tools" || (e.FromNode == "branch2" && e.ToNode == "e2e") {
+			if pos[e.FromNode][0] <= pos[e.ToNode][0] {
+				t.Errorf("回边 %s→%s 未呈右→左走向：源 x=%d，目标 x=%d", e.FromNode, e.ToNode, pos[e.FromNode][0], pos[e.ToNode][0])
+			}
+		}
+	}
+	assertNoOverlap(t, pos)
+}
+
+// TestLoopDefaultPositionsIntentRoutingShape 复刻「意图路由」默认画布的拓扑（截图里
+// 布局崩掉的那张）：一个三分支意图节点 + 两条工具/重试回边。旧算法只有一条链能上
+// 主链，另两个分支被甩到旁路行、孤立节点落到最左下，连线横跨全画布。
+func TestLoopDefaultPositionsIntentRoutingShape(t *testing.T) {
+	nodes := []*LoopNode{
+		{ID: "start", Type: LoopNodeStart, OrderNo: 1},
+		{ID: "intent", Type: LoopNodeIntent, OrderNo: 2},
+		{ID: "qa", Type: LoopNodeModel, OrderNo: 3},
+		{ID: "task", Type: LoopNodeModel, OrderNo: 4},
+		{ID: "code", Type: LoopNodeModel, OrderNo: 5},
+		{ID: "repl", Type: LoopNodeRepl, OrderNo: 6},
+		{ID: "branch", Type: LoopNodeBranch, OrderNo: 7},
+		{ID: "tools", Type: LoopNodeTools, OrderNo: 8},
+		{ID: "end", Type: LoopNodeEnd, OrderNo: 9},
+	}
+	edges := []*LoopEdge{
+		{FromNode: "start", ToNode: "intent", Seq: 1},
+		{FromNode: "intent", ToNode: "qa", Seq: 1},
+		{FromNode: "intent", ToNode: "task", Seq: 2},
+		{FromNode: "intent", ToNode: "code", Seq: 3},
+		{FromNode: "task", ToNode: "branch", Seq: 1},
+		{FromNode: "code", ToNode: "repl", Seq: 1},
+		{FromNode: "repl", ToNode: "branch", Seq: 1},
+		{FromNode: "branch", ToNode: "tools", Seq: 1},
+		{FromNode: "branch", ToNode: "end", Seq: 2},
+		{FromNode: "tools", ToNode: "task", Seq: 1}, // 回边
+		{FromNode: "end", ToNode: "branch", Seq: 1}, // 回边
+	}
+	pos := LoopDefaultPositions(nodes, edges)
+	if len(pos) != len(nodes) {
+		t.Fatalf("坐标数 %d ≠ 节点数 %d", len(pos), len(nodes))
+	}
+	// 三个意图分支必须同列（旧算法只有其中一个能上主链）。
+	for _, id := range []string{"qa", "task", "code"} {
+		if pos[id][0] != layoutColX(2) {
+			t.Errorf("意图分支 %s 应与其它分支同列 (x=%d)，实际 x=%d", id, layoutColX(2), pos[id][0])
+		}
+	}
+	// 全图列号锁定。这里同时是「破环遍历序」的回归网：若 DFS 改为按 seq 降序下探，
+	// 它会从 branch→tools→task 进入 task，把 tools→task 当成树边，task 被推到第 6 列。
+	wantCol := map[string]int{"start": 0, "intent": 1, "qa": 2, "task": 2, "code": 2,
+		"repl": 3, "branch": 4, "tools": 5, "end": 5}
+	for id, col := range wantCol {
+		if pos[id][0] != layoutColX(col) {
+			t.Errorf("节点 %s 应排在第 %d 列 (x=%d)，实际 x=%d", id, col, layoutColX(col), pos[id][0])
+		}
+	}
+	// 除两条回边外，前进边一律向左→右；回边不得把目标拖到源右侧。
+	for _, e := range edges {
+		dx := pos[e.ToNode][0] - pos[e.FromNode][0]
+		isBack := (e.FromNode == "tools") || (e.FromNode == "end")
+		if isBack == (dx > 0) {
+			t.Errorf("边 %s→%s 方向异常：dx=%d，是否回边=%v", e.FromNode, e.ToNode, dx, isBack)
+		}
+	}
+	// 任何节点都不得落在别人的盒子里。
+	assertNoOverlap(t, pos)
+
+	// 幂等：同一张图连算两次必须逐位相同（map 迭代不得参与定序）。
+	again := LoopDefaultPositions(nodes, edges)
+	for id, p := range pos {
+		if again[id] != p {
+			t.Errorf("节点 %s 两次布局结果不同：(%d,%d) vs (%d,%d) ⇒ 布局不确定", id, p[0], p[1], again[id][0], again[id][1])
+		}
 	}
 }
 
-// TestLoopDefaultPositionsSeqTieBreak 锁定 seq 并列时的主链选择：
-// 兜底按目标 orderNo 大者为主延续（standard 模板 branch 的主延续是 end 而非 tools）。
-func TestLoopDefaultPositionsSeqTieBreak(t *testing.T) {
+// assertNoOverlap 检查任意两个节点的 224×88 盒子不相交。
+func assertNoOverlap(t *testing.T, pos map[string][2]int) {
+	t.Helper()
+	type box struct {
+		id string
+		p  [2]int
+	}
+	all := make([]box, 0, len(pos))
+	for id, p := range pos {
+		all = append(all, box{id, p})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].id < all[j].id })
+	for i := 1; i < len(all); i++ {
+		for j := 0; j < i; j++ {
+			a, b := all[i], all[j]
+			dx, dy := a.p[0]-b.p[0], a.p[1]-b.p[1]
+			if dx < 0 {
+				dx = -dx
+			}
+			if dy < 0 {
+				dy = -dy
+			}
+			if dx < loopLayoutNodeW && dy < loopLayoutNodeH {
+				t.Errorf("节点 %s(%d,%d) 与 %s(%d,%d) 盒子相交（dx=%d dy=%d）",
+					a.id, a.p[0], a.p[1], b.id, b.p[0], b.p[1], dx, dy)
+			}
+		}
+	}
+}
+
+// TestApplyLoopDefaultPositionsOnlyFillsUnplaced 锁定 R-78：只补未定位节点，不动已有坐标。
+func TestApplyLoopDefaultPositionsOnlyFillsUnplaced(t *testing.T) {
 	nodes := []*LoopNode{
-		{ID: "start", Type: LoopNodeStart, OrderNo: 1},
-		{ID: "model", Type: LoopNodeModel, OrderNo: 2},
-		{ID: "branch", Type: LoopNodeBranch, OrderNo: 3},
-		{ID: "tools", Type: LoopNodeTools, OrderNo: 4},
-		{ID: "end", Type: LoopNodeEnd, OrderNo: 5},
+		{ID: "start", Type: LoopNodeStart, OrderNo: 1, PosX: 111, PosY: 222},
+		{ID: "end", Type: LoopNodeEnd, OrderNo: 2},
 	}
-	// 全部边不写 Seq（Seq=0 并列）——兜底 orderNo：end(5) > tools(4)，end 上主链。
-	edges := []*LoopEdge{
-		{FromNode: "start", ToNode: "model"},
-		{FromNode: "model", ToNode: "branch"},
-		{FromNode: "branch", ToNode: "tools"},
-		{FromNode: "branch", ToNode: "end"},
-		{FromNode: "tools", ToNode: "model"},
+	edges := []*LoopEdge{{FromNode: "start", ToNode: "end", Seq: 1}}
+	ApplyLoopDefaultPositions(nodes, edges)
+	if nodes[0].PosX != 111 || nodes[0].PosY != 222 {
+		t.Errorf("已定位节点被改写：(%d,%d)", nodes[0].PosX, nodes[0].PosY)
 	}
-	pos := LoopDefaultPositions(nodes, edges)
-	if pos["end"][1] != loopLayoutRowMain {
-		t.Errorf("seq 并列时主延续应为 end（主链行 y=%d），实际 y=%d", loopLayoutRowMain, pos["end"][1])
-	}
-	if pos["tools"][1] != loopLayoutRowAux {
-		t.Errorf("seq 并列时 tools 应为旁路（旁路行 y=%d），实际 y=%d", loopLayoutRowAux, pos["tools"][1])
+	if nodes[1].PosX == 0 && nodes[1].PosY == 0 {
+		t.Errorf("未定位节点没有拿到坐标")
 	}
 }

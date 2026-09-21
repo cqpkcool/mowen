@@ -47,6 +47,11 @@ func intentLabels(condJSON string) []string {
 
 // intentPrompt 构造意图分类 prompt：限定候选标签集，要求严格输出一行 JSON。
 // extraInstruction 为节点级自定义分类口径（workSystemPrompt），可空。
+//
+// 中间那段「判据」是**代码侧**的通用 tie-breaker，不随播种写死进 DB：节点提示词是播种那一刻
+// 抄进 work_system_prompt 的，之后改模板常量对存量画布永不生效（本轮就踩了——旧口径把
+// 「写作」划进「问答」，于是「用 html 模拟 k 线图」稳定误路由到关工具的直答节点，产物不落盘）。
+// 放在这里，任何画布、任何一版 DB 文案都吃得到。
 func intentPrompt(labels []string, text, extraInstruction string) string {
 	var sb strings.Builder
 	if strings.TrimSpace(extraInstruction) != "" {
@@ -54,6 +59,9 @@ func intentPrompt(labels []string, text, extraInstruction string) string {
 	}
 	sb.WriteString("请把下面的「输入」归类到以下意图标签之一，只能选一个，严格只输出一行 JSON，不要解释：\n")
 	sb.WriteString(`{"intent":"选中的标签"}` + "\n\n")
+	sb.WriteString("判据是「输入本身要求交付什么」，不是「你能不能凭知识顺手做完」；" +
+		"需要产出文件、页面或改动工作区的输入，不要归进只要回一段文字的标签。" +
+		"多个标签都说得通时，选对交付物要求更具体的那个。\n\n")
 	sb.WriteString("可选意图标签：\n")
 	for _, l := range labels {
 		sb.WriteString("- " + l + "\n")
@@ -97,16 +105,26 @@ func parseIntent(content string, labels []string) string {
 
 // intentSource 取待分类文本。
 //
-// 画布入口紧跟 start 时，上游产出是 start 的调试预览「[system] …\n[user] …」——整段拿去分类，
-// 600 字的系统提示词会抢走注意力（意图路由误判的主要来源）。故只取其中的 user 段；
-// 该段是「已注入，不重复追加」占位时改回本次任务原文。其余情形（分类上游节点的产出）原样使用。
-// 注意：本函数只影响送进分类 prompt 的内容，绝不改动 lastOutput（下游流程仍需完整原文）。
+// 两种「上游没给东西」的形态都要回落到本次任务原文，否则分类是在对空串归类：
+//   - 紧跟 start：start 只写自己的 node_run.output（调试预览），**从不写 lastOutput**
+//     （全图只有 ctx.SetLastOutput 会写），所以内容通道此时是空的；
+//   - start 预览的 user 段是「(已注入，不重复追加)」占位或为空。
+//
+// 空输入下模型只能凭 prompt 里那段分类口径自己挑一个，表现就是「问什么都稳定落到第一个
+// 标签」——意图路由画布曾因此把「用 html 模拟 k 线图」判成「问答」（关工具的直答支路，
+// 产物永不落盘），且从轨迹上完全看不出来。
+//
+// 其余情形（分类上游某个节点的产出）原样使用。本函数只影响送进分类 prompt 的内容，
+// 绝不改动 lastOutput——下游流程仍需完整原文。
 func intentSource(ctx *NodeContext) string {
 	last := ctx.LastOutputVal()
+	if strings.TrimSpace(last) == "" {
+		return strings.TrimSpace(ctx.Task)
+	}
 	if i := strings.LastIndex(last, "\n[user] "); i >= 0 {
 		body := strings.TrimSpace(last[i+len("\n[user] "):])
 		if (body == "" || strings.HasPrefix(body, "(已注入")) && strings.TrimSpace(ctx.Task) != "" {
-			return ctx.Task
+			return strings.TrimSpace(ctx.Task)
 		}
 		return body
 	}

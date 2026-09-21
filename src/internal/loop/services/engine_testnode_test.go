@@ -71,7 +71,7 @@ func TestEngineTestNodeModel(t *testing.T) {
 	wid := "w-test"
 	now := time.Now().UnixMilli()
 	if _, err := db.Exec(
-		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config_json,mode,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?)`,
 		wid, "test-worker", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
 		t.Fatal(err)
@@ -153,7 +153,7 @@ func TestEngineTestNodeReachesEnd(t *testing.T) {
 	wid := "w-end"
 	now := time.Now().UnixMilli()
 	if _, err := db.Exec(
-		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config,mode,created_at,updated_at)
+		`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config_json,mode,created_at,updated_at)
 		 VALUES(?,?,?,?,?,?,?,?,?)`,
 		wid, "t", "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
 		t.Fatal(err)
