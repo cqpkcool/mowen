@@ -16,6 +16,7 @@ import (
 // routerLS 一个受控会话同时扮演「意图分类」与「业务流程模型」：按 prompt 里是否有分类指令区分，
 // 业务侧按调用序号取脚本产出。与 intentRouteLS 同构，但业务产出可脚本化（代码支路要给围栏）。
 type routerLS struct {
+	stubCompact
 	label   string   // 分类返回的意图标签（不在候选集内即为「未识别」）
 	biz     []string // 业务模型每次调用的产出，用完即返回空串
 	seq     []string // 调用序列，元素为 intent / model

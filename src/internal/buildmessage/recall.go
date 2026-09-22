@@ -635,7 +635,10 @@ func BuildRecallBlock(hits []RecallHit) (string, int) {
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("\n若片段不够完整，可用相同参数重新调用该工具获取完整输出。\n")
+	b.WriteString("\n若片段不够完整，**别重跑原命令**：许多调用不幂等（测试/构建/写文件），重跑要么改动状态，要么复现不出同样的输出。\n")
+	b.WriteString("改用 recall_context 工具按上面的「第 N 次工具调用」精确取回那一条的存档原文，例如 seq=3；")
+	b.WriteString("原文很长时配合 offset_line / max_lines 分段读。\n")
+	b.WriteString("（若本会话未提供 recall_context 工具，才退回到用相同参数重新调用原工具。）\n")
 	return b.String(), EstimateTokens(b.String())
 }
 

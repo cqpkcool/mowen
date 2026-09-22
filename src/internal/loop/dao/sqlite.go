@@ -62,6 +62,22 @@ func (d *sqliteAgentLoopDao) DeleteByWorker(workerID string) error {
 	return err
 }
 
+// ResetRunningToIdle 重启对账：把残留的 running 画布收回 idle，返回被改的行数。
+//
+// status 是「该 worker 有在飞 run」的派生展示态，只由引擎在 run 起止时书写。进程在 run 中途
+// 消失（panic / kill / 断电）就没有人再写它，该 worker 的画布会永久显示
+// 「运行中：只读，结构不可编辑」并锁死编辑入口。开机时进程内必然没有在飞 run，
+// 所以此刻任何 running 都是孤儿。
+func (d *sqliteAgentLoopDao) ResetRunningToIdle() (int, error) {
+	res, err := d.db.Exec(`UPDATE agentloop_graphs SET status=?, updated_at=? WHERE status=?`,
+		LoopStatusIdle, loopNowMs(), LoopStatusRunning)
+	if err != nil {
+		return 0, err
+	}
+	n, e := res.RowsAffected()
+	return int(n), e
+}
+
 func scanAgentLoop(s scanner) (*AgentLoop, error) {
 	g := &AgentLoop{}
 	var enabled int

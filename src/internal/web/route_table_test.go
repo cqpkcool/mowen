@@ -4,27 +4,17 @@ package web
 // 永不漂移。任何「代码加了路由没同步表」或「表里多写了不存在的路由」都会让测试失败。
 //
 // 装配方式与 factory.Create 等价：全部依赖传 nil —— Register 只绑定闭包、不触碰依赖，
-// 得到的路由集与生产完全一致。条件注册的路由（loop handler 需 engine 非空、
-// team /chat 需 orchestrator 非空）用空桩注入，把它们的路由也纳入审计，使 RouteTable 与真实集对齐。
+// 得到的路由集与生产完全一致。条件注册的路由（loop handler 需 engine 非空）
+// 用空桩注入，把它们的路由也纳入审计，使 RouteTable 与真实集对齐。
 
 import (
-	"context"
 	"sort"
 	"testing"
 
 	"github.com/mowen/mowen-go/src/internal/chat"
-	"github.com/mowen/mowen-go/src/internal/orchestration"
 	"github.com/mowen/mowen-go/src/internal/web/handler"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
-
-// stubOrchestrator 只用于让 TeamHandler 挂上条件路由 POST /api/ai/teams/:id/chat
-// （orch 为 nil 时该路由不注册）。本测试只比对路由集，闭包永不执行。
-type stubOrchestrator struct{}
-
-func (stubOrchestrator) Run(context.Context, *orchestration.RunRequest) (*orchestration.RunResult, error) {
-	return nil, nil
-}
 
 func TestRouteTableSync(t *testing.T) {
 	router := services.NewRouter()
@@ -37,7 +27,6 @@ func TestRouteTableSync(t *testing.T) {
 	handler.NewFsHandler(nil).Register(router)
 	handler.NewUploadHandler(nil).Register(router)
 	handler.NewRolePresetHandler(nil, wh).Register(router)
-	handler.NewTeamHandler(nil, nil, nil, stubOrchestrator{}, nil).Register(router)
 	handler.NewReviewHandler(nil, wh, nil, nil, nil, nil).Register(router)
 	handler.NewMcpHandler(nil, nil, nil).Register(router)
 	handler.NewSkillHandler(nil, nil, nil).Register(router)

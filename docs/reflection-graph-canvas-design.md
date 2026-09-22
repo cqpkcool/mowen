@@ -18,7 +18,8 @@
 | R-6 | **前端静态脚本禁止同名函数声明**（后者静默覆盖前者）；由 `e2e/check_dup_functions.js` 守卫 | **本版新增** |
 | R-7 | 任务行 🐛「下游 LLM 请求详情」弹窗：所有可展开区块默认收缩；加载失败与渲染失败必须区分文案 | **本版新增** |
 | R-8 | e2e 套件选择 loop 类型必须用 `e2e-test`（`e2e` 会静默回退 `standard`） | **本版新增** |
-| R-19 | **E2E 浏览器测试默认模板拓扑改为 7 节点/8 边（e2e 自环收敛）**：E2E 测试节点改为「对本轮上游产出做 E2E 测试与修复」的可调工具智能体，收敛判据由测试 verdict 改为「本轮是否产出工具调用」——有工具调用则 `branch2(测试收敛)→e2e` 自环继续测，无工具调用（已给结论）则 `branch2→end` 结束。主链 start→model→branch(是否调用工具)→e2e→branch2(测试收敛)→end | **本版新增** |
+| R-19 | **E2E 浏览器测试默认模板拓扑改为 7 节点/8 边（e2e 自环收敛）**：E2E 测试节点改为「对本轮上游产出做 E2E 测试与修复」的可调工具智能体，收敛判据由测试 verdict 改为「本轮是否产出工具调用」——有工具调用则 `branch2(测试收敛)→e2e` 自环继续测，无工具调用（已给结论）则 `branch2→end` 结束。主链 start→model→branch(是否调用工具)→e2e→branch2(测试收敛)→end | 已被 **R-20** 再修订（`fail` 边现接回 `[模型思考]`） |
+| R-20 | **零产物不再被零成本吞掉**：A 闸门首次命中判 `fail` 并经 Reflexion 回喂 `[模型思考]`，第二次起才 `skipped`（配额 `noArtifactRetryAllowance=1` + `E2EState.NoArtifactStrikes`）；出厂 `branch2(测试收敛)` 的 `fail` 边指向 `[模型思考]` 而非自环回 e2e | **本版新增** |
 
 ---
 
@@ -163,6 +164,7 @@ run_terminal_cmd, grep, search_replace, todo_write
   2. `ToolsExecutor.Execute`（`tools.go`）扫描工具调用时，若命中「写文件 / 浏览器」类工具（`write_file` / `create_files` / `search_replace` / `browser_*`），调用 `MarkArtifactProduced()` 置位。新增 `isArtifactTool(name)` 判定。
   3. `engine.go::runGraph` 声明运行态 `artifactsProduced := false`，经 `executeNode` 注入每个节点的 `NodeContext.ArtifactsProduced`（同一指针，跨节点共享）；节点测试模式（`engine_testnode.go`）强制置 `true`，确保走真实 eval 路径而非被误跳过。
   4. `E2EExecutor.Execute`（`e2e.go`）顶部加 A 闸门：若 `ArtifactsProduced != nil && !*ArtifactsProduced`——即本轮从未产出可测产物——直接置 `Judgment{Skipped:true}`，`normalizeJudgment` 后 `Pass=true`，**不建 eval 会话、不发任何 LLM 调用**，命中默认 `e2e:pass→end` 直接结束。指针为 nil 时保守放行（极少见的非 runGraph 直接构造上下文）。
+     > **已被 R-20 修订（2026-09-22）**：零产物不再「第一次就 skipped」——首次命中改判 `fail` 并经 Reflexion 回喂 `[模型思考]` 要求先把文件写出来，第二次起才 `skipped`。零成本（不发 LLM）这一条不变。
 
 - **B — 意图分类闸门（复用既有 E2E 调用，先判适用性）**：
   - `e2ePrompt(lastOutput, task)` 第二参数纳入用户**原始任务**（`ctx.Task`），并在提示词显式要求模型「先判断是否适用浏览器 E2E」：非前端 / JS 项目、无可供浏览器验证的页面 / 交互 / 可视化产物（如纯后端 API、CLI、算法库、数据管道）直接返回 `skipped`，不要强行测试。
@@ -193,6 +195,7 @@ run_terminal_cmd, grep, search_replace, todo_write
 | v1.7 | 2026-09-14 | 新增 R-18：按「用户意图 / 产物」决定是否跑 E2E（A+B 组合）——`context.go` 增运行期共享标志 `ArtifactsProduced` + `MarkArtifactProduced()`/`ArtifactsProducedVal()`；`tools.go` 的 `isArtifactTool` 在写文件/浏览器类工具调用时置位；`engine.go::runGraph` 跨节点注入该指针（节点测试强制 `true`）；`e2e.go` 顶部加零成本 A 闸门（无产物→`skipped` 且不发 LLM 调用）并让 `e2ePrompt` 纳入用户原始任务做 B 意图分类；新增单测 `TestE2EExecutor_ArtifactGateSkipsWithoutLLM`/`WithArtifactProceeds`/`TestE2EPrompt_IncludesTask`/`TestToolsExecutor_MarkArtifactProduced`，`go test ./internal/loop/... ./internal/agent/...` 全过 |
 | v1.8 | 2026-09-15 | 新增 R-19（初版 8 节点/9 边）：`templates.go::seedE2ETest` 新增 `tools2(执行测试)`，`layout.go` 主链游走支持「穿过 tools 节点」；更新 `TestLoopTemplateGraphs`、`TestLoopDefaultPositionsE2ETemplate`，新增 `e2e/verify_e2e_canvas_topology.js`。**该拓扑被 v1.9 重做** |
 | v1.9 | 2026-09-15 | **重做 R-19 → 7 节点/8 边 e2e 自环收敛**：收敛判据从「测试 verdict(pass/fail)」改为「e2e 节点本轮是否产出工具调用」。`seedE2ETest` 移除 `tools2`/`resultBranch`，新增 `branch2(测试收敛)`；`e2e.go` 改为工具调用式测试智能体（自环 `branch2→e2e`，结束 `branch2→end`）；`verify_e2e_canvas_topology.js` 改读 `branchCond.rules`（API 暴露 `branchCond`/`branch_cond` 对象，非 `branch_cond_json` 原始列）。`go test ./internal/loop/...` 全过，`bash e2e/run_e2e_canvas_topology.sh` **8/8 PASS** |
+| v1.10 | 2026-09-22 | 新增 R-20：A 闸门首次命中由 `skipped` 改判 `fail` 并经 Reflexion 回喂 `[模型思考]`，第二次起才 `skipped`（配额常量 `noArtifactRetryAllowance=1` + `E2EState.NoArtifactStrikes`）；`branch2(测试收敛)` 的 `fail` 边从接回 e2e 改为接回 model；R-18 的第 4 条同步标注「已被 R-20 修订」。围栏：3 条 Go 单测 + `e2e_canvas_topology`（11/11）+ `e2e_detail_panel`（24/24），并做变异验证（allowance 置 0 ⇒ 回炉相关 8 条断言全红） |
 
 ---
 
@@ -352,5 +355,39 @@ e2e → branch2(测试收敛)
 - Go 单测 `nodes/e2e_test.go::TestE2EExecutor_ToolCallsDriveSelfLoop`：e2e 把自己的工具调用写入 `LastToolCalls` 并执行 `ToolStep`。
 - Playwright e2e `e2e/verify_e2e_canvas_topology.js`：打开画布弹窗后 API 返回 7 节点/8 边，并断言「测试收敛」分支规则 `toolcalls:any→e2e` / `toolcalls:none→end`（读 `branchCond.rules`）。
 - `go test ./internal/loop/...`、`go vet ./internal/loop/...`、`go build -o server.exe` 全通过；`bash e2e/run_e2e_canvas_topology.sh` **8/8 PASS**。
+
+---
+
+### R-20 零产物不再被零成本吞掉：A 闸门首轮判 fail 回炉，`fail` 边接回模型思考（2026-09-22）
+
+**问题**：用户截图指认「画布上没有工具执行节点，也没写 e2e 测试代码进行测试」。根因在 A 闸门的判据：
+`model` 一次没写文件 → A 闸门直接 `skipped` → 默认 `e2e:pass→end` ⇒ 「什么都没实现」被零成本吞掉，
+画布照样报「完成」。R-18 买到的安静换来的是假完成。
+
+**修法（改判据，不改零成本）**：
+1. **A 闸门首次命中置 `fail`**（不是 skip），根因经 Reflexion 通道回喂下一次生成：
+   `ctx.Reflect.Record(...)` + `ctx.Inject(Render())`，文案点名「先用 `write_file` / `create_files` /
+   `search_replace` 把要交付的文件真实写入工作区，再回来跑 E2E」。仍**不建会话、不发 LLM 调用**。
+2. **`fail` 边接回 `[模型思考]`**（`seedE2ETest` 的 `branch2` 规则改为
+   `e2e:fail→model` / `e2e:pass→end` / `e2e:skip→end`，default end）：**不能接回 e2e** ——
+   自环回 e2e 时没人被要求写文件，只会拿同一份空清单反复重测。
+3. **纯问答配额**：常量 `noArtifactRetryAllowance = 1` + run 级 `E2EState.NoArtifactStrikes[nodeID]`
+   （`BumpNoArtifact`）。第二次起回到 `skipped` 收尾 —— hello 类任务最多被买单一轮，R-18 的动机保住。
+   闸门命中**不占用** `Iterations` 测试迭代预算。
+4. 回炉轮的节点状态仍是 `passed`（"节点执行成功" ≠ "任务通过"），`NodeRun.Output` 只做展示装饰，
+   引擎不会用它覆盖 `LastOutput`（R-17 纪律不变）。
+
+**播种陈旧性**：`templates.go` 的改动对**已存在**画布不生效，存量 worker 需重新「加载默认画布」；
+停在旧拓扑（`fail→e2e`）时也由 strike 计数兜住，两轮内收敛，不会烧满 12 轮。
+
+**校验**：
+- 单测 `nodes/e2e_test.go::TestE2EExecutor_ArtifactGateFailsOnceThenSkips`（首轮 fail、零 LLM 调用、
+  陈旧 toolCalls 被清、`Iterations` 不涨；次轮 skipped+pass、`NoArtifactStrikes=2`）。
+- 单测 `nodes/pipeline_inject_test.go::TestE2ENoArtifactFailReachesModel`（回喂文本真的进入下一次 model 提示词）。
+- 单测 `services/templates_test.go::TestSeedE2ETestConvergenceRoutesToModel`（verdict 路由穷举 + 边级 `conv→model` 存在、`conv→e2e` 不存在）。
+- Playwright：`e2e_canvas_topology`（8 节点/9 边 + `fail→model` 回炉边 + 不再有 e2e 自环边）、
+  `e2e_detail_panel`（真 DOM 里两轮 e2e：`✗ 不通过` 徽章 + issues 逐字；次轮「未发起测试」= skipReason 逐字）。
+- 变异验证：`noArtifactRetryAllowance` 改 0（= 修前行为）⇒ `e2e_detail_panel` A7/A8/A9/A10/A11 + D6/D7/D8 全红；
+  改 `gateNoArtifactBackToModel` 的 `SetLastToolCalls`/Reflect 接线 ⇒ 对应 Go 单测红。
 
 

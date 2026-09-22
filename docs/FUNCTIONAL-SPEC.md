@@ -26,7 +26,7 @@
 >
 > `tool_sweep`
 >
->  实测 78 个；数据表口径：
+>  实测 80 个；数据表口径：
 >
 > `dao/embed/schema-unified.sql`
 >
@@ -72,7 +72,7 @@
 
 ### 1.1 一句话定位
 
-**本地桌面式、单机部署的 "AI 工作台" 服务**：以 `Go + SQLite（纯 Go 驱动）+ go:embed 原生 SPA` 实现的多 Worker（数字员工）Agent 服务。用户通过浏览器与多个 "数字员工" 对话，员工可自主调用文件、终端、浏览器、桌面、媒体处理等 78 个内置工具完成任务，并可通过可视化画布编排 Agent 流程、组建评审委员会、组建团队协作。
+**本地桌面式、单机部署的 "AI 工作台" 服务**：以 `Go + SQLite（纯 Go 驱动）+ go:embed 原生 SPA` 实现的多 Worker（数字员工）Agent 服务。用户通过浏览器与多个 "数字员工" 对话，员工可自主调用文件、终端、浏览器、桌面、媒体处理等 80 个内置工具完成任务，并可通过可视化画布编排 Agent 流程、组建评审委员会。
 
 ### 1.2 技术栈
 
@@ -112,7 +112,7 @@
 ```
 .mowen/
 
-├── worker.db            # SQLite 主库（30 张表）
+├── worker.db            # SQLite 主库（24 张表）
 
 ├── config.properties    # 本机运行参数（由内置默认生成，可热改）
 
@@ -121,6 +121,8 @@
 ├── skills/              # 技能（SKILL.md）目录
 
 ├── workspace/           # worker 工作目录
+
+├── shadow/\<工作区路径sha1>/  # 影子 gitdir（filesnap 量每轮净改动用；绝不写进用户工作区）
 
 ├── log/server.log       # 运行日志镜像
 
@@ -192,7 +194,7 @@
 
 │ 工具系统（internal/tool）· LLM 客户端（internal/client）              │
 
-│  78 工具：文件/终端/媒体/浏览器/桌面/OCR/向量检索                      │
+│  80 工具：文件/终端/媒体/浏览器/桌面/OCR/向量检索                      │
 
 │  ModelClient: Chat/ChatStream（OpenAI 兼容 + 重试 + 流式累积）         │
 
@@ -218,13 +220,13 @@
 | `src/cmd/server`            | 唯一生产入口，转发到 app.ServerApp                         |
 | `src/internal/app`          | 组合根：装配全部模块、serve/smoke 两种运行模式                    |
 | `src/internal/config`       | 三层配置合并（内置默认 → 本机 properties → 环境 / 启动参数）、热改、自愈回写 |
-| `src/internal/dao`          | SQLite 数据访问层（约 30 张表）、服务接口定义                     |
+| `src/internal/dao`          | SQLite 数据访问层（24 张表）、服务接口定义                     |
 | `src/internal/chat`         | 对话会话调度、任务队列、SSE 事件总线                             |
 | `src/internal/agent`        | Worker Agent 主循环、护栏（打转 / 停滞）、上下文压缩触发、召回          |
 | `src/internal/buildmessage` | 上下文组装：预算控制、压缩（fullreplace/headtail）、防失忆四件套       |
 | `src/internal/client`       | LLM 客户端：OpenAI 兼容协议、流式累积、重试、mock                 |
 | `src/internal/loop`         | AgentLoop 画布引擎：节点 / 边 / 运行 / 节点测试 / 模板 /e2e 节点   |
-| `src/internal/tool`         | 工具注册表 + 78 个内置工具实现                               |
+| `src/internal/tool`         | 工具注册表 + 80 个内置工具实现                               |
 | `src/internal/mcp`          | MCP 客户端：stdio/http 双传输、服务器注册                     |
 | `src/internal/skill`        | Skill 技能：SKILL.md 解析、渲染、注册为工具                    |
 | `src/internal/debug`        | 调试探针系统：会话 / 事件 / 工具 / 采样 / 快照                    |
@@ -237,6 +239,7 @@
 | `src/internal/common`       | 日志、错误、事件总线、路径安全工具、ID                             |
 | `src/internal/jsonx`        | 轻量 JSON 库                                        |
 | `src/internal/compression`  | 会话快照压缩                                           |
+| `src/internal/filesnap`     | 工作区影子 git 快照：每轮净改动清单（聊天的文件修改芯片数据源）                  |
 | `src/internal/smoke`        | 冒烟测试探针集合                                         |
 
 ### 2.3 进程模型与装配流程
@@ -249,7 +252,7 @@
 
 2. **评审员独立数据层**：`reviewer/dao` 创建 4 张独立表 DAO；
 
-3. **工具注册表**：`tool.Create` 注册 78 个内置工具；
+3. **工具注册表**：`tool.Create` 注册 80 个内置工具；
 
 4. **Agent**：`agent.Create` 构造 Worker Agent（含上下文压缩、召回能力）；
 
@@ -340,7 +343,7 @@
 
 
 
-* 纯 Go SQLite（`modernc.org/sqlite`），schema 集中在 `embed/schema-unified.sql`（30 张表，见 §5）；
+* 纯 Go SQLite（`modernc.org/sqlite`），schema 集中在 `embed/schema-unified.sql`（24 张表，见 §5）；
 
 * `factory.go` 提供各业务 DAO 工厂；`services/` 定义接口，`impl/` 实现；
 
@@ -520,7 +523,7 @@
 
 * **注册表**（`impl/registry.go`）：进程内 map 注册表，工具名正则 `^[a-zA-Z0-9_-]+$` 校验；`ReplaceGroup` 支持分组整体替换（MCP/Skill reload 无残留）；错误统一翻译为模型可纠偏的中文文案（`describeErr` + `looksLikeFriendlyToolMsg`）；panic 兜底转错误。
 
-* **78 个工具按组**详见 §7。
+* **80 个工具按组**详见 §7。
 
 * **工具策略**：`services/tool_policy.go` 只读 / 全量策略（`SpecsWithPolicy`），供只读场景过滤。
 
@@ -601,26 +604,17 @@
 
 
 
-* **集中路由表**（`routes.go:RouteTable`）：约 130 条声明式路由，按 Group 归类（worker/agentloop/review/config/basic\_info/fs/misc/role\_preset/team/mcp/skill/debug/system），`route_table_test.go` 做「生产真实路由表 ↔ 声明表」一致性校验，路由漂移测试立即失败；
+* **集中路由表**（`routes.go:RouteTable`）：123 条声明式路由，按 Group 归类（worker/agentloop/review/config/basic\_info/fs/misc/role\_preset/mcp/skill/debug/system），`route_table_test.go` 做「生产真实路由表 ↔ 声明表」一致性校验，路由漂移测试立即失败；
 
 * **Router**（`services/router.go`）：只做 CORS（收敛回环 Origin）/ 错误码映射 /panic 兜底；
 
-* **handler 层**（20+ 文件）：chat /worker CRUD /worker query /worker 会话 / 文件 / 上传 / 后台任务 / 画布 loop / 评审 / 团队 / 角色预设 / 配置 / MCP / Skill / Debug / 状态流 / 健康检查；
+* **handler 层**（20+ 文件）：chat /worker CRUD /worker query /worker 会话 / 文件 / 上传 / 后台任务 / 画布 loop / 评审 / 角色预设 / 配置 / MCP / Skill / Debug / 状态流 / 健康检查；
 
 * **SSE**（`services/sse.go`）：手动分帧 + 断线续连；
 
 * **静态资源**：`go:embed` 进二进制（`static_fs.go`），改动必须重编。
 
-### 3.14 团队与角色
-
-
-
-* **团队**（`handler/team_handler.go`）：`teams / team_members` 2 张表（编排运行态不落库，见 `orchestration` 包）；
-
-
-  * 团队 CRUD + 成员（员工）增删 + manager 设置 + 与团队对话；
-
-  * 编排：复用员工能力编排协作（team runs 记录团队任务执行）。
+### 3.14 角色预设
 
 * **角色预设**（`handler/role_preset_handler.go`）：`role_presets` 表 CRUD，`create_role_preset` 工具允许模型自主建角色预设。
 
@@ -635,6 +629,22 @@
 * `bg.SetEventBus` 注入事件总线，任务创建 / 完成 /kill 经 SSE 即时推送前端；
 
 * 跨平台：`sysproc_windows.go` / `sysproc_unix.go` 进程管理。
+
+### 3.16 工作区影子快照（`internal/filesnap`）
+
+
+* **用途**：量出「一轮对话改了哪些文件、各多少行」，供聊天气泡脚部的文件修改芯片（§8.2）显示；唯一写入点是 `messages.files_json`。
+
+* **算法（对标 opencode 的 snapshot）**：影子 gitdir 建在 `<rootDir>/shadow/<sha1(小写绝对工作区路径)>`（`git init --bare`），
+  每轮开始/结束各跑一次 `add -A` + `write-tree` 拿 tree 哈希，两端点之间 `diff --numstat` 取行数、`diff --name-status --no-renames` 取 A/M/D。
+  不产生 commit、不动 ref、不往用户工作区写任何东西，也不碰工作区自带的 `.git`。
+
+* **为什么不在工具入口累加**：累加会把同一文件改三次算成三份（用户要的是净变化），且 `run_terminal_cmd` / 后台进程写的文件根本不经过工具入口，永远漏计。
+
+* **口径护栏**：`GIT_CONFIG_GLOBAL/SYSTEM` 指向不存在的路径（屏蔽用户全局 gitconfig，否则 `core.excludesFile` 会把刚写的文件凭空吞掉）；工作区自身 `.gitignore` 仍生效；`core.quotePath=false` 保中文路径；按工作区加锁防并发踩索引；单轮 500 个文件上限（超出按改动行数保留最多的）；二进制文件标 `Binary` 不计行数。
+
+* **降级**：本机无 git、取不到 worker 行、快照失败 → 返回 `ErrUnavailable`，调用方跳过本轮芯片（宁可不显示也不编数）。
+  开关：环境变量 `MOWEN_GIT_BIN=<git 路径>` 指定二进制，`off` / `none` 显式关闭整条功能。
 
 
 
@@ -782,19 +792,7 @@
 | POST        | `/api/ai/role-presets/:id/update` | 兼容更新    |
 | POST/DELETE | `/api/ai/role-presets/:id/delete` | 删除      |
 
-### 4.9 team（团队）组
-
-
-
-| 方法             | 路径                                    | 说明           |
-| -------------- | ------------------------------------- | ------------ |
-| GET/POST       | `/api/ai/teams`                       | 列表 / 新建      |
-| GET/PUT/DELETE | `/api/ai/teams/:id`                   | 详情 / 更新 / 删除 |
-| GET/POST       | `/api/ai/teams/:id/members`           | 成员列表 / 添加    |
-| DELETE         | `/api/ai/teams/:id/members/:workerId` | 移除成员         |
-| PUT            | `/api/ai/teams/:id/manager`           | 设置 manager   |
-
-### 4.10 mcp /skill/debug /system 组
+### 4.9 mcp /skill/debug /system 组
 
 
 
@@ -816,7 +814,7 @@
 | POST     | `/api/debug/reload`        | 探针热重载        |
 | GET/POST | `/api/debug/:name`         | 探针读取 / 执行    |
 | GET      | `/api/health`              | 健康检查         |
-| GET      | `/api/tools`               | 全局工具清单（78 个） |
+| GET      | `/api/tools`               | 全局工具清单（80 个） |
 
 
 
@@ -824,7 +822,7 @@
 
 ## 5. 数据库设计
 
-### 5.1 表总览（26 张，`schema-unified.sql`）
+### 5.1 表总览（24 张，`schema-unified.sql`）
 
 
 
@@ -832,7 +830,7 @@
 | --- | ------------------------- | ---------------------------- |
 | 员工  | `workers`                 | worker 主表（含记忆 / 能力开关 / 工作目录） |
 | 会话  | `worker_sessions`         | 会话表                          |
-| 消息  | `messages`                | 消息正文                         |
+| 消息  | `messages`                | 消息正文（v7 起带 `files_json`：本轮工作区净改动清单，见 §3.16） |
 | 日志  | `chat_events`             | 聊天 + 执行轨迹事件流（按 role 区分）    |
 | 待办  | `todos`                   | 待办事项                         |
 | 追踪  | `round_traces`             | 逐轮追踪                         |
@@ -853,8 +851,6 @@
 | 画布  | `agentloop_edges`         | 画布连线                         |
 | 画布  | `agentloop_runs`          | 画布运行                         |
 | 画布  | `agentloop_node_runs`     | 节点运行（外键级联删除）                 |
-| 团队  | `teams`                   | 团队                           |
-| 团队  | `team_members`            | 团队成员                         |
 | 元数据 | `schema_meta`             | schema 版本元数据                 |
 
 ### 5.2 设计要点
@@ -945,7 +941,7 @@
 
 ## 7. 内置工具清单
 
-工具全集 78 个（`tool_sweep` 实测），按组：
+工具全集 80 个（`tool_sweep` 实测），按组：
 
 ### 7.1 文件读写（7）
 
@@ -1048,18 +1044,19 @@
 | 员工列表         | 左侧 worker 列表 + 搜索（按名称 / 角色过滤）                                                                          |
 | 对话界面         | chat body + 输入框（Enter 发送 / Shift+Enter 换行；输入 `/` 唤起指令与技能）                                              |
 | 流式渲染         | `delta` 纯文本走 `textContent` 快路径；含 markdown 按 `requestAnimationFrame` 合帧 `md()`；`done` 以服务端 history 权威重渲 |
-| 状态指示         | 空闲 / 忙碌状态、`BUSY` 排队提示                                                                                  |
+| 状态指示         | 空闲 / 忙碌状态；忙时提交先入本地待发队列（零请求），跨客户端提交才有 `BUSY` 排队提示                                                     |
 | 幂等去重         | `taskId` 去重，断线重连防重复气泡                                                                                  |
 | 中断 / 停止 / 取消 | 全链路（取消登记处共享）                                                                                           |
 | 推理折叠行        | 整行点击展开「模型思考」                                                                                           |
 | 工具卡片         | 工具调用过程展示                                                                                               |
+| 轮次步骤芯片       | 助手气泡脚部「步骤 i / n」，取本轮最后一次 `todo_write` 的整表清单；轮次进行中随 `tool_start` 实时出现，收尾把残留 `in_progress` 画成已完成，点开看逐项 ✓/转圈/空心 |
+| 文件修改芯片       | 同一脚部的「N 个文件已修改 +A -B」，取 `messages.files_json`（影子 git 两轮快照净 diff，见 §3.16）；点开逐文件 `A/M/D` + `+A -B`，二进制只标 `B` 不计行数。无数据不出芯片 |
 | 评审气泡         | 评审委员会结果展示                                                                                              |
 | 任务调试 modal   | 评审跑次明细「测试本次请求」                                                                                         |
 | 轮次追踪面板       | round-traces 逐轮追踪                                                                                      |
 | 上下文用量条       | context-usage（1.5s 节流刷新）                                                                               |
 | 画布编辑         | `agentloop.js`：拓扑编辑 / 运行 / 节点测试 / 布局                                                                   |
 | 轨迹回放         | `trace.js`：Reflection Graph 执行轨迹                                                                       |
-| 团队面板         | 创建团队、添加成员、设置 manager、与团队对话                                                                             |
 | 智能滚动         | `ChatScroll` 上翻锁定                                                                                      |
 
 
@@ -1117,6 +1114,15 @@
 | `run_image_preview.sh`       | 图片预览                    |
 | `run_mermaid_preview.sh`     | mermaid 图：vendor dagre 布局 + 深色预览配色（md 预览与气泡双轨） |
 | `run_task_debug_modal.sh`    | 任务调试弹窗                  |
+| `run_chat_rebuild.sh`        | 刷新后按 DB 历史重建气泡（含用户消息不被画成助手气泡） |
+| `run_round_detail.sh`        | 逐轮明细树形展开                |
+| `run_loop_lock.sh`           | 画布运行期只读锁（三层）            |
+| `run_compact_panel.sh`       | 压缩节点参数面板                |
+| `run_node_modal_foot.sh`     | 节点弹窗底部按钮区               |
+| `run_canvas_edge_overlap.sh` | 节点压在无关连线上时告警            |
+| `run_e2e_detail_panel.sh`    | E2E 节点明细面板（工具活动可见）      |
+| `run_local_queue.sh`         | 本地待发队列 + 运行中插话          |
+| `run_turn_chips.sh`          | 轮次脚部两芯片：步骤实时刷新 + 文件净改动（29 断言，需本机 git） |
 | `run_verify_trace.sh`        | 轨迹验证                    |
 | `run_shot_caret.sh`          | 光标截图                    |
 | `run_harness_selfcheck.sh`   | 测试框架自检                  |
@@ -1135,7 +1141,7 @@
 
 
 
-* `tool_sweep`：39 工具巡检（实测 78 个）；
+* `tool_sweep`：39 工具巡检（实测 80 个）；
 
 * `mcpdiag`：MCP 诊断；
 

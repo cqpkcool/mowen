@@ -1,6 +1,8 @@
 package services
 
 import (
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/mowen/mowen-go/src/internal/client/model"
@@ -25,6 +27,18 @@ type runState struct {
 
 	// pendingInject 「上游节点要交给下一次模型生成的话」（见 NodeContext.PendingInject）。
 	pendingInject string
+
+	// extMu/extInject 「run 之外的人（HTTP 插话）投进来的话」。
+	//
+	// 为什么不直接复用 pendingInject：那个字段是**裸字符串**，由 run 自己的 goroutine 通过
+	// NodeContext 的 *string 读写（bind 把 &st.pendingInject 交了出去），全程无锁——
+	// 它的安全性来自「单所有者执行」（inbox 单飞 + per-worker LLM 门 + bus producing 三层）。
+	// 让 HTTP goroutine 也去 AppendInject 就是数据竞争：-race 下会炸，且 model 节点
+	// TakeInject 的「读后清零」与外部写会交错，插话可能被静默吞掉。
+	// 所以外部投递走这块独立信箱，由 run 自己在每个模型节点边界排空后转投 pendingInject
+	// （见 Engine.Interject 与 runGraph 的 model 分支）。
+	extMu     sync.Mutex
+	extInject []string
 
 	e2e     *loopnodes.E2EState
 	plan    *loopnodes.PlanState
@@ -74,6 +88,35 @@ func (st *runState) bind(ctx *loopnodes.NodeContext, startTime time.Time, cancel
 // 用于节点之外的运行期提示，例如剩余模型调用预算告知。
 func (st *runState) inject(text string) {
 	loopnodes.AppendInject(&st.pendingInject, text)
+}
+
+// pushExternal 从 run 之外的 goroutine 投一句话进来（空白忽略，返回是否真的收下）。
+// 「这轮还有没有人在跑」不由这里判断——run 收尾时 Engine 已把索引摘掉（见 runGraph 的 defer），
+// 拿不到 st 就投不进来，所以调用方（Engine.Interject）看到的 false 就是「没有在飞 run」。
+func (st *runState) pushExternal(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	st.extMu.Lock()
+	defer st.extMu.Unlock()
+	if st.extInject == nil {
+		st.extInject = []string{}
+	}
+	st.extInject = append(st.extInject, text)
+	return true
+}
+
+// takeExternal 排空外部信箱，只能在 run 自己的 goroutine 里调用（模型节点边界）。
+// 取出后返回原顺序的切片，投递方随后用 st.inject 转投 pendingInject。
+func (st *runState) takeExternal() []string {
+	st.extMu.Lock()
+	defer st.extMu.Unlock()
+	if len(st.extInject) == 0 {
+		return nil
+	}
+	out := st.extInject
+	st.extInject = nil
+	return out
 }
 
 // ruleEnv 快照当前运行态，供分支规则求值（含新增的 steps / count 两类规则）。

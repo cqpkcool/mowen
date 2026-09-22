@@ -15,6 +15,7 @@ import (
 
 // codeActLS 按脚本产出「一段代码」，并记录每次 ModelStep 实收的 userText。
 type codeActLS struct {
+	stubCompact
 	given   []string
 	prompts []string
 }

@@ -172,8 +172,9 @@ func TestSchemaV5_DeclarationMatchesFreshDB(t *testing.T) {
 		}
 	}
 
-	// 冗余表必须彻底不存在（零消费方，见 DB 规范 v5）。
+	// 冗余表必须彻底不存在（零消费方，见 DB 规范 v5 / 团队模块 v6 删除）。
 	for _, gone := range []string{"sampling", "team_runs", "team_run_items", "studio_review_artifacts",
+		"teams", "team_members",
 		"chat_log", "round_trace", "context_compression", "global_default_model",
 		"studio_review_cycles", "studio_review_verdicts", "worker_agentloop"} {
 		if ds.hasTable(gone) {
@@ -302,13 +303,13 @@ func TestSchemaV5_MigratedDBMatchesFreshDB(t *testing.T) {
 	}
 	for _, kept := range []string{"workers", "worker_sessions", "messages", "todos", "tasks",
 		"reviewers", "reviewer_runs", "reviewer_messages", "reviewer_decisions", "role_presets",
-		"model_configs", "agentloop_nodes", "agentloop_edges", "agentloop_runs", "agentloop_node_runs",
-		"teams", "team_members"} {
+		"model_configs", "agentloop_nodes", "agentloop_edges", "agentloop_runs", "agentloop_node_runs"} {
 		if n := ds.countRows("SELECT COUNT(*) FROM " + kept); n != 1 {
 			t.Errorf("未改名表 %s 迁移后行数 = %d，期望 1", kept, n)
 		}
 	}
 	for _, gone := range []string{"sampling", "team_runs", "team_run_items", "studio_review_artifacts",
+		"teams", "team_members",
 		"chat_log", "round_trace", "context_compression", "global_default_model",
 		"studio_review_cycles", "studio_review_verdicts", "worker_agentloop"} {
 		if ds.hasTable(gone) {

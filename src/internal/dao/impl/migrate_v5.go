@@ -177,7 +177,6 @@ var v5IndexSet = func() map[string]struct{} {
 		"idx_agentloop_edges_from_node",
 		"idx_agentloop_runs_worker_id",
 		"idx_agentloop_node_runs_run_id",
-		"idx_team_members_worker_id",
 		"idx_context_archives_session_id_seq",
 	}
 	m := make(map[string]struct{}, len(names))

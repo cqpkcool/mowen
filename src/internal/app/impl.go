@@ -19,8 +19,8 @@ import (
 	"github.com/mowen/mowen-go/src/internal/mcp"
 	// mcp/impl 在 init 中把具体实现注册进 mcp 工厂；不引入则 mcp.Create 降级为空注册表。
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
-	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	"github.com/mowen/mowen-go/src/internal/loop/e2erun"
+	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	_ "github.com/mowen/mowen-go/src/internal/mcp/impl"
 	mem "github.com/mowen/mowen-go/src/internal/memory"
 	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
@@ -65,9 +65,22 @@ func Build(config cfg.ConfigService, dbPath string, port int) (*Assembly, error)
 	tools := tool.Create(config, factory.Workers, factory.ModelConfigs, factory.RolePresets)
 	ag := agent.Create(config, factory.Conversations, memory, tools)
 
+	// 事件总线：评审员/跑次/任务/后台任务/agent loop 画布等数据变更事件统一发布到此处，
+	// 由 StatusStreamHandler 订阅后经 SSE 实时推给浏览器，替代前端定时轮询。
+	// 建在 loopEngine 之前：引擎的 Deps 要拿它发 agent_loops（见 loopsvc.Deps.NotifyLoopStatus）。
+	events := common.NewWebEventBus()
+
 	// worker agent loop 画布独立数据层（深抽：src/internal/loop，独立包 + 独立表，1:1 挂在 worker 下）。
 	// 编排引擎复用 worker 的 agent loop（同反思引擎 X-1），按画布节点/连线驱动单轮内部流程，可成环。
 	loopAgentLoopDao, loopNodeDao, loopEdgeDao, loopRunDao, loopNodeRunDao := loopdao.NewSqliteLoopDaos(factory.DB())
+	// 开机对账（对齐 tasks 的 ResetRunningToPending）：画布 status 是「有在飞 run」的派生态，
+	// 上次进程若在 run 中途消失（panic / kill），这行就永远停在 running，
+	// 前端据它把画布锁成只读，结构编辑再也点不动。此刻必然没有在飞 run，running 全是孤儿。
+	if n, err := loopAgentLoopDao.ResetRunningToIdle(); err != nil {
+		common.LogOf("App").Warnf("agent loop 画布状态开机对账失败: %v", err)
+	} else if n > 0 {
+		common.LogOf("App").Infof("agent loop 画布状态开机对账：%d 张残留运行中画布已收回空闲", n)
+	}
 	loopEngine := loopsvc.NewEngine(loopsvc.Deps{
 		Agent:    ag,
 		Workers:  factory.Workers,
@@ -78,6 +91,11 @@ func Build(config cfg.ConfigService, dbPath string, port int) (*Assembly, error)
 		Edges:    loopEdgeDao,
 		Runs:     loopRunDao,
 		NodeRuns: loopNodeRunDao,
+		// 画布展示态一变就广播 agent_loops：聊天主链路的 run 不经 web handler，
+		// 以前没人替它发这个事件，开着的画布弹窗会停在开窗那一刻的只读锁上。
+		NotifyLoopStatus: func(workerID, _ string) {
+			events.Publish(common.WebEvent{Type: common.EventAgentLoops, WorkerID: workerID})
+		},
 	}, loopsvc.Params{
 		// agent loop 引擎上限：对齐「24 小时以上长任务」默认配置
 		// （ai.loop.timeLimitMs / ai.loop.maxModelCalls / ai.loop.maxNodeExecs），
@@ -100,9 +118,6 @@ func Build(config cfg.ConfigService, dbPath string, port int) (*Assembly, error)
 	// 总线 bus 与 HTTP 层共用同一实例：评审生命周期事件（review_start / review_done / review_error）
 	// 经它下发，SSE 消费端（/chat/stream）即能实时收到；评审过程本身不再下发给前端。
 	bus := &chat.SessionOutputBus{}
-	// 事件总线：评审员/跑次/任务/后台任务等数据变更事件统一发布到此处，
-	// 由 StatusStreamHandler 订阅后经 SSE 实时推给浏览器，替代前端定时轮询。
-	events := common.NewWebEventBus()
 	// 后台任务存储为进程级单例：注入同一事件总线，使任务创建/完成/kill 也能经 SSE 即时推送。
 	bg.SetEventBus(events)
 	reviewerFactory := revimpl.NewDefaultReviewerFactory(config, tools, factory.Conversations, bg.Instance())
@@ -124,8 +139,6 @@ func Build(config cfg.ConfigService, dbPath string, port int) (*Assembly, error)
 		Tasks:         factory.Tasks,
 		Cycles:        factory.Cycles,
 		Verdicts:      factory.Verdicts,
-		Teams:         factory.Teams,
-		TeamMembers:   factory.TeamMembers,
 		// 评审员独立存储 DAO 与调度服务（委员会面板 + worker 完成钩子串行评审）。
 		Reviewers:          revDao,
 		ReviewerRuns:       revRunDao,

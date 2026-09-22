@@ -39,9 +39,15 @@
 - **非流式**：`POST /:id/chat`；**流式**：`POST /:id/chat/stream`（`handler/chat_handler.go:produceStream/consumeStream`）。
 - 提交即写任务表（重启不丢），`QUEUE_FULL(409)` 上限 `ai.queue.maxPerSession=100`；同 worker 串行、跨 worker 并行。
 - SSE 帧：`history/delta/reasoning/reset/error/done/event`，`pump` 手动分帧（单帧缓冲 8MB，溢出保留后一半重同步）。
-- 前端渲染：`delta` 纯文本走 `textContent` 快路径，含 markdown 按 `requestAnimationFrame` 合帧 `md()`；`done` 以服务端 history 权威重渲；`BUSY` 排队提示、幂等 `taskId` 去重、中断/停止/取消全链路。
+- 前端渲染：`delta` 纯文本走 `textContent` 快路径，含 markdown 按 `requestAnimationFrame` 合帧 `md()`；`done` 以服务端 history 权威重渲；忙时提交先落**本地待发队列**（零请求，可编辑/删除/插话），`BUSY` 排队提示只在跨客户端提交时出现、幂等 `taskId` 去重、中断/停止/取消全链路。
 - 续连：`awaitTailEnd`（`SseIdleMs` 保活 + `ResumeMaxWaitMs` 上限 + `ctx.Done` 即时退出）+ 总线重放（已 finalized 任务跳过，防重复气泡）。
 - 可观测：`round-traces`（逐轮追踪）、`todo-list`、`context-usage`（1.5s 节流刷新）、`run-stats`、`compress-context` 手动压缩。
+- **轮次脚部芯片**（`app.js` 「轮次脚部芯片」段）：助手气泡底部最多两枚，口径全部与后端同源。
+  「步骤 i / n」= 本轮最后一次 `todo_write` 的完整清单（整表提交语义，与 `buildmessage/todo_ledger.go` 同一条判据），
+  轮次进行中即随 `tool_start` 实时刷新，收尾把残留 `in_progress` 画成已完成（被「停止」打断的运行不该永远转圈）；
+  「N 个文件已修改 +X -Y」= `messages.files_json`（影子 git 净 diff，见 §11），点击展开逐文件 `+A -B`。
+  无字段即无芯片（不是显示 0）。契约：`static_chip_contract_test.go`（status 词表 / files 字段 / kind 取值 / 下发键），
+  真 DOM：`e2e/run_turn_chips.sh`。
 
 ## 5. AgentLoop 画布
 
@@ -68,7 +74,7 @@
 - **运行参数面板**：`GET/PUT/POST /api/ai/config`（`handler/basic_info_handler.go`）：队列/SSE/护栏/循环/上下文/压缩/摘要器等约 40 项，越界自动夹取（`fields` 表）。
 - **调用侧**：`temperature/maxTokens/timeout/sseIdle/wireIdle` 等随 worker 独立副本；失败重试 `modelRetryCount=3` + `modelRetryBackoffMs=2000ms`；乱码检测（`model_garbage.go`）中断残骸。
 
-## 8. 内置工具（`GET /api/tools`，`tool_sweep` 实测 78 个，按组）
+## 8. 内置工具（`GET /api/tools`，`tool_sweep` 实测 80 个，按组）
 
 | 组 | 工具名 | 说明 |
 |---|---|---|
@@ -91,11 +97,10 @@
 - **Skill**：`GET /api/skills[/status/dirs/:name]`，`POST /api/skills/{reload,:name/render}`；`maxNameLen/maxDescLen` 解析护栏。
 - **Debug 探针**：`GET /api/debug/{probes,status,:name}`，`POST /api/debug/{reload,:name}`；`ai.debug.log` 落盘 `<rootDir>/debug/<session>.log`。
 
-## 10. 任务、后台任务与团队
+## 10. 任务与后台任务
 
 - **任务表**：`tasks`（pending/running/done），`pending-tasks/running-tasks/session-tasks[/:taskId]` 查询与删除，`session-tasks/:taskId/artifacts` 产物，`stop-task/cancel` 停止。
 - **后台任务**：`background-tasks`（列表）+ `:taskId/kill` + `:taskId/output`（`handler/background_task_handler.go`，`bg/` 内存存储）。
-- **团队**：`/api/ai/teams[/:id]` CRUD + `members` 增删 + `manager` 设置（`handler/team_handler.go`，`teams/team_members/team_runs` 表）。
 - **角色预设**：`/api/ai/role-presets[/:id]`（+ `/update` `/delete` 兼容）。
 
 ## 11. 文件系统与上传
@@ -104,6 +109,14 @@
   相对路径禁 `../` 逃逸 workspace；绝对路径禁系统/凭据/卷根/家目录根。
 - **Worker 文件**：`/:id/files`（列表/上传）+ `files/{read,raw,write,delete,open}`（`handler/file_handler.go`）。
 - **图片上传回看**：`POST /api/ai/uploads` + `GET /uploads/:file`（`handler/upload_handler.go`）。
+- **工作区影子快照**（`filesnap/`，§4 改动芯片的数据源）：影子 gitdir 建在 `<rootDir>/shadow/<工作区绝对路径 sha1>`
+  （`init --bare` + `add -A` + `write-tree`，只长对象库，不产生 commit / 不动 ref / 绝不往用户工作区写东西，也不碰工作区自带的 `.git`）。
+  每轮对话开始与结束各拍一张，`diff --numstat/--name-status --no-renames` 得**净**改动（同一文件改三次只算一次；`run_terminal_cmd`
+  和后台进程写的文件同样入账 —— 这是不在工具入口累加计数的根本原因）。结果落 `messages.files_json`。
+  全局/系统 gitconfig 被显式屏蔽（`GIT_CONFIG_GLOBAL/SYSTEM` 指向不存在的路径），否则用户机上的 `core.excludesFile`
+  会让模型刚写的文件从芯片里凭空消失；工作区自己的 `.gitignore` 仍然生效（那是项目语义）。
+  无 git / 取不到工作目录 / 快照失败 → 整条静默跳过，宁可不显示也不编一个数。开关：`MOWEN_GIT_BIN=<路径>` 指定二进制，`off`/`none` 显式关闭。
+  单轮上限 500 个文件（超出按改动行数留最多的并 Warn）。
 
 ## 12. 上下文压缩防失忆
 
@@ -120,21 +133,28 @@
 
 ## 14. 前端 SPA
 
-- `static/index.html/style.css/app.js`（约 11k 行）+ `agentloop.js`（画布）+ `trace.js`（轨迹）。
+- `static/index.html/style.css/app.js`（约 13.4k 行）+ `agentloop.js`（画布，2.4k）+ `trace.js`（轨迹，0.7k）。
 - 原生 `fetch + ReadableStream` pump、`md()` 自研 Markdown（`esc` 后解析 + URL 白名单）、`ChatScroll` 智能滚动（上翻锁定）、`hasMd` 快慢路径 + rAF 合帧。
 - 推理折叠行（整行点击展开）、工具卡片、评审气泡、任务调试 modal、轮次追踪面板、上下文用量条、console.error 门控（`e2e` 有硬指标）。
 - 全经 `go:embed` 编译进二进制（`web/static_fs.go`）。
 
 ## 15. 数据与配置
 
-- **表**（26，单一声明 `dao/embed/schema-unified.sql`）：`schema_meta`、`workers`、`worker_sessions`、`messages`、`chat_events`、`todos`、`context_archives`、`compression_snapshots`、`round_traces`、`role_presets`、`model_configs`、`model_defaults`、`tasks`、`task_review_cycles`、`task_review_verdicts`、`reviewers`、`reviewer_runs`、`reviewer_messages`、`reviewer_decisions`、`agentloop_graphs`、`agentloop_nodes`、`agentloop_edges`、`agentloop_runs`、`agentloop_node_runs`、`teams`、`team_members`。命名规范（复数表名 / `_json` 后缀 / `idx_<表>_<列>`）见该文件头部。
-- **版本与迁移**：`schema_meta.version` 当前 `5`。启动顺序固定为 `migrateV5()`（改名/删冗余表/清历史索引）→ `ensureSchema()`（幂等重跑 `.sql`，建缺表缺索引）→ `migrate()`（极老库补列 + 历史回填）。契约由 `dao/impl/schema_v5_contract_test.go` 锁死：① 声明 == 新建库实态，② 线上旧库（`testdata/pre_v5_live.sql` 快照）就地迁移后结构 == 新建库且数据零丢失，③ 二次打开零改动。
+- **表**（24，单一声明 `dao/embed/schema-unified.sql`）：`schema_meta`、`workers`、`worker_sessions`、`messages`、`chat_events`、`todos`、`context_archives`、`compression_snapshots`、`round_traces`、`role_presets`、`model_configs`、`model_defaults`、`tasks`、`task_review_cycles`、`task_review_verdicts`、`reviewers`、`reviewer_runs`、`reviewer_messages`、`reviewer_decisions`、`agentloop_graphs`、`agentloop_nodes`、`agentloop_edges`、`agentloop_runs`、`agentloop_node_runs`。命名规范（复数表名 / `_json` 后缀 / `idx_<表>_<列>`）见该文件头部。
+- **版本与迁移**：`schema_meta.version` 当前 `7`。启动顺序固定为 `migrateV5()`（改名/删冗余表/清历史索引）→ `migrateV6()`（删除团队模块的 `teams`/`team_members`，模块整体下线）→ `ensureSchema()`（幂等重跑 `.sql`，建缺表缺索引）→ `migrate()`（极老库补列 + 历史回填；v7 的 `messages.files_json` 走 `ensureColumn`，无需独立迁移函数）。契约由 `dao/impl/schema_v5_contract_test.go` 锁死：① 声明 == 新建库实态，② 线上旧库（`testdata/pre_v5_live.sql` 快照）就地迁移后结构 == 新建库且数据零丢失，③ 二次打开零改动。
 - **配置键**（`resources/ai-default-specs.properties`，约 50）：服务端口、循环轮数/时长/调用上限、打转/停滞护栏、队列/SSE 超时、上下文预算与 10+ 压缩参数、摘要器 6 参数、读写/skill 上限、评审 3 开关、worker 默认值。UI 可编辑约 40 项（`aimgmt.go:fields`），`PUT /api/ai/config` 落盘。
 
 ## 16. CLI、诊断与 E2E
 
 - **命令**：`server`（唯一生产入口，`--rootDir/--smoke`）、`agent-smoke`、`tool_sweep`（39 工具巡检）、`mcpdiag`、`mcp_mock_server`。
-- **E2E**（`e2e/run_*.sh` + `verify_*.js` + `fake_llm*.js` + `lib/harness.sh`）：`run_all` 总控、`compaction_ledger`（压缩 11 断言）、`defer_render`、`canvas_topology`、`node_capability`、`real_product`、`frontend_diag`、`model_retry`、`quick_model`、`image_preview`、`mermaid_preview`（mermaid 走 vendor dagre + 深色预览配色，md 预览与气泡双轨 17 断言）、`task_debug_modal`、`verify_trace`、`shot_caret`、`harness_selfcheck`。默认二进制 `../server.exe`，数据目录隔离到 `e2e/.run/`。
+- **E2E**（`e2e/run_*.sh` + `verify_*.js` + `fake_llm*.js` + `lib/harness.sh`）：`run_all` 总控。
+  已登记进 `run_all` 的 21 套 —— `harness_selfcheck`、`defer_render`、`frontend_diag`、`compaction_ledger`（压缩 11 断言）、
+  `model_retry`、`e2e_canvas_topology`、`e2e_node_capability`、`task_debug_modal`、`verify_trace`、`chat_rebuild`、`quick_model`、
+  `image_preview`、`round_detail`、`mermaid_preview`（vendor dagre + 深色预览配色，17 断言）、`loop_lock`、`compact_panel`、
+  `node_modal_foot`、`canvas_edge_overlap`、`e2e_detail_panel`、`local_queue`（待发队列 + 插话）、`turn_chips`（§4 两芯片真 DOM，29 断言）；
+  另有未登记的 `e2e_real_product`、`shot_caret`。
+  每套一对端口（服务 84xx / 假模型 84xx-1），新套件必须在 `run_all.sh` 的 `SUITES`、白名单 `case`、`PORTS_USED` 三处同步登记，
+  否则跑不起来或撞端口。默认二进制 `../server.exe`，数据目录隔离到 `e2e/.run/`。
 - **冒烟**：`src/internal/smoke/` + `--smoke`（临时库 + 随机端口）。
 
 ## 17. 构建与部署

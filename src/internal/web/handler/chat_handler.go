@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/common"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
+	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
 
@@ -25,6 +27,7 @@ func (h *ChatHandler) register(r *services.Router) {
 	for _, p := range PREFIXES {
 		r.Post(p+"/:id/chat", h.chat)
 		r.Post(p+"/:id/chat/stream", h.chatStream)
+		r.Post(p+"/:id/chat/interject", h.interject)
 	}
 }
 
@@ -181,6 +184,50 @@ func (h *ChatHandler) produceStream(c *services.Ctx, w *daosvc.Worker) {
 	data.Put("pending", h.owner.dispatcher.PendingCount(w.ID, runSid))
 	data.Put("busy", busyAtSubmit)
 	c.Ok(data)
+}
+
+// interject 「插话」：把一句话投进该会话**正在执行**的那轮 agent loop，
+// 模型在下一次生成时就会看到它（投递细节见 Engine.Interject 与 runGraph 的 model 分支）。
+//
+// 与 /chat/stream 的分别是**语义**而不是通道：/chat 是「新任务」（服务端排队、当前任务结束后处理），
+// 插话是「改变正在跑的这一轮」。所以这里刻意不建任务、不进服务端 FIFO ——
+// 没有在飞 run（还没起来 / 已经收尾）时直接 409 回绝，让前端回落成普通发送；
+// 绝不「顺手入队」：用户点的是插话，得到的却是排队，比报错更难察觉。
+func (h *ChatHandler) interject(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	sid := h.owner.sessionIdOf(c, w)
+	text := strings.TrimSpace(c.Str("message", "content", "text"))
+	if text == "" {
+		c.Fail(400, "BAD_REQUEST", "插话内容不能为空")
+		return nil
+	}
+	if h.owner.loopEngine == nil {
+		c.Fail(503, "NO_ENGINE", "agent loop 引擎不可用，无法插话")
+		return nil
+	}
+	if !h.owner.loopEngine.Interject(loopsvc.CancelKey(w.ID, sid), text) {
+		c.Fail(409, "NOT_RUNNING", "该会话当前没有正在执行的任务")
+		return nil
+	}
+	// 落库：引擎信箱只活在 run 期间，run 一收尾就随 runState 一起消失。写进会话消息才有两件事——
+	// ① 刷新/重连时这条气泡能从 history 重建；② 下一轮 run 建上下文时看得到用户中途说过什么。
+	h.owner.AppendUserMessage(sid, text, nil, nil)
+	// 实时下发一条 user_msg 帧：正在流式输出的助手回复被打断处正是插话该出现的位置。
+	// taskId 用一次性 id（同 NotifyTask 的做法），避免与本轮任务的 taskId 撞上去重键。
+	msg := jsonx.NewObject()
+	msg.Put("role", "user")
+	msg.Put("content", text)
+	msg.Put("createdAt", time.Now().UnixMilli())
+	msg.Put("kind", "submit")
+	msg.Put("taskId", common.IDOf("ij"))
+	data := jsonx.NewObject()
+	data.Put("message", msg)
+	h.owner.bus.Publish(w.ID, sid, agentsvc.NewAgentEvent(agentsvc.USER_MSG, data))
+	out := jsonx.NewObject()
+	out.Put("injected", true)
+	out.Put("sessionId", sid)
+	c.Ok(out)
+	return nil
 }
 
 // emit agent 事件 → SSE 帧。

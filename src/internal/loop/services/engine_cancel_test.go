@@ -220,12 +220,13 @@ func TestCancelByKeyOnlyHitsItsOwnRun(t *testing.T) {
 }
 
 // TestCallersMustNotCloseEngineChannels 静态围栏：取消通道的关闭者全进程只能有引擎一个。
-// 调用方（聊天主链路 / 团队编排）一旦又写回 close(cancelCh)，与 CancelByWorker 撞车就是
+// 调用方（聊天主链路）一旦又写回 close(cancelCh)，与 CancelByWorker 撞车就是
 // 进程级 panic——这类回归编译器抓不到、单跑一次也不一定复现，所以按源码文本钉死。
+// 清单里的文件都要求存在：调用方被删除时（团队编排已随模块下线）同步删掉该项，
+// 否则围栏会静默失去对象。
 func TestCallersMustNotCloseEngineChannels(t *testing.T) {
 	for _, f := range []struct{ path, name string }{
 		{"../../web/handler/worker_handler.go", "聊天主链路 RunChat"},
-		{"../../orchestration/orchestrator.go", "团队编排 runOnCanvas"},
 	} {
 		b, err := os.ReadFile(f.path)
 		if err != nil {

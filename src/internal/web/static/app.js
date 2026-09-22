@@ -22,8 +22,13 @@
   // 流式输出偏好：全局默认 + 每个 worker 单独偏好（均存 localStorage，后端不持久化）
   var LS_GLOBAL_STREAM = 'mowen.globalStream';
   var LS_WORKER_STREAM = 'mowen.workerStream';
+  // 本地待发队列：任务在跑时用户输入只写这里，不发请求（见下方「本地待发队列」一节）
+  var LS_CHAT_QUEUE = 'mowen.chatQueue';
   // 统一箭头图标：与轨迹行头 .trace-caret 同款空心 chevron（默认朝右，展开旋转 90° 朝下）。
   var CARET_SVG = '<svg class="trace-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>';
+  // 队列行的编辑/删除图标：不带 class（靠 .lq-icon svg 选择器上色 sizing），避免多造一次性的类名
+  var LQ_EDIT_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+  var LQ_DEL_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg>';
 
   /** 全局流式默认：默认开启。 */
   function getGlobalStreamPref() {
@@ -534,9 +539,9 @@
       }
     };
 
-    // Enter 发送，Shift+Enter 换行
+    // Enter 发送，Shift+Enter 换行（输入法组词的回车只确认候选词）
     ta.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         sendBtn.click();
       }
@@ -2228,6 +2233,9 @@
   // ============================================================ 对话渲染
 
   function renderChatHeader() {
+    // 本地待发队列随上下文一起刷新：切员工/会话后显示的是「这个会话」自己的待发列表
+    // （loadSessions 与会话点击都在 S.sessionId 落定后才调本函数，这里是唯一的收口点）。
+    renderChatQueue();
     // col-mid（主对话区）显隐：按当前员工维度判定
     //   合并后只有「员工」模块：选中 worker 才显示主对话区
     var mid = document.querySelector('.col.col-mid');
@@ -2336,6 +2344,9 @@
       }
     }
     setChatEnabled(true);
+    // 队列行的「插话」按钮可用性随 busy 变（空闲时无处可插），这里统一刷一次视图
+    renderChatQueue();
+    if (!on) scheduleQueueFlush();  // 本轮收尾：把本地待发队列按序推给服务端
   }
 
   /**
@@ -2667,6 +2678,8 @@
     S.live = null;
     pendingToolCards = {};
     pendingToolFrames = [];  // 切换会话/员工：缓冲的工具帧一并作废
+    liveStepsEl = null;      // 实时步骤芯片属于「这一轮这个会话」，切走即作废
+    liveStepsTodos = null;
     S._pendingSubmit = null;  // 切换会话/手动清空时丢弃暂存
     setChatEnabled(true);
   }
@@ -2783,6 +2796,10 @@
     _renderedReviewerTasks = {};  // 历史重建：评审反馈去重状态一并重置（历史里已含这些消息）
     _renderedReviewerContent = {}; // 同源+同内容去重表同样随历史重建清空
     _msgDomIdx = 0;  // 历史重建：重置索引，确保 data-mid 从 1 递增
+    // 实时芯片随 DOM 一起作废（重建后由 stampTurnSteps 出静态芯片；下一轮 newLive 再挂新的）
+    liveStepsEl = null;
+    // 每轮最后一条助手消息盖上本轮的 todo 清单，芯片才有归属；无清单的轮次不盖（也就不显示）
+    stampTurnSteps(list);
     // 离屏构建所有消息节点后一次性替换，避免 innerHTML='' + 逐条 appendChild 导致的闪烁
     var fragment = document.createDocumentFragment();
     // 刷新渲染口径：同任务内的中间轮消息（assistant 工具调用 / tool 结果）已收进执行轨迹节点，
@@ -3024,6 +3041,12 @@
     if (m.tool_calls && m.tool_calls.length && !hasTrace) {
       appendToolCallCards(wrap, m.tool_calls);
     }
+    // 助手气泡尾部：本轮步骤进度芯片（由 stampTurnSteps 盖在整轮最后一条助手消息上）
+    // 与工作区改动芯片（files_json 只挂在产生答复的那条上）。都没有就不建行。
+    if (role === 'assistant') {
+      var foot = buildTurnFoot(m);
+      if (foot) wrap.appendChild(foot);
+    }
     return wrap;
   }
 
@@ -3038,6 +3061,200 @@
     } catch (e) {}
     return 0;
   }
+
+  // ============================================================ 轮次脚部芯片
+  //
+  // 两个芯片的口径都刻意与后端同源，绝不各算一套：
+  //   · 「步骤 i / n」取模型自报的 todo 清单 —— 最后一次 todo_write 即全量状态
+  //     （todo_write 语义是整表提交，与 buildmessage/todo_ledger.go 同一条判据）；
+  //   · 「N 个文件已修改」取 messages.files_json —— 影子 git 仓库两次快照的净 diff，
+  //     所以 run_terminal_cmd 直接写盘也算得进来。
+  // 轮次收尾时把残留的 in_progress 画成已完成：被「停止」打断的运行不该永远挂着转圈。
+  // 两者都只在真的有数据时出现（无字段 = 无芯片），本机没有 git 就静默缺席而不是显示 0。
+
+  /** todosFromToolArgs 解析 todo_write 参数里的完整清单（兼容形态同 countTodos；解析不出返回 null）。 */
+  function todosFromToolArgs(argsStr) {
+    if (!argsStr) return null;
+    try {
+      var o = JSON.parse(argsStr);
+      if (o && Array.isArray(o.todos)) return o.todos;
+      if (o && Array.isArray(o.arguments) && o.arguments[0] && Array.isArray(o.arguments[0].todos)) {
+        return o.arguments[0].todos;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  /** lastTurnTodos 取一组消息里最后一次 todo_write 的清单；一次都没有返回 null。 */
+  function lastTurnTodos(msgs) {
+    var found = null;
+    (msgs || []).forEach(function (m) {
+      if (!m || !m.tool_calls) return;
+      m.tool_calls.forEach(function (tc) {
+        var fn = tc['function'] || {};
+        if ((fn.name || tc.name) !== 'todo_write') return;
+        var list = todosFromToolArgs(fn.arguments || tc.arguments);
+        if (list && list.length) found = list;   // 往后扫到底：后写的清单覆盖先写的
+      });
+    });
+    return found;
+  }
+
+  /** stepStats 算芯片文案里的完成数：completed 计入，收尾态把 in_progress 一并算作已完成。 */
+  function stepStats(todos, isFinal) {
+    var list = todos || [];
+    var done = 0;
+    list.forEach(function (t) {
+      var s = t && t.status;
+      if (s === 'completed' || (isFinal && s === 'in_progress')) done++;
+    });
+    return { done: done, total: list.length };
+  }
+
+  /** stampTurnSteps 给每一轮（以用户消息切分）最后一条可见助手消息盖上 _steps，供脚部芯片渲染。 */
+  function stampTurnSteps(list) {
+    var msgs = [];
+    var close = function () {
+      if (!msgs.length) return;
+      var todos = lastTurnTodos(msgs);
+      if (todos) msgs[msgs.length - 1]._steps = todos;
+      msgs = [];
+    };
+    (list || []).forEach(function (m) {
+      if (!m || m.bundled) return;
+      if (m.role === 'user') { close(); return; }
+      if (m.role === 'assistant') msgs.push(m);
+    });
+    close();
+  }
+
+  /** buildChip 造一个「摘要行 + 点击展开明细」的脚部芯片。 */
+  function buildChip(labelText, sumNode, popRows) {
+    var chip = el('div', 'turn-chip');
+    chip.appendChild(el('span', 'tc-label', labelText));
+    if (sumNode) chip.appendChild(sumNode);
+    var caret = el('span', 'tc-caret');
+    caret.innerHTML = CARET_SVG;
+    chip.appendChild(caret);
+    var pop = el('div', 'chip-pop');
+    popRows.forEach(function (r) { pop.appendChild(r); });
+    chip.appendChild(pop);
+    chip.addEventListener('click', function () { chip.classList.toggle('open'); });
+    return chip;
+  }
+
+  /** stepPopRow 一行步骤明细：✓ 已完成 / 转圈 进行中 / ○ 待办。 */
+  function stepPopRow(t, isFinal) {
+    var s = (t && t.status) || 'pending';
+    if (isFinal && s === 'in_progress') s = 'completed';
+    var row = el('div', 'pop-row');
+    if (s === 'completed') row.appendChild(el('span', 'chip-mark mk-done', '✓'));
+    else if (s === 'in_progress') row.appendChild(el('span', 'chip-mark mk-run'));
+    else row.appendChild(el('span', 'chip-mark mk-wait', '○'));
+    // 标题缺失时退到进行中文案，再退到占位符：宁可显示得糙，也不让一行凭空消失
+    row.appendChild(el('span', 'pop-text', (t && (t.title || t.activeForm)) || '（无标题）'));
+    return row;
+  }
+
+  /** buildStepsChip 步骤芯片：标签给 done/total，点开是整张清单。 */
+  function buildStepsChip(todos, isFinal) {
+    var st = stepStats(todos, isFinal);
+    var rows = (todos || []).map(function (t) { return stepPopRow(t, isFinal); });
+    return buildChip('步骤 ' + st.done + ' / ' + st.total, null, rows);
+  }
+
+  /** filePopRow 一个文件的明细行：改动类型字母 + 路径 + 净增删行数。二进制没有行数可算，只标 B。 */
+  function filePopRow(f) {
+    var row = el('div', 'pop-row');
+    if (f.binary) row.appendChild(el('span', 'pop-kind pk-bin', 'B'));
+    else if (f.kind === 'added') row.appendChild(el('span', 'pop-kind pk-add', 'A'));
+    else if (f.kind === 'deleted') row.appendChild(el('span', 'pop-kind pk-del', 'D'));
+    else row.appendChild(el('span', 'pop-kind pk-mod', 'M'));
+    row.appendChild(el('span', 'pop-path', f.path || ''));
+    if (!f.binary) {
+      row.appendChild(el('span', 'tc-plus', '+' + (Number(f.additions) || 0)));
+      row.appendChild(el('span', 'tc-minus', '-' + (Number(f.deletions) || 0)));
+    }
+    return row;
+  }
+
+  /** buildFilesChip 本轮工作区净改动芯片：摘要给「N 个文件已修改 +A −M」，点开逐文件列明细。 */
+  function buildFilesChip(files) {
+    var adds = 0, dels = 0, rows = [];
+    files.forEach(function (f) {
+      if (f.binary) return;   // 二进制不进汇总：行数本来就是假的
+      adds += Number(f.additions) || 0;
+      dels += Number(f.deletions) || 0;
+      rows.push(filePopRow(f));
+    });
+    files.forEach(function (f) { if (f.binary) rows.push(filePopRow(f)); });
+    var sum = el('span', 'tc-sum');
+    sum.appendChild(el('span', 'tc-plus', '+' + adds));
+    sum.appendChild(el('span', 'tc-minus', '-' + dels));
+    return buildChip(files.length + ' 个文件已修改', sum, rows);
+  }
+
+  /** buildTurnFoot 助手气泡下方的芯片行；两个芯片都没有时返回 null，不占位。 */
+  function buildTurnFoot(m) {
+    var foot = null;
+    var add = function (node) {
+      if (!foot) foot = el('div', 'msg-foot');
+      foot.appendChild(node);
+    };
+    if (m._steps && m._steps.length) add(buildStepsChip(m._steps, true));
+    if (m.files && m.files.length) add(buildFilesChip(m.files));
+    return foot;
+  }
+
+  // 实时步骤芯片：本轮只有一个，挂在当前助手气泡里。newLive 每建一个新气泡就把它搬过去
+  // （appendChild 天然移动），所以「跟手」而不会每轮复制出一个。
+  var liveStepsEl = null;
+  var liveStepsTodos = null;
+
+  /** mountLiveSteps 把实时芯片放进 wrap（已存在则整体搬过去）；本轮还没报过清单就什么都不做。 */
+  function mountLiveSteps(wrap) {
+    if (!liveStepsTodos || !liveStepsTodos.length) return;
+    if (!liveStepsEl) liveStepsEl = buildStepsChip(liveStepsTodos, false);
+    if (!wrap) return;
+    var prev = liveStepsEl.parentNode;
+    var foot = el('div', 'msg-foot');
+    foot.appendChild(liveStepsEl);
+    wrap.appendChild(foot);
+    // 上一块芯片所在气泡被搬空后留下的空行会白占一行高度，一并收掉
+    if (prev && prev !== foot && !prev.firstChild) prev.remove();
+  }
+
+  /** refreshLiveSteps todo_write 帧到达：更新本轮清单并重画芯片。 */
+  function refreshLiveSteps(todos) {
+    if (!todos || !todos.length) return;   // 解析不出清单就不动芯片：宁缺不假
+    liveStepsTodos = todos;
+    if (liveStepsEl && liveStepsEl.isConnected) {
+      var fresh = buildStepsChip(todos, false);
+      liveStepsEl.parentNode.replaceChild(fresh, liveStepsEl);
+      liveStepsEl = fresh;
+      return;
+    }
+    mountLiveSteps(S.live ? S.live.wrap : null);
+  }
+
+  /** sealLiveSteps 轮次收尾：芯片还留在 DOM 里（history 没覆盖 DOM、跳过整帧重渲染那条路）时
+   *  按「已结束」重画一次，让残留的进行中立刻停止转圈。 */
+  function sealLiveSteps() {
+    if (!liveStepsEl || !liveStepsEl.isConnected) return;
+    var fresh = buildStepsChip(liveStepsTodos, true);
+    liveStepsEl.parentNode.replaceChild(fresh, liveStepsEl);
+    liveStepsEl = fresh;
+  }
+
+  // e2e 测试 seam：芯片口径的三个纯函数（不碰 DOM）+ 文件行渲染器（往 detached 节点里画，不进聊天区）。
+  // filePopRow 之所以要单独能调：二进制文件那一行在真实套件里造不出来（要让 git 判成二进制
+  // 得往工作区塞一个 PE 文件），但「B 标记 + 不显示行数」这条口径不能没人看管。
+  window.__chipFnsForTest = {
+    todosFromToolArgs: todosFromToolArgs,
+    lastTurnTodos: lastTurnTodos,
+    stepStats: stepStats,
+    filePopRow: filePopRow
+  };
 
   /**
    * todo_write 是「任务清单」工具：完整清单已在左侧「AI自主规划列表」dock 面板持久展示，
@@ -4003,19 +4220,294 @@
 
   // ============================================================ 发送 / 流式
 
-  /**
-   * 当前聊天是否空闲（无任务在跑）。
-   * 判定以「服务端真相」为准：chatStatus 由 setChatEnabled 依据 S.busy 派生（空闲 / 生成中… / 审核中…），
-   * 先读 DOM 上的 class（idle）与文本（空闲），DOM 缺失时回退到 S.busy —— 两者同源，不会打架。
-   */
-  function isChatIdle() {
-    var st = $('#chatStatus');
-    if (st) {
-      if (st.classList && st.classList.contains('idle')) return true;
-      var txt = (st.textContent || '').trim();
-      if (txt) return txt === '空闲';
+  // ============================================================ 本地待发队列
+  //
+  // 当前 (worker,session) 有任务在跑时，用户的新输入**不出本机**：写进 localStorage，
+  // 渲染成输入框上方的列表，等这一轮 done 之后再按序推给服务端。
+  //
+  // 为什么不再走服务端排队（/chat/stream 的 (worker,session) FIFO）：
+  //  - 消息一旦离开浏览器就回不来：刷新、换标签页、断网，用户看到的「已排队」全是假的；
+  //  - 「编辑 / 删除」在服务端排队上做不到（排队期间没有任何可改的本地对象）；
+  //  - 「插话」要求话还在用户手上——已经 POST 出去的消息只能排在后面，插不进正在跑的那一轮。
+  // 服务端的排队能力原样保留（别的入口仍在用），只是聊天发送不再依赖它。
+
+  var CHAT_QUEUE_MAX = 200;     // 每个会话最多存 200 条，超出丢最旧的（队列是缓冲，不是存档）
+  var QUEUE_RETRY_MS = 5000;    // 推送失败后的退避：状态流每 ~700ms 就会再触发一次 flush，不设退避等于死循环重投
+  var _chatQueueMem = null;     // localStorage 写失败（配额 / 隐私模式）时的本次会话兜底
+  var _queueFlushing = false;   // 单飞：一次只推一条，等它投递完成再推下一条
+  var _queueRetryAt = 0;        // 退避截止时间戳
+
+  /** 队列按会话分键：切员工/会话不能串台。 */
+  function queueKey() {
+    if (!S.worker) return '';
+    return (S.worker.id || '') + '|' + (S.sessionId || '');
+  }
+
+  function readChatQueue() {
+    if (_chatQueueMem) return _chatQueueMem;
+    try {
+      var j = JSON.parse(localStorage.getItem(LS_CHAT_QUEUE) || '{}');
+      return (j && typeof j === 'object' && !Array.isArray(j)) ? j : {};
+    } catch (e) { return {}; }
+  }
+
+  /** 写队列：内存兜底恒先更新，持久化失败只降级提示，绝不吞掉用户的话。 */
+  function writeChatQueue(map) {
+    _chatQueueMem = map;
+    try {
+      localStorage.setItem(LS_CHAT_QUEUE, JSON.stringify(map));
+      return true;
+    } catch (e) {
+      toast('本地存储空间不足，待发送列表未能持久化（刷新后会丢失）', 'warn');
+      return false;
     }
-    return !S.busy;
+  }
+
+  /** 当前会话的待发列表（返回值仅供读取；改写请走 updateQueue）。 */
+  function currentQueue() {
+    var k = queueKey();
+    if (!k) return [];
+    var list = readChatQueue()[k];
+    return Array.isArray(list) ? list : [];
+  }
+
+  function findQueueItem(id) {
+    var list = currentQueue();
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
+  /** fn(list) → 新列表；空列表直接删键，避免 localStorage 里堆垃圾键。 */
+  function updateQueue(fn) {
+    var k = queueKey();
+    if (!k) return;
+    var map = readChatQueue();
+    var next = fn(Array.isArray(map[k]) ? map[k] : []);
+    if (!next || !next.length) delete map[k];
+    else map[k] = next.slice(-CHAT_QUEUE_MAX);
+    writeChatQueue(map);
+    renderChatQueue();
+  }
+
+  /** 渲染输入框上方的待发列表。只用 textContent 落用户文本，附件内容不进 DOM。 */
+  function renderChatQueue() {
+    var box = $('#localQueue');
+    if (!box) return;
+    var list = currentQueue();
+    box.innerHTML = '';
+    box.hidden = list.length === 0;
+    if (!list.length) return;
+    box.appendChild(el('div', 'lq-head', (_stopRequested
+      ? '待发送 ' + list.length + ' 条 · 已停止，暂不自动推送'
+      : '待发送 ' + list.length + ' 条 · 当前任务结束后自动推送')));
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i];
+      var row = el('div', 'lq-row');
+      row.setAttribute('data-qid', it.id);
+      row.appendChild(el('span', 'lq-text', it.text));
+      var nAtt = (it.atts && it.atts.length) || 0;
+      if (nAtt) row.appendChild(el('span', 'lq-att', nAtt + ' 个附件'));
+      var btns = el('div', 'lq-btns');
+      var bIn = el('button', 'lq-btn lq-interject', '插话');
+      bIn.type = 'button';
+      bIn.setAttribute('data-qact', 'interject');
+      // 插话要有「正在执行的这一轮」才有意义；带附件的消息后端插话通道不携带附件，也不能插。
+      bIn.disabled = !S.busy || nAtt > 0;
+      bIn.title = nAtt ? '带附件的消息不能插话，将在当前任务结束后发送'
+        : (S.busy ? '插进正在执行的这一轮' : '当前没有执行中的任务');
+      btns.appendChild(bIn);
+      var bEd = el('button', 'lq-icon');
+      bEd.type = 'button';
+      bEd.innerHTML = LQ_EDIT_SVG;
+      bEd.title = '编辑';
+      bEd.setAttribute('data-qact', 'edit');
+      btns.appendChild(bEd);
+      var bDel = el('button', 'lq-icon');
+      bDel.type = 'button';
+      bDel.innerHTML = LQ_DEL_SVG;
+      bDel.title = '删除';
+      bDel.setAttribute('data-qact', 'del');
+      btns.appendChild(bDel);
+      row.appendChild(btns);
+      box.appendChild(row);
+    }
+  }
+
+  /** 点击委托：整张列表只绑一次，行怎么重渲染都不用重挂监听。 */
+  function bindChatQueue() {
+    var box = $('#localQueue');
+    if (!box) return;
+    box.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest('[data-qact]');
+      if (!btn || !box.contains(btn)) return;
+      var row = btn.closest('.lq-row');
+      var id = row && row.getAttribute('data-qid');
+      if (!id) return;
+      var act = btn.getAttribute('data-qact');
+      if (act === 'interject') interjectQueueEntry(id);
+      else if (act === 'edit') editQueueEntry(id, row);
+      else if (act === 'del') removeQueueEntry(id);
+    });
+  }
+
+  /** 入队（不发包）。附件整条存下来，推送时原样重建提交体。 */
+  function enqueueChatQueue(text, atts) {
+    updateQueue(function (cur) {
+      return cur.concat([{
+        id: 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+        workerId: S.worker.id,
+        sessionId: S.sessionId || '',
+        text: text,
+        atts: atts || [],
+        createdAt: Date.now()
+      }]);
+    });
+  }
+
+  function removeQueueEntry(id) {
+    updateQueue(function (cur) {
+      return cur.filter(function (it) { return it.id !== id; });
+    });
+  }
+
+  /** 行内编辑：就地把文本换成输入框，Enter/失焦提交，Esc 放弃。 */
+  function editQueueEntry(id, row) {
+    var item = findQueueItem(id);
+    var txt = row && row.querySelector('.lq-text');
+    if (!item || !txt) return;
+    var inp = el('input', 'lq-input');
+    inp.value = item.text;
+    txt.replaceWith(inp);
+    inp.focus();
+    inp.select();
+    var settled = false;
+    function commit() {
+      if (settled) return;
+      settled = true;
+      var v = (inp.value || '').trim();
+      if (!v) { removeQueueEntry(id); return; }
+      if (v === item.text) { renderChatQueue(); return; }
+      updateQueue(function (cur) {
+        return cur.map(function (it) { return it.id === id ? Object.assign({}, it, { text: v }) : it; });
+      });
+    }
+    function cancel() {
+      if (settled) return;
+      settled = true;
+      renderChatQueue();
+    }
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); commit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+      e.stopPropagation();   // 别冒到文档级监听（Esc 关面板 / Enter 发送）
+    });
+    inp.addEventListener('blur', commit);
+  }
+
+  /** 「插话」：把队列里这句话送进**正在执行的这一轮**（下一次模型生成），而不是排在后面。 */
+  function interjectQueueEntry(id) {
+    var item = findQueueItem(id);
+    if (!item) return;
+    api('POST', API + '/' + S.worker.id + '/chat/interject', {
+      message: item.text, sessionId: S.sessionId || ''
+    }).then(function () {
+      removeQueueEntry(id);
+      toast('已插话到当前任务', 'ok');
+    }).catch(function (e) {
+      // 点下去的这一刻任务刚好收尾：后端回 409「没有在飞任务」。用户要的是「这句话生效」，
+      // 那就当普通消息发出去——留在队列里等自动推送反而更慢。
+      if (e && e.code === 'NOT_RUNNING') {
+        removeQueueEntry(id);
+        deliver(item.text, item.atts);
+        return;
+      }
+      toast('插话失败：' + (e && e.message ? e.message : '未知错误'), 'err');
+    });
+  }
+
+  /** 延后一拍再推：setBusy(false) 的调用栈还在收尾，当场投递会把两轮搅在一起。 */
+  function scheduleQueueFlush() { setTimeout(flushChatQueue, 0); }
+
+  /**
+   * 服务端任务列表为准的推送判定：这一轮还在 running、或服务端仍排着 pending，就不推，
+   * 免得刷新/切会话时把话投进一个正在执行的会话。
+   */
+  function maybeFlushChatQueue(list) {
+    var tasks = list || [];
+    for (var i = 0; i < tasks.length; i++) {
+      var st = tasks[i] && tasks[i].status;
+      if (st === 'running' || st === 'pending') return;
+    }
+    flushChatQueue();
+  }
+
+  /**
+   * 空闲时把本地队列按序推一条给服务端。
+   * 一次只推一条：submitStreaming 只负责投递（POST 立刻返回），真正的产出由 tail 帧驱动，
+   * 下一条要等这一轮 done → setBusy(false) → 再回到这里，所以这里不写循环。
+   */
+  function flushChatQueue() {
+    if (_queueFlushing || !S.worker) return;
+    if (_stopRequested) return;               // 用户点了停止：不再自动往下推
+    if (S.busy || (S.pending || 0) > 0) return;
+    if (Date.now() < _queueRetryAt) return;   // 上次投递失败的退避窗口
+    var list = currentQueue();
+    if (!list.length) return;
+    var item = list[0];
+    _queueFlushing = true;
+    updateQueue(function (cur) { return cur.slice(1); });
+    deliver(item.text, item.atts).then(function (ok) {
+      _queueFlushing = false;
+      if (ok === false) {
+        // 没送到服务端：放回队首，列表里看得见，用户仍可手动处理（编辑后重发 / 删除）。
+        updateQueue(function (cur) { return [item].concat(cur); });
+        _queueRetryAt = Date.now() + QUEUE_RETRY_MS;
+        toast('发送失败，消息已留在待发送列表', 'err');
+        return;
+      }
+      flushChatQueue();  // 同步路径（submitSync）此时已跑完并回到空闲，接着推下一条
+    });
+  }
+
+  /** 由文本 + 附件构造提交体（发送、队列推送、插话回落共用，避免两处口径漂移）。 */
+  function buildPayload(text, atts) {
+    var payload = { message: text, sessionId: S.sessionId || '' };
+    var list = atts || [];
+    if (list.length) {
+      // 通用文件附件：文本类带 content，交给后端注入到用户正文
+      payload.attachments = list.map(function (a) {
+        var o = { id: a.id, url: a.url, name: a.name, mime: a.mime, size: a.size, kind: a.kind };
+        if (a.content != null) o.content = a.content;
+        return o;
+      });
+      // 视觉模型：图片仍走 images 多模态通道（保持现有逻辑）
+      var imgs = list.filter(function (a) { return a.kind === 'image'; });
+      if (imgs.length) payload.images = imgs.map(function (a) { return { id: a.id, url: a.url, name: a.name, mime: a.mime }; });
+    }
+    return payload;
+  }
+
+  /** 交付一条消息：本地立即画用户气泡 + 按流式偏好投递。返回「是否送到服务端」的 Promise。 */
+  function deliver(text, atts) {
+    renderUserMessageLocal({
+      role: 'user',
+      content: text,
+      images: (atts || []).filter(function (a) { return a.kind === 'image'; })
+        .map(function (a) { return { url: a.url, name: a.name }; }),
+      attachments: (atts || []).filter(function (a) { return a.kind !== 'image'; })
+        .map(function (a) { return { url: a.url, name: a.name, mime: a.mime, kind: a.kind }; }),
+      createdAt: Date.now()
+    });
+    return dispatchPayload(buildPayload(text, atts));
+  }
+
+  /** 把提交体送出去：按 worker 的流式偏好走同步 /chat 或流式 /chat/stream。 */
+  function dispatchPayload(payload) {
+    // 保留提交参数：一旦发生竖线乱码等渲染异常，可据此复现或调试。
+    S._lastSubmitParams = JSON.parse(JSON.stringify(payload));
+    S._lastSubmitParams.submittedAt = Date.now();
+    if (!getWorkerStreamPref(S.worker && S.worker.id)) return submitSync(payload);
+    return submitStreaming(payload);
   }
 
   /** 本地立即渲染用户提交信息（正常流程：点击发送即显示，无去重，不由服务端决定时机）。 */
@@ -4043,48 +4535,12 @@
     input.value = '';
     S._fitInput && S._fitInput();
     refreshComposerButtons();
-    // 渲染时机分流：
-    //  - 空闲（或同步路径）→ 本地立即渲染，保留即时反馈（同步 /chat 阻塞到完成才返回，必须本地渲染）；
-    //  - 忙 + 流式  → 不本地渲染，改由服务端在本任务真正被 drain 取走执行时下发 user_msg 帧补渲染。
-    //    理由：本地渲染会把用户气泡插进「正在流式输出的助手回复」中间，打断本轮归属；且排队期间
-    //    消息尚未被处理，本地先画与后续 history 重建容易错位。服务端帧带 taskId，前端可精确去重。
-    //    排队提示由后端 produceStream 的 notice 帧负责（"已收到你的信息，当前有任务正在执行…"）。
-    var streamPref = !!getWorkerStreamPref(S.worker && S.worker.id);
-    var deferToServer = streamPref && !isChatIdle();
-    if (deferToServer) {
-      // 关键：清掉本地暂存。_pendingSubmit 存在会让 onUserMsgFrame 判定"本地已渲染"而跳过，
-      // 导致这条消息谁都不渲染、彻底消失。同样也不要让 maybeRestorePendingSubmit 恢复它。
-      S._pendingSubmit = null;
-    } else {
-      renderUserMessageLocal({
-        role: 'user',
-        content: text,
-        images: atts.filter(function (a) { return a.kind === 'image'; })
-                    .map(function (a) { return { url: a.url, name: a.name }; }),
-        attachments: atts.filter(function (a) { return a.kind !== 'image'; })
-                    .map(function (a) { return { url: a.url, name: a.name, mime: a.mime, kind: a.kind }; }),
-        createdAt: Date.now()
-      });
-    }
     clearAttachments();
 
-    var payload = { message: text, sessionId: S.sessionId || '' };
-    // 保留提交参数：一旦发生竖线乱码等渲染异常，可据此复现或调试。
-    S._lastSubmitParams = JSON.parse(JSON.stringify(payload));
-    S._lastSubmitParams.submittedAt = Date.now();
-    if (atts.length) {
-      // 通用文件附件：文本类带 content，交给后端注入到用户正文
-      payload.attachments = atts.map(function (a) {
-        var o = { id: a.id, url: a.url, name: a.name, mime: a.mime, size: a.size, kind: a.kind };
-        if (a.content != null) o.content = a.content;
-        return o;
-      });
-      // 视觉模型：图片仍走 images 多模态通道（保持现有逻辑）
-      var imgs = atts.filter(function (a) { return a.kind === 'image'; });
-      if (imgs.length) payload.images = imgs.map(function (a) { return { id: a.id, url: a.url, name: a.name, mime: a.mime }; });
-    }
-    if (!getWorkerStreamPref(S.worker && S.worker.id)) submitSync(payload);
-    else submitStreaming(payload);
+    // 忙 → 只入本地队列，**一个请求都不发**（见「本地待发队列」一节）：这一轮结束后由 flushChatQueue
+    // 按序推送，期间用户随时可以编辑、删除，或者点「插话」把它塞进正在跑的这一轮。
+    if (S.busy) { enqueueChatQueue(text, atts); return; }
+    deliver(text, atts);
   }
 
   /** 上传文件到服务端，返回 [{id,url,name,mime,size}]。所有模型都可用（后端不再限定图片）。 */
@@ -4193,7 +4649,7 @@
     _streamDropCount = 0;
     setBusy(true);
     S.pending = (S.pending || 0) + 1;
-    api('POST', API + '/' + S.worker.id + '/chat', payload).then(function (data) {
+    return api('POST', API + '/' + S.worker.id + '/chat', payload).then(function (data) {
       if (data && data.history && data.history.length) {
         if (historyCoversDom(data.history)) renderHistory(data.history);
         else log('warn', 'render', 'submitSync 跳过整帧重渲染：history 未覆盖 DOM 已有用户消息，防止丢消息');
@@ -4212,14 +4668,17 @@
           if (body) body.appendChild(chip);
         } catch (_) {}
       }
+      return true;   // 已送到服务端（对话是否成功另说）
     }).catch(function (e) {
-      if (e && e.code === 'DUPLICATE') { toast('该消息已在队列中', 'warn'); }
-      else { appendError(e.message); fail(e); }
-    }).then(function () {
+      if (e && e.code === 'DUPLICATE') { toast('该消息已在队列中', 'warn'); return true; }  // 服务端已有这条，别放回本地队列重投
+      appendError(e.message); fail(e);
+      return false;
+    }).then(function (delivered) {
       S.pending = Math.max(0, (S.pending || 0) - 1);
       if (!S.pending) setBusy(false);
       loadSessions(S.sessionId, { heavy: false }).catch(function () {});
       loadPending().catch(function () {}); // 刷新去重缓存（与后端真实排队状态同步）
+      return delivered !== false;
     });
   }
 
@@ -4233,7 +4692,7 @@
     // consumer 向 /chat/stream 查询时任务尚未启动 → 服务端返回非 SSE → consumer 关闭。
     // 等 producer 真正触发任务后 SSE 流无人监听，导致长任务无实时渲染。
     // 新逻辑：先发送消息触发任务，再建立消费连接（此时服务端已有运行中任务，consumer 能正确接上）。
-    api('POST', API + '/' + S.worker.id + '/chat/stream', payload).then(function (data) {
+    return api('POST', API + '/' + S.worker.id + '/chat/stream', payload).then(function (data) {
       // 同步服务端返回的 sessionId（确保后续请求使用同一会话）
       if (data && data.sessionId) {
         S.sessionId = data.sessionId;
@@ -4243,16 +4702,19 @@
       return ensureTail();
     }).then(function () {
       loadSessions(S.sessionId, { heavy: false }).catch(function () {});
+      return true;   // 投递成功：本地队列可以把这条摘掉
     }).catch(function (e) {
       S.pending = Math.max(0, (S.pending || 0) - 1);
       if (!S.pending) setBusy(false);
-      if (e && e.code === 'DUPLICATE') { toast('该消息已在队列中', 'warn'); return; }
+      if (e && e.code === 'DUPLICATE') { toast('该消息已在队列中', 'warn'); return true; }
       var msg = e && e.message ? e.message : '提交失败';
       appendError(msg);
       toast(msg, 'err');  // 双重提示：聊天区错误气泡 + 顶部 toast，确保用户可见
-    }).then(function () {
+      return false;
+    }).then(function (delivered) {
       // 无论成功/失败，刷新 pending 去重缓存（与后端真实状态同步；DUPLICATE 被拒后自动允许重试）
       loadPending().catch(function () {});
+      return delivered;
     });
   }
 
@@ -4639,6 +5101,8 @@
     var bubble = el('div', 'bubble');
     wrap.appendChild(reasoningWrap);
     wrap.appendChild(bubble);
+    // 本轮已报过 todo 清单的话，把步骤芯片搬到这个新气泡的尾部（实时进度只跟最新气泡）
+    mountLiveSteps(wrap);
     body.appendChild(wrap);
     // 执行轨迹：把轨迹容器挂到当前助手消息内、回复气泡之前（node_run 可能早于本调用，已在 Trace 内缓冲）
     if (window.Trace && window.Trace.bindLive) { try { Trace.bindLive(wrap); } catch (e) {} }
@@ -5009,8 +5473,9 @@
 
   /**
    * 本地暂存的提交与服务端下发的 user_msg 帧是否为「同一条」。
-   * 必须比对内容而不仅是 sessionId：worker 忙时前端不本地渲染（deferToServer），
-   * 此时若沿用「同 sessionId 即跳过」的粗判，排队消息的补渲染会被第一条暂存的命中而永久丢失。
+   * 必须比对内容而不是比对 sessionId：同一会话里可以同时有好几条用户话 ——
+   * 「本轮乐观提交的原文」还挂在 S._pendingSubmit 上时，插话帧带着**同一个 sessionId** 到达，
+   * 按 sessionId 粗判会把插话气泡当成重复而永久漏渲染。
    */
   function samePendingSubmit(p, m) {
     if (!p || !m) return false;
@@ -5061,8 +5526,8 @@
     // 本帧不再渲染（避免与历史重建/恢复路径产生重复气泡）。
     if (!isReviewer) {
       // 我发的消息：本地点击发送（send 路径）通常已渲染；以下按优先级去重，避免重复气泡：
-      // 0) 本地乐观渲染暂存（S._pendingSubmit）——必须与本帧内容一致才算命中。
-      //    「忙时排队」场景前端不本地渲染、并已清空暂存，本帧是唯一的渲染来源，绝不能被跳过；
+      // 0) 本地乐观渲染暂存（S._pendingSubmit）——必须与本帧内容一致才算命中：
+      //    插话帧带着同一 sessionId 在流式中到达，而暂存里还是本轮最初的原文，按会话粗判会把插话漏掉；
       // 1) taskId 级：history 重建或已渲染气泡已带 data-task-id（覆盖图片/附件等 content 为空场景）；
       // 2) 文本兜底：content 子串匹配（taskId 缺失时的最后防线）。
       if (S._pendingSubmit && S._pendingSubmit.sessionId === S.sessionId &&
@@ -5104,6 +5569,8 @@
     var body = $('#chatBody');
     var name = d.name || 'tool';
     var argsStr = d.args ? (typeof d.args === 'string' ? d.args : JSON.stringify(d.args)) : '';
+    // todo_write 帧顺带驱动本轮的步骤芯片：清单是整表提交，直接以最新一张为准。
+    if (name === 'todo_write') refreshLiveSteps(todosFromToolArgs(argsStr));
 
     // agent loop 实时轨迹：把工具结果折叠到「执行工具」节点名下，不再作为独立卡片平铺。
     var nest = window.Trace && window.Trace.currentToolNest ? window.Trace.currentToolNest() : null;
@@ -5434,6 +5901,11 @@
         log('warn', 'render', 'finishLive 跳过整帧重渲染：服务端 history 未覆盖 DOM 已有用户消息，防止丢消息（点 worker 刷新可恢复）');
       }
     }
+    // 本轮结束：实时芯片要么已被上面的重建替换成静态芯片，要么就是这条兜底路径还留在 DOM 里
+    // —— 两种情况都要把残留的「进行中」结算掉并作废本轮实时状态（下一轮从干净状态开始）。
+    sealLiveSteps();
+    liveStepsEl = null;   // 结算完即作废引用：否则下一轮的 todo_write 会去重画上「上一轮那枚芯片」
+    liveStepsTodos = null;
     // 运行失败：把错误明确渲染到聊天区。DONE 帧的 renderHistory 会把 onError 已加的错误气泡冲掉，
     // 这里在重渲染之后重建一次，确保用户一定看得到报错原因。
     if (d && d.success === false && d.error) {
@@ -5907,7 +6379,13 @@
       return Promise.resolve();
     }
     var url = API + '/' + S.worker.id + '/session-tasks?sessionId=' + encodeURIComponent(S.sessionId);
-    return api('GET', url).then(function (list) { renderSessionTasks(list || []); return list || []; });
+    return api('GET', url).then(function (list) {
+      renderSessionTasks(list || []);
+      // 任务列表是「这个会话到底还在不在跑」的服务端真相，也是刷新/切会话后唯一会到达的
+      // 队列推送时机（那种场景下 busy 从未变过，setBusy(false) 钩子不会触发）。
+      maybeFlushChatQueue(list || []);
+      return list || [];
+    });
   }
   function renderSessionTasks(list) {
     S.sessionTasks = list || [];
@@ -6694,6 +7172,7 @@
       'validate': '验证节点',
       'plan': '规划节点',
       'summarize': '观察摘要节点',
+      'compact': '上下文压缩节点',
       'repl': '代码执行节点',
       'e2e': '端到端节点',
       'end': '结束节点'
@@ -6742,6 +7221,14 @@
       case 'summarize':
         if (!(nr && nr.responseJson && Object.keys(nr.responseJson).length)) return { cls: 'logic', tag: '纯逻辑·透传' };
         return { cls: 'llm', tag: '调LLM·压缩' };
+      // compact 是否烧了 LLM 只取决于「这次真压了没有」：报告里的 summaryCallCount 是后端
+      // 数出来的真实摘要次数（0 = 未触发/detect/被护栏放弃），不能拿 responseJson 是否有值来猜——
+      // 压缩节点每次执行都写报告，包括没压的那次。
+      case 'compact':
+        var cr = nr && nr.responseJson && nr.responseJson.report;
+        if (cr && cr.summaryCallCount > 0) return { cls: 'llm', tag: '调LLM·压缩' };
+        if (cr && cr.mode === 'detect') return { cls: 'logic', tag: '纯逻辑·只检测' };
+        return { cls: 'logic', tag: '纯逻辑·未触发' };
       // repl 自身不调模型，只把代码投进常驻内核执行。
       case 'repl':
         return { cls: 'logic', tag: '纯逻辑·内核执行' };
@@ -7657,20 +8144,47 @@
       //  7. E2E 测试节点（e2e）
       // ==========================================
       if (nodeType === 'e2e') {
-        // ① 待测产物清单（运行时写产物路径，未单独落库则给出说明，详见测试摘要）
-        body.appendChild(makeSection('待测产物清单', function (body) {
-          body.appendChild(el('div', 'rt-empty', '运行时写产物路径（write_file / create_files / search_replace / browser_*）未单独落库，详见下方「测试摘要」中的产物清单。'));
-        }));
-
-        // ② 评估输入（上游输出）+ ③ 评估请求 / 响应（独立 eval 会话）
         var e2eReq = nr.requestJson || {};
         var e2eResp = nr.responseJson || {};
-        if (Object.keys(e2eReq).length || Object.keys(e2eResp).length) {
-          body.appendChild(makeSection('评估请求 / 响应（独立 eval 会话）', function (body) {
-            if (e2eReq.messages && e2eReq.messages.length) {
-              body.appendChild(makeSubSection('提交给 LLM 的请求（' + e2eReq.messages.length + ' 条，含上游产出 + E2E 提示）', function (body) {
+
+        // ① 待测产物清单（responseJson.artifacts：tools 节点从工具参数别名表收集的真实文件）
+        var e2eArts = e2eResp.artifacts || [];
+        var e2eIter = e2eResp.iteration || 0;
+        var e2eMaxIter = e2eResp.maxIterations || 0;
+        body.appendChild(makeSection('待测产物清单', function (body) {
+          if (e2eIter && e2eMaxIter) {
+            body.appendChild(makeKV('测试迭代', '第 ' + e2eIter + ' / ' + e2eMaxIter + ' 轮'));
+          }
+          if (typeof e2eResp.specWritten === 'boolean') {
+            body.appendChild(makeKV('spec 脚本', (e2eResp.specWritten ? '✓ 已由模型落盘' : '· 模型未落盘 spec')
+              + (e2eResp.specPath ? '：' + e2eResp.specPath : '')));
+          }
+          if (e2eResp.skippedBeforeModel) {
+            body.appendChild(makeKV('未发起测试', e2eResp.skipReason || '（未给出原因）'));
+          }
+          if (!e2eArts.length) {
+            body.appendChild(el('div', 'rt-empty', '本轮无待测产物：上游 tools 节点没有执行过写文件类工具（write_file / create_files / search_replace / browser_*），E2E 无对象可测。'));
+            return;
+          }
+          body.appendChild(el('div', 'rt-sub sub2', '产物文件（' + e2eArts.length + ' 个，相对工作区或绝对路径）'));
+          var artWrap = el('div', 'rt-cfg');
+          e2eArts.forEach(function (p, i) {
+            artWrap.appendChild(makeKV('#' + (i + 1), String(p)));
+          });
+          body.appendChild(artWrap);
+        }));
+
+        // ② 评估输入（上游输出）+ ③ 模型请求 / 响应（主会话，ask 阶段仅一次调用）
+        //    按**小节内真会渲染的东西**判空，不能按「responseJson 非空」判：
+        //    早退闸门也写了 responseJson（skippedBeforeModel / skipReason / artifacts），
+        //    用非空当条件会挂出一个标题声称「问过模型」、内容却全空的小节。
+        var e2eReqMsgs = (e2eReq.messages && e2eReq.messages.length) ? e2eReq.messages : [];
+        if (e2eReqMsgs.length || e2eResp.content) {
+          body.appendChild(makeSection('模型请求 / 响应（主会话，ask 阶段）', function (body) {
+            if (e2eReqMsgs.length) {
+              body.appendChild(makeSubSection('提交给 LLM 的请求（' + e2eReqMsgs.length + ' 条，含上游产出 + E2E 提示）', function (body) {
                 var reqMsgWrap = el('div', 'rt-msgs');
-                e2eReq.messages.forEach(function (m, mi) {
+                e2eReqMsgs.forEach(function (m, mi) {
                   var row = el('div', 'rt-msg');
                   row.appendChild(el('span', 'rt-msg-idx', '#' + (mi + 1)));
                   row.appendChild(el('span', 'rt-msg-role', (m && m.role) || '?'));
@@ -7710,16 +8224,32 @@
           }));
         }
 
-        // ⑥ 工具执行（修复）结果：eval 会话内的 tool_calls
-        var e2eToolCalls = e2eResp.toolCalls || e2eResp.tool_calls || [];
-        if (e2eToolCalls.length) {
-          body.appendChild(makeSection('工具执行（修复）结果（' + e2eToolCalls.length + ' 次）', function (body) {
+        // ⑥ 交棒给画布的调用：本节点不执行工具，ask 阶段模型产出的 tool_calls 由「测试收敛」branch
+        //    的 toolcalls:any 边交给 [执行工具] 节点落盘（spec 就写在那里）。
+        //    artifactCalls 由后端用「工具层路径参数别名表」解析（前端不再猜 file_path / path 哪个对）。
+        var e2eCalls = e2eResp.artifactCalls || [];
+        if (!e2eCalls.length) {
+          var legacy = e2eResp.toolCalls || [];
+          e2eCalls = legacy.map(function (tc) {
+            var fn = (tc && tc.function) || {};
+            return { name: fn.name || (tc && tc.name) || 'unknown', paths: [] };
+          });
+        }
+        if (e2eCalls.length) {
+          body.appendChild(makeSection('交给 [执行工具] 节点的调用（' + e2eCalls.length + ' 次）', function (body) {
             var tcWrap = el('div', 'rt-tool-calls');
-            e2eToolCalls.forEach(function (tc, i) {
-              var tcRow = el('div', 'rt-tool-call');
-              tcRow.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
-              tcRow.appendChild(el('span', 'rt-tool-name', tc.name || 'unknown'));
-              tcWrap.appendChild(tcRow);
+            e2eCalls.forEach(function (tc, i) {
+              var t = tc || {};
+              var row = el('div', 'rt-tool-call');
+              row.appendChild(el('span', 'rt-tool-idx', '#' + (i + 1)));
+              row.appendChild(el('span', 'rt-tool-name', t.name || 'unknown'));
+              var ps = t.paths || [];
+              if (ps.length) {
+                var pEl = el('span', 'rt-tool-args');
+                pEl.textContent = '→ ' + ps.join('、');
+                row.appendChild(pEl);
+              }
+              tcWrap.appendChild(row);
             });
             body.appendChild(tcWrap);
           }));
@@ -7821,6 +8351,58 @@
             body.appendChild(rtPre(nr.output));
           }));
         }
+      }
+
+      // ==========================================
+      //  9. 上下文压缩（compact）：报告结构见 loop/nodes/compact.go
+      //     ignoredKeys 必须显式显示——那是「面板上填了、后端不认」的假旋钮，不写出来没人会发现。
+      // ==========================================
+      if (nodeType === 'compact') {
+        var cState = nr.responseJson || {};
+        var cRep = cState.report || {};
+        var cModeText = {
+          auto: 'auto（到点才压，与模型节点每轮前的自动护栏同一判据）',
+          force: 'force（此处无条件压一次）',
+          detect: 'detect（只报水位，不动历史）'
+        };
+        var cBlockedText = {
+          budget_off: '压缩总开关关闭（触发预算为 0）',
+          cooldown: '上次压缩省不足，冷却期内',
+          not_due: '既未超阈值也未到间隔',
+          below_min_compactable: '历史规模未达最小可压下限',
+          build_failed: '上下文组装失败，已放弃本次',
+          nothing_to_compact: '没有可压内容',
+          below_min_reduction: '未达收缩护栏比例，放弃并进入冷却'
+        };
+        body.appendChild(makeSection('上下文压缩（改写会话历史，不改流向下游的那份文本）', function (cb) {
+          if (!cState.report) {
+            cb.appendChild(el('div', 'rt-empty', '未取得压缩结果（会话不支持压缩，或节点在执行前失败）'));
+            return;
+          }
+          cb.appendChild(makeKV('方式', cModeText[cRep.mode] || cRep.mode));
+          cb.appendChild(makeKV('结论', cRep.acted ? '已压缩（' + (cRep.reason || '') + '）'
+            : cRep.mode === 'detect'
+              ? (cRep.wouldAct ? '判据成立，此处可压缩（detect 不动手）' : '未达压缩条件（' + (cBlockedText[cRep.blocked] || cRep.blocked) + '）')
+              : '未压缩（' + (cBlockedText[cRep.blocked] || cRep.blocked || '未知') + '）'));
+          cb.appendChild(makeKV('估算 token', (cRep.estBefore || 0) + (cRep.acted ? ' → ' + (cRep.estAfter || 0) : '') +
+            '（预算 ' + (cRep.budget || 0) + '，触发线 ' + (cRep.threshold || 0) + '）'));
+          cb.appendChild(makeKV('消息条数', (cRep.messagesBefore || 0) + ' → ' + (cRep.messagesAfter || 0) +
+            '（摘要模型调用 ' + (cRep.summaryCallCount || 0) + ' 次）'));
+          if ((cRep.dropped || 0) + (cRep.compacted || 0) + (cRep.shrunk || 0) > 0) {
+            cb.appendChild(makeKV('明细', '丢弃 ' + (cRep.dropped || 0) + ' 条 · 摘要 ' + (cRep.compacted || 0) +
+              ' 条 · 折叠工具结果 ' + (cRep.shrunk || 0) + ' 条'));
+          }
+          if (cState.ignoredKeys && cState.ignoredKeys.length) {
+            cb.appendChild(el('div', 'rt-err', '未识别的参数（本次未生效）：' + cState.ignoredKeys.join('、')));
+          }
+          var cEff = cRep.effective || {}, cOv = cState.overrides || {};
+          var cEffKeys = Object.keys(cEff);
+          if (cEffKeys.length) {
+            cb.appendChild(makeKV('本次生效值', cEffKeys.map(function (k) {
+              return k + '=' + cEff[k] + (cOv[k] != null ? '（节点覆写）' : '（继承全局）');
+            }).join('　')));
+          }
+        }));
       }
 
       // ==========================================
@@ -8659,7 +9241,6 @@
     $('#tsMenuRolePresets').addEventListener('click', openRolePresetsModal);
     $('#tsMenuModelTable').addEventListener('click', openModelTableModal);
     $('#tsMenuBasicInfo').addEventListener('click', openGlobalConfigModal);
-    $('#tsMenuTeams').addEventListener('click', openTeamModal);
     // worker 弹窗「工具」页签：工具测试入口（以该 worker 的工作目录实测工具 / 技能 / MCP）
     var btnToolTest = $('#btnWorkerToolTest');
     if (btnToolTest) btnToolTest.addEventListener('click', openCapabilityTestModal);
@@ -8709,16 +9290,15 @@
     if (btnProbeGlobal) btnProbeGlobal.addEventListener('click', probeGlobalModel);
     $('#gmPreset').addEventListener('change', function () { applyPreset($('#gmPreset').value); });
 
-    // 单按钮二合一：忙且无文本 → 停止；其余 → 发送（生成中带文本则排队，等效原发送逻辑）
+    // 单按钮二合一：忙且无文本 → 停止；有文本 → 发送（忙时只入本地队列，不碰服务端）
     // 发送前会先删除当前会话所有非运行中任务，避免旧任务/旧消息干扰重发（需求：先调用 tdel-btn 删除逻辑再重新发送）。
     $('#btnSend').addEventListener('click', function () {
       var ta = $('#chatInput');
       var hasText = ta && (ta.value || '').trim().length > 0;
-      if (S.busy && !hasText) {
-        stopChat();
-      } else {
-        deleteNonRunningSessionTasks().then(send).catch(send);
-      }
+      if (S.busy && !hasText) { stopChat(); return; }
+      // 忙时 send() 只会写本地队列，一个请求都不发 —— 也就没理由顺手删服务端的积压任务。
+      if (S.busy) { send(); return; }
+      deleteNonRunningSessionTasks().then(send).catch(send);
     });
     $('#btnAttach').addEventListener('click', function () {
       var fi = $('#fileAttach');
@@ -9266,8 +9846,12 @@
         }
         if (e.key === 'Escape') { e.preventDefault(); closeAtMenu(); return; }
       }
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+      // 输入法组词期间的回车是在「确认候选词」，不是发送 —— 中文输入下少这一道就会误发。
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
     });
+
+    // 本地待发队列：整张列表只绑一次点击委托
+    bindChatQueue();
 
     /* textarea 自动撑高：随内容行数动态调整高度 */
     (function () {
@@ -9391,7 +9975,6 @@
     initTestRunModal();
     initReviewHistoryModal();
     initCapabilityTestModal();
-    initTeamModal();
     ChatScroll.init();
 
     bindModals();
@@ -9486,420 +10069,6 @@
     });
   }
 
-  // ---------------------------------------------------------- 团队管理（Phase 1：团队 CRUD + 成员管理）
-  // 移植自 mowen-chatroom 的「团队」概念；mowen-go 的 worker（员工）即其 AIEmployee，
-  // 故 team_members 直接引用 workers 表中的 worker。前端复用 .ct- 侧栏骨架。
-  var teamListData = [];     // 全部团队（Summary）
-  var selectedTeamId = null; // 当前选中的团队 id
-  var workerCache = [];      // 员工列表缓存（id/name），供 manager 与成员下拉使用
-  var teamEditingMember = null; // 当前正在编辑的成员（null=新增）
-
-  function openTeamModal() {
-    closeTsMenu();
-    $('#teamModal').classList.add('active');
-    loadWorkersForSelect().then(loadTeams).catch(loadTeams);
-  }
-  function closeTeamModal() { $('#teamModal').classList.remove('active'); }
-
-  function loadWorkersForSelect() {
-    return api('GET', '/api/ai/workers').then(function (list) {
-      workerCache = (list || []);
-    }).catch(function () { workerCache = []; });
-  }
-  function workerName(id) {
-    for (var i = 0; i < workerCache.length; i++) if (workerCache[i].id === id) return workerCache[i].name;
-    return id || '（未设置）';
-  }
-
-  function loadTeams() {
-    api('GET', '/api/ai/teams').then(function (list) {
-      teamListData = (list || []);
-      renderTeamList(teamListData);
-      if (selectedTeamId) {
-        var still = teamListData.some(function (t) { return t.id === selectedTeamId; });
-        if (still) selectTeam(selectedTeamId); else { selectedTeamId = null; showTeamEmpty(); }
-      }
-    }).catch(function (e) {
-      $('#teamEmpty').hidden = false;
-      $('#teamEmpty').textContent = '加载失败：' + ((e && e.message) ? e.message : '请求错误');
-      $('#teamList').innerHTML = '';
-    });
-  }
-
-  function renderTeamList(list) {
-    var box = $('#teamList');
-    box.innerHTML = '';
-    var q = ($('#teamSearch').value || '').trim().toLowerCase();
-    var filtered = list.filter(function (t) {
-      if (!q) return true;
-      return (t.name || '').toLowerCase().indexOf(q) >= 0 || (t.description || '').toLowerCase().indexOf(q) >= 0;
-    });
-    $('#teamEmpty').hidden = filtered.length > 0;
-    if (!filtered.length) return;
-    filtered.forEach(function (t) {
-      var card = document.createElement('div');
-      card.className = 'team-card' + (t.id === selectedTeamId ? ' active' : '');
-      card.setAttribute('data-id', t.id);
-      card.innerHTML =
-        '<span class="team-card-name">' + esc(t.name) + '</span>' +
-        '<span class="team-card-count">' + esc(String(t.memberCount || 0)) + ' 成员</span>' +
-        '<span class="team-card-desc">' + esc(t.description || '') + '</span>';
-      card.addEventListener('click', function () { selectTeam(t.id); });
-      box.appendChild(card);
-    });
-  }
-
-  function showTeamEmpty() {
-    $('#teamDetail').hidden = true;
-    $('#teamDetailEmpty').hidden = false;
-  }
-
-  function selectTeam(id) {
-    selectedTeamId = id;
-    $('#teamList').querySelectorAll('.team-card').forEach(function (c) {
-      c.classList.toggle('active', c.getAttribute('data-id') === id);
-    });
-    api('GET', '/api/ai/teams/' + encodeURIComponent(id)).then(function (team) {
-      return api('GET', '/api/ai/teams/' + encodeURIComponent(id) + '/members').then(function (members) {
-        renderTeamDetail(team, members || []);
-      });
-    }).catch(function (e) {
-      toast('加载团队详情失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
-    });
-  }
-
-  function renderTeamDetail(team, members) {
-    $('#teamDetailEmpty').hidden = true;
-    $('#teamDetail').hidden = false;
-    setText('#teamName', team.name || '');
-    setText('#teamDesc', team.description || '（无描述）');
-    setText('#teamSystemPrompt', team.systemPrompt || '（无）');
-    var mgrSpan = $('#teamManager');
-    mgrSpan.textContent = team.managerWorkerId ? workerName(team.managerWorkerId) : '（未设置）';
-    mgrSpan.setAttribute('data-manager-id', team.managerWorkerId || '');
-    setText('#teamMemberCount', String(members.length));
-    var chatBtn = $('#teamChatBtn');
-    if (chatBtn) chatBtn.disabled = !team.managerWorkerId;
-
-    var mb = $('#teamMembers');
-    mb.innerHTML = '';
-    if (!members.length) {
-      var empty = document.createElement('div');
-      empty.className = 'team-members-empty';
-      empty.textContent = '还没有成员，点「+ 添加成员」把员工加入团队。';
-      mb.appendChild(empty);
-      return;
-    }
-    members.forEach(function (m) {
-      var row = document.createElement('div');
-      row.className = 'team-member';
-      var name = m.workerName || workerName(m.workerId);
-      var isManager = team.managerWorkerId === m.workerId;
-      row.setAttribute('data-worker-id', m.workerId);
-      row.innerHTML =
-        '<span class="tm-name">' + esc(name) + (isManager ? ' <span class="tm-manager-badge">manager</span>' : '') + '</span>' +
-        '<span class="tm-role">' + esc(m.roleInTeam || '') + '</span>' +
-        '<span class="tm-prio">优先级 ' + esc(String(m.priority)) + '</span>' +
-        '<span class="tm-actions">' +
-          (isManager ? '' : '<button class="tm-action" title="设为 Manager">★</button>') +
-          '<button class="tm-action" title="编辑成员">✎</button>' +
-          '<button class="tm-action tm-remove" title="移除成员">✕</button>' +
-        '</span>';
-      if (!isManager) {
-        row.querySelector('.tm-action[title="设为 Manager"]').addEventListener('click', function () { setTeamManager(team.id, m.workerId); });
-      }
-      row.querySelector('.tm-action[title="编辑成员"]').addEventListener('click', function () { openAddMember(m); });
-      row.querySelector('.tm-remove').addEventListener('click', function () { removeMember(team.id, m.workerId); });
-      mb.appendChild(row);
-    });
-  }
-
-  function setTeamManager(teamId, workerId) {
-    api('PUT', '/api/ai/teams/' + encodeURIComponent(teamId) + '/manager', { managerWorkerId: workerId }).then(function () {
-      toast('Manager 已设置', 'ok');
-      selectTeam(teamId);
-      loadTeams();
-    }).catch(function (e) {
-      toast('设置 Manager 失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
-    });
-  }
-
-  // ---- 新建 / 编辑团队 ----
-  function openTeamEditor(existing) {
-    $('#teamEditorTitle').textContent = existing ? '编辑团队' : '新建团队';
-    $('#teamNameInput').value = existing ? (existing.name || '') : '';
-    $('#teamDescInput').value = existing ? (existing.description || '') : '';
-    $('#teamSystemPromptInput').value = existing ? (existing.systemPrompt || '') : '';
-    var sel = $('#teamManagerInput');
-    sel.innerHTML = '<option value="">（不指定）</option>';
-    workerCache.forEach(function (w) {
-      var o = document.createElement('option');
-      o.value = w.id; o.textContent = w.name;
-      if (existing && existing.managerWorkerId === w.id) o.selected = true;
-      sel.appendChild(o);
-    });
-    $('#teamEditorModal').hidden = false;
-  }
-
-  function saveTeam() {
-    var name = ($('#teamNameInput').value || '').trim();
-    if (!name) { toast('团队名称不能为空', 'error'); return; }
-    var payload = {
-      name: name,
-      description: ($('#teamDescInput').value || '').trim(),
-      systemPrompt: $('#teamSystemPromptInput').value || '',
-      managerWorkerId: $('#teamManagerInput').value || ''
-    };
-    var existing = teamListData.filter(function (t) { return t.id === selectedTeamId; })[0];
-    var p = existing ? api('PUT', '/api/ai/teams/' + encodeURIComponent(existing.id), payload)
-                     : api('POST', '/api/ai/teams', payload);
-    p.then(function (team) {
-      $('#teamEditorModal').hidden = true;
-      toast(existing ? '团队已更新' : '团队已创建', 'ok');
-      loadTeams();
-      if (team && team.id) selectTeam(team.id);
-    }).catch(function (e) {
-      toast('保存失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
-    });
-  }
-
-  function deleteTeam(id) {
-    confirmDialog('确定删除该团队？成员关系将一并清理（员工本身不会被删除）。').then(function (ok) {
-      if (!ok) return;
-      api('DELETE', '/api/ai/teams/' + encodeURIComponent(id)).then(function () {
-        if (selectedTeamId === id) { selectedTeamId = null; showTeamEmpty(); }
-        toast('团队已删除', 'ok');
-        loadTeams();
-      }).catch(function (e) {
-        toast('删除失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
-      });
-    });
-  }
-
-  // ---- 添加 / 编辑成员 ----
-  function openAddMember(existing) {
-    if (!selectedTeamId) { toast('请先选择一个团队', 'error'); return; }
-    teamEditingMember = existing || null;
-    $('#teamMemberTitle').textContent = existing ? '编辑成员' : '添加成员';
-    $('#tmSaveBtn').textContent = existing ? '保存' : '添加';
-    api('GET', '/api/ai/teams/' + encodeURIComponent(selectedTeamId) + '/members').then(function (ms) {
-      var inTeam = {};
-      (ms || []).forEach(function (m) { inTeam[m.workerId] = true; });
-      var sel = $('#tmWorkerInput');
-      sel.innerHTML = '';
-      if (existing) {
-        // 编辑模式：只显示当前员工，禁止切换
-        var wname = existing.workerName || workerName(existing.workerId);
-        var o = document.createElement('option');
-        o.value = existing.workerId; o.textContent = wname; o.selected = true;
-        sel.appendChild(o);
-        sel.disabled = true;
-      } else {
-        sel.disabled = false;
-        var avail = workerCache.filter(function (w) { return !inTeam[w.id]; });
-        if (!avail.length) {
-          var o = document.createElement('option'); o.value = ''; o.textContent = '（无可用员工）'; sel.appendChild(o);
-        }
-        avail.forEach(function (w) {
-          var o = document.createElement('option'); o.value = w.id; o.textContent = w.name; sel.appendChild(o);
-        });
-      }
-      $('#tmRoleInput').value = existing ? (existing.roleInTeam || '') : '';
-      $('#tmPriorityInput').value = existing ? String(existing.priority || 0) : '0';
-      $('#teamMemberModal').hidden = false;
-    }).catch(function (e) {
-      toast('加载成员失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
-    });
-  }
-
-  function saveMember() {
-    var wid = $('#tmWorkerInput').value;
-    if (!wid) { toast('请选择员工', 'error'); return; }
-    var payload = {
-      workerId: wid,
-      roleInTeam: ($('#tmRoleInput').value || '').trim(),
-      priority: parseInt($('#tmPriorityInput').value || '0', 10) || 0
-    };
-    var editing = teamEditingMember;
-    api('POST', '/api/ai/teams/' + encodeURIComponent(selectedTeamId) + '/members', payload).then(function () {
-      $('#teamMemberModal').hidden = true;
-      teamEditingMember = null;
-      toast(editing ? '成员已更新' : '成员已添加', 'ok');
-      selectTeam(selectedTeamId);
-      loadTeams();
-    }).catch(function (e) {
-      toast((editing ? '更新' : '添加') + '失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
-    });
-  }
-
-  function removeMember(teamId, workerId) {
-    api('DELETE', '/api/ai/teams/' + encodeURIComponent(teamId) + '/members/' + encodeURIComponent(workerId)).then(function () {
-      toast('成员已移除', 'ok');
-      selectTeam(teamId);
-      loadTeams();
-    }).catch(function (e) {
-      toast('移除失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
-    });
-  }
-
-  // ---- Phase 2：与团队对话（manager 派发成员 → 汇总）----
-  var teamChatTeamId = null;
-  var teamChatBusy = false;
-
-  function setTeamChatStatus(text) {
-    var el = $('#tcStatus');
-    if (el) el.textContent = text;
-  }
-
-  function openTeamChatModal() {
-    if (!selectedTeamId) return;
-    var mgrId = $('#teamManager').getAttribute('data-manager-id');
-    if (!mgrId) { toast('该团队尚未设置 Manager，无法开始团队对话', 'error'); return; }
-    teamChatTeamId = selectedTeamId;
-
-    var t = null;
-    for (var i = 0; i < teamListData.length; i++) { if (teamListData[i].id === selectedTeamId) { t = teamListData[i]; break; } }
-    setText('#tcTeamName', t ? t.name : '');
-    setText('#tcTeamMeta', 'Manager：' + workerName(mgrId) + ' · ' + (t ? (t.memberCount || 0) : 0) + ' 成员');
-
-    $('#tcInput').value = '';
-    $('#tcItems').innerHTML = '<div class="tc-empty">还没有派发记录。输入需求后点「派发给团队」，这里会显示各成员的执行状态与产出。</div>';
-    $('#tcSummaryWrap').hidden = true;
-    $('#tcSummary').textContent = '';
-    setTeamChatStatus('等待派发');
-
-    var m = $('#teamChatModal');
-    if (m) m.classList.add('active');
-    var ta = $('#tcInput');
-    if (ta) ta.focus();
-  }
-
-  function closeTeamChatModal() {
-    var m = $('#teamChatModal');
-    if (m) m.classList.remove('active');
-  }
-
-  function sendTeamChat() {
-    if (teamChatBusy) return;
-    var text = (($('#tcInput') && $('#tcInput').value) || '').trim();
-    if (!text) { toast('请输入需求内容', 'error'); return; }
-    if (!teamChatTeamId) return;
-
-    var btn = $('#tcSendBtn');
-    teamChatBusy = true;
-    if (btn) { btn.disabled = true; btn.textContent = '派发中…'; }
-    setTeamChatStatus('派发中…');
-
-    api('POST', '/api/ai/teams/' + encodeURIComponent(teamChatTeamId) + '/chat',
-      { text: text, sessionId: (typeof S !== 'undefined' && S.sessionId) ? S.sessionId : '' })
-      .then(function (res) {
-        renderTeamChatResult((res && res.data) ? res.data : res);
-      })
-      .catch(function (e) {
-        toast('团队派发失败：' + ((e && e.message) ? e.message : '请求错误'), 'error');
-        setTeamChatStatus('派发失败');
-      })
-      .then(function () {
-        teamChatBusy = false;
-        if (btn) { btn.disabled = false; btn.textContent = '派发给团队'; }
-      });
-  }
-
-  function renderTeamChatResult(data) {
-    if (!data) { setTeamChatStatus('派发失败'); return; }
-    var items = data.items || [];
-    setTeamChatStatus(statusLabelText(data.status) + '（' + items.length + ' 个成员）');
-
-    var box = $('#tcItems');
-    box.innerHTML = '';
-    if (!items.length) {
-      box.innerHTML = '<div class="tc-empty">本次派发没有成员产出。</div>';
-    }
-    items.forEach(function (it) {
-      var card = document.createElement('div');
-      card.className = 'tc-item';
-      var head = '<div class="tc-item-head">' +
-        '<span class="tc-item-name">' + esc(it.workerName || it.workerId || '') + '</span>' +
-        '<span class="tc-badge ' + esc(it.status || '') + '">' + esc(statusLabelText(it.status)) + '</span>' +
-        '</div>';
-      var body = '';
-      if (it.output) body = '<div class="tc-item-out">' + esc(it.output) + '</div>';
-      else if (it.error) body = '<div class="tc-item-err">' + esc(it.error) + '</div>';
-      card.innerHTML = head + body;
-      box.appendChild(card);
-    });
-
-    var wrap = $('#tcSummaryWrap');
-    var summary = data.summary || '';
-    if (summary) {
-      $('#tcSummary').textContent = summary;
-      wrap.hidden = false;
-    } else {
-      wrap.hidden = true;
-    }
-
-    // 汇总写入当前会话，使用户在正常聊天区也能看到最终答复
-    if (summary && window.appendLocalAssistantMessage) {
-      try { window.appendLocalAssistantMessage(summary); } catch (e) { /* 无该能力时忽略 */ }
-    }
-  }
-
-  function statusLabelText(s) {
-    switch (s) {
-      case 'done': return '已完成';
-      case 'failed': return '失败';
-      case 'cancelled': return '已取消';
-      case 'running': return '进行中';
-      case 'pending': return '待执行';
-      default: return s || '未知';
-    }
-  }
-
-  function initTeamModal() {
-    var m = $('#teamModal');
-    if (!m) return;
-    m.addEventListener('click', function (e) {
-      if (e.target.id === 'teamModal') closeTeamModal();
-    });
-    $('#teamClose').addEventListener('click', closeTeamModal);
-    $('#teamNewBtn').addEventListener('click', function () { openTeamEditor(null); });
-    $('#teamEditBtn').addEventListener('click', function () {
-      var t = teamListData.filter(function (x) { return x.id === selectedTeamId; })[0];
-      if (t) openTeamEditor(t);
-    });
-    $('#teamDeleteBtn').addEventListener('click', function () { if (selectedTeamId) deleteTeam(selectedTeamId); });
-    $('#teamAddMemberBtn').addEventListener('click', function () { openAddMember(null); });
-    $('#teamChatBtn').addEventListener('click', function () { openTeamChatModal(); });
-    $('#teamSearch').addEventListener('input', function () { renderTeamList(teamListData); });
-    $('#teamSaveBtn').addEventListener('click', saveTeam);
-    $('#tmSaveBtn').addEventListener('click', saveMember);
-    // 团队对话弹窗（Phase 2）：遮罩点击 / 关闭按钮 / Esc 均可关闭
-    var tcm = $('#teamChatModal');
-    if (tcm) {
-      tcm.addEventListener('click', function (e) { if (e.target.id === 'teamChatModal') closeTeamChatModal(); });
-    }
-    var tcClose = $('#tcCloseBtn');
-    if (tcClose) tcClose.addEventListener('click', closeTeamChatModal);
-    var tcSend = $('#tcSendBtn');
-    if (tcSend) tcSend.addEventListener('click', sendTeamChat);
-    document.addEventListener('keydown', function (e) {
-      if (!tcm || !tcm.classList.contains('active')) return;
-      if (e.key === 'Escape') { e.preventDefault(); closeTeamChatModal(); }
-    });
-    // 编辑器 / 成员弹窗：data-close + 遮罩点击关闭
-    ['teamEditorModal', 'teamMemberModal'].forEach(function (mid) {
-      var mm = $('#' + mid);
-      if (!mm) return;
-      mm.addEventListener('click', function (e) {
-        if (e.target.id === mid || (e.target.hasAttribute && e.target.hasAttribute('data-close'))) mm.hidden = true;
-      });
-    });
-    document.addEventListener('keydown', function (e) {
-      if (!m.classList.contains('active')) return;
-      if (e.key === 'Escape') { e.preventDefault(); closeTeamModal(); }
-    });
-  }
-
   // 能力自检：左侧侧边栏按 group 折叠列出 工具/技能/MCP，点击某项在右侧弹出测试窗体
   // （功能描述 + 预填 demo 参数 + 测试按钮），点击测试经 /api/tools/execute 执行实际功能。
   var capTools = [];        // 全部工具（含 function / skill / mcp 三类）
@@ -9915,7 +10084,7 @@
   function capGroupLabel(g) {
     var map = {
       core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划',
-      worker: '管理', team: '团队', browser: '浏览器', studio: 'studio',
+      worker: '管理', browser: '浏览器', studio: 'studio',
       skill: '技能', mcp: 'MCP',
       media_video: '视频', media_image: '图片', media_doc: '文档', media: 'media',
       nuphus_browser: '浏览器', nuphus_desktop: '桌面', nuphus: 'nuphus'
@@ -11341,7 +11510,7 @@
   }
 
   // 分组标签中文映射（按 group 字段值映射成截图里的可读名称）
-  var GROUP_LABELS = { core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划', worker: '管理', team: '团队', browser: 'browser', studio: 'studio', skill: '技能', mcp: 'MCP', media_video: '视频', media_image: '图片', media_doc: '文档', nuphus_browser: '浏览器', nuphus_desktop: '桌面' };
+  var GROUP_LABELS = { core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划', worker: '管理', browser: 'browser', studio: 'studio', skill: '技能', mcp: 'MCP', media_video: '视频', media_image: '图片', media_doc: '文档', nuphus_browser: '浏览器', nuphus_desktop: '桌面' };
 
   /** 构造一条 cap-item 行（label + checkbox + 名称 + group badge + 只读 + 描述）。 */
   function buildCapItem(it, state, key) {

@@ -596,7 +596,7 @@ func (a *DefaultAgent) execTool(result *agentsvc.ChatResult, out agentsvc.AgentL
 	// 工具结果截断取 worker 生效值（全局默认叠加 workers.config 覆盖），使 worker 弹窗配置生效。
 	// P0-1：按工具语义分类型截断——终端/日志类保头 + 保尾（尾部是失败原因），
 	// 代码/文档类保头。旧实现 clip() 一律保头丢尾，模型永远看不到错误堆栈，只能反复重跑同一条命令。
-	forModel := truncateOutput(r.Output, toolOutputLimit, modeOfTool(tc.Name), middleRatio)
+	forModel := buildmessage.TruncateToolOutput(r.Output, toolOutputLimit, buildmessage.ToolTruncateMode(tc.Name), middleRatio)
 	a.memory.AppendTool(result.SessionID, tc.ID, tc.Name, forModel)
 	*messages = append(*messages, model.ToolMessage(tc.ID, tc.Name, forModel))
 

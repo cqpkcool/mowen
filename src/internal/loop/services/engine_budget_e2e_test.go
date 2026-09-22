@@ -13,7 +13,10 @@ import (
 )
 
 // budgetLS 记录每次 ModelStep 真正收到的 userText，并恒产出工具调用，让 model↔tools 回环一直转到超限。
-type budgetLS struct{ prompts []string }
+type budgetLS struct {
+	stubCompact
+	prompts []string
+}
 
 func (s *budgetLS) ModelStep(userText string) (*model.ChatResponse, error) {
 	s.prompts = append(s.prompts, userText)
@@ -133,6 +136,7 @@ func TestNoBudgetNoticeWhenUnlimited(t *testing.T) {
 
 // finalReplyLS 首轮产出工具调用、次轮给出纯文本答复（让画布自然走到 end）。
 type finalReplyLS struct {
+	stubCompact
 	prompts []string
 	n       int
 }

@@ -245,6 +245,26 @@ func TestRecall_RespectsTokenBudget(t *testing.T) {
 	}
 }
 
+// TestRecall_BlockTellsHowToFetchFullOriginal 召回块结尾必须把「片段不够完整怎么办」指向
+// recall_context + seq，而不是「用相同参数重新调用该工具」。
+//
+// 片段是窗口化的（SnippetChars 量级），模型看到一半往往会想重跑原命令；
+// 而召回的入口本来就带 seq（块里每条都标了「第 N 次工具调用」），精确取回原文即可。
+func TestRecall_BlockTellsHowToFetchFullOriginal(t *testing.T) {
+	doc := ArchiveDoc{Seq: 7, ToolName: "run_terminal_cmd", Content: "redis 连接被拒绝 端口 6391 的排查日志若干", Size: 30000}
+	hits := Recall(IndexArchive([]ArchiveDoc{doc}), "redis 连接被拒绝 6391", "", RecallOption{MaxItems: 3})
+	block, _ := BuildRecallBlock(hits)
+	for _, want := range []string{"recall_context", "seq=", "第 7 次工具调用"} {
+		if !strings.Contains(block, want) {
+			t.Fatalf("召回块缺少 %q（模型据此才能精确取回原文），块=\n%s", want, block)
+		}
+	}
+	// 退路必须带前提：recall_context 未注册（被 worker 的工具白名单挡掉）时才重放。
+	if i := strings.Index(block, "重新调用"); i >= 0 && !strings.Contains(block[:i], "recall_context") {
+		t.Fatalf("「重新调用」必须写成 recall_context 不可用时的退路，块=\n%s", block)
+	}
+}
+
 // ------------------------------------------------------------ 锚点层
 
 // TestAnchor_ConstraintKeptVerbatim 约束必须**带着否定词**原样保留：

@@ -96,6 +96,96 @@ func TestConversationDao_TraceColumnRoundTrip(t *testing.T) {
 	}
 }
 
+// TestConversationDao_FilesColumnRoundTrip 覆盖 messages.files_json（v7）的
+// 「新增→查询→更新→再查询」全链路。项目红线：加列必须 SELECT / INSERT / UPDATE / 扫描四处联动，
+// 少一处不会编译报错，只会让芯片永远不出现（或刷新后消失）。
+func TestConversationDao_FilesColumnRoundTrip(t *testing.T) {
+	ds := newConvTestStore(t)
+	conv := NewConversationDao(ds)
+	const sid = "s-test"
+
+	conv.AppendMessage(&services.MessageRow{SessionID: sid, Role: "user", Content: "改一下"})
+	// 入库时空 Files 必须落成 '[]'，不能是空串——列声明是 NOT NULL DEFAULT '[]'。
+	conv.AppendMessage(&services.MessageRow{SessionID: sid, Role: "assistant", Content: "好了"})
+
+	rows, err := conv.ListHistory(sid, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asst *services.MessageRow
+	for _, r := range rows {
+		if r.Role == "assistant" {
+			asst = r
+		}
+	}
+	if asst == nil {
+		t.Fatal("应查到 assistant 消息")
+	}
+	if asst.Files != "[]" {
+		t.Fatalf("空改动应落成 '[]'，实际=%q", asst.Files)
+	}
+	// '[]' 不是「一个文件都没改」的证据，对外一律不输出 files 字段。
+	if o := asst.ToJSON(); o.Has("files") {
+		t.Fatalf("空清单不应输出 files 字段：%v", o)
+	}
+
+	const files = `[{"path":"a.go","additions":3,"deletions":1,"kind":"modified"}]`
+	if !conv.UpdateLastAssistantFiles(sid, files) {
+		t.Fatal("UpdateLastAssistantFiles 应返回 true（找到 assistant 消息）")
+	}
+	rows2, err := conv.ListHistory(sid, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *services.MessageRow
+	for _, r := range rows2 {
+		if r.Role == "assistant" {
+			got = r
+		}
+	}
+	if got == nil {
+		t.Fatal("再查询应仍查到 assistant 消息")
+	}
+	if got.Files != files {
+		t.Fatalf("files_json 未回读，期望 %q 实际 %q", files, got.Files)
+	}
+	if fl := got.FilesJSON(); len(fl) != 1 {
+		t.Fatalf("FilesJSON 应解析出 1 条，实际=%d", len(fl))
+	}
+	if o := got.ToJSON(); !o.Has("files") {
+		t.Fatalf("非空清单必须随消息输出 files 字段：%v", o)
+	}
+	// 无 assistant 消息的会话 → 静默跳过（与 trace 同一条路径）。
+	if conv.UpdateLastAssistantFiles("no-such-session", files) {
+		t.Fatal("无 assistant 消息时应返回 false")
+	}
+	// 空值不写：调用方给空串表示「本轮没拍出东西」，不该把已有的清单擦成 '[]'。
+	if conv.UpdateLastAssistantFiles(sid, "") {
+		t.Fatal("空值应直接返回 false，不动已有清单")
+	}
+	if r := reloadAssistant(t, conv, sid); r.Files != files {
+		t.Fatalf("空值调用把清单擦掉了：%q", r.Files)
+	}
+}
+
+func reloadAssistant(t *testing.T, conv *ConversationDao, sid string) *services.MessageRow {
+	t.Helper()
+	rows, err := conv.ListHistory(sid, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last *services.MessageRow
+	for _, r := range rows {
+		if r.Role == "assistant" {
+			last = r
+		}
+	}
+	if last == nil {
+		t.Fatal("应查到 assistant 消息")
+	}
+	return last
+}
+
 // TestConversationDao_TraceRowsRoundTrip 覆盖 chat_events 执行轨迹行（name/guid/parent_id/status）
 // 的「新增→查询→更新→再查询」全链路，并验证轨迹行不会混进聊天记录消费方。
 func TestConversationDao_TraceRowsRoundTrip(t *testing.T) {

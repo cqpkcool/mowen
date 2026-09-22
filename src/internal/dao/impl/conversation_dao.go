@@ -14,7 +14,7 @@ import (
 // convLog 包级日志（避免各处重复 LogOf）。
 var convLog = common.LogOf("SqliteConversationDao")
 
-const messageCols = "id,session_id,task_id,role,source,source_name,content,images_json,attachments_json,tool_calls,tool_call_id,name,reasoning,trace_json,tokens,in_context,seq,created_at"
+const messageCols = "id,session_id,task_id,role,source,source_name,content,images_json,attachments_json,tool_calls,tool_call_id,name,reasoning,trace_json,files_json,tokens,in_context,seq,created_at"
 
 // chatLogCols chat_events 列列表（含执行轨迹行字段 name/guid/parent_id/status/round）。
 const chatLogCols = "id,session_id,task_id,role,content,rendered,seq,created_at,name,guid,parent_id,status,reasoning,round"
@@ -104,9 +104,9 @@ func (d *ConversationDao) AppendMessage(m *services.MessageRow) {
 			}
 		}
 		_, e := db.Exec(
-			"INSERT INTO messages("+messageCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO messages("+messageCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 			m.ID, m.SessionID, orEmpty(m.TaskID), m.Role, src, name, m.Content, orEmpty(m.Images), orEmpty(m.Attachments), orEmpty(m.ToolCalls),
-			orEmpty(m.ToolCallID), orEmpty(m.Name), orEmpty(m.Reasoning), orEmpty(m.Trace), m.Tokens,
+			orEmpty(m.ToolCallID), orEmpty(m.Name), orEmpty(m.Reasoning), orEmpty(m.Trace), orEmptyDefault(m.Files, "[]"), m.Tokens,
 			boolToInt(m.InContext), m.Seq, m.CreatedAt)
 		return e
 	})
@@ -981,7 +981,18 @@ func (d *ConversationDao) UpdateLastAssistantContent(sessionID, content string) 
 // UpdateLastAssistantTrace 把本轮 agent loop 执行轨迹（JSON）挂到某会话最后一条 assistant 消息上，
 // 供刷新/切会话后前端回看（前端以折叠轨迹渲染，与运行期实时轨迹同构）。静默跳过无 assistant 消息的会话。
 func (d *ConversationDao) UpdateLastAssistantTrace(sessionID, traceJSON string) bool {
-	if sessionID == "" || traceJSON == "" {
+	return d.setLastAssistantColumn(sessionID, "trace_json", traceJSON)
+}
+
+// UpdateLastAssistantFiles 把本轮工作区改动清单（filesnap 的 JSON 数组）挂到最后一条 assistant 消息。
+func (d *ConversationDao) UpdateLastAssistantFiles(sessionID, filesJSON string) bool {
+	return d.setLastAssistantColumn(sessionID, "files_json", filesJSON)
+}
+
+// setLastAssistantColumn 给会话最后一条 assistant 消息写一列。列名只接受本文件内的常量，
+// 不来自调用方或用户输入（拼进 SQL 的东西不能有第三种来源）。
+func (d *ConversationDao) setLastAssistantColumn(sessionID, column, value string) bool {
+	if sessionID == "" || value == "" {
 		return false
 	}
 	var updated bool
@@ -994,7 +1005,7 @@ func (d *ConversationDao) UpdateLastAssistantTrace(sessionID, traceJSON string) 
 		if err := row.Scan(&id); err != nil {
 			return nil // 无 assistant 消息，静默跳过
 		}
-		res, err := db.Exec("UPDATE messages SET trace_json=? WHERE id=?", traceJSON, id)
+		res, err := db.Exec("UPDATE messages SET "+column+"=? WHERE id=?", value, id)
 		if err != nil {
 			return err
 		}

@@ -24,6 +24,10 @@ type MessageRow struct {
 	// Trace 本轮 agent loop 执行轨迹（节点运行序列 + 条件分支命中），JSON 字符串。
 	// 仅挂在「最终答复」所在的 assistant 消息上，供刷新/切会话后回看（前端以折叠轨迹渲染）。
 	Trace string `json:"trace"`
+	// Files 本轮对该 worker 工作区的**净**改动清单（filesnap.Change 数组的 JSON 字符串）。
+	// 与 Trace 一样只挂在最终答复所在的 assistant 消息上。空 / '[]' 都不显示芯片：
+	// 「本机没 git 没拍快照」与「拍了但一个文件也没动」对用户是同一种可见行为，不编造区别。
+	Files string `json:"files"`
 	// ── 执行轨迹行专用字段（chat_events 的 trace_node / trace_output / trace_edge 行使用）──
 	// Guid 本次节点执行的唯一标识（runId:nodeId:step）；输出子行以 parent_id 指向它。
 	Guid string `json:"guid"`
@@ -95,6 +99,14 @@ func (m *MessageRow) ToolCallsJSON() jsonx.Array {
 	return jsonx.NewArray()
 }
 
+// FilesJSON 解析本轮工作区净改动清单（解析失败返回空数组）。
+func (m *MessageRow) FilesJSON() jsonx.Array {
+	if a := jsonx.ParseArray(m.Files); a != nil {
+		return a
+	}
+	return jsonx.NewArray()
+}
+
 // ToJSON 对外 JSON。
 func (m *MessageRow) ToJSON() jsonx.Object {
 	o := jsonx.NewObject()
@@ -134,6 +146,11 @@ func (m *MessageRow) ToJSON() jsonx.Object {
 	}
 	if m.Trace != "" {
 		o.Put("trace", m.Trace)
+	}
+	// files：本轮净改动清单。空数组不输出，前端因此「无字段 = 不显示芯片」，
+	// 而不是渲染一个写着「0 个文件」的芯片。
+	if fl := m.FilesJSON(); len(fl) > 0 {
+		o.Put("files", fl)
 	}
 	// 执行轨迹行字段：仅轨迹行（trace_*）会带值，普通聊天消息不受影响。
 	if m.Guid != "" {
@@ -407,6 +424,8 @@ type IConversationDao interface {
 	UpdateLastAssistantContent(sessionID, content string) bool
 	// UpdateLastAssistantTrace 把本轮 agent loop 执行轨迹（JSON）挂到某会话最后一条 assistant 消息上。
 	UpdateLastAssistantTrace(sessionID, traceJSON string) bool
+	// UpdateLastAssistantFiles 把本轮工作区净改动清单（filesnap JSON 数组）挂到最后一条 assistant 消息。
+	UpdateLastAssistantFiles(sessionID, filesJSON string) bool
 
 	// ── 执行轨迹行（chat_events 的 trace_node / trace_output / trace_edge）──
 	//

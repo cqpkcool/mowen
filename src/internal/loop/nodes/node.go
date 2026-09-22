@@ -31,6 +31,7 @@ func NewFactory() *Factory {
 	f.register(&IntentExecutor{})
 	f.register(&PlanExecutor{})
 	f.register(&SummarizeExecutor{})
+	f.register(&CompactExecutor{})
 	f.register(&ReplExecutor{})
 	f.register(&E2EExecutor{})
 	f.register(&EndExecutor{})

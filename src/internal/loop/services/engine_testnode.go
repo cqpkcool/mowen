@@ -97,6 +97,25 @@ func (t *tracingSession) ToolStep(calls []model.ToolCall) (bool, string, error) 
 func (t *tracingSession) SessionID() string { return t.inner.SessionID() }
 func (t *tracingSession) Close()            { t.inner.Close() }
 
+// CompactContext 把「就地压缩上下文」原样转发给被包装的真会话。
+//
+// 不转发会怎样：默认画布的回喂口出厂就挂着「上下文压缩」节点，而压缩节点靠能力探测拿这个入口；
+// 探针包装层一旦不实现，节点在**试跑**里必然报「当前会话不支持上下文压缩」，而 TestNode 遇到出错
+// 节点就中断推进——于是画布上位于压缩节点下游的每个节点都再也试跑不了。真实运行不走本包装层，
+// 所以这个失效只在「测试此节点」上出现，正式跑一次都碰不到。
+//
+// 真会话不支持时返回 nil（不是伪造一份报告），由执行器如实报「不支持」。
+func (t *tracingSession) CompactContext(mode string, overrides jsonx.Object) *agentsvc.CompactReport {
+	if c, ok := t.inner.(agentsvc.ContextCompactor); ok {
+		return c.CompactContext(mode, overrides)
+	}
+	return nil
+}
+
+// 编译期确保探针包装层始终满足压缩节点的能力探测接口（签名漂移会在这里直接编译失败，
+// 而不是等到某个下游节点的试跑静默变红）。
+var _ agentsvc.ContextCompactor = (*tracingSession)(nil)
+
 // ----------------------------------------------------------- 结果类型
 
 // NodeIOTrace 单节点的 I/O 追踪（提交给下游的数据 / 从下游返回的数据 / 流入下个节点的数据）。
@@ -483,6 +502,14 @@ func (e *Engine) buildNodeTrace(node *loopdao.LoopNode, nr *loopdao.LoopNodeRun,
 		}
 		if nr.ResponseJSON != "" {
 			returned.Put("state", jsonx.ParseObject(nr.ResponseJSON))
+		}
+		flowing.Put("output", lastOutput)
+
+	case loopdao.LoopNodeCompact:
+		// 压缩节点不向下游产出内容：它的产出是「会话历史变小了」+ 一份水位报告（落在 ResponseJSON）。
+		submitted.Put("note", "压缩节点改写会话历史本身，不向下游传新内容")
+		if nr.ResponseJSON != "" {
+			returned = jsonx.ParseObject(nr.ResponseJSON)
 		}
 		flowing.Put("output", lastOutput)
 

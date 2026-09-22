@@ -171,6 +171,7 @@ func mapMessage(rows *sql.Rows) (*services.MessageRow, error) {
 	msg.Name = str(m, "name")
 	msg.Reasoning = str(m, "reasoning")
 	msg.Trace = str(m, "trace_json")
+	msg.Files = str(m, "files_json")
 	msg.Tokens = intv(m, "tokens")
 	msg.InContext = boolv(m, "in_context")
 	msg.Seq = intv(m, "seq")

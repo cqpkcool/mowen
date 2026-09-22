@@ -27,6 +27,8 @@
 
   // 画布尺寸常量（与反思图一致）。
   var RF_CV_W = 224, RF_CV_H = 88, RF_CV_PORT_Y = 44, RF_CV_MIN = 0.2, RF_CV_MAX = 2.0, RF_CV_GRID = 20;
+  // 压线判定：沿每条连线采样多少个点、卡片四边各内缩多少像素（内缩是为了不让「擦到边角」也告警）。
+  var RF_CV_EDGE_SAMPLES = 24, RF_CV_ONEDGE_INSET = 8;
 
   // ---------- 小工具 ----------
   function alWid() { return (typeof S !== 'undefined' && S && S.worker) ? S.worker.id : _alWorkerId; }
@@ -42,7 +44,7 @@
     return t === 'start' ? '开始' : t === 'model' ? '模型' : t === 'tools' ? '工具' :
       t === 'judge' ? '判定' : t === 'branch' ? '分支' : t === 'validate' ? '闸门' :
       t === 'intent' ? '意图' :
-      t === 'plan' ? '规划' : t === 'summarize' ? '观察摘要' : t === 'repl' ? '代码执行' :
+      t === 'plan' ? '规划' : t === 'summarize' ? '观察摘要' : t === 'compact' ? '上下文压缩' : t === 'repl' ? '代码执行' :
       t === 'e2e' ? 'E2E测试' : t === 'end' ? '结束' : t;
   }
   // 各节点类型的详细功能描述（渲染进节点编辑弹窗，帮助用户理解每个节点在 loop 中的职责）。
@@ -52,6 +54,7 @@
     tools: '工具节点。执行模型上一步请求的工具调用，复用 worker 的 agent loop 配置，把执行结果回传给模型节点继续推理，从而形成 model→tools→model 的回环，直到模型不再请求工具。',
     plan: '规划节点（Plan-and-Execute 架构的队列驱动器）。每次被走到时做三件事：① 结账——把上游产出记为「上一步」的结果并推进游标；② 取步——按 mode 决定是否调一次 LLM 产出/修订步骤清单；③ 投递——把「现在该做第几步 + 完整清单」交给下游模型。进度是引擎里的事实（步骤队列 + 游标），不靠模型自己数；下游分支用「步骤(steps)」规则按「还有没有待办」选边。',
     summarize: '观察摘要节点。把上游那份又长又杂的产出（工具大段返回、讨论历史）压成短结论再交给下游模型，防止单次返回撑爆上下文窗口。mode=once 只压本份产出；mode=rolling 把本份产出并入整轮累计摘要（跨轮回环越滚越精炼）。产出本来就不长时零成本透传，不浪费一次调用。',
+    compact: '上下文压缩节点。压的是「会话历史」本身而不是节点之间传的那份输出：把已有对话折叠成摘要，让下游模型节点带着更短的上下文继续跑，长任务不会再逐轮膨胀到网关报错。mode=auto 与模型节点每轮前的自动护栏同一判据（超阈值或到间隔才压）；mode=force 无条件压一次；mode=detect 只报当前水位、判据成立也不动手，等于在画布上装个仪表盘。参数留空即继承 worker 全局配置。与观察摘要的分工：summarize 压「一份产出」，compact 压「整段对话」。',
     repl: '代码执行节点（CodeAct 架构）。把上游模型写出的代码投进「同一个常驻内核进程」执行（Node.js / Python，只认 ```js 与 ```python 围栏，HTML/SQL/JSON 等一律按跳过处理），stdout、返回值、异常栈作为观察回喂下游模型；跨轮存活，中间变量与已加载数据留在进程里，只有摘要进上下文。本节点自身不调模型（0 次调用），并把执行成败登记为判定结果，供分支按「judge / 失败次数(count)」回环修复。注意：内核不是安全边界，只用于可信代码。',
     judge: '判定节点。对上一步产出做质量评判，产出 pass/fail、分数 score 与问题清单 issues；本身不调用主模型、只做评估。其结论供 branch 节点按 judge 结果路由（如通过→end，不通过→model 回环）。',
     branch: '分支节点。自身不执行计算，仅按 branch_cond_json 的规则选择一条出边：支持 judge(pass/fail/skip)、score(分数线)、output(包含某串)、intent(意图标签)、toolcalls(有无工具调用)、steps(计划队列还有没有待办)、count(执行/失败/连过/讨论轮次阈值)、always；按出边顺序取首个命中，否则走 default 或首条边。',
@@ -92,6 +95,13 @@
       inject: '回灌上游数据：读取 lastOutput 作为待压缩文本；rolling 模式额外读 DialogState.Digest（本轮已有摘要）做合并重写。',
       produce: '产出：摘要文本替换内容通道（SetLastOutput）并 Inject 给下游模型——原文不再往下传；rolling 模式把新摘要写回 DialogState.Digest 供下一轮回环。摘要失败时回退为「硬截断的原文」，不把整轮判死。',
       request: '组织请求：新建 eval LoopSession（sum-{runId}-{nodeId}，非流式），注入本节点角色/模型覆写，ModelStep(summarizePrompt) 发一次调用；prompt 带长度上限与摘要口径 focus，要求保留事实、数字、路径与失败原因。'
+    },
+    compact: {
+      func: 'CompactExecutor.Execute(ctx)：把本节点 workConfig 里的 mode 与压缩参数交给 LS.CompactContext(mode, overrides)，跑一次「检测 +（可能）压缩」，报告落进 NodeRun.ResponseJSON。',
+      code: 'src/internal/loop/nodes/compact.go → CompactExecutor.Execute / compactOverrides；判据与执行 src/internal/agent/impl/context_compact.go → detectCompact / compactPass；会话入口 src/internal/agent/impl/loop_session.go → CompactContext',
+      inject: '回灌上游数据：不读 lastOutput（内容通道与它无关）。它读的是会话内存里的消息历史——即下游模型节点下一次调用真正会带上的那批消息，水位按估算 token 计（含推理链）。',
+      produce: '产出：压缩成功时整段替换会话历史（只改内存，不动已落库行），并写 NodeRun.Output（一行水位）与 ResponseJSON.report；不改 lastOutput，上游那份输出继续原样往下传，结束节点不会把交付物换成压缩说明。detect 模式零副作用：连「上次压缩轮次」这类记账都不写，自动压缩的节奏与没挂这个节点时一模一样。',
+      request: '组织请求：压缩本身要走一次摘要（fullreplace 口径下把中段历史交给 Summarize 生成 [历史摘要]），真实次数由报告 summaryCallCount 带回并计入本节点调用数——没压 0 次，压了 1~2 次（P0-3 摘要验收失败重试一次）。轨迹里的「调LLM」标记据此判定。'
     },
     repl: {
       func: 'ReplExecutor.Execute(ctx)：从上游产出里取代码块 → 常驻内核执行 → 观察回喂。本节点不调模型（0 次调用）。',
@@ -207,8 +217,8 @@
       '<pre class="al-test-pre">' + esc(alPrettyJSON(res.flowing)) + '</pre></div>';
     return html;
   }
-  // 调色板节点顺序（多出 judge/branch/validate/intent/plan/summarize/repl）。
-  var AL_PALETTE = ['start', 'model', 'tools', 'plan', 'summarize', 'repl', 'judge', 'branch', 'intent', 'validate', 'e2e', 'end'];
+  // 调色板节点顺序（多出 judge/branch/validate/intent/plan/summarize/compact/repl）。
+  var AL_PALETTE = ['start', 'model', 'tools', 'plan', 'summarize', 'compact', 'repl', 'judge', 'branch', 'intent', 'validate', 'e2e', 'end'];
 
   // E2E 测试节点默认启用的工具白名单（与后端 loop/dao/templates.go E2EDefaultToolNames 保持一致）。
   // 不在名单中的内置工具默认对 E2E 节点不可见；技能 / MCP 默认继承 worker 勾选，节点级可再调整。
@@ -221,12 +231,12 @@
   // 工具分组中文映射（与 app.js 的 GROUP_LABELS 保持一致）。
   var TOOL_GROUP_LABELS = {
     core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划',
-    worker: '管理', team: '团队', browser: '浏览器', studio: '工作室',
+    worker: '管理', browser: '浏览器', studio: '工作室',
     skill: '技能', mcp: 'MCP'
   };
   function alToolGroupLabel(g) { return TOOL_GROUP_LABELS[g] || g || '未分组'; }
   // 工具分组展示顺序（常用在前，动态扩展如 skill/mcp 紧随其后）。
-  var TOOL_GROUP_ORDER = ['core', 'file', 'search', 'shell', 'plan', 'browser', 'worker', 'skill', 'mcp', 'studio', 'team', ''];
+  var TOOL_GROUP_ORDER = ['core', 'file', 'search', 'shell', 'plan', 'browser', 'worker', 'skill', 'mcp', 'studio', ''];
   function alToolGroupOrder(g) { var idx = TOOL_GROUP_ORDER.indexOf(g || ''); return idx === -1 ? 100 : idx; }
   function alTrimToolDesc(s) {
     if (!s) return '';
@@ -294,7 +304,6 @@
   // ---------- 画布弹窗 ----------
   function alRenderCanvasModal() {
     var loop = _alLoop;
-    var running = loop.status === 'running';
     var m = alMakeModal('Worker Agent Loop 画布' + (loop.workerName ? '：' + loop.workerName : ''), '', '');
     m.overlay.classList.add('rf-canvas-modal');
 
@@ -305,6 +314,8 @@
       g: loop, scale: 1, tx: 20, ty: 20, mode: 'pan',
       selNodes: {}, selEdges: {}, drag: null, pan: null, edge: null, marquee: null
     };
+    // 本轮压线判定结果：节点 id → 被压住的连线名（侧栏「选中」区读它，渲染处也读它）。
+    var _cvOnEdge = {};
 
     // 调色板图标（PowerDesigner 风格：形状即语义）。
     function palItem(type, svg) {
@@ -326,6 +337,8 @@
     var icoCompress = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h5M4 6V11M20 6h-5M20 6V11M12 2v4M9.5 4.5 12 2l2.5 2.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 16h12M8 20h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
     // 代码执行：终端提示符 + 光标块（CodeAct 常驻内核）。
     var icoTerminal = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 10l3 2.4L7 15M12.5 15.5h4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    // 上下文压缩：整段对话经漏斗收窄（压的是历史，不是那份产出）。
+    var icoFunnel = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18l-7 8.4V21l-4-2.4v-6.2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
 
     // 画布节点形状（PowerDesigner 风格，viewBox 0 0 220 90，与节点包围盒一致）。
     // 端点（端口）统一在 y=45 的左右极值，连线计算 nodeIn/nodeOut 无需改动。
@@ -350,6 +363,14 @@
       if (m === 'queue') return '只取下一步(0调用)';
       if (m === 'replan') return '每轮重规划';
       return '自动(先规划后取步)';
+    }
+
+    // 上下文压缩节点 mode 的中文说明（与后端 nodes/compact.go compactWorkConfig.Mode 取值一致）。
+    function alCompactModeLabel(mode) {
+      var m = (mode || '').trim();
+      if (m === 'force') return '强制压一次';
+      if (m === 'detect') return '只检测不动手';
+      return '自动（到点才压）';
     }
 
     // 意图分流节点的候选标签（= branch_cond_json.rules 里 type=="intent" 的 is 值，去重）。
@@ -396,10 +417,11 @@
       + '<button class="btn tiny ghost" data-cv="auto-layout" title="自动布局（拓扑分层）">自动布局</button>'
       + '<button class="btn tiny ghost" data-cv="validate" title="校验画布结构是否可运行">校验</button>'
       // 操作按钮：按用户要求放到「重置视图」后面；运行在最后。
-      + (running ? '' : '<button class="btn tiny danger ghost" data-cv="del">删除选中</button>'
-        + '<button class="btn tiny ghost" data-cv="undo" title="撤销（Ctrl+Z）">撤销</button>'
-        + '<button class="btn tiny ghost" data-cv="redo" title="重做（Ctrl+Y）">重做</button>'
-        + '<button class="btn tiny ghost" data-cv="load-default" title="加载默认画布模板">加载默认画布</button>')
+      // 运行中要隐藏的那几个用 data-lockhide 标记，由 applyRunLock 切换（不能在此处求值一次）。
+      + '<button class="btn tiny danger ghost" data-lockhide data-cv="del">删除选中</button>'
+      + '<button class="btn tiny ghost" data-lockhide data-cv="undo" title="撤销（Ctrl+Z）">撤销</button>'
+      + '<button class="btn tiny ghost" data-lockhide data-cv="redo" title="重做（Ctrl+Y）">重做</button>'
+      + '<button class="btn tiny ghost" data-lockhide data-cv="load-default" title="加载默认画布模板">加载默认画布</button>'
       + '<button class="btn tiny ' + (cv.g.mode === 'closed' ? 'ghost' : 'primary') + '" data-cv="run">运行</button>'
       // 运行态指示（异步运行期间显示 + 停止按钮）。
       + '<span class="rf-run-status" data-cv="run-status" style="display:none">'
@@ -410,11 +432,11 @@
       + '<button class="btn tiny ' + (cv.mode === 'select' ? 'primary' : 'ghost') + '" data-cv="mode-select">框选</button>'
       + '<button class="btn tiny ghost rf-side-toggle" data-cv="side-toggle" title="显示/隐藏信息栏" aria-label="显示/隐藏信息栏">' + sideToggleIco + '</button>'
       + '</div>'
-      + (running ? '<div class="rf-cv-readonly">⚠ 运行中：只读，结构不可编辑（可平移 / 缩放 / 查看）</div>' : '')
+      + '<div class="rf-cv-readonly" data-cv="readonly">⚠ 运行中：只读，结构不可编辑（可平移 / 缩放 / 查看）</div>'
       + '<div class="rf-cv-body" data-cv="pane-canvas">'
       + '  <div class="rf-cv-palette">'
       + palItem('start', icoCapsule) + palItem('model', icoRRect) + palItem('tools', icoRect)
-      + palItem('plan', icoChecklist) + palItem('summarize', icoCompress) + palItem('repl', icoTerminal)
+      + palItem('plan', icoChecklist) + palItem('summarize', icoCompress) + palItem('compact', icoFunnel) + palItem('repl', icoTerminal)
       + palItem('judge', icoHex) + palItem('branch', icoDiamond) + palItem('intent', icoRouter) + palItem('validate', icoParallelogram)
       + palItem('e2e', icoBrowser) + palItem('end', icoEllipse)
       + '  </div>'
@@ -436,11 +458,22 @@
     var marqueeEl = m.body.querySelector('[data-cv="marquee"]');
     var side = m.body.querySelector('[data-cv="side"]');
 
+    // 运行态必须实时读，不能在渲染时求值一次：run 由聊天在后台起停，弹窗可能开着不动，
+    // 快照会让「只读锁」永远停在开窗那一刻（停完仍锁 / 跑着却能改结构）。
+    function isRunning() { return !!(cv.g && cv.g.status === 'running'); }
+    function applyRunLock() {
+      var r = isRunning();
+      m.body.querySelectorAll('[data-lockhide]').forEach(function (el) { el.style.display = r ? 'none' : ''; });
+      var ro = m.body.querySelector('[data-cv="readonly"]');
+      if (ro) ro.style.display = r ? '' : 'none';
+    }
+    applyRunLock();
+
     function findNodeIn(nid) { var ns = cv.g.nodes || []; for (var i = 0; i < ns.length; i++) if (ns[i].id === nid) return ns[i]; return null; }
     function nodeNameIn(nid) { var n = findNodeIn(nid); if (!n) return nid; return alNodeLabel(n.type) + (n.taskDesc ? '·' + n.taskDesc : ''); }
     function nodeOut(n) { return { x: n.posX + RF_CV_W, y: n.posY + RF_CV_PORT_Y }; }
     function nodeIn(n) { return { x: n.posX, y: n.posY + RF_CV_PORT_Y }; }
-    function edgePath(x1, y1, x2, y2, bow) {
+    function edgeCtrl(x1, y1, x2, y2, bow) {
       var dx = Math.max(40, Math.abs(x2 - x1) / 2);
       bow = bow || 0;
       var nx = 0, ny = 0;
@@ -450,7 +483,58 @@
         var bl = Math.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1)) || 1;
         nx = -(y2 - y1) / bl * bow; ny = (x2 - x1) / bl * bow;
       }
-      return 'M' + x1 + ',' + y1 + ' C' + (x1 + dx + nx) + ',' + (y1 + ny) + ' ' + (x2 - dx + nx) + ',' + (y2 + ny) + ' ' + x2 + ',' + y2;
+      return { c1x: x1 + dx + nx, c1y: y1 + ny, c2x: x2 - dx + nx, c2y: y2 + ny };
+    }
+    function edgePath(x1, y1, x2, y2, bow) {
+      var c = edgeCtrl(x1, y1, x2, y2, bow);
+      return 'M' + x1 + ',' + y1 + ' C' + c.c1x + ',' + c.c1y + ' ' + c.c2x + ',' + c.c2y + ' ' + x2 + ',' + y2;
+    }
+    // 沿同一条三次贝塞尔等距采样。与绘制共用 edgeCtrl —— 否则「判压线」用的是另一套线形，
+    // 曲率大的边上会出现告警与实际穿模不一致。
+    function edgeSamples(x1, y1, x2, y2, bow, n) {
+      var c = edgeCtrl(x1, y1, x2, y2, bow), pts = [];
+      for (var i = 0; i <= n; i++) {
+        var t = i / n, u = 1 - t;
+        var w0 = u * u * u, w1 = 3 * u * u * t, w2 = 3 * u * t * t, w3 = t * t * t;
+        pts.push(w0 * x1 + w1 * c.c1x + w2 * c.c2x + w3 * x2,
+                 w0 * y1 + w1 * c.c1y + w2 * c.c2y + w3 * y2);
+      }
+      return pts;
+    }
+    // 卡片压在「与它无关」的连线上时，那条线正好从卡片的左/右端口之间穿过去
+    //（连线画在节点上方：.rf-cv-edges z-index 5 > .rf-cnode z-index 3），于是看起来像这个节点
+    // 被串进了那条流程 —— 不是遮挡问题，是**连线关系被读错**。描边点出来，侧栏再点名是哪条边。
+    function markEdgeOverlaps(geo) {
+      var hits = {};
+      (cv.g.nodes || []).forEach(function (n) {
+        var x0 = n.posX + RF_CV_ONEDGE_INSET, y0 = n.posY + RF_CV_ONEDGE_INSET;
+        var x1 = n.posX + RF_CV_W - RF_CV_ONEDGE_INSET, y1 = n.posY + RF_CV_H - RF_CV_ONEDGE_INSET;
+        var names = [];
+        for (var i = 0; i < geo.length; i++) {
+          var g = geo[i];
+          if (g.from === n.id || g.to === n.id) continue; // 边自己的两端永远不算压线
+          for (var k = 0; k < g.pts.length; k += 2) {
+            if (g.pts[k] > x0 && g.pts[k] < x1 && g.pts[k + 1] > y0 && g.pts[k + 1] < y1) {
+              names.push(g.label); break;
+            }
+          }
+        }
+        var el = world.querySelector('.rf-cnode[data-nid="' + n.id + '"]');
+        if (el) {
+          if (names.length) {
+            el.classList.add('rf-onedge');
+            el.setAttribute('data-onedge', names.join(' / '));
+            el.setAttribute('title', '此节点压在连线「' + names.join(' / ') + '」上：线在节点之上，不代表相连');
+          } else {
+            el.classList.remove('rf-onedge');
+            el.removeAttribute('data-onedge');
+            el.removeAttribute('title');
+          }
+        }
+        if (names.length) hits[n.id] = names;
+      });
+      _cvOnEdge = hits;
+      return hits;
     }
     function snap(v) { return Math.round(v / RF_CV_GRID) * RF_CV_GRID; }
 
@@ -468,6 +552,7 @@
       // visible SVG（z-index:5）在节点上方，负责可见连线/箭头/标签。
       while (svgHit.firstChild) svgHit.removeChild(svgHit.firstChild);
       while (svg.firstChild) svg.removeChild(svg.firstChild);
+      var geo = [];
       // 双向边预检：同一对节点同时存在 A→B 与 B→A（如执行工具↔汇总输出回环）时，
       // 两条线用同值 bow 错开成透镜形，避免完全重叠与箭头互撞。
       var pairDirs = {};
@@ -488,6 +573,8 @@
         // 终点退让：线条停在节点边缘前 18px，留出一段开放空间画显式箭头。
         var ex = p2.x - ux * 18, ey = p2.y - uy * 18;
         var d = edgePath(p1.x, p1.y, ex, ey, bow);
+        geo.push({ from: e.fromNode, to: e.toNode, label: nodeNameIn(e.fromNode) + '→' + nodeNameIn(e.toNode),
+                   pts: edgeSamples(p1.x, p1.y, ex, ey, bow, RF_CV_EDGE_SAMPLES) });
         var grpCls = 'rf-cv-edge-group' + (cv.selEdges[e.id] ? ' rf-sel' : '');
         if (a.type === 'branch' || a.type === 'intent') grpCls += ' rf-branch';
 
@@ -554,6 +641,8 @@
           }
         }
       });
+      // 每次重画连线都重算一遍压线（拖拽过程中也走这里 ⇒ 描边跟着卡片实时亮/灭）。
+      markEdgeOverlaps(geo);
     }
     function renderNodes() {
       Array.prototype.slice.call(world.querySelectorAll('.rf-cnode')).forEach(function (el) { el.parentNode.removeChild(el); });
@@ -578,6 +667,11 @@
           var sc = alSafeObj(n.workConfig);
           extra = '<div class="rf-cbranch rf-csummarize">' + (sc.mode === 'rolling' ? '滚动摘要' : '单次压缩') +
             ' · ≤' + (sc.maxChars > 0 ? sc.maxChars : 800) + ' 字</div>';
+        } else if (n.type === 'compact') {
+          var cc = alSafeObj(n.workConfig);
+          var cOver = AL_COMPACT_FIELDS.filter(function (f) { return cc[f.key] !== undefined && cc[f.key] !== null && cc[f.key] !== ''; }).length;
+          extra = '<div class="rf-cbranch rf-ccompact">' + esc(alCompactModeLabel(cc.mode)) +
+            ' · ' + (cOver ? '覆写 ' + cOver + ' 项参数' : '参数全继承全局') + '</div>';
         } else if (n.type === 'repl') {
           var rc = alSafeObj(n.workConfig);
           extra = '<div class="rf-cbranch rf-crepl">' + esc(rc.kernel === 'python' ? 'Python 内核' : 'Node 内核') +
@@ -597,7 +691,8 @@
         world.appendChild(el);
       });
     }
-    function renderAll() { renderNodes(); renderEdges(); applyTransform(); updateSide(); }
+    // 每次重绘都按当前 status 复位只读锁：所有改 cv.g 的路径（刷新/撤销/存盘回包）都走这里。
+    function renderAll() { renderNodes(); renderEdges(); applyTransform(); updateSide(); applyRunLock(); }
 
     function updateSide() {
       var h = '<h4>画布</h4><div class="rf-meta">模式：' + alModeLabel(cv.g.mode) + ' · 循环上限：' + (cv.g.maxIterations || 0) + '（0=无限）</div>';
@@ -610,13 +705,18 @@
         h += '<div class="rf-node" data-nid="' + esc(id) + '">'
           + '<span class="rf-badge rf-b-' + esc(n.type) + '">' + alNodeLabel(n.type) + '</span> '
           + '<span class="rf-ndesc">' + esc(n.taskDesc || '(无任务说明)') + '</span>'
-          + (running ? '' : ' <button class="btn tiny ghost" data-cv="edit-node" data-nid="' + esc(id) + '">编辑</button>') + '</div>';
+          + (isRunning() ? '' : ' <button class="btn tiny ghost" data-cv="edit-node" data-nid="' + esc(id) + '">编辑</button>') + '</div>';
+        // 选中态才点名：卡片描边只说「有问题」，这一行说「压住了哪条线」。
+        if (_cvOnEdge[id]) {
+          h += '<div class="rf-meta rf-onedge-text">⚠ 压在连线 ' + esc(_cvOnEdge[id].join(' / '))
+            + ' 上：线画在节点之上，不代表相连</div>';
+        }
       });
       se.forEach(function (id) {
         var e = null; (cv.g.edges || []).forEach(function (x) { if (x.id === id) e = x; });
         if (!e) return;
         h += '<div class="rf-edge"><span class="rf-badge">' + esc(nodeNameIn(e.fromNode)) + ' → ' + esc(nodeNameIn(e.toNode)) + '</span>'
-          + (running ? '' : ' <button class="btn tiny danger ghost" data-cv="del-edge" data-eid="' + esc(id) + '">删除</button>') + '</div>';
+          + (isRunning() ? '' : ' <button class="btn tiny danger ghost" data-cv="del-edge" data-eid="' + esc(id) + '">删除</button>') + '</div>';
       });
       side.innerHTML = h;
       // 校验结果在 updateSide 重建 innerHTML 后重新挂回（持久显示直到下次校验）。
@@ -635,6 +735,7 @@
         case 'validate': return icoParallelogram;
         case 'plan': return icoChecklist;
         case 'summarize': return icoCompress;
+        case 'compact': return icoFunnel;
         case 'repl': return icoTerminal;
         case 'e2e': return icoBrowser;
         default: return icoRRect;
@@ -962,9 +1063,9 @@
       var t = e.target;
       var portOut = t.closest ? t.closest('.rf-cport.rf-out') : null;
       var node = t.closest ? t.closest('.rf-cnode') : null;
-      if (!running && portOut) { startEdge(portOut.getAttribute('data-nid'), e); return; }
+      if (!isRunning() && portOut) { startEdge(portOut.getAttribute('data-nid'), e); return; }
       if (node) {
-        if (running) { selectNode(node.getAttribute('data-nid'), e.ctrlKey || e.metaKey); return; }
+        if (isRunning()) { selectNode(node.getAttribute('data-nid'), e.ctrlKey || e.metaKey); return; }
         startNodeDrag(node.getAttribute('data-nid'), e); return;
       }
       // 连线命中层：点选连线（Ctrl 多选）；非编辑态下再按 Delete / 「删除选中」删除。
@@ -1080,6 +1181,9 @@
       if (cv.drag) {
         if (cv.drag.moved) {
           persistPositions(Object.keys(cv.drag.base));
+          // 侧栏「选中」区那行压线提示要跟着松手后的最终位置刷新
+          //（拖拽过程中只重画连线 + 描边，不重建侧栏，避免每帧 innerHTML 抖动）。
+          updateSide();
         }
         cv.drag = null;
       } else       if (cv.edge) {
@@ -1111,7 +1215,7 @@
     viewport.addEventListener('mousedown', onDown);
     // 双击节点：直接弹出属性编辑（等价侧栏「编辑」按钮）。
     viewport.addEventListener('dblclick', function (e) {
-      if (running) return;
+      if (isRunning()) return;
       var node = e.target.closest ? e.target.closest('.rf-cnode') : null;
       if (!node) return;
       var n = findNodeIn(node.getAttribute('data-nid'));
@@ -1120,7 +1224,7 @@
     // Delete / Backspace：删除选中节点与连线（输入控件内不劫持；弹窗关闭后自动解绑）。
     function onKeydown(e) {
       if (!document.body.contains(m.overlay)) { document.removeEventListener('keydown', onKeydown); return; }
-      if (running) return;
+      if (isRunning()) return;
       var t = e.target;
       var inField = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
       // Delete / Backspace：删除选中（输入框内不劫持）。
@@ -1169,11 +1273,11 @@
         e.dataTransfer.effectAllowed = 'copy';
       });
     });
-    viewport.addEventListener('dragover', function (e) { if (running) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; viewport.classList.add('rf-dropping'); });
+    viewport.addEventListener('dragover', function (e) { if (isRunning()) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; viewport.classList.add('rf-dropping'); });
     viewport.addEventListener('dragleave', function () { viewport.classList.remove('rf-dropping'); });
     viewport.addEventListener('drop', function (e) {
       viewport.classList.remove('rf-dropping');
-      if (running) return;
+      if (isRunning()) return;
       e.preventDefault();
       var type = e.dataTransfer.getData('text/plain');
       if (!type || AL_PALETTE.indexOf(type) < 0) return;
@@ -1216,7 +1320,11 @@
       bar += '<div class="al-tab' + active + '" data-tab="' + tab.id + '">' + esc(tab.label) + '</div>';
       panels += '<div class="al-tab-content' + active + '" data-tab-panel="' + tab.id + '">' + tab.html + '</div>';
     });
-    return '<div class="al-tabs">' + bar + '</div>' + panels + '</div>';
+    // 三个 </div> 分别关掉 al-tab-bar / al-tab-panels / al-tabs。
+    // 少关最外层那一个会让浏览器把弹窗的 .modal-foot 解析成 .modal-body 的子节点：
+    // foot 从此不参与 .modal-box 的三行 flex，而是排在整列内容尾部被 overflow:hidden 裁掉
+    // ——内容高的 Tab（压缩节点的 10 个参数框、e2e 的工具清单）上「保存」按钮直接看不见。
+    return '<div class="al-tabs">' + bar + '</div>' + panels + '</div>' + '</div>';
   }
   function alBindTabs(m) {
     m.body.querySelectorAll('.al-tab').forEach(function (t) {
@@ -1699,14 +1807,54 @@
     return o;
   }
 
-  // 节点「配置」Tab：按类型渲染各自 workConfig 的字段（与后端 nodes/{plan,summarize,repl}.go
-  // 的三个 workConfig 结构一一对应）。model 只有多角色讨论用的 speaker 与「禁用工具」开关。
+  // 节点「配置」Tab：按类型渲染各自 workConfig 的字段（与后端 nodes/{plan,summarize,compact,repl}.go
+  // 的 workConfig 结构一一对应）。model 只有多角色讨论用的 speaker 与「禁用工具」开关。
+  //
+  // AL_CONFIG_TAB_TYPES 是这份名单的唯一出处：Tab 是否可见、点保存时是否读回 workConfig 都查它。
+  // 两处各写一份 if 链时，漏掉的那个类型表现是「面板填得明明白白，保存下来什么也没有」——
+  // 静默丢配置，且不会有任何报错（契约测试按此比对 alNodeConfigTab / alReadNodeConfig 的分支集）。
+  var AL_CONFIG_TAB_TYPES = ['plan', 'summarize', 'compact', 'repl', 'model'];
   var AL_PLAN_MODE_OPTIONS = [
     { value: '', label: '自动（队列空时规划，之后只取下一步）' },
     { value: 'generate', label: 'generate（每次进入都重新规划整份清单）' },
     { value: 'queue', label: 'queue（不调模型，只取下一步）' },
     { value: 'replan', label: 'replan（每轮回环都修订剩余步骤）' }
   ];
+  // 压缩节点可覆写的参数表。key 必须与后端 nodes/compact.go 的 compactOverrideKeys 一字不差
+  // （契约测试双向核对：面板上出现后端不认的键 = 假旋钮；后端能认、面板没有 = 想调却调不了）。
+  // label/量程与 worker 面板（config/aimgmt.go「上下文与工具」一节）同源，def 取
+  // ai-default-specs.properties 的默认值——只用于把「留空时继承到什么」写在输入框占位上。
+  var AL_COMPACT_FIELDS = [
+    { key: 'contextTokenBudget', group: 'gate', kind: 'int', label: '上下文压缩触发预算', unit: 'token', def: 0, min: 0, step: 1000, ph: '0 = 按字符预算 ÷4 推导' },
+    { key: 'contextCharBudget', group: 'gate', kind: 'int', label: '上下文字符预算', unit: '字符', def: 48000, min: 2000, step: 1000 },
+    { key: 'contextCompactTriggerPercent', group: 'gate', kind: 'float', label: '压缩触发阈值（预算占比）', unit: '', def: 0.85, min: 0.1, step: 0.05 },
+    { key: 'contextCompactEvery', group: 'gate', kind: 'int', label: '长任务上下文压缩间隔', unit: '轮', def: 8, min: 0, step: 1 },
+    { key: 'contextCompactMinNewTokens', group: 'gate', kind: 'int', label: '周期压缩新增门槛', unit: 'token', def: 4000, min: 0, step: 500 },
+    { key: 'contextCompactMinCompactableTokens', group: 'gate', kind: 'int', label: '最小可压 token 下限', unit: 'token', def: 5000, min: 0, step: 500 },
+    { key: 'contextHeadProtect', group: 'craft', kind: 'int', label: '头部保护条数', unit: '条', def: 3, min: 0, step: 1 },
+    { key: 'contextTailRatio', group: 'craft', kind: 'int', label: '尾部窗口占比', unit: '%', def: 16, min: 0, step: 1 },
+    { key: 'contextToolResultMaxChars', group: 'craft', kind: 'int', label: '工具结果折叠阈值', unit: '字符', def: 4000, min: 0, step: 500 },
+    { key: 'contextCompactMaxReductionRatio', group: 'craft', kind: 'float', label: '收缩护栏比例', unit: '', def: 0.8, min: 0.1, step: 0.05 }
+  ];
+  var AL_COMPACT_MODE_OPTIONS = [
+    { value: 'auto', label: 'auto（到点才压：超阈值或到间隔）' },
+    { value: 'force', label: 'force（无条件压一次）' },
+    { value: 'detect', label: 'detect（只报水位，不动历史）' }
+  ];
+  function alCompactFieldId(key) { return 'alCp' + key.charAt(0).toUpperCase() + key.slice(1); }
+  // 一组压缩参数：横向两列排布（十来个数字框竖着堆会把弹窗撑到看不见底）。
+  function alCompactGroupHTML(cfg, group, title) {
+    var h = '<div class="al-section-title">' + esc(title) + '</div><div class="al-compact-grid">';
+    AL_COMPACT_FIELDS.forEach(function (f) {
+      if (f.group !== group) return;
+      var v = cfg[f.key];
+      var blank = v === undefined || v === null || v === '';
+      h += alNumberField(alCompactFieldId(f.key), f.label + '(' + f.key + ')',
+        blank ? undefined : v, f.min, f.step,
+        f.ph || ('留空 = 全局 ' + f.def + (f.unit ? ' ' + f.unit : '')));
+    });
+    return h + '</div>';
+  }
   function alNodeConfigTab(t, cfg) {
     cfg = cfg || {};
     if (t === 'plan') {
@@ -1725,6 +1873,17 @@
         alNumberField('alCfgMaxChars', '目标长度上限(maxChars)', cfg.maxChars > 0 ? cfg.maxChars : 800, 100, 100) +
         alTextareaField('alCfgFocus', '摘要口径(focus)', cfg.focus || '', 2) +
         '<div class="al-hint">上游产出不足 1200 字且非 rolling 时直接透传，不消耗一次模型调用。</div>';
+    }
+    if (t === 'compact') {
+      return '<div class="al-section-title">压缩方式</div>' +
+        alSelectField('alCfgCompactMode', '压缩方式(mode)', AL_COMPACT_MODE_OPTIONS, cfg.mode || 'auto') +
+        '<div class="al-hint">auto：与模型节点每轮调用前的自动护栏是同一套判据（不挂本节点，自动压缩也照旧发生），只有「超阈值」或「到间隔且确有新增」才压。<br>' +
+        'force：跳过冷却与判据、明确压一次，但仍受「最小可压 token 下限」保护——几十条消息的会话没有可压内容。<br>' +
+        'detect：只报水位（当前估算 token / 触发阈值），判据成立也不动手，且不留任何轮次记账——自动压缩的节奏和没挂本节点时一模一样。</div>' +
+        alCompactGroupHTML(cfg, 'gate', '触发条件（留空 = 继承全局）') +
+        alCompactGroupHTML(cfg, 'craft', '压缩口径与护栏（留空 = 继承全局）') +
+        '<div class="al-hint">本节点压的是「会话历史」而不是节点之间传的那份输出：上游产出仍原样流向下游，只是下游模型看到的消息变短了。想压某一份产出请用「观察摘要」节点。</div>' +
+        '<div class="al-hint">压缩模式（fullreplace / headtail）与摘要器输入预算取全局配置；本节点填的每一项都会原样回显在运行报告的 effective 里，填了不生效即是缺陷。</div>';
     }
     if (t === 'repl') {
       return '<div class="al-section-title">常驻内核</div>' +
@@ -1763,6 +1922,16 @@
       o.maxChars = num('alCfgMaxChars', 800);
       var focus = val(m, 'alCfgFocus').trim();
       if (focus) o.focus = focus; else delete o.focus;
+    } else if (t === 'compact') {
+      o.mode = val(m, 'alCfgCompactMode') || 'auto';
+      AL_COMPACT_FIELDS.forEach(function (f) {
+        var raw = val(m, alCompactFieldId(f.key)).trim();
+        // 留空必须整个键不发：发 0 会把「继承全局」变成「关掉这道护栏」（如 tokenBudget=0 = 压缩总开关关闭）。
+        if (raw === '') { delete o[f.key]; return; }
+        var n = f.kind === 'float' ? parseFloat(raw) : parseInt(raw, 10);
+        if (isNaN(n)) { delete o[f.key]; return; }
+        o[f.key] = n;
+      });
     } else if (t === 'repl') {
       o.kernel = val(m, 'alCfgKernel') || 'node';
       o.timeoutMs = num('alCfgTimeoutMs', 30000);
@@ -1878,8 +2047,8 @@
       if (t === 'model' || t === 'tools' || t === 'e2e' || t === 'intent') {
         show.role = true;
       }
-      // 「配置」Tab：plan / summarize / repl 的 workConfig，以及 model 的讨论角色与工具开关。
-      if (t === 'plan' || t === 'summarize' || t === 'repl' || t === 'model') {
+      // 「配置」Tab：见 AL_CONFIG_TAB_TYPES（名单与保存路径共用同一份，漏一项 = 面板填了不落库）。
+      if (AL_CONFIG_TAB_TYPES.indexOf(t) >= 0) {
         show.config = true;
         var cfgEl = m.body.querySelector('#alNodeCfg');
         if (cfgEl) cfgEl.innerHTML = alNodeConfigTab(t, t === type ? workCfgObj : {});
@@ -1952,7 +2121,7 @@
       }
       if (t === 'e2e') {
         payload.workConfig = alReadWorkConfig(m);
-      } else if (t === 'plan' || t === 'summarize' || t === 'repl' || t === 'model') {
+      } else if (AL_CONFIG_TAB_TYPES.indexOf(t) >= 0) {
         payload.workConfig = alReadNodeConfig(m, t, workCfgObj);
       }
       if (t === 'judge' || t === 'validate') {

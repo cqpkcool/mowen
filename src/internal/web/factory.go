@@ -16,7 +16,6 @@ import (
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	mcp "github.com/mowen/mowen-go/src/internal/mcp"
 	msvc "github.com/mowen/mowen-go/src/internal/memory/services"
-	"github.com/mowen/mowen-go/src/internal/orchestration"
 	reviewimpl "github.com/mowen/mowen-go/src/internal/review/impl"
 	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
 	revsvc "github.com/mowen/mowen-go/src/internal/reviewer/services"
@@ -85,10 +84,6 @@ type Deps struct {
 	Cycles daosvc.IReviewCycleDao
 	// Verdicts 评审裁决 DAO。
 	Verdicts daosvc.IReviewVerdictDao
-	// Teams 团队 DAO（/api/ai/teams 系列路由）。
-	Teams daosvc.ITeamDao
-	// TeamMembers 团队成员（worker）关系 DAO。
-	TeamMembers daosvc.ITeamMemberDao
 	// Reviewers 评审员本体 DAO（深抽：独立包 src/internal/reviewer，委员会面板用）。
 	Reviewers revdao.ReviewerDao
 	// ReviewerRuns 评审跑次 DAO（委员会「历史」面板用）。
@@ -149,8 +144,6 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	}
 	workerHandler := handler.NewWorkerHandler(bus, d.Config, d.ModelConfigs, d.Workers, d.Sessions,
 		d.Conversations, d.Memory, d.Agent, d.Tasks, d.Cycles, d.ReviewerRuns, d.ReviewerDecisions, d.Reviewers, events)
-	// 注入团队成员关系 DAO：worker 删除前预检「仍属于某团队」的 RESTRICT 引用，给出可读错误。
-	workerHandler.SetTeamMembers(d.TeamMembers)
 	// 注入 agentloop 运行 DAO：任务列表给 failed 任务附带失败详情（点「失败」徽章展开）。
 	workerHandler.SetLoopRunDao(d.LoopRuns)
 	// 注入 worker 配置刷新器：使运行中 agent loop 每轮重新拉取最新 worker 配置（读穿缓存 + 保存失效），
@@ -173,24 +166,6 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	// RolePresetHandler: 角色预设 CRUD API
 	if d.RolePresets != nil {
 		handler.NewRolePresetHandler(d.RolePresets, workerHandler).Register(router)
-	}
-
-	// TeamHandler: 团队 CRUD + 成员管理（Phase 1）；团队编排对话（Phase 2）。
-	if d.Teams != nil && d.TeamMembers != nil {
-		// 编排器：内置 Run 主循环已移除，必须拿到 agentloop 引擎才能派发，否则团队退化为纯 CRUD（不挂载 /chat）。
-		var orch orchestration.Orchestrator
-		if d.LoopEngine != nil {
-			orch = orchestration.NewEngine(orchestration.Deps{
-				Teams:    d.Teams,
-				Members:  d.TeamMembers,
-				Workers:  d.Workers,
-				Sessions: d.Sessions,
-				// 委派执行器：驱动成员/Manager 的 agentloop 画布（与聊天主链路同一条执行路径）。
-				LoopEngine: d.LoopEngine,
-			})
-		}
-		handler.NewTeamHandler(d.Teams, d.TeamMembers, d.Workers,
-			orch, workerHandler.Cancels()).Register(router)
 	}
 
 	// ReviewHandler: 评审委员会 API（CRUD + 委员会监控 + 手动触发）。

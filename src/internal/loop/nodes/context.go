@@ -38,6 +38,10 @@ type E2EState struct {
 	// 用于把「上一轮测出来失败在哪」注入下一轮提示词，让模型针对问题修复而非从头重测
 	// （脚本化验证循环：确定性测试反馈驱动模型修复，而非模型主观判断）。
 	LastSummary map[string]string
+	// NoArtifactStrikes nodeID → A 闸门（本轮零可测产物）连续命中次数。
+	// 首次命中不再零成本跳过而是置 fail 回炉（见 E2EExecutor 的 A 闸门注释），
+	// 第二次起才放行 skip —— 这一格计数就是「一次回炉、二次放行」的配额。
+	NoArtifactStrikes map[string]int
 }
 
 // NewE2EState 构造 run 级 E2E 共享状态（引擎每次 Run 调用一次）。
@@ -46,7 +50,18 @@ func NewE2EState(maxIter int) *E2EState {
 	if maxIter <= 0 {
 		maxIter = defaultMaxE2EIterations
 	}
-	return &E2EState{Iterations: map[string]int{}, MaxIterations: maxIter, LastSummary: map[string]string{}}
+	return &E2EState{Iterations: map[string]int{}, MaxIterations: maxIter, LastSummary: map[string]string{},
+		NoArtifactStrikes: map[string]int{}}
+}
+
+// Iteration 只读探测本节点已进入 E2E 测试的次数（nil 安全，不计数）。
+// 「要不要向模型要一份 spec」的判据用它：只有首访（0 次）才问一次，
+// 问过仍拿不到 spec 就按「模型未产出可测 spec」收尾，不反复催（见 E2EExecutor 的 ask 阶段）。
+func (s *E2EState) Iteration(nodeID string) int {
+	if s == nil {
+		return 0
+	}
+	return s.Iterations[nodeID]
 }
 
 // BumpE2EIteration 迭代计数 +1 并返回当前次数；E2EState 为 nil 时恒返回 1（节点测试路径）。
@@ -59,6 +74,20 @@ func (s *E2EState) BumpE2EIteration(nodeID string) int {
 	}
 	s.Iterations[nodeID]++
 	return s.Iterations[nodeID]
+}
+
+// BumpNoArtifact A 闸门（本轮零可测产物）命中计数 +1 并返回当前次数；
+// E2EState 为 nil 时恒返回 1（节点测试路径）。返回 1 表示「第一次撞上无产物」，
+// e2e 执行器据此决定回炉（fail 喂回 model）还是放行（skipped 结束）。
+func (s *E2EState) BumpNoArtifact(nodeID string) int {
+	if s == nil {
+		return 1
+	}
+	if s.NoArtifactStrikes == nil {
+		s.NoArtifactStrikes = map[string]int{}
+	}
+	s.NoArtifactStrikes[nodeID]++
+	return s.NoArtifactStrikes[nodeID]
 }
 
 // Max 读取生效的迭代上限（nil 安全；未配置时回落内置兜底值 defaultMaxE2EIterations）。

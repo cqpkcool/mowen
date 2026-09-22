@@ -119,6 +119,12 @@ type Deps struct {
 	Edges    loopdao.LoopEdgeDao
 	Runs     loopdao.LoopRunDao
 	NodeRuns loopdao.LoopNodeRunDao
+	// NotifyLoopStatus 画布展示态（running / idle）**落库后**的对外广播钩子，装配层用它发 SSE 的
+	// agent_loops 事件。聊天主链路的 run 不经过 web 层 handler，原先没人替它广播，于是开着的画布
+	// 弹窗会一直停在开窗那一刻的锁状态（「已停止却仍显示运行中」就是这条）。
+	// 必须落库后再调：前端收到事件会立刻 GET 回读 status，先推后写会读到旧值。
+	// 允许为 nil（测试、以及不需要 SSE 的独立二进制）。
+	NotifyLoopStatus func(workerID, status string)
 }
 
 // Engine worker agent loop 编排引擎。
@@ -144,7 +150,11 @@ type Engine struct {
 	// 手动「运行画布」与任务派发各开各的 run）。没有这个计数，先完成的 run 会把仍在运行的
 	// 另一个 run 的画布状态覆盖成 idle。
 	workerRuns map[string]int
-	factory    *loopnodes.Factory
+	// inter: RunOptions.CancelKey -> 在飞 run 的运行态，供「插话」在 run 收尾前排话进去。
+	// 与上面三个取消索引同为 e.mu 保护；登记的只有 runState 指针，写入仍需过 runState.extMu，
+	// 因为 pendingInject 本身归 run 的 goroutine 独占（见 runState.extMu 的注释）。
+	inter   map[string]*runState
+	factory *loopnodes.Factory
 }
 
 // NodeRuns 返回节点运行 DAO（供外部查询用）。
@@ -164,7 +174,7 @@ func (e *Engine) Runs() loopdao.LoopRunDao {
 
 // NewEngine 构造。
 func NewEngine(deps Deps, params Params) *Engine {
-	return &Engine{deps: deps, params: params, cancel: map[string]chan struct{}{}, workerCancel: map[string]map[string]chan struct{}{}, keyCancel: map[string]map[string]chan struct{}{}, workerRuns: map[string]int{}, factory: loopnodes.NewFactory()}
+	return &Engine{deps: deps, params: params, cancel: map[string]chan struct{}{}, workerCancel: map[string]map[string]chan struct{}{}, keyCancel: map[string]map[string]chan struct{}{}, workerRuns: map[string]int{}, inter: map[string]*runState{}, factory: loopnodes.NewFactory()}
 }
 
 // RunForWorker 同步驱动某 worker 的 agent loop 画布（一次用户消息触发的整轮 loop）。
@@ -511,6 +521,20 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 	st := newRunState(e2eMaxIter)
 	// repl 节点起的常驻解释器进程必须随 run 收口，否则每跑一轮泄漏一个 node/python 子进程。
 	defer st.kernel.CloseAll()
+	// 登记「插话」索引：只有聊天主链路会带 CancelKey（手动运行画布不带，也就没有插话对象）。
+	// 摘除时按指针比对，避免误删同键上后到的 run（runGraph 正常是单飞，但索引生命周期不该假设）。
+	if opts.CancelKey != "" {
+		e.mu.Lock()
+		e.inter[opts.CancelKey] = st
+		e.mu.Unlock()
+		defer func() {
+			e.mu.Lock()
+			if e.inter[opts.CancelKey] == st {
+				delete(e.inter, opts.CancelKey)
+			}
+			e.mu.Unlock()
+		}()
+	}
 
 	// 顺序单路径漫游（控制流语义）：从入口执行当前节点 → 按路由选「下一条出边」→ 移动到该节点 →
 	// 抵达 end 节点或耗尽上限即停止。这正对应「每个 worker 按自己的画布流程执行」：画布描述的就是
@@ -573,6 +597,12 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 			// 剩余预算告知：只在这一步确实要调模型前注入，由 model 节点随本次请求一次性带走。
 			if msg := budgetNotice(callLimit, st.calls, &budgetTier); msg != "" {
 				st.inject(msg)
+			}
+			// 插话：把 run 之外投进来的话转投给这一次模型生成。
+			// 必须在这里（run 自己的 goroutine、且确认下一步真的要调模型）排空，
+			// pendingInject 才仍然只有单一所有者。
+			for _, t := range st.takeExternal() {
+				st.inject(t)
 			}
 		}
 		// 详细日志：进入某节点执行。
@@ -1074,6 +1104,8 @@ func loopNodeTypeLabel(t string) string {
 		return "规划"
 	case loopdao.LoopNodeSummarize:
 		return "观察摘要"
+	case loopdao.LoopNodeCompact:
+		return "上下文压缩"
 	case loopdao.LoopNodeRepl:
 		return "代码执行"
 	}
@@ -1354,6 +1386,25 @@ func (e *Engine) CancelByKey(key string) {
 	e.closeAll(chans)
 }
 
+// Interject 向某键（RunOptions.CancelKey，聊天主链路即 CancelKey(worker,session)）的在飞 run
+// 投一句话，供「插话」使用：话在该 run 的**下一次模型生成**时随用户文本一起送出。
+//
+// 返回 false 表示这个键当前没有在飞 run（还没起来 / 已经收尾），调用方应回落成普通发送，
+// 绝不能静默丢掉用户的话。真正的投递细节见 runState.pushExternal（外部信箱 vs 单所有者的
+// pendingInject）。
+func (e *Engine) Interject(key, text string) bool {
+	if key == "" {
+		return false
+	}
+	e.mu.Lock()
+	st := e.inter[key]
+	e.mu.Unlock()
+	if st == nil {
+		return false
+	}
+	return st.pushExternal(text)
+}
+
 func collectChans(m map[string]chan struct{}) []chan struct{} {
 	out := make([]chan struct{}, 0, len(m))
 	for _, ch := range m {
@@ -1425,6 +1476,9 @@ func (e *Engine) updateLoopStatus(loop *loopdao.AgentLoop, status string) {
 	loop.Status = status
 	loop.UpdatedAt = nowMs()
 	e.deps.Loops.Update(loop)
+	if e.deps.NotifyLoopStatus != nil {
+		e.deps.NotifyLoopStatus(loop.WorkerID, status)
+	}
 }
 
 // countWorkerRun 登记(delta=+1)/注销(delta=-1)一个在飞 run，返回该 worker 是否已无在飞 run。

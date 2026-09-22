@@ -49,6 +49,9 @@ func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfig
 	reg.Register(impl.NewKillTaskTool())
 	reg.Register(impl.NewListTasksTool())
 	reg.Register(impl.NewTodoWriteTool())
+	// recall_context：把副仓（context_archives）里被截断/清理掉的历史工具输出原文**寻址取回**。
+	// 只读工具，DAO 从 ToolContext 拿（构造期无会话），因此始终注册。
+	reg.Register(impl.NewRecallContextTool(config))
 	if config != nil && workers != nil {
 		reg.Register(impl.NewCreateWorkerTool(config, workers, modelConfigs))
 	}

@@ -15,12 +15,13 @@
 | `tools` | 执行工具 | `ToolsExecutor`（`tools.go:39`） | ①`lastToolCalls` 空则透传 ②扫描含 `write_file/create_files/search_replace/browser_*` 置 `ArtifactsProduced` 并把目标路径追加产物清单 ③`ApplyNodeOverride` ④`LS.ToolStep(calls)` 逐个执行、结果回写会话历史 ⑤`stop=true`（护栏/取消）→`MarkStopped` 干净终止 | 0 | ①`isArtifactTool` 工具名硬编码白名单（`tools.go:20`），新工具改名/新增产物类工具需改代码，宜由工具元数据声明 `producesArtifact`；②多工具为底层串行执行，无并行与单工具超时；③工具执行失败无节点级重试策略配置 |
 | `plan` | 规划 | `PlanExecutor`（`plan.go:59`） | Plan-and-Execute 的队列驱动器，每次被走到做三件事：①**结账**——已有队列且游标指向未完成步时，把 `lastOutput` 记为该步产出并推进游标（`PlanState.Advance`），进度从此是引擎里的事实而非模型自己数出来的；②**取步**——`workConfig.mode`=`generate`/`replan` 时新建 eval 会话单次 `ModelStep` 产出/修订步骤（`parsePlanSteps` 先试 JSON 对象数组/字符串数组，失败按 `1. / - / 步骤1：` 行解析兜底，`maxSteps` 截断；replan 保留已完成前缀及其产出）；`queue` 或 auto 模式下已有队列时**零调用**直接取下一步；③**投递**——「现在执行第 i/n 步 + 完成标准 + 全清单（带产出）」同时写 `lastOutput` 与 `Inject` | 0 或 1 | ①步骤无依赖声明/无 per-step 失败重跑，某步失败只能整步重做；②`replan` 每轮回环都调模型，长计划下成本线性增长，宜按「上一步是否偏离预期」触发；③步骤产出截断到 400 字，跨步依赖大数据时应改用产物/文件引用 |
 | `summarize` | 观察摘要 | `SummarizeExecutor`（`summarize.go:56`） | 上下文压缩节点：上游产出为空→透传；非 rolling 且 ≤1200 字→**零成本透传**（不烧调用）；否则新建 eval 会话 `ModelStep(summarizePrompt)`，摘要同时替换 `lastOutput`（压缩的本意就是不再往下传原文）并 `Inject` 给下游模型。`mode=rolling` 把结果存进 `DialogState.Digest`，下一轮回环以「既有摘要 + 新增内容 → 重写为一份」为 prompt，跨轮越滚越精炼而非每轮重读全文；`focus` 配摘要口径、`maxChars` 配长度上限；摘要调用失败**不判死整轮**，回落硬截断原文 | 0 或 1 | ①1200 字阈值硬编码，宜节点可配；②rolling 摘要无过期/分主题机制，长任务里早期结论会永久占位；③压缩比只在 `response_json` 记录 `fromChars/toChars`，无 run 级汇总（整轮省了多少 token 看不到） |
+| `compact` | 上下文压缩 | `CompactExecutor`（`compact.go:108`） | 压**会话消息本身**（`s.messages`），与 `summarize` 压内容通道（`lastOutput`）互不替代。三种模式共用一套判据：`auto`=与 `ModelStep` 的自动压缩完全相同（超阈值或到期才压）、`force`=跳过阈值与冷却立刻压一次（仍保留 `minCompactable` 与收缩护栏，800 token 的会话没有可压内容，强压只是白烧一次调用）、`detect`=**只报水位、零副作用**（不调 `BuildContext`、不改消息），用于「先看清该不该压，再决定动不动手」。参数覆盖走白名单十键（`compactOverrideKeys`），键名与 worker 面板/配置 getter **三方同名**；不在表里的键不下传且在轨迹里回显成 `ignoredKeys`——否则用户拼错一个参数名，节点照常跑完、水位照旧，没人知道那个旋钮没接线。留空=整个键不发（发 `contextTokenBudget:0` 不是「没填」而是「把压缩总开关关掉」）。底座靠能力探测（`agentsvc.ContextCompactor`），拿不到入口时报「当前会话不支持上下文压缩」而不是静默跳过。摘要真实烧掉的调用计入 run 级 `calls`。报告（水位/阈值/判据结论/压缩前后条数）落 `response_json`，人话一行落 `output` | 0 或 1 | ①`auto` 模式下它与 `ModelStep` 的自动压缩判据完全同源，出厂画布上那个节点买到的是**可见的水位 + 可挪可调的挂点**，不是新增护栏——想让它真的多压一道要显式改 `force`；②压缩摘要用主会话同款模型，长上下文下这道摘要本身是最贵的调用，宜可配独立轻量模型；③`detect` 只给当轮水位，没有跨轮趋势（整轮压了几次、每次省多少）可看；④被包装的试跑探针必须转发 `CompactContext`，否则「测试此节点」会在压缩节点处中断，它下游的节点全都试跑不了 |
 | `repl` | 代码执行 | `ReplExecutor`（`repl.go`）+ `KernelState`（`kernel.go`） | CodeAct 的动作空间：从上游产出的 ```js/```python 围栏挑出代码（语言标注决定内核，`wholeOutputAsCode` 可整段当代码），投进**按「节点+run」常驻的内核进程**（Node 走 `vm.createContext`、Python 走 JSON-line harness，均为内嵌脚本）。内核跨轮存活 → 中间变量/已加载数据不重传，只有渲染后的观察（stdout/返回值/异常栈，全部截断）进上下文。产出判定：跑通=`pass`、异常=`fail`+首行错误进 `issues`，并 `Reflect.Record` 计入失败归因。三道 skipped 闸门（上游无代码 / 解释器缺失或起不来 / 内核通信失败）走同一个 `skipWith()` 收尾器：一律记 `skipped` 而非 `fail`——没有可修复对象时回环只能空转（R-16 教训）；**只 `Inject` 说明 + 写 `judge_json`，绝不回写 `lastOutput`**，否则跳过说明会顶掉上游真正交付给用户的东西（详见「CodeAct 跳过路径修复」）；无代码时的说明会点名「收到的代码块语言是什么、内核只认什么」。单次执行 `timeoutMs` 到点强杀并重启内核（显式降级：命名空间丢失，`restarted` 标记上报）；run 结束 `CloseAll()` 回收进程 | 0 | ①**内核执行任意代码，不是安全边界**——只应在可信工作区启用，文档与节点帮助均已注明；②超时即丢命名空间，长任务宜支持「保留变量重启」或快照；③无包管理/无文件产物声明，repl 写文件不会进 `Artifacts` 清单，故 e2e 产物闸门看不到它；④stdout 截断阈值固定，巨量输出宜引导模型二次聚合而非硬切 |
 | `judge` | 判定 | `JudgeExecutor.runEval`（`judge.go:20`） | 反思评估：新建独立 eval 会话（`eval-{runId}-{nodeId}`，不污染主会话）→ `NodeReflectOverride` → `ModelStep(judgePrompt(lastOutput))` → `parseJudgment` 解析为 `Judgment{pass,score,issues}`（解析失败默认 fail）→ `applyPassScore` 阈值压分 → 写 `lastJudge`+`JudgeJSON`，透传 `lastOutput` 不覆盖。同时 `Reflect.Record` 把本次结论记进 run 级反思记忆：失败 → 追加归因（保留最近 6 条）+ 该节点 `attempts++` + 连续通过清零，并把「前几轮差在哪」`Inject` 给下一轮生成；通过 → `passStreak++`；`skipped` 两边都不记 | 1 | ①**解析失败默认 fail**（`judgment.go:86`）：模型输出格式抖动即触发回环重生成，撞调用上限的历史事故即源于此类静默误判，宜区分「判定失败」与「判定不可读」（后者可重试或按 default 边路由）；②eval 会话无缓存，自环中每轮重复评估同一文本时结果可能仅受温度抖动影响，产生非确定性回环；③`judgePrompt` 固定模板，无法按任务类型定制评估维度（节点仅有提示词覆盖，无结构化 rubric 配置） |
 | `validate` | 校验闸门 | `ValidateExecutor`（`validate.go:13`） | 与 judge 完全相同（内嵌复用 `runEval`，仅 phase 标签不同）；语义上强调二值通过/拦截门禁 | 1 | 与 judge 是「同算法双类型」：前端帮助文案、`loopNodeTypeLabel`、模板 seeds 各维护一份语义描述，漂移风险高。宜明确差异化方向（validate 走确定性规则/单元测试校验，judge 走 LLM 软评估），否则长期看应合并为一个类型 + 配置项 |
 | `branch` | 条件分支 | `BranchExecutor`（`branch.go:11`） | 节点体仅透传 `lastOutput`；选边算法在引擎（`engine.go:filterBranchEdges/matchRule`）：按序匹配 `branch_cond_json.rules`（`always`/`judge:pass\|fail\|skip`/`score>=min`/`output 含子串`/`toolcalls:any\|none`/`e2e`/`intent`/`steps:pending\|done`/`count`），命中取第一条；全不中→default 边→首条边。决策落 `response_json` 并发 `EDGE_TAKEN` 事件。`count` 规则形如 `{of:exec\|attempts\|streak\|turns, node, op:lt\|le\|gt\|ge\|eq, max, verdict?}`，`verdict` 是可选前置门（「失败且还没到 3 轮才回炉」） | 0 | ①~~无回环计数/停滞感知规则~~ 已由 `steps`+`count` 解决：进度与轮次成为引擎可查询事实，「第 N 轮走降级边」是收敛语义而非 nodeCap 熔断；②`output 含子串` 规则脆弱（模型措辞变化即误路由），宜支持正则/JSON 字段断言；③规则全不中时静默取首条边，画布配错也照跑，应在 validate.go 静态校验期告警（含「规则 `to` 指向的节点根本没有出边」这类死规则） |
 | `intent` | 意图分流 | `IntentExecutor`（`intent.go`） | Router 架构「分类→分派」：候选标签集取自本节点 `branch_cond_json` 中 `type=="intent"` 规则的 `is` 值（分类域即路由域，去重）→ **分类对象先经 `intentSource()` 归一**：上游是 start 节点时，其产出是 `[system] …\n[user] …` 的上下文预览，只取 `[user]` 段参与分类（该段为空或仍是「已注入」占位时回退 `ctx.Task`）——否则分类是在对 worker 的系统提示词归类，`intent-router` 画布会因预览里那句角色设定稳定误路由 → 独立 eval 会话（`intent-{runId}-{nodeId}`，非流式）单次 `ModelStep(intentPrompt)` → `parseIntent`（JSON 取值→忽略大小写精确匹配→子串兜底→都不中记空标签）→ `Judgment{intent,pass:true}` 写 `lastJudge`，`lastOutput` 原样透传不改写内容通道 → 引擎按 intent 规则选边（与 branch 共用 `filterBranchEdges/matchRule`），未命中走 default/首条边，决策发 `EDGE_TAKEN` 并合并进 `response_json`。未配置 intent 规则时 0 次调用直接透传（等价直连） | 1 | ①单选分类、无置信度：误路由只能落 default 兜底，宜支持「低置信→澄清/人工分支」与多标签并行分派；②候选标签仅一个 `is` 字符串，无标签释义/few-shot 样例，近义标签（咨询 vs 报障）易混，宜允许每标签配一句定义（当前只能塞进 `workSystemPrompt`）；③分类模型不可独立配置（`NodeModelOverride` 不覆盖 model），而 Router 通常该用轻量模型分类，宜开节点级模型覆盖；④路由日志未按 run 聚合（各意图占比、误路由率），拿不到调整标签集的依据——正是 Router 文档指出的「误路由需可见 + 最好的意图分布数据集」缺口 |
-| `e2e` | E2E 测试 | `E2EExecutor`（`e2e.go:56`） | 五级闸门 + 脚本化验证循环：①无产物闸门→skipped ②浏览器环境探测失败→skipped ③run 级迭代达 `maxIterations`→skipped 强制收敛 ④独立 eval 会话按「产物清单+静态服务 baseURL」组 prompt，模型写确定性 spec 脚本并执行其工具调用（落盘/就地修复）⑤runner 真跑浏览器执行 spec（默认 120s，节点 `workConfig.timeoutMs` 可配；Go 侧 `CommandContext`+`WaitDelay` 到点强杀）→ `buildE2EJudgment` 三态（优先级：spec 结果>模型结论）→ 摘要回灌 `E2EState` 供下轮「针对问题修复」。不变量：不回写 `lastOutput`、清空 `lastToolCalls`（收敛由 verdict 驱动） | 1 | ①**基础设施错误→skipped 且 pass=true 静默放行**（`e2e.go:282` 起）：测试环境坏了画布照样「通过」收尾，skip 应可被 branch 显式路由、且在运行记录上醒目展示；②截图路径等仍硬编码（runner 超时已改为节点可配）；③spec 文件落盘复用同一路径（按 runID），多 e2e 节点自环互相覆盖风险未见隔离；④无多轮质量回归评测（multi-turn 计划 §已知缺口），「模型写 spec→自修复」闭环的收敛率无指标可看 |
+| `e2e` | E2E 测试 | `E2EExecutor`（`e2e.go:84`） | 五级闸门 + 脚本化验证循环：①无产物闸门：首次命中判 **`fail`** 并经 Reflexion 把「本轮没有可测产物，请先实现并写文件」`Inject` 回喂上游模型（配额常量 `noArtifactRetryAllowance = 1` + `E2EState.NoArtifactStrikes[nodeID]`），第二次起才 `skipped` 收尾——既不再把「hello」以外该写文件的任务零成本吞掉，也不会把纯问答拖进循环；命中闸门一律**在迭代计数之前**返回，不占用测试预算 ②浏览器环境探测失败→skipped ③run 级迭代达 `maxIterations`→skipped 强制收敛 ④**ask 阶段**（spec 不在盘上）：按「产物清单+静态服务 baseURL」组 prompt，走**主会话**一次 `ModelStep`（旧实现另起独立 eval 会话并在节点内 `ToolStep`，写盘不落 node_run、不发轨迹帧），把模型要来的 `write_file` 等工具调用**原样交还画布**，由 `[执行工具]` 节点真实执行落盘（配额 `specAskAllowance = 1`，要过一次仍没落盘即按「未覆盖」skipped，本轮 verdict 为 `fail`）⑤**run 阶段**（spec 已在盘上，零模型调用）：runner 真跑浏览器执行 spec（默认 120s，节点 `workConfig.timeoutMs` 可配；Go 侧 `CommandContext`+`WaitDelay` 到点强杀）→ `buildE2EJudgment` 三态（优先级：spec 结果>模型结论）→ 摘要回灌 `E2EState` 供下轮「针对问题修复」。不变量：不回写 `lastOutput`、清空 `lastToolCalls`（收敛由 verdict 驱动）；出厂 `e2e-test` 画布的 `fail` 边指向 `[模型思考]` 而非自环回 e2e（自环等于「谁也没被要求去写文件」） | 1 | ①**基础设施错误→skipped 且 pass=true 静默放行**（`e2e.go:594` 起）：测试环境坏了画布照样「通过」收尾，skip 应可被 branch 显式路由、且在运行记录上醒目展示。A 闸门（缺产物）已按同一思路改成「首次判 fail 回炉」，环境/迭代上限两道仍是此形态——它们确实没有可回炉的对象；②截图路径等仍硬编码（runner 超时已改为节点可配）；③spec 文件落盘复用同一路径（按 runID），多 e2e 节点自环互相覆盖风险未见隔离；④无多轮质量回归评测（multi-turn 计划 §已知缺口），「模型写 spec→自修复」闭环的收敛率无指标可看 |
 | `end` | 结束 | `EndExecutor`（`end.go:10`） | 把 `lastOutput` 作为最终答案透传，`MarkDone`；引擎检测到 end 即正常收尾（status=done） | 0 | 低风险。可注意：护栏 `stopped`/`limit` 收尾时 run 可能未经过 end 节点，答复回退 `lastOutput`（`engine.go:675-677`），语义上「半成品当最终答复」，宜在答复侧附终止原因标注 |
 
 ## 8 种 agent 架构 × 默认画布支持现状
@@ -29,14 +30,22 @@
 
 | 架构 | 默认画布（loop_type） | 拓扑 | 让它真正跑起来的机制 |
 |---|---|---|---|
-| ① ReAct | `react`（6 节点 / 6 边） | `start→model→branch{有工具→tools→summarize→model / 无工具→end}` | 文档点名的两个失效模式是「工具大返回撑爆窗口」和「无限调工具」。前者由新 `summarize` 观察摘要节点压缩后再回喂；后者由 `toolcalls` 规则 + 无调用时引擎自动跳过 tools 类出边保证 |
-| ② Plan-and-Execute | `plan-execute`（7 节点 / 8 边） | `start→plan→branch{steps:pending→执行步→(tools 回环)→plan / steps:done→汇总→end}` | 新 `plan` 节点持有步骤队列 + 游标（`PlanState`）：每次回环先结账（把上游产出记为该步结果、游标 +1）再取下一步；`mode=auto` 下取步零模型调用。进度分流交给 `steps` 规则，模型不再负责数步子 |
-| ③ Reflexion | `reflection`（6 节点 / 7 边） | `start→model→judge→branch{有工具→tools→model / 通过→end / 失败且<3轮→model / 否则→end}` | 新 `ReflectState` 反思记忆：judge 失败的 `issues` 作为「自然语言梯度」经 `Inject` 回灌下一轮生成（此前它只用于选边，用完即弃，等于每轮从零重试）；轮次上限交给 `count:attempts` 规则。出边顺序即语义：回炉边排在结束边之前，且 `toolcalls` 恒先命中（模型写出的调用不因 fail 而蒸发——曾经 30+ 轮空转的根因） |
-| ④ Router（意图分流） | `intent-router`（10 节点 / 13 边） | `start→intent{问答→直答→end / 任务→model→branch{有工具→tools→model / 无工具→end} / 代码→写代码→repl→branch{异常且<3次→写代码 / 否则→end}}`，未识别意图落 default→直答 | 分流的不是「同一条链的下一步」，而是**整条 agent 架构**：一次轻量分类决定本次走单步生成、ReAct 工具循环还是 CodeAct，避免「用重型画布跑轻任务」。三条出口各有硬约束（`templates_test.go` 逐条锁）：default 必须指向「直接回答」而非 `end`（否则未识别时 `end` 拿 `lastOutput` 当答案 = 回显 start 的上下文预览）、直答与写代码都要 `{"tools":{"enabled":false}}`、写代码节点与 `codeact` 模板共用同一份 `codeActCoderPrompt`（漂移即红）；分类口径以「要不要动工作区」为主轴，交付文件/页面不得落进「问答」（见下节）。代价是每轮多一次分类调用；仍缺的是「独立分类模型 + 置信度/多标签」，见上表该行待优化项 |
+| ① ReAct | `react`（7 节点 / 7 边） | `start→model→branch{有工具→tools→summarize→compact→model / 无工具→end}` | 文档点名的两个失效模式是「工具大返回撑爆窗口」和「无限调工具」。前者由 `summarize` 观察摘要节点压缩后再回喂；后者由 `toolcalls` 规则 + 无调用时引擎自动跳过 tools 类出边保证。两条通道各压一处：`summarize` 压**内容**（`lastOutput`，节点间传的那份文本），`compact` 压**会话历史**（`s.messages`，模型下一轮真正看到的上下文）——只做前者，多轮累积该爆还是爆 |
+| ② Plan-and-Execute | `plan-execute`（8 节点 / 9 边） | `start→plan→branch{steps:pending→执行步→(tools 回环)→compact→plan / steps:done→汇总→end}` | 新 `plan` 节点持有步骤队列 + 游标（`PlanState`）：每次回环先结账（把上游产出记为该步结果、游标 +1）再取下一步；`mode=auto` 下取步零模型调用。进度分流交给 `steps` 规则，模型不再负责数步子 |
+| ③ Reflexion | `reflection`（7 节点 / 8 边） | `start→model→judge→branch{有工具→tools→compact→model / 通过→end / 失败且<3轮→model / 否则→end}` | 新 `ReflectState` 反思记忆：judge 失败的 `issues` 作为「自然语言梯度」经 `Inject` 回灌下一轮生成（此前它只用于选边，用完即弃，等于每轮从零重试）；轮次上限交给 `count:attempts` 规则。出边顺序即语义：回炉边排在结束边之前，且 `toolcalls` 恒先命中（模型写出的调用不因 fail 而蒸发——曾经 30+ 轮空转的根因） |
+| ④ Router（意图分流） | `intent-router`（11 节点 / 14 边） | `start→intent{问答→直答→end / 任务→model→branch{有工具→tools→compact→model / 无工具→end} / 代码→写代码→repl→branch{异常且<3次→写代码 / 否则→end}}`，未识别意图落 default→直答 | 分流的不是「同一条链的下一步」，而是**整条 agent 架构**：一次轻量分类决定本次走单步生成、ReAct 工具循环还是 CodeAct，避免「用重型画布跑轻任务」。三条出口各有硬约束（`templates_test.go` 逐条锁）：default 必须指向「直接回答」而非 `end`（否则未识别时 `end` 拿 `lastOutput` 当答案 = 回显 start 的上下文预览）、直答与写代码都要 `{"tools":{"enabled":false}}`、写代码节点与 `codeact` 模板共用同一份 `codeActCoderPrompt`（漂移即红）；分类口径以「要不要动工作区」为主轴，交付文件/页面不得落进「问答」（见下节）。代价是每轮多一次分类调用；仍缺的是「独立分类模型 + 置信度/多标签」，见上表该行待优化项 |
 | ⑤ Supervisor（编排者-工作者） | 部分：可用 `intent`/`branch` + 多个带独立 `workSystemPrompt` 的 model 节点近似 | 编排节点 → 若干专业节点 → 汇总节点 | 真正的 gap 是「一个节点 = 一个独立子 agent（自带会话与预算）」，当前引擎只有单会话漫游。本轮范围外 |
-| ⑥ Peer Multi-Agent | `peer-debate`（6 节点 / 6 边） | `start→提案者→批评者→共识判定→branch{连过≥2→end / 讨论<8轮→提案者 / 否则 default→end}` | `DialogState` 记录「上一位是谁、第几轮」并注入发言提示，破解群体一致性偏差；「达成共识」= 判定节点 `passStreak≥2`（`count:streak`），硬轮次上限 = `count:turns<8`。讨论历史由 `summarize` 的 `mode=rolling` 做滚动摘要 |
+| ⑥ Peer Multi-Agent | `peer-debate`（7 节点 / 7 边） | `start→提案者→批评者→共识判定→compact→branch{连过≥2→end / 讨论<8轮→提案者 / 否则 default→end}` | `DialogState` 记录「上一位是谁、第几轮」并注入发言提示，破解群体一致性偏差；「达成共识」= 判定节点 `passStreak≥2`（`count:streak`），硬轮次上限 = `count:turns<8`。讨论历史由 `summarize` 的 `mode=rolling` 做滚动摘要；回环整圈走完后由 `compact` 收一次会话水位（发言原文是整段进历史的，摘要器只管往下传的那一份） |
 | ⑦ Tree Search | **不支持** | — | `runGraph` 是顺序单路径漫游：一个节点只选一条出边、只有一个共享会话，没有「并行展开 k 个候选 → 评估 → 回选最优」的原语。要支持需在引擎层加候选集与回选策略，属结构性改造。本轮范围外 |
-| ⑧ CodeAct | `codeact`（5 节点 / 5 边） | `start→写代码→repl(常驻内核)→branch{异常且<3次→写代码 / 否则→end}` | 动作空间从「逐个 JSON 工具调用」换成「一段可编程代码」；`KernelState` 让内核进程按「节点+run」跨轮存活，中间变量不进上下文。代码作者节点 `{"tools":{"enabled":false}}` 关掉工具，防止它退回老路 |
+| ⑧ CodeAct | `codeact`（6 节点 / 6 边） | `start→写代码→repl(常驻内核)→compact→branch{异常且<3次→写代码 / 否则→end}` | 动作空间从「逐个 JSON 工具调用」换成「一段可编程代码」；`KernelState` 让内核进程按「节点+run」跨轮存活，中间变量不进上下文。代码作者节点 `{"tools":{"enabled":false}}` 关掉工具，防止它退回老路。压缩节点吃的是「每轮整段代码 + 内核 stdout」，这两样是这张图上增长最快的历史 |
+
+**回喂口上的压缩节点（出厂口径）**：凡回环会把工具/内核/对话产出累积进会话历史的画布，都在**回喂口的那段线性边**上挂一个 `compact` 节点（`tools|repl|consensus|exec → compact → 回环头`），三条规矩：
+
+1. **不改 branch 规则的目标节点**——分流规则锚在真正干活的节点上才读得懂，把「回炉」指向压缩节点等于把语义从「重试」改写成「先压再重试」，看图的人看不出来；
+2. **`simple` 不挂**——它没有回环，也就没有累积的历史可压；这条由「图有没有环」机器核对，不是把模板名硬编码进用例，新增模板会自动被围栏覆盖；
+3. **出厂只带 `{"mode":"auto"}`，十个压缩参数一律留空**——留空 = 继承全局；填 `contextTokenBudget: 0` 会被后端理解成「把压缩总开关关掉」，所以模板里绝不能图省事写 0。
+
+要说清这个节点**不是**新增一道护栏：`ModelStep` 每次调模型前本来就跑同判据的自动压缩（`loop_session.go`）。它买到的三样是——画布上看得见的水位（轨迹里那行「水位 62%，未压缩（not_due）」）、一个可就地挪动/改 `force`/`detect` 的显式压缩点、一份可覆写单个参数的入口。防回归：`templates_test.go` 的 `TestCompactNodeSeededOnLoopCanvases`（每图恰好一个、必在环上、一进一出、出边不指 `end`、没有分流规则指向它、workConfig 只有 `mode`）+ `engine_compact_canvas_test.go`（节点参数真的走到 `CompactContext` 入口、拼错的键回显成 `ignoredKeys`、留空不下传任何覆盖）。
 
 **播种不变量**（模板改动的红线）：每个非入口节点都必须有入边、且能从入口走到 `end`。`ensureRunnableGraph` 在 `ValidateForRun` 报错时会**删掉整张画布重新播种**，漏一条边等于用户画布被清空。该不变量连同「节点数/边数/类型分布穷尽」由 `templates_test.go` 锁住。
 
@@ -54,6 +63,8 @@
 4. **提示词没有交代内核的语言边界**。`codeActCoderPrompt` 原本只说「用 ```js 或 ```python 围栏」，模型面对 HTML 需求时自然给整页 HTML。现明确「内核只能运行 JavaScript 与 Python；交付物不是可运行程序就直接给，不要塞进围栏假装可跑」。
 
 **为什么 skip 不改成 fail**：`fail` 会命中「异常且<3 次 → 回写代码」的回炉边，而回炉修的是「没有代码对象」这个事实，模型唯一能做的就是再产出一版同样不是 js/python 的交付物——空转到撞调用上限（R-16 同款教训）。`skipped` 经 `normalizeJudgment` 强制 `pass=true`，branch 的 `verdict:fail`/`count:attempts` 两条规则都不吃，落 default→`end` 正常收尾，同时 `end` 拿到的仍是上游交付物。
+
+判据不是「有没有对象」而是「回炉能不能造出对象」：repl 缺的是**语言匹配**（交付物是 HTML，再回炉一版还是 HTML，改不动），所以永远 skip；e2e 缺的是**产物本身**（模型被要求「先实现并写文件」就能造出可测对象，这正是用户当初的意图），所以首次判 fail 回炉一次、第二次起才 skip。同一条三态规则下两种选择并不矛盾，各自的防呆见 `nodes/e2e_test.go::TestE2EExecutor_ArtifactGateFailsOnceThenSkips` 与 `TestReplSkipOnHTMLFenceNamesSupportedLangs`。
 
 **画布层的配套**：`intent-router` 模板把「代码支路」和「直答支路」分开，HTML/文案这类需求从入口就不会被派到内核；`codeact` 模板本身保留，因为它服务的是「确实是可运行程序」的任务。
 
@@ -134,6 +145,21 @@
 **两处已知的取舍**：① 删掉 v21 的 `studio_id` 兼容垫片后，pre-v21 且 `studio_id` 未删的极老库在迁移后写评审周期会因该列缺值报错，按报错列名 `ALTER` 掉那一列即可（本机库早已过了 v21，实测无残留列）；② Go 侧标识符与 API 的 camelCase JSON 键**刻意不改**（`ChatLog*`、`Studio*` 等），只改 SQL 字面量与 `rowmap` 读取键，避免把 DB 规范变成一次前端契约变更。
 
 防回归：`schema_v5_contract_test.go` 三条用例 —— 新库结构 == `.sql` 声明、`v5IndexSet` == 声明索引集、迁移库结构 == 新库结构（逐列比对 `name|TYPE|nn=|pk=`）、迁移幂等。迁移库这一侧用的是 `testdata/pre_v5_live.sql`——从**真实备份库** `sqlite_master` 导出的 30 张表 + 50 个索引原文，不依赖本次改名清单，因此改坏名单一定会红。已对三处做变异验证（漏改表名 / 漏改列名 / 索引白名单少一项）均被捕获。
+
+## 数据库 v6：团队模块整体下线（含两张表）
+
+v5 只把团队的**运行态**表（`team_runs`/`team_run_items`）删了，留下 `teams`/`team_members` 与整套 CRUD。本批把整个模块连根删掉，理由是它解决不了它声称解决的问题：编排实为「同一句需求群发给每个成员，manager 再汇总一遍」，与画布的多节点编排语义重复，却拿不到画布的任何可见性——运行态不落库、无进度流、无执行轨迹、没有 `team` 工具组可供模型自主调用。既与画布抢职责，又比画布弱，保留只会多一条无人维护的第二执行路径。
+
+| 动作 | 对象 | 说明 |
+|---|---|---|
+| 删表 | `team_members` → `teams` | 先子表后父表（子表对 `teams`/`workers` 各有一个外键）；`idx_team_members_worker_id` 随表消失，`v5IndexSet` 同步去掉该项。最终 24 张表 |
+| 删后端 | `internal/orchestration/`、`handler/team_handler.go`、`dao/{services/team.go,impl/team_dao.go}` | `Deps` 去掉 `Teams/TeamMembers`；worker 删除前的 `checkWorkerNotInTeam` 前置校验随之外删 |
+| 删路由 | `RouteTable` 的 10 条 `team` 项 | `route_table_test.go` 的 orchestrator 桩随之删除，条件路由只剩 loop handler 一处（需 engine 非空） |
+| 删前端 | 「更多」菜单项 + 4 个弹窗 + `app.js` 整段团队逻辑 + `style.css` 团队块 + 两处工具组标签 | 工具组标签删后 `.cap-badge-team` 失去生产者，一并删除 |
+
+**执行顺序**：`migrateV5() → migrateV6() → ensureSchema() → migrate()`。v6 只删表不改名，因此放在 `ensureSchema` 之前是安全的——`.sql` 已不再声明这两张表，若放在之后反而会被重新建出来。全程 `PRAGMA foreign_keys=OFF`（defer 复原）+ 逐表 `hasTable` 守卫 ⇒ 新库执行零操作，跑两遍也零操作。
+
+防回归：`schema_v5_contract_test.go` 的「冗余表必须彻底不存在」断言同时覆盖新库与迁移库两侧，`teams`/`team_members` 已加入 gone 名单；`TestRouteTableSync` 锁住路由集，`TestNoDeadCSSClasses`/`TestNoUnstyledClassTokens` 锁住前端残留。已对 `ds.migrateV6()` 调用点做变异验证（注释掉即 FAIL）。删 CSS 时该围栏顺带暴露了一个既有幽灵类：确认弹窗 `class="modal-box sm"` 的 `sm` 此前只被 `#teamModal .modal-btn.sm` 这条作用域根本不相交的规则"认领"，token 级比对把它掩盖了 ⇒ 已删除该无效 token，视觉零变化。
 
 ## 前端体积与静态资源缓存
 
@@ -222,6 +248,60 @@ mermaid 把自带样式表以 `#渲染id .node rect{…}` 内联进 SVG —— I
 
 **没做的事**：气泡里的 mermaid 配色未做定制（仍是 mermaid `base` 主题浅色，白底气泡上对比足够）；`agentloop.js` 画布的逆流边绘制期绕行（B 块）未动。
 
+## 轮次进度与工作区改动可视化：两枚脚部芯片的取数与择优
+
+聊天里每轮助手气泡此前只有正文和工具卡片 —— 看不出「这轮干了 6 步中的第几步」，也看不出「这轮到底动了哪些文件」。参照 7 个项目的做法各取一种，落成两枚脚部芯片（渲染与时序见 `chat-render-flow.md` §11.8）。
+
+### 步骤芯片：取模型自报的 todo 清单，不取引擎步数
+
+| 项目 | 步数来源 | 语义 | 标签口径 |
+|---|---|---|---|
+| opencode | 模型工具 `todowrite` | 整表替换（`tool/todo.ts:31`） | 侧栏列表，无 i/n |
+| codex | 模型工具 `update_plan` | 整表提交 | `Updated Plan · {completed}/{total} complete`（`tui/src/history_cell/plans.rs:226`） |
+| grok-build | 模型工具 `todo_write` | 整表提交（reminder 驱动） | `{done}/{total}`（`xai-grok-compaction/src/reminder.rs:204`） |
+| hermes-agent | 模型工具 `todo` | 默认整表替换，可选 `merge`（`tools/todo_tool.py:38`） | `{done}/{total} task(s)`（`agent/display.py:986`） |
+| SoL-Pi | 模型工具 `update_plan` | 整表提交（工具描述里明写「Send the complete plan on every call」） | `Plan: N steps, M completed` |
+| cc-haha | 两套并存：旧 `TodoWrite`（整表）+ 新 `TaskCreate/TaskUpdate`（**逐条 patch**） | 分裂 | `TaskListV2.tsx:195` 「N tasks (X done…)」 |
+| pi | 无 todo/plan 工具 | — | — |
+
+**取法**：整表提交是压倒性共识（6/7，pi 没有），mowen 的 `todo_write` 本来就是整表语义、且压缩时已进 `todo_ledger`，所以芯片**不做任何增量合并**，直接取本轮最后一次 `todo_write` 的清单覆盖前一次。状态词表只有 `pending / in_progress / completed` 三种（hermes 与 grok-build 多的那一个 `cancelled` 没取 —— mowen 的清单里没有「作废」这条路径，多加一态就多一处前端要处理却永远为空的分支）。**不采 cc-haha 的逐条 patch**：那需要一个服务端任务注册表和 ID 稳定性，而这里的清单每一帧都是全量，加 ID 纯属自找麻烦。
+
+**唯一一处刻意的口径妥协**：`in_progress` 在轮次进行中**不计入完成数**，收尾时统一画成已完成（`stepStats(todos, isFinal)`）。理由是被「停止」打断的运行不该永远挂着转圈；代价是标签里的 done 数在收尾那一帧会跳一格。这一步没有更干净的解法 —— 引擎无法区分「模型忘了回报」和「用户中途叫停」。
+
+### 文件芯片：影子 git，而不是在工具入口累加
+
+| 项目 | 机制 | 关键位置 | 能不能看见 shell 写盘 |
+|---|---|---|---|
+| opencode | 影子 gitdir（与 worktree 分离，`add --all --sparse` + `write-tree` + `diff --numstat`） | `packages/opencode/src/snapshot/index.ts:71,75,149,341,700` | 能 |
+| hermes-agent | 影子 git（`GIT_DIR`/`GIT_WORK_TREE` 指到自己的 store + 独立 index，比对基准是一个 **commit**） | `tools/checkpoint_manager.py:207,636,692` | 能 |
+| grok-build | hunk-tracker（工具流式产生 hunk）+ fs 监听做 agent/外部写入归因，另在真仓库上跑 `status --porcelain=v2` | `xai-hunk-tracker/src/session/…/queries.rs:118,127`；`xai-grok-workspace/src/session/git.rs:1327` | 能（靠 fsnotify） |
+| codex | 纯内存 `turn_diff_tracker`：只累计 `apply_patch` 的**净** delta | `codex-rs/core/src/turn_diff_tracker.rs:47,92` | **不能**（非精确 delta 时显式 `invalidate()`） |
+| cc-haha | `useTurnDiffs` 收集 FileEdit/FileWrite 的 `structuredPatch` | `src/hooks/useTurnDiffs.ts:36,79` | **不能**（服务端评审另走真仓库 `diff --numstat`） |
+| SoL-Pi | 模型自报 `files_changed` 数组 | `extensions/online-context-compact/tools.ts:13` | 不能，且无行数 |
+| pi | 无（编辑 diff 只用于展示） | — | — |
+
+**取法**：照 opencode / hermes 的影子快照路线。三条理由，逐条都是前面那栏「不能」里踩过的：
+
+1. **净变化 vs 累加**：同一文件被改三次，用户要的是「相对这轮开始时净变了多少行」，工具入口累加必然报成三份（codex 之所以要在 delta 不精确时 `invalidate()`，就是被这件事逼的）。
+2. **`run_terminal_cmd` 与后台进程写的文件不经过工具入口**，累加路线永远漏 —— 而 mowen 的 worker 默认 80 个工具里终端类是主力。
+3. grok-build 的 hunk-tracker + fsnotify 是这里最强的方案（还能归因「外部改动」），但它需要一个常驻文件监听器和一套归因状态机；在零依赖 Go + 零构建前端的前提下，为「一个芯片」引入 fsnotify 级别的东西不划算。
+
+**与两个参照的差异**：hermes 以 commit 为比对基准（影子仓库会长 ref、会长历史），mowen 只 `add -A` + `write-tree`，比对两端都是 tree 哈希，**不产生 commit、不动任何 ref**，影子库里增长的只有对象；opencode 用 `add --all --sparse`（配合 sparse-checkout 少读盘），mowen 不需要 sparse，因为没有并发写同一 worktree 的场景，代价是首轮 `add -A` 要读整棵树（给了 60s 超时，之后索引复用）。另外补一条参照里都没有的护栏：**显式屏蔽用户的全局/系统 gitconfig**，否则机器上的 `core.excludesFile` 会让模型刚写的文件从芯片里凭空消失（少报比不报更糟，UI 会理直气壮地说「没改」）。
+
+### 已知边界（写清楚，不做假的精确化）
+
+- **文件芯片只在轮次结束时出现，步骤芯片是实时的**：前者要等两次快照差完才知道，后者一收到 `todo_write` 帧就能画。
+- **同一 worker 的两个并发轮次共用一个工作区**，各自的 diff 会把对方的写入也算进来。快照本身按工作区串行，所以只是交错、不是错乱 —— 本地单用户场景下接受这个结果。
+- **没有 git 就整条静默缺席**，不显示 0：`MOWEN_GIT_BIN=off` 是显式关法（也供测试钉降级路径）。
+- 二进制文件只标 `B` 不进 `+A -B` 汇总：git 给它的是 `-`，进汇总就是假数。
+- 单轮 500 个文件上限，超出按改动行数保留最多的并 Warn（防一次失控批量重写把 `messages.files_json` 撑成 MB 级行）。
+
+### 数据落点与验证
+
+`messages.files_json`（schema v7，`ensureColumn` 补列，无独立迁移函数）= 唯一写入点；SSE `done` 的权威 history 因此自带清单，刷新后芯片还在（时序证明在 `chat-render-flow.md` §12.1）。验证三层：`filesnap` 与 `captureWorkspaceBefore` 的 Go 单测（含 gitconfig 屏蔽、降级、上限截断）、`static_chip_contract_test.go` 4 条跨语言围栏（status 词表 == `todo_write` enum、前端读的字段 ⊆ `Change` 的 json tag、`kind` 取值 ⊆ 后端常量、下发键 == `m.files`）、`e2e/run_turn_chips.sh` 29 条真 DOM 断言。三层的每一条都做过变异验证（把口径改坏一次确认会红）。
+
+
+
 ## 可靠度分层：哪些路径是「实测过」的
 
 `src/internal/loop/**` 现有 115 个顶层测试（`dao` 6、`e2erun` 6、`nodes` 57、`services` 46；`t.Run` 子用例另计）。但「有测试」不等量「实测过」，按可靠度分层如下：
@@ -248,7 +328,7 @@ mermaid 把自带样式表以 `#渲染id .node rect{…}` 内联进 SVG —— I
 
 ## 已知问题溯源
 
-- `docs/reflection-graph-canvas-design.md`（R-14/R-18 线）：hello 任务被迫消耗 E2E 调用 → 已由产物闸门解决（`e2e.go:59-76`）。
+- `docs/reflection-graph-canvas-design.md`（R-14/R-18 线）：hello 任务被迫消耗 E2E 调用 → 已由产物闸门解决（`e2e.go:93-110`）。
 - `docs/agentloop-compaction-analysis.md` §G8-G12：压缩层 O(n²)、无条件压缩、无闭环检测——属 agent 上下文压缩，非 loop 节点本体，另行处理。
 - `docs/multi-turn-context-optimization-plan.md` §91-97：终止预算不告知模型、e2e 仅前端向——与上表 ③⑥ 呼应。
 - `src/internal/bg/impl` 的 `TestRunningTasksNotReaped` 在本机恒失败：已在 HEAD `b0b932c` 的干净工作树复现同一失败，属 Windows 环境相关的既有问题，与本批长任务参数改动无关（未排查根因）。

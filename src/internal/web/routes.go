@@ -40,6 +40,7 @@ var RouteTable = []RouteDef{
 
 	{"POST", "/api/ai/workers/:id/chat", "worker"},
 	{"POST", "/api/ai/workers/:id/chat/stream", "worker"},
+	{"POST", "/api/ai/workers/:id/chat/interject", "worker"},
 
 	{"POST", "/api/ai/workers/:id/task", "worker"},
 	{"GET", "/api/ai/workers/:id/worker-status", "worker"},
@@ -157,19 +158,6 @@ var RouteTable = []RouteDef{
 	{"POST", "/api/ai/role-presets/:id/update", "role_preset"},
 	{"POST", "/api/ai/role-presets/:id/delete", "role_preset"},
 	{"DELETE", "/api/ai/role-presets/:id", "role_preset"},
-
-	// ───────────────────────── team：团队 CRUD + 成员管理（Phase 1）
-	{"GET", "/api/ai/teams", "team"},
-	{"POST", "/api/ai/teams", "team"},
-	{"GET", "/api/ai/teams/:id", "team"},
-	{"PUT", "/api/ai/teams/:id", "team"},
-	{"DELETE", "/api/ai/teams/:id", "team"},
-	{"GET", "/api/ai/teams/:id/members", "team"},
-	{"POST", "/api/ai/teams/:id/members", "team"},
-	{"DELETE", "/api/ai/teams/:id/members/:workerId", "team"},
-	{"PUT", "/api/ai/teams/:id/manager", "team"},
-	// 团队对话（Phase 2）：编排器非 nil 时挂载，生产恒挂载。
-	{"POST", "/api/ai/teams/:id/chat", "team"},
 
 	// ───────────────────────── mcp：扩展（条件注册，tool 注册表非空时）
 	{"GET", "/api/mcp/servers", "mcp"},

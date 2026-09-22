@@ -185,8 +185,27 @@ func TestEngineTestNodeReachesEnd(t *testing.T) {
 	if !res.Reached {
 		t.Fatalf("应走到 end 节点，reached=%v err=%s", res.Reached, res.Error)
 	}
-	// 默认画布路径：start→model→branch→tools→model→branch→end，共 7 节点。
-	if len(res.Path) != 7 {
-		t.Fatalf("期望 7 个节点路径，实际=%d", len(res.Path))
+	// 默认画布路径：start→model→branch→tools→压缩→model→branch→end，共 8 节点。
+	// 逐元素断言而不是只数长度：压缩节点曾被试跑探针（tracingSession）挡住——探针没转发 CompactContext
+	// 时它会报错，而 TestNode 遇错即中断，于是它下游的所有节点都再也试跑不到，路径只会在末尾少一截。
+	wantTypes := []string{
+		loopdao.LoopNodeStart, loopdao.LoopNodeModel, loopdao.LoopNodeBranch, loopdao.LoopNodeTools,
+		loopdao.LoopNodeCompact, loopdao.LoopNodeModel, loopdao.LoopNodeBranch, loopdao.LoopNodeEnd,
 	}
+	if len(res.Path) != len(wantTypes) {
+		t.Fatalf("期望 %d 个节点路径，实际=%d", len(wantTypes), len(res.Path))
+	}
+	for i, want := range wantTypes {
+		if res.Path[i].NodeType != want {
+			t.Fatalf("路径第 %d 个节点类型=%s want %s（整条=%v）", i, res.Path[i].NodeType, want, pathTypes(res.Path))
+		}
+	}
+}
+
+func pathTypes(p []*services.NodeIOTrace) []string {
+	out := make([]string, 0, len(p))
+	for _, t := range p {
+		out = append(out, t.NodeType)
+	}
+	return out
 }

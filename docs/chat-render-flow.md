@@ -161,39 +161,30 @@ sequenceDiagram
 ## 4. 阶段一 · 发送：从输入框到入队
 
 
-### 4.1 前端 `send()` — `app.js:3320`
+### 4.1 前端 `send()` — `app.js:4526`
 
-**渲染时机分流（2026-09-10 新增）**：不再无条件本地渲染用户气泡，先判断当前是否空闲。
+**忙时不再往后端发（2026-09-22 本地待发队列取代服务端排队）**：判断只看本页 `S.busy`，忙就入本地队列、一个请求都不发。
 
 ```js
-var streamPref = !!getWorkerStreamPref(S.worker && S.worker.id);
-var deferToServer = streamPref && !isChatIdle();   // 忙 + 流式 → 延迟到服务端帧
-if (deferToServer) {
-  S._pendingSubmit = null;      // 关键：清掉暂存，否则 user_msg 帧会被去重跳过
-} else {
-  renderUserMessageLocal({ role:'user', content:text, images:..., attachments:..., createdAt:Date.now() });
-}
-clearAttachments();
-var payload = { message:text, sessionId:S.sessionId||'' };
-if (atts.length) { payload.attachments = ...; payload.images = ...; }
-if (!streamPref) submitSync(payload); else submitStreaming(payload);
+// app.js:4540-4543
+if (S.busy) { enqueueChatQueue(text, atts); return; }   // 只落 localStorage，不发 HTTP
+deliver(text, atts);                                     // 空闲：乐观渲染 + 按流式偏好投递
 ```
-
-`isChatIdle()`（`app.js:3298`）以 `#chatStatus` 为准（class 含 `idle` 或文本为「空闲」），DOM 缺失时回退 `!S.busy` —— 两者同源（chatStatus 由 `setChatEnabled` 依 `S.busy` 派生）。
 
 | 场景 | 本地渲染？ | 用户气泡何时出现 |
 |---|---|---|
-| 空闲 + 流式 | ✅ 立即 | 点击发送的瞬间（乐观渲染） |
-| **忙 + 流式** | ❌ 延迟 | **本任务被 drain 取走执行时**，由服务端 `user_msg` 帧渲染 |
-| 同步路径（任意） | ✅ 立即 | 同步请求阻塞到完成才返回，必须本地渲染才有即时反馈 |
+| 空闲 + 流式 | ✅ 立即（`renderUserMessageLocal`） | 点击发送的瞬间（乐观渲染） |
+| 空闲 + 同步 | ✅ 立即 | 同上（同步请求阻塞到完成才返回，不先画就没有即时反馈） |
+| **忙（任意偏好）** | ❌ 先不画 | 上一条结束 → `flushChatQueue` 推该条时由 `deliver` 画；队列行在**投递前**就已摘掉 |
 
-**为什么要分流**：忙时本地渲染会把用户气泡插进「正在流式输出的助手回复」中间，打断本轮归属；且排队期间消息尚未被处理，本地先画与后续 `history` 重建容易错位。排队提示由后端 `produceStream` 的 `notice` 帧负责（"已收到你的信息，当前有任务正在执行…"），前端不画占位。
+**为什么要分流**：忙时本地渲染会把用户气泡插进「正在流式输出的助手回复」中间，打断本轮归属。旧做法是把这条判断交给后端（`deferToServer` + 服务端 `user_msg` 帧补渲染，`isChatIdle()` 判定），代价是用户点完发送就再也撤不回这条消息；现在换成输入框上方的待发队列，期间可编辑、删除、点「插话」塞进正在跑的这一轮。
 
 其余要点：
 
-1. **乐观渲染（空闲路径）**：用户气泡在请求发出前就进 DOM（`renderUserMessageLocal` `app.js:3308`），不等服务端回包。后续服务端下发的 `user_msg` 帧按内容 + taskId 去重，不会重复。
+1. **乐观渲染（空闲路径）**：用户气泡在请求发出前就进 DOM（`renderUserMessageLocal`），不等服务端回包。后续服务端下发的 `user_msg` 帧按 taskId 幂等去重（提交体构造见 `app.js:4472` 的 `buildPayload`，帧分发见 `:5350`），不会重复。
 2. **附件双通道**：图片 → `payload.images`（走视觉模型多模态）；其它文件 → `payload.attachments`（文本类带 `content`，由后端注入用户正文）。
-3. **流式偏好分流**：`getWorkerStreamPref(workerId)`（`app.js:27`）按 worker 决定同步/流式。同步路径 `submitSync` 一次 HTTP 拿全量 `history`；流式路径走 SSE。
+3. **流式偏好分流**：`getWorkerStreamPref(workerId)` 按 worker 决定同步/流式。同步路径 `submitSync` 一次 HTTP 拿全量 `history`；流式路径走 SSE。
+4. **队列的持久化与降级**：写 `localStorage['mowen.chatQueue']`（按 `worker|sessionId` 分键，切员工/会话不串台）；写失败退回本次会话内存表并 toast 提示，**绝不吞掉用户的话**。
 
 ### 4.2 按钮二合一 send ↔ stop
 
@@ -206,26 +197,26 @@ btn.classList.toggle('stop-mode', stopMode);   // stopMode = S.busy && !hasText
 
 点击处理（`app.js:6084`）：`S.busy && 无文本` → `stopChat()`（红=停止）；否则 → `send()`（绿=发送）。
 
-### 4.3 后端 `produceStream` — `chat_handler.go:150`
+### 4.3 后端 `produceStream` — `chat_handler.go:153`
 
 ```go
 func (h *ChatHandler) produceStream(c *services.Ctx, w *daosvc.Worker) {
     req := h.owner.buildRequest(c, w, true)
     runSid := req.SessionID()
     busyAtSubmit := h.owner.bus.IsProducing(w.ID, runSid)
-    result, taskID := h.owner.dispatcher.Submit(w, req)   // :154 返回 (队列状态, 新任务id)
+    result, taskID := h.owner.dispatcher.Submit(w, req)   // :157 返回 (队列状态, 新任务id)
     if result == chat.SubmitFull {
         c.Fail(409, "QUEUE_FULL", "会话排队过多，请稍后再发"); return
     }
     if busyAtSubmit {   // 排队语义：下发提示，不取消在飞流
         notice := jsonx.NewObject()
-        notice.Put("text", "已收到你的信息，当前有任务正在执行，结束后会立即处理你的提交。")  // :164
-        notice.Put("noticeId", "queued:"+taskID)  // :166 客户端按 data-notice-id 去重
-        notice.Put("taskId", taskID)               // :170
-        notice.Put("keepLive", true)               // :172 非终态帧：客户端不得清空 S.live
+        notice.Put("text", "已收到你的信息，当前有任务正在执行，结束后会立即处理你的提交。")  // :167
+        notice.Put("noticeId", "queued:"+taskID)  // :169 客户端按 data-notice-id 去重
+        notice.Put("taskId", taskID)               // :173
+        notice.Put("keepLive", true)               // :175 非终态帧：客户端不得清空 S.live
         ev := agentsvc.NewAgentEvent(agentsvc.NOTICE, notice)
-        ev.TaskID = taskID                          // :174 finalize 后不再重放
-        h.owner.bus.Publish(w.ID, runSid, ev)       // :175
+        ev.TaskID = taskID                          // :177 finalize 后不再重放
+        h.owner.bus.Publish(w.ID, runSid, ev)       // :178
     }
     data := jsonx.NewObject()
     data.Put("queued", true)
@@ -233,13 +224,20 @@ func (h *ChatHandler) produceStream(c *services.Ctx, w *daosvc.Worker) {
     data.Put("taskId", taskID)
     data.Put("pending", h.owner.dispatcher.PendingCount(w.ID, runSid))
     data.Put("busy", busyAtSubmit)
-    c.Ok(data)                                      // :183
+    c.Ok(data)                                      // :186
 }
 ```
 
-**排队 `notice` 帧为什么必须带 `taskId` + `noticeId`**：`SubscribeAndReplayFrom`（`session_output_bus.go:256`）只跳过 `e.TaskID != "" && finalized[e.TaskID]` 的事件。若排队 notice 不带 `TaskID`，每次刷新/重连都会被**无条件重放**；而旧版 `appendNotice` 收到 notice 会清空 `S.live`，于是正在流式输出的答案失去落点，被后续 `delta` 另起一个新气泡——**一条回复被切成两半**。现在后端显式打 `TaskID`（`:174`），finalize 后不再重放；前端再按 `noticeId` 去重（`app.js:4389`）并用 `keepLive`（`:4410`）保住 `S.live`。
+**`busyAtSubmit` 现在的触发面（2026-09-22 之后）**：本页忙时的提交已经被 §4.1 的本地队列短路掉，根本到不了这里。
+所以这条分支只服务**同会话的其它客户端**——另一个标签页、刷新后 `S.busy` 还没跟上的页面、或直接打 HTTP 的调用方。
+它既没被删也不该被删（跨客户端排队时用户同样需要「稍后会处理你这条」的确认），但钉它的断言必须换触发方式：
+`e2e/verify_defer_render.js` 因此在第一条任务仍在产出时，以同一 `sessionId` 从脚本侧直接 POST `/chat/stream`，
+再断言页面出现这条 notice（变异：把 `busyAtSubmit` 写死 false → 仅该断言红）；同套件另一条断言则反向钉住
+「本地队列那条**不会**产生 notice」。
 
-**生产/消费分支判定**在 `chatStream`（`chat_handler.go:75`）：
+**排队 `notice` 帧为什么必须带 `taskId` + `noticeId`**：`SubscribeAndReplayFrom`（`session_output_bus.go:258`）只跳过 `e.TaskID != "" && finalized[e.TaskID]` 的事件。若排队 notice 不带 `TaskID`，每次刷新/重连都会被**无条件重放**；而旧版 `appendNotice` 收到 notice 会清空 `S.live`，于是正在流式输出的答案失去落点，被后续 `delta` 另起一个新气泡——**一条回复被切成两半**。现在后端显式打 `TaskID`（`:177`），finalize 后不再重放；前端再按 `noticeId` 去重（`app.js:5823`）并用 `keepLive`（`:5843`）保住 `S.live`。
+
+**生产/消费分支判定**在 `chatStream`（`chat_handler.go:78`）：
 
 ```go
 text := c.Str("message", "content", "text", "task")
@@ -280,7 +278,7 @@ if isBlank(text) { h.consumeStream(c, w) } else { h.produceStream(c, w) }
 ## 6. 阶段三 · 执行：Agent 主循环与工具
 
 > **执行路径唯一（2026-09-12 重构）**：`DefaultAgent.Run` 及其内置自循环 `runAgentLoop/runRound/processResponse`
-> 已**彻底删除**，`agentsvc.Agent` 接口不再有 `Run`。所有对话（含团队编排、冒烟工具）统一走
+> 已**彻底删除**，`agentsvc.Agent` 接口不再有 `Run`。所有对话（含冒烟工具）统一走
 > **agentloop 画布引擎**驱动 `LoopSession`。没有可用画布的 worker 由引擎自动 seeds 默认图
 > （`ensureRunnableGraph`），不存在"回退内置循环"的第二条路径。
 
@@ -358,10 +356,10 @@ out.OnEvent(Of(TOOL_END, "id", tc.ID, "name", tc.Name, "ok", r.Ok,
 | `tool_end`           | `id, name, ok, durationMs, output`                                     | 工具执行结束                                | `execTool` `:825`                                                          |
 | `tool_delta`         | `index, id, name, arguments`                                           | 工具参数流式增量                              | `OnToolCallDelta` `:874`                                                   |
 | `round`              | `round, max`                                                           | 每轮模型调用开始                              | `runRound` `:347`；`loop_session.ModelStep` `:280`                          |
-| `notice`             | `text, [detail]`                                                       | 系统提示（重试/达上限/排队）                       | `notice()` `:967`；`chat_handler.go:162-175`                                    |
+| `notice`             | `text, [detail]`                                                       | 系统提示（重试/达上限/排队）                       | `notice()` `:967`；`chat_handler.go:165-178`                                    |
 | `done`               | `ChatResult` 全字段 + `history`                                           | 一轮对话结束                                | `finalizeResult` `:806`；`chat_session_manager.go:385/499`                  |
 | `error`              | `message`                                                              | 失败（落库 error 气泡）                       | `fail()` `:982`；`runOne` recover `:473`                                    |
-| `user_msg`           | `message{role,content,source,sourceName,images,attachments,createdAt,kind,taskId}` | **任务开始执行时**下发：用户提交 / 评审员反馈 / **忙时排队消息的补渲染** | `:548`；`NotifyTask` `:723` |
+| `user_msg`           | `message{role,content,source,sourceName,images,attachments,createdAt,kind,taskId}` | **任务开始执行时**下发：用户提交 / 评审员反馈 / **跨客户端排队消息的补渲染** | `:555`；`NotifyTask` `:734` |
 | `stagnation_warning` | `message, tool, streak, round`                                         | 工具连续重复（预警）                            | `handleToolCalls` `:544`                                                   |
 | `stagnation_abort`   | `message, tool, streak`                                                | 工具停滞硬终止                               | `handleToolCalls` `:556`                                                   |
 | `stagnation_paused`  | `message, tool, streak`                                                | 温和暂停该工具，给模型换路机会                       | `handleToolCalls` `:570`                                                   |
@@ -596,7 +594,7 @@ switch (name) {
 | `stagnation_warning`           | `appendGuard('warn')`   | 4416 | `.tmsg.guard.warn`       |
 | `stagnation_abort`             | `appendGuard('abort')`  | 4416 | `.tmsg.guard.abort`      |
 | `stagnation_paused`            | `appendGuard('paused')` | 4416 | `.tmsg.guard.paused`     |
-| `user_msg`                     | `onUserMsgFrame`        | 4248 | 用户气泡（忙时补渲染）/ 评审员反馈气泡（多重去重） |
+| `user_msg`                     | `onUserMsgFrame`        | 4248 | 用户气泡（**跨客户端**排队的补渲染；本页忙时走本地待发队列，不依赖此帧）/ 评审员反馈气泡（多重去重） |
 | `round_ready`                  | `loadRoundTraces`       | —    | 刷新逐轮追踪 modal             |
 | `review_start`                 | `onReviewStartFrame`    | 4095 | 「🔍 正在审查…」气泡             |
 | `review_done` / `review_error` | `onReviewDoneFrame`     | 4114 | 原地更新/移除审查气泡              |
@@ -629,6 +627,7 @@ switch (name) {
  ├── [推理折叠行]  .tool-inline > .tool-inline-row(.tool-icon/.tool-label/.tool-expand)
  │                              └ .tool-panel > .toolcard.reasoning-card > .rtext
  └── .bubble       正文（md() 渲染 或 textContent）
+     [助手气泡另有 .msg-foot 脚部芯片行，见 §11.8；无芯片则不出这个节点]
 ```
 
 ### 11.3 流式气泡：创建与增量
@@ -681,7 +680,7 @@ requestCtxUsageRefresh();                      // 上下文用量条实时刷新
 | error          | `appendError` `:4425`                          | `.tmsg.error`；>80 字折叠可展开，短错误点击复制                                                                                                           |
 | review         | `onReviewStartFrame`/`onReviewDoneFrame`       | 聊天区**只有**「🔍 正在审查…」一条；审查过程与结论判定**不下发、不渲染**；终态 error 保留告警，其余静默移除                                                                            |
 | guard / notice | `appendGuard` `:4416` / `appendNotice` `:4385` | 系统告警气泡，可展开                                                                                                                                 |
-| user_msg（评审反馈 / 忙时补渲染） | `onUserMsgFrame` `:4248`                | 带 `.reviewer-msg` + 琥珀色头像 + 「评审反馈」标签；三重去重（`_renderedReviewerTasks` / `_renderedReviewerContent` / DOM 兜底 `domHasReviewerFeedback` `:4174`）；`source=user` 走「内容精确比对」去重（`samePendingSubmit` `:4210`） |
+| user_msg（评审反馈 / **跨客户端**排队的补渲染） | `onUserMsgFrame` `:4248`                | 带 `.reviewer-msg` + 琥珀色头像 + 「评审反馈」标签；三重去重（`_renderedReviewerTasks` / `_renderedReviewerContent` / DOM 兜底 `domHasReviewerFeedback` `:4174`）；`source=user` 走「内容精确比对」去重（`samePendingSubmit` `:4210`） |
 
 ### 11.7 滚动
 
@@ -692,6 +691,28 @@ requestCtxUsageRefresh();                      // 上下文用量条实时刷新
 - 各渲染函数末尾调 `ChatScroll.scroll()`；`send()` 开头 `userLocked = false` 解除锁定。
 - 无打字机/光标动画 —— "打字机感"来自每帧重渲染。
 
+### 11.8 脚部芯片（`app.js` 「轮次脚部芯片」段）
+
+助手气泡正文下方一行 `.msg-foot`，最多两枚 `.turn-chip`（点击 `.open` 展开 `.chip-pop` 明细）。两个芯片的口径都刻意与后端同源，绝不各算一套：
+
+| 芯片 | 标签 | 数据源 | 出现时机 |
+| --- | --- | --- | --- |
+| 步骤 | `步骤 done / total` | 本轮**最后一次** `todo_write` 的整表清单（`todo_write` 是整表提交语义，与 `buildmessage/todo_ledger.go` 同一条判据） | 轮次进行中即出现（实时），收尾定稿 |
+| 文件 | `N 个文件已修改` + `+A -B` | `messages.files_json`（影子 git 两轮快照的净 diff，见 `filesnap`） | 只在 DONE 之后出现 |
+
+**两套渲染路径，谁负责哪一段必须分清**：
+
+- **实时（本轮在飞）**：`newLive()` 建气泡即调 `mountLiveSteps(wrap)`（`app.js:5105`；本轮还没报过清单时它什么都不挂，不留空占位）；`toolStart` 命中 `todo_write` 时 `refreshLiveSteps(todosFromToolArgs(args))`（`:5573`）重画标签与明细。`sealLiveSteps()`（`:3242`，由 `finishLive` 在 `:5906` 调）只在芯片仍留在 DOM 里（DONE 没走整帧重渲染那条路）时按「已结束」重画一次（`isFinal=true`），让残留的 `in_progress` 立刻停止转圈 —— 被「停止」打断的运行不该永远转圈。**全程只有一枚实时芯片**：模块级 `liveStepsEl` 单例，`mountLiveSteps` 用 `appendChild` 天然移动而非复制，搬空后留下的空 `.msg-foot` 一并收掉。
+- **历史（重渲染 / 刷新）**：`stampTurnSteps(list)`（`:3115`，在 `renderHistory` 路径 `:2802` 调用）按「以 user 消息切轮」给每轮**最后一条可见助手消息**盖 `m._steps`；`buildTurnFoot(m)`（`:3198`，渲染处 `:3047`）据此出静态芯片，同时读 `m.files` 出文件芯片。实时芯片随 DOM 一起作废（`:2799` 注释即此意）。
+- 因此 `refreshLiveSteps` 与 `stampTurnSteps` 是**同一份数据的两条写入路径**，二者口径必须一致：都取「最后一次 todo_write 覆盖之前的」，`stepStats` 的 `isFinal` 参数就是两者唯一的差别（实时不算 in_progress 完成，收尾算）。
+
+**没有数据 = 没有节点**：`Encode` 空清单返回空串、后端根本不写列；`buildTurnFoot` 两枚都没有时返回 `null`。UI 上不会出现「0 个文件」这种芯片，本机没装 git 时文件芯片整条静默缺席。
+
+**契约与真 DOM 双向锁**：
+- Go 侧 `static_chip_contract_test.go` 4 条 —— 前端认的 status 词表 == `todo_write` schema 的 enum、`f.xxx` 读到的键 ⊆ `filesnap.Change` 的 json tag、`f.kind` 判的取值 ⊆ 后端 `Kind*` 常量、后端下发键 == 前端 `m.files`。改后端字段名而不同步前端，`go test ./internal/web/` 就会红（前端是 embed 进来的字符串，没有编译期信号，所以靠抽源码比对）。
+- `e2e/run_turn_chips.sh`（8417/8416，29 断言）—— 用 `MutationObserver` 记整轮芯片轨迹，验证「进行中就有芯片且 in_progress 不计入完成数」「全程最多一枚步骤芯片」「收尾不再有转圈」「reload 后还在」「纯文本轮不出芯片」「二进制行只标 B」，外加把 `filePopRow` 挂到 `window.__chipFnsForTest` 直接喂构造数据（二进制那一行真实套件造不出来）。文案措辞不在 Go 围栏里（没有后端对应物），由 e2e C1/C6a/C9b 钉住。
+- 文案的 `+A -B` 汇总刻意**排除二进制文件**（`buildFilesChip` 先跑非二进制再补二进制行）：二进制行数是 git 给的 `-`，进汇总就是假数。
+
 ---
 
 ## 12. 阶段九 · 收口：DONE 帧与历史对账
@@ -699,6 +720,8 @@ requestCtxUsageRefresh();                      // 上下文用量条实时刷新
 ### 12.1 后端：唯一一次 DONE
 
 `busListenerAdapter` hold 住所有 DONE → `postDrain` 末次 flush（`chat_session_manager.go:368 (flushHeldDone :385)`）→ `emit` 注入 `history = historyJson(sid)`（从 messages 表重建）。
+
+**这条 hold 顺序就是文件芯片能在同一帧 DONE 里出现的证明**：`RunChat` 的 `defer h.captureWorkspaceBefore(workerID, sid)()`（`worker_handler.go:219`）在函数返回前写 `messages.files_json`（`UpdateLastAssistantFiles`，`conversation_dao.go:989`），而 DONE 帧被 adapter 按住、直到 `postDrain` 才 flush，`emit` 那一次 `historyJson(sid)` 于是必然读得到清单 —— 前端不需要为芯片补一次刷新。非流式路径同理：`chat_handler.go:63` 在 `RunChat` 返回后才重建 history。这条时序由 `worker_handler_filesnap_test.go` 用源码断言（`defer h.captureWorkspaceBefore(`）钉住，把它改成直接调用（不 defer）即红。
 
 ### 12.2 前端：`onDone` → `finishLive`
 
@@ -900,13 +923,12 @@ source            -- user / reviewer
 
 ---
 
-## 16. 三条输出通道的边界
+## 16. 两条输出通道的边界
 
 | 通道                               | 传输                     | 订阅源                                         | 用途                                    |
 | -------------------------------- | ---------------------- | ------------------------------------------- | ------------------------------------- |
 | **chat 内容流** `POST /chat/stream` | fetch + ReadableStream | `SessionOutputBus`（按 `(worker,session)` 隔离） | 消息气泡渲染                                |
 | **状态流** `GET /status-stream`     | `EventSource`（内建重连）    | `common.WebEventBus`（跨 worker）              | busy 圆点、委员会面板、后台任务、agent loop 列表      |
-| **团队编排** `POST /teams/:id/chat`  | 同步 HTTP                | 无 SSE                                       | 运行态只在内存（DB 规范 v5 起不再落库），前端直接消费返回值 |
 
 **要点**：
 
@@ -956,8 +978,8 @@ S._tailGen / S._histGen ← 世代号防竞态
 8. **`finalized` 去重** —— 跳过已落库任务的事件重放，否则「历史 + 重放」产生重复气泡。
 9. **busy 真相源唯一** —— 前端不在 `openTail` 非 SSE 分支自行复位。
 10. **错误气泡必须在 `renderHistory` 之后重建** —— 否则被冲掉，用户看不到失败原因。
-11. **忙时不本地渲染用户气泡，且必须清空 `S._pendingSubmit`** —— 否则 `onUserMsgFrame` 判定"本地已渲染"而跳过，排队消息将彻底消失（`app.js:3320` / `app.js:4248`）。
-12. **`user_msg` 帧必须携带完整 content / images / attachments / taskId** —— 它是忙时排队消息的**唯一**渲染来源，缺字段会导致补渲染的气泡丢附件（后端 `publishUserMessage`）。
+11. **忙时那条根本不发后端（2026-09-22 本地待发队列）** —— `send()` 只看本页 `S.busy`：忙就 `enqueueChatQueue` 后 return，一个请求都不发、也不本地画气泡，等本轮结束由 `flushChatQueue` 推送时才走 `deliver` 画。若退回「忙时也直连服务端」，用户气泡会被插进正在流式输出的助手回复中间（本轮归属错乱），刷新后 `history` 重建的位置也和实时画面不一致。旧机制（`deferToServer` + 清空 `S._pendingSubmit` 让 `user_msg` 帧补渲染）已随之删除判定部分，`_pendingSubmit` 只服务跨客户端那条路径。
+12. **`user_msg` 帧必须携带完整 content / images / attachments / taskId** —— 它是**跨客户端**排队消息（另一个标签页或刷新中的页面提交）的**唯一**渲染来源，缺字段会导致补渲染的气泡丢附件（后端 `publishUserMessage`）。
 13. **`renderHistory` 整块重建后必须作废 live 挂载** —— `Trace.invalidateLive()` + `S.live = null`，且**不能**用 `Trace.finish()` 替代（后者会清掉本轮 pending 缓冲，轨迹永久丢失，只有刷新才恢复）。见 §12.4。
 14. **恢复暂存用户消息必须走 `renderUserBubble`** —— `S._pendingSubmit` 不带 `role`，喂给 `renderMessage` 会命中 `m.role || 'assistant'` 默认值，表现为「用户自己那句话画成助手气泡」且每重建一次多一条。见 §12.4。
 15. **轮次号只能由引擎在 `node_run` 帧里给出** —— `round++` 必须在「节点进入」帧**之前**完成，running/done 两帧同号；录制器、前端 `trace.js`、刷新侧 `traceRounds` 一律优先采纳该字段，不得靠「入口节点名重出现」猜边界（意图路由画布入口只跑第 1 轮，猜不出 → 实时重复渲染、刷新摊平成一块）。见 §12.5。

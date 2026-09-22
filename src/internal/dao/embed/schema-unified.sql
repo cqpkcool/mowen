@@ -87,6 +87,9 @@ CREATE TABLE IF NOT EXISTS messages (
   images_json  TEXT NOT NULL DEFAULT '[]',
   attachments_json TEXT NOT NULL DEFAULT '[]',
   trace_json   TEXT NOT NULL DEFAULT '',
+  -- 本轮对该 worker 工作区的净改动清单（filesnap 影子快照 diff 出来的数组）。
+  -- 只有非空才写库；'[]'（无改动 / 本机无 git）与缺失一样，前端不显示芯片。
+  files_json   TEXT NOT NULL DEFAULT '[]',
   created_at   INTEGER NOT NULL,
   CONSTRAINT fk_messages_session FOREIGN KEY(session_id) REFERENCES worker_sessions(id) ON DELETE CASCADE
 );
@@ -498,35 +501,6 @@ CREATE TABLE IF NOT EXISTS agentloop_node_runs (
   CONSTRAINT fk_alnr_run FOREIGN KEY(run_id) REFERENCES agentloop_runs(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_agentloop_node_runs_run_id ON agentloop_node_runs(run_id);
-
--- ============================================================
--- 团队（Phase 1 实体 + 成员关系）。
--- 团队编排的运行态（原 team_runs / team_run_items）已在 v5 删除：UI 只渲染本次请求的返回，
--- 没有「历史派发列表」入口，故落库是零消费方的写路径（见 src/internal/orchestration 包注释）。
--- ============================================================
-
-CREATE TABLE IF NOT EXISTS teams (
-  id                TEXT PRIMARY KEY NOT NULL CHECK(id <> ''),
-  name              TEXT NOT NULL UNIQUE,
-  description       TEXT,
-  system_prompt     TEXT,
-  manager_worker_id TEXT,
-  created_at        INTEGER NOT NULL,
-  updated_at        INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS team_members (
-  team_id      TEXT NOT NULL,
-  worker_id    TEXT NOT NULL,
-  role_in_team TEXT,
-  priority     INTEGER NOT NULL DEFAULT 0,
-  joined_at    INTEGER NOT NULL,
-  PRIMARY KEY (team_id, worker_id),
-  CONSTRAINT fk_tm_team   FOREIGN KEY(team_id)  REFERENCES teams(id)   ON DELETE CASCADE,
-  CONSTRAINT fk_tm_worker FOREIGN KEY(worker_id) REFERENCES workers(id) ON DELETE RESTRICT
-);
--- team_id 是主键最左前缀（隐式索引已覆盖）→ 只建 worker_id（worker 被团队引用时的 RESTRICT 检查）。
-CREATE INDEX IF NOT EXISTS idx_team_members_worker_id ON team_members(worker_id);
 
 -- 上下文无损副仓（防失忆 · C1）
 -- 目的：工具结果的**原文**落入窗口之前先在此存一份，使后续无论发生

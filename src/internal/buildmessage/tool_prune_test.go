@@ -170,6 +170,71 @@ func TestPrune_YoungSessionNoOp(t *testing.T) {
 	}
 }
 
+// TestPrune_PlaceholderPointsAtRecallTool 占位符的取回指引必须**首选 recall_context**，
+// 「重新调用原工具」只能作为退路出现。
+//
+// 原因：被清理的多是 npm test / git commit / write_file 这类不幂等调用——重放要么改动状态、
+// 要么复现不出当时的输出；而原文在截断前已完整进了副仓，本来就无需重放。
+func TestPrune_PlaceholderPointsAtRecallTool(t *testing.T) {
+	body := strings.Repeat("输出内容填充", 400)
+	ms := pruneFixture(6, body)
+	out, _ := PruneToolOutputs(ms, PruneOption{ProtectRecentTurns: 2, MinChars: 1500, MinGainTokens: 1000})
+	ph := toolContents(out)[0]
+
+	// 逐行定位：主指引行必须**同时**给出工具名、寻址键和续读参数，缺一不可——
+	// 只提工具名不给 call_id，模型仍然无从下手。
+	var primary, fallback = -1, -1
+	for i, line := range strings.Split(ph, "\n") {
+		hasTool, hasID := strings.Contains(line, "recall_context"), strings.Contains(line, `call_id="call-a"`)
+		switch {
+		case hasTool && hasID:
+			if primary < 0 {
+				primary = i
+			}
+			for _, want := range []string{"不会重新执行", "offset_line"} {
+				if !strings.Contains(line, want) {
+					t.Fatalf("主指引行缺少 %q，got:\n%s", want, line)
+				}
+			}
+		case strings.Contains(line, "重新调用该工具"):
+			if !strings.Contains(line, "若没有 recall_context") {
+				t.Fatalf("「重新调用」必须写成 recall_context 不可用时的退路（带前提），got:\n%s", line)
+			}
+			if fallback < 0 {
+				fallback = i
+			}
+		}
+	}
+	if primary < 0 {
+		t.Fatalf("占位符没有给出「recall_context + call_id」的主指引，got:\n%s", ph)
+	}
+	if fallback >= 0 && fallback < primary {
+		t.Fatalf("退路排在主指引之前，模型会优先重跑命令（primary=%d fallback=%d）\n%s", primary, fallback, ph)
+	}
+}
+
+// TestPrune_PlaceholderWithoutCallIDKeepsFallback 没有 ToolCallID（非工具链路的消息）时，
+// 不能给出一个空 call_id 的召回指引（模型照着调必然查不到），必须退回原有指引。
+func TestPrune_PlaceholderWithoutCallIDKeepsFallback(t *testing.T) {
+	ms := []model.ChatMessage{model.UserMessage("任务")}
+	for i := 0; i < 6; i++ {
+		id := "" // 无 call id
+		ms = append(ms, model.AssistantMessage("", []model.ToolCall{{ID: id, Name: "grep", Arguments: `{"pattern":"abc"}`}}))
+		ms = append(ms, model.ToolMessage(id, "grep", strings.Repeat("匹配行内容填充", 400)))
+	}
+	out, rep := PruneToolOutputs(ms, PruneOption{ProtectRecentTurns: 2, MinChars: 1500, MinGainTokens: 1000})
+	if !rep.Done {
+		t.Fatalf("应发生清理，rep=%+v", rep)
+	}
+	ph := toolContents(out)[0]
+	if strings.Contains(ph, `call_id=""`) {
+		t.Fatalf("无 call id 时不得给出空的 call_id 指引，got:\n%s", ph)
+	}
+	if !strings.Contains(ph, "重新调用该工具") {
+		t.Fatalf("无 call id 时必须保留「重新调用」这条退路，got:\n%s", ph)
+	}
+}
+
 // TestPrune_SkipsSmallResults 小结果不清理（换占位符是净亏损）。
 func TestPrune_SkipsSmallResults(t *testing.T) {
 	ms := pruneFixture(6, "ok") // 2 字符

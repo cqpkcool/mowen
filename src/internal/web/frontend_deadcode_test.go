@@ -307,8 +307,6 @@ var clsNoStyleExempt = map[string]string{
 	"ctx-popup-close":        "① 同元素有 .x",
 	"modal-btn-ghost":        "① 同元素有 .modal-btn（ghost = 默认外观）",
 	"file-parent":            "① 同元素有 .file-item",
-	"team-sidebar":           "① 同元素有 .ct-sidebar",
-	"team-panel":             "① 同元素有 .ct-panel",
 	"ctx-menu":               "① 同元素有 .tool-menu-popup",
 	"cap-tooltest-row":       "① 同元素有 .form-group",
 	"md-pre":                 "① 排版由 .md-preview 容器 + UA 默认 pre 承担",
@@ -330,7 +328,6 @@ var clsNoStyleExempt = map[string]string{
 	"rt-tool-files":  "③ 包裹层，子元素 .rt-sub/.rt-file-link 已上色",
 	"tl-round-body":  "③ 轨迹主体包裹层，靠子分组 .rt-tree-group 排版",
 	"rf-warn":        "③ 画布空转警告条无配色",
-	"field":          "③ 团队弹窗 label 无排版规则，靠 UA 默认堆叠",
 }
 
 // TestNoUnstyledClassTokens 生产者写出的 class 必须在样式表里有规则（或登记豁免）。

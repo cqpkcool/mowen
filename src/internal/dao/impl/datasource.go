@@ -16,7 +16,7 @@ import (
 )
 
 // schemaPath 标记当前 schema 版本（落到 schema_meta 的 version 行，并打印在启动日志）。
-const schemaVersion = "5"
+const schemaVersion = "7"
 
 // DataStore 持久化层：SQLite 连接与 schema 管理。
 //
@@ -50,6 +50,8 @@ func NewDataStore(dbPath string) (*DataStore, error) {
 	ds := &DataStore{dbPath: abs, db: db}
 	// 顺序不可调换：v5 改名必须在 ensureSchema 之前，否则新名空表先被建出来、RENAME 无处落点。
 	ds.migrateV5()
+	// v6 只删表（无改名），放在 ensureSchema 之前同样安全：.sql 已不再声明这两张表。
+	ds.migrateV6()
 	if err = ds.ensureSchema(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -140,6 +142,8 @@ func (ds *DataStore) migrate() error {
 	ds.ensureColumn("messages", "images_json", "TEXT NOT NULL DEFAULT '[]'")
 	ds.ensureColumn("messages", "attachments_json", "TEXT NOT NULL DEFAULT '[]'")
 	ds.ensureColumn("messages", "trace_json", "TEXT NOT NULL DEFAULT ''")
+	// v7：本轮工作区净改动清单（影子快照 diff 的结果），供聊天里的「N 个文件已修改」芯片回看。
+	ds.ensureColumn("messages", "files_json", "TEXT NOT NULL DEFAULT '[]'")
 	// model_configs：推理强度分级，空串表示不指定（v8）；v9 的 is_default 下线见下
 	ds.ensureColumn("model_configs", "reasoning_effort", "TEXT NOT NULL DEFAULT ''")
 	ds.migrateModelConfigDefault()

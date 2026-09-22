@@ -489,24 +489,46 @@ func (s *loopSessionState) maybePruneToolOutputs() {
 // 上下文涨到单请求约 97k tokens，最终上游网关报错、整轮失败；短任务无感，长任务必踩。
 // 本方法把「压缩」从「每会话一次」提升为「每会话一次 + 运行期按需多次」。
 //
-// 触发条件（满足任一即压，避免只靠估算触发而估算口径本身有偏差）：
-//  1. 定期：compactEvery>0 且距上次压缩已过 N 轮（默认 8）——保证长任务必定周期性瘦身；
-//  2. 超阈值：当前消息估算 token 数 > 预算 × 触发阈值（默认 0.85，即留出 ~15% reserve 余量，
-//     避免逼近窗口上限才压——对齐 grok-build 85% + pi/opencode reserve 思想）。
-//
-// 两道护栏（2026-09-09 续优化，闭环文档第 139/154 行所列差距）：
-//   - 冷却：上次压缩「省不足阈值」视为无意义，冷却一个周期再试，避免预算过小/必保项过多时每轮空转 BuildContext；
-//   - 最小节省阈值（minCompactable）：压缩后节省 token 不足 minSavedTokens（默认 2000）即放弃本次压缩，
-//     不写 DB、不扰动消息、不通知——对齐 grok-build min_compactable_tokens 思想，防抖动与无谓扰动。
-//
-// 安全性：
-//   - 压缩点在「上一轮工具结果已回喂、本轮模型调用尚未发出」这一安全边界上，不存在悬空的
-//     assistant tool_calls；compactor 亦保证工具组原子（不拆散 call/result）。
-//   - 只改内存中的 s.messages，不动已落库的会话历史，DB 侧零副作用。
-//   - 任何失败（builder 报错 / 压完为空）一律放弃并维持原消息，绝不打断主流程。
+// 判据、护栏与安全边界全部在 compactPass 里（画布压缩节点走同一份实现，不存在两套口径）。
 func (s *loopSessionState) maybeCompactContext() {
 	// 委托给 DefaultAgent 级共享实现，与 Agent.Run 主循环共用同一套触发/冷却/最小节省护栏（消除 F2 路径不一致）。
 	s.agent.maybeCompactContext(s.cs, s.round, &s.messages, s.effSystemPrompt, s.req, s.out, s.sessionID, &s.preLoopCount, s.summarizer)
+}
+
+// CompactContext 供画布「上下文压缩」节点调用的导出入口：在当前节点位置压缩（或只检测）一次 s.messages。
+//
+// overrides 用与 worker 面板**同名**的键（contextTokenBudget / contextCompactTriggerPercent /
+// contextCompactEvery / contextCompactMinNewTokens / contextCompactMinCompactableTokens /
+// contextCompactMaxReductionRatio），叠加到当次生效的上下文配置之上，且**只作用于本次调用**：
+// 不回写 s.ctxCfg，所以节点跑完后 ModelStep 的自动压缩仍回到全局/worker 口径——画布上某个节点的
+// 旋钮不该有跨节点的副作用。
+//
+// 但状态计数（compactCount / lastCompactRound / lastCompactTokens / 冷却）确实写进共享的 s.cs：
+// 节点压掉的那一次是真压缩，后续自动压缩必须知道「刚压过、现在多小」，否则会立刻再压一遍。
+//
+// mode 取 agentsvc.CompactModeAuto / Force / Detect；返回报告恒非 nil，未动手时看 Blocked 说明卡在哪道门。
+func (s *loopSessionState) CompactContext(mode string, overrides jsonx.Object) *agentsvc.CompactReport {
+	eff := s.ctxCfg
+	if eff == nil {
+		eff = s.agent.config
+	}
+	if !overrides.IsEmpty() && eff != nil {
+		eff = cfg.NewMergedConfig(eff, overrides)
+	}
+	rep := s.agent.compactPass(compactArgs{
+		cs:           s.cs,
+		round:        s.round,
+		messages:     &s.messages,
+		systemPrompt: s.effSystemPrompt,
+		req:          s.req,
+		out:          s.out,
+		sessionID:    s.sessionID,
+		preLoopCount: &s.preLoopCount,
+		summarizer:   s.summarizer,
+		cfg:          eff,
+		mode:         mode,
+	})
+	return &rep
 }
 
 // contextBuildRequest 组装一次「运行期压缩」所需的 buildmessage 请求（委托共享实现，见 context_compact.go）。

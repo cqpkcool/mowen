@@ -8,221 +8,287 @@ import (
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 )
 
-// compactState 运行期压缩的可复用状态与配置（loop 会话与 Agent.Run 主循环共用，消除路径不一致，见评估文档 F2）。
+// compactState 运行期压缩的**纯状态**（loop 会话与画布压缩节点共用，消除路径不一致，见评估文档 F2）。
 //
-// 此前 maybeCompactContext 只存在于 loopSessionState，Agent.Run 主循环（runAgentLoop）每次请求只压缩一次、
-// 循环内不重压——与当初 loop 路径「只在会话启动压缩一次」同源的 bug。把状态与逻辑抽成本结构 + DefaultAgent 级方法，
-// 两条路径共用同一套触发器/冷却/最小节省护栏。
+// 刻意只存状态、不缓存参数：参数一律由 compactView 从「当次生效的 ConfigService」现算。
+// 缓存参数就是当初「节点面板填了压缩参数却不生效」的根源——ApplyNodeOverride 只刷新模型/系统提示，
+// 不会重建这里，于是新阈值永远读不到。判据与执行都从传入的配置取数之后，覆盖链路天然生效。
 type compactState struct {
 	cfg cfg.ConfigService
-	// compactEvery 每 N 轮模型调用强制重跑一次上下文压缩（0 = 仅按预算触发）；解析自 cfg。
-	compactEvery int
 	// lastCompactRound 上次压缩发生的轮次（避免同一轮反复压缩）。
 	lastCompactRound int
 	// compactFutileRound 上次「省不足阈值」的轮次；用于冷却，避免预算过小/必保项过多时每轮空转 BuildContext。
 	compactFutileRound int
 	// compactCount 本次运行（会话/请求）内「运行期压缩」次数（不含启动时的首次 BuildContext），可观测用。
 	compactCount int
-	// lastCompactTokens 上次压缩时的估算 token 数（P1-2：用于判断「距上次以来新增了多少」）。
+	// lastCompactTokens 上次压缩后的估算 token 数（P1-2：用于判断「距上次以来新增了多少」）。
 	lastCompactTokens int
-	// minNewTokensForPeriodic 周期性压缩的前置门槛：距上次压缩以来新增 token 不足该值则不压
-	// （0/负 = 不启用）。让「每 N 轮压一次」与「是否真的需要压」解耦。
-	minNewTokensForPeriodic int
 	// reasons 本次运行内压缩触发原因分布（overBudget / periodic / overBudget+periodic），可观测用（P5）。
 	reasons map[string]int
-	// compactMode 压缩模式（fullreplace / headtail），对齐 grok-build IntraCompactionMode。
-	compactMode string
-	// minCompactableTokens token 下限：整段估算 token 不足该值视为无需压缩（grok-build min_compactable_tokens）。
-	minCompactableTokens int
-	// maxReductionRatio 收缩护栏（0-1）：压缩后 token > 压缩前 × 该比例即视为「没压够」而放弃（grok-build max_reduction_ratio）。
-	maxReductionRatio float64
 }
 
-// newCompactState 由生效配置构造压缩状态。cfg 为 nil 时等效于关闭（所有预算查询返回 0）。
+// newCompactState 构造压缩状态。cfg 仅作兜底记录（判据取数走 compactView），cfg 为 nil 等效于关闭。
 func newCompactState(c cfg.ConfigService) *compactState {
-	return &compactState{
-		cfg:                     c,
-		compactEvery:            resolveCompactEvery(c),
-		compactMode:             resolveCompactMode(c),
-		minCompactableTokens:    resolveMinCompactableTokens(c),
-		maxReductionRatio:       resolveMaxReductionRatio(c),
-		minNewTokensForPeriodic: resolveMinNewTokensForPeriodic(c),
-		reasons:                 map[string]int{},
-	}
+	return &compactState{cfg: c, reasons: map[string]int{}}
 }
 
-// resolveMinNewTokensForPeriodic 解析周期性压缩的新增 token 门槛（默认 4000；0/负 = 不启用）。
-func resolveMinNewTokensForPeriodic(c cfg.ConfigService) int {
-	if c == nil {
-		return 4000
-	}
-	return c.ContextCompactMinNewTokens()
-}
-
-func (cs *compactState) contextTokenBudget() int {
-	if cs == nil || cs.cfg == nil {
-		return 0
-	}
-	if b := cs.cfg.ContextTokenBudget(); b > 0 {
-		return b
-	}
-	if c := cs.cfg.ContextCharBudget(); c > 0 {
-		return c / 4
-	}
-	return 0
-}
-
-func (cs *compactState) contextCharBudget() int {
-	if cs == nil || cs.cfg == nil {
-		return 0
-	}
-	return cs.cfg.ContextCharBudget()
-}
-
-// compactTriggerPercent 运行期压缩的百分比触发阈值（0-1）。默认 0.85。
-func (cs *compactState) compactTriggerPercent() float64 {
-	if cs == nil || cs.cfg == nil {
-		return 0.85
-	}
-	return cs.cfg.ContextCompactTriggerPercent()
-}
-
-// compactMinSavedTokens 最小节省阈值（token）。默认 2000（保留为辅助诊断，主护栏为比例收缩，见 maybeCompactContext）。
-func (cs *compactState) compactMinSavedTokens() int {
-	if cs == nil || cs.cfg == nil {
-		return 0
-	}
-	return cs.cfg.ContextCompactMinSavedTokens()
-}
-
-// resolveCompactMode 解析压缩模式；非法值回落 fullreplace（grok-build 默认）。
-func resolveCompactMode(c cfg.ConfigService) string {
-	if c == nil {
-		return buildmessage.CompactModeFullReplace
-	}
-	m := c.ContextCompactMode()
-	if m != buildmessage.CompactModeFullReplace && m != buildmessage.CompactModeHeadTail {
-		return buildmessage.CompactModeFullReplace
-	}
-	return m
-}
-
-// resolveMinCompactableTokens 解析 token 下限（0/负回落默认 5000）。
-func resolveMinCompactableTokens(c cfg.ConfigService) int {
-	if c == nil {
-		return 5000
-	}
-	n := c.ContextCompactMinCompactableTokens()
-	if n <= 0 {
-		return 5000
-	}
-	return n
-}
-
-// resolveMaxReductionRatio 解析收缩护栏（越界回落默认 0.8）。
-func resolveMaxReductionRatio(c cfg.ConfigService) float64 {
-	if c == nil {
-		return 0.8
-	}
-	r := c.ContextCompactMaxReductionRatio()
-	if r <= 0 || r >= 1 {
-		return 0.8
-	}
-	return r
-}
-
-// maybeCompactContext 运行期按需重跑一次压缩（详见评估文档：历史上 loop 路径只在会话启动压缩一次，
-// 长任务上下文无上限增长；本方法把「压缩」提升为「每会话/请求一次 + 运行期按需多次」）。
+// compactView 一次「压缩判定 + 执行」所需的全部参数快照，从任意生效 ConfigService 解析。
 //
-// 触发条件（满足任一即压，避免只靠估算触发而估算口径本身有偏差）：
-//  1. 定期：compactEvery>0 且距上次压缩已过 N 轮（默认 8）；
-//  2. 超阈值：当前消息估算 token 数 > 预算 × 触发阈值（默认 0.85，留出 ~15% reserve 余量）。
-//
-// 两道护栏：
-//   - 冷却：上次压缩「省不足阈值」视为无意义，冷却一个周期再试，避免每轮空转 BuildContext；
-//   - 最小节省阈值：压缩后节省 token 不足 minSavedTokens（默认 2000）即放弃本次压缩，不写 DB、不扰动消息。
-//
-// 安全性：压缩点在「上一轮工具结果已回喂、本轮模型调用尚未发出」这一安全边界上；只改内存中的 messages，
-// 不动已落库历史；任何失败（builder 报错 / 压完为空）一律放弃并维持原消息，绝不打断主流程。
-func (a *DefaultAgent) maybeCompactContext(
-	cs *compactState,
-	round int,
-	messages *[]model.ChatMessage,
-	systemPrompt string,
-	req *agentsvc.AgentRequest,
-	out agentsvc.AgentListener,
-	sessionID string,
-	preLoopCount *int,
-	summarizer buildmessage.Summarizer,
-) {
-	if a == nil || a.builder == nil || cs == nil || messages == nil {
-		return
+// 节点级覆盖与全局默认走同一个结构：调用方只需把合并后的 ConfigService 传进来（见 CompactContext），
+// 不存在「面板上的旋钮和代码读的旋钮是两套」的可能。
+type compactView struct {
+	tokenBudget       int
+	charBudget        int
+	triggerPercent    float64
+	compactEvery      int
+	minNewTokens      int
+	minCompactable    int
+	maxReductionRatio float64
+	// 以下三项不参与「要不要压」的判据，只进 BuildContext 的压缩口径；一并快照是为了让节点能回显真值。
+	headProtect       int
+	tailRatio         int
+	toolResultMaxChar int
+}
+
+// viewOf 从生效配置解析参数快照；c 为 nil 时与旧行为逐项等价（阈值 0.85 / 下限 5000 / 比例 0.8 / 新增 4000 / 定期关闭）。
+func viewOf(c cfg.ConfigService) compactView {
+	if c == nil {
+		return compactView{triggerPercent: 0.85, minNewTokens: 4000, minCompactable: 5000, maxReductionRatio: 0.8}
 	}
-	budget := cs.contextTokenBudget()
-	if budget <= 0 {
-		return
+	v := compactView{
+		charBudget:        c.ContextCharBudget(),
+		triggerPercent:    c.ContextCompactTriggerPercent(),
+		compactEvery:      resolveCompactEvery(c),
+		minNewTokens:      resolveMinNewTokensForPeriodic(c),
+		minCompactable:    resolveMinCompactableTokens(c),
+		maxReductionRatio: resolveMaxReductionRatio(c),
+		headProtect:       c.ContextHeadProtect(),
+		tailRatio:         c.ContextTailRatio(),
+		toolResultMaxChar: c.ContextToolResultMaxChars(),
+	}
+	if b := c.ContextTokenBudget(); b > 0 {
+		v.tokenBudget = b
+	} else if v.charBudget > 0 {
+		// 与旧 contextTokenBudget 同一口径：只配了字符预算时按 4 字符 ≈ 1 token 折算。
+		v.tokenBudget = v.charBudget / 4
+	}
+	return v
+}
+
+func (v compactView) effective() agentsvc.CompactEffective {
+	return agentsvc.CompactEffective{
+		ContextTokenBudget:              v.tokenBudget,
+		ContextCharBudget:               v.charBudget,
+		ContextCompactTriggerPercent:    v.triggerPercent,
+		ContextCompactEvery:             v.compactEvery,
+		ContextCompactMinNewTokens:      v.minNewTokens,
+		ContextCompactMinCompactable:    v.minCompactable,
+		ContextCompactMaxReductionRatio: v.maxReductionRatio,
+		ContextHeadProtect:              v.headProtect,
+		ContextTailRatio:                v.tailRatio,
+		ContextToolResultMaxChars:       v.toolResultMaxChar,
+	}
+}
+
+// compactSignal 一次压缩判定的结论（纯计算，无副作用）。
+type compactSignal struct {
+	threshold int
+	est       int
+	over      bool
+	due       bool
+	// actionable 判据是否成立、且规模够大到值得动手（false 时 blocked 说明卡在哪一道）。
+	actionable bool
+	blocked    string
+}
+
+// detectCompact 压缩判据的**唯一实现**：ModelStep 自动路径、画布压缩节点、纯检测模式都走这里。
+//
+// 判据（auto 模式，顺序即旧实现顺序，一字不改）：
+//  1. 预算 <=0 → 压缩整体关闭；
+//  2. 冷却：上次压缩「省不足」视为无意义，冷却一个周期再试，避免每轮空转 BuildContext；
+//  3. 超阈值：est > 预算 × triggerPercent（默认 0.85，留出 ~15% reserve 余量）；
+//  4. 定期：距上次压缩 >= compactEvery 轮，**且**距上次以来净新增 >= minNewTokens
+//     （旧实现是「每 N 轮无条件压一次」，短任务也要被摘要，白烧调用又凭空造失忆）；
+//  5. 规模下限：est < minCompactable（对齐 grok-build min_compactable_tokens）。
+//
+// force 模式只跳过 2/3/4（画布上明确要压一次），保留 1 与 5：几十条消息的会话没有可压内容。
+func detectCompact(v compactView, cs *compactState, round int, est int, mode string) compactSignal {
+	sig := compactSignal{est: est, threshold: int(float64(v.tokenBudget) * v.triggerPercent)}
+	if v.tokenBudget <= 0 {
+		sig.blocked = agentsvc.CompactBlockedBudgetOff
+		return sig
+	}
+	if mode == agentsvc.CompactModeForce {
+		if est < v.minCompactable {
+			sig.blocked = agentsvc.CompactBlockedBelowMinCompactable
+			return sig
+		}
+		sig.over = est > sig.threshold
+		sig.actionable = true
+		return sig
 	}
 	// 冷却：上次压缩「省不足」视为无意义，冷却一个周期再试，避免每轮空转 BuildContext。
-	if cs.compactEvery > 0 && cs.compactFutileRound > 0 && round-cs.compactFutileRound < cs.compactEvery {
-		return
+	if v.compactEvery > 0 && cs.compactFutileRound > 0 && round-cs.compactFutileRound < v.compactEvery {
+		sig.blocked = agentsvc.CompactBlockedCooldown
+		return sig
 	}
-	est := buildmessage.EstimateMessagesTokens(*messages)
-	threshold := int(float64(budget) * cs.compactTriggerPercent())
-	over := est > threshold
-	// P1-2：周期性压缩额外要求「距上次压缩以来确实新增了足够 token」。
-	// 旧逻辑是「每 compactEvery 轮无条件压一次」，于是短任务（上下文才 2000 token）也要被摘要——
-	// 既白烧一次 LLM 调用，又凭空制造一次失忆机会（每次压缩都是「压缩→失忆→重做」死循环的潜在扳机）。
-	// 注意 lastCompactTokens 记录的是**上次压缩后的**规模，故 est-lastCompactTokens 即「净新增」。
-	due := cs.compactEvery > 0 &&
-		round-cs.lastCompactRound >= cs.compactEvery &&
-		(cs.minNewTokensForPeriodic <= 0 || est-cs.lastCompactTokens >= cs.minNewTokensForPeriodic)
-	if !over && !due {
-		return
+	sig.over = est > sig.threshold
+	sig.due = v.compactEvery > 0 &&
+		round-cs.lastCompactRound >= v.compactEvery &&
+		(v.minNewTokens <= 0 || est-cs.lastCompactTokens >= v.minNewTokens)
+	if !sig.over && !sig.due {
+		sig.blocked = agentsvc.CompactBlockedNotDue
+		return sig
 	}
-	// token 下限：整段估算 token 不足 minCompactableTokens（默认 5000）视为无需压缩（替代旧的「条数<4」弱判定，
-	// 对齐 grok-build min_compactable_tokens），仅记账避免重复计算。
-	if est < cs.minCompactableTokens {
-		cs.lastCompactRound = round
-		return
+	if est < v.minCompactable {
+		sig.blocked = agentsvc.CompactBlockedBelowMinCompactable
+		return sig
 	}
-	before := len(*messages)
-	msgs, rpt, err := a.builder.BuildContext(a.contextBuildRequest(cs.cfg, systemPrompt, *messages, req, summarizer))
+	sig.actionable = true
+	return sig
+}
+
+// compactArgs 一次压缩所需的绑定：待压缩的消息、会话上下文、当次生效配置与模式。
+type compactArgs struct {
+	cs           *compactState
+	round        int
+	messages     *[]model.ChatMessage
+	systemPrompt string
+	req          *agentsvc.AgentRequest
+	out          agentsvc.AgentListener
+	sessionID    string
+	preLoopCount *int
+	summarizer   buildmessage.Summarizer
+	// cfg 当次生效的上下文配置（节点覆盖时传合并后的 ConfigService）；nil 回落到 cs.cfg。
+	cfg  cfg.ConfigService
+	mode string
+}
+
+// compactPass 执行一次「检测 + （可能）压缩」，返回可直接落库/展示的报告。
+//
+// 副作用边界（两条路径一致）：只改内存里的 *messages，不动已落库历史；任何失败（builder 报错 /
+// 压完为空 / 没压够）一律放弃并维持原消息，绝不打断主流程。detect 模式零副作用。
+//
+// 安全性：压缩点在「上一轮工具结果已回喂、本轮模型调用尚未发出」这一安全边界上，不存在悬空的
+// assistant tool_calls；compactor 亦保证工具组原子（不拆散 call/result）。
+func (a *DefaultAgent) compactPass(t compactArgs) agentsvc.CompactReport {
+	mode := t.mode
+	if mode == "" {
+		mode = agentsvc.CompactModeAuto
+	}
+	effCfg := t.cfg
+	if effCfg == nil && t.cs != nil {
+		effCfg = t.cs.cfg
+	}
+	v := viewOf(effCfg)
+	rep := agentsvc.CompactReport{Mode: mode, Budget: v.tokenBudget, Effective: v.effective()}
+	if a == nil || a.builder == nil || t.cs == nil || t.messages == nil {
+		return rep
+	}
+	rep.MessagesBefore = len(*t.messages)
+	if v.tokenBudget <= 0 {
+		rep.Blocked = agentsvc.CompactBlockedBudgetOff
+		return rep
+	}
+	rep.EstBefore = buildmessage.EstimateMessagesTokens(*t.messages)
+
+	// 纯检测：只报水位，连 lastCompactRound 这类记账都不能写——探针节点跑过之后，
+	// 自动压缩的节奏必须和没跑过探针时一模一样。
+	if mode == agentsvc.CompactModeDetect {
+		sig := detectCompact(v, t.cs, t.round, rep.EstBefore, agentsvc.CompactModeAuto)
+		rep.Threshold = sig.threshold
+		rep.EstAfter = rep.EstBefore
+		rep.MessagesAfter = rep.MessagesBefore
+		rep.WouldAct = sig.actionable
+		rep.Blocked = sig.blocked
+		if sig.actionable {
+			rep.Reason = reasonOfCompact(sig.over, sig.due)
+		}
+		return rep
+	}
+
+	sig := detectCompact(v, t.cs, t.round, rep.EstBefore, mode)
+	rep.Threshold = sig.threshold
+	if !sig.actionable {
+		rep.Blocked = sig.blocked
+		rep.EstAfter = rep.EstBefore
+		rep.MessagesAfter = rep.MessagesBefore
+		// 旧实现：规模不足时也记一次 lastCompactRound，避免下一轮重复计算同一判定。
+		if sig.blocked == agentsvc.CompactBlockedBelowMinCompactable {
+			t.cs.lastCompactRound = t.round
+		}
+		return rep
+	}
+	rep.WouldAct = true
+
+	before := len(*t.messages)
+	// 摘要调用计数：一次压缩可能烧掉 1~2 次 LLM（P0-3 验收失败会重试），节点必须把真实消耗
+	// 报给前端的「调LLM」标记——否则一个自称没调模型的节点其实每轮都在花钱。
+	summaryCalls := 0
+	summ := t.summarizer
+	if summ != nil {
+		summ = countingSummarizer{inner: summ, n: &summaryCalls}
+	}
+	msgs, rpt, err := a.builder.BuildContext(a.contextBuildRequest(effCfg, t.systemPrompt, *t.messages, t.req, summ))
+	rep.SummaryCallCount = summaryCalls
 	if err != nil || len(msgs) == 0 {
-		cs.lastCompactRound = round
-		return
+		t.cs.lastCompactRound = t.round
+		rep.Blocked = agentsvc.CompactBlockedBuildFailed
+		rep.EstAfter = rep.EstBefore
+		rep.MessagesAfter = before
+		return rep
 	}
-	cs.lastCompactRound = round
+	t.cs.lastCompactRound = t.round
 	if len(msgs) >= before && (rpt == nil || !rpt.Truncated) {
-		return // 没有可压内容（仍在预算内），不扰动消息
+		rep.Blocked = agentsvc.CompactBlockedNothingToCompact
+		rep.EstAfter = rep.EstBefore
+		rep.MessagesAfter = before
+		return rep
 	}
 	// 收缩护栏（对齐 grok-build max_reduction_ratio）：压缩后 token 数 > 压缩前 × 该比例即视为「没压够」，
 	// 放弃本次压缩并进入冷却，根治「绝对 minSaved 阈值过弱导致长任务上下文无界增长」。
 	after := buildmessage.EstimateMessagesTokens(msgs)
-	if ratio := cs.maxReductionRatio; after > int(float64(est)*ratio) {
-		cs.compactFutileRound = round
-		a.dbg.Event(sessionID, "context_compact_skipped",
-			"round", round, "reason", "below_min_reduction",
-			"estTokensBefore", est, "estTokensAfter", after,
-			"ratio", ratio)
-		return
+	if after > int(float64(rep.EstBefore)*v.maxReductionRatio) {
+		t.cs.compactFutileRound = t.round
+		rep.Blocked = agentsvc.CompactBlockedBelowMinReduction
+		rep.EstAfter = after
+		rep.MessagesAfter = before
+		a.dbg.Event(t.sessionID, "context_compact_skipped",
+			"round", t.round, "reason", "below_min_reduction",
+			"estTokensBefore", rep.EstBefore, "estTokensAfter", after,
+			"ratio", v.maxReductionRatio)
+		return rep
 	}
-	*messages = msgs
-	cs.compactCount++
+
+	reason := reasonOfCompact(sig.over, sig.due)
+	if !sig.over && !sig.due {
+		// 只有 force 能到这里：判据本不成立，是画布明确要压。
+		reason = "manual"
+	}
+	*t.messages = msgs
+	rep.Acted = true
+	rep.Reason = reason
+	rep.EstAfter = after
+	rep.MessagesAfter = len(msgs)
+	t.cs.compactCount++
 	// 记录本次压缩后的规模，作为下次周期性压缩判断「净新增」的基线（P1-2）。
-	cs.lastCompactTokens = after
-	// 本次运行内压缩触发原因分布（P5 可观测）：overBudget / periodic / overBudget+periodic。
-	if r := reasonOfCompact(over, due); r != "" {
-		cs.reasons[r]++
+	t.cs.lastCompactTokens = after
+	if r := reason; r != "" {
+		t.cs.reasons[r]++
 	}
 	// preLoopCount 用于逐轮 trace 区分「会话历史 / 循环内生成」；压缩移除了若干历史条目，同步下调，避免标注错位。
-	if delta := before - len(msgs); delta > 0 && preLoopCount != nil && *preLoopCount > 0 {
-		*preLoopCount = maxIntLocal(0, *preLoopCount-delta)
+	if delta := before - len(msgs); delta > 0 && t.preLoopCount != nil && *t.preLoopCount > 0 {
+		*t.preLoopCount = maxIntLocal(0, *t.preLoopCount-delta)
 	}
 	if rpt != nil {
+		rep.Dropped = rpt.Dropped
+		rep.Compacted = rpt.Compacted
+		rep.Shrunk = rpt.ToolResultsShrunk
+		rep.SummaryChars = rpt.SummaryChars
 		// 回写会话级压缩快照，使 /context-usage 面板能反映运行期压缩（含触发原因分布，P5）。
-		compression.Record(sessionID, rpt, cs.contextCharBudget(), reasonOfCompact(over, due))
-		a.dbg.Event(sessionID, "context_compact",
-			"round", round, "reason", reasonOfCompact(over, due),
+		compression.Record(t.sessionID, rpt, v.charBudget, reason)
+		a.dbg.Event(t.sessionID, "context_compact",
+			"round", t.round, "reason", reason,
 			"before", before, "after", len(msgs),
 			"dropped", rpt.Dropped, "compacted", rpt.Compacted,
 			"shrunk", rpt.ToolResultsShrunk,
@@ -235,10 +301,60 @@ func (a *DefaultAgent) maybeCompactContext(
 			"summaryChars", rpt.SummaryChars,
 			"summaryInputTrimmed", rpt.SummaryInputTrimmed, // fit ladder 裁掉的 token（>0 说明段 1 已激活）
 			"repeatSuspects", rpt.RepeatSuspects, // 疑似从零重复重建的文件数（P2-1，仅观测）
-			"estTokensBefore", est, "estTokensAfter", after,
-			"budget", budget, "threshold", threshold)
-		a.noticeCompact(out, sessionID, cs.compactCount, before, len(msgs), rpt)
+			"summaryCalls", summaryCalls,
+			"estTokensBefore", rep.EstBefore, "estTokensAfter", after,
+			"budget", v.tokenBudget, "threshold", sig.threshold)
+		a.noticeCompact(t.out, t.sessionID, t.cs.compactCount, before, len(msgs), rpt)
 	}
+	return rep
+}
+
+// countingSummarizer 只数次数、不改任何行为：把摘要 LLM 的真实消耗带回报告。
+type countingSummarizer struct {
+	inner buildmessage.Summarizer
+	n     *int
+}
+
+func (c countingSummarizer) Summarize(middle []model.ChatMessage) string {
+	if c.n != nil {
+		*c.n++
+	}
+	if c.inner == nil {
+		return ""
+	}
+	return c.inner.Summarize(middle)
+}
+
+// maybeCompactContext ModelStep 每轮模型调用前的自动压缩护栏（判据与副作用全部委托 compactPass）。
+//
+// 背景（2026-09-09 事故复盘）：loop 路径此前只在会话启动时 BuildContext 一次，之后每轮仅 append 消息 +
+// BuildRequest（BuildRequest 按设计「无压缩」）。一次 62 步的长任务跑下来上下文涨到单请求约 97k tokens，
+// 最终上游网关报错、整轮失败；短任务无感，长任务必踩。本方法把「压缩」从「每会话一次」提升为
+// 「每会话一次 + 运行期按需多次」。
+func (a *DefaultAgent) maybeCompactContext(
+	cs *compactState,
+	round int,
+	messages *[]model.ChatMessage,
+	systemPrompt string,
+	req *agentsvc.AgentRequest,
+	out agentsvc.AgentListener,
+	sessionID string,
+	preLoopCount *int,
+	summarizer buildmessage.Summarizer,
+) {
+	a.compactPass(compactArgs{
+		cs:           cs,
+		round:        round,
+		messages:     messages,
+		systemPrompt: systemPrompt,
+		req:          req,
+		out:          out,
+		sessionID:    sessionID,
+		preLoopCount: preLoopCount,
+		summarizer:   summarizer,
+		cfg:          cs.cfg,
+		mode:         agentsvc.CompactModeAuto,
+	})
 }
 
 // contextBuildRequest 组装一次「运行期压缩」所需的 buildmessage 请求，
@@ -314,4 +430,36 @@ func reasonOfCompact(over, due bool) string {
 		return "overBudget"
 	}
 	return "periodic"
+}
+
+// resolveMinNewTokensForPeriodic 解析周期性压缩的新增 token 门槛（默认 4000；0/负 = 不启用）。
+func resolveMinNewTokensForPeriodic(c cfg.ConfigService) int {
+	if c == nil {
+		return 4000
+	}
+	return c.ContextCompactMinNewTokens()
+}
+
+// resolveMinCompactableTokens 解析 token 下限（0/负回落默认 5000）。
+func resolveMinCompactableTokens(c cfg.ConfigService) int {
+	if c == nil {
+		return 5000
+	}
+	n := c.ContextCompactMinCompactableTokens()
+	if n <= 0 {
+		return 5000
+	}
+	return n
+}
+
+// resolveMaxReductionRatio 解析收缩护栏（越界回落默认 0.8）。
+func resolveMaxReductionRatio(c cfg.ConfigService) float64 {
+	if c == nil {
+		return 0.8
+	}
+	r := c.ContextCompactMaxReductionRatio()
+	if r <= 0 || r >= 1 {
+		return 0.8
+	}
+	return r
 }

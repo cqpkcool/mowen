@@ -35,9 +35,9 @@ type LoopTypeMeta struct {
 // 多角色与代码执行，最后是「按意图切换架构」的编排画布。
 func LoopTemplateTypes() []LoopTypeMeta {
 	return []LoopTypeMeta{
-		{Type: LoopTypeStandard, Label: "标准循环（思考↔工具）", Description: "模型思考→调用工具→结果回喂→再思考，直到模型不再请求工具后结束。最通用。"},
+		{Type: LoopTypeStandard, Label: "标准循环（思考↔工具）", Description: "模型思考→调用工具→结果回喂前先压缩一次上下文→再思考，直到模型不再请求工具后结束。最通用。"},
 		{Type: LoopTypeSimple, Label: "单步生成", Description: "仅模型一次生成即结束，不调用任何工具。适合纯问答/写作。"},
-		{Type: LoopTypeReact, Label: "ReAct（思考↔工具+观察摘要）", Description: "标准循环再加一道观察摘要：工具的大段返回先压缩成要点再回喂模型，避免单次结果撑爆上下文。"},
+		{Type: LoopTypeReact, Label: "ReAct（思考↔工具+观察摘要+上下文压缩）", Description: "标准循环再加两道观察处理：工具的大段返回先压成要点（观察摘要），回喂前再压一次累积的会话历史（上下文压缩），前者管单次结果撑爆窗口、后者管多轮累积。"},
 		{Type: LoopTypeReflection, Label: "自审回环（Reflexion）", Description: "模型生成后由 judge 节点评定质量：有工具调用先执行工具，无调用时通过则结束。不通过时把「差在哪」的失败归因回灌进下一轮提示词，并限制反思轮数后收敛。"},
 		{Type: LoopTypePlanExec, Label: "先规划后执行（Plan-and-Execute）", Description: "plan 节点把目标拆成结构化步骤队列并维护游标，逐步执行、逐步结账；进度由引擎持有，模型不再自己数步子。"},
 		{Type: LoopTypePeer, Label: "多角色讨论（Peer Multi-Agent）", Description: "提案者↔批评者按轮次交替发言（各自独立角色），judge 给出结构化共识判据：连续两轮无异议即结束，另有讨论轮数上限兜底。"},
@@ -178,6 +178,11 @@ func emptyJSONStr(s string) bool {
 // nodes / edges 为已构造的 DAO；workerID 用于归属；wc 为 worker 配置（用于把 worker 的对应配置项
 // 复制到每个节点的干活配置）。调用方负责在 seeds 前清空旧节点/连线。
 // 不同类型产生不同图结构 = 不同 agentloop。每个类型都满足 ValidateForRun。
+//
+// 压缩节点的出厂口径（templates_test.go 逐条守）：凡回环会把工具/内核/对话产出累积进会话历史的
+// 模板，在「回喂口的线性段」上挂一个 compact 节点——即刚产出大块内容、下游还要再走回环的那段边，
+// 一律不改 branch 规则的目标节点（分流规则锚在真正干活的节点上才读得懂）。
+// 单步生成（simple）没有回环，也就没有可压的历史，不挂。
 func SeedTemplateGraph(nodes LoopNodeDao, edges LoopEdgeDao, workerID, loopType string, wc WorkerConfig) error {
 	switch NormalizeLoopType(loopType) {
 	case LoopTypeSimple:
@@ -221,7 +226,19 @@ func newLoopNode(workerID, typ, taskDesc string, order int) *LoopNode {
 	return n
 }
 
-// standard：start→model→branch{有工具调用?→tools / 否则→end}→tools→model（回环）。
+// newCompactNode 出厂画布上的「上下文压缩」节点。
+//
+// 出厂只带 mode=auto、十个压缩参数一律留空：留空即「继承全局」，填 0 会被后端理解成
+// 「把这道护栏关掉」（contextTokenBudget=0 是压缩总开关）。因此模板里绝不能图省事写 0。
+// 节点摆在回喂口的意义是「显式、可挪、可就地调参的压缩点 + 轨迹里看得见水位」，
+// 而不是新增一道全局本来没有的护栏——模型节点每轮调用前本来就有同判据的自动压缩。
+func newCompactNode(workerID string, order int) *LoopNode {
+	n := newLoopNode(workerID, LoopNodeCompact, "上下文压缩", order)
+	n.WorkConfigJSON = `{"mode":"auto"}`
+	return n
+}
+
+// standard：start→model→branch{有工具调用?→tools / 否则→end}→tools→压缩→model（回环）。
 func seedStandard(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc WorkerConfig) error {
 	now := loopNowMs()
 	start := &LoopNode{WorkerID: workerID, Type: LoopNodeStart, OrderNo: 1, TaskDesc: "开始", CreatedAt: now, UpdatedAt: now}
@@ -243,7 +260,12 @@ func seedStandard(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Work
 	if _, err := nodes.Create(tools); err != nil {
 		return err
 	}
-	end := &LoopNode{WorkerID: workerID, Type: LoopNodeEnd, OrderNo: 5, TaskDesc: "结束", CreatedAt: now, UpdatedAt: now}
+	// 回喂口：工具结果刚进历史，这里先看水位、该压就压，再交给下一轮思考。
+	cp := newCompactNode(workerID, 5)
+	if err := create(nodes, cp); err != nil {
+		return err
+	}
+	end := &LoopNode{WorkerID: workerID, Type: LoopNodeEnd, OrderNo: 6, TaskDesc: "结束", CreatedAt: now, UpdatedAt: now}
 	if _, err := nodes.Create(end); err != nil {
 		return err
 	}
@@ -266,7 +288,8 @@ func seedStandard(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Work
 		{WorkerID: workerID, FromNode: model.ID, ToNode: branch.ID, Seq: 1},
 		{WorkerID: workerID, FromNode: branch.ID, ToNode: tools.ID, Seq: 1},
 		{WorkerID: workerID, FromNode: branch.ID, ToNode: end.ID, Seq: 2},
-		{WorkerID: workerID, FromNode: tools.ID, ToNode: model.ID, Seq: 1},
+		{WorkerID: workerID, FromNode: tools.ID, ToNode: cp.ID, Seq: 1},
+		{WorkerID: workerID, FromNode: cp.ID, ToNode: model.ID, Seq: 1},
 	} {
 		if _, err := edges.Create(e); err != nil {
 			return err
@@ -301,7 +324,7 @@ func seedSimple(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Worker
 	return nil
 }
 
-// reflection：start→model→judge→branch{有工具调用→tools→model / 无调用且pass→end / 无调用且fail→model 回环}。
+// reflection：start→model→judge→branch{有工具调用→tools→压缩→model / 无调用且pass→end / 无调用且fail→model 回环}。
 // 注意：早期版本分支只有 judge 两条规则，模型产出的 tool_calls 永远得不到执行、
 // 且 fail 回环时直接蒸发（表现为 30+ 轮空转、文件类产物始终不落地）。工具调用优先执行是硬约束。
 func seedReflection(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc WorkerConfig) error {
@@ -329,8 +352,10 @@ func seedReflection(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Wo
 	if _, err := nodes.Create(tools); err != nil {
 		return err
 	}
-	end := newLoopNode(workerID, LoopNodeEnd, "结束", 6)
-	if _, err := nodes.Create(end); err != nil {
+	// 回喂口：与 standard 同款，工具结果先压历史再回模型（judge 与思考轮的产出也都记在历史里）。
+	cp := newCompactNode(workerID, 6)
+	end := newLoopNode(workerID, LoopNodeEnd, "结束", 7)
+	if err := creates(nodes, cp, end); err != nil {
 		return err
 	}
 
@@ -356,7 +381,8 @@ func seedReflection(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Wo
 		{WorkerID: workerID, FromNode: branch.ID, ToNode: tools.ID, Seq: 1},
 		{WorkerID: workerID, FromNode: branch.ID, ToNode: model.ID, Seq: 2},
 		{WorkerID: workerID, FromNode: branch.ID, ToNode: end.ID, Seq: 3},
-		{WorkerID: workerID, FromNode: tools.ID, ToNode: model.ID, Seq: 1},
+		{WorkerID: workerID, FromNode: tools.ID, ToNode: cp.ID, Seq: 1},
+		{WorkerID: workerID, FromNode: cp.ID, ToNode: model.ID, Seq: 1},
 	} {
 		if _, err := edges.Create(e); err != nil {
 			return err
@@ -434,7 +460,7 @@ func setCond(nodes LoopNodeDao, n *LoopNode, def string, rules ...map[string]any
 const maxReflectionRounds = 3
 
 // plan-execute（架构 2 Plan-and-Execute）：
-// start→plan(规划/结账/取步)→b{ 有待办→exec→(tools↔exec)→回 plan ；队列跑完→final 汇总 }→end。
+// start→plan(规划/结账/取步)→b{ 有待办→exec→(tools↔exec)→压缩→回 plan ；队列跑完→final 汇总 }→end。
 //
 // 与旧版的关键差别（旧版是 model(规划自由文本)→branch(always→tools)→…）：
 //   - 进度改由 plan 节点持有的「步骤队列 + 游标」承担，branch 按 steps 规则选边，
@@ -469,15 +495,14 @@ func seedPlanExec(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Work
 	if err := create(nodes, tools); err != nil {
 		return err
 	}
-	final := newLoopNode(workerID, LoopNodeModel, "汇总输出", 6)
+	// 步骤边界：每完成一步、结账回 plan 之前先压一次历史（8 步跑下来累积的就是这里长的）。
+	cp := newCompactNode(workerID, 6)
+	final := newLoopNode(workerID, LoopNodeModel, "汇总输出", 7)
 	final.WorkRole = "汇总者"
 	final.WorkSystemPrompt = "各步骤已完成。请把它们的产出整合成面向用户的最终回复，不要复述步骤清单本身。"
 	wc.Apply(final)
-	if err := create(nodes, final); err != nil {
-		return err
-	}
-	end := newLoopNode(workerID, LoopNodeEnd, "结束", 7)
-	if err := create(nodes, end); err != nil {
+	end := newLoopNode(workerID, LoopNodeEnd, "结束", 8)
+	if err := creates(nodes, cp, final, end); err != nil {
 		return err
 	}
 
@@ -495,13 +520,15 @@ func seedPlanExec(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Work
 		{b, final, 2},
 		{exec, tools, 1}, // 有工具调用 → 执行工具（引擎在无调用时自动跳过 tools 类目标）
 		{tools, exec, 1}, // 工具回喂后继续本步
-		{exec, plan, 2},  // 本步完成（无调用）→ 回 plan 结账并取下一步
+		{exec, cp, 2},    // 本步完成（无调用）→ 先压历史
+		{cp, plan, 1},    // 再回 plan 结账并取下一步
 		{final, end, 1},
 	}, chain(start, plan)...)...)
 }
 
-// react（架构 1 ReAct）：standard 的全部结构，只在「工具结果 → 模型」这条观察回路上插一个
-// summarize 节点：工具的大段返回先压成要点再入上下文（上游产出不长时 summarize 零成本透传）。
+// react（架构 1 ReAct）：standard 的全部结构，在「工具结果 → 模型」这条观察回路上插两个节点：
+// summarize 把工具的大段返回先压成要点再入上下文（上游产出不长时零成本透传），
+// compact 再压「已经累积下来的整份历史」——两者压的是不同的通道，缺一个都会留一类膨胀。
 func seedReact(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc WorkerConfig) error {
 	start := newLoopNode(workerID, LoopNodeStart, "开始", 1)
 	model := newLoopNode(workerID, LoopNodeModel, "思考", 2)
@@ -509,11 +536,12 @@ func seedReact(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc WorkerC
 	tools := newLoopNode(workerID, LoopNodeTools, "行动（执行工具）", 4)
 	obs := newLoopNode(workerID, LoopNodeSummarize, "观察摘要", 5)
 	obs.WorkConfigJSON = `{"mode":"once","maxChars":800,"focus":"只保留下一步决策需要的事实、数字、路径与错误信息"}`
-	end := newLoopNode(workerID, LoopNodeEnd, "结束", 6)
+	cp := newCompactNode(workerID, 6)
+	end := newLoopNode(workerID, LoopNodeEnd, "结束", 7)
 	for _, n := range []*LoopNode{model, b, tools, obs} {
 		wc.Apply(n)
 	}
-	if err := creates(nodes, start, model, b, tools, obs, end); err != nil {
+	if err := creates(nodes, start, model, b, tools, obs, cp, end); err != nil {
 		return err
 	}
 	if err := setCond(nodes, b, end.ID,
@@ -525,17 +553,17 @@ func seedReact(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc WorkerC
 	// chain 里已有 b→tools(seq 1)，这里只补「不调工具 → 结束」(seq 2)。
 	return link(edges, workerID, append([]tplEdge{
 		{b, end, 2},
-	}, chain(start, model, b, tools, obs, model)...)...)
-	// 注：chain 末段 obs→model 即「观察回喂思考」的 ReAct 主回环。
+	}, chain(start, model, b, tools, obs, cp, model)...)...)
+	// 注：chain 末段 cp→model 即「观察回喂思考」的 ReAct 主回环。
 }
 
-// peer-debate（架构 6 Peer Multi-Agent）：start→提案者→批评者→共识判定→b{
+// peer-debate（架构 6 Peer Multi-Agent）：start→提案者→批评者→共识判定→压缩→b{
 // 连续两轮无异议→end / 讨论未超 8 轮→回提案者下一轮 / 否则→end }。
 //
 // 三个易失效点分别由三处兜住（见 docs/8种ai agent架构.md §6）：
 //   - 「互相点赞」→ 两个 model 节点各带 speaker，轮转说明由 DialogState 注入，批评者被明确要求挑错；
 //   - 「终止条件难定义」→ judge 给结构化 pass/fail，连续 2 次通过才算共识，而非模型自述「我同意」；
-//   - 「上下文被讨论历史撑满」→ count 规则限轮 + 全局调用上限双保险。
+//   - 「上下文被讨论历史撑满」→ 压缩节点在每轮收尾处压整份对话记录 + count 规则限轮 + 全局调用上限兜底。
 func seedPeerDebate(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc WorkerConfig) error {
 	start := newLoopNode(workerID, LoopNodeStart, "开始", 1)
 	proposer := newLoopNode(workerID, LoopNodeModel, "提案者", 2)
@@ -550,12 +578,13 @@ func seedPeerDebate(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Wo
 	consensus := newLoopNode(workerID, LoopNodeJudge, "共识判定", 4)
 	consensus.WorkSystemPrompt = "判断上一份批评意见里是否还存在「实质缺陷」：有缺陷则 pass=false 并在 issues 里列出待办；" +
 		"批评者明确表示无异议、或只剩措辞类小问题时 pass=true。"
-	b := newLoopNode(workerID, LoopNodeBranch, "收敛判定", 5)
-	end := newLoopNode(workerID, LoopNodeEnd, "结束", 6)
+	b := newLoopNode(workerID, LoopNodeBranch, "收敛判定", 6)
+	cp := newCompactNode(workerID, 5)
+	end := newLoopNode(workerID, LoopNodeEnd, "结束", 7)
 	for _, n := range []*LoopNode{proposer, critic, consensus, b} {
 		wc.Apply(n)
 	}
-	if err := creates(nodes, start, proposer, critic, consensus, b, end); err != nil {
+	if err := creates(nodes, start, proposer, critic, consensus, cp, b, end); err != nil {
 		return err
 	}
 	// 出边 seq：end(1) 先判共识/超限，未命中才回提案者（2）。
@@ -568,7 +597,7 @@ func seedPeerDebate(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Wo
 	return link(edges, workerID, append([]tplEdge{
 		{b, end, 1},
 		{b, proposer, 2},
-	}, chain(start, proposer, critic, consensus, b)...)...)
+	}, chain(start, proposer, critic, consensus, cp, b)...)...)
 }
 
 // codeActCoderPrompt CodeAct「写代码」节点的默认提示词（codeact 与 intent-router 共用一份）。
@@ -582,12 +611,13 @@ const codeActCoderPrompt = "把要完成的事写成一段可执行代码，用 
 	"注意：内核只能运行 JavaScript 与 Python。若本任务的交付物本身不是可运行程序" +
 	"（HTML 页面、文案、配置、SQL 等），就直接给出交付物并说明无需执行，不要把它塞进围栏假装可跑。"
 
-// codeact（架构 8 CodeAct）：start→model(写代码)→repl(常驻内核执行)→b{
+// codeact（架构 8 CodeAct）：start→model(写代码)→repl(常驻内核执行)→压缩→b{
 // 异常且未超 3 次→回 model 修复 / 通过或超限→end }。
 //
 // 与标准循环的区别：动作空间从「逐个 JSON 工具调用」换成「一段可编程代码」，且内核跨轮存活，
 // 中间变量与已加载数据留在进程里、只有摘要进上下文。repl 节点自身不调模型（0 次调用）。
 // 模型节点关掉工具，避免它退回「调工具」的老路（关掉后 tool_calls 也不会被丢弃：无 tools 节点）。
+// 压缩节点吃的是「每轮整段代码 + 内核 stdout」——这两样叠三轮就是本画布的历史增量来源。
 func seedCodeAct(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc WorkerConfig) error {
 	start := newLoopNode(workerID, LoopNodeStart, "开始", 1)
 	coder := newLoopNode(workerID, LoopNodeModel, "写代码", 2)
@@ -596,12 +626,13 @@ func seedCodeAct(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Worke
 	coder.WorkConfigJSON = `{"tools":{"enabled":false}}`
 	repl := newLoopNode(workerID, LoopNodeRepl, "内核执行", 3)
 	repl.WorkConfigJSON = `{"kernel":"node","timeoutMs":30000}`
-	b := newLoopNode(workerID, LoopNodeBranch, "执行结果分流", 4)
-	end := newLoopNode(workerID, LoopNodeEnd, "结束", 5)
+	cp := newCompactNode(workerID, 4)
+	b := newLoopNode(workerID, LoopNodeBranch, "执行结果分流", 5)
+	end := newLoopNode(workerID, LoopNodeEnd, "结束", 6)
 	for _, n := range []*LoopNode{coder, repl, b} {
 		wc.Apply(n)
 	}
-	if err := creates(nodes, start, coder, repl, b, end); err != nil {
+	if err := creates(nodes, start, coder, repl, cp, b, end); err != nil {
 		return err
 	}
 	if err := setCond(nodes, b, end.ID,
@@ -613,7 +644,7 @@ func seedCodeAct(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Worke
 	return link(edges, workerID, append([]tplEdge{
 		{b, coder, 1},
 		{b, end, 2},
-	}, chain(start, coder, repl, b)...)...)
+	}, chain(start, coder, repl, cp, b)...)...)
 }
 
 // intentRouterLabels 意图路由模板的候选意图（分类域 = 路由域，见 nodes/intent.go）。
@@ -623,7 +654,7 @@ const (
 	IntentCode = "代码"
 )
 
-// intent-router（架构 4 Router）：start→intent{问答→直答 / 任务→工具循环 / 代码→内核执行}→end。
+// intent-router（架构 4 Router）：start→intent{问答→直答 / 任务→工具循环（回喂前先压缩）/ 代码→内核执行}→end。
 //
 // 与其余模板的区别：这里分流的不是「同一条链上的下一步」，而是**整条 agent 架构**——
 // 一次意图分类决定本次任务走单步生成、ReAct 工具循环还是 CodeAct，避免「用重型画布跑轻任务」。
@@ -655,20 +686,23 @@ func seedIntentRouter(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc 
 	task.WorkSystemPrompt = "为完成任务按需调用工具，拿到结果后再给最终答复；无需工具时直接答复。"
 	tb := newLoopNode(workerID, LoopNodeBranch, "是否调用工具", 5)
 	tools := newLoopNode(workerID, LoopNodeTools, "执行工具", 6)
+	// 任务支路是三条出口里唯一无界的一条（工具回环轮数不由本画布封顶），压缩只挂在这里；
+	// 问答支路单次生成没有历史可压，代码支路已被「异常回炉 ≤3 次」的 count 规则收口。
+	cp := newCompactNode(workerID, 7)
 
-	coder := newLoopNode(workerID, LoopNodeModel, "写代码", 7)
+	coder := newLoopNode(workerID, LoopNodeModel, "写代码", 8)
 	coder.WorkRole = "代码作者"
 	coder.WorkSystemPrompt = codeActCoderPrompt
 	coder.WorkConfigJSON = `{"tools":{"enabled":false}}`
-	repl := newLoopNode(workerID, LoopNodeRepl, "内核执行", 8)
+	repl := newLoopNode(workerID, LoopNodeRepl, "内核执行", 9)
 	repl.WorkConfigJSON = `{"kernel":"node","timeoutMs":30000}`
-	cb := newLoopNode(workerID, LoopNodeBranch, "执行结果分流", 9)
+	cb := newLoopNode(workerID, LoopNodeBranch, "执行结果分流", 10)
 
-	end := newLoopNode(workerID, LoopNodeEnd, "结束", 10)
+	end := newLoopNode(workerID, LoopNodeEnd, "结束", 11)
 	for _, n := range []*LoopNode{rt, ask, task, tb, tools, coder, repl, cb} {
 		wc.Apply(n)
 	}
-	if err := creates(nodes, start, rt, ask, task, tb, tools, coder, repl, cb, end); err != nil {
+	if err := creates(nodes, start, rt, ask, task, tb, tools, cp, coder, repl, cb, end); err != nil {
 		return err
 	}
 	// 分流节点：三条意图各走一条流程，未识别走「直接回答」（见函数头注释）。
@@ -697,7 +731,7 @@ func seedIntentRouter(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc 
 		{rt, ask, 1}, {rt, task, 2}, {rt, coder, 3},
 		{task, tb, 1},
 		{tb, tools, 1}, {tb, end, 2},
-		{tools, task, 1},
+		{tools, cp, 1}, {cp, task, 1},
 		{cb, coder, 1}, {cb, end, 2},
 	}
 	es = append(es, chain(start, rt)...)
@@ -721,8 +755,8 @@ var E2EDefaultToolNames = []string{
 	"run_terminal_cmd",
 }
 
-// e2e-test：start→model→branch{有工具?→tools(执行工具)回环 model / 无工具?→e2e}→
-// e2e(测试)→branch2{e2e:fail?→e2e 修复重测 / e2e:pass|skip?→end}。
+// e2e-test：start→model→branch{有工具?→tools(执行工具)→压缩→回环 model / 无工具?→e2e}→
+// e2e(测试)→branch2{要来的工具调用?→tools 落盘 spec / e2e:fail?→model 修复重测 / e2e:pass|skip?→end}。
 //
 // 核心改动（2026-09-15）：E2E 测试节点改为「对上游节点产出做 E2E 测试」的可调工具智能体——
 // 每轮执行=一次测试迭代（写确定性 spec 脚本 + 修复产出文件），由 e2erun 包驱动真实浏览器执行，
@@ -734,6 +768,17 @@ var E2EDefaultToolNames = []string{
 //
 // 防空转加固：e2e 节点保证「测试对象恒定」（不回写 LastOutput）+ 环境闸门 + 迭代上限（默认 12 轮，
 // 节点 maxIterations 可配），达限强制收敛走 end——画布层无需为收敛性做额外配置。
+//
+// 零产物不再静默跳过（2026-09-22）：A 闸门首次命中置 fail（走 fail 边回 model 补实现，并注入
+// 「请先写文件再来测」的归因），第二次起才 skip。原行为下「模型一轮没写文件」会被零成本 skip
+// 吞掉，画布照样报完成——用户看到的就是「既没有工具执行、也没写 e2e 代码」。回炉配额=1 次，
+// 纯问答任务（hello）最多多走一次模型生成就结束，不会滚进实现回环。
+//
+// 节点内循环拆掉（2026-09-22 同日，branch2 多一条 toolcalls 边）：e2e 节点向模型要「写 spec」的
+// 工具调用后，**交给画布上的 [执行工具] 节点执行**，不在自己内部起 eval 会话跑 ModelStep+ToolStep。
+// 内部执行的那部分是监控盲区——不落 node_run、不发实时轨迹帧、不计入调用次数（会话监听器传的是
+// NOOP），所以「E2E 节点到底做了什么」在轨迹里根本看不见。摊开之后：spec 由谁写、写了哪个文件、
+// 耗时多少，都是一个独立的 [执行工具] 节点。
 func seedE2ETest(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc WorkerConfig) error {
 	now := loopNowMs()
 	start := &LoopNode{WorkerID: workerID, Type: LoopNodeStart, OrderNo: 1, TaskDesc: "开始", CreatedAt: now, UpdatedAt: now}
@@ -755,9 +800,13 @@ func seedE2ETest(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Worke
 	if _, err := nodes.Create(tools); err != nil {
 		return err
 	}
-	e2e := &LoopNode{WorkerID: workerID, Type: LoopNodeE2E, OrderNo: 5, TaskDesc: "E2E测试", CreatedAt: now, UpdatedAt: now}
+	cp := newCompactNode(workerID, 5)
+	if err := create(nodes, cp); err != nil {
+		return err
+	}
+	e2e := &LoopNode{WorkerID: workerID, Type: LoopNodeE2E, OrderNo: 6, TaskDesc: "E2E测试", CreatedAt: now, UpdatedAt: now}
 	e2e.WorkRole = "E2E测试专家"
-	e2e.WorkSystemPrompt = "你是一个浏览器自动化 E2E 测试与修复专家。对上游节点产出的代码/页面进行端到端测试与修复：运行浏览器自动化、检查功能正确性与 UI 交互，发现问题直接修复（写文件 / 重跑命令）。测试迭代有上限，请高效收敛：每轮尽量合并多个验证/修复动作，全部通过后立即给出最终结论（不再调用任何工具）。"
+	e2e.WorkSystemPrompt = "你是一个浏览器自动化 E2E 测试专家。你只做两件事：判断本次任务是否真有可被浏览器验证的产物，以及产出一份确定性的 spec 脚本（用 write_file 落到指定路径）与必要的修复动作。你不亲自操作浏览器：你的工具调用会交给画布上的 [执行工具] 节点真实执行，测试再由运行器跑那份 spec，通过与否只按断言结果判定，不要自述「已测试通过」。测试迭代有上限，请高效收敛：每轮尽量合并多个动作。"
 	// E2E 测试节点默认仅暴露浏览器自动化 / 文件 / 命令等测试必备工具，避免把 worker 全量工具塞给测试模型。
 	selected := make([]any, len(E2EDefaultToolNames))
 	for i, n := range E2EDefaultToolNames {
@@ -771,12 +820,12 @@ func seedE2ETest(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Worke
 	if _, err := nodes.Create(e2e); err != nil {
 		return err
 	}
-	branch2 := &LoopNode{WorkerID: workerID, Type: LoopNodeBranch, OrderNo: 6, TaskDesc: "测试收敛", CreatedAt: now, UpdatedAt: now}
+	branch2 := &LoopNode{WorkerID: workerID, Type: LoopNodeBranch, OrderNo: 7, TaskDesc: "测试收敛", CreatedAt: now, UpdatedAt: now}
 	wc.Apply(branch2)
 	if _, err := nodes.Create(branch2); err != nil {
 		return err
 	}
-	end := &LoopNode{WorkerID: workerID, Type: LoopNodeEnd, OrderNo: 7, TaskDesc: "结束", CreatedAt: now, UpdatedAt: now}
+	end := &LoopNode{WorkerID: workerID, Type: LoopNodeEnd, OrderNo: 8, TaskDesc: "结束", CreatedAt: now, UpdatedAt: now}
 	if _, err := nodes.Create(end); err != nil {
 		return err
 	}
@@ -795,14 +844,22 @@ func seedE2ETest(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Worke
 		}
 	}
 
-	// 第二个 branch（测试收敛）：按 E2E 测试节点的 verdict 路由（P1，收敛判据=确定性测试结果，
-	// 而非「本轮是否产出工具调用」间接信号）——
-	//   fail → 回 e2e 节点修复重测（fail 自环由迭代上限兜底防空转）；
-	//   pass / skip → 结束工作。
+	// 第二个 branch（测试收敛）：规则与出边成对，**选边依据是出边 seq**（见下面 edges 的 Seq）——
+	//   ① toolcalls:any → [执行工具]：E2E 节点向模型要来的「写 spec」工具调用**必须交给画布上的
+	//      工具节点执行**（它自己不执行工具）。旧实现在 e2e 节点内起独立 eval 会话、内部
+	//      ModelStep+ToolStep，写盘与修复不落 node_run、不发实时轨迹帧（监听器还是 NOOP），
+	//      用户看到的「E2E 什么都没干」正是这么来的。摊成 [执行工具] 节点后每一步都可见。
+	//      ask 那一轮 ① 与 ② 同时命中，靠 tools 边的 seq 更低才先走它；规则写在最前，
+	//      为的是让画布上的呈现顺序与真实走法一致。
+	//   ② e2e:fail → 回 model 修复：测试挂在哪、本轮为何没产物，都由 e2e 节点经 Reflexion 通道
+	//      注入下一次模型生成；回 model 而不是回 e2e，是因为握着主会话与全量工具的才是生成方，
+	//      e2e 自环里没人去写文件，fail 只会原地撞满迭代上限。
+	//   ③ pass / skip → 结束工作。
 	// default 指向 end：若 e2e 结果缺失（异常）则保守结束，避免画布卡死。
 	branch2Cond := map[string]any{
 		"rules": []any{
-			map[string]any{"type": "e2e", "verdict": "fail", "to": e2e.ID},
+			map[string]any{"type": "toolcalls", "when": "any", "to": tools.ID},
+			map[string]any{"type": "e2e", "verdict": "fail", "to": model.ID},
 			map[string]any{"type": "e2e", "verdict": "pass", "to": end.ID},
 			map[string]any{"type": "e2e", "verdict": "skip", "to": end.ID},
 		},
@@ -820,10 +877,16 @@ func seedE2ETest(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Worke
 		{WorkerID: workerID, FromNode: model.ID, ToNode: branch.ID, Seq: 1},
 		{WorkerID: workerID, FromNode: branch.ID, ToNode: e2e.ID, Seq: 2},   // 无工具 → 进 e2e（主链，seq 最高）
 		{WorkerID: workerID, FromNode: branch.ID, ToNode: tools.ID, Seq: 1}, // 有工具 → 执行工具（旁路回环）
-		{WorkerID: workerID, FromNode: tools.ID, ToNode: model.ID, Seq: 1},  // 工具执行后回 model 继续构建
+		{WorkerID: workerID, FromNode: tools.ID, ToNode: cp.ID, Seq: 1},     // 工具执行后先压历史
+		{WorkerID: workerID, FromNode: cp.ID, ToNode: model.ID, Seq: 1},     // 再回 model 继续构建
 		{WorkerID: workerID, FromNode: e2e.ID, ToNode: branch2.ID, Seq: 1},
-		{WorkerID: workerID, FromNode: branch2.ID, ToNode: end.ID, Seq: 2}, // 无工具调用 → 结束（主链，seq 最高）
-		{WorkerID: workerID, FromNode: branch2.ID, ToNode: e2e.ID, Seq: 1}, // 有工具调用 → 自环继续测试（回边）
+		// branch2 出边 seq 即求值顺序：tools(1，交回 e2e 要来的写 spec 工具调用) →
+		// model(2，测挂 / 零产物回炉补实现) → end(3，测通或跳过，主链 seq 最高)。
+		// tools 必须排在 model 之前：spec 没落地时先把调用交给它，否则 e2e:fail 先命中，
+		// 「去写 spec」会被误路由成「重答问题」。
+		{WorkerID: workerID, FromNode: branch2.ID, ToNode: tools.ID, Seq: 1},  // 交工具落盘 spec（回边）
+		{WorkerID: workerID, FromNode: branch2.ID, ToNode: model.ID, Seq: 2},  // 测挂/没产物 → 回 model 修复重测（回边）
+		{WorkerID: workerID, FromNode: branch2.ID, ToNode: end.ID, Seq: 3},    // 测通/跳过 → 结束（主链，seq 最高）
 	} {
 		if _, err := edges.Create(e); err != nil {
 			return err

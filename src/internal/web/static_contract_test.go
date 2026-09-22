@@ -252,3 +252,460 @@ func TestStaticJudgeTextMatchesGoFormatter(t *testing.T) {
 	}
 	eqSet(t, "判定展示文案 judgeText ↔ fmtJudge", jsOrGoStrings(goBody), jsOrGoStrings(jsBody))
 }
+
+// ----------------------------------------------------------------------------------
+// 上下文压缩节点：面板 ↔ 后端白名单 ↔ worker 面板词汇/量程/默认值 三方对齐
+// ----------------------------------------------------------------------------------
+
+// jsFieldObjects 抽出数组字面量里每个 `{ key: 'x', min: 3 }` 单项（一项一行、值为字面量的写法）。
+func jsFieldObjects(t *testing.T, src, name string) []map[string]string {
+	t.Helper()
+	m := regexp.MustCompile(`(?s)var\s+` + regexp.QuoteMeta(name) + `\s*=\s*\[(.*?)\n  \];`).FindStringSubmatch(src)
+	if m == nil {
+		t.Fatalf("前端未找到数组 %s（被改名或换成多行写法需同步本测试）", name)
+	}
+	var out []map[string]string
+	for _, item := range regexp.MustCompile(`\{[^{}\n]*\}`).FindAllString(m[1], -1) {
+		o := map[string]string{}
+		for _, kv := range regexp.MustCompile(`(\w+):\s*'([^']*)'|(\w+):\s*([-\d.]+)`).FindAllStringSubmatch(item, -1) {
+			if kv[1] != "" {
+				o[kv[1]] = kv[2]
+			} else {
+				o[kv[3]] = kv[4]
+			}
+		}
+		out = append(out, o)
+	}
+	if len(out) == 0 {
+		t.Fatalf("数组 %s 里没抽到任何项", name)
+	}
+	return out
+}
+
+// goSliceStrings 抽出 `var NAME = []string{"a", "b"}` 的字面量集合（后端白名单的权威定义）。
+func goSliceStrings(t *testing.T, src, name string) []string {
+	t.Helper()
+	m := regexp.MustCompile(`(?s)var\s+` + regexp.QuoteMeta(name) + `\s*=\s*\[\]string\{(.*?)\}`).FindStringSubmatch(src)
+	if m == nil {
+		t.Fatalf("Go 源码里未找到 %s（改名或换写法需同步本测试）", name)
+	}
+	var out []string
+	for _, q := range regexp.MustCompile(`"([^"]+)"`).FindAllStringSubmatch(m[1], -1) {
+		out = append(out, q[1])
+	}
+	if len(out) == 0 {
+		t.Fatalf("%s 是空表", name)
+	}
+	return out
+}
+
+// aimgmtRow worker 配置面板（aimgmt.go）里一行字段声明。
+type aimgmtRow struct {
+	prop  string // 配置键，如 ai.context.tokenBudget
+	min   string // 量程下限
+	label string // 面板上的中文名
+}
+
+// aimgmtRows getter 名 → 面板声明。量程两列取字面量，因此表里用表达式（如 7*24*…）的行会被跳过。
+func aimgmtRows(t *testing.T) map[string]aimgmtRow {
+	t.Helper()
+	out := map[string]aimgmtRow{}
+	re := regexp.MustCompile(`\{"(ai\.[\w.]+)", "(\w+)", "\w+", ([-\d.]+), ([-\d.]+), "([^"]*)", "([^"]*)"`)
+	for _, m := range re.FindAllStringSubmatch(readGo(t, "../config/aimgmt.go"), -1) {
+		out[m[2]] = aimgmtRow{prop: m[1], min: m[3], label: m[6]}
+	}
+	if len(out) < 10 {
+		t.Fatalf("只从 aimgmt.go 抽到 %d 行面板字段（写法变更需同步本测试）", len(out))
+	}
+	return out
+}
+
+// propDefaults 配置键 → ai-default-specs.properties 里的默认值。
+func propDefaults(t *testing.T) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^([\w.]+)=(.*)$`).FindAllStringSubmatch(
+		readGo(t, "../config/resources/ai-default-specs.properties"), -1) {
+		out[m[1]] = strings.TrimSpace(m[2])
+	}
+	if len(out) < 10 {
+		t.Fatalf("只抽到 %d 条配置默认值", len(out))
+	}
+	return out
+}
+
+// panelLabelBase 去掉标签尾部括号补充说明后的基名（中英文括号都认）。
+// 节点面板把「怎么填」写在输入框占位上，基名才是要与 worker 面板对齐的词汇。
+func panelLabelBase(s string) string {
+	for _, pair := range [][2]string{{"（", "）"}, {"(", ")"}} {
+		if !strings.HasSuffix(s, pair[1]) {
+			continue
+		}
+		if i := strings.LastIndex(s, pair[0]); i > 0 {
+			return s[:i]
+		}
+	}
+	return s
+}
+
+// TestStaticCompactPanelMatchesNodeWhitelist 压缩节点面板上的每一项参数都必须真的接到后端，
+// 并且用词/量程/默认值与 worker 面板同源。
+//
+// 三个方向各对应一类真实故障，且都不会报错：
+//   - 面板多出后端不认的键 → 落进 ignoredKeys，用户填了不生效（假旋钮）；
+//   - 后端支持、面板没有 → 只能改全局，节点级覆盖形同虚设；
+//   - 标签/量程/默认值抄歪 → 同一个参数在两个界面上叫不同名字、填出后端拒绝的值，
+//     或「留空 = 继承全局」的提示写着与真实默认不同的数。
+func TestStaticCompactPanelMatchesNodeWhitelist(t *testing.T) {
+	al := readStatic(t, "agentloop.js")
+	fields := jsFieldObjects(t, al, "AL_COMPACT_FIELDS")
+	var got []string
+	for _, f := range fields {
+		got = append(got, f["key"])
+	}
+	want := goSliceStrings(t, readGo(t, "../loop/nodes/compact.go"), "compactOverrideKeys")
+	eqSet(t, "压缩面板 AL_COMPACT_FIELDS ↔ nodes/compact.go compactOverrideKeys", got, want)
+
+	rows, defs := aimgmtRows(t), propDefaults(t)
+	seen := map[string]bool{}
+	for _, f := range fields {
+		k := f["key"]
+		if seen[k] {
+			t.Fatalf("面板字段 %s 出现两次（保存时后一份会静默盖掉前一份）", k)
+		}
+		seen[k] = true
+		row, ok := rows[k]
+		if !ok {
+			t.Fatalf("面板字段 %s 不是 aimgmt.go 里任何配置 getter → 后端合并覆盖时无人认领", k)
+		}
+		if base := panelLabelBase(f["label"]); base != panelLabelBase(row.label) {
+			t.Fatalf("面板字段 %s 的中文名与 worker 面板不一致：节点=%q 面板=%q", k, base, panelLabelBase(row.label))
+		}
+		if f["min"] != row.min {
+			t.Fatalf("面板字段 %s 的量程下限与后端 schema 不一致：节点=%q 面板=%q（填到后端量程外会被拒绝或静默回落）", k, f["min"], row.min)
+		}
+		d, ok := defs[row.prop]
+		if !ok {
+			t.Fatalf("配置 %s（%s）在 ai-default-specs.properties 里没有默认值", row.prop, k)
+		}
+		if f["def"] != d {
+			t.Fatalf("面板字段 %s 的「留空 = 继承全局」提示值与真实默认不符：提示=%q 默认=%q", k, f["def"], d)
+		}
+	}
+}
+
+// TestStaticCompactVocabularyMatchesGo 压缩模式与「为什么没压」的原因，前后端必须是同一套词。
+//
+// 漏一个的表现都是裸英文串进用户界面：节点卡片显示 detect 却在下拉里选不到、
+// 逐轮明细里出现「未压缩（below_min_reduction）」。
+func TestStaticCompactVocabularyMatchesGo(t *testing.T) {
+	al := readStatic(t, "agentloop.js")
+	app := readStatic(t, "app.js")
+	svc := readGo(t, "../agent/services/compact.go")
+	modes := goConstValues(t, svc, "CompactMode")
+	blocked := goConstValues(t, svc, "CompactBlocked")
+
+	eqSet(t, "压缩模式下拉 ↔ agent CompactMode*",
+		func() []string {
+			var v []string
+			for _, o := range jsFieldObjects(t, al, "AL_COMPACT_MODE_OPTIONS") {
+				v = append(v, o["value"])
+			}
+			return v
+		}(), modes)
+
+	// 逐轮明细里两张中文表的键必须各自覆盖全量（缺一个就是界面上的裸英文）。
+	for name, want := range map[string][]string{"cModeText": modes, "cBlockedText": blocked} {
+		reg := regexp.MustCompile(`(?s)var\s+` + name + `\s*=\s*\{(.*?)\n        \}`).FindString(app)
+		if reg == "" {
+			t.Fatalf("app.js 未找到中文表 %s（改名/换缩进需同步本测试）", name)
+		}
+		var keys []string
+		for _, m := range regexp.MustCompile(`(?m)^\s+([a-z_]+)\s*:`).FindAllStringSubmatch(reg, -1) {
+			keys = append(keys, m[1])
+		}
+		eqSet(t, "app.js "+name+" ↔ Go 常量", keys, want)
+	}
+}
+
+// TestStaticConfigTabTypesShareOneList 「配置」Tab 的可见性、表单渲染、读回 workConfig 三处
+// 必须同源。历史上这两处各写一份 if 链：新增一种带配置表单的节点若漏掉保存路径那一处，
+// 表现是「面板填得明明白白，保存下来什么也没有」。
+func TestStaticConfigTabTypesShareOneList(t *testing.T) {
+	al := readStatic(t, "agentloop.js")
+	types := jsArrayStrings(t, al, "AL_CONFIG_TAB_TYPES")
+	branchTypes := func(fn string) []string {
+		body := regexp.MustCompile(`(?s)function\s+` + fn + `\(.*?\n  \}`).FindString(al)
+		if body == "" {
+			t.Fatalf("未定位到前端函数 %s（签名或缩进变更需同步本测试）", fn)
+		}
+		var out []string
+		for _, m := range regexp.MustCompile(`t === '([a-z0-9]+)'`).FindAllStringSubmatch(body, -1) {
+			out = append(out, m[1])
+		}
+		return out
+	}
+	eqSet(t, "AL_CONFIG_TAB_TYPES ↔ alNodeConfigTab 分支", types, branchTypes("alNodeConfigTab"))
+	eqSet(t, "AL_CONFIG_TAB_TYPES ↔ alReadNodeConfig 分支", types, branchTypes("alReadNodeConfig"))
+	// 两处消费点（Tab 可见性 + 保存读回）都必须查同一份名单，而不是各自再抄一遍类型。
+	if n := strings.Count(al, "AL_CONFIG_TAB_TYPES.indexOf(t) >= 0"); n != 2 {
+		t.Fatalf("配置 Tab 名单的消费点应为 2 处（可见性 + 保存），实际 %d 处", n)
+	}
+}
+
+// goStructJSONTags 抽出某个结构体里所有 `json:"name"` 标签名。
+func goStructJSONTags(t *testing.T, src, typeName string) []string {
+	t.Helper()
+	body := regexp.MustCompile(`(?s)type\s+` + regexp.QuoteMeta(typeName) + `\s+struct\s*\{(.*?)\n\}`).FindStringSubmatch(src)
+	if body == nil {
+		t.Fatalf("Go 源码里未找到结构体 %s", typeName)
+	}
+	var out []string
+	for _, m := range regexp.MustCompile(`json:"([A-Za-z]+)`).FindAllStringSubmatch(body[1], -1) {
+		out = append(out, m[1])
+	}
+	if len(out) == 0 {
+		t.Fatalf("结构体 %s 没有 json 标签", typeName)
+	}
+	return out
+}
+
+// TestStaticCompactDetailKeysMatchReport 逐轮明细里的「上下文压缩」段只能读后端真有的字段。
+//
+// 这条是前后端之间唯一没有编译期保护的一段：app.js 按名字取 report.xxx，后端改字段/漏字段的表现
+// 是面板上一排 undefined，或某个信息（比如「为什么没压」）永久消失。
+// 因此取子集口径：面板读的每个键都必须在后端存在（反向不要求——后端可以留字段不上界面）。
+func TestStaticCompactDetailKeysMatchReport(t *testing.T) {
+	app := readStatic(t, "app.js")
+	sec := regexp.MustCompile(`(?s)var cRep = cState\.report.*?\n      \}`).FindString(app)
+	if sec == "" {
+		t.Fatal("未定位到 app.js 的压缩明细段（改名或换写法需同步本测试）")
+	}
+	var refs []string
+	for _, m := range regexp.MustCompile(`cRep\.([A-Za-z]+)`).FindAllStringSubmatch(sec, -1) {
+		refs = append(refs, m[1])
+	}
+	if len(refs) < 8 {
+		t.Fatalf("压缩明细段只读到 %d 个 report 字段，明显缺失（水位/结论/生效值都应可见）", len(refs))
+	}
+	tags := goStructJSONTags(t, readGo(t, "../agent/services/compact.go"), "CompactReport")
+	tagSet := map[string]bool{}
+	for _, g := range tags {
+		tagSet[g] = true
+	}
+	for _, r := range refs {
+		if !tagSet[r] {
+			t.Fatalf("app.js 读了 report.%s，但 CompactReport 没有该 json 标签（面板会显示 undefined）", r)
+		}
+	}
+	// 报告外层三个键由节点自己 marshal，同样必须对得上。
+	node := readGo(t, "../loop/nodes/compact.go")
+	for _, k := range []string{"report", "ignoredKeys", "overrides"} {
+		if regexp.MustCompile(`"`+k+`":`).FindString(node) == "" {
+			t.Fatalf("compact.go 不再往 ResponseJSON 写 %q，但 app.js 仍在读它", k)
+		}
+		if !strings.Contains(app, "cState."+k) {
+			t.Fatalf("app.js 不再读 cState.%s，后端字段已无人认领", k)
+		}
+	}
+}
+
+// jsStripLineComments 去掉整行 // 注释：注释里出现 `<div>` / `</div>` 是给人看的说明，
+// 不参与拼 HTML，若不先剥掉就会把「数标签配平」这类断言带偏（本仓库就曾在注释里写 `</div>`）。
+func jsStripLineComments(src string) string {
+	re := regexp.MustCompile(`(?m)^[ \t]*//.*$`)
+	return re.ReplaceAllString(src, "")
+}
+
+// TestStaticAlTabsClosesItsOwnContainer 节点弹窗的 Tab 容器必须自己关干净。
+//
+// 为什么单独立一条（而非靠 e2e 兜）：alTabsHTML 拼出的串会被直接塞进 .modal-body，
+// 后面紧跟的 .modal-foot 与它**同级**。少关一个 </div> 时 HTML 不报任何错，浏览器只是把
+// foot 认作 .modal-body 的子孙 —— 弹窗从此少一行 flex，「保存」按钮在内容高的 Tab 上
+// （压缩节点的 10 个参数框、e2e 的工具清单、规则多的分支）被 overflow:hidden 整条裁掉。
+// 这类失效没有编译期信号、也没有 API 信号，只有像素，所以在这里断言字符串层面的配平。
+func TestStaticAlTabsClosesItsOwnContainer(t *testing.T) {
+	src := jsStripLineComments(readStatic(t, "agentloop.js"))
+	body := regexp.MustCompile(`(?s)function\s+alTabsHTML\s*\(tabs\)\s*\{(.*?)\n  \}`).FindStringSubmatch(src)
+	if body == nil {
+		t.Fatal("未定位到 agentloop.js 的 alTabsHTML(tabs)（改名或换签名需同步本测试）")
+	}
+	fn := body[1]
+
+	open, close := strings.Count(fn, "<div"), strings.Count(fn, "</div>")
+	if open != close {
+		t.Fatalf("alTabsHTML 的 div 标签不配平：<div>=%d </div>=%d —— 少关的那个会让弹窗 .modal-foot 掉进 .modal-body，按钮被裁", open, close)
+	}
+	if open < 3 {
+		t.Fatalf("alTabsHTML 只数到 %d 个 <div>，结构已变（至少要有 al-tabs / al-tab-bar / al-tab-panels），本测试需一并更新", open)
+	}
+
+	// 最外层那一个 </div> 必须真的挂在 return 那一行：只在整体配平不够，
+	// 少掉的正是收尾这次调用的那一个（历史故障点就在这行）。
+	// 口径从源码推：每个 `var x = '<div ...>';` 声明都留下一个未关的开标签，必须由 return 补关，
+	// 再加上 return 自己开的那一个。
+	decls := regexp.MustCompile(`(?m)^\s*var\s+\w+\s*=\s*'<div[^>]*>';`).FindAllString(fn, -1)
+	ret := regexp.MustCompile(`(?m)^\s*return\s.*$`).FindString(fn)
+	if ret == "" {
+		t.Fatal("alTabsHTML 未找到 return 语句")
+	}
+	wantCloses := len(decls) + strings.Count(ret, "<div")
+	if got := strings.Count(ret, "</div>"); got != wantCloses {
+		t.Fatalf("alTabsHTML 的 return 未关掉最外层容器：需要 %d 个 </div>（%d 个来自未关的 var 声明 + return 自开的 %d 个），实际 %d 个：%s",
+			wantCloses, len(decls), strings.Count(ret, "<div"), got, strings.TrimSpace(ret))
+	}
+}
+
+// jsFuncBody 取前端函数体：从 `header` 起，到下一个同级（4 空格缩进）`function ` 声明前为止。
+// 这些画布函数都定义在弹窗工厂内部的同一层缩进上，所以「下一个同级 function」就是它的右边界。
+// 定位不到 header 直接 t.Fatal —— 改名必须让本围栏红，不能静默放行。
+func jsFuncBody(t *testing.T, src, header string) string {
+	t.Helper()
+	i := strings.Index(src, header)
+	if i < 0 {
+		t.Fatalf("未定位到前端函数 %q（改名或换签名需同步本测试）", header)
+	}
+	rest := src[i+len(header):]
+	if j := strings.Index(rest, "\n    function "); j >= 0 {
+		return src[i : i+len(header)+j]
+	}
+	return rest
+}
+
+// TestStaticEdgeOverlapDetectionWired 压线判定的两处承重点必须还在：
+//  1. renderEdges 每次重画连线都调用 markEdgeOverlaps —— 拖拽过程中只有 renderEdges 在跑，
+//     把这句挪走或删掉，描边就只在松手/重开时才更新（表现为「拖过去了不变红」）。
+//  2. markEdgeOverlaps 内部保留「边的自身端点跳过」—— 拿掉它，每条边的两端都会为自己参与的
+//     那条线告警（连线本来就接在它的端口上），告警立刻沦为噪声。
+//
+// 两处都由 e2e 套件 canvas_edge_overlap 的两个变异体验证过：注掉 1 → 8 项红；废掉 2 → 4 项红。
+func TestStaticEdgeOverlapDetectionWired(t *testing.T) {
+	src := jsStripLineComments(readStatic(t, "agentloop.js"))
+
+	edges := jsFuncBody(t, src, "function renderEdges() {")
+	if !strings.Contains(edges, "markEdgeOverlaps(geo)") {
+		t.Fatal("renderEdges 不再调用 markEdgeOverlaps(geo)：压线描边不会随画布重画更新")
+	}
+
+	hit := jsFuncBody(t, src, "function markEdgeOverlaps(geo) {")
+	if regexp.MustCompile(`if\s*\(\s*g\.from === n\.id \|\| g\.to === n\.id\s*\)\s*continue`).FindString(hit) == "" {
+		t.Fatal(`markEdgeOverlaps 丢掉了「边自己的两端 continue」：连线本来就接在端点卡片上，端点会被成片误报`)
+	}
+	// 采样必须与绘制共用同一套控制点，否则「判压线」和「画出来的线」是两条曲线。
+	if !strings.Contains(hit, "RF_CV_ONEDGE_INSET") {
+		t.Fatal("markEdgeOverlaps 不再使用 RF_CV_ONEDGE_INSET：擦边角即告警的过敏判定回来了")
+	}
+	if !strings.Contains(edges, "edgeSamples(") {
+		t.Fatal("renderEdges 不再用 edgeSamples 采样：压线判定与绘制的线形会漂移")
+	}
+}
+
+// goPutKeysAt 取某个 Go 函数体里所有顶层 `o.Put("key"` 的键名（定位失败即 Fatal）。
+// 只认顶层对象 o：内层 `item.Put(...)` 是子对象（artifactCalls 的元素）的键，另行断言。
+func goPutKeysAt(t *testing.T, src, header string) []string {
+	t.Helper()
+	i := strings.Index(src, header)
+	if i < 0 {
+		t.Fatalf("未定位到 Go 函数 %q（改名或换写法需同步本测试）", header)
+	}
+	rest := src[i:]
+	j := strings.Index(rest, "\n}")
+	if j < 0 {
+		t.Fatalf("%q 之后未找到函数结尾", header)
+	}
+	var out []string
+	for _, m := range regexp.MustCompile(`(?m)^\s*o\.Put\("([^"]+)"`).FindAllStringSubmatch(rest[:j], -1) {
+		out = append(out, m[1])
+	}
+	if len(out) == 0 {
+		t.Fatalf("%q 函数体里没有任何 o.Put(\"key\", …)：落库结构已变，本测试需一并更新", header)
+	}
+	return out
+}
+
+// TestStaticE2EDetailKeysMatchRecord 详情面板的 E2E 小节只能读 e2e 节点真落库的键。
+//
+// 背景（缺陷③）：e2e 节点此前从不写 RequestJSON / ResponseJSON，而 app.js 早已按
+// responseJson.content、responseJson.toolCalls 渲染——两侧「格式都对」却对不上号，
+// 面板里「提交给 LLM 的请求 / LLM 返回结果 / 工具执行结果」三节恒空，
+// 用户据此判定「E2E 节点没调用工具」。这条围栏把两侧的键名双向钉死：
+//   - 后端 Put 出来的键必须有人在界面上读（否则等于白落库）；
+//   - 前端读的键必须有人在后端写（否则面板永远空白，且不会有任何报错）。
+func TestStaticE2EDetailKeysMatchRecord(t *testing.T) {
+	node := readGo(t, "../loop/nodes/e2e.go")
+	app := readStatic(t, "app.js")
+
+	written := map[string]bool{}
+	for _, hdr := range []string{"func recordE2EResponse(", "func recordE2EGate("} {
+		for _, k := range goPutKeysAt(t, node, hdr) {
+			written[k] = true
+		}
+	}
+	for _, k := range []string{"artifacts", "artifactCalls", "specWritten", "specPath", "iteration", "maxIterations", "skippedBeforeModel", "skipReason"} {
+		if !written[k] {
+			t.Fatalf("e2e.go 不再往 ResponseJSON 写 %q：详情面板对应的 E2E 信息会静默消失", k)
+		}
+	}
+	for k := range written {
+		if !strings.Contains(app, "e2eResp."+k) {
+			t.Fatalf("e2e.go 落了 %q 但 app.js 不读它：数据进了库、用户看不见", k)
+		}
+	}
+	// artifactCalls 的元素是子对象（顶层扫描刻意不含它），两个键同样必须两侧对得上：
+	// 后端 item.Put("name"/"paths") ⇔ 前端 t.name / t.paths。
+	for _, pair := range [][2]string{{`item.Put("name"`, "t.name"}, {`item.Put("paths"`, "t.paths"}} {
+		if !strings.Contains(node, pair[0]) {
+			t.Fatalf("e2e.go 不再写子对象键 %s：工具调用条目会显示成 unknown / 无路径", pair[0])
+		}
+		if !strings.Contains(app, pair[1]) {
+			t.Fatalf("app.js 不再读 %s：后端落的工具调用条目在界面上不可见", pair[1])
+		}
+	}
+
+	sec := regexp.MustCompile(`(?s)if \(nodeType === 'e2e'\) \{.*?\n      \}`).FindString(app)
+	if sec == "" {
+		t.Fatal("未定位到 app.js 的 e2e 小节（nodeType 判断改名需同步本测试）")
+	}
+	// ChatResponse.ToJSON 自带的键（非本节点显式 Put）。
+	fromModel := map[string]bool{"content": true, "reasoning": true, "toolCalls": true, "finishReason": true, "usage": true}
+	refs := 0
+	for _, m := range regexp.MustCompile(`e2eResp\.([A-Za-z_][A-Za-z0-9_]*)`).FindAllStringSubmatch(sec, -1) {
+		k := m[1]
+		refs++
+		if written[k] || fromModel[k] {
+			continue
+		}
+		t.Fatalf("app.js 读了 responseJson.%s，但 e2e 节点从不写它：该节会恒空", k)
+	}
+	if refs < 8 {
+		t.Fatalf("app.js 的 e2e 小节只读了 %d 个 responseJson 键，明显缺失（产物清单/工具调用/spec 都应可见）", refs)
+	}
+
+	// 「评估请求 / 响应」小节必须**按内容**判空，而不是按「responseJson 非空」判。
+	// 三条早退闸门也会写 responseJson（skippedBeforeModel / skipReason / artifacts），
+	// 按非空判 ⇒ 闸门路径挂出一个标题声称「问过模型」、正文却全空的小节
+	// （e2e_detail_panel 套件的 D5 在真浏览器里就是这样抓到的）。
+	// 上面的键名双向比对抓不到这种失效（content 本就在模型回包白名单里），故直接钉守卫式。
+	if !strings.Contains(sec, "if (e2eReqMsgs.length || e2eResp.content) {") {
+		t.Fatal("app.js 的「模型请求 / 响应」小节不再按「请求消息数 || 模型 content」判空：会挂出声称问过模型、内容全空的空小节")
+	}
+	if !strings.Contains(sec, "var e2eReqMsgs = (e2eReq.messages && e2eReq.messages.length) ? e2eReq.messages : [];") {
+		t.Fatal("app.js 里 e2eReqMsgs 的取值式变了：它与守卫式同承重，改一处必须同步改本断言")
+	}
+	// 小节标题不得再声称「独立 eval 会话」：2026-09-22 拆掉节点内循环后，ask 阶段走的是**主会话**，
+	// 工具调用交画布 [执行工具] 节点执行。judge/validate 节点仍用 eval 会话，所以只禁 e2e 这一段。
+	// 这类失效键名比对抓不到——标题是纯文案，却直接决定用户怎么看「E2E 到底测了什么」。
+	if strings.Contains(sec, "eval 会话") {
+		t.Fatal("app.js 的 e2e 小节标题又声称「独立 eval 会话」：e2e 节点现在走主会话单次调用，工具由画布执行")
+	}
+
+	// 落库链路本身：Execute 里必须真的调用两个记录函数，且请求侧靠 lastRequestExposer 探测。
+	for _, call := range []string{"recordE2EResponse(ctx", "recordE2ERequest(ctx", "recordE2EGate(ctx"} {
+		if !strings.Contains(node, call) {
+			t.Fatalf("e2e.go 不再调用 %s：落库链路断开，面板回到恒空状态", call)
+		}
+	}
+	if !strings.Contains(node, "lastRequestExposer") {
+		t.Fatal("recordE2ERequest 不再通过 lastRequestExposer 取请求：RequestJSON 会退化成空")
+	}
+}

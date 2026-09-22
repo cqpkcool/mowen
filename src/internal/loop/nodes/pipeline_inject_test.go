@@ -201,6 +201,34 @@ func TestJudgePassInjectsNothing(t *testing.T) {
 	}
 }
 
+// TestE2ENoArtifactFailReachesModel 锁定 e2e-test 画布的补实现回环：A 闸门首次命中「零产物」时
+// 置 fail，并把「先去写文件再来测」经 Reflexion 通道投递给下游 model。
+// 只测执行器语义不够——fail 若没有真的落到模型嘴里，画布上那条 fail→model 边就是装饰。
+func TestE2ENoArtifactFailReachesModel(t *testing.T) {
+	ctx, stub := injectCtx(loopdao.LoopNodeE2E, "n-e2e", "", nil, true)
+	ctx.E2EState = NewE2EState(0)
+	if _, finish, err := (&E2EExecutor{}).Execute(ctx); err != nil || finish != "passed" {
+		t.Fatalf("A 闸门期望 passed/nil，实际 %q/%v", finish, err)
+	}
+	if len(stub.prompts) != 0 {
+		t.Fatalf("A 闸门应零模型调用（回炉不烧 LLM），实际 %d 次：%q", len(stub.prompts), stub.prompts[0])
+	}
+
+	asModel(ctx, "n-work")
+	if _, _, err := (&ModelExecutor{}).Execute(ctx); err != nil {
+		t.Fatalf("model Execute 出错：%v", err)
+	}
+	got := stub.prompts[0]
+	for _, want := range []string{"失败归因", "可测产物", "write_file"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("fail→model 回炉边应让模型收到 %q，实际 userText=%q", want, got)
+		}
+	}
+	if n := ctx.Reflect.AttemptsOf("n-e2e"); n != 1 {
+		t.Fatalf("零产物 fail 应记 1 次归因（走 Reflexion 通道），实际 %d", n)
+	}
+}
+
 // TestMultiSourceInjectKeepsOrder 多个上游先后投递时按顺序拼接（plan 进度在前、归因在后，
 // 模型先看到「做什么」再看到「上次差在哪」）。
 func TestMultiSourceInjectKeepsOrder(t *testing.T) {

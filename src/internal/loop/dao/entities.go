@@ -37,6 +37,7 @@ const (
 	LoopNodeIntent    = "intent"    // 意图分流节点：单次 LLM 意图分类，按 branch_cond_json 的 intent 规则把不同意图路由到不同下游流程（Router 架构）
 	LoopNodePlan      = "plan"      // 计划节点：产出/推进结构化步骤队列与游标（Plan-and-Execute 架构）
 	LoopNodeSummarize = "summarize" // 观察摘要节点：把上游产出压成要点再入上下文（ReAct 工具返回压缩 / Peer 讨论滚动摘要）
+	LoopNodeCompact   = "compact"   // 上下文压缩节点：在画布指定位置压缩/检测整段会话上下文（改写模型真正看到的历史）
 	LoopNodeRepl      = "repl"      // 代码执行节点：常驻内核跑模型写出的代码，变量跨轮保留（CodeAct 架构）
 	LoopNodeValidate  = "validate"  // 校验闸门：等价于 judge + 通过/不通过语义，供 branch 路由
 	LoopNodeE2E       = "e2e"       // E2E 浏览器自动化测试：调 LLM 生成测试脚本并执行，产出 pass/fail + issues
@@ -304,6 +305,9 @@ type AgentLoopDao interface {
 	Update(g *AgentLoop) (*AgentLoop, error)
 	// DeleteByWorker 删除画布元信息与级联的节点/连线/运行（ON DELETE CASCADE）。
 	DeleteByWorker(workerID string) error
+	// ResetRunningToIdle 重启对账：把上次进程残留的 running 画布收回 idle，返回行数。
+	// status 由引擎在 run 起止时维护，进程中途消失就会留下永不再转的 running（前端据此把画布锁成只读）。
+	ResetRunningToIdle() (int, error)
 }
 
 // LoopNodeDao agentloop_nodes 表契约。

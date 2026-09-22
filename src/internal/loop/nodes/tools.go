@@ -1,10 +1,10 @@
 package nodes
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/mowen/mowen-go/src/internal/client/model"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 )
 
@@ -23,17 +23,89 @@ func isArtifactTool(name string) bool {
 	return strings.HasPrefix(name, "browser_")
 }
 
-// artifactPath 从工具调用参数里提取被写入文件的绝对路径，供产出清单收集。
-// write_file / search_replace 以顶层 "path" 字段给出目标文件；create_files 结构各异，
-// 这里只尽力解析顶层 "path"，解析失败返回空（不影响主流程，E2E 仍可经 file:// 兜底）。
-func artifactPath(c model.ToolCall) string {
-	var m struct {
-		Path string `json:"path"`
+// artifactPathKeys 路径类参数的别名表（由具体到宽泛），须与 tool/impl/file_tools.go 的 pathKeys 同口径：
+// 工具层按这张表接受参数名，产出清单只认其中一个就会把真实写入的文件漏出清单——
+// write_file / search_replace 的实际参数名是 file_path，此前只认顶层 "path" 导致清单恒空。
+// 契约测试 TestArtifactPathKeysMatchToolAliasTable 从两处源码派生比对，加工具层别名不会静默漂移。
+var artifactPathKeys = []string{"target_file", "file_path", "filePath", "filename", "file_name", "path", "target", "name", "file"}
+
+// artifactArrayKeys 批量类工具（create_files）可能写出的「路径数组」参数名，
+// 与 tool/impl/create_dirs_files_tool.go 的 pathArgKeys 里数组语义的那部分对齐
+// （标量语义的 path / file_path / target_file… 由 artifactPathKeys 覆盖）。
+var artifactArrayKeys = []string{
+	"paths", "path_list", "targets", "items", "entries", "target_paths",
+	"files", "dirs", "directories", "folders",
+}
+
+// cleanArtifactPath 归一化模型写出的路径：去首尾空白与包裹引号、去掉 file:// 前缀。
+// 刻意不做绝对化：工作区根目录由 agent 层的配置解析决定，nodes 层拿不到，凭进程 cwd 拼接会更错。
+// 相对路径由 E2E 提示词按「相对工作区」口径呈现。
+func cleanArtifactPath(s string) string {
+	p := strings.TrimSpace(s)
+	p = strings.Trim(p, `"`)
+	p = strings.TrimPrefix(p, "file://")
+	return strings.TrimSpace(p)
+}
+
+// pickArtifactPath 按别名表从参数对象里取首个非空路径。
+func pickArtifactPath(args jsonx.Object) string {
+	for _, k := range artifactPathKeys {
+		if !args.Has(k) {
+			continue
+		}
+		if v := cleanArtifactPath(args.Str(k)); v != "" {
+			return v
+		}
 	}
-	if err := json.Unmarshal([]byte(c.Arguments), &m); err != nil {
+	return ""
+}
+
+// artifactPaths 从工具调用参数里提取被写入 / 被创建的文件路径，供产出清单收集。
+// 返回该次调用涉及的所有路径（create_files 一次可建多个文件）；解析不出路径返回 nil
+// （不影响主流程，E2E 仍可经 file:// 兜底）。
+func artifactPaths(c model.ToolCall) []string {
+	args := jsonx.ParseObject(c.Arguments)
+	if args.IsEmpty() {
+		return nil
+	}
+	var out []string
+	// ① 批量参数：数组项既可是路径字符串，也可是 {path:...} 对象。
+	for _, k := range artifactArrayKeys {
+		if !args.Has(k) {
+			continue
+		}
+		for _, it := range args.Arr(k) {
+			out = append(out, artifactPathOfItem(it))
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	// ② 单值参数（write_file / search_replace）。
+	if p := pickArtifactPath(args); p != "" {
+		return []string{p}
+	}
+	return nil
+}
+
+// artifactPathOfItem 把路径数组里的一个元素转成路径字符串。
+func artifactPathOfItem(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return ""
+	case string:
+		s := strings.TrimSpace(t)
+		if strings.HasPrefix(s, "{") {
+			if o := jsonx.ParseObject(s); !o.IsEmpty() {
+				return pickArtifactPath(o)
+			}
+		}
+		return cleanArtifactPath(s)
+	case map[string]any:
+		return pickArtifactPath(jsonx.Object(t))
+	default:
 		return ""
 	}
-	return strings.TrimSpace(m.Path)
 }
 
 func (e *ToolsExecutor) Execute(ctx *NodeContext) (string, string, error) {
@@ -46,15 +118,17 @@ func (e *ToolsExecutor) Execute(ctx *NodeContext) (string, string, error) {
 
 	// R-18·A：先扫描工具调用，若含「写文件 / 浏览器」类工具则置位产物标志，
 	// 供 e2e 节点判断本轮是否有可测产物（无产物→零成本跳过 E2E，如 hello）。
+	// 注意不 break：一轮里可以并行产出多个文件（首页 + 样式 + 脚本），清单必须收全，
+	// 否则 E2E 只会测到第一个文件。AppendArtifact 自身按路径去重。
 	for _, c := range calls {
-		if isArtifactTool(c.Name) {
-			ctx.MarkArtifactProduced()
-			// P0+P1：把写文件类工具实际写入的路径追加进产出清单，
-			// 供 E2E 节点把测试对象从「上游输出文本」升级为「真实文件清单」。
-			if p := artifactPath(c); p != "" {
-				ctx.AppendArtifact(p)
-			}
-			break
+		if !isArtifactTool(c.Name) {
+			continue
+		}
+		ctx.MarkArtifactProduced()
+		// P0+P1：把写文件类工具实际写入的路径追加进产出清单，
+		// 供 E2E 节点把测试对象从「上游输出文本」升级为「真实文件清单」。
+		for _, p := range artifactPaths(c) {
+			ctx.AppendArtifact(p)
 		}
 	}
 

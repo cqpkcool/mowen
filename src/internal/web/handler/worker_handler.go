@@ -2,7 +2,6 @@ package handler
 
 import (
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/common"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/filesnap"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
@@ -54,10 +54,6 @@ type WorkerHandler struct {
 	// chatHandler 对话 handler（由 Register 构造并持有）。
 	chatHandler *ChatHandler
 
-	// teamMembers 团队成员（worker）关系 DAO，仅用于 worker 删除前的引用预检。
-	// 可为 nil（未装配团队模块时跳过预检，退化为 SQLite 外键 RESTRICT 报错）。
-	teamMembers daosvc.ITeamMemberDao
-
 	// workerCache worker 配置读穿缓存：workerID -> *daosvc.Worker。
 	// 命中直接返回（浅拷贝，避免调用方污染共享指针）；worker 保存/删除时失效，
 	// 使运行中的任务在下一轮/下一次请求重新加载最新配置（如工具禁用列表、运行参数）。
@@ -66,11 +62,11 @@ type WorkerHandler struct {
 	// loopRuns agentloop 运行记录 DAO，仅用于任务列表给 failed 任务附带失败详情（error_msg）。
 	// 可为 nil（未装配时失败徽章点击显示兜底文案）。
 	loopRuns loopdao.LoopRunDao
-}
 
-// SetTeamMembers 注入团队成员关系 DAO，使 worker 删除前能预检「是否仍属于某团队」。
-// 由 factory 在装配点调用；不调用即退化为不预检。
-func (h *WorkerHandler) SetTeamMembers(d daosvc.ITeamMemberDao) { h.teamMembers = d }
+	// fileSnap 工作区影子快照器：量出「这一轮对话改了哪些文件、各多少行」。
+	// 为 nil 或本机无 git 时整条改动芯片静默关闭（宁缺不假）。
+	fileSnap *filesnap.Snapshooter
+}
 
 // SetLoopRunDao 注入 agentloop 运行记录 DAO，供任务列表给 failed 任务附带失败详情。
 // 由 factory 在装配点调用；不调用时失败徽章点击显示兜底文案。
@@ -101,22 +97,6 @@ func attachFailReason(runs loopdao.LoopRunDao, obj jsonx.Object, taskID, status 
 	obj.Put("failRunId", r.ID)
 	obj.Put("failRunStatus", r.Status)
 	obj.Put("failEndedAt", r.EndedAt)
-}
-
-// checkWorkerNotInTeam 预检 worker 是否仍是某团队成员。
-//
-// team_members.worker_id 对 workers(id) 是 ON DELETE RESTRICT，直接删只会撞 SQLite 的
-// "FOREIGN KEY constraint failed"（前端不可读）。这里提前拦下并返回可操作的业务错误：
-// 既不级联删团队（设计文档 §7 验收标准 5），也不把裸数据库错误抛给用户。
-// teamMembers 未装配（团队模块未启用）或 worker 未被任何团队引用时返回 nil。
-func (h *WorkerHandler) checkWorkerNotInTeam(wid string) error {
-	if h.teamMembers == nil || wid == "" {
-		return nil
-	}
-	if n := len(h.teamMembers.ListByWorker(wid)); n > 0 {
-		return common.ErrInUse("该 worker 仍属于 " + strconv.Itoa(n) + " 个团队，请先从团队中移除后再删除")
-	}
-	return nil
 }
 
 var _ chat.ChatEngineOwner = (*WorkerHandler)(nil)
@@ -159,6 +139,11 @@ func NewWorkerHandler(bus *chat.SessionOutputBus,
 	h.cancels = chat.NewCancelRegistry()
 	h.dispatcher = chat.NewChatSessionManager(h, h.bus, maxInt(4, runtime.NumCPU()))
 	h.dispatcher.SetEventBus(events)
+	// 影子快照仓库放在数据根下（<rootDir>/shadow/<工作区哈希>），与 worker 工作区分离；
+	// 本机没有 git 时 Available() 为 false，RunChat 里的钩子整体跳过。
+	if config != nil {
+		h.fileSnap = filesnap.New(config.RootDir())
+	}
 	return h
 }
 
@@ -230,6 +215,8 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 			}
 		}
 	}()
+	// 本轮工作区净改动：现在拍一张，返回前再拍一张并 diff（见 captureWorkspaceBefore）。
+	defer h.captureWorkspaceBefore(workerID, sid)()
 	// 执行轨迹录制器：把每次节点执行（节点名 / 执行 guid / 状态 / 输出 / 思维链）增量落到 chat_events，
 	// 输出内容以 parent_id = 执行该节点的 guid 落库。刷新/切会话后，前端历史回看（buildFromRows）
 	// 直接消费 chat_events 轨迹行，无需再写 messages.trace JSON —— chat_events 即刷新回看的唯一来源。
@@ -298,6 +285,53 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 		SessionID:      sid,
 		ExitCondition:  agentsvc.EXIT_STOP,
 		AgentLoopRunID: runID,
+	}
+}
+
+// captureWorkspaceBefore 给本轮对话的工作区改动测量起头：先拍一张影子快照，返回「本轮结束时」
+// 的收尾函数（调用方 defer）。收尾把两次快照的 diff 写到该会话最后一条 assistant 消息的
+// files_json —— SSE done 的权威 history 因此自带清单，刷新后芯片也还在。
+//
+// 三种情况一律「什么都不做」而不是报错：本机没有 git、worker 行取不到（工作目录无从确定）、
+// 快照失败。芯片少出现一次可以接受，编一个数字不行。
+//
+// 已知边界：同一 worker 的两个并发轮次共用一个工作区，各自的 diff 会把对方的写入也算进来
+// （快照本身按工作区串行，不会互相踩索引，所以只是交错、不是错乱）。本地单用户场景下如此，
+// 不做假的精确化。
+func (h *WorkerHandler) captureWorkspaceBefore(workerID, sid string) func() {
+	noop := func() {}
+	if h.fileSnap == nil || !h.fileSnap.Available() {
+		return noop
+	}
+	w := h.WorkerByID(workerID)
+	if w == nil {
+		return noop
+	}
+	dir := common.ResolveWorkerWorkingDir(w.WorkingDir, w.Name, h.config.Workspace())
+	from, err := h.fileSnap.Capture(dir)
+	if err != nil || from == "" {
+		common.LogOf("FileSnap").Warnf("轮次开始快照失败，本轮不统计工作区改动：%v", err)
+		return noop
+	}
+	return func() {
+		to, err := h.fileSnap.Capture(dir)
+		if err != nil || to == "" {
+			common.LogOf("FileSnap").Warnf("轮次结束快照失败，本轮不统计工作区改动：%v", err)
+			return
+		}
+		cs, err := h.fileSnap.Diff(dir, from, to)
+		if err != nil {
+			common.LogOf("FileSnap").Warnf("工作区改动比对失败：%v", err)
+			return
+		}
+		payload := filesnap.Encode(cs)
+		if payload == "" {
+			return // 一个文件也没动：不写库，前端也就不显示芯片
+		}
+		if !h.conversations.UpdateLastAssistantFiles(sid, payload) {
+			// 本轮没落 assistant 消息（引擎在建行前就失败）——清单无处可挂，静默丢弃。
+			common.LogOf("FileSnap").Warn("工作区改动清单挂不上消息（会话无 assistant 消息）sessionId=" + sid)
+		}
 	}
 }
 

@@ -10,13 +10,39 @@ import (
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/dao/impl"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	"github.com/mowen/mowen-go/src/internal/loop/services"
 )
 
+// stubCompact 测试桩的「上下文压缩」能力位：内嵌进各受控 LoopSession，让画布上的压缩节点
+// 在桩会话上能跑通（回一份「未动手」的报告，语义是「这次没压，历史照旧」）。
+//
+// 为什么桩需要它：默认画布的回喂口出厂就挂着一个 compact 节点，而该节点靠能力探测拿入口；
+// 探测失败即节点报错、整轮 run 以 error 收尾。生产实现（agent/impl.loopSessionState）本就支持，
+// 所以只有测试桩要声明这一位——**不要**为了让测试好写而把节点改成「不支持就静默跳过」，
+// 那等于把「填了不生效」这类缺陷重新放回来。
+//
+// compactCalls 记录每次收到的 (mode, overrides)：这是「面板上填的参数到底有没有走到压缩入口」
+// 的唯一可断言出口（引擎级断言见 engine_compact_canvas_test.go）。
+type stubCompact struct {
+	compactCalls []stubCompactCall
+}
+
+type stubCompactCall struct {
+	Mode      string
+	Overrides jsonx.Object
+}
+
+func (s *stubCompact) CompactContext(mode string, overrides jsonx.Object) *agentsvc.CompactReport {
+	s.compactCalls = append(s.compactCalls, stubCompactCall{Mode: mode, Overrides: overrides})
+	return &agentsvc.CompactReport{Mode: mode, Blocked: agentsvc.CompactBlockedNotDue}
+}
+
 // scriptedLS 受控 LoopSession：第 1 次 ModelStep 产出工具调用，第 2 次产出纯文本；记录调用序列。
 // 用于验证「画布真正驱动 agent loop」——而非把整轮循环甩给 DefaultAgent.Run。
 type scriptedLS struct {
+	stubCompact
 	calls []string
 	n     int
 }

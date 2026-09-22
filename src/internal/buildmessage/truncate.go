@@ -1,11 +1,15 @@
-package impl
+package buildmessage
 
 import (
 	"fmt"
 	"strings"
 )
 
-// 本文件实现 P0-1「工具输出分类型截断」。
+// 本文件实现 P0-1「工具输出分类型截断」，是**回喂截断与副仓召回共用的唯一口径**。
+//
+// 原先住在 agent/impl：那时只有主循环一处调用者。召回工具（recall_context）同样要把
+// 几万字符的存档原文裁到预算内，若各写一套就会分叉——而分叉的方向几乎必然是
+// 「召回侧退回纯头部截断」，等于把这里根治掉的失效模式重新引进来。
 //
 // 背景（根因链 R1）：旧实现的 clip() 是纯头部截断——超过上限就砍掉后面全部内容。
 // 而终端 / 测试 / 构建日志这类输出，模型真正需要的是「命令头（我在跑什么）+ 尾部失败原因」，
@@ -44,15 +48,15 @@ var truncateModeByTool = map[string]TruncateMode{
 // 而纯头部截断会砍掉错误信号，正是 R1 根因链的成因。
 const defaultTruncateMode = TruncateMiddle
 
-// modeOfTool 取工具的截断形态（未登记则用默认形态）。
-func modeOfTool(name string) TruncateMode {
+// ToolTruncateMode 取工具的截断形态（未登记则用默认形态）。
+func ToolTruncateMode(name string) TruncateMode {
 	if m, ok := truncateModeByTool[name]; ok {
 		return m
 	}
 	return defaultTruncateMode
 }
 
-// truncateOutput 按形态截断工具输出，并回传「原始规模 + 被砍掉多少」的元信息。
+// TruncateToolOutput 按形态截断工具输出，并回传「原始规模 + 被砍掉多少」的元信息。
 //
 // headRatio 仅对 TruncateMiddle 生效：头部占比（0–100）。<=0 时退化为纯头部截断
 // （等价于旧的 clip 行为，配置侧提供回退开关）。
@@ -61,7 +65,7 @@ func modeOfTool(name string) TruncateMode {
 //  1. limit<=0 或内容本身未超限 → 原样返回（与 clip 一致，零开销）；
 //  2. 中段截断的切点对齐到整行，绝不产生半行（半行会把错误前缀砍掉，等于白保尾部）；
 //  3. 任何形态都附带「原始 N 字符 / M 行」元信息，模型据此判断是否需要重新调用。
-func truncateOutput(s string, limit int, mode TruncateMode, headRatio int) string {
+func TruncateToolOutput(s string, limit int, mode TruncateMode, headRatio int) string {
 	if limit <= 0 || len(s) <= limit {
 		return s
 	}

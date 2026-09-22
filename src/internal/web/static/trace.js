@@ -29,7 +29,7 @@
   var NODE_TYPE_LABEL = {
     start: '开始', end: '结束', model: '模型思考', tools: '执行工具',
     judge: '判定', branch: '条件分支', validate: '校验', e2e: 'E2E 测试', intent: '意图分流',
-    plan: '规划', summarize: '观察摘要', repl: '代码执行'
+    plan: '规划', summarize: '观察摘要', compact: '上下文压缩', repl: '代码执行'
   };
   function typeLabel(t) { return NODE_TYPE_LABEL[t] || t || '节点'; }
 

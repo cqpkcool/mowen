@@ -180,10 +180,11 @@ func pruneProtectedStart(ms []model.ChatMessage, turns int) int {
 // prunePlaceholderPrefix 占位符前缀（供识别「已被清理」与去重）。
 const prunePlaceholderPrefix = "[已清理]"
 
-// prunePlaceholder 构造占位符：保留原文开头预览 + 原始规模 + 复现参数指引。
+// prunePlaceholder 构造占位符：保留原文开头预览 + 原始规模 + 取回原文的指引。
 //
 // 关键：必须给出「怎么拿回原文」。否则模型看到一条被抹掉的结果，既不知道里面有什么，
 // 也不知道该用什么参数重放——那比不清理更糟（它会瞎猜参数再调一次，正好是 R1 的打转）。
+// 首选指引是 recall_context（按 callId 读副仓原文，纯读取）；重放只作为工具不可用时的退路。
 func prunePlaceholder(m model.ChatMessage, all []model.ChatMessage, idx, totalCount, freedTokens int) string {
 	name := safeName(m.Name)
 	var sb strings.Builder
@@ -192,9 +193,15 @@ func prunePlaceholder(m model.ChatMessage, all []model.ChatMessage, idx, totalCo
 		itoaLocal(strings.Count(m.Content, "\n")+1) + " 行；本次共清理 " +
 		itoaLocal(totalCount) + " 条、释放约 " + itoaLocal(freedTokens) + " token）。\n")
 	args := pruneArgsPreview(all, idx, m.ToolCallID)
+	if m.ToolCallID != "" {
+		// 首选 recall_context 而不是重放：原文在截断前已完整进副仓，重跑不幂等的调用
+		// （测试 / 构建 / git / 写文件）要么改动状态，要么复现不出同样的输出。
+		sb.WriteString("如需完整内容，用 recall_context 工具取回那次调用的存档原文（纯读取，不会重新执行命令）：call_id=\"" +
+			m.ToolCallID + "\"；原文很长时用 offset_line / max_lines 分段读。\n")
+	}
 	if args != "" {
-		sb.WriteString("如需完整内容，请用相同参数重新调用该工具（参数预览：" + args + "）。\n")
-	} else {
+		sb.WriteString("（若没有 recall_context 工具可用，才退回到用相同参数重新调用该工具；参数预览：" + args + "）\n")
+	} else if m.ToolCallID == "" {
 		sb.WriteString("如需完整内容，请用相同参数重新调用该工具。\n")
 	}
 	sb.WriteString("---- 原文开头预览 ----\n")
