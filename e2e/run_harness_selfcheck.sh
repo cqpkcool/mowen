@@ -18,6 +18,25 @@ e2e_init "harness-selfcheck" || exit 2
 e2e_require_bin || exit 2
 
 T0=$(date +%s)
+# ── 步骤 0：R-6 静态守卫（同名函数声明后者静默覆盖），零依赖、最快，失败就直接退出。
+# 它必须先跑两件事：先让守卫【自证有牙齿】（--selftest 在合成夹具 + 真实语料上断言自己不是空跑），
+# 再扫真语料。2026-09-22 的教训：守卫的 strip 用顺序正则，字符串/注释互相造洞，
+# 结果对 app.js 里 95/480 个顶层 function 声明（openWorkerModal、saveWorker、renderSessions…）完全看不见 ——
+# 一条静默失明的守卫比没有守卫更糟，它让所有人以为 R-6 被守着。牙齿断言现在是常驻的。
+echo "[e2e] 静态守卫自证：check_dup_functions.js --selftest"
+"$E2E_NODE_BIN" "$E2E_HERE/check_dup_functions.js" --selftest
+if [ $? -ne 0 ]; then
+  e2e_report "harness_selfcheck" 1 "$T0"
+  exit 1
+fi
+
+echo "[e2e] 静态守卫：重复函数声明检查（含 split/ 分片拼接视图）"
+"$E2E_NODE_BIN" "$E2E_HERE/check_dup_functions.js"
+if [ $? -ne 0 ]; then
+  e2e_report "harness_selfcheck" 1 "$T0"
+  exit 1
+fi
+
 echo "[e2e] 运行基座自检（无需被测服务）"
 NODE_PATH="$E2E_NODE_MODULES" "$E2E_NODE_BIN" "$E2E_HERE/verify_harness_selfcheck.js"
 RC=$?

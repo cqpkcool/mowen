@@ -8,14 +8,21 @@
 >
 > | 文件                                          | 规模               | 角色                         |
 > | ------------------------------------------- | ---------------- | -------------------------- |
-> | `src/internal/web/static/app.js`            | 10418 行 / 517 KB | 前端全部逻辑（状态、SSE、渲染）          |
-> | `src/internal/web/static/index.html`        | 1413 行 / 84 KB   | DOM 骨架 + 模态框               |
-> | `src/internal/web/static/style.css`         | 5153 行 / 208 KB  | 样式                         |
-> | `src/internal/web/static/agentloop.js`      | 1858 行 / 111 KB  | agent loop 画布（**不参与**聊天渲染） |
+> | `src/internal/web/static/split/app.js/*`    | 13436 行 / 16 片 | 前端全部逻辑（状态、SSE、渲染）          |
+> | `src/internal/web/static/split/index.html/*`| 1290 行 / 4 片   | DOM 骨架 + 模态框               |
+> | `src/internal/web/static/split/style.css/*` | 5327 行 / 7 片   | 样式                         |
+> | `src/internal/web/static/split/agentloop.js/*` | 2380 行 / 5 片 | agent loop 画布（**不参与**聊天渲染） |
+> | `src/internal/web/webstatic/webstatic.go`   | —                | 分片拼接层：按文件名序拼成浏览器看到的那一份  |
 > | `src/internal/chat/session_output_bus.go`   | —                | 事件总线（重放/多订阅）               |
 > | `src/internal/chat/chat_session_manager.go` | —                | 任务调度器（生产/消费）               |
 > | `src/internal/web/handler/chat_handler.go`  | —                | SSE 端点（produce/consume）    |
-> | `src/internal/agent/impl/default_agent.go`  | —                | 内置 Agent 主循环               |
+> | `src/internal/agent/impl/default_agent*.go` | —                | 内置 Agent 主循环（按职责分 6 个文件）   |
+>
+> **前端物理布局**：四个前端文件已不再有「整体文件」，只以分片形式存在于
+> `static/split/<目标名>/<NN-职责>`，由 `webstatic.Read` 按文件名序拼接后下发——浏览器、
+> 契约测试拿到的都是同一份拼接结果，URL 仍是 `/app.js?v=…`。因此**改样式/改逻辑要去分片目录里找**，
+> 往 `static/` 放回同名整体文件不会生效（`repo_size_fence_test.go` 会把这种「双份」直接测红）。
+> 改了 `static/` 任何一处都要 `go build -o ../server.exe ./cmd/server` 重嵌再重启进程。
 
 ---
 
@@ -120,8 +127,8 @@ sequenceDiagram
 
 | 文件                                     | 关键符号                                                                                                                                | 职责                                         |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| `web/handler/chat_handler.go`          | `chatStream` (`:75`)、`produceStream` (`:150`)、`consumeStream` (`:87`)、`emit` (`:187`)、`awaitTailEnd` (`:123`)                       | SSE 端点；生产/消费分支；事件→帧编码；保活与退出条件              |
-| `web/services/sse.go`                  | `OpenSse` (`:28`)、`Send` (`:54`)、`Comment` (`:73`)                                                                                  | SSE 头部、帧写入、flush、broken 标记                 |
+| `web/handler/chat_handler.go`          | `chatStream` (`:82`)、`consumeStream` (`:94`)、`awaitTailEnd` (`:136`)、`produceStream` (`:163`)、`emit` (`:244`)                       | SSE 端点；生产/消费分支；事件→帧编码；保活与退出条件              |
+| `web/services/sse.go`                  | `OpenSse` (`:55`)、`StartPump` (`:90`)、`StopPump` (`:107`)、`pumpLoop` (`:144`)、`route` (`:185`)、`Send` (`:223`)、`Comment` (`:245`) | SSE 头部、帧写出泵（有界队列 + 丢最旧）、broken 标记              |
 | `chat/chat_session_manager.go`         | `Submit` (`:193`)、`dispatch` (`:225`)、`drain` (`:249`)、`runOne` (`:455`)、`busListenerAdapter` (`:590`)、`postDrain` (`:278`)         | 任务调度、并发控制、评审链、DONE 收口                      |
 | `chat/session_output_bus.go`           | `Publish` (`:186`)、`SubscribeAndReplayFrom` (`:256`)、`StartProducing`/`EndProducing`、`MarkTaskFinalized` (`:284`)                   | 按 `(worker,session)` 隔离的发布订阅 + 环形缓冲 + 重放去重 |
 | `chat/cancel_registry.go`              | `MarkRunning`/`Cancel`/`Cancelled`                                                                                                  | 停止信号登记（worker / session 两维度）               |
@@ -250,28 +257,48 @@ if isBlank(text) { h.consumeStream(c, w) } else { h.produceStream(c, w) }
 
 ## 5. 阶段二 · 调度：任务队列与生产窗口
 
-`ChatSessionManager`（`chat/chat_session_manager.go`）是生产者-消费者调度器。
+`ChatSessionManager` 是生产者-消费者调度器。同包按职责分成三份（超过 1,000 行的围栏会拦下单文件膨胀）：
+`chat_session_manager.go`（结构与对外入口）、`chat_session_dispatch.go`（归属令牌 / 调度槽 / 生产窗口）、
+`chat_session_review.go`（drain 消费 / 评审链 / 收口）。
 
 | 环节                   | 行为                                                                                                                       |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `Submit` (`:193`)    | 查 `QueueMaxPerSession` 超限 → 返回 `SubmitFull`（前端收 409 `QUEUE_FULL`）；否则 `Tasks().Insert` 落库（`status=pending`）并触发 `dispatch` |
-| `dispatch` (`:225`)  | 经 `sem chan struct{}`（容量 `max(4, NumCPU)`）限**跨 worker**并发（不约束同一 worker 的多会话）                                                                            |
-| `workerGate` (`:426`) | worker 级串行闸门（容量固定 1）：`runOne` 起点 `acquireWorkerGate`（`:458`）+ `defer releaseWorkerGate`（`:459`），保证**同一 worker 全局仅一个 LLM 请求在飞** |
-| `drain` (`:249`)     | 开 `StartProducing` 窗口 → 循环 `ClaimOldest`（`status: pending→running`）→ `runOne`                                            |
-| `runOne` (`:455`)    | 注入 `busListenerAdapter`、落库用户消息、调 `RunChat`、收尾改状态、跑评审链                                                                    |
-| `postDrain` (`:278`) | 串行跑评审链（`runReviewChain` `:294`），末次 flush 唯一一次 DONE（`:368` → `flushHeldDone` `:380/:385`）  |
+| `Submit` (`manager:237`)    | 查 `QueueMaxPerSession` 超限 → 返回 `SubmitFull`（前端收 409 `QUEUE_FULL`）；否则 `Tasks().Insert` 落库（`status=pending`）并触发 `dispatch` |
+| `dispatch` (`dispatch:71`)  | **非阻塞**取 `sem chan struct{}`（容量 `max(4, NumCPU)`）限**跨 worker**并发（不约束同一 worker 的多会话）；取不到就进滞留队列，绝不挂住调用方 |
+| `workerGate` (`manager:265`) | worker 级串行闸门（容量固定 1）：`runOne` 起点 `acquireWorkerGate`（`:279`）+ `defer releaseWorkerGate`（`:282`），保证**同一 worker 全局仅一个 LLM 请求在飞** |
+| `drain` (`review:22`)     | `openProducingWindow`（`dispatch:165`）开窗口 → 循环 `ClaimOldest`（`status: pending→running`）→ `runOne`                                            |
+| `runOne` (`manager:294`)    | 注入 `busListenerAdapter`、落库用户消息、调 `RunChat`、收尾改状态、跑评审链                                                                    |
+| `postDrain` (`review:61`) | 串行跑评审链（`runReviewChain` `:152`），末次 flush 唯一一次 DONE（`flushHeldDone` `:219`）  |
 
-**单任务请求保证（worker 级闸门）**：`sem` 与 `inbox.dispatching` 都不足以约束「一个 worker 同时只有一个 LLM 请求」。`inbox` 以 `(workerID, sessionID)` 为键（`keyOf`），同一 worker 开多个会话就有多个 inbox、多条并发 `drain`，进而并发进入 `runOne`，出现同 worker 两个及以上请求同时打模型（历史复现：3 会话 → 3 并发）。
+**单飞归属用带主令牌，不用布尔（P0-3）**：`sem` 与单飞标记都不足以约束「一个 worker 同时只有一个 LLM 请求」。`inbox` 以 `(workerID, sessionID)` 为键（`keyOf`），同一 worker 开多个会话就有多个 inbox、多条并发 `drain`，进而并发进入 `runOne`，出现同 worker 两个及以上请求同时打模型（历史复现：3 会话 → 3 并发）。
 
-为此 `runOne` 起点新增 worker 级闸门：`acquireWorkerGate`（`:458`）取令牌、`defer releaseWorkerGate`（`:459`）归还；闸门容量固定 1（`workerGate` `:426`，`sync.Map` + `LoadOrStore` 按 workerID 惰性创建并预置一枚令牌）。效果是**同 worker 任务严格串行打模型**，不同 worker 各持独立闸门、跨 worker 并行度不变。闸门在 `runOne` 内最先获取、最后释放（defer LIFO 排在状态收尾之后），避免状态未落库而闸门已放导致的瞬时并发。
+为此 `runOne` 起点新增 worker 级闸门：`acquireWorkerGate`（`manager:279`）取令牌、`defer releaseWorkerGate`（`:282`）归还；闸门容量固定 1（`workerGate` `:265`，`sync.Map` + `LoadOrStore` 按 workerID 惰性创建并预置一枚令牌）。效果是**同 worker 任务严格串行打模型**，不同 worker 各持独立闸门、跨 worker 并行度不变。闸门在 `runOne` 内最先获取、最后释放（defer LIFO 排在状态收尾之后），避免状态未落库而闸门已放导致的瞬时并发。
 
-**为什么"提交即写库"**：注释在 `chat_session_manager.go:31-34` —— tasks 表是单一真相源，重启不丢任务、顺序天然正确，`ResumeAll`（`:788`）可把残留 `running` 重置为 `pending` 续跑。
+会话级的「谁在跑」则从 `dispatching bool` 升级为 `inbox.lease uint64`（`manager:98`，发号器 `m.leaseSeq`）：
+
+- `takeLeaseIfFree`（`dispatch:18`）只在无主（`lease == 0`）时发号，`releaseLease`（`:39`）只有号相符的一方能够交还（CAS 语义）。
+- 为什么必须是带主的号而不是布尔：布尔只说得出「有人在跑」，说不清「谁在跑」。任何一条失败路径想复位它，都可能把别人刚接手的在飞轮次抹成「空闲」→ 两条 `drain` 同跑一个会话；不复位又会留下**无人认领的忙**——原注释「此处不得复位（可能另有 drain 在跑）」就是这个两难，代价是会话从此刻起到重启前再也不会消费，后续提交全被挡成「已排队」。
+- 因此每一条提前退出的分支都必须显式交还：开窗预算到点（`dispatch:185`）、`m.quit` 触发（`:191`）、`drain` 的 recover 兜底（`dispatch:105`）、评审链收口 `finishReview`（`review:101`）。收口顺序由静态围栏钉住：**先 `EndProducing` 关窗、再 `releaseLease` 交还、最后补看 `PendingCount` 续跑**（`chat_producing_window_test.go:TestFence_FinishReviewClosesWindowBeforeReleasingLease`）——反序会让新提交撞上一个必然失败的 `StartProducing`；漏掉补看则等于吞掉收口途中刚落库的那条消息。
+
+**调度槽满不许挂住提交（`tryAcquire` `dispatch:80` / 滞留队列 `:133`）**：`dispatch` 过去是 `m.sem <- struct{}{}`，槽位被占满时**发起提交的那个 HTTP 请求 goroutine 会一直等**，直到有空位才返回——用户点了发送但界面转圈，任务其实早已落库，重启也不会丢。现在改成非阻塞 `tryAcquire`：拿不到槽位就把 `(key, worker, session, lease)` 记进 FIFO 滞留队列（`starveQueue` + `starveSeen` 按 key 去重）并立刻返回，槽位在 `releaseSlot`（`:115`）里**直接交给**滞留会话（连同它手上那枚归属令牌一起移交），不需要用户再发一条消息去踢。两条口径要记住：
+
+- 滞留期间该会话已被本次调用持有归属令牌，所以它在队列里只占一条，重复提交被去重；同会话的多条任务由那一次 `drain` 顺序消费（`ClaimOldest` 循环）。
+- 池满**不是**错误，`Submit` 仍返回 `SubmitOK`。不能改判成 409：消息已经落库了，报「发送失败」会让用户重发，同一句话就被跑了两遍。
+
+**为什么"提交即写库"**：注释在 `chat_session_manager.go` 顶部 —— tasks 表是单一真相源，重启不丢任务、顺序天然正确，`ResumeAll`（`:621`）可把残留 `running` 重置为 `pending` 续跑。滞留队列是内存态，重启后由 `ResumeAll` 从任务表重建。
 
 **生产窗口（producing）语义**：
 
 - `StartProducing` 后 `Publish` 才会写入缓冲并广播；窗口外 `Publish` 直接丢弃。
-- DONE 的 flush 在 `runReviewChain` 末次（`:368`）**先于** `EndProducing`（`:370`）——必须在生产窗口关闭前下发，否则 `Publish` 会被总线丢弃。
-- `IsProducingAny()` 被状态流用于补判 busy。
+- `drain` 不能直接抢窗口：`openProducingWindow`（`dispatch:165`）在窗口被别的持有者占着时**带预算地等**（`windowWaitBudget` `:155`），等待必须可被 `m.quit` 打断，且必须先判 `idle == nil`（否则会在已放开的 nil 通道上睡满整个预算）；放弃时必须当场 `releaseLease`。
+- DONE 的 flush 在 `runReviewChain` 末次**先于** `EndProducing`（`review:105`）——必须在生产窗口关闭前下发，否则 `Publish` 会被总线丢弃。
+- `IsProducingAny()` 被状态流用于补判 busy；读 `sb.producing` 必须持锁（`session_output_bus.go`，静态围栏 `TestFence_ProducingReadsAreLocked`）。
+
+**优雅关闭必须有期限（P1-5）**：`Shutdown`（`manager:638`）原来是无期限的 `m.wg.Wait()` + `reviewPool.Wait()`。在本项目这不是理论问题：默认参数允许几十小时以上的长任务，只要有一条 wedge 路径（窗口永不关闭、评审钩子吊在模型上……），Ctrl-C 就杀不掉进程。现在两段等待**共用同一份预算**（`shutdownWaitBudget` `dispatch:204`，默认 2 分钟）：
+
+- `waitWithin`（`manager:200`）把 `WaitGroup.Wait` 放进独立 goroutine，`select` 超时分支才拿得到控制权；`reviewPool.WaitWithin`（`:192`）同一实现。
+- 口径是两条，缺一条就是换了个方向的 bug：**有期限**（卡住的在飞工作不能挂住关闭）+ **期限不是截断**（预算内跑得完的正常收尾必须照跑完）——所以 `chat_shutdown_budget_test.go` 里两条用例方向相反，判定用减法计数 `inFlight`，不能用「进过执行体」的 seq（进入 ≠ 跑完）。
+- 超时日志必须点得出卡在哪个会话：`strandedSessions()`（`dispatch:208`）列出仍持有归属令牌的 `worker/session`，否则「关闭超时」是一条无法行动的告警。被放弃的任务留在任务表，由下次启动的 `ResumeAll` 续跑。
 
 ---
 
@@ -491,7 +518,7 @@ defer func(){
 h.awaitTailEnd(sse, w.ID, sid, c.R.Context())
 ```
 
-`awaitTailEnd`（`:123`）退出条件（任一命中）：
+`awaitTailEnd`（`:136`）退出条件（任一命中）：
 
 1. `sse.Broken()` — 连接写失败
 2. `cancels.Cancelled(workerID, sid)` — 显式停止
@@ -499,6 +526,29 @@ h.awaitTailEnd(sse, w.ID, sid, c.R.Context())
 4. `!IsProducing && After(idleDeadline)` — 空闲超 `SseIdleMs`
 
 每 5 秒发一次 `: keepalive` 注释帧保活。
+
+### 9.4 写出泵：一个读不动 socket 的客户端不许卡住发布者
+
+`consumeStream` 在 `OpenSse` 之后立刻 `sse.StartPump()`（`web/services/sse.go:90`），并在**注册订阅之前**
+就登记好 `defer sse.StopPump(sseFlushOnClose)`（`chat_handler.go:106`，`sseFlushOnClose = 3s`）。此后这条
+连接上的每一帧都只是塞进有界队列（`sseQueueDepth = 512`），由一个专属协程 `pumpLoop`（`:144`）串行落盘。
+
+为什么必须有：`SessionOutputBus.Publish` 是在**发布者自己的 goroutine** 里内联回调订阅者的，也就是正在
+跑 agent loop 的那个 goroutine；服务器又刻意不设 `WriteTimeout`（`web/impl/server.go`）。于是「静默消失」
+的客户端（笔记本睡眠、中间设备断链而没发 RST）会让 `Fprint` 堵在满 TCP 窗口上，那个 goroutine 就停在半个
+节点里 —— 引擎只在节点之间检查中止，结果 run 永远 `running`、producing 窗口不关、调度槽不返。这不是理论
+风险，是 P0-2 修的 wedge。
+
+| 机制                       | 语义                                                                                                                                     |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| 队列满（`route` `:185`）       | **丢最旧、保最新**（最新那帧才带全量 history，前端据此对账），计数进 `PumpDropped()`；任何情况下都不回压发布者                                                            |
+| 写失败（`writeFromPump` `:169`） | 置 `broken` 并**立即退出协程**，队列里剩下的帧一并放弃：继续往死连接上怼只会把断链探测和连接回收推到对端超时之后。`broken` 正是上面第 1 条退出条件读的东西，所以它不能在 `mu` 里被 I/O 挡住                     |
+| 收尾（`StopPump` `:107`）     | 先把 quit 传出去、把队列尾部（通常是 DONE）尽力写完，再等协程真正退出才返回；`within` 超时只记 Warn 并继续等 —— handler 返回后还有协程写 `ResponseWriter` 是 `net/http` 明确禁止的用法             |
+| 收尾窗口内的并发 `Send`         | 写出权只在协程退出后才交还（判据是 `q==nil` 而非 `pumping`），所以在途发布者仍然只入队，不会出现「泵 + 同步写」两个写者把一帧劈开                                                      |
+| 未起泵的连接                  | 语义与改造前逐字一致：`Send`/`Comment` 在调用方 goroutine 里持锁内联写。**状态流（`status_stream_handler.go`）就走这条路** —— 它的 keepalive 必须立刻写出，起泵会让心跳排在卡死的写后面，断链探测随之失效 |
+
+守护这两条的契约用例在 `web/services/sse_pump_test.go`（可控写出端：`block()` 模拟客户端不再读、
+`failFrom(n)` 模拟连接已断）与 `web/handler/chat_handler_sse_pump_test.go`（静态围栏：接线被摘掉即红）。
 
 ---
 
@@ -999,6 +1049,54 @@ S._tailGen / S._histGen ← 世代号防竞态
 | **低**   | `startTailWatchdog` `:2275`  | `setInterval` 全页生命周期不清理                        | 设计意图（单例幂等），可接受          |
 | **已防护** | `pump` `:4433`               | 8MB 单帧上限                                       | 防止巨型 done 帧撑爆标签页        |
 | **已防护** | `handleFrame` `:4472`        | try/catch 包单帧                                  | 坏帧跳过不杀 pump 循环          |
+
+### 19.1 卡顿优化的验证通道：`e2e/run_ui_budget.sh`（工作量上界）
+
+上表这类问题的固有难点是**性能优化天生无法证功能断言**：把「每 token 全量重写」改成「增量追加」，
+`chat_rebuild` / `round_detail` 一句都不会红 —— 于是「优化过」可以是纯注释，甚至可以是反向劣化。
+所以 J②③⑤ 之前先建了这条独立通道（`e2e/lib/ui_budget.js` 采集 + `e2e/verify_ui_budget.js` 断言）。
+
+**踩实了才能定上界**（三条都是实测结论，不是推断）：
+
+1. 无头 Chrome 的 rAF **不限帧**（实测 1.6s 跑 479 帧 ≈ 300fps），所以「改成每帧合并一次」在这里不构成节省，
+   任何以**帧数**为分母的上界会把「每 token 一次」和「每帧一次」判成同形。分母只能用 **token 数**。
+2. token 数要在**与被测代码无关的层**数：包住 `TextDecoder.prototype.decode`，按整行匹配 `^event:` 计数，
+   再与假模型 `GET /__stats` 的发送数逐帧对齐（R1）。
+3. `PerformanceObserver('longtask')` 在无头里恒不产出条目；唯一可用的时间通道是常驻 rAF 的**帧间隔**。
+
+因此采集器计的是「真实开销的次数」：强制同步布局的几何读取（**按调用点栈归因**，只把每 token 热路径入口
+直接造成的读取计入预算；归因键要洗掉 V8 的 `Object.`/`window.` 前缀，否则匹配不上会**空洞地通过**）、
+整段 `textContent`/`innerHTML` 的读写次数与字符量、`appendChild` 的追加量、`querySelector` 按前缀分桶。
+每条通道都配一组「人为制造已知开销 → 读数如实跟上」的对照组（C0–C7），因为守卫静默失明时所有上界会集体绿得干净。
+
+**M7 变异逼出来的第六条通道**（最值得记的一条教训）：变异验证里有一项是「删掉每 token 上屏那一行，
+断言应该红」。它**没红** —— 因为 `finishLive` 收尾会拿服务端 history 整帧重渲染，推理正文到那时才第一次
+进 DOM，轮末再看一眼 DOM 自然什么都有。也就是说「轮末 DOM 有多少字」完全证明不了「流式过程画没画」，
+而这正是 J② 要防的退化形态（流式形同虚设）。修法是加一条**会自己封口**的采样：传输层钩子收到 `done` 帧时
+记 `performance.now()`，之前的采样峰值才算数（读 `TreeWalker` 的 `node.data`，不碰任何被包的 getter，
+采集器不能自己成为被测开销）。峰值口径是「本轮增量」，打开采样时先记基线，免得上一轮残留的正文充数。
+
+**修前基线（160 帧 reasoning  bursts，两次重跑读数一致）** 与 **修后**：
+
+| 通道 | 修前 | 修后 | 上界口径 |
+|---|---|---|---|
+| `.rtext` 整段重写 | 321 次（2.01/帧） | 1 次 | ≤0.3×token+25 |
+| `.rtext` 重写字符量 | 259,800 字 = 全文 157.6 倍（O(n²) 签名） | 1,650 字 = 全文 1 倍 | ≤1.5×最终长度+slack |
+| `.tool-label` 重写 | 162 次 | 11 次 | 同上 |
+| 热路径强制回流读取 | 648 次（4.05/帧） | 12 次 | ≤0.5×token+25 |
+| 拖拽期画布节点查找 | 210 次（6 节点×30 次 mousemove） | 1 次 | 每次拖拽常数 |
+| 松手后补做 | 0 次（漏检） | 6 次 = 节点数 | 必须等于节点数 |
+
+三处修复与承重语句：**J②** `onReasoning` 改为 `appendChild(文本节点)` 增量上屏 + 乱码判定改用可累加的
+`countMeaningful` 计数（避免每帧 `replace(/[^…]/g,'')` 复制全文）+ 折叠行标题变更才写；
+**J③** `ChatScroll.scroll()` 不再直接读几何，改为 60ms 合并窗口内的单次 `applyScroll`，本轮收尾由
+`finishLive` 调 `flushScroll()` 立即结算；**J⑤** 拖拽中 `renderEdges` 只重画连线，`markEdgeOverlaps`
+跳过，松手时补做一遍并把结果刷新到侧栏。
+
+每一条都做过变异验证（`python tmp/mutate_j235.py`，M1–M8）：注掉合并 → J③ 红；把检测搬回每帧 → J⑤ 红
+**且** `TestStaticEdgeOverlapDetectionWired` 连带红；删掉上屏 → R2 红；重复追加 → 配套红。
+修后全量回归 `bash e2e/run_all.sh`（22 套件）= 19 绿 / 3 红，三个红项与既有环境基线逐字一致
+（`compaction_ledger` 10/1、`e2e_node_capability` 2、`round_detail` A1–A4/A8，见 `docs/agentloop-节点算法与优化评估.md`）。
 
 ---
 

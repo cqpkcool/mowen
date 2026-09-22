@@ -604,7 +604,7 @@ type ledgerItem struct {
 
 **目标**：消除 G5。TODO 是**确定性**进度，不该依赖 LLM 摘要复述。
 
-**现状**：`todo_write` 工具存在（`cmd/tool_sweep/main.go:139`），进度落库于 `ReplaceTodos`（`conversation_dao.go:462`），但压缩链路从未读取。
+**现状**：`todo_write` 工具存在（`cmd/tool_sweep/main.go:139`），进度落库于 `ReplaceTodos`（`conversation_dao_ctx.go`），但压缩链路从未读取。
 
 **方案**：在 `attachWorkLedger` 同级新增 `attachTodoSnapshot`：
 

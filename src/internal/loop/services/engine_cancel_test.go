@@ -303,3 +303,87 @@ func TestSessionScopedStopUsesKeyedCancel(t *testing.T) {
 			guard, iWorker, iElse, iKey)
 	}
 }
+
+// TestFence_CancelIndexCriticalSectionsUseDefer 静态围栏（P2-7）：取消索引的临界区必须 defer 解锁。
+//
+// 为什么只靠静态检查：内联的 `Lock() … Unlock()` 在 RunLoop 里跑的是「登记三张索引」，
+// 途中任何一次 panic 都会把 e.mu 永久握住 —— 而 e.mu 同时被「停止」「插话」「列在飞运行」走查，
+// 后果不是这一轮失败，而是**整个引擎再也取消不掉**（进程级 wedge）。
+// 要造出「登记途中 panic」得往生产代码里塞测试钩子，代价大于收益，所以钉形状：
+// 登记/摘除只能是带 defer 的小函数，RunLoop 只能通过它们碰索引。
+func TestFence_CancelIndexCriticalSectionsUseDefer(t *testing.T) {
+	runSrc := stripLineComments(engineSourceForFence(t, "engine_run.go"))
+
+	// 1) engine_run.go 里出现的每一次加锁，下一行必须是 defer 解锁（没有「锁着往下走十行」的写法）。
+	lines := strings.Split(runSrc, "\n")
+	seen := 0
+	for i, l := range lines {
+		if !strings.Contains(l, "e.mu.Lock()") {
+			continue
+		}
+		seen++
+		if i+1 >= len(lines) || !strings.Contains(lines[i+1], "defer e.mu.Unlock()") {
+			t.Errorf("engine_run.go:%d 加锁后没有立刻 defer 解锁：%q / %q", i+1, l, nextNonBlankLine(lines, i))
+		}
+	}
+	if seen == 0 {
+		t.Errorf("engine_run.go 里已经没有 e.mu.Lock()：这条围栏的被测对象搬走了，请把它一起挪过去")
+	}
+	// 2) 索引只能经登记的出入口改，不许在 RunLoop 里就地写。
+	for _, needle := range []string{"e.cancel[", "e.workerCancel[", "e.keyCancel["} {
+		if strings.Contains(runSrc, needle) {
+			t.Errorf("engine_run.go 直接操作了 %s：绕过 indexRunCancel/unindexRunCancel 就等于绕过 defer 解锁", needle)
+		}
+	}
+	for _, needle := range []string{"e.inter[", "delete(e.inter"} {
+		if strings.Contains(runSrc, needle) {
+			t.Errorf("engine_run.go 直接操作了 %s：插话索引必须走 indexRunInterject/unindexRunInterject", needle)
+		}
+	}
+
+	// 3) 四个出入口自身都必须是 defer 解锁，且不得在解锁后再碰索引（那是另一条无锁写)。
+	cancelSrc := engineSourceForFence(t, "engine_cancel.go")
+	for _, sig := range []string{
+		"func (e *Engine) indexRunCancel(", "func (e *Engine) unindexRunCancel(",
+		"func (e *Engine) indexRunInterject(", "func (e *Engine) unindexRunInterject(",
+	} {
+		body := engineFuncBodyForFence(t, cancelSrc, sig)
+		if !strings.Contains(body, "defer e.mu.Unlock()") {
+			t.Errorf("%s 没有 defer 解锁：登记途中的 panic 会永久握住 e.mu", sig)
+		}
+	}
+}
+
+// nextNonBlankLine 取第 i 行之后的第一行非空行（报错时给的是它，而不是中间夹的空行）。
+func nextNonBlankLine(lines []string, i int) string {
+	for j := i + 1; j < len(lines); j++ {
+		if strings.TrimSpace(lines[j]) != "" {
+			return strings.TrimSpace(lines[j])
+		}
+	}
+	return ""
+}
+
+// engineSourceForFence 读本包源码并归一化行尾（不剥注释：注释里出现 e.mu 是有意的说明）。
+func engineSourceForFence(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatalf("读不到 %s（文件被挪走，围栏也就失效了）：%v", name, err)
+	}
+	return strings.ReplaceAll(string(b), "\r\n", "\n")
+}
+
+// engineFuncBodyForFence 切出某个方法的函数体（从签名到下一个顶层 func 之前）。
+func engineFuncBodyForFence(t *testing.T, src, sig string) string {
+	t.Helper()
+	i := strings.Index(src, sig)
+	if i < 0 {
+		t.Fatalf("找不到 %q：围栏的锚点已随重构失效", sig)
+	}
+	rest := src[i+len(sig):]
+	if j := strings.Index(rest, "\nfunc "); j >= 0 {
+		return rest[:j]
+	}
+	return rest
+}

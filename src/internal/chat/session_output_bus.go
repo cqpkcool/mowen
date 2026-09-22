@@ -21,15 +21,28 @@ const busReapInterval = 60 * time.Second
 
 // sessionBus 单 (worker,session) 的总线状态。
 type sessionBus struct {
-	mu          sync.Mutex
-	producing   bool
-	buffer      []agentsvc.AgentEvent
-	subs        map[int]func(agentsvc.AgentEvent)
-	nextSubID   int
-	lastActive  time.Time
+	mu        sync.Mutex
+	producing bool
+	// idle 非 nil ⟺ 正在生产中：StartProducing 发、EndProducing 关并置 nil。
+	// 它让「等窗口放开」成为事件驱动而不是轮询（见 ChatSessionManager.openProducingWindow）。
+	idle       chan struct{}
+	buffer     []agentsvc.AgentEvent
+	subs       map[int]func(agentsvc.AgentEvent)
+	nextSubID  int
+	lastActive time.Time
 	// finalized 已结束（其消息已落库、历史可重建）的任务 id 集合：重连重放时跳过这些任务的事件，
 	// 避免「历史已展示 + 缓冲重放又流一遍」造成的重复气泡（P1-1 修 R-1）。
 	finalized map[string]bool
+}
+
+// closeIdleLocked 关闭当前窗口信号（调用方须持 sb.mu）。未在窗口中时是空操作。
+// 除 EndProducing 外，Remove / ClearAll 也必须走这里：会话被删除时若不关信号，
+// 一个正在等它放开的 drain 会白等到自己的预算上限。
+func (sb *sessionBus) closeIdleLocked() {
+	if sb.idle != nil {
+		close(sb.idle)
+		sb.idle = nil
+	}
 }
 
 // SessionOutputBus 按 (workerId, sessionId) 二元组隔离的「输出总线」：解耦 agent 主循环与具体 SSE 连接。
@@ -117,9 +130,35 @@ func (b *SessionOutputBus) startReaper() {
 }
 
 // IsProducing 该 (worker,session) 是否正在被某个 agent.run 生产。
+//
+// 必须持锁读：`sb.producing` 由 EndProducing 在锁内写，裸读是数据竞争，而且坏在行为上 ——
+// 调用方（SSE 续连的 awaitTailEnd、consumeStream 的补历史判据、Submit 的忙判定）拿到一个过期的
+// false 就会提前收流 / 起一个必然撞窗的 drain。同文件的 IsProducingAny 一直是加锁的，
+// 二者口径不同只因这里漏了一次。
 func (b *SessionOutputBus) IsProducing(workerID, sessionID string) bool {
 	sb := b.get(workerID, sessionID)
-	return sb != nil && sb.producing
+	if sb == nil {
+		return false
+	}
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	return sb.producing
+}
+
+// ProducingIdle 返回「本会话下一次关窗」时被关闭的信号；返回 nil 表示此刻并没有生产在跑
+// （调用方应立刻重试 StartProducing，而不是等一个不会来的事件）。
+//
+// 用法上的时序约定：**必须在 StartProducing 返回 false 之后**再取本通道。两者各自在 sb.mu 内完成，
+// 于是「取到的通道」一定晚于那次失败，其关闭一定还在将来 —— 不会等到一个已经过去的信号。
+// 反过来（先取通道再 StartProducing）在通道刚被关闭的瞬间会错过本次关窗，白等一轮。
+func (b *SessionOutputBus) ProducingIdle(workerID, sessionID string) <-chan struct{} {
+	sb := b.get(workerID, sessionID)
+	if sb == nil {
+		return nil
+	}
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	return sb.idle
 }
 
 // IsProducingAny 该 worker 下是否存在任一 (worker,session) 正在被生产。
@@ -165,6 +204,7 @@ func (b *SessionOutputBus) StartProducing(workerID, sessionID string) bool {
 		return false
 	}
 	sb.producing = true
+	sb.idle = make(chan struct{})
 	sb.buffer = nil
 	sb.lastActive = time.Now()
 	return true
@@ -180,6 +220,7 @@ func (b *SessionOutputBus) EndProducing(workerID, sessionID string) {
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 	sb.producing = false
+	sb.closeIdleLocked()
 	sb.buffer = nil
 	sb.finalized = nil
 }
@@ -297,13 +338,28 @@ func (b *SessionOutputBus) MarkTaskFinalized(workerID, sessionID, taskID string)
 }
 
 // Remove 清空某个 (worker,session) 的全部状态（如会话删除时）。
+// 删除前必须关掉仍开着的窗口信号：否则等它放开的 drain 只能等到自己的预算上限。
 func (b *SessionOutputBus) Remove(workerID, sessionID string) {
-	b.buses.Delete(busKey(workerID, sessionID))
+	key := busKey(workerID, sessionID)
+	if v, ok := b.buses.Load(key); ok {
+		sb := v.(*sessionBus)
+		sb.mu.Lock()
+		sb.producing = false
+		sb.closeIdleLocked()
+		sb.mu.Unlock()
+	}
+	b.buses.Delete(key)
 }
 
-// ClearAll 清空全部状态（服务关闭时）。
+// ClearAll 清空全部状态（服务关闭时）。同样先关掉所有仍开着的窗口信号。
 func (b *SessionOutputBus) ClearAll() {
-	b.buses.Range(func(k, _ any) bool {
+	b.buses.Range(func(k, v any) bool {
+		if sb, ok := v.(*sessionBus); ok {
+			sb.mu.Lock()
+			sb.producing = false
+			sb.closeIdleLocked()
+			sb.mu.Unlock()
+		}
 		b.buses.Delete(k)
 		return true
 	})

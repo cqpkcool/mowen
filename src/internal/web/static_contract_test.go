@@ -17,12 +17,16 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/mowen/mowen-go/src/internal/web/webstatic"
 )
 
 // readStatic 读嵌入的前端文件（测试工作目录 = 本包目录）。
+// 走 webstatic.Read 而非直接读 embed：文件被拆成 static/split/<name>/ 分片时，这里拿到的
+// 仍是浏览器会拿到的同一份拼接结果，契约测试因此不必跟着文件结构改。
 func readStatic(t *testing.T, name string) string {
 	t.Helper()
-	b, err := staticFS.ReadFile("static/" + name)
+	b, err := webstatic.Read(staticFS, "static/"+name)
 	if err != nil {
 		t.Fatalf("读取 static/%s 失败：%v", name, err)
 	}
@@ -37,6 +41,34 @@ func readGo(t *testing.T, rel string) string {
 		t.Fatalf("读取 %s 失败：%v", rel, err)
 	}
 	return string(b)
+}
+
+// readGoPkg 拼接一个 Go 包目录下全部非测试源码。
+// 需要它是因为权威定义可能被拆到同包的多个文件里（engine.go → engine_run/engine_branch/engine_cancel）；
+// 按包读而不是按文件读，符号就能在包内自由搬家，不会再打破这里的正则 pin。
+func readGoPkg(t *testing.T, dir string) string {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("读取目录 %s 失败：%v", dir, err)
+	}
+	var names []string
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		names = append(names, e.Name())
+	}
+	if len(names) == 0 {
+		t.Fatalf("%s 下没有 .go 源文件", dir)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	for _, n := range names {
+		b.WriteString(readGo(t, dir+"/"+n))
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 // jsArrayStrings 抽出 `var NAME = ['a', 'b']` 里的字符串字面量。
@@ -71,7 +103,7 @@ func goConstValues(t *testing.T, src, prefix string) []string {
 	return out
 }
 
-// matchRuleCaseTypes 抽出 engine.go 里 matchRule 外层 switch 的规则类型集合（权威定义）。
+// matchRuleCaseTypes 抽出 matchRule 外层 switch 的规则类型集合（权威定义）。
 // 只取缩进一级的 `case "x":`——嵌套在 when/op 里的分支同样写作 case，但它们不是规则类型。
 func matchRuleCaseTypes(t *testing.T, src string) []string {
 	t.Helper()
@@ -111,7 +143,7 @@ func TestStaticPaletteMatchesBackendNodeTypes(t *testing.T) {
 // 这里抓的是最坏的一类漂移：下拉框少一项 → 用户打开既有节点点保存，那条规则被静默改写成默认类型。
 func TestStaticRuleEditorCoversEngineRuleTypes(t *testing.T) {
 	src := readStatic(t, "agentloop.js")
-	want := matchRuleCaseTypes(t, readGo(t, "../loop/services/engine.go"))
+	want := matchRuleCaseTypes(t, readGoPkg(t, "../loop/services"))
 	got := jsArrayStrings(t, src, "AL_RULE_TYPE_ORDER")
 	eqSet(t, "规则类型下拉 AL_RULE_TYPE_ORDER ↔ engine.matchRule", got, want)
 
@@ -572,19 +604,54 @@ func jsFuncBody(t *testing.T, src, header string) string {
 	return rest
 }
 
-// TestStaticEdgeOverlapDetectionWired 压线判定的两处承重点必须还在：
-//  1. renderEdges 每次重画连线都调用 markEdgeOverlaps —— 拖拽过程中只有 renderEdges 在跑，
-//     把这句挪走或删掉，描边就只在松手/重开时才更新（表现为「拖过去了不变红」）。
-//  2. markEdgeOverlaps 内部保留「边的自身端点跳过」—— 拿掉它，每条边的两端都会为自己参与的
+// TestStaticEdgeOverlapDetectionWired 压线判定的承重点必须还在。四条各打一枪（变异验证见注释）：
+//  1. renderEdges 每次重画连线都调用 markEdgeOverlaps(geo)，但**拖拽期间跳过**（`if (!cv.drag)`）——
+//     它按节点数逐个 querySelector，放进 mousemove 就是「节点数 × 拖动步数」次查找（J⑤）。
+//     把守卫删掉 ⇒ 回到逐帧全量检测；把调用整条删掉 ⇒ 描边永不更新。两种都要红。
+//  2. 松手时必须用最后一次几何补算一遍（markEdgeOverlaps(_cvGeo)），且排在刷侧栏之前 ——
+//     顺序反了侧栏显示的是旧结论。这条同时堵死「为了不逐帧跑而把检测整个删掉」：
+//     e2e 侧配套断言「松手后节点查找数 ∈ [节点数, 2×节点数+4]」，删掉就是 0 次、必红。
+//  3. markEdgeOverlaps 内部保留「边的自身端点跳过」—— 拿掉它，每条边的两端都会为自己参与的
 //     那条线告警（连线本来就接在它的端口上），告警立刻沦为噪声。
+//  4. 拖动过程中卡片元素只查一次（按下时缓存进 base、onMove 用 b.el）—— 回到每帧查一遍
+//     就等于把 1 省下的开销吃回去一半，所以也要钉住。
 //
-// 两处都由 e2e 套件 canvas_edge_overlap 的两个变异体验证过：注掉 1 → 8 项红；废掉 2 → 4 项红。
+// 1/3/4 与原有的两处由 e2e 套件 canvas_edge_overlap 的变异体验证过：注掉 1 → 8 项红；废掉 2 → 4 项红。
+// 工作量侧的红绿由 e2e/run_ui_budget.sh（G 场景）钉。
 func TestStaticEdgeOverlapDetectionWired(t *testing.T) {
 	src := jsStripLineComments(readStatic(t, "agentloop.js"))
 
 	edges := jsFuncBody(t, src, "function renderEdges() {")
 	if !strings.Contains(edges, "markEdgeOverlaps(geo)") {
 		t.Fatal("renderEdges 不再调用 markEdgeOverlaps(geo)：压线描边不会随画布重画更新")
+	}
+	if regexp.MustCompile(`if\s*\(\s*!cv\.drag\s*\)\s*markEdgeOverlaps\(geo\)`).FindString(edges) == "" {
+		t.Fatal("renderEdges 的压线检测不再按拖拽状态跳过：每次 mousemove 都会逐节点查 DOM（J⑤ 的卡顿回来了）")
+	}
+	if !strings.Contains(edges, "_cvGeo = geo") {
+		t.Fatal("renderEdges 不再缓存几何：松手后无从补算压线（_cvGeo 这条链断了）")
+	}
+
+	up := jsFuncBody(t, src, "function onUp() {")
+	calc := strings.Index(up, "markEdgeOverlaps(_cvGeo)")
+	side := strings.Index(up, "updateSide()")
+	if calc < 0 {
+		t.Fatal("onUp 不再补做压线检测：拖拽期间被跳过的判定再也没人补，描边会停在拖动前的结论")
+	}
+	if side >= 0 && calc > side {
+		t.Fatalf("onUp 里 markEdgeOverlaps(_cvGeo) 排在 updateSide() 之后（%d>%d）：侧栏会显示拖动前的旧结论", calc, side)
+	}
+
+	drag := jsFuncBody(t, src, "function startNodeDrag(nid, e) {")
+	if !strings.Contains(drag, "el: world.querySelector(") {
+		t.Fatal("startNodeDrag 不再缓存被拖卡片元素：onMove 会退化成每帧一次 querySelector")
+	}
+	move := jsFuncBody(t, src, "function onMove(e) {")
+	if strings.Contains(move, "querySelector('.rf-cnode[data-nid=") {
+		t.Fatal("onMove 里出现了逐帧的卡片 querySelector：拖 30 步就查 30 次，J⑤ 白修了")
+	}
+	if !strings.Contains(move, "b.el") {
+		t.Fatal("onMove 不再使用按下时缓存的卡片引用 b.el")
 	}
 
 	hit := jsFuncBody(t, src, "function markEdgeOverlaps(geo) {")

@@ -385,7 +385,7 @@
 
 ### 3.5 Agent 执行引擎（`internal/agent`）
 
-**DefaultAgent**（`impl/default_agent.go`，约 48KB）：
+**DefaultAgent**（`impl/default_agent*.go`，主循环按职责分 6 个文件：`default_agent.go` 生命周期与收口、`_tools` 工具规格与执行、`_request` 组装下发请求（含图片/附件/防失忆注入）、`_capability` 能力配置合成、`_stream` 流式监听与首字计时、`_trace` 逐轮轨迹）：
 
 
 
@@ -501,7 +501,7 @@
 | `e2e`                | E2E 测试节点（「测试↔修复」自环，`e2eMaxIterations=12` 上限强制收敛） |
 | `trace`              | 轨迹节点                                             |
 
-**引擎能力**（`loop/services/engine.go`）：
+**引擎能力**（`loop/services/engine*.go`：`engine.go` 构造与对外入口、`engine_run.go` run 生命周期与图遍历、`engine_branch.go` 选边规则匹配、`engine_cancel.go` 取消/插话信箱与护栏预算）：
 
 
 
@@ -1123,6 +1123,7 @@
 | `run_e2e_detail_panel.sh`    | E2E 节点明细面板（工具活动可见）      |
 | `run_local_queue.sh`         | 本地待发队列 + 运行中插话          |
 | `run_turn_chips.sh`          | 轮次脚部两芯片：步骤实时刷新 + 文件净改动（29 断言，需本机 git） |
+| `run_ui_budget.sh`           | 工作量上界：推理流式/自动滚动/画布拖拽的每 token 开销（26 断言，含 8 条采集器自证对照组 C0–C7） |
 | `run_verify_trace.sh`        | 轨迹验证                    |
 | `run_shot_caret.sh`          | 光标截图                    |
 | `run_harness_selfcheck.sh`   | 测试框架自检                  |

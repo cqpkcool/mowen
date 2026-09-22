@@ -57,9 +57,6 @@ const (
 	RoleTraceEdge   = "trace_edge"   // 条件分支命中行：parent_id = 分支节点 guid，content = 已选分支
 )
 
-// TraceRoles 全部轨迹行角色（查询 / 过滤共用）。
-var TraceRoles = []string{RoleTraceNode, RoleTraceOutput, RoleTraceEdge}
-
 // IsTraceRole 是否为执行轨迹行。
 func IsTraceRole(role string) bool {
 	switch role {

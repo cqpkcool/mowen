@@ -1,0 +1,210 @@
+<!-- ========================= 全屏文件编辑弹窗（fullscreen-modal + dock-tabs） ========================= -->
+<div class="fullscreen-modal" id="fileModal">
+  <div class="modal-header">
+    <div class="header-left dock-tabs">
+      <div class="dock-tab active" data-tab="preview" id="fmTabPreview">预览</div>
+      <div class="dock-tab" data-tab="source" id="fmTabSource">源码</div>
+    </div>
+    <div class="header-actions">
+      <button id="fmSave" class="btn tiny primary" type="button" title="保存修改">保存</button>
+      <span id="fmName" class="fm-name"></span>
+      <span class="close-btn" id="fmClose" title="关闭">✕</span>
+    </div>
+  </div>
+  <div class="modal-body preview active" id="fmBodyPreview"></div>
+  <div class="modal-body source" id="fmBodySource">
+    <div class="code-editor" id="fmEditor">
+      <div class="line-numbers" id="fmLineNumbers"></div>
+      <textarea id="fmTextarea" class="code-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-label="文本编辑器（无标题文件）"></textarea>
+    </div>
+  </div>
+</div>
+
+<!-- ========================= 全屏调用追踪弹窗（fullscreen-modal） ========================= -->
+<div class="fullscreen-modal" id="traceModal">
+  <div class="modal-header">
+    <div class="header-left">
+      <span class="fm-title" id="traceTitle">逐轮明细</span>
+    </div>
+    <div class="header-actions">
+      <span class="close-btn" id="traceClose" title="关闭">✕</span>
+    </div>
+  </div>
+  <div class="modal-body source active">
+    <div class="mowen-content">
+      <div class="rt-section">
+        <div class="rt-section-head">
+          <span class="rt-section-title">逐轮明细</span>
+          <span class="rt-section-sub">运行到第几轮 · 提交什么（来源标注）· 返回什么 · 重复逐字对比</span>
+          <button class="rt-refresh-btn" id="traceRefresh" title="手动刷新逐轮明细（运行中不会自动刷新）">⟳ 刷新</button>
+        </div>
+        <div class="rt-section-store">存放位置：DB 表 <code>round_traces</code> + <code>agentloop_node_runs</code> · SQLite <code>&lt;rootDir&gt;/worker.db</code>（清空会话会一并删除该会话全部 round_traces / node_runs 行）</div>
+        <div id="roundTraceList" class="round-trace-list"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ========================= 弹窗：评审员逐轮明细（委员会「历史」tab） ========================= -->
+<div class="fullscreen-modal" id="reviewerRunModal">
+  <div class="modal-header">
+    <div class="header-left">
+      <span class="fm-title" id="rrTitle">评审员逐轮明细</span>
+    </div>
+    <div class="header-actions">
+      <span class="close-btn" id="rrClose" title="关闭">✕</span>
+    </div>
+  </div>
+  <div class="modal-body source active">
+    <div class="mowen-content">
+      <div id="rrBody"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ========================= 弹窗：测试评审请求（复用跑次 record + 改参数重提交） ========================= -->
+<div class="fullscreen-modal" id="testRunModal">
+  <div class="modal-header">
+    <div class="header-left">
+      <span class="fm-title">测试评审请求</span>
+      <span class="fm-sub" id="trSub"></span>
+    </div>
+    <div class="header-actions">
+      <span class="close-btn" id="trClose" title="关闭">✕</span>
+    </div>
+  </div>
+  <div class="modal-body source active">
+    <div class="tr-panes">
+      <div class="tr-pane">
+        <div class="tr-pane-head">请求（可修改）</div>
+        <div class="tr-row">
+          <span class="tr-k">请求端点 URL</span>
+          <input type="text" id="trUrl" class="tr-input mono" />
+        </div>
+        <div class="tr-row">
+          <span class="tr-k">Authorization</span>
+          <input type="password" id="trApiKey" class="tr-input" placeholder="Bearer sk-...（内存态，不留盘）" />
+        </div>
+        <!-- apiKey 走 HTTP header，不在 JSON body 里 —— 这里把实际会发出的请求头脱敏显示出来，避免以为没提交 -->
+        <div class="tr-row">
+          <span class="tr-k">实际请求头</span>
+          <div id="trHeaders" class="tr-headers">—</div>
+        </div>
+        <div class="tr-row tr-grow">
+          <span class="tr-k">请求体 JSON</span>
+          <textarea id="trBodyText" class="tr-textarea" spellcheck="false"></textarea>
+          <div id="trBodyMeta" class="tr-meta">解析中…</div>
+        </div>
+        <div class="tr-actions">
+          <button id="trSubmit" class="tr-btn primary" type="button">发送测试</button>
+          <button id="trReset" class="tr-btn" type="button">恢复原始</button>
+        </div>
+      </div>
+      <div class="tr-pane">
+        <div class="tr-pane-head">响应</div>
+        <div id="trRespMeta" class="tr-meta">尚未发送</div>
+        <div id="trResp" class="tr-empty">等待发送…</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ========================= 弹窗：全屏历史评审记录（时间线） ========================= -->
+<div class="fullscreen-modal" id="reviewHistoryModal">
+  <div class="modal-header">
+    <div class="header-left">
+      <span class="fm-title">历史评审记录</span>
+      <span class="rh-sub" id="rhSub"></span>
+    </div>
+    <div class="header-actions">
+      <span class="close-btn" id="rhClose" title="关闭">✕</span>
+    </div>
+  </div>
+  <div class="modal-body source active">
+    <div class="mowen-content">
+      <div id="rhBody"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ========================= 弹窗：全屏能力自检（工具 / 技能 / MCP，点击测试执行实际功能） ========================= -->
+<div class="fullscreen-modal" id="capabilityTestModal">
+  <header class="modal-header ct-topbar">
+    <div class="tb-left">
+      <div class="brand">
+        <span class="title">能力自检</span>
+        <span class="sub" id="ctSub">点击左侧 工具 / 技能 / MCP 项，右侧弹出测试窗体（功能描述 + demo 参数 + 测试按钮），点击测试执行实际功能</span>
+      </div>
+    </div>
+    <div class="tb-right">
+      <button type="button" class="app-icon ct-close" id="ctClose" title="关闭" aria-label="关闭">
+        <svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+      </button>
+    </div>
+  </header>
+  <div class="modal-body ct-layout active">
+    <!-- 左侧侧边栏：工具 / 技能 / MCP 三个分组 -->
+    <div class="ct-sidebar">
+      <div class="ct-tabs">
+        <button class="ct-tab active" data-cattab="tools" type="button">工具 <span class="ct-tab-count" id="ctTabTools">0</span></button>
+        <button class="ct-tab" data-cattab="skills" type="button">技能 <span class="ct-tab-count" id="ctTabSkills">0</span></button>
+        <button class="ct-tab" data-cattab="mcp" type="button">MCP <span class="ct-tab-count" id="ctTabMcp">0</span></button>
+      </div>
+      <div class="ct-tools-bar">
+        <input type="text" class="ct-tools-search" id="ctSearch" placeholder="搜索工具…">
+        <button type="button" class="ct-tools-expand-all" id="ctExpandAll">全部展开</button>
+      </div>
+      <div class="ct-list" id="ctList"></div>
+    </div>
+    <!-- 右侧测试窗体 -->
+    <div class="ct-panel">
+      <div class="ct-empty" id="ctEmpty">从左侧选择一个 工具 / 技能 / MCP 开始测试</div>
+      <div class="ct-detail" id="ctDetail" hidden>
+        <div class="ct-detail-head">
+          <span class="ct-detail-group" id="ctDetailGroup"></span>
+          <h3 class="ct-detail-name" id="ctDetailName"></h3>
+          <div class="ct-detail-desc" id="ctDetailDesc"></div>
+        </div>
+
+        <div class="ct-params-card">
+          <div class="ct-params-header">
+            <span class="ct-params-title">参数</span>
+            <div class="ct-params-toggle">
+              <button type="button" class="ct-mode-btn active" data-mode="form">表单</button>
+              <button type="button" class="ct-mode-btn" data-mode="json">JSON</button>
+            </div>
+          </div>
+          <div class="ct-params-body">
+            <div class="ct-form-mode" id="ctFormMode"></div>
+            <div class="ct-json-mode" id="ctJsonMode" hidden>
+              <div class="ct-json-toolbar">
+                <button type="button" class="ct-json-action" id="ctFormatArgs">格式化</button>
+                <button type="button" class="ct-json-action" id="ctResetJson">重置 demo</button>
+              </div>
+              <textarea id="ctArgs" class="ct-args" spellcheck="false"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <div class="ct-actions-row">
+          <button class="modal-btn modal-btn-primary" id="ctRunOne" type="button">
+            <span class="ct-spinner" id="ctRunSpinner" hidden></span>
+            <span class="ct-btn-text">测试</span>
+          </button>
+          <button class="modal-btn modal-btn-ghost" id="ctResetArgs" type="button">重置参数</button>
+          <span class="ct-result-status" id="ctResultStatus"></span>
+        </div>
+
+        <div class="ct-result" id="ctResult" hidden>
+          <div class="ct-result-header">
+            <span class="ct-result-label" id="ctResultLabel">执行结果</span>
+            <button type="button" class="ct-copy-btn" id="ctCopyResult">复制</button>
+          </div>
+          <pre class="ct-result-body" id="ctResultBody"></pre>
+          <div class="ct-result-meta" id="ctResultMeta"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+

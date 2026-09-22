@@ -51,7 +51,7 @@
 
 ## 5. AgentLoop 画布
 
-- **图 CRUD**：`/:workerId/agentloop`（GET/PUT）、`nodes[/:nid]`（增改删 + `:nid/test` 单节点测试）、`edges[/:eid]`、`reset/type/templates/relayout/positions`、`undo/redo`（`handler/loop_handler.go`）。
+- **图 CRUD**：`/:workerId/agentloop`（GET/PUT）、`nodes[/:nid]`（增改删 + `:nid/test` 单节点测试）、`edges[/:eid]`、`reset/type/templates/relayout/positions`、`undo/redo`（`handler/loop_handler.go` 装载与 loop 级端点；节点/边/运行分别在 `loop_handler_node.go`、`loop_handler_run.go`、`loop_handler_graph.go`）。
 - **运行**：`POST …/run`、`runs`（列表/详情/删除）、`runs/:rid/cancel`。
 - **节点类型**（`loop/nodes/`）：`start/end/model/tools/judge/judgment/validate/context/branch/override/e2e` + `trace`。
   `model` 节点流式归位到轨迹「模型思考」节点，最终答复才进气泡（`app.js:onDelta` 按 `nodeId#step` 复合键）。
@@ -133,10 +133,11 @@
 
 ## 14. 前端 SPA
 
-- `static/index.html/style.css/app.js`（约 13.4k 行）+ `agentloop.js`（画布，2.4k）+ `trace.js`（轨迹，0.7k）。
+- **交付目标**：`index.html`（骨架+弹窗）、`style.css`、`app.js`（全部聊天逻辑，13.4k 行）、`agentloop.js`（画布，2.4k）、`trace.js`（轨迹，0.7k）。
+- **物理布局已分片**：前四个没有整体文件，按职责切成 `static/split/<目标名>/NN-职责`（app.js 16 片、style.css 7 片、agentloop.js 5 片、index.html 4 片），由 `web/handler/static_handler.go` 经 `web/webstatic` 按文件名序拼接后下发 —— URL、`?v=` 版本号、ETag/304、gzip 全部不变，浏览器看到的仍是完整的 `/app.js`。改前端要去分片目录；放回整体文件不生效（`internal/web/repo_size_fence_test.go` 钉住「分片与整体文件不得并存」）。
 - 原生 `fetch + ReadableStream` pump、`md()` 自研 Markdown（`esc` 后解析 + URL 白名单）、`ChatScroll` 智能滚动（上翻锁定）、`hasMd` 快慢路径 + rAF 合帧。
 - 推理折叠行（整行点击展开）、工具卡片、评审气泡、任务调试 modal、轮次追踪面板、上下文用量条、console.error 门控（`e2e` 有硬指标）。
-- 全经 `go:embed` 编译进二进制（`web/static_fs.go`）。
+- 全经 `go:embed` 编译进二进制（`web/static_fs.go`）；单文件不得超过 1,000 行由体量围栏强制。
 
 ## 15. 数据与配置
 
@@ -148,10 +149,11 @@
 
 - **命令**：`server`（唯一生产入口，`--rootDir/--smoke`）、`agent-smoke`、`tool_sweep`（39 工具巡检）、`mcpdiag`、`mcp_mock_server`。
 - **E2E**（`e2e/run_*.sh` + `verify_*.js` + `fake_llm*.js` + `lib/harness.sh`）：`run_all` 总控。
-  已登记进 `run_all` 的 21 套 —— `harness_selfcheck`、`defer_render`、`frontend_diag`、`compaction_ledger`（压缩 11 断言）、
+  已登记进 `run_all` 的 22 套 —— `harness_selfcheck`、`defer_render`、`frontend_diag`、`compaction_ledger`（压缩 11 断言）、
   `model_retry`、`e2e_canvas_topology`、`e2e_node_capability`、`task_debug_modal`、`verify_trace`、`chat_rebuild`、`quick_model`、
   `image_preview`、`round_detail`、`mermaid_preview`（vendor dagre + 深色预览配色，17 断言）、`loop_lock`、`compact_panel`、
-  `node_modal_foot`、`canvas_edge_overlap`、`e2e_detail_panel`、`local_queue`（待发队列 + 插话）、`turn_chips`（§4 两芯片真 DOM，29 断言）；
+  `node_modal_foot`、`canvas_edge_overlap`、`e2e_detail_panel`、`local_queue`（待发队列 + 插话）、`turn_chips`（§4 两芯片真 DOM，29 断言）、
+  `ui_budget`（**工作量上界**：26 断言，断言「每 token 干了多少活」而非「功能对不对」，见 `chat-render-flow.md` §19.1）；
   另有未登记的 `e2e_real_product`、`shot_caret`。
   每套一对端口（服务 84xx / 假模型 84xx-1），新套件必须在 `run_all.sh` 的 `SUITES`、白名单 `case`、`PORTS_USED` 三处同步登记，
   否则跑不起来或撞端口。默认二进制 `../server.exe`，数据目录隔离到 `e2e/.run/`。

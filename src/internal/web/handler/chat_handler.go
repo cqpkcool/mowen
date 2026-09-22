@@ -23,6 +23,10 @@ type ChatHandler struct {
 
 func NewChatHandler(owner *WorkerHandler) *ChatHandler { return &ChatHandler{owner: owner} }
 
+// sseFlushOnClose 连接收尾时最多花这么久把队列里已排好的帧写完，超时则继续等写出协程退出
+// （不能让协程在 handler 返回之后还往 ResponseWriter 里写字节）。
+const sseFlushOnClose = 3 * time.Second
+
 func (h *ChatHandler) register(r *services.Router) {
 	for _, p := range PREFIXES {
 		r.Post(p+"/:id/chat", h.chat)
@@ -95,6 +99,12 @@ func (h *ChatHandler) consumeStream(c *services.Ctx, w *daosvc.Worker) {
 		return
 	}
 	var doneReceived atomic.Bool // B2：原子读写，消除发布者 goroutine 写与 defer 读的数据竞争
+	// P0-2：本连接的写出交给专属协程 + 有界队列。总线是在跑 agent loop 的 goroutine 里内联回调
+	// 订阅者的，一个不再读 socket 的客户端原先会把那个 goroutine 卡在半个节点里（引擎中止只在节点
+	// 之间检查，于是 run 永远 running、producing 窗口不关）。注册订阅之前起泵，之后所有帧（含
+	// reset/history 与 DONE）都只入队；泵停止的 defer 注册在最前 → 运行在最后，保证 DONE 已落盘。
+	sse.StartPump()
+	defer func() { sse.StopPump(sseFlushOnClose) }()
 	if h.owner.bus.IsProducing(w.ID, sid) {
 		sse.Send("reset", jsonx.NewObject())
 		hist := jsonx.NewObject()

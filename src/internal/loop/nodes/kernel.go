@@ -3,6 +3,7 @@ package nodes
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -229,34 +230,67 @@ var (
 	interpCache = map[string]string{}
 )
 
+// interpProbeBudget 单个解释器探活的时间上限（包级 var：测试要把它调小才能构造出「探活卡死」）。
+//
+// 为什么必须有上限：Windows 的 `python3` 应用执行别名会真的弹一个商店占位程序，它可以在
+// 前台对话框上无限期挂住；没有预算就等于一次挂起停掉全机所有 worker 的所有 repl 节点。
+var interpProbeBudget = 8 * time.Second
+
+// interpProbeWaitDelay 杀掉探活进程后再给多久收尸；超过就不再等（见 probeInterpreter）。
+var interpProbeWaitDelay = 2 * time.Second
+
 // firstWorkingInterpreter 返回首个**真能启动**的解释器路径（全不可用返回空串）。
 //
 // 为什么不能只看 PATH：Windows 自带的 `python3` 常是「应用执行别名」占位程序，
 // LookPath 命中但进程一启动就退出（9009），CodeAct 的 Python 内核于是永远起不来。
 // 这里对每个候选跑一次 --version 探活，结果按候选串缓存（探活要起子进程，不该每次提交都做）。
+//
+// 锁的口径（本次修复的全部要点）：interpMu 只护缓存，**绝不护探活过程**。
+// 早先的写法是 `Lock(); defer Unlock()` 罩住整段，于是探活挂住 = 包级锁永不释放 =
+// 所有 worker 的所有 repl 节点一起卡死（每个新 run 都要 Acquire 内核 → 都要探活）。
+// 现在读缓存/写缓存各自一次短临界区，中间那段不持锁：宁可两个 goroutine 重复探同一组候选
+// （幂等、最多浪费一次 --version），也不能把它们串在一把会被挂起的锁上。
 func firstWorkingInterpreter(names ...string) string {
 	key := strings.Join(names, "\x00")
 	interpMu.Lock()
-	defer interpMu.Unlock()
-	if p, ok := interpCache[key]; ok {
+	p, ok := interpCache[key]
+	interpMu.Unlock()
+	if ok {
 		return p
 	}
+	found := probeInterpreters(names)
+	interpMu.Lock()
+	interpCache[key] = found
+	interpMu.Unlock()
+	return found
+}
+
+// probeInterpreters 按候选顺序探活，返回首个可用者（全不可用返回空串）。
+// 整组候选共用一份预算：第三个候选不该在第一个挂满 8s 之后再白等。
+func probeInterpreters(names []string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), interpProbeBudget)
+	defer cancel()
 	for _, n := range names {
 		p, err := exec.LookPath(n)
 		if err != nil {
 			continue
 		}
-		probe := exec.Command(p, "--version")
-		probe.Stdout = io.Discard
-		probe.Stderr = io.Discard
-		if err := probe.Run(); err != nil {
-			continue
+		if probeInterpreter(ctx, p) {
+			return p
 		}
-		interpCache[key] = p
-		return p
 	}
-	interpCache[key] = ""
 	return ""
+}
+
+// probeInterpreter 跑一次 `<exe> --version`，超时/起不来/非零退出都算不可用。
+func probeInterpreter(ctx context.Context, exe string) bool {
+	cmd := exec.CommandContext(ctx, exe, "--version")
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	// 光有 CommandContext 不够：Kill 之后 Wait 还要等描述符关闭，而孙进程（别名 shim 起的真解释器、
+	// 或继承了同一个 stdout 句柄的任何东西）能让它继续挂。WaitDelay 是给这一步兜底的。
+	cmd.WaitDelay = interpProbeWaitDelay
+	return cmd.Run() == nil
 }
 
 // Exec 提交一段代码并等结构化响应；超时即判死并重启（下次调用会新建进程）。

@@ -158,15 +158,6 @@ func IsWithin(parent, child string) bool {
 // 使深层级项目（node_modules 嵌套等）在 Windows 上也能创建成功。
 func EnsureDir(p string) error { return mkdirAll(p) }
 
-// EnsureParentDir 创建文件所在父目录（同样具备 Windows 长路径兜底）。
-func EnsureParentDir(file string) error {
-	d := filepath.Dir(file)
-	if d == "" || d == "." {
-		return nil
-	}
-	return mkdirAll(d)
-}
-
 // WriteFile 写文件（覆盖语义），Windows 下对超长路径自动降级重试。
 func WriteFile(p string, data []byte, perm os.FileMode) error { return writeFile(p, data, perm) }
 

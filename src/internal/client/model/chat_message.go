@@ -35,10 +35,9 @@ func NewChatMessage(role, content string) ChatMessage {
 	return ChatMessage{Role: role, Content: deNil(content)}
 }
 
-// System / User / Assistant / Tool / Notice 构造器。
+// System / User / Assistant / Tool 构造器。
 func SystemMessage(content string) ChatMessage { return NewChatMessage(RoleSystem, content) }
 func UserMessage(content string) ChatMessage   { return NewChatMessage(RoleUser, content) }
-func NoticeMessage(content string) ChatMessage { return NewChatMessage(RoleNotice, content) }
 
 // AssistantMessage 构造 assistant 消息（可携带工具调用）。
 func AssistantMessage(content string, calls []ToolCall) ChatMessage {
@@ -171,37 +170,4 @@ func (m ChatMessage) ToJSON() jsonx.Object {
 		o.Put("reasoning_content", m.Reasoning)
 	}
 	return o
-}
-
-// ChatMessageFromJSON 由 JSON 对象解析（反向：前端回传 / 持久化读取）。
-func ChatMessageFromJSON(o jsonx.Object) ChatMessage {
-	m := ChatMessage{}
-	if o == nil {
-		return m
-	}
-	m.Role = o.Str("role")
-	m.Content = o.Str("content")
-	m.Name = o.Str("name")
-	m.ToolCallID = o.Str("toolCallId")
-	m.Reasoning = o.Str("reasoning_content")
-	if m.Reasoning == "" {
-		m.Reasoning = o.Str("reasoning")
-	}
-	m.CreatedAt = o.Long("createdAt")
-	if imgs := o.Arr("images"); imgs != nil {
-		for _, imo := range imgs.Objects() {
-			m.Images = append(m.Images, ImageRefFromJSON(imo))
-		}
-	}
-	if atts := o.Arr("attachments"); atts != nil {
-		for _, atto := range atts.Objects() {
-			m.Attachments = append(m.Attachments, atto)
-		}
-	}
-	if tcs := o.Arr("toolCalls"); tcs != nil {
-		for _, tco := range tcs.Objects() {
-			m.ToolCalls = append(m.ToolCalls, ToolCallFromJSON(tco))
-		}
-	}
-	return m
 }

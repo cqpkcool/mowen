@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
@@ -42,6 +43,19 @@ type ChatSessionManager struct {
 	wg      sync.WaitGroup
 	inboxes sync.Map // key string -> *inbox
 
+	// leaseSeq 单飞归属令牌的发号器。见 inbox.lease：dispatching 从「有没有人在跑」升级为
+	// 「谁在跑」，复位才会是 CAS 而不是无主覆盖。
+	leaseSeq atomic.Uint64
+	// quit 由 Shutdown 关闭，用于唤醒「正在等 producing 窗口」的 drain（见 openProducingWindow），
+	// 使其不把自己挂在一个已经永不结束的持有者上。
+	quit     chan struct{}
+	quitOnce sync.Once
+
+	// 调度槽满时的滞留队列（FIFO，按 key 去重）。见 dispatch：拿不到槽位不得阻塞调用方。
+	starveMu    sync.Mutex
+	starveQueue []starveJob
+	starveSeen  map[string]bool
+
 	// workerGates worker 级「单任务请求」闸门：workerID -> chan struct{}（容量 1）。
 	// inbox 单飞按 (worker,session) 分桶，同一 worker 的多会话会各自开 drain 并同时打模型；
 	// 本闸门把「同一 worker 同时在途的 LLM 请求」压回 1，跨 worker 之间仍可并行（不牺牲吞吐）。
@@ -76,8 +90,12 @@ type ReviewOutcome struct {
 
 // inbox 单会话调度标记（仅单飞用，不含队列内容——队列内容在任务表里）。
 type inbox struct {
-	mu           sync.Mutex
-	dispatching  bool
+	mu sync.Mutex
+	// lease 本会话单飞 drain 的**归属令牌**（0 = 无主）。取代原先的 `dispatching bool`：
+	// 布尔只说得出「有人在跑」，说不清「谁在跑」，于是任何一条失败路径想复位它都可能把别人的
+	// 在飞轮次抹掉（原注释「此处不得复位」就是这个两难），不复位又会让会话被永久标忙、
+	// 后续提交全被挡成「已排队」直到重启。带主之后：只有令牌相符的一方能够复位（CAS 语义）。
+	lease        uint64
 	lastActiveAt int64
 	lastTaskID   string // 最近一次 runOne 消费到的 task id（供 postDrain 的评审钩子取用）
 	// 评审链 DONE 收口：用户主任务的完成帧载荷（agent 给的 ChatResult.ToJSON()）按「帧」暂存，整段 agent loop
@@ -119,6 +137,8 @@ func NewChatSessionManager(owner ChatEngineOwner, bus *SessionOutputBus, threads
 		owner:      owner,
 		bus:        bus,
 		sem:        make(chan struct{}, threads),
+		quit:       make(chan struct{}),
+		starveSeen: map[string]bool{},
 		reviewPool: newReviewPool(threads),
 	}
 }
@@ -169,7 +189,27 @@ func (p *reviewPool) Submit(fn func()) {
 }
 
 // Wait 等待池内全部评审任务结束（优雅关闭用）。
-func (p *reviewPool) Wait() { p.wg.Wait() }
+func (p *reviewPool) WaitWithin(d time.Duration) bool { return waitWithin(&p.wg, d) }
+
+// waitWithin 在 d 内等完 g；返回是否在期限内等完。
+//
+// 为什么要有它：sync.WaitGroup.Wait 没有「可取消的等待」，直接调它就是**无期限**。
+// 而本项目的默认预算允许几十小时的长任务 ⇒ 一个吊在模型上的在飞 run 就能把 Ctrl-C 变成
+// 「杀不掉进程」。超时后那个等待 goroutine 仍挂在 g 上（直到计数真归零），这是可接受的残留：
+// 调用方正要退出进程，而任务表是持久的 —— 没跑完的下次开机由 ResumeAll 续跑。
+func waitWithin(g *sync.WaitGroup, d time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		g.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
 
 func keyOf(workerID, sessionID string) string { return workerID + "\x00" + sessionID }
 
@@ -190,6 +230,10 @@ func (m *ChatSessionManager) getInbox(key string) *inbox {
 // 返回 SubmitOK=已接纳（追加进队）/ SubmitFull=队列已满（调用方应拒绝 409 QUEUE_FULL），
 // 第二个返回值是本次提交落库的任务 id（SubmitFull 时为空）。调用方据此给「排队提示」等提交级
 // 通知打上 TaskID，使该任务 finalized 后重连重放会自动丢弃这条陈旧提示（见 P1-1）。
+//
+// 全局调度槽位（sem）已满时**仍返回 SubmitOK**：此刻任务确实已落库排队，只是暂时没有空闲 drain
+// 来起它，槽位一空出来就由滞留队列改接（见 dispatch）。这里不能改成 409 —— 消息已经写进任务表，
+// 报「发送失败」会让用户重发从而跑两遍同一句话，比让他多等一会儿糟糕得多。
 func (m *ChatSessionManager) Submit(w *daosvc.Worker, req *agentsvc.AgentRequest) (int, string) {
 	sid := req.SessionID()
 	if sid == "" {
@@ -207,217 +251,12 @@ func (m *ChatSessionManager) Submit(w *daosvc.Worker, req *agentsvc.AgentRequest
 	// 空闲时触发一次新 drain。每一条用户提交都成为一条独立任务（排队语义，非替换/去重）。
 	taskID := m.owner.Tasks().Insert(w.ID, sid, req.UserText, imagesToJSON(req.Images), req.Mode)
 	ib.lastActiveAt = time.Now().UnixMilli()
-	var start bool
-	if ib.dispatching {
-		start = false
-	} else {
-		ib.dispatching = true
-		start = true
-	}
+	lease := m.takeLeaseIfFree(ib)
 	ib.mu.Unlock()
-	if start {
-		m.dispatch(key, w.ID, sid)
+	if lease != 0 {
+		m.dispatch(key, w.ID, sid, lease)
 	}
 	return SubmitOK, taskID
-}
-
-// dispatch 把 drain 提交到固定并发池（sem 限制并发，wg 跟踪在飞任务）。
-func (m *ChatSessionManager) dispatch(key, workerID, sid string) {
-	m.sem <- struct{}{}
-	m.wg.Add(1)
-	go func() {
-		defer func() {
-			<-m.sem
-			m.wg.Done()
-		}()
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					log.Error("drain panic worker=" + workerID + " session=" + sid + ": " + fmt.Sprintf("%v", r))
-				}
-			}()
-			m.drain(key, workerID, sid)
-		}()
-	}()
-}
-
-// drain 消费端主循环（运行在独立消费 goroutine 上）：按任务表顺序 claim 并跑完该会话所有 pending 任务。
-// 整个 drain 共用同一个 producing 窗口，使订阅总线的连接能一次性收到整批输出。
-// 本批所有用户主任务的 DONE 一律 hold 到 postDrain 末次（评审链结束后）统一 flush；drain 循环内的
-// 中途 flush 对 DONE 是空操作（保留调用点以便将来需要「逐任务收口」时启用），确保整段 agent loop
-//（含串行评审）结束前前端不提前恢复空闲。
-func (m *ChatSessionManager) drain(key, workerID, sid string) {
-	if !m.bus.StartProducing(workerID, sid) {
-		// 理论不会发生（单飞保证）；兜底避免在无 producing 窗口下 publish 被丢弃。
-		// 注意：此处不得复位 dispatching（可能另有 drain 在跑），直接返回即可。
-		log.Warn("drain 启动生产窗口失败（疑似并发），跳过本次调度 worker=" + workerID + " session=" + sid)
-		return
-	}
-	defer m.postDrain(key, workerID, sid)
-	for {
-		// 中途 flush：用户主任务的 DONE 不在此下发（留到 postDrain 末次统一下发），保证「含评审的整段
-		// agent loop」结束前前端不会提前 idle；评审员修订子任务的 DONE 本就不会计入，无需下发。
-		if ib := m.getInbox(key); ib != nil {
-			m.flushHeldDone(workerID, sid, ib, false)
-		}
-		task := m.owner.Tasks().ClaimOldest(workerID, sid)
-		if task == nil {
-			break // 无 pending → 本批结束
-		}
-		m.runOne(workerID, sid, task)
-		// 记录最近消费的 task，供 postDrain 的评审钩子取用（嵌 agent loop 的串行评审入口）。
-		if ib := m.getInbox(key); ib != nil {
-			ib.lastTaskID = task.ID
-		}
-	}
-}
-
-// postDrain drain 收尾：根据 reviewAsync 决定评审链在「本 drain goroutine（同步）」还是「独立评审池（异步）」跑。
-// reviewAsync=true 时把 runReviewChain 交给 reviewPool 后立即返回——drain goroutine 的 defer 释放 worker 调度槽 sem，
-// 评审链在独立的评审池 goroutine 内跑（持有 producing 窗口，渲染等价），评审 LLM 阻塞期间不再占 worker 槽（部分修复 R-0）。
-func (m *ChatSessionManager) postDrain(key, workerID, sid string) {
-	if m.reviewAsync {
-		m.reviewPool.Submit(func() { m.runReviewChain(key, workerID, sid) })
-		return
-	}
-	m.runReviewChain(key, workerID, sid)
-}
-
-// runReviewChain 评审链收尾（postDrain 实际逻辑）：同步串行评审 + 按需消费 reviewer 子任务，最终 flush DONE 并关闭 producing 窗口。
-//
-// 嵌 agent loop 的串行评审闸门：本轮 drain 已收尾后同步调用 taskDoneCb（即 StudioService.ReviewAfterTask）。
-// 若评审 FAIL 触发了 ContinueTask（新增 source=reviewer 的修订子任务），本方法会继续在同一 producing 窗口
-// 内消费这些子任务，不再 dispatch 新 goroutine；子任务完成后再进入下一轮评审，直到没有 pending 任务，
-// 最后才 flush 被 hold 的 DONE 并 EndProducing。这样前端在整个评审链结束前不会提前恢复空闲。
-// 可在 drain goroutine（reviewAsync=false）或评审池 goroutine（reviewAsync=true）运行；producing 窗口由 drain 的
-// StartProducing 打开，本方法仅 EndProducing（不重复开窗口，避免与 reviewer 子任务续改的 drain 互斥冲突）。
-func (m *ChatSessionManager) runReviewChain(key, workerID, sid string) {
-	for {
-		m.owner.Cancels().MarkDone(workerID, sid)
-		// 同步串行评审闸门：本轮任务消费完后，由引擎钩子触发嵌 loop 的评审（若有启用评审员）。
-		if m.taskDoneCb != nil {
-			ib := m.getInbox(key)
-			if ib != nil && ib.lastTaskID != "" {
-				// 异常结束（failed）的任务不进评审流水线：中断的半成品没有评审价值，
-				// 且评审 FAIL 续改闭环会基于残缺产物派生修订子任务，放大错误。
-				if t, _ := m.owner.Tasks().FindByID(ib.lastTaskID); t != nil && t.Status == daosvc.TaskFailed {
-					log.Info("任务异常结束，跳过评审 worker=" + workerID + " session=" + sid + " task=" + ib.lastTaskID)
-				} else {
-					outcome := m.taskDoneCb(workerID, sid, ib.lastTaskID)
-					// 阶段级可见：评审钩子返回了结论摘要 → 下发 review_done / review_error（终态结论）。
-					// review_start 已由评审服务在「评审真正开始前」下发（见 ReviewServiceImpl.emitReviewStart），
-					// 故此处不再下发 start，避免与同步评审时序错乱、也与续改路径的 review_done(revising) 重复。
-					if outcome != nil {
-						doneData := jsonx.NewObject()
-						doneData.Put("taskId", ib.lastTaskID)
-						doneData.Put("decision", outcome.Decision)
-						if outcome.ReviewerName != "" {
-							doneData.Put("reviewerName", outcome.ReviewerName)
-						}
-						evName := agentsvc.REVIEW_DONE
-						if outcome.Decision == "error" {
-							evName = agentsvc.REVIEW_ERROR
-						}
-						m.bus.Publish(workerID, sid, agentsvc.NewAgentEvent(evName, doneData))
-					}
-				}
-			}
-		}
-
-		ib := m.getInbox(key)
-		ib.mu.Lock()
-		if m.owner.Tasks().PendingCount(workerID, sid) == 0 {
-			ib.dispatching = false
-			// 驱逐阈值下限保护：QueueEvictIdleMs <= 0 时退化为「立即驱逐」（而非无界保留），这里再夹一道下限防误配。
-			// 配置以「秒」存放，消费侧 ×1000 换算成毫秒。
-			evictSec := m.owner.EffectiveConfig(workerID).QueueEvictIdleMs()
-			if evictSec <= 0 {
-				evictSec = 300 // 退化下限保护：30 秒
-			}
-			evictMs := evictSec * 1000
-			if time.Now().UnixMilli()-ib.lastActiveAt > evictMs {
-				m.inboxes.Delete(key) // 长时间空闲 → 回收
-			}
-			ib.mu.Unlock()
-			break
-		}
-		ib.mu.Unlock()
-
-		// 评审创建了 reviewer 子任务：继续在同一 producing 窗口内消费，不另起 goroutine。
-		for {
-			// 中途 flush：同 drain，用户主任务 DONE 留到末次统一下发。
-			if ib := m.getInbox(key); ib != nil {
-				m.flushHeldDone(workerID, sid, ib, false)
-			}
-			task := m.owner.Tasks().ClaimOldest(workerID, sid)
-			if task == nil {
-				break
-			}
-			m.emit(common.WebEvent{Type: common.EventStatus, WorkerID: workerID, SessionID: sid})
-			m.runOne(workerID, sid, task)
-			if ib := m.getInbox(key); ib != nil {
-				ib.lastTaskID = task.ID
-			}
-		}
-	}
-
-	// 评审链已完成（PendingCount==0 已确认）：统一下发本段 agent loop 内所有被 hold 的用户主任务 DONE，
-	// 然后关闭 producing 窗口。评审员修订子任务的 DONE 始终被吸收、不下发。
-	ib := m.getInbox(key)
-	if ib != nil {
-		m.flushHeldDone(workerID, sid, ib, true)
-	}
-	m.bus.EndProducing(workerID, sid)
-}
-
-// flushHeldDone 收口被 hold 的 DONE 帧。
-//
-// final=false（drain / postDrain 中途）：用户主任务的 DONE 帧保留，等待整段 agent loop（含串行评审）结束。
-//
-// final=true（postDrain 末次，PendingCount==0 已确认）：把 hold 的用户主任务 DONE 帧按提交顺序一次性下发后清空——
-// 这样前端 pending 只在「含串行评审的整段 agent loop」真正结束时才归零，按钮保持处理中直到审核结束。
-// 评审员修订子任务的 DONE 不会进入 heldDone，因此永不下发（它不是用户提交，不应 decrement 前端 pending）。
-func (m *ChatSessionManager) flushHeldDone(workerID, sid string, ib *inbox, final bool) {
-	if ib == nil || !final {
-		return
-	}
-	for _, data := range ib.takeHeldDone() {
-		m.bus.Publish(workerID, sid, agentsvc.NewAgentEvent(agentsvc.DONE, normalizeDoneFrame(data, sid, "")))
-	}
-}
-
-// normalizeDoneFrame 归一化 DONE 帧载荷：补齐 sessionId / taskId，并剥掉正文——
-// 正文已由 delta 流式下发、客户端以 DONE 帧内的 history 权威重建，此处再带一份只会成倍放大帧体积。
-func normalizeDoneFrame(data jsonx.Object, sid, taskID string) jsonx.Object {
-	if data == nil {
-		data = jsonx.NewObject()
-	}
-	if data.Str("sessionId") == "" {
-		data.Put("sessionId", sid)
-	}
-	if data.Str("taskId") == "" && taskID != "" {
-		data.Put("taskId", taskID)
-	}
-	data.Remove("content")
-	data.Remove("reasoning")
-	return data
-}
-
-// doneFallbackPayload agent 未显式下发 DONE 时的兜底载荷：至少让客户端拿到 sessionId / taskId 与真实成败态。
-// success 必须如实反映本任务结局——写死 true 会让失败轮次在前端彻底静默：
-// finishLive 既不重建错误气泡也不弹 toast，用户只看到「转圈结束但什么都没发生」。
-func doneFallbackPayload(sid, taskID string, success bool) jsonx.Object {
-	o := jsonx.NewObject()
-	o.Put("sessionId", sid)
-	o.Put("taskId", taskID)
-	o.Put("success", success)
-	if success {
-		o.Put("exitCondition", agentsvc.EXIT_STOP)
-		return o
-	}
-	o.Put("exitCondition", agentsvc.EXIT_ERROR)
-	o.Put("error", "任务未正常结束")
-	return o
 }
 
 // workerGate 取（并按需创建）worker 级串行闸门，容量固定 1。
@@ -692,8 +531,8 @@ func taskToPending(t *daosvc.TaskRow) *PendingItem {
 // 它会写进 tasks.source_name，并在 runOne 落库用户消息时一并写入 messages.source_name。
 //
 // 调用方（评审钩子）应在 worker 当前 run 完成后再调用（通常异步触发），
-// 避免与在飞 drain 竞争单飞窗口：若窗口仍开（dispatching=true），新建的 pending 子任务
-// 会被当前 drain 的 for 循环顺带 claim 消费；若窗口已关，则本方法自行 dispatch 触发新 drain。
+// 避免与在飞 drain 竞争单飞窗口：若归属令牌仍未交还（本会话有 drain 或评审链在跑），新建的 pending 子任务
+// 会被当前 drain 的 for 循环顺带 claim 消费；若已交还，则本方法自行 dispatch 触发新 drain。
 func (m *ChatSessionManager) ContinueTask(workerID, sessionID, taskID, newUserText, sourceName string) error {
 	if workerID == "" || sessionID == "" || taskID == "" {
 		return common.ErrBadRequest("ContinueTask 参数缺失")
@@ -709,17 +548,11 @@ func (m *ChatSessionManager) ContinueTask(workerID, sessionID, taskID, newUserTe
 	key := keyOf(workerID, sessionID)
 	ib := m.getInbox(key)
 	ib.mu.Lock()
-	var start bool
-	if ib.dispatching {
-		start = false // 已有 drain 在跑，新建的 pending 子任务会被顺带 claim 消费
-	} else {
-		ib.dispatching = true
-		start = true
-	}
+	lease := m.takeLeaseIfFree(ib)
 	ib.lastActiveAt = time.Now().UnixMilli()
 	ib.mu.Unlock()
-	if start {
-		m.dispatch(key, workerID, sessionID)
+	if lease != 0 {
+		m.dispatch(key, workerID, sessionID, lease)
 	}
 	return nil
 }
@@ -791,24 +624,35 @@ func (m *ChatSessionManager) ResumeAll() {
 		key := keyOf(t.WorkerID, t.SessionID)
 		ib := m.getInbox(key)
 		ib.mu.Lock()
-		var start bool
-		if ib.dispatching {
-			start = false
-		} else {
-			ib.dispatching = true
-			start = true
-		}
+		lease := m.takeLeaseIfFree(ib)
 		ib.mu.Unlock()
-		if start {
-			m.dispatch(key, t.WorkerID, t.SessionID)
+		if lease != 0 {
+			m.dispatch(key, t.WorkerID, t.SessionID, lease)
 		}
 	}
 }
 
 // Shutdown 服务关闭时等待所有在飞 drain 完成（等价 exec.shutdownNow 的优雅等待）。
+// 注意：滞留队列里还没拿到调度槽的会话在此**不**补起 drain —— 它们的任务本来就持久化在任务表里，
+// 下次开机由 ResumeAll 续跑；在这里空等一个永远拿不到槽位的会话只会把关闭挂死。
 func (m *ChatSessionManager) Shutdown() {
-	m.wg.Wait()
-	m.reviewPool.Wait() // 评审池内的评审链也须跑完，避免优雅关闭时截断评审（P1-4）
+	// 先关 quit：正在「等 producing 窗口」的 drain（openProducingWindow）要立刻撒手，
+	// 否则下面的等待会跟着一个可能永不关窗的持有者一起挂住。
+	m.quitOnce.Do(func() { close(m.quit) })
+	if n := m.starvedCount(); n > 0 {
+		log.Infof("关闭时有 %d 个会话未获调度槽，其 pending 任务留在任务表由下次启动续跑", n)
+	}
+	// 两段等待共用同一份预算（而不是各等一遍）：调用方是 HTTP server 的优雅关闭，
+	// 它自己能容忍的总时长是固定的，「两段各自不超时」不等于「合计有界」。
+	deadline := time.Now().Add(shutdownWaitBudget)
+	if !waitWithin(&m.wg, time.Until(deadline)) {
+		log.Warnf("优雅关闭等待在飞 drain 超时（预算 %v），放弃等待：滞留会话 [%s]；其任务留在任务表，下次启动由 ResumeAll 续跑",
+			shutdownWaitBudget, strings.Join(m.strandedSessions(), ", "))
+	}
+	// 评审池内的评审链也须跑完，避免优雅关闭时截断评审（P1-4）—— 但同样只在预算内等。
+	if !m.reviewPool.WaitWithin(time.Until(deadline)) {
+		log.Warnf("优雅关闭等待评审池超时（预算 %v），放弃等待：未完成的评审轮次留在任务表由下次启动续跑", shutdownWaitBudget)
+	}
 }
 
 // imagesToJSON 把图片引用列表序列化为 JSON 数组字符串（供任务表持久化）。

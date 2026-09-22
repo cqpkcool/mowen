@@ -1,7 +1,5 @@
 package engine
 
-import "image"
-
 // NewOcrEngine 是 OCR 引擎的「工厂方法」：按优先级返回当前最佳可用实现。
 //
 // 选型顺序：
@@ -20,9 +18,4 @@ func NewOcrEngine() OcrEngine {
 		return byok
 	}
 	return StubOcr{}
-}
-
-// RecognizeImage 便捷函数：用工厂产出的 OCR 引擎直接识别一张图像。
-func RecognizeImage(img image.Image) ([]TextBlock, error) {
-	return NewOcrEngine().Recognize(img)
 }

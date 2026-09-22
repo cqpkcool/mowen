@@ -20,12 +20,16 @@ source "$(cd "${_e2e_all_src%/*}" && pwd -W 2>/dev/null || pwd)/lib/harness.sh"
 HERE="$E2E_HERE"
 
 # 套件名 → 脚本  （默认端口已在各脚本内错开：8399/8398 · 8397/8396 · 8395/8394）
-SUITES="harness_selfcheck defer_render frontend_diag compaction_ledger model_retry e2e_canvas_topology e2e_node_capability task_debug_modal verify_trace chat_rebuild quick_model image_preview round_detail mermaid_preview loop_lock compact_panel node_modal_foot canvas_edge_overlap e2e_detail_panel local_queue turn_chips"
+#
+# ui_budget 排在最后：它断言的是「工作量上界」，与功能套件正交 —— 功能全绿但把热路径改回
+# 每 token 全量重写，只有这一套会红。J②③⑤ 修好前它按设计是红的（红才证明通道有牙），
+# 所以当初只允许点名跑；现已修绿（25 PASS / 0 FAIL），故按原计划挪进默认顺序。
+SUITES="harness_selfcheck defer_render frontend_diag compaction_ledger model_retry e2e_canvas_topology e2e_node_capability task_debug_modal verify_trace chat_rebuild quick_model image_preview round_detail mermaid_preview loop_lock compact_panel node_modal_foot canvas_edge_overlap e2e_detail_panel local_queue turn_chips ui_budget"
 
 if [ $# -gt 0 ]; then SUITES="$*"; fi
 for s in $SUITES; do
   case "$s" in
-    harness_selfcheck|defer_render|frontend_diag|compaction_ledger|model_retry|e2e_canvas_topology|e2e_node_capability|task_debug_modal|verify_trace|chat_rebuild|quick_model|image_preview|round_detail|mermaid_preview|loop_lock|compact_panel|node_modal_foot|canvas_edge_overlap|e2e_detail_panel|local_queue|turn_chips) ;;
+    harness_selfcheck|defer_render|frontend_diag|compaction_ledger|model_retry|e2e_canvas_topology|e2e_node_capability|task_debug_modal|verify_trace|chat_rebuild|quick_model|image_preview|round_detail|mermaid_preview|loop_lock|compact_panel|node_modal_foot|canvas_edge_overlap|e2e_detail_panel|local_queue|turn_chips|ui_budget) ;;
     *) echo "[e2e] 未知套件: $s（可选：harness_selfcheck | defer_render | frontend_diag | compaction_ledger | model_retry | quick_model）"; exit 2 ;;
   esac
 done
@@ -64,6 +68,7 @@ for s in $SUITES; do
     e2e_detail_panel)    PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8413} ${MOWEN_FAKE_PORT:-8412}";;
     local_queue)         PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8415} ${MOWEN_FAKE_PORT:-8414}";;
     turn_chips)          PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8417} ${MOWEN_FAKE_PORT:-8416}";;
+    ui_budget)           PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8419} ${MOWEN_FAKE_PORT:-8418}";;
   esac
 done
 DIRTY=0

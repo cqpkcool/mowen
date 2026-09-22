@@ -69,37 +69,3 @@ func Truncate(s string, max int) string {
 	}
 	return string(r[:max])
 }
-
-// TruncateWithNote 截断并追加剩余量提示，用于工具输出回喂模型上下文。
-func TruncateWithNote(s string, max int) string {
-	r := []rune(s)
-	if max <= 0 || len(r) <= max {
-		return s
-	}
-	return string(r[:max]) + "\n…[已截断，共 " + itoa(len(r)) + " 字符]"
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var b [24]byte
-	i := len(b)
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		b[i] = '-'
-	}
-	return string(b[i:])
-}
-
-// RuneLen 返回字符数（非字节数），用于对齐 Java String.length() 的语义。
-func RuneLen(s string) int { return len([]rune(s)) }

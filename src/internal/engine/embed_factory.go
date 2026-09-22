@@ -17,8 +17,3 @@ func NewEmbeddingEngine() EmbeddingEngine {
 	}
 	return StubEmbedder{}
 }
-
-// EmbedText 便捷函数：用工厂产出的嵌入引擎直接编码文本。
-func EmbedText(text string) ([]float32, error) {
-	return NewEmbeddingEngine().Embed(text)
-}

@@ -15,7 +15,7 @@
 | R-3 | 默认 canvas 加载时，所有节点配置从 worker config 对应配置项完整复制为节点级独立字段 | 已落地（`WorkerConfig.Apply`） |
 | R-4 | **E2E 测试节点支持节点级工具/技能/MCP 筛选；默认启用 E2E 必备工具白名单** | **本版新增** |
 | R-5 | E2E 默认白名单由 Go 单测 `TestSeedE2EDefaultToolWhitelist` 锁定；并有独立 e2e 浏览器套件 `e2e_node_capability` 验证「能力」Tab 与默认勾选 | 已落地 |
-| R-6 | **前端静态脚本禁止同名函数声明**（后者静默覆盖前者）；由 `e2e/check_dup_functions.js` 守卫 | **本版新增** |
+| R-6 | **前端静态脚本禁止同名函数声明**（后者静默覆盖前者）；由 `e2e/check_dup_functions.js` 守卫，且该守卫的牙齿由 `--selftest` 常驻自证 | **本版新增** |
 | R-7 | 任务行 🐛「下游 LLM 请求详情」弹窗：所有可展开区块默认收缩；加载失败与渲染失败必须区分文案 | **本版新增** |
 | R-8 | e2e 套件选择 loop 类型必须用 `e2e-test`（`e2e` 会静默回退 `standard`） | **本版新增** |
 | R-19 | **E2E 浏览器测试默认模板拓扑改为 7 节点/8 边（e2e 自环收敛）**：E2E 测试节点改为「对本轮上游产出做 E2E 测试与修复」的可调工具智能体，收敛判据由测试 verdict 改为「本轮是否产出工具调用」——有工具调用则 `branch2(测试收敛)→e2e` 自环继续测，无工具调用（已给结论）则 `branch2→end` 结束。主链 start→model→branch(是否调用工具)→e2e→branch2(测试收敛)→end | 已被 **R-20** 再修订（`fail` 边现接回 `[模型思考]`） |
@@ -147,7 +147,7 @@ run_terminal_cmd, grep, search_replace, todo_write
 | 任务调试弹窗（LLM 请求详情） | `src/internal/web/static/app.js`（`openTaskDebugModal` / `renderLLMRequestDebug` / `renderDebugMessage` / `renderDebugToolCall` / `dbgCollapsibleSection`）+ `style.css`（`.n8n-debug-*`） |
 | 请求体落库与聚合 | `agentloop_node_runs.request_json` 列（`loop/nodes/model.go` 写入、`loop/dao/sqlite.go` 读写）+ `run-stats` 的 `latestModelRequest` |
 | 任务调试弹窗 e2e 验证 | `e2e/verify_task_debug_modal.js` + `e2e/run_task_debug_modal.sh`（端口 8389/8388） |
-| 前端静态重复声明检查 | `e2e/check_dup_functions.js`（纯 Node，无依赖） |
+| 前端静态重复声明检查 | `e2e/check_dup_functions.js`（纯 Node，无依赖；按 `split/` 拼接后的交付单元扫描，`--selftest` 自证牙齿） |
 
 ---
 
@@ -210,9 +210,10 @@ run_terminal_cmd, grep, search_replace, todo_write
 
 **规则**：
 
-1. 同一文件内不得出现两个同名 `function` 声明；新增辅助函数前先全文检索该名字。
+1. 同一**交付单元**内不得出现两个同名 `function` 声明（交付单元 = 浏览器实际拿到的整个脚本；前端切成 `static/split/…` 分片后，**跨分片同名同样互相覆盖**）；新增辅助函数前先按拼接后的整体检索该名字。
 2. 旧函数被更通用实现取代时，**重命名新函数**（如 `dbgCollapsibleSection`），不要删除旧函数后复用名字——旧函数的其他调用点未必都在同一层作用域可见。
-3. 守卫：`node e2e/check_dup_functions.js`（缺省扫描 `src/internal/web/static/*.js`），有重复即退出码 1。
+3. 守卫：`node e2e/check_dup_functions.js`（缺省把 `src/internal/web/static/` 下每个交付单元的分片**按交付顺序拼接**后扫描，口径与 `webstatic.Read` 一致），有重复即退出码 1。
+4. 守卫自己也要证明有牙齿：`node e2e/check_dup_functions.js --selftest` 断言「合成夹具能被抓到 / 字符串内部的 `function` 不误报 / 真实语料里被抹成空白的声明数为 0」。两步都已接进 `e2e/run_harness_selfcheck.sh` 的步骤 0，红则整套件红。
 
 ### R-7 调试弹窗折叠状态与错误文案
 

@@ -131,7 +131,7 @@ C1+C2 组合起来，就是「用户在第 12 轮追问第 3 轮细节不失忆�
 
 ### 3.1 两个注入点的取舍
 
-**唯一注入点：`DefaultAgent.buildChatRequest`（`default_agent.go:295`）。**
+**唯一注入点：`DefaultAgent.buildChatRequest`（`impl/default_agent_request.go`）。**
 
 理由：
 - 它是**所有模型调用的唯一漏斗**——`Agent.Run` 主循环与 `loopSessionState.ModelStep`（`:402`）都走它；
@@ -345,7 +345,7 @@ Turn 12 user: default_agent.go 里那行 KEYFACT-8848 是什么？
 | 召回引擎 | `src/internal/buildmessage/recall.go` | 索引、BM25 式打分、滑动窗口片段抽取（覆盖尾部）、硬实体命中、去重、预算封顶 |
 | 配置 getter | `src/internal/config/aimgmt.go`、`merged.go`、`config_service.go`、`web/handler/fs_handler_test.go`（`stubConfig`）、`resources/ai-default-specs.properties` | 新增 6 个配置项（见 §5）四处联动 |
 | Agent 运行时 | `src/internal/agent/impl/recall.go` | `archiveToolOutput`（clip 前写全文）、`recallBlock`、`anchorBlock`、`visibleBlob`、`sessionRecall` 缓存 |
-| 注入点 | `src/internal/agent/impl/default_agent.go` | `execTool` 里 `clip` 之前调 `archiveToolOutput`；`buildChatRequest` 注入 `[长期记忆]` + `[召回记忆]`（仅改 `*ChatRequest`，不写回 messages） |
+| 注入点 | `src/internal/agent/impl/default_agent_tools.go` + `default_agent_request.go` | `execTool` 里 `clip` 之前调 `archiveToolOutput`；`buildChatRequest` 注入 `[长期记忆]` + `[召回记忆]`（仅改 `*ChatRequest`，不写回 messages） |
 
 ### 9.2 验证证据
 

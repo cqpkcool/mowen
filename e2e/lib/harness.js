@@ -90,6 +90,9 @@ function watch(page) {
 async function openApp(browser, base, wid, opts) {
   const o = opts || {};
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  // opts.init：导航前必须装好的页内钩子（如工作量采集器）。放在这里而不是各套件自己
+  // newPage，是为了让 R6 的 fail-fast 与 console 收集只有一份实现。
+  if (o.init) await o.init(page);
   const h = watch(page);
   await page.goto(base, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(o.settleMs || 3000);

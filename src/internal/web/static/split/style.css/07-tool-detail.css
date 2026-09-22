@@ -1,0 +1,17 @@
+/* 工具详情展开 */
+.rt-tool-detail {
+  display: none;
+  width: 100%;
+  margin-top: 4px;
+}
+.rt-tool-detail.active {
+  display: block;
+}
+.rt-tool-params {
+  margin: 4px 0;
+  padding: 8px;
+  background: var(--panel-3);
+  border-radius: 4px;
+  font-size: 11px;
+  overflow-x: auto;
+}

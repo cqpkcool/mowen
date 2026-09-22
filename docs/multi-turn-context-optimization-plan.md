@@ -680,7 +680,10 @@ economic         = breakevenReqs <= horizon
 ```bash
 cd src && go build ./... && go vet ./... && go test ./...
 cd src && go build -o ../server.exe ./cmd/server    # go:embed，静态改动必须重编
-node --check src/internal/web/static/app.js         # 前端改动后（go build 不校验 JS 语法）
+# 前端已按职责切成 src/internal/web/static/split/<目标>/NN-*，没有整体文件了：改之前先认准分片，
+# 往 static/ 放回 app.js 之类是不会生效的（internal/web/repo_size_fence_test.go 会测红）。
+# JS 语法检查要先拼接（go build 不校验 JS）：
+cd src/internal/web/static/split && cat app.js/* > ../../../tmp/join_app.js && node --check <仓库绝对路径>/tmp/join_app.js
 ```
 
 ---

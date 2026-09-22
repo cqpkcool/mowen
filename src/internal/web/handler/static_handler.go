@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mowen/mowen-go/src/internal/web/services"
+	"github.com/mowen/mowen-go/src/internal/web/webstatic"
 )
 
 // StaticHandler 静态资源：读嵌入的 static 目录（发布形态），支持 SPA 前端路由回退。
@@ -115,7 +116,7 @@ func (h *StaticHandler) asset(rel string) (*staticAsset, error) {
 	}
 	h.mu.Unlock()
 
-	data, err := fs.ReadFile(h.fs, key)
+	data, err := webstatic.Read(h.fs, key)
 	if err != nil {
 		return nil, err
 	}

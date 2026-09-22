@@ -1,6 +1,6 @@
 # agentloop 节点算法分析与优化评估
 
-> 基于 2026-09 代码现状（`src/internal/loop/nodes/`、`src/internal/loop/services/engine.go`）。
+> 基于 2026-09 代码现状（`src/internal/loop/nodes/`、`src/internal/loop/services/engine*.go`）。
 > 表中「LLM 调用」指该节点单次执行是否发起下游模型请求并自增 `ctx.Calls`。
 > 第一期补丁已落地：Cancel nil-channel 修复、executor err 兜底、node_run 落库失败 Warn + `persistError` 事件标记、`run.TotalCalls` 回写、死代码清理。
 > 第二批（架构对齐）已落地：新增 `plan`/`summarize`/`repl` 三类节点、`steps`/`count` 两类分支规则、`PendingInject` 跨节点投递通道，以及 `react`/`plan-execute`/`reflection`/`peer-debate`/`codeact` 五套可切换默认画布——对齐 8 种架构中的 ①②③⑥⑧，详见下节。
@@ -19,7 +19,7 @@
 | `repl` | 代码执行 | `ReplExecutor`（`repl.go`）+ `KernelState`（`kernel.go`） | CodeAct 的动作空间：从上游产出的 ```js/```python 围栏挑出代码（语言标注决定内核，`wholeOutputAsCode` 可整段当代码），投进**按「节点+run」常驻的内核进程**（Node 走 `vm.createContext`、Python 走 JSON-line harness，均为内嵌脚本）。内核跨轮存活 → 中间变量/已加载数据不重传，只有渲染后的观察（stdout/返回值/异常栈，全部截断）进上下文。产出判定：跑通=`pass`、异常=`fail`+首行错误进 `issues`，并 `Reflect.Record` 计入失败归因。三道 skipped 闸门（上游无代码 / 解释器缺失或起不来 / 内核通信失败）走同一个 `skipWith()` 收尾器：一律记 `skipped` 而非 `fail`——没有可修复对象时回环只能空转（R-16 教训）；**只 `Inject` 说明 + 写 `judge_json`，绝不回写 `lastOutput`**，否则跳过说明会顶掉上游真正交付给用户的东西（详见「CodeAct 跳过路径修复」）；无代码时的说明会点名「收到的代码块语言是什么、内核只认什么」。单次执行 `timeoutMs` 到点强杀并重启内核（显式降级：命名空间丢失，`restarted` 标记上报）；run 结束 `CloseAll()` 回收进程 | 0 | ①**内核执行任意代码，不是安全边界**——只应在可信工作区启用，文档与节点帮助均已注明；②超时即丢命名空间，长任务宜支持「保留变量重启」或快照；③无包管理/无文件产物声明，repl 写文件不会进 `Artifacts` 清单，故 e2e 产物闸门看不到它；④stdout 截断阈值固定，巨量输出宜引导模型二次聚合而非硬切 |
 | `judge` | 判定 | `JudgeExecutor.runEval`（`judge.go:20`） | 反思评估：新建独立 eval 会话（`eval-{runId}-{nodeId}`，不污染主会话）→ `NodeReflectOverride` → `ModelStep(judgePrompt(lastOutput))` → `parseJudgment` 解析为 `Judgment{pass,score,issues}`（解析失败默认 fail）→ `applyPassScore` 阈值压分 → 写 `lastJudge`+`JudgeJSON`，透传 `lastOutput` 不覆盖。同时 `Reflect.Record` 把本次结论记进 run 级反思记忆：失败 → 追加归因（保留最近 6 条）+ 该节点 `attempts++` + 连续通过清零，并把「前几轮差在哪」`Inject` 给下一轮生成；通过 → `passStreak++`；`skipped` 两边都不记 | 1 | ①**解析失败默认 fail**（`judgment.go:86`）：模型输出格式抖动即触发回环重生成，撞调用上限的历史事故即源于此类静默误判，宜区分「判定失败」与「判定不可读」（后者可重试或按 default 边路由）；②eval 会话无缓存，自环中每轮重复评估同一文本时结果可能仅受温度抖动影响，产生非确定性回环；③`judgePrompt` 固定模板，无法按任务类型定制评估维度（节点仅有提示词覆盖，无结构化 rubric 配置） |
 | `validate` | 校验闸门 | `ValidateExecutor`（`validate.go:13`） | 与 judge 完全相同（内嵌复用 `runEval`，仅 phase 标签不同）；语义上强调二值通过/拦截门禁 | 1 | 与 judge 是「同算法双类型」：前端帮助文案、`loopNodeTypeLabel`、模板 seeds 各维护一份语义描述，漂移风险高。宜明确差异化方向（validate 走确定性规则/单元测试校验，judge 走 LLM 软评估），否则长期看应合并为一个类型 + 配置项 |
-| `branch` | 条件分支 | `BranchExecutor`（`branch.go:11`） | 节点体仅透传 `lastOutput`；选边算法在引擎（`engine.go:filterBranchEdges/matchRule`）：按序匹配 `branch_cond_json.rules`（`always`/`judge:pass\|fail\|skip`/`score>=min`/`output 含子串`/`toolcalls:any\|none`/`e2e`/`intent`/`steps:pending\|done`/`count`），命中取第一条；全不中→default 边→首条边。决策落 `response_json` 并发 `EDGE_TAKEN` 事件。`count` 规则形如 `{of:exec\|attempts\|streak\|turns, node, op:lt\|le\|gt\|ge\|eq, max, verdict?}`，`verdict` 是可选前置门（「失败且还没到 3 轮才回炉」） | 0 | ①~~无回环计数/停滞感知规则~~ 已由 `steps`+`count` 解决：进度与轮次成为引擎可查询事实，「第 N 轮走降级边」是收敛语义而非 nodeCap 熔断；②`output 含子串` 规则脆弱（模型措辞变化即误路由），宜支持正则/JSON 字段断言；③规则全不中时静默取首条边，画布配错也照跑，应在 validate.go 静态校验期告警（含「规则 `to` 指向的节点根本没有出边」这类死规则） |
+| `branch` | 条件分支 | `BranchExecutor`（`branch.go:11`） | 节点体仅透传 `lastOutput`；选边算法在引擎（`engine_branch.go:filterBranchEdges/matchRule`）：按序匹配 `branch_cond_json.rules`（`always`/`judge:pass\|fail\|skip`/`score>=min`/`output 含子串`/`toolcalls:any\|none`/`e2e`/`intent`/`steps:pending\|done`/`count`），命中取第一条；全不中→default 边→首条边。决策落 `response_json` 并发 `EDGE_TAKEN` 事件。`count` 规则形如 `{of:exec\|attempts\|streak\|turns, node, op:lt\|le\|gt\|ge\|eq, max, verdict?}`，`verdict` 是可选前置门（「失败且还没到 3 轮才回炉」） | 0 | ①~~无回环计数/停滞感知规则~~ 已由 `steps`+`count` 解决：进度与轮次成为引擎可查询事实，「第 N 轮走降级边」是收敛语义而非 nodeCap 熔断；②`output 含子串` 规则脆弱（模型措辞变化即误路由），宜支持正则/JSON 字段断言；③规则全不中时静默取首条边，画布配错也照跑，应在 validate.go 静态校验期告警（含「规则 `to` 指向的节点根本没有出边」这类死规则） |
 | `intent` | 意图分流 | `IntentExecutor`（`intent.go`） | Router 架构「分类→分派」：候选标签集取自本节点 `branch_cond_json` 中 `type=="intent"` 规则的 `is` 值（分类域即路由域，去重）→ **分类对象先经 `intentSource()` 归一**：上游是 start 节点时，其产出是 `[system] …\n[user] …` 的上下文预览，只取 `[user]` 段参与分类（该段为空或仍是「已注入」占位时回退 `ctx.Task`）——否则分类是在对 worker 的系统提示词归类，`intent-router` 画布会因预览里那句角色设定稳定误路由 → 独立 eval 会话（`intent-{runId}-{nodeId}`，非流式）单次 `ModelStep(intentPrompt)` → `parseIntent`（JSON 取值→忽略大小写精确匹配→子串兜底→都不中记空标签）→ `Judgment{intent,pass:true}` 写 `lastJudge`，`lastOutput` 原样透传不改写内容通道 → 引擎按 intent 规则选边（与 branch 共用 `filterBranchEdges/matchRule`），未命中走 default/首条边，决策发 `EDGE_TAKEN` 并合并进 `response_json`。未配置 intent 规则时 0 次调用直接透传（等价直连） | 1 | ①单选分类、无置信度：误路由只能落 default 兜底，宜支持「低置信→澄清/人工分支」与多标签并行分派；②候选标签仅一个 `is` 字符串，无标签释义/few-shot 样例，近义标签（咨询 vs 报障）易混，宜允许每标签配一句定义（当前只能塞进 `workSystemPrompt`）；③分类模型不可独立配置（`NodeModelOverride` 不覆盖 model），而 Router 通常该用轻量模型分类，宜开节点级模型覆盖；④路由日志未按 run 聚合（各意图占比、误路由率），拿不到调整标签集的依据——正是 Router 文档指出的「误路由需可见 + 最好的意图分布数据集」缺口 |
 | `e2e` | E2E 测试 | `E2EExecutor`（`e2e.go:84`） | 五级闸门 + 脚本化验证循环：①无产物闸门：首次命中判 **`fail`** 并经 Reflexion 把「本轮没有可测产物，请先实现并写文件」`Inject` 回喂上游模型（配额常量 `noArtifactRetryAllowance = 1` + `E2EState.NoArtifactStrikes[nodeID]`），第二次起才 `skipped` 收尾——既不再把「hello」以外该写文件的任务零成本吞掉，也不会把纯问答拖进循环；命中闸门一律**在迭代计数之前**返回，不占用测试预算 ②浏览器环境探测失败→skipped ③run 级迭代达 `maxIterations`→skipped 强制收敛 ④**ask 阶段**（spec 不在盘上）：按「产物清单+静态服务 baseURL」组 prompt，走**主会话**一次 `ModelStep`（旧实现另起独立 eval 会话并在节点内 `ToolStep`，写盘不落 node_run、不发轨迹帧），把模型要来的 `write_file` 等工具调用**原样交还画布**，由 `[执行工具]` 节点真实执行落盘（配额 `specAskAllowance = 1`，要过一次仍没落盘即按「未覆盖」skipped，本轮 verdict 为 `fail`）⑤**run 阶段**（spec 已在盘上，零模型调用）：runner 真跑浏览器执行 spec（默认 120s，节点 `workConfig.timeoutMs` 可配；Go 侧 `CommandContext`+`WaitDelay` 到点强杀）→ `buildE2EJudgment` 三态（优先级：spec 结果>模型结论）→ 摘要回灌 `E2EState` 供下轮「针对问题修复」。不变量：不回写 `lastOutput`、清空 `lastToolCalls`（收敛由 verdict 驱动）；出厂 `e2e-test` 画布的 `fail` 边指向 `[模型思考]` 而非自环回 e2e（自环等于「谁也没被要求去写文件」） | 1 | ①**基础设施错误→skipped 且 pass=true 静默放行**（`e2e.go:594` 起）：测试环境坏了画布照样「通过」收尾，skip 应可被 branch 显式路由、且在运行记录上醒目展示。A 闸门（缺产物）已按同一思路改成「首次判 fail 回炉」，环境/迭代上限两道仍是此形态——它们确实没有可回炉的对象；②截图路径等仍硬编码（runner 超时已改为节点可配）；③spec 文件落盘复用同一路径（按 runID），多 e2e 节点自环互相覆盖风险未见隔离；④无多轮质量回归评测（multi-turn 计划 §已知缺口），「模型写 spec→自修复」闭环的收敛率无指标可看 |
 | `end` | 结束 | `EndExecutor`（`end.go:10`） | 把 `lastOutput` 作为最终答案透传，`MarkDone`；引擎检测到 end 即正常收尾（status=done） | 0 | 低风险。可注意：护栏 `stopped`/`limit` 收尾时 run 可能未经过 end 节点，答复回退 `lastOutput`（`engine.go:675-677`），语义上「半成品当最终答复」，宜在答复侧附终止原因标注 |
@@ -99,7 +99,7 @@
 3. **节点声明式超时/重试**：`LoopNode` 增加 `TimeoutMs/RetryPolicy`，`executeNode` 外包 `context.WithTimeout` + 指数退避（仅对可重试错误：429/超时/5xx），消除 model 挂死与瞬时错误整轮判死。
 4. **类型扩展收敛**：新增节点需改 Factory、`loopNodeTypeLabel` switch、`runGraph` type switch、前端 `AL_PALETTE`/`NODE_DESCRIPTIONS`/`NODE_HELP`/`alNodeLabel`/`nodePowerInfo`/`NODE_TYPE_LABEL` 共 8+ 处。本轮加 `plan/summarize/repl` 三种节点实地复现了这种漂移（前端漏一处就是调色板有节点但轨迹不显示），宜让 `NodeExecutor` 接口自带 `Label()/Description()/Routes()`，引擎按接口路由，前端枚举改接口下发。**已先行补上检测侧**：`src/internal/web/static_contract_test.go` 以 Go 源码（`LoopNode*` 常量、`matchRule` 的 case 集）为权威，逐一对齐内嵌 JS 的 6 处枚举，漏一处即测试红——把「点了才静默出错」提前到编译期。接口化重构本身仍未做。
 5. ~~**护栏阈值配置化**~~：已完成，见下节「24 小时长任务默认参数」。
-6. ~~**判定预算告知**~~：已完成。`budgetNotice()`（`engine.go`，紧跟 `mustAbort`）在模型调用用量达 **75% / 90%** 两档时，经 `runState.inject()` 走 `PendingInject` 通道把「已用 X/Y、剩 Z，请开始收尾 / 立即给出可交付答复」送进下一次 `ModelStep`；档位只进不退、每档整轮只发一次（`budgetTier` 由 `runGraph` 持有），`callLimit=0`（不限调用）时恒静默。注入点选在 `node.Type == model` 分支内，确保只在这一步真要调模型前挂话。
+6. ~~**判定预算告知**~~：已完成。`budgetNotice()`（`engine_cancel.go`，紧跟 `mustAbort`）在模型调用用量达 **75% / 90%** 两档时，经 `runState.inject()` 走 `PendingInject` 通道把「已用 X/Y、剩 Z，请开始收尾 / 立即给出可交付答复」送进下一次 `ModelStep`；档位只进不退、每档整轮只发一次（`budgetTier` 由 `runGraph` 持有），`callLimit=0`（不限调用）时恒静默。注入点选在 `node.Type == model` 分支内，确保只在这一步真要调模型前挂话。
 
 防回归（本批两项）：`engine_budget_internal_test.go` 锁住分档/单调/剩余下界/`callLimit=0` 静默与在飞计数归零才置 idle；`engine_budget_e2e_test.go::TestBudgetNoticeReachesModel` 用受控 `LoopSession` 断言提示**真的出现在模型实收的 userText** 里（只测纯函数不够——本项目栽过的正是「上游写好了话，model 节点不取 `PendingInject`」）。
 
@@ -301,6 +301,75 @@ mermaid 把自带样式表以 `#渲染id .node rect{…}` 内联进 SVG —— I
 `messages.files_json`（schema v7，`ensureColumn` 补列，无独立迁移函数）= 唯一写入点；SSE `done` 的权威 history 因此自带清单，刷新后芯片还在（时序证明在 `chat-render-flow.md` §12.1）。验证三层：`filesnap` 与 `captureWorkspaceBefore` 的 Go 单测（含 gitconfig 屏蔽、降级、上限截断）、`static_chip_contract_test.go` 4 条跨语言围栏（status 词表 == `todo_write` enum、前端读的字段 ⊆ `Change` 的 json tag、`kind` 取值 ⊆ 后端常量、下发键 == `m.files`）、`e2e/run_turn_chips.sh` 29 条真 DOM 断言。三层的每一条都做过变异验证（把口径改坏一次确认会红）。
 
 
+
+## 体量围栏：超千行文件拆开 + 全仓库只清死码
+
+这批的目标是「拆掉超千行的单文件 + 清冗余」，删档口径明确限定为**只清死码 + 合并重复**（不动测试、e2e 套件、文档、产品功能）。所以读下面的数字前先记住一件事：**在选定的档位里，「整体减 30%」数学上不可能达成** —— 仓库里可减的量几乎全在被保护的四类里。
+
+**① 前端：分片 + 服务端拼接**
+
+`static/app.js` / `style.css` / `agentloop.js` / `index.html` 四个整体文件**已不存在**，物理形态只有 `static/split/<目标文件>/<NN-职责>`：
+
+| 目标 | 片数 | 行数 | HEAD 整体文件 |
+|---|---|---|---|
+| `app.js` | 16 | 13,436 | 13,436（0 开销） |
+| `style.css` | 7 | 5,327 | 5,352（−25，死 CSS） |
+| `agentloop.js` | 5 | 2,380 | 2,399（−19，死顶层声明） |
+| `index.html` | 4 | 1,290 | 1,290（0 开销） |
+
+拼接由 `src/internal/web/webstatic/webstatic.go`（53 行，`Read` / `SplitDirOf`）完成：**按文件名字典序**串起来，整体文件优先（无 `split/` 目录时回落）。全仓库只有 `static_handler.go#asset()` 经 `webstatic.Read` 读 embed FS，所以 mime、ETag、预压缩、`//go:embed all:static` 一行都不用改 —— 分片对下游完全透明。
+
+拆分证明用**逐字节比对**：拆分前先取整体文件做 golden，按 plan 切完再拼回去 `cmp`。四个文件全 BYTE_IDENTICAL，因此所有按缩进/文本定位的前端断言（`static_contract_test.go`、两枚死码围栏的语料）不需要任何改写。
+
+**② Go：同包内按职责分文件**
+
+五个超千行文件拆成 18 个，全部 <1,000 行：
+
+| 原文件（HEAD 行数） | 拆后 | 开销 |
+|---|---|---|
+| `loop/services/engine.go`（1,539） | 182 + `engine_run` 713 + `engine_branch` 452 + `engine_cancel` 220 | +28 |
+| `agent/impl/default_agent.go`（1,208） | 159 + `_tools` 293 + `_capability` 280 + `_request` 261 + `_trace` 204 + `_stream` 116 | +105 |
+| `web/handler/loop_handler.go`（1,188） | 258 + `_run` 365 + `_node` 326 + `_graph` 270 | +31 |
+| `dao/impl/conversation_dao.go`（1,128） | 91 + `_message` 331 + `_chatlog` 315 + `_archive` 120 + `_trace` 165 + `_ctx` 154 | +48 |
+| `web/handler/worker_query_handler.go`（1,061） | 564 + `_trace` 311 + `_tasks` 203 | +17 |
+
+开销就是每片重复的 `package`/`import` 块 —— 拆分的**净成本**，写下来是为了别把它当成删掉的代码。
+
+拆分证明用**逐声明哈希**：`tmp/go_decls.py` 对包内每个顶层声明输出 `name → 行数 + sha1(body)`，拆前后两份清单 diff 到 `_DECLS_IDENTICAL`（engine 60 个声明）。这比「编译过」更强：它排除了「搬的时候顺手改了函数体」。
+
+**踩到的坑**（都在批次的工具链里，不在产品代码里）：
+1. **块结尾必须落在「下一块的（含前导注释）起点」**。按裸声明行切会把下一块的前导注释吞进上一块，相邻两块写进同一文件时那几行注释**复制两遍** —— engine 首轮就多了约 75 行重复注释。
+2. **`package` 行不一定在第 1 行**：包文档注释可以整段压在它上面，`split_go.py` 原先假定 `lines[0]`，直接崩在 `default_agent.go` 上。
+3. **不能用 `gofmt -w` 兜底格式**：仓库本身不 gofmt-clean（197 个文件被 `gofmt -l` 标记，原因是未排序的 import 块 / 结构体对齐 / 文档注释规则 —— **不是** CRLF，把文件转成 LF 副本照样被标记）。对拆出来的文件跑 `gofmt -w` 会顺手改写**搬来的既有排版**，逐声明哈希证明当场作废。改为在 `emit()` 里折叠连续空行。
+4. 顺带一处契约测试的结构性修复：`TestStaticRuleEditorCoversEngineRuleTypes` 按**文件名**读 `engine.go` 定位 `matchRule`，符号一搬家就红。改为 `readGoPkg()` **按包**拼接目录内全部非测试源码 —— 从此符号可以在包内自由移动而不再打破任何正则 pin。
+
+**③ 冗余删除**
+
+| 项 | 行数 | 判据 |
+|---|---|---|
+| `e2e/verify_trace_debug.js` | −955 | 与 `verify_trace.js` 的近拷贝，同一断言两套实现（重复函数盘点命中） |
+| Go 零引用符号 6 处 | −92 | `chat_message` −34、`common/str.go` −34、`pathutil` −9、`ocr_factory` −7、`embed_factory` −5、`dao/services/conversation` −3 |
+| 死 CSS / 死 JS 声明 | −44 | 见上一节两枚围栏；语料扩到 `split/` 后重跑 |
+
+**④ 围栏**：`src/internal/web/repo_size_fence_test.go`（147 行，2 例）。`TestNoOversizedSourceFiles` 给 `src/` 下 `.go`（含测试）与 `static/` 全部文件钉 1,000 行上限（跳过 `vendor/`、`testdata/`、`workspace/`），超出必须在 `sizeAllowlist` 里带**理由**登记 —— 三个在册：两个测试文件（本档不拆测试）、`split/app.js/10-timeline-node-tree.js`（`renderNodeTree` 是 1,057 行不可分割整体，拆它要改行为）。白名单条目失效同样红，防止「理由消失后条目继续伪装已审」。`TestSplitFragmentsHaveNoOrphanTarget` 钉住 `split/<x>/` 与整体 `static/<x>` 不得并存 —— 并存时 `webstatic.Read` 用整体文件，改分片**永不生效**，是最难查的一种静默。
+
+**⑤ 度量（同一口径：`src` + `e2e` 下 `.go/.js/.css/.html/.sql/.sh`，排除 `vendor/`、`testdata/`、`node_modules/`）**：**118,757 → 117,355 = −1,402 行（−1.18%）**。其中删除 1,091、拆分净成本 +229、新基础设施 +258（`webstatic` 53+58、围栏 147、契约测试的 `readGoPkg` 与用例）。**别把这批读成一次减肥** —— 它买到的是「不再有两套会各自漂移的 e2e 实现」「五个文件各职责可分别定位」「一条防止回到现状的常驻栅栏」，净行数只掉了 1.18%。
+
+**⑥ 验证**：`go build ./...` / `go vet ./...` / `go test ./...` 全过（只余既有环境红 `bg/impl TestRunningTasksNotReaped`），新文件 `gofmt -l` 干净。重编 `../server.exe` 后跑 `bash e2e/run_all.sh`（21 套件，回归期间未二次 build）：**18 绿 / 3 红**，三个红项与 HEAD 基线**逐字一致** —— `compaction_ledger` 10/1（「至少发生 1 次压缩 done=0」）、`e2e_node_capability` 7/2（工具白名单随机抽样，未勾项名两次运行不同）、`round_detail`（A1 `msgRows=0` / A2 A3 A4 `false` / A8 `task=false`）；`defer_render`、`e2e_canvas_topology` 如预期在绿侧 ⇒ 分片与删除**零回归**。
+
+**⑦ 明确没动**（要继续需单独批）：4 处同一身份的 `func nz(s string) string { return s }`（`agent/guard`、`agent/impl`、`client/impl`、`tool/impl`，13 个调用点、零测试引用；`web/handler/util.go:52` 的 `nz(s *string)` 是**真**逻辑，保留）；两个仍在册的超长前端片（`split/app.js/10-timeline-node-tree.js` 1,107 / `split/agentloop.js/02-canvas-modal.js` 986）—— 拆它们等于改行为，超出「只清死码 + 合并重复」档位。**（后一条已于同日的 J⑤ 修复后被围栏逼开：该片因新增 21 行到 1,007 行而红，按声明边界切成 `02-canvas-modal.js` 743 行 + `03-canvas-modal-interaction.js` 264 行，`cmp` 证明两片拼接逐字节等于原片 ⇒ 零行为改动；原 03/04/05 相应改号为 04/05/06。教训：分片名会承载锚点位置，`tmp/mutate_j235.py` 的 M4 锚点随之下移到新片。）**拆分与验证用的脚本（`split_go.py` / `go_decls.py` / `apply_split.py` / `prune_imports.py`）留在 gitignore 的 `tmp/`，是这批的可复用资产。
+
+**⑧ 拆分审计的次生收获：一条守卫悄悄失明**
+
+拆完顺手清查「按目录 glob 前端文件」的工具，命中一处：R-6 守卫 `e2e/check_dup_functions.js` 缺省扫 `static/*.js`（非递归），分片之后它只看得到 `trace.js` —— 13,436 行 app.js 的同名覆盖检查**整条空跑**，而且跨分片同名（拼接后才成立的新失效面）本来就没有任何工具在管。改为按 `webstatic.Read` 同口径拼接每个交付单元再扫，报行号时回指到具体分片。
+
+修的过程中又挖出一个**比分片更早**的缺陷（2026-09-14 起就在）：它的 `strip()` 用五条正则**顺序**抹掉注释与字符串，规则之间互相造洞 —— 于是对 app.js 里 **95/480 个顶层 `function` 声明完全不可见**，样本正是最贵的那批：`openWorkerModal`、`saveWorker`、`renderSessions`、`newSession`、`renderChatHeader`、`setBusy`。一条静默失明的守卫比没有守卫更糟：所有人都以为 R-6 被守着。现改为**单遍状态机**（字符串 / 行注释 / 块注释 / 正则字面量各有归属，正则起点用「前一非空白记号 + `return` 类关键字」判定，除号不误判；行内未闭合就退回按除号处理），真实语料 **0/648 被吞**。
+
+牙齿改成常驻断言，而不是靠人肉复查：`--selftest` 9 项，其中两项是关键 ——
+- **合成夹具证不了这个缺陷**：把 `strip` 换回 HEAD 那版顺序正则跑同一套单行夹具，8 项**全绿**（`'https://…'` 里的 `//` 早被 `[^:\\]` 挡掉了，我最初假设的机制是错的）。所以加了**语料级不变量**：「真实交付单元里被抹成空白的 `function` 声明数 == 0」，旧实现立刻红（可见 553 · 被吞 95），新实现绿（648 · 0）。
+- 「交付单元数 > 0」—— 防止扫描器自己退化成空跑。
+
+两步（`--selftest` + 真扫）都接进 `e2e/run_harness_selfcheck.sh` 步骤 0，红则整套件红；接线本身也验过：临时用 HEAD 版守卫替换 → 套件表里出现 `harness_selfcheck FAIL`，还原后 `sha1sum` 与备份一致、套件回绿（PASS=10/0）。本轮只动 `e2e/` 脚本，`static/` 与 Go 零改动 ⇒ 不需重编二进制，其余 20 套件不经此路径。
 
 ## 可靠度分层：哪些路径是「实测过」的
 
