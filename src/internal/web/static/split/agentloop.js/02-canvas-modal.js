@@ -16,9 +16,15 @@
     // 松手时拿这份几何补算一次，省掉「每次 mousemove × 每个节点」的 DOM 查找。
     var _cvGeo = [];
 
-    // 调色板图标（PowerDesigner 风格：形状即语义）。
+    // 调色板图标（PowerDesigner 风格：形状即语义）。两列分组排布，每格带 2 字标签。
+    // 标签是调色板专用的精简叫法；节点卡片徽章仍用 alNodeLabel 全名。
+    var PAL_SHORT = { summarize: '摘要', repl: '代码', e2e: '测试' };
+    function palShort(type) { return PAL_SHORT[type] || alNodeLabel(type); }
     function palItem(type, svg) {
-      return '<div class="rf-cv-pal-item rf-' + type + '" draggable="true" data-nodetype="' + type + '" title="' + alNodeLabel(type) + '（拖到画布建节点）">' + svg + '</div>';
+      return '<div class="rf-cv-pal-item rf-' + type + '" draggable="true" data-nodetype="' + type + '" title="' + alNodeLabel(type) + '（拖到画布建节点）">' + svg + '<span class="rf-pal-txt">' + palShort(type) + '</span></div>';
+    }
+    function palGroup(title) {
+      return '<div class="rf-cv-pal-group">' + title + '</div>';
     }
     var icoCapsule = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 12h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
     var icoEllipse = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="10" ry="7" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
@@ -36,8 +42,6 @@
     var icoCompress = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h5M4 6V11M20 6h-5M20 6V11M12 2v4M9.5 4.5 12 2l2.5 2.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 16h12M8 20h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
     // 代码执行：终端提示符 + 光标块（CodeAct 常驻内核）。
     var icoTerminal = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 10l3 2.4L7 15M12.5 15.5h4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-    // 上下文压缩：整段对话经漏斗收窄（压的是历史，不是那份产出）。
-    var icoFunnel = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18l-7 8.4V21l-4-2.4v-6.2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
 
     // 规划节点 mode 的中文说明（与后端 nodes/plan.go planWorkConfig.Mode 取值一致）。
     function alPlanModeLabel(mode) {
@@ -48,12 +52,14 @@
       return '自动(先规划后取步)';
     }
 
-    // 上下文压缩节点 mode 的中文说明（与后端 nodes/compact.go compactWorkConfig.Mode 取值一致）。
+    // 压缩模式的中文说明，读在节点图标的悬停标题上（AL_COMPACT_TYPES 那 7 类都有）。
+    // 与后端 nodes/compress_config.go compressModeKey 取值一致。
     function alCompactModeLabel(mode) {
       var m = (mode || '').trim();
       if (m === 'force') return '强制压一次';
       if (m === 'detect') return '只检测不动手';
-      return '自动（到点才压）';
+      if (m === 'off') return '未接线';
+      return '自动（超阈值才压）';
     }
 
     // 意图分流节点的候选标签（= branch_cond_json.rules 里 type=="intent" 的 is 值，去重）。
@@ -118,10 +124,15 @@
       + '<div class="rf-cv-readonly" data-cv="readonly">⚠ 运行中：只读，结构不可编辑（可平移 / 缩放 / 查看）</div>'
       + '<div class="rf-cv-body" data-cv="pane-canvas">'
       + '  <div class="rf-cv-palette">'
-      + palItem('start', icoCapsule) + palItem('model', icoRRect) + palItem('tools', icoRect)
-      + palItem('plan', icoChecklist) + palItem('summarize', icoCompress) + palItem('compact', icoFunnel) + palItem('repl', icoTerminal)
-      + palItem('judge', icoHex) + palItem('branch', icoDiamond) + palItem('intent', icoRouter) + palItem('validate', icoParallelogram)
-      + palItem('e2e', icoBrowser) + palItem('end', icoEllipse)
+      + palGroup('流程')
+      + palItem('start', icoCapsule) + palItem('end', icoEllipse)
+      + palGroup('执行')
+      + palItem('model', icoRRect) + palItem('tools', icoRect) + palItem('repl', icoTerminal)
+      + palGroup('规划')
+      + palItem('plan', icoChecklist) + palItem('summarize', icoCompress)
+      + palGroup('判定')
+      + palItem('judge', icoHex) + palItem('branch', icoDiamond) + palItem('intent', icoRouter)
+      + palItem('validate', icoParallelogram) + palItem('e2e', icoBrowser)
       + '  </div>'
       + '  <div class="rf-cv-viewport" data-cv="viewport">'
       + '    <div class="rf-cv-world" data-cv="world">'
@@ -354,19 +365,26 @@
           var sc = alSafeObj(n.workConfig);
           extra = '<div class="rf-cbranch rf-csummarize">' + (sc.mode === 'rolling' ? '滚动摘要' : '单次压缩') +
             ' · ≤' + (sc.maxChars > 0 ? sc.maxChars : 800) + ' 字</div>';
-        } else if (n.type === 'compact') {
-          var cc = alSafeObj(n.workConfig);
-          var cOver = AL_COMPACT_FIELDS.filter(function (f) { return cc[f.key] !== undefined && cc[f.key] !== null && cc[f.key] !== ''; }).length;
-          extra = '<div class="rf-cbranch rf-ccompact">' + esc(alCompactModeLabel(cc.mode)) +
-            ' · ' + (cOver ? '覆写 ' + cOver + ' 项参数' : '参数全继承全局') + '</div>';
         } else if (n.type === 'repl') {
           var rc = alSafeObj(n.workConfig);
           extra = '<div class="rf-cbranch rf-crepl">' + esc(rc.kernel === 'python' ? 'Python 内核' : 'Node 内核') +
             ' · 超时 ' + (rc.timeoutMs > 0 ? Math.round(rc.timeoutMs / 1000) : 30) + 's</div>';
         }
         // n8n 风格卡片：左侧彩色图标徽标 + 右侧标签/说明，去掉原 PowerDesigner 形状 SVG。
+        // 图标同时是「配置」入口（单击，见 03 的 click 分派）：卡片左下角那枚压缩芯片删掉后，
+        // 入口按 AL_COMPACT_TYPES 那 7 类调模型的节点挂——配置页里只有这 7 类渲染压缩段，
+        // 用 AL_CONFIG_TAB_TYPES（含 repl）当判据就是给没压缩段的节点挂假入口。
+        var icoCls = 'rf-cicon rf-b-' + esc(n.type);
+        var icoTitle = alNodeLabel(n.type);
+        if (AL_COMPACT_TYPES.indexOf(n.type) >= 0) {
+          icoCls += ' rf-cicon-cfg';
+          var cc = alSafeObj(n.workConfig);
+          var cOver = AL_COMPACT_FIELDS.filter(function (f) { return cc[f.key] !== undefined && cc[f.key] !== null && cc[f.key] !== ''; }).length;
+          icoTitle = '上下文压缩：' + alCompactModeLabel(cc.compressMode) +
+            ' · ' + (cOver ? '覆写 ' + cOver + ' 项参数' : '参数全继承全局') + '（单击图标配置本节点）';
+        }
         el.innerHTML = '<div class="rf-cbody">'
-          + '<div class="rf-cicon rf-b-' + esc(n.type) + '" title="' + esc(alNodeLabel(n.type)) + '">' + alNodeIcon(n.type) + '</div>'
+          + '<div class="' + icoCls + '" title="' + esc(icoTitle) + '">' + alNodeIcon(n.type) + '</div>'
           + '<div class="rf-ctext">'
           + '<div class="rf-ctitle"><span class="rf-badge rf-b-' + esc(n.type) + '">' + alNodeLabel(n.type) + '</span></div>'
           + '<div class="rf-cdesc">' + esc(n.taskDesc || '') + '</div>'
@@ -422,7 +440,6 @@
         case 'validate': return icoParallelogram;
         case 'plan': return icoChecklist;
         case 'summarize': return icoCompress;
-        case 'compact': return icoFunnel;
         case 'repl': return icoTerminal;
         case 'e2e': return icoBrowser;
         default: return icoRRect;

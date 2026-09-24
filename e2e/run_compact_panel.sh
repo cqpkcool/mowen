@@ -1,12 +1,23 @@
 #!/usr/bin/env bash
-# 一键验证：上下文压缩节点的画布面板（拖拽建节点 → 十项参数渲染 → 覆写落库 → 回显 → 撤销覆写）。
+# 一键验证：调 LLM 节点上的「上下文压缩」入口（单击卡片左侧节点图标 → 直达配置 Tab 的压缩段
+# → 六项参数渲染 → 覆写落库 → 回显 → 撤销覆写 → 整类覆盖）。
+#
+# 入口形状经过两改，本套件按第二改（2026-09-24 改判）重钉：
+#   ① 撤掉独立压缩节点，压缩并入「调 LLM 的节点」；
+#   ② 入口从「卡片左下角 .rf-ccompact 芯片 + 双击」换成「节点图标 .rf-cicon-cfg + 单击」，
+#      覆盖面从 model 一类扩到 7 类调 LLM 的节点。
 #
 # 守护的硬指标（详见 verify_compact_panel.js 头部注释）：
-#   1) 调色板恰好一个 compact 项，且能真拖到画布上建出节点
-#   2) 「配置」Tab 把 10 个 ai.context.* 压缩参数逐项渲染成带量程的输入框，
-#      占位符写的「留空 = 全局 X」必须等于后端真实默认值
-#   3) 一个都不填 → 落库只剩 mode；填两项 → 恰好多出那两项（留空绝不发 0，发 0 等于关掉护栏）
-#   4) 重开编辑器能回显已存覆写；清空一个框 = 撤销该覆写而不是写 0
+#   1) 真 DOM 里 .rf-ccompact 计数为 0（复活 = 两个入口而分派只认图标）；每张卡片恰一颗图标、
+#      入口类只挂一处，且悬停标题带压缩读数与「单击图标配置本节点」
+#   2) 入口收得到事件（.rf-cbody 整块 pointer-events:none，靠 .rf-cnode .rf-cicon 开回来）；
+#      真单击直达「配置」Tab
+#   3) 六项参数逐项渲染，量程/步长/占位符「留空 = 全局 X」等于后端真实默认值
+#   4) 一个都不填 → 落库一个压缩键都没有；填两项 → 恰好多出那两项（留空绝不发 0，发 0 等于关掉护栏）；
+#      模式改回 auto → compressMode 键也要消失
+#   5) 单击图标能回显已存覆写；清空一个框 = 撤销该覆写而不是写 0
+#   6) 整类覆盖：judge（名单内新宿主）有入口、repl（有配置页无压缩段）没入口，
+#      再对全画布卡片做「有入口 ⟺ 类型在 7 类名单里」双向核对
 #
 # 用法：bash e2e/run_compact_panel.sh
 # 环境变量：
@@ -35,7 +46,7 @@ e2e_start_fake "$E2E_HERE/fake_llm.js" "$E2E_FPORT" "$E2E_RUNDIR/fake_llm_compac
 # ── 2. 被测服务
 e2e_start_server "$DATA_DIR" "$E2E_PORT" "$E2E_RUNDIR/server_compact_panel.log" || exit 2
 
-# ── 3. 建 worker（默认画布自带 start/model/end，够校验通过；压缩节点由拖拽现建）
+# ── 3. 建 worker（默认画布自带 start/model/end，够校验通过；被反复改写的那个 model 节点由拖拽现建）
 WID="$(e2e_create_worker "$E2E_PORT" "$E2E_FPORT" "e2e-compact")" || exit 2
 
 # ── 4. 跑 Playwright 验证
