@@ -142,6 +142,8 @@ func (wc WorkerConfig) Apply(n *LoopNode) {
 	// 反思配置默认继承 worker 的干活配置（角色/提示词/模型），节点可覆写。
 	// 调用方未显式给 Reflect* 时，自动从同组干活配置派生（单一事实来源），
 	// 杜绝「某条调用路径漏填 → 反思模型为空 → 判定节点回落全局默认模型」的回归。
+	// 注：ReflectModelJSON 自 2026-09 起仅作展示快照——运行时判定不据它覆盖模型
+	// （见 nodes/override.go NodeReflectOverride），派生口径保留是为了面板不回显空值。
 	if n.ReflectRole == "" {
 		n.ReflectRole = firstNonEmpty(wc.ReflectRole, wc.Role)
 	}

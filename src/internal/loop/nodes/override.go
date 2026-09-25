@@ -16,14 +16,6 @@ type nodeConfigurable interface {
 	ApplyNodeOverride(o *agentsvc.NodeModelOverride)
 }
 
-// modelsEqual 判断两个模型配置的「核心身份」是否一致（provider + model + baseUrl）。
-// 用于区分「用户显式给该节点设了不同模型」vs「创建时自动拷贝自 worker（应跟随 worker 最新配置）」。
-func modelsEqual(a, b cfg.ModelConfig) bool {
-	return strings.EqualFold(a.Provider, b.Provider) &&
-		strings.EqualFold(a.Model, b.Model) &&
-		strings.EqualFold(a.BaseURL, b.BaseURL)
-}
-
 // NodeModelOverride 由 model / tools 节点的配置构造逐节点覆盖。
 // 节点字段为空时对应项留空（ApplyNodeOverride 里回落到 worker 基线）。
 //
@@ -31,7 +23,7 @@ func modelsEqual(a, b cfg.ModelConfig) bool {
 // 运行时始终使用 worker 当前的生效模型配置（workerModelCfg），不做节点级覆盖。
 // 理由：用户改 worker 模型后期望所有「干活节点」立即生效；而 WorkModelJSON 是固化快照，
 // 无法区分「自动拷贝已陈旧」vs「用户有意设了不同模型」，若按旧值覆盖反而导致新配置永不生效。
-// 若需要节点级模型差异（如 judge 用便宜模型），应使用 NodeReflectOverride + ReflectModelJSON 独立字段。
+// judge / validate 的 NodeReflectOverride 同此口径：判定也只覆盖提示词，不覆盖模型。
 func NodeModelOverride(n *loopdao.LoopNode, _ cfg.ModelConfig) *agentsvc.NodeModelOverride {
 	o := &agentsvc.NodeModelOverride{}
 	if n == nil {
@@ -57,41 +49,32 @@ func NodeModelOverride(n *loopdao.LoopNode, _ cfg.ModelConfig) *agentsvc.NodeMod
 }
 
 // NodeReflectOverride 由 judge / validate 节点的判定配置构造逐节点覆盖。
-// 仅覆盖系统提示词与模型；模式沿用 worker 默认。
+// 只覆盖系统提示词（审查角色）；模型与模式一律沿用 worker 现行配置。
 //
-// 配置源由 enableReflect 决定：
-//   - true（启用独立反思）：用反思配置 reflectPrompt / reflectModel——可换审查角色与审查模型；
-//   - false：沿用该节点自己的干活配置 workSystemPrompt / workModel。
+// 模型不覆盖的理由与 NodeModelOverride 同源，且这一路曾因覆盖而酿成真实失效：
+// ReflectModelJSON / WorkModelJSON 都是播种那一刻从 worker 拷来的固化快照（见 templates.go Apply
+// 的反思派生），之后改 worker 模型对它们永不生效，而反思模型的独立配置入口早已从面板移除。
+// 于是「用户改了 worker 模型」时，干活的 model 节点跟随新模型、判定节点却仍用 modelsEqual 判出的
+// 陈旧快照去覆盖会话模型（loop_session.go 会据此重建 client）——不是打到旧模型，
+// 就是旧 provider 吊销后直接鉴权失败。这与面板「判定统一使用 worker 模型」的文案直接矛盾。
+// eval 会话构造时本就带 ctx.Req.Model（worker 现行配置），不覆盖即为正确值。
 //
-// 两种取值在默认形态下等价（模板 seeds 与新建节点都会把干活配置与反思配置一并复制自 worker），
-// 因此本语义不会改变既有判定行为；只有用户显式配了不同的反思配置并打开开关时才会分叉。
-// 默认模板 seeds 出的 judge / validate 节点一律置 enableReflect=true（见 loop/dao/templates.go）。
-func NodeReflectOverride(n *loopdao.LoopNode, workerModelCfg cfg.ModelConfig) *agentsvc.NodeModelOverride {
+// 审查提示词保留覆盖（enableReflect=true 用 ReflectPrompt）：它是判定角色的语义，
+// 播种后不随 worker 漂移是可接受的，与「模型跟不跟随」是两回事。
+func NodeReflectOverride(n *loopdao.LoopNode) *agentsvc.NodeModelOverride {
 	o := &agentsvc.NodeModelOverride{}
 	if n == nil {
 		return o
 	}
-	if !n.EnableReflect {
-		// 未启用独立反思：判定就沿用干活配置。
-		if n.WorkSystemPrompt != "" {
-			o.SystemPrompt = n.WorkSystemPrompt
-		}
-		if n.WorkModelJSON != "" {
-			nodeModel := cfg.DefaultModelConfig().Merge(n.WorkModel())
-			if !modelsEqual(nodeModel, workerModelCfg) {
-				o.Model = nodeModel
-			}
+	if n.EnableReflect {
+		if n.ReflectPrompt != "" {
+			o.SystemPrompt = n.ReflectPrompt
 		}
 		return o
 	}
-	if n.ReflectPrompt != "" {
-		o.SystemPrompt = n.ReflectPrompt
-	}
-	if n.ReflectModelJSON != "" {
-		nodeModel := cfg.DefaultModelConfig().Merge(n.ReflectModel())
-		if !modelsEqual(nodeModel, workerModelCfg) {
-			o.Model = nodeModel
-		}
+	// 未启用独立反思：判定沿用本节点的干活提示词。
+	if n.WorkSystemPrompt != "" {
+		o.SystemPrompt = n.WorkSystemPrompt
 	}
 	return o
 }

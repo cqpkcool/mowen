@@ -69,13 +69,17 @@ func (r *AgentRequest) WorkerID() string {
 // 字段为空表示「不覆盖」——回落到 worker 基线（而非上一个节点的覆盖），保证每个节点配置相互独立：
 // 例如某 model 节点改了系统提示词与模型，下一个 tools 节点若字段为空则回落 worker 默认，不会继承上一个节点的改写。
 //
-// 对应到节点字段：
-//   - model / tools 节点：SystemPrompt←workSystemPrompt，Model←workModelJSON（合并后），Mode←workMode，Config←workConfigJSON。
-//   - judge / validate 节点：SystemPrompt←reflectPrompt，Model←reflectModelJSON（合并后）。
+// 对应到节点字段（见 nodes/override.go）：
+//   - model / tools / e2e / intent / plan / summarize 节点：SystemPrompt←workSystemPrompt，Mode←workMode，Config←workConfigJSON。
+//   - judge / validate 节点：SystemPrompt←reflectPrompt（enableReflect=true 时）或 workSystemPrompt。
+//
+// Model 字段刻意不再由任何节点执行器填充：节点的 workModelJSON / reflectModelJSON 是播种时的固化快照，
+// 按旧值覆盖会让「用户改 worker 模型」在该节点永不生效（陈旧 provider 甚至直接鉴权失败）。
+// 字段本身保留：ApplyNodeOverride 依它是否为空决定重建 client 或回落 worker 基线。
 type NodeModelOverride struct {
 	// SystemPrompt 覆盖系统提示词。
 	SystemPrompt string
-	// Model 覆盖后的完整模型配置（已由节点 workModel/reflectModel 合并 worker 默认得到）。空表示回落 worker 模型。
+	// Model 覆盖后的完整模型配置。空表示回落 worker 模型。内置节点执行器恒不填此字段（见上方说明）。
 	Model config.ModelConfig
 	// Mode 覆盖工作模式（assistant/ask/plan）。空表示回落 worker 模式。
 	Mode string

@@ -36,9 +36,9 @@ func (e *JudgeExecutor) runEval(ctx *NodeContext, phase string) (string, string,
 	}
 	defer evalLS.Close()
 
-	// 注入本判定节点的配置覆盖（reflectPrompt/reflectModel），使判定阶段使用独立的提示词与模型。
+	// 注入本判定节点的审查提示词覆盖；模型沿用会话自带的 worker 现行配置（见 NodeReflectOverride）。
 	if nc, ok := evalLS.(nodeConfigurable); ok {
-		nc.ApplyNodeOverride(NodeReflectOverride(ctx.Node, ctx.Req.Model))
+		nc.ApplyNodeOverride(NodeReflectOverride(ctx.Node))
 	}
 
 	// eval 也是一次模型调用。

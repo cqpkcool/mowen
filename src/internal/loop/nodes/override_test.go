@@ -79,11 +79,12 @@ func TestNodeModelOverride_NeverOverridesModel(t *testing.T) {
 	}
 }
 
-// TestNodeReflectOverride 验证 judge/validate 节点的判定配置正确映射为覆盖（且不设置模式）。
-// 配置源由 enableReflect 决定：true 用反思配置，false 用干活配置。
-// 注意：NodeReflectOverride 的模型覆盖逻辑保留原行为（reflect 模型是独立意图字段）。
+// TestNodeReflectOverride 验证 judge/validate 节点的判定配置正确映射为覆盖（只覆盖提示词）。
+// 提示词源由 enableReflect 决定：true 用反思配置，false 用干活配置。
+// 【核心断言】模型永不覆盖——ReflectModelJSON / WorkModelJSON 都是播种快照，
+// 覆盖它们会让「改 worker 模型」在判定节点上永不生效（陈旧 provider 还会直接鉴权失败）。
 func TestNodeReflectOverride(t *testing.T) {
-	// 启用独立反思：取 reflectPrompt / reflectModel。
+	// 启用独立反思：只取 reflectPrompt，reflectModel 不下覆盖。
 	n := &loopdao.LoopNode{
 		EnableReflect:    true,
 		ReflectPrompt:    "JUDGE-SYS",
@@ -91,18 +92,18 @@ func TestNodeReflectOverride(t *testing.T) {
 		WorkSystemPrompt: "WORK-SYS",
 		WorkModelJSON:    `{"model":"work-m"}`,
 	}
-	o := NodeReflectOverride(n, emptyWorkerModel())
+	o := NodeReflectOverride(n)
 	if o.SystemPrompt != "JUDGE-SYS" {
 		t.Fatalf("启用反思时 SystemPrompt 应为 JUDGE-SYS，实际 %q", o.SystemPrompt)
 	}
-	if o.Model.Model != "judge-m" {
-		t.Fatalf("启用反思时 Model 应为 judge-m，实际 %+v", o.Model)
+	if o.Model.Model != "" {
+		t.Fatalf("启用反思时也不应覆盖 Model，实际 %+v", o.Model)
 	}
 	if o.Mode != "" {
 		t.Fatalf("reflect 覆盖不应设置 Mode，实际 %q", o.Mode)
 	}
 
-	// 未启用独立反思：回落干活配置（即便传了反思配置也忽略）。
+	// 未启用独立反思：提示词回落干活配置；模型同样不覆盖。
 	n2 := &loopdao.LoopNode{
 		EnableReflect:    false,
 		ReflectPrompt:    "JUDGE-SYS",
@@ -110,34 +111,16 @@ func TestNodeReflectOverride(t *testing.T) {
 		WorkSystemPrompt: "WORK-SYS",
 		WorkModelJSON:    `{"model":"work-m"}`,
 	}
-	o2 := NodeReflectOverride(n2, emptyWorkerModel())
+	o2 := NodeReflectOverride(n2)
 	if o2.SystemPrompt != "WORK-SYS" {
 		t.Fatalf("未启用反思时 SystemPrompt 应为 WORK-SYS，实际 %q", o2.SystemPrompt)
 	}
-	if o2.Model.Model != "work-m" {
-		t.Fatalf("未启用反思时 Model 应为 work-m，实际 %+v", o2.Model)
+	if o2.Model.Model != "" {
+		t.Fatalf("未启用反思时也不应覆盖 Model，实际 %+v", o2.Model)
 	}
 
 	// 空节点 → 全空覆盖。
-	if ro := NodeReflectOverride(&loopdao.LoopNode{}, emptyWorkerModel()); ro.SystemPrompt != "" || ro.Model.Model != "" {
+	if ro := NodeReflectOverride(&loopdao.LoopNode{}); ro.SystemPrompt != "" || ro.Model.Model != "" {
 		t.Fatalf("空判定节点应产生全空覆盖，实际 %+v", ro)
-	}
-}
-
-// TestModelsEqual 验证模型身份比较逻辑（仍被 NodeReflectOverride 使用）。
-func TestModelsEqual(t *testing.T) {
-	a := config.ModelConfig{Provider: "openai", Model: "gpt-4", BaseURL: "http://x/v1"}
-	b := config.ModelConfig{Provider: "openai", Model: "gpt-4", BaseURL: "http://x/v1"}
-	if !modelsEqual(a, b) {
-		t.Fatal("相同模型应相等")
-	}
-	b.Model = "gpt-3.5"
-	if modelsEqual(a, b) {
-		t.Fatal("不同 model 应不相等")
-	}
-	b.Model = "gpt-4"
-	b.Provider = "anthropic"
-	if modelsEqual(a, b) {
-		t.Fatal("不同 provider 应不相等")
 	}
 }
