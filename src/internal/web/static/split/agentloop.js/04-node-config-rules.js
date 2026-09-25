@@ -45,7 +45,10 @@
   }
   function alSelectField(id, label, options, current, placeholder) {
     var html = '<div class="form-group"><label>' + esc(label) + '</label><select id="' + id + '" class="input">';
-    if (placeholder !== undefined) html += '<option value="">' + esc(placeholder || '（不指定）') + '</option>';
+    // 选项表里已经含 value '' 的那一项时不再加占位项：两个同值 option 让「不指定」在下拉里出现两次。
+    // 判据按整类给：占位项只在「选项表自己不提供空值」时才有存在意义。
+    var hasBlank = options.some(function (o) { return (typeof o === 'string' ? o : (o.value || '')) === ''; });
+    if (placeholder !== undefined && !hasBlank) html += '<option value="">' + esc(placeholder || '（不指定）') + '</option>';
     options.forEach(function (o) {
       var value = typeof o === 'string' ? o : (o.value || '');
       var text = typeof o === 'string' ? o : (o.label || value);
@@ -504,7 +507,7 @@
   // AL_CONFIG_TAB_TYPES 是这份名单的唯一出处：Tab 是否可见、点保存时是否读回 workConfig 都查它。
   // 两处各写一份 if 链时，漏掉的那个类型表现是「面板填得明明白白，保存下来什么也没有」——
   // 静默丢配置，且不会有任何报错（契约测试按此比对 alNodeConfigTab / alReadNodeConfig 的分支集）。
-  var AL_CONFIG_TAB_TYPES = ['plan', 'summarize', 'compact', 'repl', 'model'];
+  var AL_CONFIG_TAB_TYPES = ['plan', 'summarize', 'compact', 'repl', 'model', 'e2e'];
   var AL_PLAN_MODE_OPTIONS = [
     { value: '', label: '自动（队列空时规划，之后只取下一步）' },
     { value: 'generate', label: 'generate（每次进入都重新规划整份清单）' },
@@ -546,7 +549,7 @@
     });
     return h + '</div>';
   }
-  function alNodeConfigTab(t, cfg) {
+  function alNodeConfigTab(t, cfg, meta) {
     cfg = cfg || {};
     if (t === 'plan') {
       return '<div class="al-section-title">规划队列</div>' +
@@ -560,7 +563,7 @@
         alSelectField('alCfgSumMode', '摘要模式(mode)', [
           { value: 'once', label: 'once（只压缩上游这一份产出）' },
           { value: 'rolling', label: 'rolling（并入本轮既有摘要，越滚越精炼）' }
-        ], cfg.mode || 'once', 'once') +
+        ], cfg.mode || 'once') +
         alNumberField('alCfgMaxChars', '目标长度上限(maxChars)', cfg.maxChars > 0 ? cfg.maxChars : 800, 100, 100) +
         alTextareaField('alCfgFocus', '摘要口径(focus)', cfg.focus || '', 2) +
         '<div class="al-hint">上游产出不足 1200 字且非 rolling 时直接透传，不消耗一次模型调用。</div>';
@@ -581,7 +584,7 @@
         alSelectField('alCfgKernel', '内核(kernel)', [
           { value: 'node', label: 'Node.js（vm 沙箱，跨轮共享变量）' },
           { value: 'python', label: 'Python（需本机 python3 可用）' }
-        ], cfg.kernel || 'node', 'node') +
+        ], cfg.kernel || 'node') +
         alNumberField('alCfgTimeoutMs', '单次执行上限毫秒(timeoutMs)', cfg.timeoutMs > 0 ? cfg.timeoutMs : 30000, 1000, 1000) +
         '<div class="form-group"><label class="switch"><input type="checkbox" id="alCfgWhole" ' + (cfg.wholeOutputAsCode ? 'checked' : '') + '> 把上游整段输出当代码（不找 ``` 围栏）</label></div>' +
         alSelectField('alCfgLang', '整段代码的语言(language)', [
@@ -597,6 +600,17 @@
         '<div class="al-hint">填上角色名（如 提案者 / 批评者）后，本节点每次发言会登记进讨论轮次，并把「上一位是谁、现在轮到你」注入模型上下文——同一画布上多个 model 节点各填一个名字即构成多角色讨论（架构 6）。</div>' +
         '<div class="form-group"><label class="switch"><input type="checkbox" id="alCfgNoTools" ' + (cfg.tools && cfg.tools.enabled === false ? 'checked' : '') + '> 本节点禁用工具调用</label></div>' +
         '<div class="al-hint">CodeAct（架构 8）用：让模型只写代码、由 repl 节点执行，避免它退回逐个调用工具的老路。</div>';
+    }
+    // E2E 测试：三个真正被执行器消费的参数各配一格（留空 = 不发键 = 继承，与其余类型同一口径）。
+    // 曾有「强制收敛文案让用户去调 maxIterations、面板上却压根没有这个输入」的假旋钮，见 e2e.go SkipReason。
+    if (t === 'e2e') {
+      var ms = meta || {};
+      return '<div class="al-section-title">测试迭代与判定</div>' +
+        alNumberField('alCfgE2EMaxIter', '迭代轮数上限(maxIterations)', cfg.maxIterations > 0 ? cfg.maxIterations : '', 1, 1, '留空 = 继承运行期配置') +
+        alNumberField('alCfgE2ETimeoutMs', '单条 spec 执行上限毫秒(timeoutMs)', cfg.timeoutMs > 0 ? cfg.timeoutMs : '', 1000, 1000, '留空 = 继承默认 120000') +
+        alNumberField('alCfgE2EPassScore', '通过分数线(0-100)', ms.passScore > 0 ? ms.passScore : '', 0, 1, '0 = 完全听模型判定') +
+        '<div class="al-hint">达到迭代上限会强制收敛（记 skipped + pass=true，防测试自环空转）——测试反复不过时先看 issues 再考虑调大上限，而不是无脑加轮数。spec 上限过小会让复杂用例永远跑不完，并被当成基础设施问题跳过，比失败更危险。</div>' +
+        '<div class="al-hint">分数线与判定节点同一列（passScore）：模型虽判通过但分数不达标仍算不通过，驱动分支回环重生成。</div>';
     }
     return '';
   }
@@ -641,6 +655,13 @@
         tools.enabled = !noTools;
         o.tools = tools;
       }
+    } else if (t === 'e2e') {
+      // 留空 = 整个键不发：e2eMaxIterations 的优先级是「节点(>0) > 运行期配置 > 兜底常量」，
+      // 把「没填」写成 0 后端也当未配置回落，但发一个显式 0 会让面板分不清两种意图。
+      var eMax = parseInt(val(m, 'alCfgE2EMaxIter'), 10);
+      if (!isNaN(eMax) && eMax > 0) o.maxIterations = eMax; else delete o.maxIterations;
+      var eTo = parseInt(val(m, 'alCfgE2ETimeoutMs'), 10);
+      if (!isNaN(eTo) && eTo > 0) o.timeoutMs = eTo; else delete o.timeoutMs;
     }
     return o;
   }
@@ -683,11 +704,13 @@
       alNumberField('alPassScore', '通过分数线(0-100)', n.passScore || 0, 0, 1) +
       '<div class="al-hint">0 表示完全听模型判定；>0 时模型虽判通过但分数不达标仍判不通过，驱动分支回环重生成。</div>' +
       '<div class="form-group"><label class="switch"><input type="checkbox" id="alEnableReflect" ' + (n.enableReflect ? 'checked' : '') + '> 启用二次校验（基于 worker 模型复核）</label></div>' +
-      '<div class="al-hint">判定与模型 / 工具节点一样统一使用 worker 的模型与提示词，节点不再单独配置审查模型；原「反思角色 / 反思提示词 / 反思模型」独立配置已移除。</div>';
+      '<div class="al-hint">判定与模型 / 工具节点一样统一使用 worker 现行模型（原「反思模型」独立配置已移除）；勾选下面开关后，审查提示词取本节点的反思配置（创建时从 worker 拷贝的快照，之后不随 worker 漂移）。</div>';
 
     var branchTab = alBranchCondFields(branchCondObj, allNodes, type);
     // 节点专属 workConfig（切类型时由 updateTabs 重绘，见 #alNodeCfg）。
-    var configTab = '<div id="alNodeCfg">' + alNodeConfigTab(type, workCfgObj) + '</div>';
+    // meta 带 passScore：它不在 workConfig 里而是节点的独立列，e2e 的「配置」Tab 要回显它。
+    var nodeMeta = { passScore: n.passScore || 0 };
+    var configTab = '<div id="alNodeCfg">' + alNodeConfigTab(type, workCfgObj, nodeMeta) + '</div>';
 
     // 能力标签页：E2E 测试节点支持节点级工具 / 技能 / MCP 筛选。
     var capabilityTab =
@@ -742,7 +765,7 @@
       if (AL_CONFIG_TAB_TYPES.indexOf(t) >= 0) {
         show.config = true;
         var cfgEl = m.body.querySelector('#alNodeCfg');
-        if (cfgEl) cfgEl.innerHTML = alNodeConfigTab(t, t === type ? workCfgObj : {});
+        if (cfgEl) cfgEl.innerHTML = alNodeConfigTab(t, t === type ? workCfgObj : {}, nodeMeta);
       }
       if (t === 'e2e') {
         show.capability = true;
@@ -811,7 +834,9 @@
         payload.workMode = val(m, 'alWorkMode');
       }
       if (t === 'e2e') {
-        payload.workConfig = alReadWorkConfig(m);
+        // E2E 的 workConfig 有两个来源：「能力」Tab 的工具/技能/MCP 白名单与「配置」Tab 的三个旋钮，
+        // 必须以 alReadWorkConfig 为底再叠加读回——两条先后赋值会让前一个 Tab 填的东西静默消失。
+        payload.workConfig = alReadNodeConfig(m, t, alReadWorkConfig(m));
       } else if (AL_CONFIG_TAB_TYPES.indexOf(t) >= 0) {
         payload.workConfig = alReadNodeConfig(m, t, workCfgObj);
       }
@@ -819,6 +844,9 @@
         payload.passScore = parseInt(val(m, 'alPassScore'), 10) || 0;
         var enableReflectEl = m.body.querySelector('#alEnableReflect');
         payload.enableReflect = enableReflectEl ? enableReflectEl.checked : false;
+      } else if (t === 'e2e') {
+        // passScore 与判定节点同一列（applyPassScore 在 e2e 的两条判定路径上都会读它）。
+        payload.passScore = parseInt(val(m, 'alCfgE2EPassScore'), 10) || 0;
       } else if (t === 'branch' || t === 'intent') {
         payload.branchCond = JSON.stringify(alReadBranchCond(m));
       }

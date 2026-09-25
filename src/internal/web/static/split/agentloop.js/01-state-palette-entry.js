@@ -69,7 +69,7 @@
   // 怎么回灌上游数据、怎么产出数据、怎么组织请求调用下游 LLM。字段与 src/internal/loop/nodes 实现一一对应。
   var NODE_HELP = {
     start: {
-      func: 'StartExecutor.Execute(ctx)：循环入口占位节点，不调用任何模型。仅打印 MarkDone("") 即结束，把控制权交还给画布引擎去执行后续节点。',
+      func: 'StartExecutor.Execute(ctx)：循环入口占位节点，不调用任何模型。把「会话创建/复用、任务注入状态、配置加载（模型/模式/工具清单）、上下文初始化」四类准备信息写进本节点 request_json/output，供节点执行明细面板可视化；真正的任务注入与请求拼装由首个 model 节点完成。',
       code: 'src/internal/loop/nodes/start.go → StartExecutor.Execute',
       inject: '不读取任何上游数据（它是第一个被执行的节点，前面没有其它节点）。',
       produce: '不产出任何数据。仅把节点运行记录标记为 done，不写 lastOutput / lastToolCalls / lastJudge。',
@@ -122,7 +122,7 @@
       code: 'src/internal/loop/nodes/judge.go → JudgeExecutor.Execute / runEval；判定词构造 judgePrompt(last)',
       inject: '回灌上游数据：读取上一节点写到 lastOutput 的产出文本，作为被评审对象。',
       produce: '产出：解析模型返回的判定词得到 Judgment{pass,score,issues}，应用节点通过阈值 passScore（>0 时分数不达标强行判不通过），写入 lastJudge 与 NodeRun.JudgeJSON；并把 lastOutput 透传。',
-      request: '组织请求：新建 eval LoopSession（eval-{runId}-{nodeId}）向该会话 ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用。判定阶段统一使用 worker 的模型与提示词（节点不再单独配置审查模型）；worker 基线含反思提示词 / 模型时一并随 NodeReflectOverride 注入。'
+      request: '组织请求：新建 eval LoopSession（eval-{runId}-{nodeId}）向该会话 ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用。模型一律用 worker 现行配置（eval 会话本就带着它构建，节点不再按快照覆盖模型）；系统提示词经 NodeReflectOverride 注入本节点审查提示词（enableReflect 开启时取反思配置，否则取干活提示词）。'
     },
     branch: {
       func: 'BranchExecutor.Execute(ctx)：控制流路由节点，自身不执行计算。把上一节点输出原样透传，真正的选边逻辑由引擎 runGraph 依据 branchCondJSON 完成。',
@@ -143,14 +143,14 @@
       code: 'src/internal/loop/nodes/validate.go → ValidateExecutor.Execute；判定复用 judge.go → runEval',
       inject: '回灌上游数据：同 judge，读取上一节点的 lastOutput 作为被校验对象。',
       produce: '产出：同 judge，写入 lastJudge / NodeRun.JudgeJSON，并把 lastOutput 透传；其 pass 结果供 branch 的 judge/fail 规则路由。',
-      request: '组织请求：与 judge 完全一致——独立 eval 会话 + ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用，判定阶段统一使用 worker 模型，节点不再单独配置审查模型。'
+      request: '组织请求：与 judge 完全一致——独立 eval 会话 + ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用。模型一律用 worker 现行配置，节点不再单独配置审查模型；审查提示词取本节点反思/干活配置（见 judge）。'
     },
     e2e: {
-      func: 'E2EExecutor.Execute(ctx) → runEval(ctx)：在独立 eval 会话上跑单次浏览器自动化 E2E 评估，产出 pass/fail、score、issues。',
-      code: 'src/internal/loop/nodes/e2e.go → E2EExecutor.Execute / e2ePrompt',
-      inject: '回灌上游数据：读取上一节点写到 lastOutput 的产出文本（代码/页面/测试计划），作为被评估对象。',
-      produce: '产出：解析模型返回的判定词得到 Judgment{pass,score,issues}，应用 PassScore 阈值，写入 lastJudge 与 NodeRun.JudgeJSON；并把 lastOutput 透传供下游 branch 按 e2e 规则路由。',
-      request: '组织请求：新建 eval LoopSession（eval-{runId}-{nodeId}），注入本节点在「角色」Tab 覆写的系统提示词/工作模式，以及在「能力」Tab 勾选的工具 / 技能 / MCP 白名单，向该会话 ModelStep(e2ePrompt(lastOutput)) 发起一次评估 LLM 调用。能力配置默认仅暴露浏览器自动化、文件读写、终端命令等 E2E 必备工具。'
+      func: 'E2EExecutor.Execute(ctx)：两阶段、无节点内循环。spec 未落盘 → ask 阶段在主会话上发本节点唯一一次模型调用，把写 spec 的工具调用原样交给画布 [执行工具] 节点；spec 已在盘上 → run 阶段零模型调用，驱动 runner 真跑浏览器并按执行结果判定。另有三道零成本闸门：本轮无产物 / 浏览器运行时不可用 / 迭代达上限，均记 skipped 收尾。',
+      code: 'src/internal/loop/nodes/e2e.go → E2EExecutor.Execute / phaseAskSpec / phaseRunSpec / buildE2EJudgment；runner src/internal/loop/e2erun → RunSpec / ProbeEnv',
+      inject: '回灌上游数据：读取上一节点写到 lastOutput 的产出文本作为被测对象，本节点全程不回写 lastOutput（测试对象必须恒指上游原文）；上一轮失败归因经 ReflectState / PendingInject 拼进下一轮 ask 提示词（PrevSummary）。',
+      produce: '产出：Judgment{pass,skipped,issues} 过 applyPassScore 阈值后写 lastJudge 与 NodeRun.JudgeJSON，并把结论摘要 Inject 给修复回环里的 model；ask 阶段还把写 spec 的工具调用写 lastToolCalls 交给 [执行工具] 节点。',
+      request: '组织请求：ask 阶段走主会话 ctx.LS.ModelStep(e2ePrompt)（流式帧归位本节点），注入「角色」Tab 的系统提示词/工作模式与「能力」Tab 勾选的工具 / 技能 / MCP 白名单——模型一律用 worker 现行配置，节点不按快照覆盖；run 阶段不调模型。迭代上限 maxIterations、单条 spec 执行上限 timeoutMs 在「配置」Tab 填。'
     },
     end: {
       func: 'EndExecutor.Execute(ctx)：循环出口节点。把上一节点（通常是 model 或 tools）的输出作为最终答案并停止 loop。',

@@ -412,7 +412,7 @@
 <div id="toasts" class="toasts"></div>
 
 <script src="app.js?v=20260922v8"></script>
-<script src="agentloop.js?v=20260922v5"></script>
+<script src="agentloop.js?v=20260925v1"></script>
 <script src="trace.js?v=20260922v1"></script>
 </body>
 </html>
