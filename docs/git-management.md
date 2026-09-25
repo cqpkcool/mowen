@@ -15,7 +15,7 @@
 
 四条承重不变量：
 
-1. **高频读数零 spawn**：`branch.go` 直读 `.git/HEAD`、`refs/heads/`、`packed-refs`。Windows 起子进程几十毫秒起步，而这几个本来就是几十字节文本；没装 git 的机器分支照样显示。代价是不感知 rebase/冲突中间态——这里要的是「在哪个分支」，不是「git 状态机走到哪一步」。`branch.go` 里「不得出现 os/exec」有围栏钉着。
+1. **高频读数零 spawn**：`branch.go` 直读 `.git/HEAD`、`refs/heads/`、`packed-refs`。Windows 起子进程几十毫秒起步，而这几个本来就是几十字节文本；没装 git 的机器分支照样显示。代价是不感知 rebase/冲突中间态——这里要的是「在哪个分支」，不是「git 状态机走到哪一步」。`branch.go` 里「不得出现 os/exec」有围栏钉着。**linked worktree 要跟两跳**：`.git` 文件 → 各自 gitdir（HEAD 在这，同一仓库的不同 worktree 此刻就在不同分支上）→ `commondir` 一跳（`refs/heads` 与 `packed-refs` 的真身，git 2.39 实测 linked gitdir 里根本没有 refs/——不跟这跳清单恒空，弹层误报「零提交」、检出被「分支不存在」误拒、init 守卫放行已有提交的库）。
 2. **问不出来就不显示**：芯片少显示一次可以接受，显示一个猜出来的目录名/分支名不行（见 §3 三态）。
 3. **检出绝不 --force**：脏工作区让 git 自己拒绝，报错原文回给用户，而不是替他丢掉未提交改动。
 4. **本机没有 git 就不摆出 git 功能**：`git` 与 `repo` 是两个正交事实，前端据此把**整类** git 入口收起（§3b）。装了 git 但没建仓 ≠ 没有 git。
@@ -130,9 +130,9 @@
 
 ① 动作 = git init + 生成 `.gitignore` + 首次提交；② 忽略清单由 LLM 生成，先弹窗预览、可编辑、用户确认后才落盘——故拆 plan（只问模型、一个字节不写）/ apply（落盘用户改过的那份）；③ 已有 `.gitignore` 时**只追加、原文一字不动**；④ 量级闸门（3000 文件 / 200MB）：系统从不自动提议（入口永远是用户点说明芯片），plan 报真实量级，越线时弹层显式警告后仍由用户拍板。
 
-- `measureWorkspace`：遍历（跳过 `.git`），数文件、累计字节、采顶层清单（≤60 项）与扩展名分布（≤30 种）喂提示词；`initWalkCap=50000` 硬上界数的是**所有条目（目录也算）**——只数文件的旧口径在「巨量目录、零星文件」的树上永远不触发，继续走会把「打开弹窗等清单」变成「等一次全盘遍历」；触发后 `truncated` 如实报「下面的数字是下限」。
+- `measureWorkspace`：遍历（跳过 `.git`——**目录与 gitdir 指针文件两种形态都跳**：linked worktree/子模块的 `.git` 是几十字节的文件，旧判据带 `IsDir()` 挡不住它，指针会被数进量级、进顶层清单还喂进提示词），数文件、累计字节、采顶层清单（≤60 项）与扩展名分布（≤30 种）喂提示词；`initWalkCap=50000` 硬上界数的是**所有条目（目录也算）**——只数文件的旧口径在「巨量目录、零星文件」的树上永远不触发，继续走会把「打开弹窗等清单」变成「等一次全盘遍历」；触发后 `truncated` 如实报「下面的数字是下限」。
 - 提示词硬性规则：只输出文件内容、只忽略不该进版本库的东西、**绝不忽略源码/测试/文档/配置本体**、结合目录画像不堆无关模板、≤60 行。
-- `cleanGitignore` 按「块」摘取 markdown 围栏（前言/尾注/裸 ``` 一并丢弃，闭合栏缺失时内容照收），统一换行与尾空白；`mergeGitignore` 追加时跳过与原文逐行同义的条目。
+- `cleanGitignore` 按「块」摘取 markdown 围栏（前言/尾注/裸 ``` 一并丢弃，闭合栏缺失时内容照收），统一换行与尾空白；并摘掉「整行恰好是 `.gitignore` / `/.gitignore`」的**自废规则**——清单无视自己时 `add -A` 颗粒无收，首次提交必死 `nothing to commit`（git 2.39 实测），重入弹窗会永远补不上这一脚；`mergeGitignore` 追加时跳过与原文逐行同义的条目。
 - apply 里 init 成功但首次提交失败 → 分开报（「仓库已初始化，但首次提交失败」500），不把半成功说成全失败。
 
 模型来源与「评审员自动生成」同惯例：worker 的 modelConfig 优先、缺配回退默认；没配模型 409 `MODEL_NOT_CONFIGURED`，报错带 provider/model。
@@ -187,13 +187,14 @@
 | 被测 | 测试文件 |
 |------|----------|
 | `Branch`/`ListBranches`/`resolveGitDir`/零 spawn 围栏 | `filesnap/branch_test.go` |
+| linked worktree 读数：refs 走 `commondir` 一跳、HEAD 各读各的、检出预检不误拒、主仓库 HEAD 不受牵连 | `filesnap/worktree_test.go`（`TestListBranchesInLinkedWorktree`）|
 | 影子快照 numstat/CRLF/中文路径/二进制/无 git 降级 | `filesnap/filesnap_test.go` |
 | `TryCapture`/残骸锁/超时 | `filesnap/capture_lock_test.go` |
 | `workspaceInfo`/`workspaceDiff` 三态与在飞 | `handler/workspace_handler_test.go` |
 | 轮次捕获写 files_json | `handler/worker_handler_filesnap_test.go` |
 | `CheckoutBranch` 三形态（脏同名文件必报错/干净切换挂分支/缺分支不 spawn）| `filesnap/worktree_test.go` |
 | `validBranchName`、分支列表/检出/新建端点（含忙时闸门、409/400 分档、零提交上新建被拒且 HEAD 不动）| `handler/workspace_branch_handler_test.go` |
-| init plan 不落盘/有提交才拒/零提交放行，apply 建库+首提交/只追加/半成功重入 | `handler/workspace_init_handler_test.go` |
+| init plan 不落盘/有提交才拒/零提交放行，apply 建库+首提交/只追加/半成功重入/自无视清单洗到可提交 | `handler/workspace_init_handler_test.go` |
 | workdir-switch：相对路径/危险目录 400、忙 409 且不建目录、缺目录建出并落库、缓存失效 | `handler/workspace_dir_handler_test.go` |
 | `Patch`：只出这个文件、删除的文件仍显示内容、新增全是 +、逃逸与 `-` 开头路径拒收、无 tree 不可用、截断停在整行、中文路径不转义、不取工作树锁 | `filesnap/patch_test.go` |
 | `workspaceFileDiff`：收据的基准就是那一轮（之后的写入不混进来）、运行中现拍与芯片同源、收尾后只带 sessionId 必须拒、跨会话 messageId 拒、路径逃逸 400、无 git / tree 读不出各有说法 | `handler/workspace_file_diff_handler_test.go` |
@@ -206,13 +207,14 @@
 | 芯片前端契约（明细行开的是逐行改动而非整份预览、删除行可点、ref 带 mid、patch 只从后端来、行号只从 `@@` 头取、CRLF 行尾剥除、类名→样式接线）| `web/static_workspace_contract_test.go` |
 | 浏览器级：改动明细两处入口 + 刷新后仍点得开（快照哈希确实走了库）| `e2e/run_turn_chips.sh` + `e2e/verify_turn_chips.js`（C9d / C16b / C18b / C19c）|
 | 分支弹层静态契约（检出只用裸形态、零提交修复回路、提示词无裸 markdown）| `web/static_branch_pop_contract_test.go` |
+| 本文档自身的三方存活围栏（文档点名的用例名/路由/文件钉必须全活；数量级正对照防「空集真」；检测器配「必须失败」自检查，剥注释一步不许省）| `web/git_doc_parity_fence_test.go` |
 | 芯片前端契约 + 目录一支（打开/切换的跨语言键、闸门位置与数量、类名→样式接线）| `web/static_workspace_contract_test.go`、`web/static_branch_contract_test.go` |
 | 浏览器级：芯片→弹层→检出/新建→初始化两步流→目录一支（含原生目录选择弹窗） | `e2e/run_branch_pop.sh` + `e2e/verify_branch_pop.js` |
 | 回退入口的前端契约（↩ 的两条判据各管一件事、整类闸门的位置与数量、预览与执行的键名对账、POST 绝不回传清单、三类失败各自有一句人话、弹窗类名↔样式双向对账）| `web/static_revert_contract_test.go` |
 | 浏览器级：两轮真写盘 → 回退任务 A（写回 + 删除，逐字节比磁盘）→ 再回退任务 B（基准是 A 之后那份，且撤不到 A 建的文件）；以及**同一份库**重启后本机没有 git 时整类入口一枚不画、目录一支照旧点得开 | `e2e/run_task_revert.sh` + `e2e/verify_task_revert.js` / `e2e/verify_git_off_ui.js` |
 
 > 评审发现的缺口（`worktree.go` 无单测、两个 branch handler 与 init plan/apply 无测试、分支弹层无任何静态围栏）已在完善轮以单测 + 静态围栏 + 浏览器级 e2e 补齐（上表全部行）。
-> 承重性由四组变异验证背书：分支/初始化那一族 13 条（最后一条 M13 把 `validBranchName` 里「禁 HEAD 保留名」那行改成不匹配的字面量 ⇒ 前提自证用例变红）、目录那一支 20 条（含「把路由注册整行注释掉」——Go 侧源码判据出口统一过 goStripLineComments 才抓得住它）、逐行改动那一族 15 条（改回开预览、收据丢 messageId、删除行重新不可点、`patch` 自己攒行、不剥 CRLF、CSS 改类名、路由不注册、`Patch` 去拿工作树锁、去掉字节上界、`-p` 放到 git、在飞读数改用阻塞 Capture、跨会话不比对、tree 读不出时回空 diff、`snap_to` 不落库），以及 filesnap/handler 侧的既有闸门族，全部被对应用例抓住，无一漏网。
+> 承重性由四组变异验证背书：分支/初始化那一族 17 条（M13 把 `validBranchName` 里「禁 HEAD 保留名」那行改成不匹配的字面量 ⇒ 前提自证用例变红；M14 把「摘除自废规则」那行换成永不匹配的字面量 ⇒ 真 git 行为用例与清洗表驱动双双变红；M15 把 `commondir` 文件名改成不存在的 ⇒ linked worktree 清单退回恒空、行为用例变红；M16 把遍历跳 `.git` 的判据退回带 `IsDir()` ⇒ `.git` 指针文件重新混进画像、行为用例变红；M17 撤掉文档围栏的「剥整行注释」一步 ⇒ 注册被整行注释掉仍判活、自检用例变红）、目录那一支 20 条（含「把路由注册整行注释掉」——Go 侧源码判据出口统一过 goStripLineComments 才抓得住它）、逐行改动那一族 15 条（改回开预览、收据丢 messageId、删除行重新不可点、`patch` 自己攒行、不剥 CRLF、CSS 改类名、路由不注册、`Patch` 去拿工作树锁、去掉字节上界、`-p` 放到 git、在飞读数改用阻塞 Capture、跨会话不比对、tree 读不出时回空 diff、`snap_to` 不落库），以及 filesnap/handler 侧的既有闸门族，全部被对应用例抓住，无一漏网。
 >
 > 任务级回退与「没有 git 就整类不摆 git 功能」这一族由**两层**背书。静态围栏 17 条（↩ 少一个判据、闸门挪位或短路、`gitUiOn` 改写、请求键名分家、POST 回传清单、部分失败不 return、成功不重问、明细行挂上点击、弹窗类名单边缺失等）全部被抓。浏览器级 6 条跑在真产物上（`e2e/run_task_revert.sh` 两格：拆掉 ↩ 的 git 判据 / 拆掉 `fileDiffable` 的 git 判据 / 拆掉芯片族的整类闸门 ⇒ 第 2 格红；砍掉 `deleteOne` 那条腿或 `toWrite` 那条腿、把 `laterTouched` 钉成 false ⇒ 第 1 格的磁盘判据红），六条全被抓。
 > 这两层的分工不是重复：围栏证「接线写在正确的位置」，e2e 证「这条接线在真浏览器 + 真 git + 真磁盘上确实动起来」。e2e 第一次跑就撞出一处只有磁盘能暴露的假象——假模型按整段上下文数工具调用，第二轮一进来就看见上一轮留下的两次 `run_terminal_cmd`，于是一个字节都没写；表现是「任务 B 没有文件改动 ⇒ `canRevert=false` ⇒ ↩ 不画」，看着完全像产品缺陷。判据本身没错，错的是夹具把两轮当成了一轮（改成本轮计数后 23/23 + 10/10）。

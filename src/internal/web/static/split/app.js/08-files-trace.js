@@ -267,18 +267,21 @@
       return d;
     }
     list.forEach(function (t) {
-      var li = el('li', 'msg-item task-row');
-      li.setAttribute('data-task-id', t.id || '');
-      // 任务链层级缩进：子任务相对父任务右移，直观呈现「评审反馈 → 修订」的串链关系（需求 8.6.3）。
-      var depth = depthOfTask(t);
-      if (depth > 0) li.style.marginLeft = (depth * 18) + 'px';
       // 状态徽章
       var statusMap = { pending: '排队中', running: '执行中', done: '已完成', failed: '失败', cancelled: '已取消', stopped: '已停止', reviewing: '审核中', revising: '修订中' };
       var statusCls = { pending: 'queue', running: 'running', done: 'done', failed: 'failed', cancelled: 'cancelled', stopped: 'stopped', reviewing: 'reviewing', revising: 'revising' };
-      var top = el('div', 'mtop');
       // 若任务已被工作室接审，优先显示评审周期状态，避免员工任务「已完成」被误解为整个流程结束。
       var effectiveStatus = (t.reviewCycleStatus === 'reviewing' || t.reviewCycleStatus === 'revising') ? t.reviewCycleStatus : t.status;
       var scls = statusCls[effectiveStatus] || 'queue';
+      // 行上的状态类：左侧那条状态色竖条靠它上色（光看第二行的药丸扫不出哪条在跑）。
+      var li = el('li', 'msg-item task-row st-' + scls);
+      li.setAttribute('data-task-id', t.id || '');
+      // 任务链层级缩进：子任务相对父任务右移，直观呈现「评审反馈 → 修订」的串链关系（需求 8.6.3）。
+      var depth = depthOfTask(t);
+      if (depth > 0) {
+        li.style.marginLeft = (depth * 18) + 'px';
+        li.classList.add('is-child');
+      }
       var statusTag = el('span', 'mrole ' + scls, statusMap[effectiveStatus] || effectiveStatus);
       // 失败徽章可点击：展开/收起失败详情面板（数据由 session-tasks 接口的 errorMsg 字段携带）。
       if (t.status === 'failed') {
@@ -291,42 +294,53 @@
       }
       var text = t.userText || '';
       var preview = text.length > 50 ? text.slice(0, 50) + '\u2026' : text;
+      var top = el('div', 'mtop');
       top.appendChild(el('span', 'mpreview', preview || '\uff08\u7a7a\u6d88\u606f\uff09'));
-      // 操作按钮组（右侧）：逐轮明细 + 删除
+      // 操作按钮组（右侧）：节点执行明细 + 删除
       var btns = el('span', 'task-btns');
-      var traceBtn = el('button', 'pdel-btn trace-btn', '\uD83D\uDCCA'); // 📊 逐轮明细
-      traceBtn.title = '查看该任务的逐轮模型调用明细';
+      var traceBtn = el('button', 'pdel-btn trace-btn', ''); // 节点执行明细
+      traceBtn.innerHTML = TK_TRACE_SVG;
+      traceBtn.title = '查看该任务的节点执行明细';
       traceBtn.addEventListener('click', function (e) {
         e.stopPropagation();
         openTraceModal(t.id, preview);
       });
       btns.appendChild(traceBtn);
       // 产物按钮
-      var artBtn = el('button', 'pdel-btn artifacts-btn', '\uD83D\uDCC1'); // 📁 查看产出
+      var artBtn = el('button', 'pdel-btn artifacts-btn', ''); // 查看产出
+      artBtn.innerHTML = TK_ART_SVG;
       artBtn.title = '查看该任务的文件产出清单';
       artBtn.addEventListener('click', function (e) {
         e.stopPropagation();
         toggleTaskArtifacts(t.id, li, artBtn);
       });
       btns.appendChild(artBtn);
-      // 运行统计按钮
-      var statsBtn = el('button', 'pdel-btn stats-btn', '\uD83D\uDCC8'); // 📈 运行统计
-      statsBtn.title = '查看该任务的运行统计（耗时 / 模型调用 / 步数 / 步骤轨迹）';
-      statsBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        toggleTaskStats(t.id, li, statsBtn);
-      });
-      btns.appendChild(statsBtn);
       // 调试按钮：展示/复现该任务的提交参数与异常信息
-      var debugBtn = el('button', 'pdel-btn debug-btn', '\uD83D\uDC1B'); // 🐛
+      var debugBtn = el('button', 'pdel-btn debug-btn', '');
+      debugBtn.innerHTML = TK_DEBUG_SVG;
       debugBtn.title = '查看下游 LLM 请求详情（提交配置 / 工具 / 消息）';
       debugBtn.addEventListener('click', function (e) {
         e.stopPropagation();
         openTaskDebugModal(t);
       });
       btns.appendChild(debugBtn);
+      // 回退按钮（↩）：两个判据都不许省，各管一件事 ——
+      //   t.canRevert === true  这条链留下了开工基准（数据侧的历史事实）；
+      //   gitUiOn()             本机现在跑得动 git（机器侧的现在，整类隐藏的唯一判据）。
+      // 少前者会画出一个点开只回 404 的按钮，少后者会画出一个点开回 GIT_UNAVAILABLE 的按钮。
+      if (t.canRevert === true && gitUiOn()) {
+        var revBtn = el('button', 'pdel-btn revert-btn', '');
+        revBtn.innerHTML = TK_REVERT_SVG;
+        revBtn.title = '把这个任务（连同评审修订那一环）改过的文件恢复到它开工之前';
+        revBtn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          openTaskRevert(t);
+        });
+        btns.appendChild(revBtn);
+      }
       // 删除按钮
-      var delBtn = el('button', 'pdel-btn tdel-btn', '\u00D7'); // ×
+      var delBtn = el('button', 'pdel-btn tdel-btn', '');
+      delBtn.innerHTML = TK_DEL_SVG;
       delBtn.title = '删除该任务及其关联消息';
       delBtn.addEventListener('click', function (e) {
         e.stopPropagation();
@@ -387,7 +401,8 @@
   }
 
   /** 打开任务调试弹窗：展示「该任务最新一次提交给下游 LLM 的完整请求」——提交配置 / 提交工具 / 提交数据(消息)。
-   *  数据来源：/run-stats 聚合的 latestModelRequest（model 节点运行时捕获，已落库 agentloop_node_runs.request_json）。 */
+   *  数据来源：/round-traces?taskId= 的 nodeRuns（model 节点运行时捕获，已落库 agentloop_node_runs.request_json），
+   *  取其中 startedAt 最大、requestJson 里带 model 的那一条 —— 与「节点执行明细」同一份数据。 */
   function openTaskDebugModal(t) {
     if (!S.worker) { toast('请先选择 worker', 'warn'); return; }
     // 满屏窗体：与画布弹窗共用 rf-modal / rf-canvas-modal 规范（见 R-14）。
@@ -403,7 +418,7 @@
     // 工具栏：测试（重新清空并拉取）/ 复杂（原始 JSON 视图）/ 复制（输出格式 JSON 到剪贴板）
     var toolbar = el('div', 'n8n-debug-toolbar');
     var testBtn = el('button', 'n8n-debug-btn', '测试');
-    testBtn.title = '重新清空弹窗并拉取最新 run-stats（只读，不删除任务数据）';
+    testBtn.title = '重新清空弹窗并拉取最新节点执行记录（只读，不删除任务数据）';
     var complexBtn = el('button', 'n8n-debug-btn', '复杂');
     complexBtn.title = '切换「原始 JSON」完整视图（含 _nodeRunId / _startedAt 等元字段）';
     var copyBtn = el('button', 'n8n-debug-btn', '复制');
@@ -425,7 +440,8 @@
     overlay.appendChild(box);
     document.body.appendChild(overlay);
 
-    var url = API + '/' + encodeURIComponent(S.worker.id) + '/tasks/' + encodeURIComponent(t.id) + '/run-stats';
+    var url = API + '/' + encodeURIComponent(S.worker.id) + '/round-traces?sessionId=' +
+      encodeURIComponent(S.sessionId || '') + '&taskId=' + encodeURIComponent(t.id);
     var currentReq = null; // 最近一次 latestModelRequest，供 复杂/复制 复用
     var rawMode = false;   // 复杂视图开关
 
@@ -452,21 +468,39 @@
       }
     }
 
-    // 拉取并渲染最新 run-stats（测试按钮复用：清空弹窗 → 重新请求）
+    // 本任务链的 nodeRuns 里挑「最近一次真正提交给下游 LLM 的请求」：
+    // 只认本任务（taskId 精确匹配，链上评审/修订任务的请求不算）、model 节点、requestJson 带 model。
+    function pickLatestModelRequest(j) {
+      var runs = (j && j.nodeRuns) || [];
+      var best = null;
+      for (var i = 0; i < runs.length; i++) {
+        var nr = runs[i];
+        if (!nr || (nr.nodeType || nr.node_type) !== 'model') continue;
+        if ((nr.taskId || nr.task_id || '') !== t.id) continue;
+        var req = nr.requestJson || nr.request_json;
+        if (!req || !req.model) continue;
+        var at = Number(nr.startedAt || nr.started_at || 0);
+        if (!best || at >= best.at) best = { req: req, at: at, id: nr.id };
+      }
+      if (!best) return null;
+      best.req._nodeRunId = best.id;
+      best.req._startedAt = best.at;
+      return best.req;
+    }
+
+    // 拉取并渲染本任务最新一次下游请求（测试按钮复用：清空弹窗 → 重新请求）
     function loadDebug() {
       body.innerHTML = '';
       body.appendChild(el('div', 'n8n-debug-hint', '加载中…'));
       api('GET', url).then(function (j) {
         if (!overlay.isConnected) return; // 用户已关闭
-        if (!j) { currentReq = null; paint(); return; }
-        var req = j.latestModelRequest;
-        if (!req || !req.model) {
+        var req = pickLatestModelRequest(j);
+        if (!req) {
           currentReq = null;
-          var st = (j.summary && j.summary.status) || '';
           body.innerHTML = '';
           body.appendChild(el('div', 'n8n-debug-empty',
-            '该任务暂无下游 LLM 请求记录（状态：' + (st || '未知') + '）。\n' +
-            '可能尚未运行、未走到模型节点，或运行审计已清理。可改用「运行统计」查看步骤轨迹。'));
+            '该任务暂无下游 LLM 请求记录（状态：' + (t.status || '未知') + '）。\n' +
+            '可能尚未运行、未走到模型节点，或运行审计已清理。'));
           return;
         }
         currentReq = req;
@@ -479,7 +513,7 @@
       });
     }
 
-    // 测试：重新清空并拉取最新 run-stats（只读重拉，不删除任何任务数据）
+    // 测试：重新清空并拉取最新节点执行记录（只读重拉，不删除任何任务数据）
     testBtn.addEventListener('click', function () { loadDebug(); });
 
     // 复杂：切换原始 JSON 完整视图（含 _nodeRunId / _startedAt 等元字段）
@@ -724,7 +758,7 @@
   /**
    * 发送前：只删除本会话的「空壳任务」——非运行中 **且** 无任何产出（无 assistant 回复、无气泡）。
    *
-   * ⚠️ 历史缺陷：旧实现删除「所有非运行中任务」，而后端删除任务会级联删 messages + chat_events
+   * ⚠ 历史缺陷：旧实现删除「所有非运行中任务」，而后端删除任务会级联删 messages + chat_events
    * （task_store.go::DeleteByID），等于每发一条新消息就把上一轮的会话上下文与聊天气泡清空。
    * 现在只清「空壳」（排队未执行 / 启动即失败、什么都没留下的任务），有真实产出的任务一律保留。
    * hasOutput 由后端下发（GET /session-tasks 与 SSE 任务列表，TaskStore.TaskIDsWithOutput）；
@@ -774,7 +808,8 @@
         var list = el('ul', 'art-file-list');
         files.forEach(function (f) {
           var item = el('li', 'art-file-item');
-          var icon = el('span', 'art-file-icon', '📄'); // 📄
+          var icon = el('span', 'art-file-icon', '');
+          icon.innerHTML = SVG_FILE;
           var name = el('span', 'art-file-name', f);
           item.appendChild(icon);
           item.appendChild(name);
@@ -795,130 +830,3 @@
         if (panel.isConnected) panel.innerHTML = '<span class="art-err">\u52A0\u8F7D\u5931\u8D25</span>';
       });
   }
-
-  // 任务运行统计：点击任务行「📈」按钮，展开/收起该次运行的摘要与步骤轨迹。
-  // 数据由后端 /api/ai/workers/:wid/tasks/:tid/run-stats 聚合（agentloop_runs + agentloop_node_runs + chat_events）。
-  function toggleTaskStats(taskId, rowEl, btnEl) {
-    if (!S.worker) { toast('\u8BF7\u5148\u9009\u62E9 worker', 'warn'); return; }
-    var modal = $('#taskStatsModal');
-    var body = $('#taskStatsBody');
-    if (!modal || !body) { toast('\u7EDF\u8BA1\u5F39\u7A97\u672A\u5C31\u7EEA', 'err'); return; }
-    var taskLabel = (rowEl && rowEl.querySelector('.mpreview')) ? rowEl.querySelector('.mpreview').textContent : '';
-    $('#taskStatsTitle').textContent = '\u4EFB\u52A1\u8FD0\u884C\u7EDF\u8BA1' + (taskLabel ? ' · ' + taskLabel.slice(0, 24) : '');
-    body.innerHTML = '<span class="ts-loading">\u52A0\u8F7D\u4E2D\u2026</span>';
-    modal.hidden = false; // 打开弹窗（close 由全局 data-close / Esc 处理）
-    var url = API + '/' + encodeURIComponent(S.worker.id) + '/tasks/' + encodeURIComponent(taskId) + '/run-stats';
-    api('GET', url).then(function (j) {
-      if (modal.hidden) return; // 用户已关闭弹窗
-      if (!j) { body.innerHTML = '<span class="ts-err">\u65E0\u6570\u636E</span>'; return; }
-      renderTaskStats(body, j);
-    }).catch(function (e) {
-      if (!modal.hidden) body.innerHTML = '<span class="ts-err">\u52A0\u8F7D\u5931\u8D25\uFF1A' + esc(String(e && e.message || e)) + '</span>';
-    });
-  }
-
-  // 渲染运行统计面板：上方摘要网格，下方步骤轨迹表格。
-  function renderTaskStats(panel, j) {
-    panel.innerHTML = '';
-    var sum = j.summary || {};
-    // 摘要网格
-    var grid = el('div', 'ts-grid');
-    function kv(k, v, cls) {
-      var cell = el('div', 'ts-cell' + (cls ? ' ' + cls : ''));
-      cell.appendChild(el('span', 'ts-k', k));
-      cell.appendChild(el('span', 'ts-v', v == null || v === '' ? '\u2014' : String(v)));
-      return cell;
-    }
-    var dur = sum.durationMs ? (sum.durationMs / 1000) : 0;
-    var durStr = dur >= 60 ? (Math.floor(dur / 60) + '\u5206' + (dur % 60 ? (dur % 60) + '\u79D2' : '')) : (dur + '\u79D2');
-    grid.appendChild(kv('\u5F00\u59CB', sum.startTime ? fmtTime(sum.startTime) : ''));
-    grid.appendChild(kv('\u7ED3\u675F', sum.endTime ? fmtTime(sum.endTime) : ''));
-    grid.appendChild(kv('\u603B\u8017\u65F6', durStr));
-    grid.appendChild(kv('\u72B6\u6001', sum.status || ''));
-    grid.appendChild(kv('\u9000\u51FA\u539F\u56E0', sum.exitReason || '', sum.exitReason ? 'ts-err-cell' : ''));
-    grid.appendChild(kv('\u6A21\u578B\u8C03\u7528', sum.modelCalls != null ? sum.modelCalls + ' \u6B21' : ''));
-    grid.appendChild(kv('\u5B8C\u6210\u6B65\u6570', sum.steps != null ? sum.steps + ' \u6B65' : ''));
-    grid.appendChild(kv('\u4F7F\u7528\u6A21\u578B', sum.model || ''));
-    panel.appendChild(grid);
-    // 步骤轨迹
-    var traj = j.stepTrajectory || [];
-    var msgs = j.messages || [];
-    if (traj.length === 0 && msgs.length === 0) {
-      panel.appendChild(el('div', 'ts-empty', j.hasRun ? '\uFF08\u65E0\u8282\u70B9\u8FD0\u884C\u8BB0\u5F55\uFF09' : '\uFF08\u8BE5\u4EFB\u52A1\u672A\u8D70\u5F15\u64CD\u753B\u5E03\uFF0C\u4EE5 chat_events \u63A8\u5BFC\uFF09'));
-    }
-    if (traj.length > 0) {
-      var tbl = el('table', 'ts-traj');
-      var thead = el('thead');
-      thead.innerHTML = '<tr><th>#</th><th>\u8282\u70B9</th><th>\u72B6\u6001</th><th>\u8017\u65F6</th><th>\u4EA7\u51FA\u9884\u89C8</th></tr>';
-      tbl.appendChild(thead);
-      var tbody = el('tbody');
-      traj.forEach(function (nr, i) {
-        var tr = el('tr');
-        var stepDur = (nr.endedAt && nr.startedAt && nr.endedAt > nr.startedAt) ? Math.round((nr.endedAt - nr.startedAt) / 1000) + '\u79D2' : '\u2014';
-        var out = nr.output || '';
-        if (out.length > 80) out = out.slice(0, 80) + '\u2026';
-        tr.innerHTML = '<td>' + (i + 1) + '</td>' +
-          '<td>' + esc(nr.nodeType || '') + '</td>' +
-          '<td>' + esc(nr.status || '') + '</td>' +
-          '<td>' + esc(stepDur) + '</td>' +
-          '<td class="ts-out">' + esc(out) + '</td>';
-        tbody.appendChild(tr);
-      });
-      tbl.appendChild(tbody);
-      var cap = el('div', 'ts-cap', '\u6B65\u9AA4\u8F68\u8FF9\uff08' + traj.length + ' \u4E2A\u8282\u70B9\u8FD0\u884C\uff09');
-      panel.appendChild(cap);
-      panel.appendChild(tbl);
-    } else if (msgs.length > 0) {
-      // 无 run：用 chat_events 时间线作为轨迹兜底
-      var mtbl = el('table', 'ts-traj');
-      var mhead = el('thead');
-      mhead.innerHTML = '<tr><th>#</th><th>\u89D2\u8272</th><th>\u65F6\u95F4</th><th>\u9884\u89C8</th></tr>';
-      mtbl.appendChild(mhead);
-      var mbody = el('tbody');
-      msgs.forEach(function (m, i) {
-        var tr = el('tr');
-        tr.innerHTML = '<td>' + (i + 1) + '</td>' +
-          '<td>' + esc(m.role || '') + '</td>' +
-          '<td>' + esc(m.createdAt ? fmtTime(m.createdAt) : '') + '</td>' +
-          '<td class="ts-out">' + esc(m.preview || '') + '</td>';
-        mbody.appendChild(tr);
-      });
-      mtbl.appendChild(mbody);
-      var mcap = el('div', 'ts-cap', 'chat_events \u8BB0\u5F55\uff08' + msgs.length + ' \u6761\uff0C\u65E0\u5F15\u64CD\u753B\u5E03 run\uff09');
-      panel.appendChild(mcap);
-      panel.appendChild(mtbl);
-    }
-  }
-
-  function loadTodos() {
-    if (!S.worker) return Promise.resolve();
-    var url = API + '/' + S.worker.id + '/todo-list' + (S.sessionId ? '?sessionId=' + encodeURIComponent(S.sessionId) : '');
-    return api('GET', url).then(function (list) { renderTodos(list || []); });
-  }
-
-  function todoStatusInfo(s) {
-    if (s === 'in_progress') return { label: '进行中', cls: 'prog' };
-    if (s === 'completed') return { label: '已完成', cls: 'done' };
-    return { label: '待办', cls: 'pend' };
-  }
-
-  function renderTodos(list) {
-    var ul = $('#todoList');
-    ul.innerHTML = '';
-    $('#todoEmpty').style.display = list.length ? 'none' : 'block';
-    list.forEach(function (t) {
-      var info = todoStatusInfo(t.status);
-      var li = el('li', 'msg-item');
-      var top = el('div', 'mtop');
-      top.appendChild(el('span', 'tstatus ' + info.cls, info.label));
-      if (t.seq != null) top.appendChild(el('span', 'mseq', '#' + t.seq));
-      top.appendChild(el('span', 'mtime', t.createdAt ? fmtTime(t.createdAt) : ''));
-      li.appendChild(top);
-      if (t.title) li.appendChild(el('div', 'ttitle', t.title));
-      if (t.description) li.appendChild(el('div', 'tdesc', t.description));
-      if (t.activeForm) li.appendChild(el('div', 'tactive', '↻ ' + t.activeForm));
-      li.appendChild(el('div', 'mmeta', (t.sessionId || '') + (t.updatedAt ? ' · 更新 ' + fmtTime(t.updatedAt) : '')));
-      ul.appendChild(li);
-    });
-  }
-

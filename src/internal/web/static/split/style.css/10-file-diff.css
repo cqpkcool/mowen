@@ -1,0 +1,65 @@
+/* ============================ 本轮逐行改动弹窗（#fileDiffModal / 08b-file-diff.js）
+   配色沿用 IDE 的 diff 惯例：增=绿底、删=红底、hunk 头=蓝灰。底色只压在行内那一条上，
+   整框底色留给 .modal-box，横向滚动时才不会滚出一片没有背景的空隙。 */
+.fd-box { width: 980px; max-width: 94vw; height: 80vh; }
+
+.fd-title {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.fd-sub {
+  margin-left: 10px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+/* .modal-head 里 .x 是 margin-left:auto，所以标题与副标题要先把宽度吃满才不会被挤走。 */
+.fd-box .modal-head { gap: 0; }
+
+/* .modal-body 默认是 flex + gap + 3px padding，那是给表单用的；这里要的是逐行贴紧的代码块。 */
+.modal-body.fd-body {
+  display: block;
+  padding: 0;
+  gap: 0;
+  overflow: auto;
+  background: var(--bg, #0d0f12);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.fd-row { display: flex; width: max-content; min-width: 100%; }
+.fd-no {
+  flex: 0 0 5ch;
+  text-align: right;
+  padding: 0 8px 0 10px;
+  color: var(--text-dim);
+  opacity: .75;
+  user-select: none;
+  white-space: pre;
+}
+.fd-sign { flex: 0 0 1.4em; text-align: center; user-select: none; white-space: pre; }
+.fd-text { white-space: pre; }
+
+.fd-ctx { color: var(--text); }
+.fd-hunk { background: rgba(88, 157, 246, .10); color: var(--text-dim); }
+.fd-add { background: rgba(46, 160, 67, .18); color: #d6f5dc; }
+.fd-add .fd-no, .fd-add .fd-sign { color: #7ee2a0; }
+.fd-del { background: rgba(218, 54, 51, .18); color: #ffdcd9; }
+.fd-del .fd-no, .fd-del .fd-sign { color: #ff8a80; }
+
+.fd-note {
+  padding: 12px 14px;
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.6;
+}
+.fd-trunc { border-top: 1px solid var(--border); background: rgba(255, 176, 32, .10); color: #ffd79a; }

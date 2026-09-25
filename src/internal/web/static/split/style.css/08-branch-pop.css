@@ -1,0 +1,160 @@
+/* 分支管理弹层（#branchPop）与「AI 初始化仓库」两步流的样式。
+   单独成段而不塞进 02-messages-bubbles.css：那边已经顶到 1,000 行体量围栏。
+   类名生产者：app.js/16b-branch-pop.js 与 16-run-pill-workspace.js（死码围栏按此判）。 */
+/* 分支芯片的容器：#branchPop 必须是 #wsChips 的兄弟挂在这里（host 每次刷新整段重建，
+   弹层做成子节点会被抹掉——与 #runPillWrap 同一条理由）。flex 传递：芯片继续占左端。 */
+.ws-chips-wrap { position: relative; flex: 1 1 auto; min-width: 0; display: flex; }
+/* 可点的芯片（分支/无分支说明两枚）：指针 + hover 提亮，否则看着像纯文本没人去点。 */
+.ws-chip-btn { cursor: pointer; }
+.ws-chip-btn:hover { color: var(--text-strong); border-color: var(--accent, #4A86E8); }
+/* 分支管理弹层：宽度与上下文用量窗体同一档（300px，2026-09-24 裁定的那一档）。 */
+.branch-pop {
+  width: 300px;
+  min-width: 300px;
+  max-height: 60vh;
+  display: none;
+}
+.branch-pop.open { display: block; }
+.bp-title { font-size: 12px; font-weight: 600; color: var(--text-strong); margin-bottom: 6px; }
+.bp-hint { font-size: 11px; color: var(--text-dim); line-height: 1.6; margin: 4px 0; }
+.bp-search {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 11.5px;
+  padding: 4px 8px;
+  margin-bottom: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #313335);
+  background: var(--panel-2, #1d1d1d);
+  color: var(--text);
+}
+.bp-group { font-size: 10.5px; color: var(--text-faint, #666); margin: 6px 0 2px; }
+/* 分支清单段：搜索打字只重建这一段（#bpList），列表自身限高滚动，长分支清单不许把弹层撑破。 */
+.bp-list { max-height: 220px; overflow: auto; }
+.bp-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+.bp-row:hover { background: rgba(74, 134, 232, .14); }
+.bp-row-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp-check { flex: 0 0 auto; color: var(--accent, #4A86E8); }
+/* 不可点的分支行（当前分支 / 忙时 / 无 git）：撤指针、压暗，hover 高亮也不给。 */
+.bp-row-off { cursor: default; color: var(--text-dim); }
+.bp-row-off:hover { background: none; }
+.bp-new {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 4px 6px;
+  border-top: 1px solid var(--border, #313335);
+  border-radius: 0 0 5px 5px;
+  font-size: 11.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+.bp-new:hover { color: var(--text-strong); background: rgba(74, 134, 232, .10); }
+.bp-new-plus { color: var(--accent, #4A86E8); font-weight: 700; }
+.bp-create-row { display: flex; gap: 6px; margin-top: 4px; }
+.bp-create-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #313335);
+  background: var(--panel-2, #1d1d1d);
+  color: var(--text);
+}
+.bp-create-btn, .bp-init-btn {
+  font-size: 11.5px;
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--accent, #4A86E8);
+  background: rgba(74, 134, 232, .18);
+  color: var(--text-strong);
+  cursor: pointer;
+}
+.bp-init-btn { margin-top: 6px; }
+.bp-create-btn:hover, .bp-init-btn:hover { background: rgba(74, 134, 232, .32); }
+.bp-init-btn:disabled { opacity: .55; cursor: default; }
+.bp-init-ghost {
+  font-size: 11.5px;
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #313335);
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.bp-init-ghost:hover { color: var(--text-strong); }
+.bp-stat { font-size: 11px; color: var(--text-dim); margin-top: 4px; }
+.bp-warn {
+  font-size: 11px;
+  line-height: 1.6;
+  margin-top: 4px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: #E0B341;
+  background: rgba(224, 179, 65, .10);
+  border: 1px solid rgba(224, 179, 65, .35);
+}
+/* 忽略清单预览可编辑（裁定 ②：先看后写），编辑的就是最终落盘的那份。 */
+.bp-ignore-edit {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 6px;
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #313335);
+  background: var(--panel-2, #1d1d1d);
+  color: var(--text);
+  resize: vertical;
+}
+.bp-acts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+/* 工作目录一支：整路径要能看全（芯片上只有目录名），所以这里换行显示、等宽字体。 */
+.bp-dir-path {
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  line-height: 1.5;
+  word-break: break-all;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--panel-2, #1d1d1d);
+  border: 1px solid var(--border, #313335);
+  color: var(--text);
+}
+.bp-dir-btn {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  font-size: 11.5px;
+  padding: 5px 8px;
+  margin-top: 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #313335);
+  background: none;
+  color: var(--text-strong);
+  cursor: pointer;
+}
+.bp-dir-btn:hover { border-color: var(--accent, #4A86E8); background: rgba(74, 134, 232, .10); }
+/* 忙时的「切换目录」：与 .bp-row-off 同一族——撤指针、压暗、hover 一律不给。 */
+.bp-dir-off { cursor: default; color: var(--text-dim); }
+.bp-dir-off:hover { border-color: var(--border, #313335); background: none; }
+.bp-err {
+  font-size: 11px;
+  line-height: 1.5;
+  margin-top: 6px;
+  color: #F0A8A5;
+  word-break: break-all;
+}
