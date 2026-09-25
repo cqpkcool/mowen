@@ -66,6 +66,10 @@ type WorkerHandler struct {
 	// fileSnap 工作区影子快照器：量出「这一轮对话改了哪些文件、各多少行」。
 	// 为 nil 或本机无 git 时整条改动芯片静默关闭（宁缺不假）。
 	fileSnap *filesnap.Snapshooter
+
+	// snapLive 在飞轮次的开工快照：sessionID -> liveSnap{dir, fromTree}。
+	// 只服务 workspace-diff（运行中的进度芯片）；轮次收尾即摘除，见 captureWorkspaceBefore。
+	snapLive sync.Map
 }
 
 // SetLoopRunDao 注入 agentloop 运行记录 DAO，供任务列表给 failed 任务附带失败详情。
@@ -285,53 +289,6 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 		SessionID:      sid,
 		ExitCondition:  agentsvc.EXIT_STOP,
 		AgentLoopRunID: runID,
-	}
-}
-
-// captureWorkspaceBefore 给本轮对话的工作区改动测量起头：先拍一张影子快照，返回「本轮结束时」
-// 的收尾函数（调用方 defer）。收尾把两次快照的 diff 写到该会话最后一条 assistant 消息的
-// files_json —— SSE done 的权威 history 因此自带清单，刷新后芯片也还在。
-//
-// 三种情况一律「什么都不做」而不是报错：本机没有 git、worker 行取不到（工作目录无从确定）、
-// 快照失败。芯片少出现一次可以接受，编一个数字不行。
-//
-// 已知边界：同一 worker 的两个并发轮次共用一个工作区，各自的 diff 会把对方的写入也算进来
-// （快照本身按工作区串行，不会互相踩索引，所以只是交错、不是错乱）。本地单用户场景下如此，
-// 不做假的精确化。
-func (h *WorkerHandler) captureWorkspaceBefore(workerID, sid string) func() {
-	noop := func() {}
-	if h.fileSnap == nil || !h.fileSnap.Available() {
-		return noop
-	}
-	w := h.WorkerByID(workerID)
-	if w == nil {
-		return noop
-	}
-	dir := common.ResolveWorkerWorkingDir(w.WorkingDir, w.Name, h.config.Workspace())
-	from, err := h.fileSnap.Capture(dir)
-	if err != nil || from == "" {
-		common.LogOf("FileSnap").Warnf("轮次开始快照失败，本轮不统计工作区改动：%v", err)
-		return noop
-	}
-	return func() {
-		to, err := h.fileSnap.Capture(dir)
-		if err != nil || to == "" {
-			common.LogOf("FileSnap").Warnf("轮次结束快照失败，本轮不统计工作区改动：%v", err)
-			return
-		}
-		cs, err := h.fileSnap.Diff(dir, from, to)
-		if err != nil {
-			common.LogOf("FileSnap").Warnf("工作区改动比对失败：%v", err)
-			return
-		}
-		payload := filesnap.Encode(cs)
-		if payload == "" {
-			return // 一个文件也没动：不写库，前端也就不显示芯片
-		}
-		if !h.conversations.UpdateLastAssistantFiles(sid, payload) {
-			// 本轮没落 assistant 消息（引擎在建行前就失败）——清单无处可挂，静默丢弃。
-			common.LogOf("FileSnap").Warn("工作区改动清单挂不上消息（会话无 assistant 消息）sessionId=" + sid)
-		}
 	}
 }
 
