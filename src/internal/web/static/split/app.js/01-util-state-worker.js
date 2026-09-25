@@ -703,6 +703,7 @@
     sessions: [],
     sessionId: '',
     busy: false,    // 当前 (worker,session) 是否有任务在跑——驱动「停止」按钮态（原 running/streaming 合并，二者永远同步）
+    gitAvailable: null,  // 本机有没有 git 二进制：null=还没问到 / true=有 / false=确认没有。整类 git 入口的唯一判据（见 16 分片的 gitUiOn）
     abort: null,       // 当前流式连接的 AbortController，切换 worker/会话时主动断开旧流
     fileDir: '.',
     editing: '',

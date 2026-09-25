@@ -25,27 +25,74 @@ func (h *WorkerQueryHandler) sessionTasks(c *services.Ctx) error {
 		c.Fail(400, common.CodeBadRequest, "缺少 sessionId")
 		return nil
 	}
+	c.Ok(h.owner.sessionTaskRows(w.ID, sid))
+	return nil
+}
+
+// sessionTaskRows 会话任务列表的每一行 —— GET /session-tasks 与 SSE 推送**共用这一份构造**。
+//
+// 为什么收成函数而不是两边各写一遍：两边各写时，新加的字段只会落在其中一面，表现是
+// 「刷新页面按钮在、跑完一轮不刷新就没了」（SSE 那一份覆盖渲染），而两条路各自的单测都会绿。
+// 任务列表的每一个键都从这里长出去，加字段的人不需要记得还有第二个出口。
+func (h *WorkerHandler) sessionTaskRows(workerID, sid string) jsonx.Array {
 	arr := jsonx.NewArray()
 	// 【发送前清理的判据】只有「无任何产出」的空壳任务才允许被自动删除，
 	// 已有 assistant 回复 / 气泡的任务必须保留其 messages（会话上下文）与 chat_events。
-	withOutput := h.owner.tasks.TaskIDsWithOutput(sid)
-	for _, t := range h.owner.tasks.ListBySession(w.ID, sid) {
+	withOutput := h.tasks.TaskIDsWithOutput(sid)
+	tasks := h.tasks.ListBySession(workerID, sid)
+	revertible := h.revertibleRoots(sid, tasks)
+	for _, t := range tasks {
 		obj := t.ToJSON()
 		obj.Put("hasOutput", withOutput[t.ID])
+		// 回退按钮只在「这条链真有基准快照可回」时出现。判据是数据侧的（快照在不在），
+		// 与本机有没有 git 无关 —— 后者由 /workspace 的 git 字段整类决定按钮画不画。
+		// 键取链根：评审修订子任务与根任务回退的是同一份基准，两行的取值必须一致。
+		obj.Put("canRevert", revertible[revertRootOf(t)])
 		// 若该任务正被工作室评审，把评审周期状态透传给前端，任务列表可显示「审核中/修订中」而非「已完成」。
-		if h.owner.cycles != nil {
-			cycle, err := h.owner.cycles.FindByTask(t.ID)
+		if h.cycles != nil {
+			cycle, err := h.cycles.FindByTask(t.ID)
 			if err == nil && cycle != nil {
 				obj.Put("reviewCycleStatus", cycle.Status)
 				obj.Put("reviewCycleRound", cycle.Round)
 			}
 		}
 		// failed 任务附带失败详情（最新一次 agentloop run 的 error_msg），供前端「失败」徽章点击展开。
-		attachFailReason(h.owner.loopRuns, obj, t.ID, t.Status)
+		attachFailReason(h.loopRuns, obj, t.ID, t.Status)
 		arr.Add(obj)
 	}
-	c.Ok(arr)
-	return nil
+	return arr
+}
+
+// revertRootOf 该任务所在链的链根：优先冗余列，历史数据未回填时按自身算（回退就是回退自己这一轮）。
+func revertRootOf(t *daosvc.TaskRow) string {
+	if t.RootTaskID != "" {
+		return t.RootTaskID
+	}
+	return t.ID
+}
+
+// revertibleRoots 一次读全会话轮次，标出「哪些链根有基准快照可回」。
+//
+// 为什么按整会话算一遍而不是每行问一次：任务列表一屏就有十几行，逐行查库就是 N+1，
+// 而 basisOf 那份精确判据（整条链的路径并集）需要的正是同一批数据。
+// 这里只问「这一轮有没有记下路径」——路径为空的那一条即使回退也是空转，
+// 与其给一个点开是空表的按钮，不如不画。
+func (h *WorkerHandler) revertibleRoots(sid string, tasks []*daosvc.TaskRow) map[string]bool {
+	out := map[string]bool{}
+	if h.conversations == nil {
+		return out
+	}
+	id2root := make(map[string]string, len(tasks))
+	for _, t := range tasks {
+		id2root[t.ID] = revertRootOf(t)
+	}
+	for _, r := range h.conversations.ListRoundSnaps(sid) {
+		root, known := id2root[r.TaskID]
+		if known && !out[root] && len(roundFilePaths(r.FilesJSON)) > 0 {
+			out[root] = true
+		}
+	}
+	return out
 }
 
 // deleteSessionTask 删除单条会话任务及其关联的 messages/chat_events 数据。

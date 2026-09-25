@@ -24,12 +24,12 @@ HERE="$E2E_HERE"
 # ui_budget 排在最后：它断言的是「工作量上界」，与功能套件正交 —— 功能全绿但把热路径改回
 # 每 token 全量重写，只有这一套会红。J②③⑤ 修好前它按设计是红的（红才证明通道有牙），
 # 所以当初只允许点名跑；现已修绿（25 PASS / 0 FAIL），故按原计划挪进默认顺序。
-SUITES="harness_selfcheck defer_render frontend_diag compaction_ledger model_retry e2e_canvas_topology e2e_node_capability task_debug_modal verify_trace chat_rebuild quick_model image_preview round_detail mermaid_preview loop_lock compact_panel node_modal_foot canvas_edge_overlap e2e_detail_panel local_queue turn_chips ui_budget"
+SUITES="harness_selfcheck defer_render frontend_diag compaction_ledger model_retry e2e_canvas_topology e2e_node_capability task_debug_modal verify_trace chat_rebuild quick_model image_preview round_detail mermaid_preview branch_pop task_revert loop_lock compact_panel node_modal_foot canvas_edge_overlap e2e_detail_panel local_queue turn_chips ui_budget"
 
 if [ $# -gt 0 ]; then SUITES="$*"; fi
 for s in $SUITES; do
   case "$s" in
-    harness_selfcheck|defer_render|frontend_diag|compaction_ledger|model_retry|e2e_canvas_topology|e2e_node_capability|task_debug_modal|verify_trace|chat_rebuild|quick_model|image_preview|round_detail|mermaid_preview|loop_lock|compact_panel|node_modal_foot|canvas_edge_overlap|e2e_detail_panel|local_queue|turn_chips|ui_budget) ;;
+    harness_selfcheck|defer_render|frontend_diag|compaction_ledger|model_retry|e2e_canvas_topology|e2e_node_capability|task_debug_modal|verify_trace|chat_rebuild|quick_model|image_preview|round_detail|mermaid_preview|branch_pop|task_revert|loop_lock|compact_panel|node_modal_foot|canvas_edge_overlap|e2e_detail_panel|local_queue|turn_chips|ui_budget) ;;
     *) echo "[e2e] 未知套件: $s（可选：harness_selfcheck | defer_render | frontend_diag | compaction_ledger | model_retry | quick_model）"; exit 2 ;;
   esac
 done
@@ -61,6 +61,8 @@ for s in $SUITES; do
     image_preview)       PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8381} ${MOWEN_FAKE_PORT:-8380}";;
     round_detail)        PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8379} ${MOWEN_FAKE_PORT:-8378}";;
     mermaid_preview)     PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8403} ${MOWEN_FAKE_PORT:-8402}";;
+    branch_pop)          PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8427} ${MOWEN_FAKE_PORT:-8426}";;
+    task_revert)         PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8437} ${MOWEN_FAKE_PORT:-8436}";;
     loop_lock)           PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8405} ${MOWEN_FAKE_PORT:-8404}";;
     compact_panel)       PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8407} ${MOWEN_FAKE_PORT:-8406}";;
     node_modal_foot)     PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8409} ${MOWEN_FAKE_PORT:-8408}";;

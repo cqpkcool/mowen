@@ -5,6 +5,23 @@ import (
 )
 
 // MessageRow 持久化层实体：一条对话消息，对应 messages 表。
+// RoundSnap 一轮的「回退原料」：那一轮开工时的影子快照 tree，加它声称动过哪些文件。
+//
+// 只有四个字段是回退用得上的，刻意不去复用 MessageRow：那一族列把 content/reasoning 也读出来，
+// 而一个长会话可能有上百轮 —— 为了拿两列短哈希把每轮正文全捞进内存，是一次纯粹浪费的
+// 几千倍放大（列表接口在关键路径上，见 handler.sessionTasks）。
+//
+// FilesJSON 是那一轮 diff 出来的清单原文（`[{path,kind,additions,deletions}]`）。它是**候选集**
+// 不是**处置单**：真正 restore 还是 delete 由 filesnap.PlanRestore 拿基准 tree 裁决，这里不解析。
+// SnapFrom 为空 = 那一轮快照没拍成，这一轮对回退不存在（不是「回退到空目录」）。
+type RoundSnap struct {
+	MessageID string `json:"messageId"`
+	TaskID    string `json:"taskId"`
+	Seq       int    `json:"seq"`
+	SnapFrom  string `json:"snapFrom"`
+	FilesJSON string `json:"filesJson"`
+}
+
 type MessageRow struct {
 	ID        string `json:"id"`
 	SessionID string `json:"sessionId"`
@@ -365,6 +382,16 @@ func (a *ContextArchiveRow) ToJSON() jsonx.Object {
 // 所有写入都做「父行存在性」前置校验：会话可能在对话进行中被删除，此时静默跳过而不是抛外键异常
 // ——对话主链路的健壮性优先于这条落库记录。查询方法在数据库异常时返回 error。
 type IConversationDao interface {
+
+	// MessageSnap 按消息 id 取那一轮的两张影子快照，并回报它属于哪个会话；没记下来就 ok=false。
+	MessageSnap(messageID string) (sessionID, fromTree, toTree string, ok bool)
+	// ListRoundSnaps 一次取某会话全部「有回退原料」的轮次（messages 里 snap_from 非空的行），
+	// 按 seq 升序。供任务级回退用：一个任务链的净变化 = 各轮清单的并集，基准 = 链里 seq 最小那轮的 snap_from。
+	//
+	// 为什么给整会话而不是按任务链过滤：任务列表要为**每一行**判「能不能回退」，按链查就是每行一次
+	// 查询（N+1）；一次读全会话、在内存里按链分桶，列表和详情共用同一份读法。
+	// 只返回 snap_from 非空的行 = 「这个会话一次快照都没成」时返回空切片，调用方据此什么都不显示。
+	ListRoundSnaps(sessionID string) []RoundSnap
 	// AppendMessage 追加一条模型上下文消息。会话父行不存在时静默跳过。
 	AppendMessage(m *MessageRow)
 	// ListContext 模型上下文消息（in_context=1），按 seq 升序。

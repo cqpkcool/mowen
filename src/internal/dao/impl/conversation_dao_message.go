@@ -329,3 +329,66 @@ func (d *ConversationDao) setLastAssistantColumn(sessionID, column, value string
 }
 
 // ------------------------------------------------------------ 上下文无损副仓（context_archives）
+
+// MessageSnap 取某条消息那一轮的两张影子快照 tree 哈希，连同它所属会话（调用方要用会话核对归属，
+// 不能信「消息 id 是客户端给的」）。
+//
+// ok=false 的三种情况合并成一种：行不存在、两列任一为空（那一轮没拍下快照）。它们对用户的答复
+// 是同一句「这一轮的改动快照没记下来，看不了逐行差异」——**绝不回一份空 diff**，
+// 空 diff 会被读成「这一轮这个文件什么都没改」，而那是个假结论。
+func (d *ConversationDao) MessageSnap(messageID string) (sessionID, from, to string, ok bool) {
+	if messageID == "" {
+		return "", "", "", false
+	}
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		row := db.QueryRow("SELECT session_id, snap_from, snap_to FROM messages WHERE id=?", messageID)
+		var s, f, t string
+		if err := row.Scan(&s, &f, &t); err != nil {
+			return nil // 行不存在：ok 保持 false
+		}
+		if f == "" || t == "" {
+			return nil
+		}
+		sessionID, from, to, ok = s, f, t, true
+		return nil
+	})
+	return
+}
+
+// ListRoundSnaps 一次取某会话全部「有回退原料」的轮次，按 seq 升序。
+//
+// 只读五列、只挑 snap_from 非空的行，两个条件各自挡掉一类假象：
+//   - 不带 snap_from 过滤会把「清单有、快照没拍成」的轮次交给调用方，那条清单在回退时
+//     既没有基准可比、又会被并进候选集 —— 结果是回退一个任务时把它前后几轮的文件也带上，
+//     却对着一个不存在的 tree 报错。
+//   - 不 SELECT content 是为了这条能放在列表接口的关键路径上跑（一个长会话几百轮正文，
+//     读出来只为判「能不能回退」是纯浪费）。
+//
+// role='assistant'：清单与快照只挂在 assistant 行上（见 UpdateLastAssistantRound），
+// user 行那两列恒空，加上这个条件只是让优化器少扫一半。
+func (d *ConversationDao) ListRoundSnaps(sessionID string) []services.RoundSnap {
+	if sessionID == "" {
+		return nil
+	}
+	var out []services.RoundSnap
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		rows, e := db.Query(
+			"SELECT id, task_id, seq, snap_from, files_json FROM messages"+
+				" WHERE session_id=? AND role='assistant' AND snap_from<>'' ORDER BY seq ASC",
+			sessionID,
+		)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r services.RoundSnap
+			if e2 := rows.Scan(&r.MessageID, &r.TaskID, &r.Seq, &r.SnapFrom, &r.FilesJSON); e2 != nil {
+				return e2
+			}
+			out = append(out, r)
+		}
+		return rows.Err()
+	})
+	return out
+}

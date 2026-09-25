@@ -168,6 +168,17 @@
                   </div>
                 </div>
               </div>
+              <div class="ws-row">
+                <!-- 工作区 / git 分支芯片：这一轮在哪个目录、哪个分支上干活。
+                     非 git 仓库时后端 branch 给空，分支芯片画「没有可用的本地分支」说明态。
+                     2026-09-25 分支管理：点分支芯片开弹层（列分支/搜索/新建/检出；无仓库时是
+                     「AI 初始化仓库」两步流）。包一层 wrap 只为给弹层当定位参照 —— 弹层不能放进
+                     #wsChips（loadWorkspaceChips 每次 host.innerHTML=''），与上面 #runPillWrap 同源。 -->
+                <div id="wsChipsWrap" class="ws-chips-wrap">
+                  <div id="wsChips" class="ws-chips"></div>
+                  <div id="branchPop" class="chip-pop branch-pop"></div>
+                </div>
+              </div>
               <input type="file" id="fileAttach" accept="*/*" multiple hidden aria-label="附加文件（多选）">
             </div>
           </div>
