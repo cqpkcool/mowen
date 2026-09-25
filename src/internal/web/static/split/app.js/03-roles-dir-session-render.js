@@ -786,7 +786,7 @@
     var cur = S.worker && _statusById[S.worker.id];
     var effectiveBusy = !!(cur && cur.busy);
     // reviewing 仅当 busy 时有效：空闲员工不可能在审核；同时写入全局态供 setChatEnabled 渲染「审核中…」。
-    S.reviewing = !!(effectiveBusy && cur && cur.reviewing);
+    var effectiveReviewing = !!(effectiveBusy && cur && cur.reviewing);
     // 只要前端还在等待内容流 done/error 帧（S.pending>0），就不允许状态流把 busy 覆盖成 false。
     // 否则员工任务刚完成、评审/续改间隙的 700ms 轮询窗口会把按钮恢复成「空闲」，
     // 而串行评审实际仍在同一 agent loop 内运行（需求：按钮保持处理中直到审核结束）。
@@ -796,7 +796,14 @@
     // 当前员工本轮由「忙」转「闲」：评审/任务结束时会由服务端下发 reviewer_runs / session_tasks
     // 事件并携带 payload 刷新对应面板，这里不再额外发 GET。
     _committeePrevBusy = effectiveBusy;
-    setBusy(effectiveBusy);
+    // setBusy 只在状态**沿**上调用：它整段重绘待发队列 / 进度条 / worker 列表，
+    // 而状态流约 700ms 推一帧——从前每一帧都无条件跑一遍，长队列 + 长流式输出时
+    // 把「一次渲染」放大成了主线程周期性卡顿（2026-09-26 插话卡死诊断）。
+    // 圆点与 chatStatus 在沿之外没有别的会漂移的真相源，跳过重刷是安全的。
+    var changed = (effectiveBusy !== !!S.busy) || (effectiveBusy && effectiveReviewing !== !!S.reviewing);
+    S.reviewing = effectiveReviewing;
+    if (changed) setBusy(effectiveBusy);
+    else if (!effectiveBusy) scheduleQueueFlush();  // 空闲平帧：跳过重绘但保留队列推送的唤醒（flush 自带全部守卫，空转即返回）
   }
 
   /**

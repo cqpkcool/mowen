@@ -209,3 +209,130 @@ func TestStaticEnterSendGuardsIME(t *testing.T) {
 		t.Fatalf("队列就地编辑框的回车没有 e.isComposing 守卫：组词回车会把半截输入提交进待发列表")
 	}
 }
+
+// jsFnQ 抽函数体并剥掉注释行——与在飞批次里 workspace 围栏文件的 jsFn 同一口径
+// （「把调用注释掉」不该顶包过围栏）。jsFn 的定义还没进库，本批自带一份重名规避的副本；
+// 两批都落地后可以把两者合并成一个。
+func jsFnQ(t *testing.T, src, header string) string {
+	body := jsTopFunc(t, src, header)
+	var out []string
+	for _, line := range strings.Split(body, "\n") {
+		s := strings.TrimSpace(line)
+		if strings.HasPrefix(s, "//") {
+			continue
+		}
+		if j := strings.Index(line, " // "); j >= 0 {
+			line = line[:j]
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+// TestStaticQueuePersistCoalesced 钉住 2026-09-26 卡顿整改的落盘口径：
+// 「点击 → 同步 stringify+setItem 整个多会话 map」曾把每次入队做成 O(队列×正文体积) 的主线程活。
+// 现在 updateQueue 只许改内存 + 排一次合并落盘；同步落盘只能出现在卸载/隐藏的兜底里。
+func TestStaticQueuePersistCoalesced(t *testing.T) {
+	app := readStatic(t, "app.js")
+	up := jsFnQ(t, app, "function updateQueue(fn) {")
+	if !strings.Contains(up, "schedulePersistQueue();") {
+		t.Fatalf("updateQueue 不再走合并落盘：点击路径会退回每次 setItem 整个 map 的卡顿\n%s", up)
+	}
+	for _, forbidden := range []string{"localStorage", "writeChatQueue("} {
+		if strings.Contains(up, forbidden) {
+			t.Fatalf("updateQueue 里出现了 %s：落盘必须留在 schedulePersistQueue 的合并窗口里", forbidden)
+		}
+	}
+	sp := jsFnQ(t, app, "function schedulePersistQueue() {")
+	if !strings.Contains(sp, "_queueDirty = true;") || !strings.Contains(sp, "QUEUE_PERSIST_MS") {
+		t.Fatalf("schedulePersistQueue 失去脏标记或合并窗口（退化成每次立即写或永不写）：\n%s", sp)
+	}
+	pc := jsFnQ(t, app, "function persistChatQueue() {")
+	if !strings.Contains(pc, "if (!_queueDirty) return;") {
+		t.Fatalf("persistChatQueue 不再以 _queueDirty 短路：700ms 一拍的兜底会反复 stringify 整个 map")
+	}
+	// 主键的 setItem 全 app 只许出现一次（在 writeChatQueue 里）：第二处 = 又有旁路在同步写整个 map。
+	if n := strings.Count(app, "localStorage.setItem(LS_CHAT_QUEUE,"); n != 1 {
+		t.Fatalf("主队列键的 setItem 出现 %d 次（预期 1 次，在 writeChatQueue 内）：合并落盘被旁路绕过", n)
+	}
+	// 合并窗口必须配卸载兜底，否则「最后几句话」会在关页/切后台的窗口里被吞掉。
+	bind := jsFnQ(t, app, "function bindChatQueue() {")
+	if !strings.Contains(bind, "window.addEventListener('pagehide', flushQueuePersist);") {
+		t.Fatalf("bindChatQueue 不再在 pagehide 落盘：刷新/关页会丢掉合并窗口里未落盘的待发条")
+	}
+	if !strings.Contains(bind, "document.visibilityState === 'hidden'") {
+		t.Fatalf("bindChatQueue 不再在页面隐藏时落盘：移动端只有 visibilitychange 这一个信号")
+	}
+}
+
+// TestStaticQueueRenderIncremental 钉住待发列表的按行 diff：
+// 整表 innerHTML='' 重建曾让「一次入队」付全表的 DOM 重建钱（长队列 × 700ms 重绘 = 卡死主因）。
+// 增量还捎带一条行为不变量：正在就地编辑的行不许被重绘碰（否则输入框连字一起被换掉）。
+func TestStaticQueueRenderIncremental(t *testing.T) {
+	app := readStatic(t, "app.js")
+	render := jsFnQ(t, app, "function renderChatQueue() {")
+	if strings.Contains(render, "box.innerHTML = ''") {
+		t.Fatalf("renderChatQueue 的整表清空重建回来了：入队/删除将重新支付全表 DOM 重建")
+	}
+	for _, want := range []string{"data-qid", "getAttribute('data-sig')", "row.querySelector('.lq-input')"} {
+		if !strings.Contains(render, want) {
+			t.Fatalf("renderChatQueue 不再含 %s：行 diff（或其「编辑中的行不动」豁免）失去抓手", want)
+		}
+	}
+	// 空闲平帧不再 setBusy 后，插话按钮可用性只能靠这里随 busy 刷新；删掉就是「忙时按钮全灰」。
+	if !strings.Contains(render, "b.disabled = !S.busy || nAtt > 0;") {
+		t.Fatalf("renderChatQueue 命中行不再就地刷新插话可用性：busy 沿之外（合并渲染路径）按钮状态会陈旧")
+	}
+}
+
+// TestStaticQueueAttsSideStore 钉住附件正文与主队列 map 的分离：
+// 附件 content（几十 KB 起步）曾整条躺在主 map 里，被每次落盘的 stringify 反复拖大；
+// 现在主 map 只存轻条目（nAtt），正文进旁路键，取用一律经 queueItemAtts。
+// 插话回落与自动推送两条出口都必须走 queueItemAtts——漏一条就是「带附件的排队消息推送后附件蒸发」。
+func TestStaticQueueAttsSideStore(t *testing.T) {
+	app := readStatic(t, "app.js")
+	if !strings.Contains(app, "var LS_CHAT_QUEUE_ATT = 'mowen.chatQueue.atts';") {
+		t.Fatalf("旁路附件键改名：存量用户队列里的附件会在下次落盘时被清扫逻辑当死数据删掉")
+	}
+	enq := jsFnQ(t, app, "function enqueueChatQueue(text, atts) {")
+	if !strings.Contains(enq, "nAtt: list.length,") {
+		t.Fatalf("enqueueChatQueue 不再写轻条目的 nAtt 计数：渲染与插话禁用判据会看不出这条带附件")
+	}
+	if strings.Contains(enq, "atts: ") {
+		t.Fatalf("enqueueChatQueue 又把附件整条塞回主 map：旁路键白拆了")
+	}
+	flush := jsFnQ(t, app, "function flushChatQueue() {")
+	if !strings.Contains(flush, "deliver(item.text, queueItemAtts(item))") {
+		t.Fatalf("自动推送不再从旁路存储取附件：带附件的排队消息推出去时只剩一句正文")
+	}
+	if !strings.Contains(flush, "_queueHeld[item.id] = true;") {
+		t.Fatalf("在飞条目不再登记 _queueHeld：合并落盘的清扫会在投递途中删掉它的旁路附件，失败重投变裸发")
+	}
+	inj := jsFnQ(t, app, "function interjectQueueEntry(id) {")
+	if !strings.Contains(inj, "deliver(item.text, queueItemAtts(item));") {
+		t.Fatalf("插话 409 回落不再从旁路存储取附件：和 flush 那条出口口径分叉")
+	}
+}
+
+// TestStaticStatusSnapshotEdgeTriggersBusy 钉住「状态快照只沿触发 setBusy」。
+// applyStatusSnapshot 约 700ms 被状态流喂一帧；setBusy 整段重绘队列/进度条/员工列表并挂
+// GET /workspace，从前每帧无条件跑一遍——这是「长队列 + 流式输出时整页卡顿」的另一半根因。
+// 圆点刷新的独立通路在快照函数自己体内（上面的 forEach + items 循环），所以跳过重绘不减真值。
+func TestStaticStatusSnapshotEdgeTriggersBusy(t *testing.T) {
+	app := readStatic(t, "app.js")
+	snap := jsFnQ(t, app, "function applyStatusSnapshot(snap) {")
+	if !strings.Contains(snap, "effectiveBusy !== !!S.busy") {
+		t.Fatalf("applyStatusSnapshot 不再按 busy 变化决定是否 setBusy：每帧全量重绘的卡顿会原样回来")
+	}
+	if !strings.Contains(snap, "if (changed) setBusy(effectiveBusy);") {
+		t.Fatalf("setBusy 不再是沿触发：\n%s", snap)
+	}
+	// 无条件那一行（顶格缩进 4）不许回来——变异验证里最常见的就是把它补回去。
+	if regexp.MustCompile(`\n    setBusy\(effectiveBusy\);`).MatchString(snap) {
+		t.Fatalf("applyStatusSnapshot 重新出现无条件 setBusy(effectiveBusy);（沿守卫被绕过）")
+	}
+	// 平帧跳过 setBusy 后，空闲时的队列唤醒必须还有出口，否则队列只在「忙→闲」沿上推一次就死。
+	if !strings.Contains(snap, "else if (!effectiveBusy) scheduleQueueFlush();") {
+		t.Fatalf("空闲平帧不再 scheduleQueueFlush：done 帧丢失/退避到点等「无沿可走」的场景里队列永远推不出去")
+	}
+}

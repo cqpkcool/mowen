@@ -24,6 +24,9 @@
   var LS_WORKER_STREAM = 'mowen.workerStream';
   // 本地待发队列：任务在跑时用户输入只写这里，不发请求（见下方「本地待发队列」一节）
   var LS_CHAT_QUEUE = 'mowen.chatQueue';
+  // 附件正文的旁路键：主键里只留轻条目（id/text/nAtt），几十 KB 的 content 不进每次落盘的 JSON。
+  // 分开存不是洁癖：主队列的持久化被合并在 400ms 一拍，串大字段会把这一下 stringify 撑回点击级卡顿。
+  var LS_CHAT_QUEUE_ATT = 'mowen.chatQueue.atts';
   // 统一箭头图标：与轨迹行头 .trace-caret 同款空心 chevron（默认朝右，展开旋转 90° 朝下）。
   var CARET_SVG = '<svg class="trace-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>';
   // 队列行的编辑/删除图标：不带 class（靠 .lq-icon svg 选择器上色 sizing），避免多造一次性的类名

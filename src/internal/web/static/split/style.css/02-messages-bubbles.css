@@ -829,12 +829,13 @@
   padding: 6px 8px;
 }
 .local-queue[hidden] { display: none; }
-.lq-head {
+/* 只有「点了停止、自动推送被掐断」这一种异常态才有一行说明；常态列表上方不留文案 */
+.lq-stopped {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 11.5px;
-  color: var(--text-dim);
+  color: var(--warning);
 }
 .lq-row {
   display: flex;
@@ -845,32 +846,39 @@
   background: rgba(255, 255, 255, .03);
 }
 .lq-row:hover { background: rgba(255, 255, 255, .06); }
+/* 行首排队记号（图形前缀、无交互）；下方 .lq-text 单行省略是 2026-09-25 按参照图一的裁定，全文看悬停 title */
+.lq-mark { flex: 0 0 auto; display: inline-flex; color: var(--text-dim); }
+.lq-mark svg { width: 13px; height: 13px; }
 .lq-text {
   flex: 1 1 auto;
   min-width: 0;
   font-size: 12.5px;
   line-height: 1.45;
   color: var(--text);
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 3.4em;
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
 .lq-att { font-size: 11px; color: var(--text-dim); flex: 0 0 auto; }
 .lq-btns { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
-.lq-btn {
-  border: 1px solid var(--border-strong, #555);
+/* 插话：图标 + 文字、无边框。它是这一行唯一的「会影响正在跑的这轮」的动作，
+   用accent 文字而非边框去区分，边框留给输入框那类真的需要「可填写」提示的控件。 */
+.lq-interject {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
   background: transparent;
-  color: var(--text);
+  color: var(--accent);
   border-radius: 6px;
   font-size: 11.5px;
   line-height: 1;
-  padding: 5px 8px;
+  padding: 5px 6px;
   cursor: pointer;
 }
-.lq-btn:hover { border-color: var(--accent); color: var(--accent); }
-.lq-btn:disabled { opacity: .45; cursor: default; }
-.lq-btn.lq-interject { border-color: var(--accent); color: var(--accent); }
+.lq-interject:hover { background: rgba(255, 255, 255, .08); }
+.lq-interject:disabled { opacity: .45; cursor: default; }
+.lq-interject svg { width: 13px; height: 13px; }
 .lq-icon {
   border: none;
   background: transparent;
