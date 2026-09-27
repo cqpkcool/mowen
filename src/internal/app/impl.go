@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/mowen/mowen-go/src/internal/agent"
@@ -16,6 +17,8 @@ import (
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/dao"
 	"github.com/mowen/mowen-go/src/internal/debug"
+	"github.com/mowen/mowen-go/src/internal/desktop"
+	"github.com/mowen/mowen-go/src/internal/instancelock"
 	"github.com/mowen/mowen-go/src/internal/mcp"
 	// mcp/impl 在 init 中把具体实现注册进 mcp 工厂；不引入则 mcp.Create 降级为空注册表。
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
@@ -36,6 +39,12 @@ import (
 // serverApp 是 ServerApp 接口的默认实现：封装全部模块装配与两种运行模式。
 type serverApp struct{}
 
+// exitAlreadyRunning 是「已有实例在跑」的专用退出码。
+//
+// 与 1（真故障）分开，是为了让开机自启的包装脚本 / 计划任务不把重复启动当成崩溃：
+// 桌面版迟早会被塞进「登录时拉起」，那种写法最忌讳的就是看到非零就疯狂重启。
+const exitAlreadyRunning = 3
+
 // Assembly 装配产物：server + WorkerHandler（续跑入口）+ 关闭钩子。
 //
 // Cleanup 只负责关闭 web 层之外的模块（扩展注册表与数据库）；
@@ -50,7 +59,13 @@ type Assembly struct {
 //
 // dbPath 为空时调用方负责提供临时库；port 取 0 表示由系统分配随机端口。
 // 导出供冒烟测试等复用同一套装配逻辑（对应原 main.build）。
-func Build(config cfg.ConfigService, dbPath string, port int) (*Assembly, error) {
+//
+// 末尾那个可变的 `desktopFlags` 是「本进程正以哪几张脸在跑」（`--tray` / `--window`），
+// 只被登录项那一族消费 —— 它在下面流进 web.Deps（HTTP 面那条路由登记的正是这个进程），
+// 而 runServe 里托盘与窗口用的那份是同一批现值再建的一个实例。
+// 走可变参数而不是第四个固定形参：冒烟那条路压根没有桌面脸，硬要它写一个 `nil` 上去，
+// 后来人读到会以为「冒烟也在挂桌面开关」，而那正是这条参数要防止的那类误解。
+func Build(config cfg.ConfigService, dbPath string, port int, desktopFlags ...string) (*Assembly, error) {
 	// 1) 持久化与记忆层（内置角色预设 / 模型配置在 NewFactory 中幂等播种）
 	factory, err := dao.NewFactory(dbPath)
 	if err != nil {
@@ -154,6 +169,9 @@ func Build(config cfg.ConfigService, dbPath string, port int) (*Assembly, error)
 		LoopEngine:     loopEngine,
 		Ext:            web.OfExtensions(tools, mcpReg, skills, dbg),
 		Port:           port,
+		// 最后一跳：Build 收了却不递给 HTTP 面，编译与运行都不说话，表现是「在网页上点的那次开启
+		// 登记出来的行没有桌面开关」—— 与只修一半是同一件事，故判据钉在这里（见 desktop_flags_test）。
+		DesktopFlags: desktopFlags,
 	})
 
 	// 取消登记处共享（P1-3 修 R-5）：WorkerHandler 自带 cancels，评审 loop 须查询同一实例才能感知
@@ -174,6 +192,12 @@ func Build(config cfg.ConfigService, dbPath string, port int) (*Assembly, error)
 
 // Run 解析参数并分派到对应模式，返回进程退出码。
 func (s *serverApp) Run(args []string) int {
+	// 开机自启的登记命令先走：它不开库、不起监听，也绝不能去抢单实例锁 ——
+	// 用户最自然的用法就是「一边开着服务一边把它加进登录项」。
+	if mode, rest, ok := autostartRequest(args); ok {
+		return s.RunAutostart(mode, rest)
+	}
+
 	smoke := false
 	rest := make([]string, 0, len(args))
 	for _, a := range args {
@@ -183,8 +207,37 @@ func (s *serverApp) Run(args []string) int {
 		}
 		rest = append(rest, a)
 	}
+	// --tray 在这里摘掉而不是留给服务模式入口：冒烟模式也要拿到一份干净的参数。
+	trayOn, rest, err := trayRequest(rest)
+	if err != nil {
+		common.LogOf("Server").Errorf("启动失败: %v", err)
+		return 1
+	}
+	// --window 紧跟在同一处摘掉：两个开关共用一套开关语法（boolFlagRequest），
+	// 拆到两处摘就会有人只改一处 —— 而「摘了开关却没回写 rest」是不会报错的那一种。
+	windowOn, rest, err := windowRequest(rest)
+	if err != nil {
+		common.LogOf("Server").Errorf("启动失败: %v", err)
+		return 1
+	}
+	// 命令行上没写 --window 的那一次，默认由两份宿主事实定（带壳构建 + 裸启动）。
+	// 判「写没写过」要拿**摘掉之前**的那一份 args（rest 里已经没有它了），判「裸不裸」要拿
+	// **摘掉之后**的那一份（桌面开关自己不该把自己挤成「带了参数」）。这两份不能给同一个变量，
+	// 给错了那一半的表现是：显式写了 --window=false 的人仍被开出窗口。
+	// 冒烟模式不参与：它跑完就退，没有窗口可等（下面那一支会明说这件事）。
+	if !smoke {
+		windowOn = resolveWindowFlag(boolFlagNamed(args, windowFlag), windowOn,
+			launchFacts{shellBuilt: desktop.ShellBuilt(), bare: len(rest) == 0})
+	}
 
 	if smoke {
+		if trayOn {
+			// 冒烟跑完就退出，没有可驻留的图标 —— 说了不做比不说更坏。
+			common.LogOf("Smoke").Info("[tray] --tray 在冒烟模式下不生效")
+		}
+		if windowOn {
+			common.LogOf("Smoke").Info("[desktop] --window 在冒烟模式下不生效")
+		}
 		if err := s.RunSmoke(rest); err != nil {
 			common.LogOf("Smoke").Errorf("[smoke] 失败: %v", err)
 			common.FlushLog()
@@ -193,27 +246,67 @@ func (s *serverApp) Run(args []string) int {
 		common.FlushLog()
 		return 0
 	}
-	return s.RunServe(rest)
+	return s.runServe(rest, trayOn, windowOn)
 }
 
-// RunServe 默认服务模式：启动监听后阻塞驻留，收到 SIGINT / SIGTERM 时优雅关闭。返回进程退出码。
-func (s *serverApp) RunServe(args []string) int {
+// runServe 服务模式：启动监听后阻塞驻留，收到 SIGINT / SIGTERM 时优雅关闭。返回进程退出码。
+//
+// trayOn 为真时额外做两件事：把控制台窗口在**图标挂上之后**藏起来，以及在退出前收掉
+// 托盘与它的面板窗口。windowOn 为真时再叠一件：把同一个服务地址开进一个原生窗口。
+// 除此之外与不带这两个开关的服务模式一字不差 —— 壳是一层壳，不该改变服务自身的生命周期，
+// 所以两段驻留（等信号 / 等窗口）之后接的是同一条收尾序列。
+func (s *serverApp) runServe(args []string, trayOn, windowOn bool) int {
 	config := cfg.CreateFromArgs(args)
 	common.SetLogDir(config.RootDir()) // 运行日志镜像到 <rootDir>/log/server.log（与 stdout 并存）
 	// E2E spec / 结果 / 截图落在数据根内（./.mowen/mowen-e2e/<runID>），与产出同生命周期。
 	e2erun.SetDataRoot(config.RootDir())
-	a, err := Build(config, config.DBPath(), portOf(args, config.Port()))
+
+	// bare = 「命令行上什么都没带」，也就是资源管理器双击那一种。Run 已经把 --window / --tray
+	// 摘掉了，所以这里这份 args 与 resolveWindowFlag 判「裸不裸」用的是同一份。
+	// 它只服务于启动失败那一条路径：能被留下来的那行字，只有双击的人才需要。
+	bare := len(args) == 0
+
+	// 单实例锁：必须在 Build 之前 —— Build 的第一件事就是打开 worker.db。
+	// 判据是数据根而不是端口：两个进程即便监听不同端口，写的也是同一个 71MB 的库，
+	// 两边都会跑 ResumeAll 把同一批 pending 任务续跑一遍。
+	instLock, err := instancelock.Acquire(filepath.Dir(config.DBPath()))
 	if err != nil {
-		common.LogOf("Server").Errorf("启动失败: %v", err)
-		return 1
+		if instancelock.IsBusy(err) {
+			common.LogOf("Server").Errorf("[server] %v", err)
+			// 带着 --window 来的人不该只拿到一行日志：他要的是一个界面，而那个界面
+			// 已经在跑了（只是没在屏幕上）。请它自己回到前台 —— 有没有窗口、要不要改开浏览器
+			// 是对面那个进程的决定，这里只发一次请求并把回话印出来（见 wake_cli.go）。
+			if windowOn {
+				common.LogOf("Server").Info("[server] " + wakeRunningInstance(defaultWakeEnv(), busyHolder(err)))
+			} else {
+				// 不带 --window 的那一种（服务被脚本或登录项拉起）保持原样：命令行用户要看的是日志，
+				// 不该被人替他往屏幕上放东西。
+				common.LogOf("Server").Error("[server] 不再启动第二个实例，避免两个进程同写一个库；请直接使用上面那个地址里已经开着的窗口")
+			}
+			common.FlushLog()
+			return exitAlreadyRunning
+		}
+		return s.failStartup(err, windowOn, bare)
+	}
+	defer instLock.Release()
+
+	// listenPort 是**请求**的端口（0 = 让系统分配），与 web/factory.go 里注册
+	// /api/desktop/autostart 时传给 handler 的是同一个值。
+	listenPort := portOf(args, config.Port())
+	// 登录项要带的那份现值：Run 已经把两个开关摘出来了，这里只翻成登记项的形状（不重新解析）。
+	desktopFlags := desktopFlagsOf(map[string]bool{trayFlag: trayOn, windowFlag: windowOn})
+	a, err := Build(config, config.DBPath(), listenPort, desktopFlags...)
+	if err != nil {
+		return s.failStartup(err, windowOn, bare)
 	}
 
 	// Start 是非阻塞的：端口绑定失败立即返回，成功后 BaseURL() 已可用
 	if err := a.Server.Start(); err != nil {
 		a.Cleanup()
-		common.LogOf("Server").Errorf("启动失败: %v", err)
-		return 1
+		return s.failStartup(err, windowOn, bare)
 	}
+	// 地址此刻才存在，故锁身份只能后补：第二次启动据此告诉用户去开哪个窗口。
+	instLock.SetBaseURL(a.Server.BaseURL())
 	// 重启续跑：把上次进程遗留的 pending / running 任务重新排入队列
 	a.Worker.ResumeAll()
 
@@ -223,8 +316,65 @@ func (s *serverApp) RunServe(args []string) int {
 	// 阻塞驻留，等待停止信号
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	<-sig
-	common.LogOf("Server").Info("[server] 收到停止信号，正在关闭...")
+
+	// 托盘与窗口都建在监听之后：两张脸上每一行用的都是「此刻真在跑的那个地址」，
+	// 而 BaseURL 在 Start 成功之前根本不存在。
+	//
+	// 登录项那条路由的 handler 在这里再构造一个（HTTP 面那份在 web/factory.go 里）是**刻意**的：
+	// 它无状态（配置 + 端口 + 一个直连 autostart 包的视图），判据全在 autostart.Judge 那一份里，
+	// 所以两处不可能给出两种说法；端口必须用与 Build 同一个 listenPort 而不是 a.Server.Port() ——
+	// 随机端口模式下后者是系统临时分配的口，拿它去判「能不能登记」就把「随机端口不该登记」那道
+	// 闸门绕过去了（web/factory.go 注册路由时用的也是同一个值）。
+	//
+	// 这一个实例同时喂两张脸（托盘菜单、窗口菜单）：同一个进程里「开机自启现在能不能改」只该有
+	// 一个读数，两张脸各建一份的话，以后谁给它加了缓存就是一边新一边旧。
+	var serving atomic.Bool
+	serving.Store(true)
+	auto := handler.NewDesktopAutostartHandler(config, listenPort, desktopFlags...)
+	status := func() (bool, string) { return serving.Load(), a.Server.BaseURL() }
+
+	var trayH *trayHandle
+	if trayOn {
+		trayH = startTray(defaultTrayEnv(), trayOptions{
+			Config: config,
+			Auto:   auto,
+			Status: status,
+			// Quit 走的是「给自己发一个停止信号」而不是直接 os.Exit：见 nonBlockingQuit。
+			Quit: nonBlockingQuit(sig),
+			// 托盘的「打开主界面」先问窗口：--window --tray 一起开时点 X 只是把窗口藏起来，
+			// 而那时用户手里只剩这一行 —— 直接去叫浏览器会让藏起来的那张脸永远回不来。
+			// 没有窗口（没带 --window、或没带壳的构建）时它恒假，行为与加这一行之前一字不差。
+			Reveal: defaultWindowEnv().reveal,
+		})
+	}
+
+	// 驻留等的是谁，二选一：
+	//   - 没有窗口可等 → 等停止信号（不带 --window 的常态）；
+	//   - 带 --window 且窗口真的开出来 → 主线程从这一刻起归 Wails 的消息循环所有
+	//     （窗口和消息泵必须在同一条线程上），信号由 forwardStopSignal 那条协程读走、
+	//     翻译成「请窗口收掉自己」，窗口一返回就落到下面这条唯一的收尾序列上。
+	//
+	// openWindow 回真表示这一次开不出窗口（构建没带壳 / 本机没有 WebView2 Runtime / 壳半路
+	// 坏了）：退回上面那条形状，服务照常驻留 —— 缺一个浏览器组件不该让后端进程退出。
+	if !windowOn || openWindow(defaultWindowEnv(), windowOptions{
+		URL: a.Server.BaseURL(),
+		// 只有同时挂了托盘才关窗即隐藏：没有托盘那张脸，窗口一关用户手里就没有任何把手了。
+		HideOnClose: trayOn,
+		// 同一份 trayOn 也作为**事实**递给窗口那一族：开不出窗口时要不要交给默认浏览器，
+		// 问的就是「屏幕上还有没有托盘那个把手」。
+		HasTray: trayOn,
+		// 窗口形状的账本跟着数据根走：换 rootDir 就是换一份手感，删掉数据根就该忘掉。
+		RootDir: config.RootDir(),
+		Auto:    auto,
+		Status:  status,
+	}, sig) {
+		<-sig
+		common.LogOf("Server").Info("[server] 收到停止信号，正在关闭...")
+	}
+	// 顺序：先把菜单上的地址判成「未就绪」，再收托盘和面板窗口，最后才停服务。
+	// 反过来会留下一枚还点得动的图标，指向一个已经没人听的端口。
+	serving.Store(false)
+	trayH.Shutdown(trayShutdownWait)
 
 	a.Server.Stop() // onStop 钩子内会关闭 WorkerHandler 任务线程池
 	a.Cleanup()

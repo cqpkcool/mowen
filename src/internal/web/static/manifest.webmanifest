@@ -1,0 +1,18 @@
+{
+  "name": "Mowen AI 工作台",
+  "short_name": "Mowen",
+  "description": "本地优先的 AI 对话与画布工作台",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#2B2B2B",
+  "theme_color": "#2B2B2B",
+  "lang": "zh-CN",
+  "categories": ["productivity", "developer tools"],
+  "icons": [
+    { "src": "icons/mowen-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/mowen-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/mowen-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -1,0 +1,101 @@
+/* 桌面壳（无边框形状）自绘的窗口把手：三枚窗口钮 + 八条边框带。
+ *
+ * 这一族只在 `html.sb-frameless` 下出现，而这个 class 只由地址上的壳标记决定（判定与出处
+ * 见 app.js 的桌面壳分片、Go 侧 desktop.shellMarker）。浏览器标签与 PWA 那张脸拿不到标记，
+ * 于是这三组规则对它们是**空转** —— 这是刻意的：这张窗归谁管是壳告诉页面的，不是页面猜的。
+ *
+ * 为什么没有另起一条标题条：界面顶部那条 .topbar 本来就写着应用名、也本来就是这张窗的顶部，
+ * 再挂一条 34px 的空栏是凭空多一条常驻元素，而且要用户的花费是「每天多占 34px」。
+ * 所以拖动区就是那条栏本身（见下面那两条 .topbar 规则），钮接在它的右端。
+ */
+
+/* 三枚钮的容器。flex + gap 而不是逐个 margin：它们要贴齐那条栏的右端，
+   而那条栏右端已经有连接状态那一格，多一格少一格都要跟着挤。 */
+.sb-btns {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 6px;
+  flex: 0 0 auto;
+}
+/* 上面那条 display:flex 会盖掉 [hidden] 的默认 display:none，所以「先不画、等壳标记来摘」
+   这一族必须把这句写出来 —— 少了它，浏览器标签里也会多三枚按了没反应的钮。 */
+.sb-btns[hidden] { display: none; }
+
+.sb-btn {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  color: var(--titlebar-text);
+  cursor: default;
+}
+.sb-btn:hover { background: var(--hover-bg); color: var(--text-strong); }
+
+/* 那三枚钮里的线性图标尺寸。这条是承重的：.i-svg 本体没有尺寸规则（它靠各处容器给宽高），
+   而无尺寸的 <svg> 会被浏览器退回 300×150 的默认盒 —— 一枚钮会把整条 40px 的栏撑破。 */
+.sb-btn .i-svg { width: 14px; height: 14px; }
+
+/* 关闭那枚的悬停另给一层颜色：它做的是「收掉这张窗」（起了托盘时是藏、没起时是退进程），
+   后果比最小化/最大化重，所以认人的方式与界面里其余的破坏性动作同族（红）。 */
+.sb-close:hover { background: var(--error); color: #fff; }
+
+.sb-edges {
+  position: fixed;
+  inset: 0;
+  z-index: 10003;
+  /* 比界面里任何东西都高（既有最高的是 10001 的 tool-menu-popup）：无边框形状没有原生边框，
+     这八条带子是唯一的缩放把手，弹窗、灯箱、右键菜单都不该把它盖住。 */
+  pointer-events: none;
+}
+.sb-edges[hidden] { display: none; }
+
+.sb-edge { position: absolute; pointer-events: auto; }
+
+/* 边与角的宽度不同是照 Windows 自己的做法：角要负责两个方向，点不准就是「按下去没反应」，
+   所以给到 12px；边只负责一个方向，5px 已经比原生边框宽了（原生是隐形的 4px 命中区）。
+   边条在两端各让开一个角的范围，免得 5px 的边压在 12px 的角上、让角的一条边失灵。
+   角一律写在边**之后**：同特异性下后来者赢，重叠处该由角说了算。 */
+.sb-e-n { top: 0; left: 12px; right: 12px; height: 5px; cursor: ns-resize; }
+.sb-e-s { bottom: 0; left: 12px; right: 12px; height: 5px; cursor: ns-resize; }
+.sb-e-w { left: 0; top: 12px; bottom: 12px; width: 5px; cursor: ew-resize; }
+.sb-e-e { right: 0; top: 12px; bottom: 12px; width: 5px; cursor: ew-resize; }
+.sb-e-nw { left: 0; top: 0; width: 12px; height: 12px; cursor: nwse-resize; }
+.sb-e-ne { right: 0; top: 0; width: 12px; height: 12px; cursor: nesw-resize; }
+.sb-e-sw { left: 0; bottom: 0; width: 12px; height: 12px; cursor: nesw-resize; }
+.sb-e-se { right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize; }
+
+/* 无边框形状下把整块界面往里让：左右下各让出边框带的 5px。上边不让 —— 那里就是 .topbar
+ * （它兼作拖动区，原生形状下标题栏也贴着窗口顶沿）。
+ *
+ * 这三格是承重的，不是留白好看。WM_NCCALCSIZE 把整块窗口让成客户区之后，界面是**贴着**窗口的
+ * 三条外沿铺的，而那三条外沿上铺着可缩放的边框带：不让开的话，右侧滚动条最外那 5px 落进
+ * ew-resize 里，用户按下去缩的是窗口、滚的不是列表 —— 而那条列表恰恰是日常用得最多的一条。
+ * 底部同理（输入框的下沿）。
+ *
+ * 那条 inset 阴影就是「自定义窗体边框」本身：无边框之后窗口与桌面之间再没有任何分隔，
+ * 屏幕上只剩一片同色，用户认不出这张窗的外沿在哪、也就认不出哪里能拖能缩。阴影画在 body 的
+ * 内沿，而内沿这 1px 恰好落在让出来的带上、没有被任何子元素盖住，于是它是一条贴着窗口边的
+ * 发丝框。写在 body 上而不是写在八条带子上：带子是命中区，画色会让它变成可见的装饰条。
+ *
+ * 为什么写在 html 的 class 上而不是 `.sb-btns` 的兄弟选择器：body 是 flex 纵列，带子是
+ * fixed（脱离文档流），两者没有父兄关系可推；而这个 class 同时就是 JS 那句「标记在，才把
+ * 这一族放出来」的落点 —— 一个钩子指两件事，判据只有一处。
+ */
+html.sb-frameless body {
+  padding: 0 5px 5px 5px;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+/* 兼作拖动区的那条栏：允许选中文字的话，一拖就变成划选标题（原生标题栏也不让选）。
+   只在这一族下关 —— 浏览器那张脸里 .topbar 的文字是**该**能选的，用户会复制那句副标题。 */
+html.sb-frameless .topbar {
+  user-select: none;
+  -webkit-user-select: none;
+}

@@ -157,6 +157,12 @@ var RouteTable = []RouteDef{
 	{"GET", "/api/fs/browse", "fs"},
 	{"GET", "/api/fs/workspace", "fs"},
 
+	// ───────────────────────── desktop：桌面形态（开机自启登录项 + 把地址交给系统浏览器，浏览器写不了、只能代做）
+	{"GET", "/api/desktop/autostart", "desktop"},
+	{"POST", "/api/desktop/autostart", "desktop"},
+	{"POST", "/api/desktop/open-url", "desktop"},
+	{"POST", "/api/desktop/reveal", "desktop"},
+
 	// ───────────────────────── misc：调试代理 + 图片上传回看
 	{"POST", "/api/ai/test-request", "misc"},
 	{"POST", "/api/ai/uploads", "misc"},

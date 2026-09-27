@@ -25,6 +25,8 @@ func TestRouteTableSync(t *testing.T) {
 	handler.NewConfigHandler(nil, nil).Register(router)
 	handler.NewBasicInfoHandler(nil).Register(router)
 	handler.NewFsHandler(nil).Register(router)
+	handler.NewDesktopAutostartHandler(nil, 0).Register(router)
+	handler.NewDesktopOpenHandler("", false).Register(router)
 	handler.NewUploadHandler(nil).Register(router)
 	handler.NewRolePresetHandler(nil, wh).Register(router)
 	handler.NewReviewHandler(nil, wh, nil, nil, nil, nil).Register(router)

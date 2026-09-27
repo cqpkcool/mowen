@@ -24,12 +24,12 @@ HERE="$E2E_HERE"
 # ui_budget 排在最后：它断言的是「工作量上界」，与功能套件正交 —— 功能全绿但把热路径改回
 # 每 token 全量重写，只有这一套会红。J②③⑤ 修好前它按设计是红的（红才证明通道有牙），
 # 所以当初只允许点名跑；现已修绿（25 PASS / 0 FAIL），故按原计划挪进默认顺序。
-SUITES="harness_selfcheck defer_render frontend_diag compaction_ledger model_retry e2e_canvas_topology e2e_node_capability task_debug_modal verify_trace chat_rebuild quick_model image_preview round_detail mermaid_preview branch_pop task_revert loop_lock compact_panel node_modal_foot canvas_edge_overlap e2e_detail_panel local_queue turn_chips ui_budget"
+SUITES="harness_selfcheck defer_render frontend_diag compaction_ledger model_retry e2e_canvas_topology e2e_node_capability task_debug_modal verify_trace chat_rebuild quick_model image_preview round_detail mermaid_preview branch_pop task_revert loop_lock compact_panel node_modal_foot canvas_edge_overlap e2e_detail_panel local_queue turn_chips ui_budget pwa_install instance_lock autostart desktop_autostart desktop_chrome tray"
 
 if [ $# -gt 0 ]; then SUITES="$*"; fi
 for s in $SUITES; do
   case "$s" in
-    harness_selfcheck|defer_render|frontend_diag|compaction_ledger|model_retry|e2e_canvas_topology|e2e_node_capability|task_debug_modal|verify_trace|chat_rebuild|quick_model|image_preview|round_detail|mermaid_preview|branch_pop|task_revert|loop_lock|compact_panel|node_modal_foot|canvas_edge_overlap|e2e_detail_panel|local_queue|turn_chips|ui_budget) ;;
+    harness_selfcheck|defer_render|frontend_diag|compaction_ledger|model_retry|e2e_canvas_topology|e2e_node_capability|task_debug_modal|verify_trace|chat_rebuild|quick_model|image_preview|round_detail|mermaid_preview|branch_pop|task_revert|loop_lock|compact_panel|node_modal_foot|canvas_edge_overlap|e2e_detail_panel|local_queue|turn_chips|ui_budget|pwa_install|instance_lock|autostart|desktop_autostart|desktop_chrome|tray) ;;
     *) echo "[e2e] 未知套件: $s（可选：harness_selfcheck | defer_render | frontend_diag | compaction_ledger | model_retry | quick_model）"; exit 2 ;;
   esac
 done
@@ -71,6 +71,17 @@ for s in $SUITES; do
     local_queue)         PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8415} ${MOWEN_FAKE_PORT:-8414}";;
     turn_chips)          PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8417} ${MOWEN_FAKE_PORT:-8416}";;
     ui_budget)           PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8419} ${MOWEN_FAKE_PORT:-8418}";;
+    pwa_install)         PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8471} ${MOWEN_FAKE_PORT:-8470}";;
+    # 8444 是「被拒的那次想用而用不上」的口，8445 是另一个数据根的常驻口（脚本内写死）
+    instance_lock)       PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8443} 8444 8445";;
+    # 自启登记是纯命令行动作，不监听任何口；8446 只用来反证「没顺手把服务起起来」
+    autostart)           PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8446}";;
+    # 开机自启的 HTTP 面：8473 是常驻被测口，8474 是漂移段起的第二个实例（同数据根、换端口）
+    desktop_autostart)   PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8473} ${MOWEN_E2E_PORT2:-8474}";;
+    # 无边框窗口的把手（页内假桥 + headless Chromium）：8478 被测服务，8477 假模型
+    desktop_chrome)      PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8478} ${MOWEN_FAKE_PORT:-8477}";;
+    # --tray 面：8475 带图标常驻，8476 是漂移段的第二个 --tray 实例（同数据根、换端口）
+    tray)                PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8475} ${MOWEN_E2E_PORT2:-8476}";;
   esac
 done
 DIRTY=0

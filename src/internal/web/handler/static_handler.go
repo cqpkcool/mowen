@@ -267,6 +267,9 @@ func mimeOf(name string) string {
 		return "text/css; charset=utf-8"
 	case strings.HasSuffix(n, ".json"):
 		return "application/json; charset=utf-8"
+	case strings.HasSuffix(n, ".webmanifest"):
+		// 桌面壳的安装清单（manifest.webmanifest）：Chrome 按 JSON 解析，但正确类型是专有的。
+		return "application/manifest+json; charset=utf-8"
 	case strings.HasSuffix(n, ".svg"):
 		return "image/svg+xml"
 	case strings.HasSuffix(n, ".png"):

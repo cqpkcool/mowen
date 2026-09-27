@@ -32,6 +32,9 @@ verify-no-trigger.js
 
 # ---------- Test artifacts ----------
 *.png
+# 桌面壳的安装图标是交付资产（go:embed 进二进制、manifest 逐枚引），不是截图产物：
+# 漏了这一条例外，三枚图标永远进不了库，换台机器 build 出来的壳就没身份。
+!src/internal/web/static/icons/*.png
 *.log
 e2e_out/
 server.exe~

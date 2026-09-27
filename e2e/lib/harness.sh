@@ -289,6 +289,61 @@ e2e_create_worker() {
   printf '%s' "$wid"
 }
 
+# ─────────────────────────────────────────────────────────────── 开机自启登记项（平台侧独立核对）
+# 两个套件都要「绕开我们自己的输出、直接去问操作系统」：run_autostart.sh 走 CLI，
+# run_desktop_autostart.sh 走 HTTP。判据必须只有一份 —— 各写一份的话，改登记位置时
+# 只改了一处，另一处就成了「拿旧位置核对新写入」：那条断言会永远绿着，却什么都没说。
+
+e2e_autostart_os() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*|Windows*) echo windows ;;
+    Darwin)                         echo darwin ;;
+    *)                              echo linux ;;
+  esac
+}
+
+# e2e_autostart_desc <os>：给人看的一句「它在哪」
+e2e_autostart_desc() {
+  case "$1" in
+    windows) echo 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run 的 Mowen 值' ;;
+    darwin)  echo "$HOME/Library/LaunchAgents/com.mowen.server.plist" ;;
+    linux)   echo "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/mowen.desktop" ;;
+    *)       e2e_autostart_died "$1" ;;
+  esac
+}
+
+# ⚠️ 未知平台必须**炸掉整轮**，不能回落到某一侧的分支：
+#    认不出 windows 而走进 linux 分支的话，e2e_autostart_exists 永远报「没有登记项」，
+#    于是写入段照跑 —— 套件会在用户自己那条登录项上 enable/disable，还一路报 PASS。
+#    那是本套判据最坏的一种失效：静默、且破坏的是用户的机器。
+#    直接 exit 2（环境异常）而不是 return 非零：调用点写的是 `if entry_exists`，
+#    任何非零都会被折叠成「没登记」，正好是这里要避免的那个解释。
+e2e_autostart_died() {
+  echo "[e2e][FATAL] 认不出本机平台（收到 \"$1\"）：拒绝猜登录项在哪，更拒绝据此改写它" >&2
+  exit 2
+}
+
+# e2e_autostart_exists <os> —— 登记项此刻在不在。取不到就当「不在」：两套件的写入段
+# 都以此决定是否跳过（宁可在自己的临时登记上跑一遍，disable 是幂等的）。
+# 注意这条兜底只管「登记项读不到」，不管「平台认不出」—— 后者见上面 e2e_autostart_died。
+e2e_autostart_exists() {
+  case "$1" in
+    windows) MSYS_NO_PATHCONV=1 reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v Mowen >/dev/null 2>&1 ;;
+    darwin)  [ -f "$HOME/Library/LaunchAgents/com.mowen.server.plist" ] ;;
+    linux)   [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/mowen.desktop" ] ;;
+    *)       e2e_autostart_died "$1" ;;
+  esac
+}
+
+e2e_autostart_raw() {
+  case "$1" in
+    windows) MSYS_NO_PATHCONV=1 reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v Mowen 2>/dev/null | tr -d '\r' ;;
+    darwin)  cat "$HOME/Library/LaunchAgents/com.mowen.server.plist" 2>/dev/null ;;
+    linux)   cat "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/mowen.desktop" 2>/dev/null ;;
+    *)       e2e_autostart_died "$1" ;;
+  esac
+}
+
 # ─────────────────────────────────────────────────────────────── 结果汇总
 # e2e_report <suite> <rc> <startEpoch>
 e2e_report() {
