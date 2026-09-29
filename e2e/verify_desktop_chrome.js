@@ -11,15 +11,16 @@
 //    两边合起来才是这一族，任何一边单独绿都不算。
 //
 // 断言清单（C = chrome）：
-//   C1 片段在 → html 挂上 sb-frameless（CSS 那一族让位规则的唯一开关）
+//   C1 片段在 → html 挂上 sb-frameless（CSS 那一族窗框规则的唯一开关）
 //   C2 三枚窗口钮真可见、各有可点的盒（不是 hidden 也没被 display:flex 盖过）
 //   C3 八条边框带各有非零命中区，且**光标形状与它自己的边名相配**（CSS 与标记同源）
 //   C4 点三枚钮分别投 Wm / Wt / WH —— 其中关闭那枚按片段里的 close=hide 走 WH
 //   C5 顶部栏空白处按下投 drag；按在钮上不投（否则那一下把窗口拖走、click 永远等不到）
 //   C6 双击顶部栏投 Wt（同一条消息：分发器上最大化/还原是同一个 toggle）
 //   C7 每条带子按下投 resize:<自己的边名>
-//   C8 界面让位真的发生：body 有 5px 的左右下内衬，而顶部栏仍贴着窗口顶沿（没有第二条栏）
-//   C8b 顶部那 5px 归 n-resize 而不是 drag：带子压在栏上面
+//   C8 界面贴到窗沿：body 四边零内衬，顶部栏仍贴着窗口顶沿（没有第二条栏）
+//   C8a 四条带子同宽 4px，且 ✕ 的右余量大于带子（滚动条那一格 headless 量不到，见该格注释）
+//   C8b 顶部那 4px 归 n-resize 而不是 drag：带子压在栏上面
 //   C9 反面：同一份页面不带片段时把手整族不出现，且**假的桥仍在**（证明桥不是判据、片段才是）
 //   C10 close=quit 时那枚关闭钮改投 Q（投错的一侧是「窗口藏了而进程还在」）
 //   C11 全程零 console.error / 零 pageerror：多出来的这一族不该以抛错为代价
@@ -249,7 +250,7 @@ async function expectOne(read, want, name) {
     await page.click('#sbCloseBtn');
     await expectOne(readHide, 'WH', 'C4c close=hide 时关闭那枚投 WH（藏起来，托盘还能带回前台）');
 
-    // 顶部栏空白处：1400 宽的视口里 x=700 落在品牌与右侧之间，y=15 又避开顶部那 5px 的缩放带
+    // 顶部栏空白处：1400 宽的视口里 x=700 落在品牌与右侧之间，y=15 又避开顶部那 4px 的缩放带
     const readDrag = await arm(page);
     await page.mouse.click(700, 15);
     await expectOne(readDrag, 'drag', 'C5a 顶部栏空白处按下投 drag');
@@ -294,21 +295,116 @@ async function expectOne(read, want, name) {
     const layout = await page.evaluate(() => {
       const cs = getComputedStyle(document.body);
       const bar = document.querySelector('.topbar').getBoundingClientRect();
+      const close = document.getElementById('sbCloseBtn').getBoundingClientRect();
+      const band = (n) => {
+        const r = document.querySelector('.sb-edge[data-edge="' + n + '"]').getBoundingClientRect();
+        return { w: Math.round(r.width), h: Math.round(r.height) };
+      };
+      // 轨道厚度只能现量：`::-webkit-scrollbar{width}` 给的是**作者写的**那一个数，而
+      // `scrollbar-width: thin` 在同一条链上覆盖它，最终像素是浏览器定的。抄一个数进断言
+      // 就是把判据钉在别人的实现上。
+      // ⚠️ 但它在这里量不出来：headless Chromium 给的是覆盖式（overlay）滚动条，
+      // offsetWidth-clientWidth 恒为 0，而真机上的 WebView2 是经典滚动条。
+      // 所以这一格只作**读数**，不进判据 —— 「贴边之后滚动条还剩几像素可抓」这一格
+      // 挪到真机那一列（scratch/wailsdep/drive*.py，与 #69 那六格同批）。
+      const probe = document.createElement('div');
+      probe.style.cssText = 'width:40px;height:40px;overflow-y:scroll;position:fixed;left:-9999px;top:0';
+      document.body.appendChild(probe);
+      const track = probe.offsetWidth - probe.clientWidth;
+      probe.remove();
       return {
         pt: cs.paddingTop, pr: cs.paddingRight, pb: cs.paddingBottom, pl: cs.paddingLeft,
         barTop: Math.round(bar.top), barH: Math.round(bar.height),
+        // 最右那枚钮的右沿到窗口右沿的距离：带子宽必须**小于**它，否则 ✕ 的外侧会变成死像素。
+        closeGap: Math.round(window.innerWidth - close.right),
+        ew: band('e-resize'), ns: band('n-resize'),
+        track: Math.round(track),
       };
     });
-    H.check(results, 'C8 界面让出三条外沿，而顶部栏仍贴着窗口顶沿',
-      layout.pt === '0px' && layout.pr === '5px' && layout.pb === '5px' && layout.pl === '5px' &&
+    const bandW = layout.ew.w, bandH = layout.ns.h;
+    H.check(results, 'C8 界面贴到窗沿（四边不留内衬），顶部栏仍贴着顶沿',
+      layout.pt === '0px' && layout.pr === '0px' && layout.pb === '0px' && layout.pl === '0px' &&
       layout.barTop === 0 && layout.barH > 30,
       JSON.stringify(layout));
+    // 这一格是「贴边」这笔账的付款方：贴边之所以站得住，是因为 4px 落在各条边本来就有的空白里。
+    // 两条各管一种失效：带子宽（收窄过头就点不着）、钮的余量（被带子盖住＝按 ✕ 缩窗口）。
+    // 第三条「滚动条还剩几像素可抓」在这里判不了（见上面那段：headless 是覆盖式，恒 0），
+    // 所以它只进读数、不进判据，真机那一格另计。
+    H.check(results, 'C8a 四条带子同宽，且贴边的东西没被带子吃掉（✕ 的余量）',
+      bandW === 4 && bandH === 4 && layout.closeGap > bandW,
+      '带子=' + bandW + 'x' + bandH + ' ✕余量=' + layout.closeGap +
+      ' 轨道=' + layout.track + (layout.track === 0 ? '(headless 覆盖式，量不到 → 真机那格)' : ' 可抓=' + (layout.track - bandW)));
 
-    // 最上面那 5px 属于缩放带：它压在栏上面才有「从顶边往上缩」这件事，
-    // 而拖动区因此少 5px 无所谓（原生标题栏也是这个样子）。
+    // 最上面那几条带子属于缩放带：它压在栏上面才有「从顶边往上缩」这件事，
+    // 而拖动区因此少 4px 无所谓（原生标题栏也是这个样子）。
     const readTopBand = await arm(page);
     await page.mouse.click(700, 2);
-    await expectOne(readTopBand, 'resize:n-resize', 'C8b 顶边那 5px 归 n-resize，不是 drag');
+    await expectOne(readTopBand, 'resize:n-resize', 'C8b 顶边那 4px 归 n-resize，不是 drag');
+
+    // ── C25（#80）：铺满整屏的那一族必须让开这条栏。
+    // 为什么这一格住在这里、而不是满屏弹窗自己的套件里：有后果的那句话是「这条栏还归不归这张窗」——
+    // 它是唯一的拖动区、又是三枚窗口钮的宿主，被哪一层拿走都是同一件事没做到。
+    // 判据用 hit-test 而不是量 40px：.modal 那一层是**透明**的，几何上让开了却仍然吃点击的写法
+    // 完全存在（比如只把盒子挪下来、容器留着 inset:0），按下去才知道归谁。
+    // 四个取样点：拖动区（栏的横向中点）+ 三枚钮各自的盒中心 —— 钮贴右排在一条 8px 内衬的栏里，
+    // 是最容易被「差一点就盖住」的那一侧。
+    const barHits = () => page.evaluate(() => {
+      const bar = document.querySelector('.topbar').getBoundingClientRect();
+      const inBar = (el) => { let n = el; while (n) { if (n.classList && n.classList.contains('topbar')) return true; n = n.parentElement; } return false; };
+      const out = [];
+      const add = (label, x, y) => {
+        const el = document.elementFromPoint(x, y);
+        out.push({ label, who: el ? (el.id ? '#' + el.id : String(el.className).split(' ')[0] || el.tagName) : 'null', mine: inBar(el) });
+      };
+      add('drag', Math.round(bar.left + bar.width / 2), Math.round(bar.top + bar.height / 2));
+      ['sbMinBtn', 'sbMaxBtn', 'sbCloseBtn'].forEach((id) => {
+        const r = document.getElementById(id).getBoundingClientRect();
+        add(id, Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2));
+      });
+      return { barBottom: Math.round(bar.bottom), out };
+    });
+    // 每层各开各的、各关各的：一次只叠一层，否则红出来分不清是谁（同一条道理见 C7）。
+    // 后四层的类名与产品里那几条一字不差，而它们是 JS 现造的（要真数据才点得开）——
+    // 这一格判的是 CSS 给的几何，不是那条业务链路，链路由各自套件的格子负责。
+    const LAYERS = [
+      ['.modal 容器（全局配置）',
+        () => page.evaluate(() => { document.getElementById('modalBasicInfo').hidden = false; }),
+        () => page.evaluate(() => { document.getElementById('modalBasicInfo').hidden = true; })],
+      ['.fullscreen-modal（文件编辑）',
+        () => page.evaluate(() => { document.getElementById('fileModal').classList.add('active'); }),
+        () => page.evaluate(() => { document.getElementById('fileModal').classList.remove('active'); })],
+      ['.worker-config-modal（员工编辑）',
+        () => page.evaluate(() => { document.getElementById('modalWorker').hidden = false; }),
+        () => page.evaluate(() => { document.getElementById('modalWorker').hidden = true; })],
+      ['.ctx-popup-overlay / .wp-mask / 两种满屏 box（类名夹具）',
+        () => page.evaluate(() => {
+          const mk = (id, cls, inner) => {
+            const d = document.createElement('div');
+            d.id = id; d.className = cls; d.innerHTML = inner;
+            document.body.appendChild(d);
+          };
+          mk('t80Canvas', 'modal rf-modal rf-canvas-modal', '<div class="modal-box"><div class="modal-body"></div></div>');
+          mk('t80Debug', 'modal rf-modal rf-canvas-modal n8n-debug-modal', '<div class="modal-box n8n-debug-box"><div class="n8n-debug-head"></div><div class="n8n-debug-body"></div></div>');
+          mk('t80Ctx', 'ctx-popup-overlay active', '');
+          mk('t80Wp', 'wp-mask', '');
+        }),
+        () => page.evaluate(() => { ['t80Canvas', 't80Debug', 't80Ctx', 't80Wp'].forEach(i => { const e = document.getElementById(i); if (e) e.remove(); }); })],
+    ];
+    const barBad = [];
+    const base0 = await barHits();
+    base0.out.forEach(p => { if (!p.mine) barBad.push('基线/' + p.label + ' → ' + p.who); });
+    for (const [name, open, close] of LAYERS) {
+      await open();
+      await page.waitForTimeout(200);
+      const got = await barHits();
+      got.out.forEach(p => { if (!p.mine) barBad.push(name + '/' + p.label + ' → ' + p.who); });
+      await close();
+      await page.waitForTimeout(120);
+    }
+    H.check(results, 'C25 全屏族四层各自开着时，栏上那四个点仍归这条栏', barBad.length === 0, barBad.join(' · '));
+    // 这一格只作读数、不进判据：headless 的视口高与真机无关，而 C8b 已经钉过顶边那 4px 归缩放带
+    // （带子压在上面是刻意的，所以「栏底 = 40」这一格真正的用途是漂移时的眼动线索）。
+    console.log('  [读数] 栏底 = ' + base0.barBottom + 'px');
 
     // ── #43：原生窗口里没有「新窗口」这件事，页面这两层代理要把地址交给系统浏览器。
     // 这几格各守一种形状，因为**弄坏的方式互不覆盖**：多拦（把唯一活着的同源导航也掐了）、
@@ -371,14 +467,20 @@ async function expectOne(read, want, name) {
       // 代理装没装，看 window.open 还是不是原生那一只。这一格防的是反过来的过度拦截：
       // 用户在浏览器里打开这一页时 window.open 本来是**好的**，换掉它就是堵掉唯一能用的一条路。
       nativeOpen: /\[native code\]/.test(Function.prototype.toString.call(window.open)),
-      padRight: getComputedStyle(document.body).paddingRight,
+      // 反面这一格原来读的是 body 的 paddingRight（有片段 5px / 没片段 0px）。#71 之后两面都是 0，
+      // 那个读数就此失去分辨力 —— 换成「左上角那一点归谁」：带子真没装上时，那里应该是页面自己的元素。
+      // 读 className 而不是读「是不是 null」，因为 null 会被一个根本没渲染的空白页蒙过去。
+      topLeftOwner: (() => {
+        const el = document.elementFromPoint(2, 2);
+        return el ? (el.className || el.tagName) : 'NO ELEMENT';
+      })(),
     }));
     const plainRead = await arm(plain.page);
     await plain.page.mouse.click(700, 15);
     const plainPosts = await plainRead();
     H.check(results, 'C9 没有片段时把手整族不出现、也不投任何消息（桥仍在也没用）',
       !plainState.cls && !plainState.btnsShown && !plainState.edgesShown && plainState.hasBridge &&
-      plainState.padRight === '0px' && plainPosts.length === 0,
+      !/sb-e-/.test(String(plainState.topLeftOwner)) && plainPosts.length === 0,
       JSON.stringify(plainState) + ' 投出 ' + JSON.stringify(plainPosts));
 
     H.check(results, 'C17 没有片段时 window.open 仍是原生那一只（代理整族没装：桥在也没装）',
@@ -430,8 +532,11 @@ async function expectOne(read, want, name) {
       foreign.code === 'NOT_SAME_ORIGIN' && foreign.status === 403, JSON.stringify(foreign));
 
     // C22~C24 是 #46 那条新接口（/api/desktop/reveal）在真 TCP 上的三格。
-    // 这台测试服务是**不带任何桌面开关**起来的（e2e 的 harness 只传 --rootDir/--port），
-    // 所以「一次进程都不起」在这里既是判据也是保险栓：真机上被叫起来的是对面那个进程，
+    // 这台测试服务是**明确关掉托盘**起来的：harness 除了 --rootDir/--port 还固定递一条
+    // --no-tray（#68 之后托盘是不写就开着的默认，不摘掉它，一轮套件会在通知区域挂几十枚图标）。
+    // 于是这一格真的在判东西：它的桌面脸数为零，但「登录项偏离清单」里有一条 ——
+    // 拿那份清单的长度当「开没开桌面脸」用（#68 当时就是这么漏的）会从这里开始绿不了。
+    // 「一次进程都不起」在这里既是判据也是保险栓：真机上被叫起来的是对面那个进程，
     // 而这里没有任何桌面脸可退，任何一次 spawn 都只能是这条口自己读错了东西。
     const noneHere = await revealRaw('', null);
     H.check(results, 'C22 没开桌面脸的服务上 reveal 回 mode=none（200，一次都不起进程）',

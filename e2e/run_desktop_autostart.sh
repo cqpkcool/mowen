@@ -80,8 +80,10 @@ field() {
 start_on() {
   local port="$1" log="$2" i
   e2e_require_free_port "$port" || return 2
+  # --no-tray：托盘自 #68 起是不写就开着的，而这一格量的是「第二个实例照样读得出漂移态」，
+  # 不是图标 —— 少摘这一句就是每跑一次在通知区域里多挂一枚。
   ( cd "$DATA_DIR" && export NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" MOWEN_PORT="$port" \
-      && exec "$E2E_BIN" > "$log" 2>&1 ) &
+      && exec "$E2E_BIN" --no-tray --rootDir="$ROOT_ARG" > "$log" 2>&1 ) &
   e2e_register "$!" "$port"
   for i in {1..40}; do
     curl -s -m 2 --noproxy '*' "http://127.0.0.1:$port/api/ai/workers" >/dev/null 2>&1 && return 0

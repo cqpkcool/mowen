@@ -97,3 +97,11 @@ func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfig
 	}
 	return reg
 }
+
+// ShutdownBrowser 回收浏览器工具族持有的外部进程（nuphus 那个常驻 Chrome）。
+//
+// 出口只有这一条，且必须由**宿主自己的收尾序列**调用：这个包不是常驻进程，谁用它谁负责收尸。
+// 以前是 nuphus 自己在 init 里挂一条 signal.Notify —— 那是第二条退出路径，而桌面那两条出口
+// （托盘按「退出」、关掉原生窗口）根本不产生真信号，于是进程退了、屏幕上一排 Chrome 还开着。
+// 判据钉在 internal/app 那侧（见 browser_reap_fence_test.go）。
+func ShutdownBrowser() { nuphus.Shutdown() }

@@ -65,13 +65,27 @@ func (f *fakeKey) Close() error {
 
 // storeWith 造一个对着假键工作的 store：openRunKey 被换掉，真注册表全程不碰。
 func storeWith(k *fakeKey, openErr error) *registryStore {
-	return &registryStore{open: func(string) (regHandle, error) {
+	s, _ := storeRecording(k, openErr)
+	return s
+}
+
+// storeRecording 与 storeWith 是同一件事，只是把「每一次开键要了哪些权限」带出来。
+// 这条判据只能这么量：真注册表在测试里一次都不许碰（一台开发机只有一个 HKCU\...\Run），
+// 而权限掩码是**传给 OpenKey 的那个参数**，换掉 open 就等于换掉了真 API 那一步。
+func storeRecording(k *fakeKey, openErr error) (*registryStore, *[]uint32) {
+	var asked []uint32
+	s := &registryStore{open: func(_ string, access uint32) (regHandle, error) {
+		asked = append(asked, access)
 		if openErr != nil {
 			return nil, openErr
 		}
-		k.opens++
-		return k, nil
+		if k != nil {
+			k.opens++
+			return k, nil
+		}
+		return nil, openErr
 	}}
+	return s, &asked
 }
 
 func registryPlan() Plan {
@@ -185,9 +199,92 @@ func TestRegistryLocationIsTheCurrentUserRunKey(t *testing.T) {
 	}
 }
 
+// 每个操作只为自己那一件事开权限（#85 的另一条腿）。
+//
+// 复现出来的形态：一台机器的 HKCU\...\Run 被组策略或安全软件设成「可读不可写」是**常见**形态，
+// 不是边缘情况。旧接线在这种情况下读登录项会得到 ERROR_ACCESS_DENIED —— 不是「没登记」，
+// 而是「读不到」，于是状态页与托盘各说一句「Access is denied」，而那个键读得出来。
+// Windows 的规矩是开的这一步就按请求的每一位检查，有一位不给就整个拒绝，
+// 所以多要的那一位 SET_VALUE 不是「反正用不上」，是把读也一起赔进去。
+//
+// 本机复现不了的那一半要说清：这台机器的 Run 键两种掩码都放行（scratch/wailsdep/t85/probe_mask.py
+// 实测），所以这条缺陷的「被拒」面在本机只能拿 HKLM 上三处只读键证明掩码语义本身成立
+// （只 QUERY 成功、带 SET 被拒 winerror=5），端到端那一格按未验记。
+func TestEachOperationAsksOnlyForWhatItDoes(t *testing.T) {
+	p := registryPlan()
+
+	k := newFakeKey()
+	s, asked := storeRecording(k, nil)
+	if _, _, err := s.Lookup(p); err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if len(*asked) != 1 {
+		t.Fatalf("一次读取开了 %d 次键（应为 1）：判据要的是「那一次要了什么」", len(*asked))
+	}
+	if (*asked)[0] != registry.QUERY_VALUE {
+		t.Errorf("读取要的权限是 %#x，应为只要 QUERY_VALUE（%#x）：多要一位就把可读的键说成读不到", (*asked)[0], uint32(registry.QUERY_VALUE))
+	}
+
+	k2 := newFakeKey()
+	s2, asked2 := storeRecording(k2, nil)
+	if err := s2.Save(p); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if len(*asked2) != 1 || (*asked2)[0] != registry.SET_VALUE {
+		t.Errorf("写入一次开了 %d 次键、要的是 %v：应为一次且只要 SET_VALUE 那一位", len(*asked2), *asked2)
+	}
+
+	k3 := newFakeKey()
+	k3.vals[Label] = p.Content
+	s3, asked3 := storeRecording(k3, nil)
+	if err := s3.Remove(p); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	// 删值在 Windows 上查的正是 KEY_SET_VALUE 这一位，所以它与写入同一条；读那一位在这里多余。
+	if len(*asked3) != 1 || (*asked3)[0] != registry.SET_VALUE {
+		t.Errorf("删除一次开了 %d 次键、要的是 %v：应为一次且只要 SET_VALUE 那一位", len(*asked3), *asked3)
+	}
+}
+
 // 静态钉：写值只能经 SetStringValue（REG_SZ）。假键对不上真 API 的类型选择，
 // 换成 SetExpandStringValue 后本包测试会全绿，而开机起的却是被展开过 %VAR% 的另一条路径。
 func TestRegistryWritesPlainSz(t *testing.T) {
+	body := codeBodyOfStore(t)
+	if strings.Contains(body, "SetExpandStringValue(") {
+		t.Error("注册表值不该写成 REG_EXPAND_SZ（读取时会展开 %VAR%）")
+	}
+	if !strings.Contains(body, "k.SetStringValue(") {
+		t.Error("没走 SetStringValue")
+	}
+}
+
+// 静态钉：真 API 那一步不吃「合并好的掩码」。行为用例量的是三个操作各自要了什么，
+// 这一条量的是**掩码是从调用方传下来的**：一旦 openRunKey 里又写死一份，
+// 上面的用例照样全绿（假键不看 access），而真机上读的却是合并权限。
+func TestOpenRunKeyTakesTheMaskFromItsCaller(t *testing.T) {
+	body := codeBodyOfStore(t)
+	i := strings.Index(body, "func openRunKey(")
+	if i < 0 {
+		t.Fatal("找不到 openRunKey：这一小段的形状换了，判据要一起改")
+	}
+	head := body[i:]
+	if j := strings.Index(head, "\n}"); j > 0 {
+		head = head[:j]
+	}
+	if !strings.Contains(head, "access uint32") {
+		t.Error("openRunKey 不再收权限掩码：每个操作各要什么这件事回到了写死的那一侧")
+	}
+	if !strings.Contains(head, "registry.OpenKey(registry.CURRENT_USER, path, access)") {
+		t.Error("OpenKey 那一句不再原样传下掩码：中间一旦合并，就又是一次读要两样权限")
+	}
+	if strings.Contains(head, "registry.SET_VALUE") {
+		t.Error("openRunKey 里出现了 SET_VALUE：读那一支会被它一起要走")
+	}
+}
+
+// codeBodyOfStore 读自身源码并剥掉整行注释（注释里提到某个名字不算接线，这是本仓库的口径）。
+func codeBodyOfStore(t *testing.T) string {
+	t.Helper()
 	src, err := os.ReadFile("store_windows.go")
 	if err != nil {
 		t.Fatalf("读自身源码失败: %v", err)
@@ -195,19 +292,10 @@ func TestRegistryWritesPlainSz(t *testing.T) {
 	var code strings.Builder
 	for _, line := range strings.Split(string(src), "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "//") {
-			continue // 注释里提到这两个名字是解释，不是调用
+			continue
 		}
 		code.WriteString(line)
 		code.WriteByte('\n')
 	}
-	body := code.String()
-	if strings.Contains(body, "SetExpandStringValue(") {
-		t.Error("注册表值不该写成 REG_EXPAND_SZ（读取时会展开 %VAR%）")
-	}
-	if !strings.Contains(body, "k.SetStringValue(") {
-		t.Error("没走 SetStringValue")
-	}
-	if !strings.Contains(body, "registry.QUERY_VALUE|registry.SET_VALUE") {
-		t.Error("打开 Run 键要同时带读与写权限：只申请 SET_VALUE 时回读会失败")
-	}
+	return code.String()
 }

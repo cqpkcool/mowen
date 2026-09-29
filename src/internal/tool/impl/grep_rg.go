@@ -341,6 +341,7 @@ func (t *grepTool) runRG(rg string, o rgOptions, ctx *services.ToolContext) (str
 	defer func() { close(done); <-pollStopped }()
 
 	cmd := exec.CommandContext(cctx, rg, args...)
+	cmd.WaitDelay = subprocDrainWait
 	cmd.Dir = o.root
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -519,6 +520,7 @@ func countRGMatches(rg string, o rgOptions, extraFlags []string, ctx *services.T
 	cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, rg, args...)
+	cmd.WaitDelay = subprocDrainWait
 	cmd.Dir = o.root
 	out, err := cmd.Output()
 	if err != nil {
@@ -541,6 +543,13 @@ func countRGMatches(rg string, o rgOptions, extraFlags []string, ctx *services.T
 	}
 	return total, paths
 }
+
+// subprocDrainWait 是「外部进程已经没了、但它的输出管道还被人握着」这段等待的上界。
+// 规矩与 filesnap 的 gitDrainWait、browserexec 的 procDrainWait 同一条：
+// exec.CommandContext 到点只 Kill 直接子进程，而 cmd.Wait() 还要等管道写端全部关闭才返回；
+// 一个继承了 stdout 的孙子就能让「超时/已取消」那两句人话永远说不出口。
+// 写成 var：用例要能把它调小来判「到点真的返回」，而不是真等满三秒。
+var subprocDrainWait = 3 * time.Second
 
 // hasRegexMeta 判断 pattern 是否包含正则元字符（用于决定是否提示「用字面量匹配」）。
 func hasRegexMeta(s string) bool {

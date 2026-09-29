@@ -19,6 +19,8 @@ import (
 	"os"
 	"runtime"
 	"strings"
+
+	"github.com/mowen/mowen-go/src/internal/common"
 )
 
 // Label 是登记名：注册表值名、launchd Label、.desktop 文件名都取自它。
@@ -268,22 +270,12 @@ func (e Entry) validate(goos string) error {
 // go run / go build 到临时目录或 go-build 缓存里的二进制，会在下一次开机之前消失。
 // 登记它等于亲手制造一枚新的死图标 —— 那正是这项功能要消灭的东西，所以两个入口
 // （--autostart CLI 与 /api/desktop/autostart）都先问它一句再拒。
+//
+// 判据本身不在这里写：同一个问题在数据根那一侧也要问一次（config.defaultRootDir 拿它决定
+// 缺省根落哪儿），两边各写一份就会分叉，而分叉时管数据的那一侧更容易写松。两侧同调
+// common.ThrowawayBuildDir，理由与实测读数在那个字段的注释里。
 func LooksLikeThrowawayBuild(exePath string) bool {
-	p := pathKey(exePath)
-	if p == "" {
-		return true
-	}
-	if tmp := strings.TrimSuffix(pathKey(os.TempDir()), "/"); tmp != "" && strings.HasPrefix(p, tmp+"/") {
-		return true
-	}
-	// go run / go build 的落点形如 …/go-build3012/b001/exe/server（或缓存目录 …/go-build/…），
-	// 目录名后面跟着随机后缀，所以按「某一段以 go-build 开头」判，而不是匹配整串。
-	for _, seg := range strings.Split(p, "/") {
-		if strings.HasPrefix(seg, "go-build") {
-			return true
-		}
-	}
-	return false
+	return common.ThrowawayBuildDir(exePath, os.TempDir())
 }
 
 // NotPinnable 对这条 exe 给出「登记了也白登记」的实话，空串表示可以登记。
@@ -362,12 +354,6 @@ func unescapeXML(s string) string {
 		s = strings.ReplaceAll(s, pair[0], pair[1])
 	}
 	return s
-}
-
-// pathKey 把路径折成「可跨平台比较」的小写正斜杠形态（本机大小写不敏感，
-// 且注册表里存的是反斜杠，比对前都得先归一）。
-func pathKey(p string) string {
-	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"))
 }
 
 // isAbs 按「目标平台」的路径规则判断绝对性 —— 不能用 filepath.IsAbs：

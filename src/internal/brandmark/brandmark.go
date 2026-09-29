@@ -1,6 +1,6 @@
 // Package brandmark 画 Mowen 的品牌记号：一枚品牌色圆角方块 + 一个白色 M。
 //
-// 为什么单独成包：这个记号有四条交付路线 —— 托盘图标（运行时按 DPI 现画）、
+// 为什么单独成包：这个记号有四条交付路线 —— 托盘图标（运行时吃这里编出的 .ico 字节）、
 // PWA 安装图标（static/icons/*.png，go:embed）、浏览器标签 favicon（index.html 里的 data-URI）、
 // exe 文件图标（.ico → .syso，Windows 链接器吃进去）。四条路线此前各自持有一份形状，
 // 结果是**同一个应用在不同位置是两枚不同的记号**（托盘用 #4A86E8 的几何 M，

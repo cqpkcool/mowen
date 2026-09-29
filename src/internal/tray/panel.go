@@ -107,7 +107,8 @@ func SpawnLauncher(exe string, args []string) (Proc, error) {
 	p := &osProc{cmd: cmd, exited: make(chan struct{})}
 	// 另起一个 goroutine 去等它退出。这一步是**必须**的，不是收尾礼节：
 	// 直接在 Alive() 里 cmd.Wait() 会把调用线程挂到进程结束为止 ——
-	// 而调用线程是托盘的消息循环，结果是整个托盘连同图标一起冻住。
+	// 而调用方是托盘那一条协程（每秒的刷新与每一行的点击都在那里），结果是整个托盘
+	// 连同图标一起冻住。
 	go func() {
 		_ = cmd.Wait()
 		close(p.exited)

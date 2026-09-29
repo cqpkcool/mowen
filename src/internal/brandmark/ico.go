@@ -17,7 +17,8 @@ import (
 // 16/32/48 是 Windows 图标目录里的老三档（资源管理器小/中/大图标、快捷方式、任务栏）；
 // 20/24 给 125%/150% 缩放，64/128 给平铺视图与高分屏，256 是「超大图标」那一档。
 // 少一档不会报错，只会在对应缩放下由 shell 拿别的档**硬缩放** —— 于是 150% 的机器上
-// 那枚 M 是糊的，而这正是托盘那批已经踩过一次的坑（见 trayIconSize 的注释）。
+// 那枚 M 是糊的。托盘那一条路线也吃这张表（见 internal/tray/icon.go 顶上那段）：
+// 它过去按 DPI 现画就是为了躲这个坑，现在档位表在这里，躲的办法换成「多档一起编」。
 var ICOSizes = []int{16, 20, 24, 32, 48, 64, 128, 256}
 
 // 256 这一档必须用 PNG 内嵌：ICO 目录里的宽高各只有 1 字节，256 要写成 0，
@@ -26,16 +27,29 @@ const icoPngFromSize = 128
 
 // EncodeICO 把记号按 ICOSizes 逐档画好、编成一个 .ico 文件的完整字节。
 func EncodeICO() []byte {
-	return encodeICO(ICOSizes)
+	return encodeICO(ICOSizes, false)
 }
 
-func encodeICO(sizes []int) []byte {
+// EncodeICOAlert 是同一枚记号**带告警角标**的那一份，档位与 EncodeICO 逐字一致。
+//
+// 为什么加在 brandmark 而不是让托盘自己拼：托盘那侧只需要「换一张图」，而换图最容易出的错是
+// 两份实现各自挑档、各自画 —— 于是常态来自 brandmark、告警态是另一套像素，同一个应用在同一台
+// 机器上有两枚长得不像的图标。告警态共用 ICOSizes 这一份档位表，两枚图标的差别就只剩角标。
+//
+// 为什么按多档而不是单档编：systray 那侧最终走 LoadImage(..., LR_DEFAULTSIZE)，它取的是
+// SM_CXICON（32/40/48，随 DPI 变）那一档，然后 shell 再把这张句柄缩到托盘槽位。
+// 单档的话两次缩放里至少有一次是从**小于目标**的图放大；多档能让 LoadImage 一次命中原生尺寸。
+func EncodeICOAlert() []byte {
+	return encodeICO(ICOSizes, true)
+}
+
+func encodeICO(sizes []int, alert bool) []byte {
 	images := make([][]byte, len(sizes))
 	for i, size := range sizes {
 		if size >= icoPngFromSize {
-			images[i] = EncodePNG(Render(size, false))
+			images[i] = EncodePNG(Render(size, alert))
 		} else {
-			images[i] = encodeDIB(Render(size, false))
+			images[i] = encodeDIB(Render(size, alert))
 		}
 	}
 	dirLen := 6 + 16*len(sizes) // 头 6 字节 + 每条 16 字节

@@ -17,7 +17,6 @@ import (
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/dao"
 	"github.com/mowen/mowen-go/src/internal/debug"
-	"github.com/mowen/mowen-go/src/internal/desktop"
 	"github.com/mowen/mowen-go/src/internal/instancelock"
 	"github.com/mowen/mowen-go/src/internal/mcp"
 	// mcp/impl 在 init 中把具体实现注册进 mcp 工厂；不引入则 mcp.Create 降级为空注册表。
@@ -60,12 +59,17 @@ type Assembly struct {
 // dbPath 为空时调用方负责提供临时库；port 取 0 表示由系统分配随机端口。
 // 导出供冒烟测试等复用同一套装配逻辑（对应原 main.build）。
 //
-// 末尾那个可变的 `desktopFlags` 是「本进程正以哪几张脸在跑」（`--tray` / `--window`），
-// 只被登录项那一族消费 —— 它在下面流进 web.Deps（HTTP 面那条路由登记的正是这个进程），
-// 而 runServe 里托盘与窗口用的那份是同一批现值再建的一个实例。
-// 走可变参数而不是第四个固定形参：冒烟那条路压根没有桌面脸，硬要它写一个 `nil` 上去，
-// 后来人读到会以为「冒烟也在挂桌面开关」，而那正是这条参数要防止的那类误解。
-func Build(config cfg.ConfigService, dbPath string, port int, desktopFlags ...string) (*Assembly, error) {
+// 倒数第二个形参 `desktopOn` 与末尾那个可变的 `desktopFlags` 是**两件不同的事**，别并成一个：
+//   - desktopFlags = 「登录项要带的偏离项」，由 desktopFlagsOf 与开机缺省一比得到。#68 之后
+//     缺省是不写就起托盘，所以 `--no-tray` 也会出现在这份列表里 —— 它的长度说的是「偏离了几条」，
+//     不是「开着几张脸」。把后者当前者用，得到的恰好是最该判掉的那一种：一个把托盘明确关掉的
+//     无头服务（e2e 里那些 server 就是这一种），它的 reveal 会去起一个真浏览器。
+//   - desktopOn = 「此刻真的开着至少一张桌面脸」，只能从 desktopFaces 的结果来。
+//
+// 走可变参数而不是把 desktopFlags 也做成固定形参：冒烟那条路压根没有桌面脸，硬要它写一个 `nil`
+// 上去，后来人读到会以为「冒烟也在挂桌面开关」，而那正是这条参数要防止的那类误解。
+// desktopOn 就没有这个误会可生 —— 冒烟确实要写 `false`。
+func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, desktopFlags ...string) (*Assembly, error) {
 	// 1) 持久化与记忆层（内置角色预设 / 模型配置在 NewFactory 中幂等播种）
 	factory, err := dao.NewFactory(dbPath)
 	if err != nil {
@@ -122,12 +126,27 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopFlags ...st
 	})
 
 	// 3) 扩展：mcp / skill / debug（无配置时各自降级为空注册表，不阻断启动）
-	mcpReg := mcp.Start(config)
+	//
+	// MCP 握手**不**在本函数上等：Build() 一直跑到 runServe 才 net.Listen，而一台不响应的
+	// 服务器最坏能拖满「握手 30s × initialize/tools/list 两次请求」—— 那段时间端口还不存在，
+	// 界面上什么都不知道。Create 只装配不建连，握手交给下面的后台协程。
+	//
+	// 工具组必须先占位、连完再补灌一次：AllTools() 出来的是一份快照数组而不是活的视图，
+	// 少了第二次 ReplaceGroup，MCP 工具就永远进不了全局注册表（面板却照样显示"已连接 N 个工具"）。
+	// 这条"后台灌组"的路不是新发明：/api/mcp/reload 一直是同样两行，且一直跑在 HTTP 协程里
+	// 与在飞轮次并发（见 mcp_handler.go 的 reload）。
+	mcpReg := mcp.Create(config)
 	skills := skill.Start(config)
 	// MCP / 技能桥接出来的工具整体替换进全局注册表的对应分组
 	tools.ReplaceGroup("mcp", mcpReg.AllTools())
 	tools.ReplaceGroup("skill", skills.AllTools())
 	dbg := debug.Start(config, tools, factory.Workers, factory.Sessions, mcpReg, skills)
+	go func() {
+		mcpReg.Start()
+		n := tools.ReplaceGroup("mcp", mcpReg.AllTools())
+		common.LogOf("App").Infof("[mcp] 后台握手完成：连接 %d/%d 台，工具 %d 个已灌进注册表",
+			mcpReg.ConnectedCount(), mcpReg.ServerCount(), n)
+	}()
 
 	// 3.5) 评审调度服务（深抽：src/internal/reviewer，独立包 + 独立表）。
 	// 总线 bus 与 HTTP 层共用同一实例：评审生命周期事件（review_start / review_done / review_error）
@@ -172,6 +191,8 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopFlags ...st
 		// 最后一跳：Build 收了却不递给 HTTP 面，编译与运行都不说话，表现是「在网页上点的那次开启
 		// 登记出来的行没有桌面开关」—— 与只修一半是同一件事，故判据钉在这里（见 desktop_flags_test）。
 		DesktopFlags: desktopFlags,
+		// 同一个道理的另一半：reveal 那道闸门读的是这一格，装配层不重新判一遍「开着几张脸」。
+		DesktopOn: desktopOn,
 	})
 
 	// 取消登记处共享（P1-3 修 R-5）：WorkerHandler 自带 cancels，评审 loop 须查询同一实例才能感知
@@ -182,6 +203,10 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopFlags ...st
 	workerHandler.SetReviewAsync(config.ReviewAsync())
 
 	cleanup := func() {
+		// 浏览器族排在最前：它是这一段里唯一会等外部进程的（上限见 nuphus.browserReapWait）。
+		// 放在关库之后 = 让一个卡死的 Chrome 挡在 SQLite 句柄归还前面，而那正是用户唯一能看见的
+		// 「退出很慢」；反过来它自己收不掉也只该挡住自己那一格。
+		tool.ShutdownBrowser()
 		dbg.Stop()
 		mcpReg.Stop()
 		skills.Stop()
@@ -208,27 +233,30 @@ func (s *serverApp) Run(args []string) int {
 		rest = append(rest, a)
 	}
 	// --tray 在这里摘掉而不是留给服务模式入口：冒烟模式也要拿到一份干净的参数。
-	trayOn, rest, err := trayRequest(rest)
+	// 摘的同时记下「写没写过」—— 2026-09-28 起托盘是不写就开着的默认，
+	// 于是「没写」与「写了 false」从此是两件事，一趟遍历同时给出两格（见 flagValue）。
+	trayReq, rest, err := trayRequest(rest)
 	if err != nil {
 		common.LogOf("Server").Errorf("启动失败: %v", err)
 		return 1
 	}
-	// --window 紧跟在同一处摘掉：两个开关共用一套开关语法（boolFlagRequest），
+	// --window 紧跟在同一处摘掉：两个开关共用一套开关语法（readFlag），
 	// 拆到两处摘就会有人只改一处 —— 而「摘了开关却没回写 rest」是不会报错的那一种。
-	windowOn, rest, err := windowRequest(rest)
+	windowReq, rest, err := windowRequest(rest)
 	if err != nil {
 		common.LogOf("Server").Errorf("启动失败: %v", err)
 		return 1
 	}
-	// 命令行上没写 --window 的那一次，默认由两份宿主事实定（带壳构建 + 裸启动）。
-	// 判「写没写过」要拿**摘掉之前**的那一份 args（rest 里已经没有它了），判「裸不裸」要拿
-	// **摘掉之后**的那一份（桌面开关自己不该把自己挤成「带了参数」）。这两份不能给同一个变量，
-	// 给错了那一半的表现是：显式写了 --window=false 的人仍被开出窗口。
-	// 冒烟模式不参与：它跑完就退，没有窗口可等（下面那一支会明说这件事）。
-	if !smoke {
-		windowOn = resolveWindowFlag(boolFlagNamed(args, windowFlag), windowOn,
-			launchFacts{shellBuilt: desktop.ShellBuilt(), bare: len(rest) == 0})
-	}
+	// 两张脸的默认由这一处定，且只有这一处（desktopFaces）。判「写没写过」用的是
+	// **摘掉之前**的那一份（readFlag 的入参），判「裸不裸」用的是**摘掉之后**的这一份：
+	// 桌面开关自己不该把自己挤成「带了参数」，给错了那一半的表现是
+	// 显式写了 --window=false 的人仍被开出窗口。
+	facts := currentHostFacts(len(rest) == 0)
+	// 冒烟模式不参与默认：它跑完就退，没有可驻留的那一段时间，套上桌面默认只会换来两句
+	// 「在冒烟模式下不生效」（下面那一支），而用户一个字也没提过这两个开关。
+	facts.resides = !smoke
+	faces := desktopFaces(faceRequest{tray: trayReq, window: windowReq, facts: facts})
+	trayOn, windowOn := faces[trayFlag], faces[windowFlag]
 
 	if smoke {
 		if trayOn {
@@ -262,9 +290,14 @@ func (s *serverApp) runServe(args []string, trayOn, windowOn bool) int {
 	e2erun.SetDataRoot(config.RootDir())
 
 	// bare = 「命令行上什么都没带」，也就是资源管理器双击那一种。Run 已经把 --window / --tray
-	// 摘掉了，所以这里这份 args 与 resolveWindowFlag 判「裸不裸」用的是同一份。
-	// 它只服务于启动失败那一条路径：能被留下来的那行字，只有双击的人才需要。
+	// 摘掉了，所以这里这份 args 与 desktopFaces 判「裸不裸」用的是同一份。
+	// 它管两件事：启动失败时那行字要不要留下来（只有双击的人才需要），以及被锁拒掉时要不要去
+	// 叫醒对面那一个（见下面 wakeRunningInstance 那段判定）。
 	bare := len(args) == 0
+	// wantsFace = 「这一趟是来要界面的」，判据只住在 faceWanted 里（为什么必须只有一处、以及
+	// #68 改判那天它是怎么被两条下游分岔的，都写在 desktop_flags.go 那一条上）。
+	// 下面两处都吃这一份现值：抢锁被拒时该不该去叫醒对面，以及三条启动失败路径上该不该留住黑窗。
+	wantsFace := faceWanted(windowOn, trayOn, bare)
 
 	// 单实例锁：必须在 Build 之前 —— Build 的第一件事就是打开 worker.db。
 	// 判据是数据根而不是端口：两个进程即便监听不同端口，写的也是同一个 71MB 的库，
@@ -276,17 +309,21 @@ func (s *serverApp) runServe(args []string, trayOn, windowOn bool) int {
 			// 带着 --window 来的人不该只拿到一行日志：他要的是一个界面，而那个界面
 			// 已经在跑了（只是没在屏幕上）。请它自己回到前台 —— 有没有窗口、要不要改开浏览器
 			// 是对面那个进程的决定，这里只发一次请求并把回话印出来（见 wake_cli.go）。
-			if windowOn {
-				common.LogOf("Server").Info("[server] " + wakeRunningInstance(defaultWakeEnv(), busyHolder(err)))
+			// 要不要去叫醒对面那一个，判的就是上面那份 wantsFace：要么显式要窗口，要么裸启动
+			// 被默认那张托盘接下来 —— 双击图标的人屏幕上什么都没多出来，而他要的那个东西在对面手里
+			// （哪怕对面只有托盘、没有窗口：reveal 那三条判定会开浏览器）。
+			// 带参数的脚本拉起不在这一列：命令行用户要看的是日志，不该被人替他往屏幕上放东西。
+			if wantsFace {
+				common.LogOf("Server").Info("[server] " + wakeRunningInstance(defaultWakeEnv(), busyHolder(err), busyHolderPID(err)))
 			} else {
 				// 不带 --window 的那一种（服务被脚本或登录项拉起）保持原样：命令行用户要看的是日志，
 				// 不该被人替他往屏幕上放东西。
-				common.LogOf("Server").Error("[server] 不再启动第二个实例，避免两个进程同写一个库；请直接使用上面那个地址里已经开着的窗口")
+				common.LogOf("Server").Error("[server] 不再启动第二个实例，避免两个进程同写一个库；请直接使用上面那个地址里已经开着的那个实例")
 			}
 			common.FlushLog()
 			return exitAlreadyRunning
 		}
-		return s.failStartup(err, windowOn, bare)
+		return s.failStartup(err, wantsFace, bare)
 	}
 	defer instLock.Release()
 
@@ -294,16 +331,20 @@ func (s *serverApp) runServe(args []string, trayOn, windowOn bool) int {
 	// /api/desktop/autostart 时传给 handler 的是同一个值。
 	listenPort := portOf(args, config.Port())
 	// 登录项要带的那份现值：Run 已经把两个开关摘出来了，这里只翻成登记项的形状（不重新解析）。
-	desktopFlags := desktopFlagsOf(map[string]bool{trayFlag: trayOn, windowFlag: windowOn})
-	a, err := Build(config, config.DBPath(), listenPort, desktopFlags...)
+	desktopFlags := desktopFlagsOf(map[string]bool{trayFlag: trayOn, windowFlag: windowOn}, bootDefaults(currentHostFacts(false)))
+	// 「开着至少一张脸」与上面那份**偏离清单**不是一回事（`--no-tray` 也在清单里，而它说的是
+	// 一张都没有），所以这里从两张脸的现值单独判一次，而不是 len(desktopFlags) > 0。
+	// 它是 HTTP 面 reveal 那条退路的闸门：无头服务收到一条乱发的 POST 时该回 none，一次进程都不起。
+	desktopOn := trayOn || windowOn
+	a, err := Build(config, config.DBPath(), listenPort, desktopOn, desktopFlags...)
 	if err != nil {
-		return s.failStartup(err, windowOn, bare)
+		return s.failStartup(err, wantsFace, bare)
 	}
 
 	// Start 是非阻塞的：端口绑定失败立即返回，成功后 BaseURL() 已可用
 	if err := a.Server.Start(); err != nil {
 		a.Cleanup()
-		return s.failStartup(err, windowOn, bare)
+		return s.failStartup(err, wantsFace, bare)
 	}
 	// 地址此刻才存在，故锁身份只能后补：第二次启动据此告诉用户去开哪个窗口。
 	instLock.SetBaseURL(a.Server.BaseURL())
@@ -395,7 +436,9 @@ func (s *serverApp) RunSmoke(args []string) error {
 	}
 	defer os.RemoveAll(tmp)
 
-	a, err := Build(config, filepath.Join(tmp, "worker.db"), 0)
+	// 冒烟跑完就退，一张桌面脸都不开（Run 里那句「--tray/--window 在冒烟模式下不生效」说的
+	// 就是这件事），所以这里显式写 false —— 它不是占位，是这一条路自己的答案。
+	a, err := Build(config, filepath.Join(tmp, "worker.db"), 0, false)
 	if err != nil {
 		return err
 	}

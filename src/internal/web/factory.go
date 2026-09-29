@@ -114,10 +114,15 @@ type Deps struct {
 	Ext Extensions
 	// Port HTTP 服务端口；0 表示随机端口（冒烟测试用）。
 	Port int
-	// DesktopFlags 本进程正以哪几张桌面脸在跑（`--tray` / `--window` 的正形式，由 app 侧规范化）。
-	// 登录项钉的就是这一份现值：少一个开关，开机起来的那一份就不是用户点下「开机自启」时看到的东西。
-	// 判据与取法都住在 app/desktop_flags.go（装配层只搬运，不重新解析一遍）。
+	// DesktopFlags 登录项要带的桌面开关，即「这一进程与开机那条命令行的**不同之处**」
+	// （app/desktop_flags.go 的 desktopFlagsOf 的产物）。注意它**不是**「开着哪几张脸」：
+	// 缺省形状已是不写就起托盘，于是 `--no-tray` 也是一条偏离、也会出现在这份列表里 ——
+	// 拿它的长度当「开没开桌面脸」用，恰好会把最该判掉的那一种（无头服务）判成开着。
+	// reveal 那道闸门读的是下面那个 DesktopOn，不是这一份。
 	DesktopFlags []string
+	// DesktopOn 是本进程**真的开着至少一张桌面脸**（托盘或窗口）的现值，由 app 侧从
+	// desktopFaces 的结果算好递进来。装配层只搬运：重新解析一遍会得到第二套判据。
+	DesktopOn bool
 }
 
 // Create 装配 HTTP 路由并返回 WebServer（尚未启动），对应 Java WebFactory.create。
@@ -168,21 +173,23 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	// DesktopAutostartHandler: 桌面形态的「开机自启」开关（GET 读状态 / POST 显式启停）。
 	// 端口传 d.Port —— 即这个进程真正在监听的口（portOf 的结果），不是 config.Port()：
 	// 登记成后者时 PWA 图标指向的地址开机后没人听。第三个参数同理带的是**现值**：
-	// 这一进程正开着哪几张桌面脸，登录项就该按那一份写（见 Deps.DesktopFlags）。
+	// 这一进程与开机默认不同的那几面，登录项就该按那一份写（见 Deps.DesktopFlags）。
 	handler.NewDesktopAutostartHandler(d.Config, d.Port, d.DesktopFlags...).Register(router)
 	// DesktopOpenHandler: 桌面形态的两条代做 —— 把地址交给系统默认浏览器（原生窗口里没有新窗口
 	// 这件事，#43），以及把已在跑的那个主界面带回前台（第二个实例被单实例锁拒掉时该做的事，#46）。
 	// reveal 的退路要传两份宿主事实：本进程自己的地址（host 配成 0.0.0.0 时要换成能打开的那个），
 	// 以及这个进程开没开桌面脸 —— 没开的那一个（纯后端、e2e 里那些 server）只能回 none，
-	// 一条乱发的 POST 绝不该在服务器上弹出浏览器。
+	// 一条乱发的 POST 绝不该在服务器上弹出浏览器。这一格吃 d.DesktopOn 而不是
+	// `len(d.DesktopFlags) > 0`：后者从 #68 起是「偏离清单」，`--no-tray` 也在里面。
 	handler.NewDesktopOpenHandler(
 		handler.DesktopHomeURL(d.Config.Host(), d.Port),
-		len(d.DesktopFlags) > 0,
+		d.DesktopOn,
 	).Register(router)
 	// UploadHandler: 图片上传 + 回看（/api/ai/uploads、/uploads/:file）
 	handler.NewUploadHandler(d.Config).Register(router)
 	// RolePresetHandler: 角色预设 CRUD API
 	if d.RolePresets != nil {
+		// Ext.Tools 是「AI 新建预设」的可选工具清单来源与幻觉工具名筛子；未装配时该路由自己报可见错误。
 		handler.NewRolePresetHandler(d.RolePresets, workerHandler).Register(router)
 	}
 
@@ -277,8 +284,9 @@ func registerExtensions(router *services.Router, config cfg.ConfigService, worke
 
 	if tools != nil && ext.Mcp != nil {
 		handler.NewMcpHandler(config, tools, ext.Mcp).Register(router)
-		log.Infof("已挂载 /api/mcp/*    （服务器 %d/%d 台，工具 %d 个）",
-			ext.Mcp.ConnectedCount(), ext.Mcp.ServerCount(), ext.Mcp.ToolCount())
+		// 挂载期不报「连了几台 / 有几个工具」：握手已挪到启动后台协程（见 app/impl.go 块 3），
+		// 此刻两个读数恒为 0 —— 一条每次开机都误导人的日志。真读数由那条收尾日志给。
+		log.Infof("已挂载 /api/mcp/*    （配置 %d 台，握手与工具灌入在后台进行）", ext.Mcp.ServerCount())
 	}
 	if tools != nil && ext.Skills != nil {
 		handler.NewSkillHandler(config, tools, ext.Skills).Register(router)

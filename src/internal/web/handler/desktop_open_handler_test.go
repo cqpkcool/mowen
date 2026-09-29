@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/mowen/mowen-go/src/internal/common"
+	"github.com/mowen/mowen-go/src/internal/desktop"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/tray"
 	"github.com/mowen/mowen-go/src/internal/web/services"
@@ -37,10 +38,12 @@ type fakeOpen struct {
 	gotExes []string
 	spawnN  int
 	err     error
-	// revealN 记「有没有人碰过窗口」，revealRet 决定「有没有窗口可带回」。
+	// revealN 记「有没有人碰过窗口」，revealRet 决定「有没有窗口可带回」，
+	// revealFG 决定「带回来之后有没有真的抢到前台」。
 	// 两条路由各自数一遍：reveal 的三段判定里「有窗口就不该起浏览器」是靠这两个计数才说得清的。
 	revealN   int
 	revealRet bool
+	revealFG  bool
 }
 
 func (f *fakeOpen) view() openView {
@@ -54,9 +57,9 @@ func (f *fakeOpen) view() openView {
 		// 命令构造用**真**的 tray.DefaultBrowserCommand（它是纯函数，不 exec），
 		// 这里只记下起的是哪个 exe、参数里到底有没有那一条地址。
 		command: tray.DefaultBrowserCommand,
-		reveal: func() bool {
+		reveal: func() desktop.RevealResult {
 			f.revealN++
-			return f.revealRet
+			return desktop.RevealResult{Shown: f.revealRet, Foreground: f.revealFG}
 		},
 		spawn: func(exe string, args []string) error {
 			f.spawnN++
@@ -372,8 +375,19 @@ func TestDefaultOpenViewPointsAtTheRealLauncher(t *testing.T) {
 func TestOpenRouteIsRegisteredAndDeclared(t *testing.T) {
 	const path = "/api/desktop/open-url"
 	fac := goCodeWithoutComments(t, "../factory.go")
-	if !regexp.MustCompile(`handler\.NewDesktopOpenHandler\(\s*handler\.DesktopHomeURL\(d\.Config\.Host\(\), d\.Port\),\s*len\(d\.DesktopFlags\) > 0,\s*\)\.Register\(router\)`).MatchString(fac) {
+	if !regexp.MustCompile(`handler\.NewDesktopOpenHandler\(\s*handler\.DesktopHomeURL\(d\.Config\.Host\(\), d\.Port\),\s*d\.DesktopOn,\s*\)\.Register\(router\)`).MatchString(fac) {
 		t.Errorf("factory 没有把两份宿主事实递给 DesktopOpenHandler（reveal 那条退路因此永远回 none 或永远起浏览器）")
+	}
+	// 反向：那道闸门不许从 DesktopFlags 的长度推出来。两份列表回答的是两个问题 ——
+	// #68 之后 `--no-tray` 也在登记偏离项里，于是「长度>0」在一个一张脸都没有的无头服务上为真，
+	// 表现就是 e2e 的 C22/C24：往本机端口乱发一条 POST 也能让服务器起一个浏览器。
+	if strings.Contains(fac, "len(d.DesktopFlags)") {
+		t.Error("reveal 的闸门又改成看 DesktopFlags 的长度了：那是登录项的偏离清单，不是「开着几张脸」")
+	}
+	// 这里的 \s+ 不是随手写的：printer 在剥掉注释后会把相邻字段名的类型列对齐，
+	// 「DesktopOn」与「bool」之间在打印结果里是四个空格，而源文件里是一个。
+	if !regexp.MustCompile(`DesktopOn\s+bool`).MatchString(fac) {
+		t.Error("web.Deps 里没有 DesktopOn 这一格了，上面的判据要一起改")
 	}
 	table := readRepoSource(t, "../routes.go")
 	if !strings.Contains(table, `{"POST", "`+path+`", "desktop"}`) {
@@ -556,7 +570,7 @@ func TestRevealRejectsNonLocalAndForeignOrigin(t *testing.T) {
 // 这条顺序是这一格的全部价值：反过来的话「窗口被藏起来」的机器上用户会同时拿到
 // 一张回到前台的窗口和一扇多出来的浏览器页面。
 func TestRevealPrefersLiveWindowOverAnyLauncher(t *testing.T) {
-	f := &fakeOpen{revealRet: true}
+	f := &fakeOpen{revealRet: true, revealFG: true}
 	h := revealHandler(f, "http://127.0.0.1:8788/", true)
 	status, _, _, data := doReveal(t, h, "{}", "", "127.0.0.1:12345")
 	if status != 200 || data.Get("mode") != "window" {
@@ -567,6 +581,63 @@ func TestRevealPrefersLiveWindowOverAnyLauncher(t *testing.T) {
 	}
 	if f.spawnN != 0 {
 		t.Errorf("窗口已经回来了还起了 %d 次进程（屏幕上多一张脸）", f.spawnN)
+	}
+}
+
+// TestRevealCarriesTheForegroundVerdict mode=window 那一份回执必须把「有没有真的抢到前台」
+// 原样带出去，两个方向都要。
+//
+// 这一格是 #54 的承重点：说那句话的人（第二个实例）在另一个进程里，它能说的完全取决于这里
+// 递过去什么。少了 foreground 这个键，唤醒那一句就只能永远说「已带回前台」—— 而真机上
+// SetForegroundWindow 被前台锁拒掉是常态，屏幕上什么都没变。
+// 两个方向都钉是因为它们的坏法不同：恒真就是原来那个谎；恒假则让每一次成功的唤醒
+// 都多说一句「任务栏图标在闪」，用户会去找一个没在闪的图标。
+func TestRevealCarriesTheForegroundVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fg   bool
+	}{
+		{"抢到前台了要说抢到", true},
+		{"没抢到前台不许说抢到", false},
+	} {
+		f := &fakeOpen{revealRet: true, revealFG: tc.fg}
+		h := revealHandler(f, "http://127.0.0.1:8788/", true)
+		status, _, _, data := doReveal(t, h, "{}", "", "127.0.0.1:12345")
+		if status != 200 || data.Get("mode") != "window" {
+			t.Fatalf("%s：期望 200 mode=window，实际 %d %v", tc.name, status, data)
+		}
+		if !data.Has("foreground") {
+			t.Fatalf("%s：回执里没有 foreground 这个键（%v）—— 对面只能按最乐观的那一句转述", tc.name, data)
+		}
+		if data.Bool("foreground") != tc.fg {
+			t.Errorf("%s：foreground=%v，壳给的是 %v", tc.name, data.Bool("foreground"), tc.fg)
+		}
+	}
+}
+
+// TestRevealForegroundIsOnlyClaimedForAWindow browser / none 两档不许带 foreground：
+// 那两种情况本进程压根没有窗口，「抢到前台」这件事无从谈起，而带上一个恒假的键会让
+// 读它的人以为「窗口出来了但没抢到」—— 那是比不说更糟的误导。
+func TestRevealForegroundIsOnlyClaimedForAWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		home      string
+		desktopOn bool
+		mode      string
+	}{
+		{"起了浏览器", "http://127.0.0.1:8788/", true, "browser"},
+		{"纯后端服务", "http://127.0.0.1:8788/", false, "none"},
+	} {
+		f := &fakeOpen{}
+		h := revealHandler(f, tc.home, tc.desktopOn)
+		status, _, _, data := doReveal(t, h, "{}", "", "127.0.0.1:12345")
+		if status != 200 || data.Get("mode") != tc.mode {
+			t.Fatalf("%s：期望 200 mode=%s，实际 %d %v", tc.name, tc.mode, status, data)
+		}
+		if data.Has("foreground") {
+			t.Errorf("%s：mode=%s 却带了 foreground=%v（没有窗口，这一格不该有答案）",
+				tc.name, tc.mode, data.Bool("foreground"))
+		}
 	}
 }
 

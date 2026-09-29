@@ -30,8 +30,29 @@ func storeFor(kind string) store {
 	return &registryStore{open: openRunKey}
 }
 
-func openRunKey(path string) (regHandle, error) {
-	k, err := registry.OpenKey(registry.CURRENT_USER, path, registry.QUERY_VALUE|registry.SET_VALUE)
+// openRunKey 按调用方要的那一件事开键：access 由每个操作自己给，不在这里合并。
+//
+// 为什么不能一把掩码走三方（这是本轮改掉的）：Windows 在**开句柄那一步**就把请求的位一起
+// 检查完，有一位不给就整个拒绝。所以读那一次多要的 SET_VALUE 不是「反正用不上」，
+// 而是把读一起赔进去。本机实测的两种形状（scratch/wailsdep/t85/probe_mask_matrix.py，
+// 每个掩码连开两次，全程只开键与列值、一个字节都不写）：
+//   - HKLM\...\CurrentVersion\Run 与 HKLM\SOFTWARE\Microsoft\CTF：只要 QUERY 开键成、
+//     QUERY|SET **开键即拒 winerror=5**。这就是「可读不可写」的那台机器的形状，只是它今天
+//     长在 HKLM 上；HKCU\...\Run 被组策略或安全软件设成同一种形状是常见形态，不是边缘。
+//   - HKCU 侧（Run 与 Explorer）：只要求写位时开键也成，但列值被拒 —— 读写要的位确实分开，
+//     合并掩码两边都不干净。
+//
+// 落在第一种形状上的表现不是「启不了自启」，而是**读得出来的那一行被说成读不到**：
+// 状态页与托盘各拿到一句「Access is denied」，而注册表里那一行一直读得出来。
+//
+// 写与删只要 SET_VALUE：RegSetValueEx 与 RegDeleteKeyValue 检查的正是 KEY_SET_VALUE 这一位。
+// 这一格本机只验到「HKCU\Run 以 0x2 开键成功」，**没有验到真写进去**（包测试用假键，
+// 假键不看 access；真 HKCU 那一跑要另一次点头）。它是台账里明写的未验，不是已验。
+//
+// 本包其它只读路径（tray/panel_windows.go 里查 App Paths 那一处）从来只申请 QUERY_VALUE，
+// 合并掩码在这一处是全包唯一的例外。
+func openRunKey(path string, access uint32) (regHandle, error) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, path, access)
 	if err != nil {
 		return nil, fmt.Errorf("打开注册表 HKCU\\%s 失败: %w", path, err)
 	}
@@ -39,11 +60,11 @@ func openRunKey(path string) (regHandle, error) {
 }
 
 type registryStore struct {
-	open func(path string) (regHandle, error)
+	open func(path string, access uint32) (regHandle, error)
 }
 
 func (s *registryStore) Save(p Plan) error {
-	k, err := s.open(p.Path)
+	k, err := s.open(p.Path, registry.SET_VALUE)
 	if err != nil {
 		return err
 	}
@@ -55,7 +76,7 @@ func (s *registryStore) Save(p Plan) error {
 }
 
 func (s *registryStore) Lookup(p Plan) (string, bool, error) {
-	k, err := s.open(p.Path)
+	k, err := s.open(p.Path, registry.QUERY_VALUE)
 	if err != nil {
 		if errors.Is(err, registry.ErrNotExist) {
 			return "", false, nil // 键本身不在 = 没有登记项
@@ -74,7 +95,7 @@ func (s *registryStore) Lookup(p Plan) (string, bool, error) {
 }
 
 func (s *registryStore) Remove(p Plan) error {
-	k, err := s.open(p.Path)
+	k, err := s.open(p.Path, registry.SET_VALUE)
 	if err != nil {
 		if errors.Is(err, registry.ErrNotExist) {
 			return nil

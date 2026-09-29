@@ -6,16 +6,20 @@
 //
 // 本包刻意分成两层：
 //
-//	menu.go / icon.go / browser.go / panel.go  纯逻辑，任何平台都编译、都能测
-//	tray_windows.go + winapi_windows.go        唯一的 Win32 接线（Shell_NotifyIcon 那一套）
-//	tray_other.go                              非 Windows 的明说不支持
+//	menu.go / icon.go / browser.go / panel.go
+//	menu_plan.go / invoke.go               纯逻辑，任何平台都编译、都能测
+//	tray_fyne_windows.go                   Windows 的壳：把上面那些决定交给 fyne.io/systray
+//	winapi_windows.go                      壳之外剩下的那一小截 Win32（藏窗口 / 带回前台 / 剪贴板）
+//	tray_other.go                          非 Windows 的明说不支持
 //
 // 之所以能这么切：菜单长什么样、那一次点击该写开机自启还是关掉它、面板窗口该不该复用
 // —— 全是纯函数就能定死的决定。真正需要桌面会话的只有「把图标画上去、把消息收回来」。
 // 于是 mac / linux 上这些决定照样有测试覆盖，而不会因为编译不进那层壳就变成没测过的代码。
 //
-// ⚠️ 不加 cgo 依赖：macOS 的 NSStatusItem 必须走 Objective-C（cgo），那会打破
-// CGO_ENABLED=0 的三平台交叉编译，而那条不变量是本仓库桌面路线的地基。
+// ⚠️ 别把 cgo 依赖引到非 Windows 的文件里：systray 的 macOS 实现是 Objective-C（#import），
+// 一旦在无前缀的文件里被引用，CGO_ENABLED=0 的三档交叉编译（windows/amd64、windows/arm64、
+// linux）就全塌了 —— 而那条不变量是本仓库桌面路线的地基。它现在只在带 windows 构建约束的
+// 文件里出现，这条边界由 TestSystrayImportIsWindowsOnly 钉着。
 package tray
 
 import (
@@ -30,9 +34,10 @@ var ErrUnsupported = errors.New("本平台没有系统托盘形态（当前构�
 
 // State 是托盘在「某一刻」看到的宿主进程事实。
 //
-// 每次弹菜单、每次刷新面板都重新取一份：托盘图标活得比任何一次点击久，
+// 每个刷新 tick、每一次点击都重新取一份：托盘图标活得比任何一次点击久，
 // 缓存过的事实会在用户按下那一刻说假话 —— 而这一族能力改的是操作系统的开机行为，
-// 说假话的代价是一条开机时才暴露的死图标。
+// 说假话的代价是一条开机时才暴露的死图标。点击那一路读的是**执行前**的现值（见 invoke.go），
+// 菜单上那一行一秒之内的陈旧不会变成动作的错误。
 type State struct {
 	// GOOS 决定 Supported 的显示口径；由 runtime.GOOS 填，不放测试自己塞平台名。
 	GOOS string
@@ -102,7 +107,7 @@ func BuildMenu(st State) []Item {
 	return items
 }
 
-// autostartItem 是那一行开关的全部显示决策。四种现值各有不同说法，其中两种是「灰的」：
+// autostartItem 是那一行开关的全部显示决策。每种现值各有各的说法，而灰着的那几种必须带原因：
 // 灰掉而不写原因，用户只会以为功能坏了。
 func autostartItem(st State) Item {
 	a := st.Autostart
@@ -113,7 +118,17 @@ func autostartItem(st State) Item {
 	case a.Registered && a.Matches:
 		// 已开启且指向正确：再点一次是关掉它。
 		return Item{ID: IDAutostart, Label: "开机自启（已开启）", Enabled: a.CanDisable, Checked: true}
-	case a.Registered && !a.Matches:
+	case realigns(a) && a.StaleExe:
+		// 比「指向别处」更坏的一种：那条路径上的程序**整个不在盘上**，开机压根不会起来。
+		// 界面那一侧（`12c-desktop-autostart.js` 的 autostartText）早就把这两种分成两句话，
+		// 而 `StaleExe` 一路递到这里却只有角标读它（icon.go）—— 菜单含糊成「不一致」，
+		// 同一件事就在桌面上出现两种说法：托盘「对齐一下就好」，界面「那个程序已经没了」。
+		label := "开机自启（指向的程序已不在 → 点一下改回本机）"
+		if !a.CanEnable {
+			label = "开机自启（指向的程序已不在，但暂时改不回：" + reasonOr(a.Reason) + "）"
+		}
+		return Item{ID: IDAutostart, Label: label, Enabled: a.CanEnable, Checked: true}
+	case realigns(a):
 		// 现值与当前配置不一致 = 换过安装目录或端口。这正是「开机起了个不存在的路径」那条
 		// 死图标的成因，所以这一行的承诺必须是「点一下对齐」，而不是含糊的「已开启」。
 		label := "开机自启（指向与当前配置不一致 → 点一下对齐）"
@@ -132,18 +147,23 @@ func autostartItem(st State) Item {
 	}
 }
 
+// realigns 是「这一行的承诺是写回现值，而不是摘掉登记」那一个谓词，说法与动作都问它：
+// 菜单文字（autostartItem）与点击方向（ToggleTarget）必须同源，否则会出现
+// 「行上写着点一下改回、那一下却把登记摘掉」—— 用户按字面点完，明天开机还是起不来。
+func realigns(a AutostartState) bool { return a.Registered && !a.Matches }
+
 // ToggleTarget 决定「那一次点击」到底该写什么。
 //
-// 这是整个包里最容易写错、错了又最难被发现的一处： Registered&&!Matches 必须判成
+// 这是整个包里最容易写错、错了又最难被发现的一处： realigns 那一支必须判成
 // on=true（重新登记成现配置），因为用户此刻看到的是一行写着「已开启」的勾选项 ——
 // 若把它当成「关掉」，那条指向别处的登记就永远留在盘上，开机照样起不来，
-// 而用户以为他已经处理过了。
+// 而用户以为他已经处理过了。菜单上那句「点一下」问的是同一个谓词（见 realigns）。
 func ToggleTarget(st State) (on bool, err error) {
 	a := st.Autostart
 	switch {
 	case !a.Supported:
 		return false, fmt.Errorf("平台 %s 没有开机自启形态", st.GOOS)
-	case a.Registered && !a.Matches:
+	case realigns(a):
 		if !a.CanEnable {
 			return false, fmt.Errorf("登记项指向别处，但当前无法重新对齐：%s", reasonOr(a.Reason))
 		}
@@ -184,7 +204,7 @@ type Actions struct {
 	Quit func()
 }
 
-// Dispatch 执行一次点击。返回的 error 全部要能被调用方**看见**（托盘这边是气泡提示），
+// Dispatch 执行一次点击。返回的 error 全部要能被调用方**看见**（托盘这边交给宿主的提示面），
 // 因为这一族操作改的是系统状态，静默失败的下一次暴露时间是「明天开机」。
 func Dispatch(id string, st State, a Actions) error {
 	switch id {

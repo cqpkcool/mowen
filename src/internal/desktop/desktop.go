@@ -206,6 +206,26 @@ func clampSize(v, min int) (int, bool) {
 	return v, false
 }
 
+// RevealResult 是一次「把窗口带回屏幕」的**诚实回执**：两件事分开答。
+//
+// 为什么要分成两格：只显示成功是不够的。Windows 的前台锁让 SetForegroundWindow 在
+// 大多数情况下**返回 FALSE**（调用方不是前台进程时系统只让任务栏图标闪一下），而
+// Wails 的 WindowShow 调完那一句**不看返回值**（v2.16 frontend.go 的 ShowWindow 末尾）。
+// 于是「窗口从隐藏里出来了」和「用户真的看见它了」是两件事：只回一个布尔的话，
+// 第二种失败会被读成成功，用户拿到的那句话就是假的 —— 屏幕上什么都没变，日志却写着
+// 「已带回前台」。真机实测出来的正是这一格（#54）。
+//
+// Shown 为假时 Foreground 一定为假：连窗口都没有，谈不上抢到前台。
+// 反过来不成立，而那一格正是本类型存在的理由。
+type RevealResult struct {
+	// Shown 表示这个进程**有一张原生窗口**，并且已经把它从隐藏/最小化里显示出来。
+	// 回假的调用方该走它自己的退路（叫浏览器）。
+	Shown bool
+	// Foreground 表示显示出来之后，操作系统真的把前台给了它 —— 用户此刻看见的就是这张窗。
+	// 为假时窗口在屏幕上（或在任务栏上闪），但用户正在用的那个程序仍在前台。
+	Foreground bool
+}
+
 // ErrUnsupported 表示这次编进来的构建没有壳：不是 Windows，或者 Windows 但没带 desktop 标签。
 //
 // 它必须是一个可由调用方**比对**的值，而不是随手 errors.New 出来的一次性错误：

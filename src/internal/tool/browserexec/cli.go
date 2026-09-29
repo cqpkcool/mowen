@@ -2,6 +2,7 @@ package browserexec
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -35,6 +36,18 @@ func IsAvailable() bool {
 	return Find(NewBrowserExecConfig()) != nil
 }
 
+// procDrainWait 是「子进程已经没了、但管道还被人握着」这段等待的上界。
+//
+// 为什么必须有：exec.CommandContext 到点只 Kill **直接子进程**，而这里的直接子进程是个
+// 启动器（python harness / browser-use / uvx），它拉起的浏览器与 node 子进程继承了同一根
+// stdout 写端。那些孙子还活着时 cmd.Wait() 就收不到 EOF ⇒ 超时与「用户停止」那两句
+// 人话永远说不出口，调用方（工具线程、调度槽、产出窗口）一直吊在那里。
+// 本机实测：不设 WaitDelay 时 20 秒过去 Wait 还没返回；设成 2s 后 4s 内返回且已收集的
+// 输出一个字节不少（探针 scratch/brkill/probe.go）。
+//
+// 写成 var 而不是常量：用例要能把这一段调小来判「到点真的会返回」，而不是真等满三秒。
+var procDrainWait = 3 * time.Second
+
 // Exec 把 code 经 stdin 喂给 CLI，返回结构化结果。超时抛 error（由调用方作为工具错误翻译）。
 func Exec(cmd []string, code string, timeoutS int, cfg *BrowserExecConfig, env map[string]string, stop func() bool) (*BrowserExecResult, error) {
 	if timeoutS <= 0 {
@@ -63,6 +76,7 @@ func Exec(cmd []string, code string, timeoutS int, cfg *BrowserExecConfig, env m
 
 	full := append([]string{}, cmd...)
 	ecmd := exec.CommandContext(ctx, full[0], full[1:]...)
+	ecmd.WaitDelay = procDrainWait
 
 	// 合并环境（继承系统 + 自定义）。
 	merged := make(map[string]string)
@@ -107,6 +121,13 @@ func Exec(cmd []string, code string, timeoutS int, cfg *BrowserExecConfig, env m
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, fmt.Errorf("浏览器执行超时（%ds）。可增大 timeout_s，或把任务拆分为多次、将中间结果追加到工作区文件后分批执行。", timeoutS)
 	}
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		// 进程自己已经退干净了（退出码 0），是它拉起的某个东西还握着那根管道。
+		// 这不是「运行时异常」：谎报异常会让调用方整轮重跑，而重跑正是这一族最贵的事。
+		// 输出照原样交回，只在 stderr 上补一句 —— 那一格确实可能少了最后一截，不能当成干净的成功。
+		stderr.WriteString("\n（子进程已退出，但它拉起的进程还占着输出管道；上面的输出可能少了最后一截）")
+		waitErr = nil
+	}
 	exitCode := 0
 	if exitErr, ok := waitErr.(*exec.ExitError); ok {
 		exitCode = exitErr.ExitCode()
@@ -148,6 +169,7 @@ func ProvisionChromium(cfg *BrowserExecConfig) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
 	defer cancel()
 	ecmd := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
+	ecmd.WaitDelay = procDrainWait
 	merged := environMap()
 	merged["PLAYWRIGHT_BROWSERS_PATH"] = pw
 	if _, ok := merged["ANONYMIZED_TELEMETRY"]; !ok {

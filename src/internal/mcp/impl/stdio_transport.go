@@ -9,10 +9,17 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/mcp"
 	"github.com/mowen/mowen-go/src/internal/mcp/model"
 )
+
+// stdioCloseWait 是 Close 等读取协程收尾的上限。声明成 var 只为测试可临时调小，生产不改。
+//
+// 这条上限是规矩而不是优化：收尾路径上任何一处没有上限的等待，都会把「退出进程」这件事
+// 交到子进程手里（chat 的 shutdownWaitBudget、托盘的 trayHandle.Shutdown 都是同一条）。
+var stdioCloseWait = 2 * time.Second
 
 // StdioTransport 基于本地子进程的 stdio 传输（JSON-RPC 行协议），对应 Java StdioTransport。
 //
@@ -213,9 +220,22 @@ func (t *StdioTransport) Close() {
 	if t.cmd != nil && t.cmd.Process != nil {
 		_ = t.cmd.Process.Kill()
 	}
-	// 等待读取协程退出（进程被杀后 stdout 关闭，pump 会因 EOF 结束）
+	// 等待读取协程退出，但**有上限**。
+	//
+	// 「进程被杀后 stdout 关闭，pump 会因 EOF 结束」这句前提在 Windows 上不总成立：
+	// Kill 只杀直接子进程，而 npx / uvx 这类包装器自己起的孙子进程**继承了 stdout 的写端**，
+	// 那根管道就此永不 EOF，pump 就永不回工（本机探针实测：杀掉 cmd.exe 之后 12 秒读不到 EOF）。
+	// 没有上限时这一句会把整条收尾链一起卡住 —— McpRegistry.Stop → app 的 cleanup →
+	// 而那时托盘和窗口都已经收掉了：屏幕上什么都没有，进程却死活不退出，还握着数据根的锁
+	// 和监听端口，此后每一次双击都被判成「已有实例在跑」。卡住的原因必须说得出口：
+	// 用户看到的是「等了很久还是没关」，那一行日志是唯一能指向子进程的证据。
 	if t.readerDone != nil {
-		<-t.readerDone
+		select {
+		case <-t.readerDone:
+		case <-time.After(stdioCloseWait):
+			common.LogOf("Mcp").Warnf("[mcp] %s 的子进程在 %s 内没让 stdout 收尾"+
+				"（多半是它自己起的孙子进程还握着那根管道），先继续关闭", t.def.ID(), stdioCloseWait)
+		}
 	}
 }
 

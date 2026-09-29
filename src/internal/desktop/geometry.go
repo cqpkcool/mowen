@@ -62,13 +62,56 @@ const (
 // 那次开机协程的第一拍排在挪窗之前还是之后 —— 靠相位过关的判据不算判据。
 //
 // 现在改成一段追打窗口：记下最后一笔之后追快档 geometryTrail，其间没再动才回慢档。代价是
-// 停手之后多读十次窗口（一次一个 GetWindowRect 加一次查最小化，微秒级），换来的是
+// 停手之后多读十次窗口（一次一个还原矩形读数加一次查最小化，微秒级），换来的是
 // 「挪完就走」那一段时间上的**确定性**，而不是运气。
 func paceFor(quiet time.Duration) time.Duration {
 	if quiet < geometryTrail {
 		return geometryBusy
 	}
 	return geometryPoll
+}
+
+// waitTrackerReceipt 等那条抄录协程把最后一次挪动写完，最多等 limit。
+//
+// 两个参数各兜一头，少一条都会在**别人机器上**留下后果：
+//   - started 说「这一趟真起了那条协程吗」。协程只在 OnStartup 真的走到那一行时才起，而两种
+//     情况下它压根没跑：停止信号抢在建窗口之前的那几百毫秒里（adoptContext 收下上下文就退），
+//     以及 wails.Run 在建窗口之前就失败（没有 WebView2 Runtime 的那一种降级，此刻用户等的正是
+//     那句解释）。那两种时候 done 永远无人关 ⇒ 不查这一格就是每次退出白等满 limit（#83）。
+//   - limit 兜的是另一半：协程起了、那一次写盘却坏了。「等它写完」是为了「刚摆好的那次没记住」，
+//     而一次卡住的写盘不该拖住整条收尾序列（服务不收尾、日志不 flush）。
+//
+// 为什么抽成不带构建约束的纯函数（而不是写在 Run 末尾那三行里）：tagged 那份永远不会进无标签的
+// 测试二进制，留在里面能验它的就只剩读盘文本；而这一格的两头都是有后果的行为，值得真的跑一次。
+func waitTrackerReceipt(done <-chan struct{}, started bool, limit time.Duration) {
+	if !started {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(limit):
+	}
+}
+
+// saveFailureSays 报这一次写盘失败该不该说给用户，并回说完之后「已经为哪一份形状说过」的新值。
+//
+// 这一格挡的不是难看，是刷屏。写盘失败的那几种形状（数据根只读、盘上先有一个同名目录、盘满）
+// 都是**一直**失败的，而抄录协程重试时 `last` 不前进 —— 于是下一秒同一份形状又被同一道判据
+// 放行、又失败、又说一遍。实测（scratch/wailsdep/t84/drive84.py，六秒）：那句话印了 **6 遍**，
+// 也就是每秒一遍、直到进程结束；一个工作日约两万八千行 WARN，把日志里真正有用的那几句埋掉。
+//
+// 只掐重复，不掐重试：盘恢复可写之后那一次挪动仍然要记上（那是这一族唯一看得见的价值），
+// 所以 loop 照旧每一拍再试一遍，只是不再把同一个事实播报第二遍。
+//
+// 语义两条，各有后果：
+//   - 换了形状再说一遍：用户又摆了一次，那一次也没记住 —— 这是新事实，不是同一句的重播；
+//   - 成功过一次之后这句话重新变成新事实（归零由调用方做，见 trackGeometry 里那句 `noted =`：
+//     那一格住在带标签的实现里，本函数看不见「成功」这件事）。
+func saveFailureSays(noted, cur WindowGeometry) (say bool, next WindowGeometry) {
+	if SameShape(noted, cur) {
+		return false, noted
+	}
+	return true, cur
 }
 
 // 一份 remembered 形状要过的那几条下限。它们不是审美，是「这个窗口还回得来吗」：
@@ -88,9 +131,9 @@ const (
 
 // WindowGeometry 是一张窗的形状：左上角 + 宽高 + 有没有最大化。
 //
-// Maximised 单独记一格而不是从宽高反推：最大化时读到的宽高是「工作区」那份尺寸，
-// 拿它当普通尺寸存回去，还原那一刻窗口会比用户放下的样子小一圈（任务栏那条被算进去了），
-// 而用户只会觉得「它自己缩回去了」。
+// Maximised 单独记一格而不是从宽高反推：那四个数字在任何状态下都是「普通位置」（见
+// placementRectFor），最大化这件事在矩形里看不见。缺了这一位，落地那一步会拿一张本该
+// 铺满的窗去 SetWindowPos，用户下次开机看到的是自己放小的那个尺寸。
 type WindowGeometry struct {
 	X         int  `json:"x"`
 	Y         int  `json:"y"`
@@ -101,6 +144,9 @@ type WindowGeometry struct {
 
 // VirtualScreen 是这台机器上所有显示器拼出来的那个外接矩形（含负坐标：主屏左边的副屏
 // 坐标是负的，而把窗口拖到副屏正是这一格最常见的用法）。
+//
+// 它装的是「一块矩形」而不是「那块虚拟屏」这一件事：恢复路径还要用它带**单块显示器的可用
+// 矩形**（见 fitRememberedInto），货币与坐标口径完全一样，所以不再另起一个同形结构。
 type VirtualScreen struct {
 	X int
 	Y int
@@ -153,6 +199,116 @@ func (g WindowGeometry) reachableFrom(v VirtualScreen) bool {
 	return grab >= minGrab
 }
 
+// fitToWorkArea 把**初始**宽高夹进主显示器的工作区，返回这一次该用的那对值。
+//
+// 为什么必须有这一夹：`clampSize` 只把尺寸往**下**限抬（Spec.Width 小于 minWidth 时抬到
+// minWidth），一头 Upper 都没有。于是「初始尺寸比屏幕还大」那一种形状会原样递给 Wails，
+// 而 Windows 的处理方式不是「等比缩到屏内」—— 实测（scratch/wailsdep/drive57.py）它把过大的
+// 宽度夹到「整屏 + 一圈隐形边框」再按**工作区**居中，结果顶边落到屏幕外 29 物理像素：
+// 无边框窗口的三枚窗口钮和品牌那条栏的上沿，第一次开机就看不见。那种坏法没有报错，用户唯一的
+// 出路是去任务管理器杀进程，所以在**开窗之前**夹住比事后搬回来便宜得多。
+//
+// 屏幕读数赢过 minWidth：工作区比下限还小时（远端桌面、虚拟机回 640x480），一个比 640 窄但
+// 完整可见的窗口，好过一个 640 宽却被切掉头的那一个 —— 「看不见」永远比「小」严重。
+//
+// 读数拿不到（<=0）时**一个都不改**：宁可按原尺寸开窗，也不要因为一次失败的探测把窗口弄成
+// 0x0 那种更糟的形状。
+func fitToWorkArea(w, h, areaW, areaH int) (int, int) {
+	if areaW <= 0 || areaH <= 0 {
+		return w, h
+	}
+	if w > areaW {
+		w = areaW
+	}
+	if h > areaH {
+		h = areaH
+	}
+	return w, h
+}
+
+// fitRememberedInto 把**盘上记住的那一份**收进它此刻所在那块屏的可用矩形：只有装不下的那一类才动它。
+//
+// 与 fitToWorkArea 的分工不是重复，是两条入口各自的问题不同：那一条管「还没开窗，spec 里那对
+// 初始宽高该不该小一点」（在 Wails 自己那一步之前，只有尺寸没有位置可言）；这一条管「一次
+// SetWindowPos 要贴上去的那个矩形」，所以它既管尺寸也管位置。
+//
+// area 是**那份形状所在那块屏**去掉任务栏之后的矩形（绝对坐标，副屏在主屏右边时 X 是几千、
+// 左边时负坐标都正常），不是主屏那一份。理由很具体：一份 3000x2000 的形状完全可能来自接了
+// 4K 副屏的那台机器、且那张窗就停在副屏上；按主屏夹会把一张本来放得下的窗每天缩一次，
+// 而按就近那块屏夹在同一天拔掉副屏之后才会真的夹。
+//
+// 这里的读数与盘上那份形状是**同一套货币**（都是物理像素）：应用进程调过 SetProcessDPIAware，
+// 实测同一台 150% 机器上，进程外那份探针量到的主显示器工作区是 1707x1027，而按应用自己的视角
+// 是 2560x1540；同一个窗口它量到的宽高与进程外量到的比值正好 1.5（scratch/dpicurrency 与
+// scratch/wailsdep/drive60.py）。所以两边直接比，不需要换算 —— 但**外部**探针的读数不能直接
+// 和盘上那份比，那是两套货币。
+//
+// 为什么放得下时必须**逐字节原样**返回：贴着一块屏的右边缘或下沿停放是日常用法（那种窗的顶边
+// 还剩一大截可拖，reachableFrom 判它「回得来」是对的）。在这里顺手把坐标归零、把宽高撑满，
+// 等于把「回到我放下的地方」改成「回到我觉得舒服的地方」—— 而那句承诺是本族唯一看得见的价值。
+// 尺寸放得下、位置越出去那一半同样不改：那是同一个「停放」的形状，靠顶边那条栏拖回来是正常操作。
+//
+// 装不下时的顺序是先夹尺寸、再把矩形整体拉回屏内，两步都要做：只夹尺寸的话，一份
+// 3000x2000@2000,1200 夹成 2560x1540 之后右下角仍在屏外（实测落地右下角 (1731,1091)，
+// 见 scratch/wailsdep/drive58.py 那一格）。
+//
+// 读数拿不到（宽高 <=0）时**一个都不改**，与 fitToWorkArea 同一个方向：一次失败的探测不该把
+// 用户放下的窗搬到谁都不知道在哪的地方。最大化那一种今天也归这里管了（盘上那四个数字自 #81
+// 起是「还原之后该落在哪」那份普通矩形，见 placementRectFor 与 WindowGeometry.Maximised）。
+func fitRememberedInto(g WindowGeometry, area VirtualScreen) WindowGeometry {
+	if area.W <= 0 || area.H <= 0 {
+		return g
+	}
+	if g.W <= area.W && g.H <= area.H {
+		return g
+	}
+	if g.W > area.W {
+		g.W = area.W
+	}
+	if g.H > area.H {
+		g.H = area.H
+	}
+	if g.X+g.W > area.X+area.W {
+		g.X = area.X + area.W - g.W
+	}
+	if g.X < area.X {
+		g.X = area.X
+	}
+	if g.Y+g.H > area.Y+area.H {
+		g.Y = area.Y + area.H - g.H
+	}
+	if g.Y < area.Y {
+		g.Y = area.Y
+	}
+	return g
+}
+
+// placementRectFor 报「账本上那份 maximised=true 的形状，还原之后该落在哪一份普通矩形」。
+//
+// 这一格存在的理由是一次真机读数（scratch/t81/drive81.py）：窗被最大化之后，抄录协程原先拿
+// GetWindowRect 量到的是**最大化那一刻的矩形再加 Win32 那圈隐形外沿**（在 2560x1600 的机器上
+// 量到 2582x1562@-11,-11），于是盘上那四个数字把用户原先放下的 1200x840@180,135 整个顶掉了 ——
+// 普通位置在数据结构里根本不存在。后果要到**下一次开机**才看得见：窗按账本回到最大化（对的），
+// 而用户点「还原」那一下落在默认居中位（错的），等于这一族最贵的那句承诺「回到我放下的地方」
+// 在最大化过的那一天起就作废。
+//
+// 采样那一头改成读窗口自己存的那份 normal 位置（GetWindowPlacement 的 rcNormalPosition，与
+// 判据同一套物理像素货币），所以新账本里 maximised=true 时那四个数字仍然是普通位置；这一格
+// 管的是**读到那份账本之后要不要动它**：
+//   - 装不下就夹，用的必须是同一个 fitRememberedInto —— 这里再写一遍「怎么夹」就是两套判据，
+//     迟早和普通那一记分叉；
+//   - 那份矩形连 sane() 都过不了时回 false，调用方因此**一个字都不写**：窗停在系统给的位置，
+//     还原那一下落在默认位。这比把一个说不清在哪的矩形钉进窗口的好位置里强。
+//
+// 旧账本（最大化矩形那一版写下的）会走到第一条：夹成那块屏的工作区，于是还原后是「铺满」，
+// 而不是谁都不知道在哪 —— 一次开机就自愈成新口径。
+func placementRectFor(g WindowGeometry, area VirtualScreen) (WindowGeometry, bool) {
+	if !g.sane() {
+		return WindowGeometry{}, false
+	}
+	return fitRememberedInto(g, area), true
+}
+
 // RestorePlan 是「这一次要不要把窗口搬到记住的那个位置」的答案。
 //
 // Apply 为假**包括**「没有文件」「文件坏了」「那份形状回不来」三种，也**不等于**「把它
@@ -166,8 +322,9 @@ type RestorePlan struct {
 
 // planRestore 定这份计划。v 是此刻这块虚拟屏幕的读数（拿不到就给零值，见 reachableFrom）。
 //
-// 最大化那一种只要 Apply=true 就够了：它的位置与宽高由工作区决定，落地那一步只调
-// WindowMaximise，不去搬也不去设尺寸 —— 用读来的那份宽高去贴一张最大化窗，还原那一刻会小一圈。
+// 最大化那一种的位置与宽高**不由工作区决定**（自 #81 起）：盘上那四个数字是「还原之后该落在
+// 哪」那份普通矩形，落地那一步除了 WindowMaximise 还要把它贴进系统的还原矩形（见
+// placementRectFor），但**不往屏幕上贴** —— 屏幕上那一块仍归最大化状态管。
 //
 // 「由工作区决定」这一句是真的去量过的，而不是一句推测，因为它曾经指错过一个不存在的缺陷：
 // 最大化时**外框**是「工作区外面再套一圈隐形边框」（实测 150% 机器上 外框=1721x1041@-7,-7 而

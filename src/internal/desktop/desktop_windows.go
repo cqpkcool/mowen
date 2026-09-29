@@ -9,12 +9,12 @@ import (
 	"net/http"
 	"runtime"
 	"sync"
-	"time"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/menu"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows/registry"
 
@@ -40,6 +40,12 @@ func Run(spec Spec) error {
 	}
 	width, _ := clampSize(spec.Width, minWidth)
 	height, _ := clampSize(spec.Height, minHeight)
+	// 先抬到下限，再夹进主显示器的工作区。后面那一夹治的是「初始尺寸比屏幕还大」：Windows
+	// 对那种尺寸的处理不是等比缩到屏内，而是夹到「整屏 + 一圈隐形边框」再按工作区居中，
+	// 于是顶边被推到屏幕外二十多像素 —— 无边框窗口的三枚窗口钮和品牌条的上沿第一次开机
+	// 就看不见，而且没有任何一处报错（实测读数与取舍见 fitToWorkArea）。
+	areaW, areaH := primaryWorkArea()
+	width, height = fitToWorkArea(width, height, areaW, areaH)
 	app := &shell{spec: spec, geomStop: make(chan struct{}), geomDone: make(chan struct{})}
 	// 菜单在开窗口之前建：建不出来时传 nil（Wails 对 nil 就是不画菜单栏），而不是画一格
 	// 点不动的空标签 —— 整条菜单栏不见是可读的降级。
@@ -71,7 +77,35 @@ func Run(spec Spec) error {
 		// 换源之后驱动这张窗的唯一凭据：不写它，页面投进来的 drag / resize / Wm / Wt / Q
 		// 全部整条被丢，窗口一动不动也不报错（见 bindingsOrigin 那段）。
 		BindingsAllowedOrigins: spec.bindingsOrigin(),
-		BackgroundColour:       options.NewRGB(255, 255, 255),
+		// 把浏览器缩放那一条入口关掉。不对称在 Wails 自己身上（v2.16.0
+		// internal/frontend/desktop/windows/frontend.go）：两条出口是**无条件**关的 ——
+		// :596 `PutAreBrowserAcceleratorKeysEnabled(false)`（Ctrl+0 / Ctrl+± 全灭）、
+		// :569 右键菜单只在 debug 或显式开了 EnableDefaultContextMenu 时才画；
+		// 而入口 :581~586 藏在 `if opts := f.frontendOptions.Windows; opts != nil` 里面，
+		// 这个字段本仓库从没赋过值 ⇒ 「缩放控制开着」是 WebView2 的默认值，没人替我们决定过。
+		//
+		// 实测口径（drive75zoom + drive79ab，交付包那份 exe、1920x1291 客户区）：Ctrl+向上滚 3 格在
+		// 画布之外的每个锚点都进得去，五个锚点一路滚下去，顶栏那条带 57→143 物理行、右沿那枚 1px
+		// 发丝框 1→7 列（≈250%）；Ctrl+0 之后读数一字不变（那组键是 Wails 无条件关的，:596）；
+		// **跨重启不残留**（停机再起来仍是 1 列 / 57 行，那份 WebView2 目录里搜不到任何带 zoom
+		// 字样的键），所以「每天开机都是那张放大的脸」这条最重的后果实测不成立。反向滚能不能退回
+		// 原样 **[未验]**：两轮读数形状相反，差别出在探针自己抢前台那一下（空按 ALT 会吃掉紧随其后的
+		// 第一批滚轮），不拿探针的毛病记应用的账。修完之后那份 A/B 才封口：同一晚同一套通路，
+		// 修复前逐段长到 7 列 / 143 行，修复后五个锚点全程 1 列 / 57 行 —— 「没动」配了正对照。
+		//
+		// 所以这一条不是「出不来」，是「看得见的那几条出口全被关着」：键盘那组关了、右键菜单关了、
+		// 页面上没有一处缩放控件（全仓 grep 字号/界面缩放：零命中），剩下的退路是「反着再滚一次」
+		// 或「退掉重开」。而代价按 CSS 像素算：八条 4px 边框带、1px 发丝框、三枚窗口钮的命中区
+		// 一起跟着倍数长。
+		//
+		// 页面那侧补不了「看得见的复位」：唯一的 ctrlKey+wheel 处理在画布弹窗里，且它 preventDefault
+		// 之后自己吃掉滚轮（split/agentloop.js/03-canvas-modal-interaction.js:227），画布之外的事件
+		// 原样落到 WebView2；而「读回当前缩放值再画一条复位」只能从壳里递出来，那是这一族今天没有的
+		// 第五种语言。于是取舍是**关入口**：误触这条路（笔记本触控板上 Ctrl+滚轮与双指捏合都太容易
+		// 撞上）就此没有，代价是也没有了用浏览器缩放放大字的路 —— 那条路今天本来就半残（没有键盘
+		// 出口、没有菜单、没有任何指示），而它一开就是上面那一整族尺寸判据跟着倍数走。
+		Windows:          &windows.Options{IsZoomControlEnabled: false, DisablePinchZoom: true},
+		BackgroundColour: options.NewRGB(255, 255, 255),
 		AssetServer: &assetserver.Options{
 			Handler: redirectHandler(spec),
 		},
@@ -81,11 +115,10 @@ func Run(spec Spec) error {
 	// 窗口一收掉就停那个抄形状的协程，并**等它写完**（带上限）：不等的话，用户最后一次
 	// 挪动可能落在「协程还在写、进程已经退」之间 —— 表现是「刚摆好的那次没记住」，
 	// 而那恰好是这一族唯一看得见的价值。上限是为了绝不让一次写盘拖住退出序列。
-	close(app.geomStop)
-	select {
-	case <-app.geomDone:
-	case <-time.After(geometryStopWait):
-	}
+	//
+	// 等之前先问「这一趟到底起没起那条协程」（见 stopGeometryTracking 里的 geomTracking）：
+	// 没起的时候那份回执永远没有人关，退出序列就固定空等满 geometryStopWait。
+	app.stopGeometryTracking()
 	return runErr
 }
 
@@ -101,8 +134,13 @@ type shell struct {
 
 	// geomStop / geomDone 是「抄窗口形状」那一条协程的开关与回执：前者由 Run 在窗口收掉时
 	// 关闭，后者由那条协程收摊前关闭 —— 有回执才谈得上「等它写完最后一次」（见 Run 末尾）。
-	geomStop chan struct{}
-	geomDone chan struct{}
+	//
+	// geomTracking 是「这一趟真的起了那条协程吗」：它只在 OnStartup 走到 `go trackGeometry`
+	// 那一句时才算成立，而 Run 末尾等的正是那一份回执。少了这一格，协程没起的那两种退出
+	// （停止信号落在建窗口之前 / 建窗口半路失败）每次都要空等满 geometryStopWait（#83）。
+	geomStop     chan struct{}
+	geomDone     chan struct{}
+	geomTracking bool
 }
 
 // 此刻活着的那个窗口。一个进程一张脸，所以是一个变量而不是一个表。
@@ -138,21 +176,23 @@ func RequestQuit() {
 	}
 }
 
-// Reveal 把此刻活着的那个窗口带回前台，回真值表示「有一个窗口，已经把它带上来了」。
+// Reveal 把此刻活着的那个窗口带回前台，回一份**两格分开答**的回执（见 RevealResult）：
+// Shown 说「有没有窗口、显示出来了没有」，Foreground 说「用户是不是真的看见它了」。
 //
 // 为什么托盘这一族需要它：`--window --tray` 一起开时点标题栏的 X 是**藏起来**（HideOnClose
 // 严格取自 trayOn），而菜单是画在窗口上的 —— 窗口一藏，那三行跟着不见了，用户手里只剩
 // 托盘里的「打开主界面」。那一行原本只做一件事：叫默认浏览器开 http://127.0.0.1:…/。
 // 于是屏幕上多出一张浏览器的脸，而它本该带回来的那张脸仍在原地藏着，并且再也回不来。
 //
-// 回假值让调用方去走它自己的退路：没带壳的构建、只 `--tray` 不 `--window` 的组合、
+// Shown 为假让调用方去走它自己的退路：没带壳的构建、只 `--tray` 不 `--window` 的组合、
 // 以及窗口已经关掉的时刻 —— 三种情况都该开浏览器，因为没有窗口可带回前台。
-func Reveal() bool {
+// Foreground 为假则是另一回事：窗口在屏幕上，只是没抢到前台，调用方该说的是实话而不是退路。
+func Reveal() RevealResult {
 	activeShellMu.Lock()
 	s := activeShell
 	activeShellMu.Unlock()
 	if s == nil {
-		return false
+		return RevealResult{}
 	}
 	return s.show()
 }
@@ -178,6 +218,9 @@ func ShellBuilt() bool { return true }
 //
 // 补那一刀时**不**通知 OnReady：那一刻窗口马上就要收掉，而宿主用这个回执去做的事是
 // 藏控制台窗口 —— 把用户唯一的线索（那句「收到停止信号」）也一起藏了。
+//
+// 同一刀也不起那条抄形状的协程：窗口连一帧都还没画过，没有一次挪动值得抄。geomTracking 因此
+// 因此留在 false，而 Run 末尾据此就不等那份永远不会来的回执（#83）。
 func (s *shell) adoptContext(ctx context.Context) {
 	s.mu.Lock()
 	s.ctx = ctx
@@ -190,14 +233,34 @@ func (s *shell) adoptContext(ctx context.Context) {
 	// 回到上次放下的地方，并开始把之后的每一次挪动抄回盘上（没给文件时那条协程立刻自己收摊，
 	// 但仍然会把 geomDone 关掉 —— Run 末尾那一句等的是它，不能等一个不会来的回执）。
 	//
+	// 「起了协程」这件事必须在**起之前**、在锁里说一次：Run 末尾问的就是它，先 go 后记的话那一刻
+	// 可能读到「没起」，于是「等最后一次写盘」这条保险又被悄悄拆回去 —— 而拆掉它不留任何报错。
+	//
 	// 这两句排在 OnReady **之前**：那个回执去做的事是藏掉控制台黑窗，排在它之后的话用户会先
 	// 看见一张居中窗、再看见它跳走 —— 而「记住位置」这件事的全部价值就是「它在我放下的地方」，
 	// 那一下跳动正好把这件事说破。
 	s.applyGeometry(ctx)
+	s.mu.Lock()
+	s.geomTracking = true
+	s.mu.Unlock()
 	go s.trackGeometry(ctx)
 	if s.spec.OnReady != nil {
 		s.spec.OnReady()
 	}
+}
+
+// stopGeometryTracking 收掉抄录协程的开关，并只在它真的起过时等那份回执。
+//
+// 开关无条件关：留着它没有任何读者，而「这一刻之后才起的协程」本来就该立刻收到停机信号。
+// 等则要看 geomTracking —— 那两种协程压根没起的退出里 geomDone 永远无人关，无条件等就是每次
+// 白等满上限（#83：没有 WebView2 Runtime 的那一次，用户在等的正是紧随其后的那句解释，
+// 而这一次空等把它推后了半秒）。
+func (s *shell) stopGeometryTracking() {
+	close(s.geomStop)
+	s.mu.Lock()
+	started := s.geomTracking
+	s.mu.Unlock()
+	waitTrackerReceipt(s.geomDone, started, geometryStopWait)
 }
 
 func (s *shell) context() (context.Context, bool) {
@@ -317,16 +380,20 @@ func (s *shell) refresh() {
 	wailsruntime.MenuSetApplicationMenu(ctx, m)
 }
 
-// show 把窗口从隐藏/最小化里带回前台。回假值 = 业务上下文还没建立（窗口尚未起来），
+// show 把窗口从隐藏/最小化里带回屏幕上。Shown 为假 = 业务上下文还没建立（窗口尚未起来），
 // 这一刻谁也叫不出那个窗口，调用方该走自己的退路而不是假装窗口回来了。
-func (s *shell) show() bool {
+//
+// Foreground 是**现量的**，不是「调了 WindowShow 就算成了」：WindowShow 末尾那一次
+// SetForegroundWindow 的返回值 Wails 不看，而它被前台锁拒掉是常态（理由与量法见
+// foreground_windows.go）。这一格就是这一族不撒谎的全部依据。
+func (s *shell) show() RevealResult {
 	ctx, ok := s.context()
 	if !ok {
-		return false
+		return RevealResult{}
 	}
 	wailsruntime.WindowShow(ctx)
 	wailsruntime.WindowUnminimise(ctx)
-	return true
+	return RevealResult{Shown: true, Foreground: raiseToForeground()}
 }
 
 // degrade 把一件「用户点了、但没做成」的事显示出来。

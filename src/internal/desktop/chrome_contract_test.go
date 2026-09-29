@@ -238,3 +238,41 @@ func TestWailsOptionsCarryBothFramelessHalves(t *testing.T) {
 		}
 	}
 }
+
+// reWindowsOptions 取 `Windows: &windows.Options{…}` 那一段的花括号内容。
+var reWindowsOptions = regexp.MustCompile(`Windows: *&windows\.Options\{([^{}]*)\}`)
+
+// TestWailsOptionsCloseTheBrowserZoomEntry 钉住「缩放入口是关的」这一格，并且只认字面量里的值。
+//
+// 这一族的不对称：Wails 无条件关掉两条**出口**（Ctrl+0 那组键、右键菜单），而「入口」
+// （Ctrl+滚轮 / 双指捏合把整张页面按比例放大）藏在 `if frontendOptions.Windows != nil` 里面，
+// 于是这个字段一栏空着 = 入口开着。后果不是「字大了」而是「出不来」：这一族的尺寸判据
+// 全是 CSS 像素（八条 4px 边框带、1px 发丝框、三枚钮的命中区），一次误触就整族跟着倍数长，
+// 而壳里没有任何一处能把它按回 100%。
+//
+// 判据为什么长成这样（三条各有对应的错法）：
+//   - 只钉两个字段名在场 → 写成 `IsZoomControlEnabled: true` 也绿，而那正是缺陷本身；
+//     所以钉的是**键值成对**，且两个值一个都不许省（省略 = 零值 = 入口开着，静默）。
+//   - 只在整个文件里搜 → 有人把这段挪去别的结构体（比如自己包一层 helper）也算过，
+//     所以先把范围切到 `wails.Run(&options.App{` 之后，字面量必须真的递进那一次调用。
+//   - 整段被删 → 文件里一个 `Windows:` 都没有，那时该红的是「找不到入口」，
+//     而不是「两个字段都没匹配上」顺带绿过去 ⇒ 空集这一格必须自己 Fatalf。
+func TestWailsOptionsCloseTheBrowserZoomEntry(t *testing.T) {
+	impl := readGoCode(t, chromeImplFile)
+	at := strings.Index(impl, "wails.Run(&options.App{")
+	if at < 0 {
+		t.Fatalf("%s 里认不出 wails.Run(&options.App{{ 那一次调用：这一族的判据没有落点了", chromeImplFile)
+	}
+	sel := reWindowsOptions.FindStringSubmatch(impl[at:])
+	if sel == nil {
+		t.Fatal("递进 wails.Run 的选项里没有 Windows: 那一段 —— 缩放入口就此回到 WebView2 的默认值「开着」，" +
+			"而两条出口是 Wails 无条件关掉的（出不来的那一种静默）")
+	}
+	body := sel[1]
+	for _, want := range []string{`IsZoomControlEnabled: *false`, `DisablePinchZoom: *true`} {
+		re := regexp.MustCompile(want)
+		if !re.MatchString(body) {
+			t.Errorf("Windows.Options 里缺 %s：这一族的缩放入口没有关上（body=%q）", re, body)
+		}
+	}
+}

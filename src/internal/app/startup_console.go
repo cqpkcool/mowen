@@ -64,8 +64,12 @@ func serverInfoLine(s string) { common.LogOf("Server").Info("[desktop] " + s) }
 
 // shouldHoldConsole 定「这一次失败要不要把黑窗留住」。四个条件缺一个都不留：
 //
-//   - windowOn：只有来要一个界面的人才会「双击没反应」；无头的服务与登录项本来就该只留日志，
-//     给它留一张没人看的窗口 = 开机桌面上多一个必须手动关掉的东西。
+//   - wantsFace：只有来要一个界面的人才会「双击没反应」（判据只住在 faceWanted 那一处）。
+//     这里原先写的是 windowOn，而 2026-09-28 把裸启动的默认改成「起托盘、不开窗」之后，
+//     出厂形状下双击的那一个人 windowOn 恒为假 —— 整族保险一次都没触发过，而他看到的仍然
+//     是黑窗闪一下就没（真机读数与两条正对照见 scratch/wailsdep/drive82.py）。
+//     无头的服务与登录项本来就该只留日志，给它留一张没人看的窗口 = 开机桌面上多一个必须
+//     手动关掉的东西。
 //   - bare：命令行上什么都没带才是双击（或与之等价的「就是要这个应用本身」）。带了参数却
 //     失败的人是自己敲的，那几行日志本来就停在他自己的屏幕上，再留住一次就是替他做一个决定。
 //   - consoleOurs：名单里还有别人 = 那是用户自己的终端窗口，我们只是里面的一条命令，
@@ -76,8 +80,8 @@ func serverInfoLine(s string) { common.LogOf("Server").Info("[desktop] " + s) }
 // 判据里没有「控制台是不是我们自己的」当窗口默认值那一类角色 —— resolveWindowFlag 拒绝过
 // 它（登录项那一次同样是自己一张控制台），这里用它问的是完全不同的问题：不是「该不该开窗」，
 // 而是「留下的这行字有没有人看得见」。
-func shouldHoldConsole(windowOn, bare, consoleOurs, stdinConsole bool) bool {
-	return windowOn && bare && consoleOurs && stdinConsole
+func shouldHoldConsole(wantsFace, bare, consoleOurs, stdinConsole bool) bool {
+	return wantsFace && bare && consoleOurs && stdinConsole
 }
 
 // failStartup 是三条启动失败路径共用的收尾：说清原因 → 该留住黑窗就留住 → 交出退出码 1。
@@ -85,9 +89,9 @@ func shouldHoldConsole(windowOn, bare, consoleOurs, stdinConsole bool) bool {
 // 收成一句而不是在三处各写两行的理由与同族那条一样：三条各写一遍的话，以后加第四条
 // 「启动失败」的人会只抄打日志那一句，而漏掉的那半**只在双击时看得见** —— 也就是最不该
 // 出错的场合。
-func (s *serverApp) failStartup(err error, windowOn, bare bool) int {
+func (s *serverApp) failStartup(err error, wantsFace, bare bool) int {
 	common.LogOf("Server").Errorf("启动失败: %v", err)
-	holdFailedConsole(defaultConsolePauseEnv(), windowOn, bare)
+	holdFailedConsole(defaultConsolePauseEnv(), wantsFace, bare)
 	return 1
 }
 
@@ -95,8 +99,8 @@ func (s *serverApp) failStartup(err error, windowOn, bare bool) int {
 //
 // 只加一句话、不改退出码：调用方照旧交出 1，所以脚本与登录项看到的进程行为一字未变
 // （把它们隔开的是 stdinIsConsole 那一条，不是另一套开关）。
-func holdFailedConsole(e consolePauseEnv, windowOn, bare bool) {
-	if !shouldHoldConsole(windowOn, bare, e.consoleOurs(), e.stdinIsConsole()) {
+func holdFailedConsole(e consolePauseEnv, wantsFace, bare bool) {
+	if !shouldHoldConsole(wantsFace, bare, e.consoleOurs(), e.stdinIsConsole()) {
 		return
 	}
 	e.log("上面几行是没开起来的原因。按回车关掉这个窗口。")

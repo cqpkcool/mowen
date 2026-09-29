@@ -27,15 +27,14 @@ type Log struct {
 const logBufSize = 4096
 
 var (
-	logMu        sync.Mutex
-	logFile      *os.File // 可选的文件镜像接收器（<rootDir>/log/server.log）
-	logCh        chan logEntry
-	logStop      chan struct{}
-	logFlushReq  chan chan struct{} // FlushLog 把「排空完成」信号 chan 发进来，writer 排空后关闭它
-	logExited    chan struct{}      // writer 协程退出信号（CloseLog 等待，确保文件句柄安全关闭）
-	logClosed    atomic.Bool        // writer 退出后置 true：此后 emit 改为同步直写，绝不丢失
-	logFlushOnce sync.Once
-	logCloseOnce sync.Once
+	logMu       sync.Mutex
+	logLifeMu   sync.Mutex // writer 的起停与 logClosed 的翻转串行化：FlushLog / CloseLog / 换接收器共用一把
+	logFile     *os.File   // 可选的文件镜像接收器（<rootDir>/log/server.log）
+	logCh       chan logEntry
+	logStop     chan struct{}
+	logFlushReq chan chan struct{} // FlushLog 把「排空完成」信号 chan 发进来，writer 排空后关闭它
+	logExited   chan struct{}      // writer 协程退出信号（CloseLog 等待，确保文件句柄安全关闭）
+	logClosed   atomic.Bool        // writer 退出后置 true：此后 emit 改为同步直写，绝不丢失
 )
 
 // logEntry 单条日志（已格式化）。toErr 决定写 stderr 还是 stdout。
@@ -120,31 +119,54 @@ func SetLogDir(rootDir string) {
 	logMu.Unlock()
 }
 
-// FlushLog 阻塞直到缓冲中的日志全部写出（进程退出前调用，确保不丢日志）。幂等。
+// FlushLog 阻塞直到缓冲中的日志全部写出（进程退出前调用，确保不丢日志）。可重复调用。
 //
 // 仅请求 writer 排空，不退出 writer，故其后仍可继续写日志。
+// writer 已随 CloseLog 退出时它是空操作 —— 那一刻 emit 走的是同步直写，没有缓冲可排，
+// 而「立刻返回」这条性质必须守住：main.go 与各条早退路径都在 os.Exit 前等它。
+//
+// 不按「第一次冲过就算冲完」记（旧接线用一把 sync.Once 守这里）：Run 里三条早退路径与
+// main.go 的收尾各要冲一次，Once 让后几次静默不冲，正好把最需要留下的那一句留在缓冲里。
 func FlushLog() {
-	logFlushOnce.Do(func() {
-		done := make(chan struct{})
-		logFlushReq <- done
-		<-done
-	})
+	logLifeMu.Lock()
+	defer logLifeMu.Unlock()
+	if logClosed.Load() {
+		return
+	}
+	done := make(chan struct{})
+	logFlushReq <- done
+	<-done
 }
 
-// CloseLog 关闭日志镜像文件并 flush（进程退出时调用）。幂等。
+// CloseLog 关闭日志镜像文件并 flush（进程退出时调用）。可重复调用，也可在其后再次 SetLogDir。
+//
+// 判据是「writer 还在不在」而不是「这辈子关过没有」：Once 让第二次 CloseLog 永久空转，
+// 于是第二次 SetLogDir 开的那个句柄一直握到进程结束 —— Windows 上 Go 打开文件不给
+// FILE_SHARE_DELETE，那份 log/server.log 就此删不掉、数据根也清不干净。
+// 单周期进程看不出差别，所以这条只在同一进程里跑第二个周期时才露头。
 func CloseLog() {
-	FlushLog()
-	logCloseOnce.Do(func() {
-		close(logStop)
-		<-logExited // 等 writer 退出，确保残余日志已落盘、文件句柄可安全关闭
-		logMu.Lock()
-		if logFile != nil {
-			_ = logFile.Close()
-			logFile = nil
-		}
-		logMu.Unlock()
-		logClosed.Store(true) // writer 已退出：此后 emit 同步直写，避免投递进无人消费的 channel 而丢失
-	})
+	logLifeMu.Lock()
+	defer logLifeMu.Unlock()
+	if logClosed.Load() {
+		// writer 早退出了，但其后可能又开过一份镜像：句柄照样要放。
+		closeLogFile()
+		return
+	}
+	close(logStop)
+	<-logExited // 等 writer 退出，确保残余日志已落盘（它退出前自己排空）、文件句柄可安全关闭
+	closeLogFile()
+	logClosed.Store(true) // writer 已退出：此后 emit 同步直写，避免投递进无人消费的 channel 而丢失
+}
+
+// closeLogFile 放掉当前那份镜像文件的句柄并把接收器清空。
+// 清空是必须的：emit 在 logMu 下按 logFile != nil 决定要不要往文件里写。
+func closeLogFile() {
+	logMu.Lock()
+	if logFile != nil {
+		_ = logFile.Close()
+		logFile = nil
+	}
+	logMu.Unlock()
 }
 
 // LogOf 以调用方简单类型名（Java 的 Class.getSimpleName）为 tag 创建 logger。

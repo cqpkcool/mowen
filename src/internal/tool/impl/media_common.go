@@ -103,6 +103,7 @@ func runCmdCtx(tc *services.ToolContext, name string, args ...string) (stdout, s
 		}()
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = subprocDrainWait
 	var so, se bytes.Buffer
 	cmd.Stdout = &so
 	cmd.Stderr = &se
@@ -234,13 +235,6 @@ func containsStr(ss []string, s string) bool {
 		}
 	}
 	return false
-}
-
-func mediaFileSize(path string) int64 {
-	if fi, e := os.Stat(path); e == nil {
-		return fi.Size()
-	}
-	return 0
 }
 
 // jsonResult 把结果结构序列化为带缩进的 JSON，作为给模型的工具回执。

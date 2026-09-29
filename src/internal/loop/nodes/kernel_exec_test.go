@@ -495,7 +495,9 @@ func TestReplExecutorKernelFailureIsSkippedNotFailed(t *testing.T) {
 		ctx.SetLastOutput("```js\n1+1\n```")
 		ks := NewKernelState()
 		// 池里放一个「看着活着但 stdin 写不动」的内核：进程被外部回收后的真实形态。
-		broken := &Kernel{kind: KernelNode, stdin: errPipe{}, lines: make(chan string), stderr: &syncBuffer{}, pid: -1}
+		// quit/waited 必须给全 —— 它进池后 CloseAll 会走一遍 closeLocked，那里要 close(quit)。
+		broken := &Kernel{kind: KernelNode, stdin: errPipe{}, lines: make(chan string),
+			stderr: &syncBuffer{}, pid: -1, quit: make(chan struct{}), waited: make(chan struct{})}
 		ks.procs["n-repl"] = broken
 		ctx.Kernel = ks
 		t.Cleanup(ks.CloseAll)

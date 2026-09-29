@@ -23,6 +23,7 @@ import (
 
 	"github.com/mowen/mowen-go/src/internal/autostart"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
+	"github.com/mowen/mowen-go/src/internal/desktop"
 	"github.com/mowen/mowen-go/src/internal/tray"
 )
 
@@ -121,6 +122,9 @@ type fixture struct {
 	// 默认答「没有」——那正是没开 --window 时的形状，也让老用例不必为一行新接线改动自己。
 	reveal  func() bool
 	revealN int
+	// revealFG 是回执的第二格（有没有真的抢到前台）。默认假 —— 那是真机上最常见的一档，
+	// 而托盘这一行**不读**它：读到也不该因此去叫浏览器（见下面那一格的用例）。
+	revealFG bool
 }
 
 // newFixture 交出一套「什么都不真动」的托盘环境。
@@ -186,7 +190,9 @@ func (f *fixture) start(t *testing.T, quit func(), run func(context.Context, tra
 		Quit:   quit,
 		// 转一道而不是直接 f.reveal：用例常在 start 之后才改这个答案，接成值的话改了不生效，
 		// 表现是「测试写着 true，产品代码收到 false」那种查半天的假绿。
-		Reveal: func() bool { return f.reveal() },
+		Reveal: func() desktop.RevealResult {
+			return desktop.RevealResult{Shown: f.reveal(), Foreground: f.revealFG}
+		},
 	})
 	select {
 	case f.deps = <-f.got:
@@ -229,31 +235,58 @@ func sampleVerdict() autostart.Verdict {
 
 func TestTrayRequestParsing(t *testing.T) {
 	cases := []struct {
-		args []string
-		on   bool
-		rest []string
+		args    []string
+		written bool
+		on      bool
+		rest    []string
 	}{
+		// 什么都没写 = written 为假：托盘现在是不写就开着的，这一格与「写了 false」必须分得开。
 		{args: nil, rest: []string{}},
 		{args: []string{"--rootDir=D:\\data"}, rest: []string{"--rootDir=D:\\data"}},
-		{args: []string{"--tray"}, on: true, rest: []string{}},
-		{args: []string{"--port=8080", "--tray", "--rootDir=D:\\data"}, on: true, rest: []string{"--port=8080", "--rootDir=D:\\data"}},
-		{args: []string{"--tray=false"}, rest: []string{}},
-		{args: []string{"--tray=true"}, on: true, rest: []string{}},
-		// 后写的算：登录项里带着 --tray 之后，命令行上 --tray=false 是唯一的推翻手段。
-		{args: []string{"--tray", "--tray=false"}, rest: []string{}},
-		{args: []string{"--tray=false", "--tray"}, on: true, rest: []string{}},
+		{args: []string{"--tray"}, written: true, on: true, rest: []string{}},
+		{args: []string{"--port=8080", "--tray", "--rootDir=D:\\data"}, written: true, on: true, rest: []string{"--port=8080", "--rootDir=D:\\data"}},
+		{args: []string{"--tray=false"}, written: true, rest: []string{}},
+		{args: []string{"--tray=true"}, written: true, on: true, rest: []string{}},
+		{args: []string{"--no-tray"}, written: true, rest: []string{}},
+		{args: []string{"--port=8080", "--no-tray"}, written: true, rest: []string{"--port=8080"}},
+		// 后写的算：登录项里带着 --tray 之后，命令行上 --tray=false / --no-tray 是唯一的推翻手段。
+		{args: []string{"--tray", "--tray=false"}, written: true, rest: []string{}},
+		{args: []string{"--tray=false", "--tray"}, written: true, on: true, rest: []string{}},
+		{args: []string{"--tray", "--no-tray"}, written: true, rest: []string{}},
+		{args: []string{"--no-tray", "--tray"}, written: true, on: true, rest: []string{}},
 		{args: []string{"--TRAY"}, rest: []string{"--TRAY"}}, // 大小写不认，原样交给配置层去报错
-		{args: []string{"--tray", "yes"}, on: true, rest: []string{"yes"}},
+		{args: []string{"--NO-TRAY"}, rest: []string{"--NO-TRAY"}},
+		{args: []string{"--tray", "yes"}, written: true, on: true, rest: []string{"yes"}},
 	}
 	for _, tc := range cases {
-		on, rest, err := trayRequest(tc.args)
+		got, rest, err := trayRequest(tc.args)
 		if err != nil {
 			t.Errorf("%v 应当被接受，得到 %v", tc.args, err)
 			continue
 		}
-		if on != tc.on || strings.Join(rest, ",") != strings.Join(tc.rest, ",") {
-			t.Errorf("%v → on=%v rest=%v，期望 on=%v rest=%v", tc.args, on, rest, tc.on, tc.rest)
+		want := flagValue{written: tc.written, on: tc.on}
+		if got != want || strings.Join(rest, ",") != strings.Join(tc.rest, ",") {
+			t.Errorf("%v → %+v rest=%v，期望 %+v rest=%v", tc.args, got, rest, want, tc.rest)
 		}
+	}
+}
+
+// TestDesktopFlagSpellingIsOnePass 「写没写过」与「摘干净」必须来自**同一趟**遍历。
+//
+// 为什么单列：#49 那一批用的是两次遍历（boolFlagNamed 看 args、boolFlagRequest 看 rest），
+// 而那种写法有一个静默的坏法 —— 第二次遍历拿的是已经被摘空的切片，于是「写过」永远为假，
+// 用户显式写的 --window=false 推翻不了默认。现在一趟遍历把两格一起给出，这个坏法**没有对应的
+// 代码形状**；这一格钉的就是它没有形状：写一份带 --no-tray 的参数，两格都要对。
+func TestDesktopFlagSpellingIsOnePass(t *testing.T) {
+	v, rest, err := readFlag([]string{"--rootDir=D:\\data", "--no-tray", "--window=false"}, trayFlag, noTrayFlag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.written || v.on {
+		t.Errorf("--no-tray 该被读成「写过、且为假」，得到 %+v", v)
+	}
+	if strings.Join(rest, ",") != `--rootDir=D:\data,--window=false` {
+		t.Errorf("rest 里该只剩别人的参数：%v", rest)
 	}
 }
 
@@ -263,14 +296,24 @@ func TestTrayRequestParsing(t *testing.T) {
 // 反过来，跟在后面的独立参数**不**归这个开关管（`--tray yes` 里的是配置层的参数）——
 // Go 的布尔开关从不吞下一个 token，在这里发明一套只会让登录项里的命令行和手敲的不一样。
 func TestTrayRequestRejectsNonsense(t *testing.T) {
-	for _, args := range [][]string{{"--tray=maybe"}, {"--tray="}, {"--tray=1=0"}} {
-		on, rest, err := trayRequest(args)
+	for _, tc := range []struct {
+		args []string
+		noun string // 报错里要点名的那个开关
+	}{
+		{args: []string{"--tray=maybe"}, noun: "--tray"},
+		{args: []string{"--tray="}, noun: "--tray"},
+		{args: []string{"--tray=1=0"}, noun: "--tray"},
+		// 否定拼法不接取值：放过去它还会留在 rest 里往下走，而「一个开关带取值」在这里没有第二种解释。
+		{args: []string{"--no-tray=false"}, noun: "--no-tray 是开关"},
+		{args: []string{"--no-tray=1"}, noun: "--no-tray 是开关"},
+	} {
+		got, rest, err := trayRequest(tc.args)
 		if err == nil {
-			t.Errorf("%v 应当报错，实际 on=%v rest=%v", args, on, rest)
+			t.Errorf("%v 应当报错，实际 %+v rest=%v", tc.args, got, rest)
 			continue
 		}
-		if !strings.Contains(err.Error(), "--tray") {
-			t.Errorf("报错里要点名是哪个开关：%v", err)
+		if !strings.Contains(err.Error(), tc.noun) {
+			t.Errorf("报错里要点名是哪个开关（期望含 %q）：%v", tc.noun, err)
 		}
 		if len(rest) != 0 {
 			t.Errorf("报错时不该交回一份半成品参数：%v", rest)
@@ -303,15 +346,43 @@ func TestTrayStateIsTheSameVerdictTheUIReads(t *testing.T) {
 	if a.Reason != v.Reason || a.Location != v.Location || a.Summary != v.Summary {
 		t.Errorf("给人看的三句没原样带过去：%+v", a)
 	}
-	// 不止传到结构体里就完事：菜单上那一行确实说的这件事。
-	label := ""
-	for _, it := range tray.BuildMenu(st) {
-		if it.ID == tray.IDAutostart {
-			label = it.Label
+	// 不止传到结构体里就完事：菜单上那一行说的确实就是这件事，而**现值不同、说法就得不同**。
+	// 下面三格是同一条链上最容易互相顶掉的三种现值：登记里的程序整个不在了 / 只是换了端口 /
+	// 漂移但此刻就能对齐。合成一句「不一致」是这一族此前的形状 —— 界面那句
+	// 「指向的程序已不在」（12c-desktop-autostart.js）在托盘上被说轻了。
+	label := func(s tray.State) string {
+		for _, it := range tray.BuildMenu(s) {
+			if it.ID == tray.IDAutostart {
+				return it.Label
+			}
 		}
+		t.Fatal("菜单里没有开机自启那一行：这一格是空集真")
+		return ""
 	}
-	if !strings.Contains(label, "不一致") || !strings.Contains(label, "无法对齐") {
-		t.Errorf("「漂移 + 此刻无法对齐」这一格在菜单上说的不是这句：%q", label)
+	for _, c := range []struct {
+		name  string
+		tweak func(a *tray.AutostartState)
+		want  []string
+	}{
+		{name: "登记里的程序已不在且改不回", tweak: func(*tray.AutostartState) {}, want: []string{"已不在", "改不回"}},
+		{name: "只是端口换了", tweak: func(a *tray.AutostartState) { a.StaleExe = false }, want: []string{"不一致", "无法对齐"}},
+		{name: "漂移而且此刻能对齐", tweak: func(a *tray.AutostartState) {
+			a.StaleExe = false
+			a.CanEnable = true
+			a.Reason = ""
+		}, want: []string{"点一下对齐"}},
+	} {
+		one := st
+		c.tweak(&one.Autostart)
+		got := label(one)
+		for _, w := range c.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%q 这一格菜单上说的不是 %q：%q", c.name, w, got)
+			}
+		}
+		if strings.Contains(got, "已开启") {
+			t.Errorf("%q：这是一条指向别处的登记，菜单不许写成「已开启」：%q", c.name, got)
+		}
 	}
 	if _, toggles := fx.auto.snapshot(); len(toggles) != 0 {
 		t.Errorf("只是取一次现值就写了登录项：%v", toggles)
@@ -412,6 +483,22 @@ func TestOpenMainRevealsTheNativeWindowInsteadOfABrowser(t *testing.T) {
 	}
 	if lines := fx.book.lines(); len(lines) != 0 {
 		t.Errorf("窗口已经在前台了还起了 %d 个进程：%v", len(lines), lines)
+	}
+
+	// 中间那一档：窗口显示出来了，但 Windows 没把前台交给它（前台锁）。这一格**仍然不许**
+	// 去叫浏览器 —— 回执的第二格是给唤醒那条路（另一个进程，只能靠回执说话）用的，
+	// 而托盘这一行的用户刚刚亲手点过菜单，窗口就在他眼前。把 Foreground 读成 Shown 的话，
+	// 每一次抢前台失败都会多开一扇浏览器页面，而藏起来的那张脸仍然在原地。
+	fx.revealFG = false
+	fx.reveal = func() bool { asked++; return true }
+	if err := fx.deps.Actions.OpenMain("http://127.0.0.1:8446"); err != nil {
+		t.Fatalf("没抢到前台也不算失败：%v", err)
+	}
+	if lines := fx.book.lines(); len(lines) != 0 {
+		t.Errorf("没抢到前台就去叫浏览器了（多出一张脸）：%v", lines)
+	}
+	if asked != 2 {
+		t.Errorf("第二次点击没有再问一遍窗口（asked=%d）：菜单活得比任何一次点击久", asked)
 	}
 
 	// 反向那一半：答「没有窗口」时照旧去叫浏览器。没开 --window、没带壳的构建、窗口已经关掉 ——
@@ -540,7 +627,12 @@ func TestTrayFailureNeverStopsServing(t *testing.T) {
 		run  func(context.Context, tray.Deps) error
 	}{
 		{"本平台无托盘形态", func(context.Context, tray.Deps) error { return tray.ErrUnsupported }},
-		{"没有桌面会话", func(context.Context, tray.Deps) error { return errors.New("Shell_NotifyIcon 被拒绝") }},
+		{"没有桌面会话", func(context.Context, tray.Deps) error {
+			return errors.New("等不到托盘就绪（5s 内没有回执）——这个会话里可能没有通知区域")
+		}},
+		{"消息循环提前结束", func(context.Context, tray.Deps) error {
+			return errors.New("托盘的消息循环提前结束（shell 注销或图标被系统摘掉），服务本身不受影响")
+		}},
 		{"接线漏项", func(context.Context, tray.Deps) error { return errors.New("tray: 没接线 Quit") }},
 		{"正常收尾", func(ctx context.Context, _ tray.Deps) error { <-ctx.Done(); return ctx.Err() }},
 	} {
@@ -559,7 +651,9 @@ func TestTrayFailureNeverStopsServing(t *testing.T) {
 // TestTrayDegradationMessagesStayDistinct 三种「没有图标」的说法必须各走各的分支。
 //
 // 为什么用静态形状而不是抓日志：日志是异步落笔的（emit 只投递给写线程），在单测里抓住它
-// 要么靠 sleep、要么靠全局 FlushLog —— 而 FlushLog 是 sync.Once，别的用例先跑过就永久失效。
+// 要么靠 sleep、要么靠全局 FlushLog —— FlushLog 从 #86 起按状态判、可重复冲（旧接线是
+// sync.Once，别的用例先跑过就永久失效），但它冲的是**全进程那一份** writer：单测里冲它
+// 就等于替别的用例一起排空，三条分支各说各的话时仍然分不出哪一行是谁那一支说的。
 // 两条判据各有其真实后果：把「被宿主取消」说成「本平台没有托盘形态」，是让人在关闭日志里
 // 找一个不存在的故障；把真故障说成正常收尾，是只在别人机器上暴露的那一种。
 // （日志**文本**的判据留给 e2e 那一族：服务端把同一行镜像进 <rootDir>/log/server.log，读它没有竞态。）
@@ -603,8 +697,8 @@ func TestTrayShutdownStopsLoopThenClosesPanel(t *testing.T) {
 	}
 }
 
-// 消息循环卡住时不能把整条关闭流程挂死：右键菜单正开在屏幕上时，
-// WM_CLOSE 要等那段菜单轨道结束才会被派发 —— 那是等不到的。
+// 托盘卡住时不能把整条关闭流程挂死：右键菜单正开在屏幕上时，
+// shell 要等那段菜单轨道结束才让循环退出 —— 那是等不到的。
 func TestTrayShutdownGivesUpAfterWait(t *testing.T) {
 	fx := newFixture(t)
 	env := fx.env
@@ -691,7 +785,7 @@ func codeOf(t *testing.T, path string) string {
 // 谁也对不上的地址，而界面上那个开关此刻还是绿的。
 func TestTrayWiringReadsTheRealListeningPort(t *testing.T) {
 	src := codeOf(t, "impl.go")
-	i := strings.Index(src, "Build(config, config.DBPath(), listenPort, desktopFlags...)")
+	i := strings.Index(src, "Build(config, config.DBPath(), listenPort, desktopOn, desktopFlags...)")
 	j := strings.Index(src, "handler.NewDesktopAutostartHandler(config, listenPort, desktopFlags...)")
 	k := strings.Index(src, "a.Server.Port()")
 	if i < 0 || j < 0 {
@@ -724,7 +818,7 @@ func TestTrayWiringReadsTheRealListeningPort(t *testing.T) {
 // 先收托盘再把 serving 翻成假 = 中间那一次刷新会画出「已就绪 + 空地址」）。
 func TestTrayServesOnlyWhenAskedAndStopsInOrder(t *testing.T) {
 	run := codeOf(t, "impl.go")
-	strip := "trayOn, rest, err := trayRequest(rest)"
+	strip := "trayReq, rest, err := trayRequest(rest)"
 	// 守卫与调用要**成对相邻**地钉：impl.go 里有两处 `if trayOn {`（冒烟那一处只是报「不生效」），
 	// 单钉守卫会被另一处顶掉 —— 字符串在场不等于接线生效。
 	gate := "if trayOn {\n\t\ttrayH = startTray(defaultTrayEnv(), trayOptions{"

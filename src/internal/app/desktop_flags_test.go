@@ -1,11 +1,15 @@
 package app
 
-// desktop_flags.go 的点名测试：登录项里那份「此刻开着哪几张桌面脸」。
+// desktop_flags.go 的点名测试：登录项里那份「此刻开着哪几张桌面脸」，以及两张脸的默认本身。
 //
-// 这里最值得钉的一件事不是解析（boolFlagRequest 那套写法早有测试），而是**两个入口吃到同一份
+// 这里最值得钉的一件事不是解析（readFlag 那套写法有自己的用例），而是**两个入口吃到同一份
 // 判据、且都真把结果递给登记项**。少这一条，最可能的坏法是「服务模式下带上了、`--autostart=enable`
 // 那条命令行路忘了」—— 两条路在两个文件里，编译什么都不说，而用户只走其中一条，
 // 于是他的登录项从此差一个开关，而屏幕上没有任何一处会告诉他。
+//
+// 第二件值得钉的是那条**往返**（TestRegistrationRoundTrips）：登记项唯一的用途是让开机那一次
+// 得到同一个形状。默认翻转之后「省略哪几行」不再是抄现值，而是一条推理 ——
+// 推理错了的表现恰好是这条文件上面那段注释说的那件事：开机起来一个用户明说不要的形状。
 
 import (
 	"regexp"
@@ -13,31 +17,42 @@ import (
 	"testing"
 )
 
-// TestDesktopFlagsFromArgsAreCanonical 规范化：只正形式、固定顺序、非法取值如实报。
+// 两份构造出来的宿主事实：一台 Windows 桌面机（图标挂得上、构建带壳），一台什么都没有的无头机。
+// 用例必须**点名递**它们，不许读真机器 —— 否则同一份用例在 Linux 上红，红的看起来像产品坏了。
+var deskFacts = hostFacts{trayPossible: true, shellBuilt: true, resides: true, bare: false}
+var headlessFacts = hostFacts{}
+
+// TestDesktopFlagsFromArgsAreCanonical 规范化：只写与默认不同的那一面、固定顺序、非法取值如实报。
 func TestDesktopFlagsFromArgsAreCanonical(t *testing.T) {
 	cases := []struct {
-		name string
-		args []string
-		want string // 空格相连；空串表示「一条都不带」
+		name  string
+		facts hostFacts
+		args  []string
+		want  string // 空格相连；空串表示「一条都不带」
 	}{
-		{"什么都没带 = 无头", []string{"--port=8080"}, ""},
-		{"只带托盘", []string{"--tray"}, "--tray"},
-		{"只带窗口", []string{"--window"}, "--window"},
-		{"两张脸都带（顺序固定：托盘在前）", []string{"--window", "--tray"}, "--tray --window"},
-		{"写显式 true 与简写同形", []string{"--tray=true", "--window=true"}, "--tray --window"},
-		// 反形式与「本来没写」是同一件事：钉进登记项就是多一行没人需要的东西，
-		// 而 Matches 逐字符比对，多余的那一行永远漂。
-		{"--tray=false 不留痕", []string{"--tray=false", "--window"}, "--window"},
-		{"--window=false 不留痕", []string{"--window=false", "--tray"}, "--tray"},
-		{"重复出现只算一次", []string{"--tray", "--tray"}, "--tray"},
+		// 默认形状（Windows + 带壳 + 驻留）= 托盘开、窗口关，所以它一个字也不进登记项。
+		{"裸启动 = 默认形状，不登记开关", deskFacts, nil, ""},
+		{"带参数也无头部署同形", deskFacts, []string{"--port=8080"}, ""},
+		{"写了 --tray 但与默认同形 → 不重复钉", deskFacts, []string{"--tray"}, ""},
+		{"--no-tray 是要登记的那一面", deskFacts, []string{"--no-tray"}, "--no-tray"},
+		{"--tray=false 与 --no-tray 同义", deskFacts, []string{"--tray=false"}, "--no-tray"},
+		{"只带窗口", deskFacts, []string{"--window"}, "--window"},
+		{"窗口关掉与默认同形 → 不留痕", deskFacts, []string{"--window=false"}, ""},
+		{"两张脸都关掉 = 旧那条无头形状", deskFacts, []string{"--no-tray", "--window=false"}, "--no-tray"},
+		{"两张脸都开", deskFacts, []string{"--no-tray", "--window"}, "--no-tray --window"},
+		{"顺序固定：托盘在前", deskFacts, []string{"--window", "--no-tray"}, "--no-tray --window"},
+		{"重复出现只算一次", deskFacts, []string{"--no-tray", "--no-tray"}, "--no-tray"},
 		// 后写的赢（与服务模式的开关解析一字不差 —— 那里同一面开关写两遍也是这个形状）：
 		// 少了这一格，「看见第一个就定案」的实现对下面所有用例都是绿的。
-		{"先 false 后不带 = 开", []string{"--tray=false", "--tray"}, "--tray"},
-		{"先不带后 false = 关", []string{"--tray", "--tray=false"}, ""},
+		{"先关后开 = 开", deskFacts, []string{"--no-tray", "--tray"}, ""},
+		{"先开后关 = 关", deskFacts, []string{"--tray", "--no-tray"}, "--no-tray"},
+		// 无头机：托盘从来挂不上，所以它是默认关 —— 写 --no-tray 是废话，不登记。
+		{"本平台挂不上图标：--no-tray 不留痕", headlessFacts, []string{"--no-tray"}, ""},
+		{"本平台挂不上图标：窗口照样登记", headlessFacts, []string{"--window"}, "--window"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := desktopFlagsFromArgs(c.args)
+			got, err := desktopFlagsForRegistration(c.args, c.facts)
 			if err != nil {
 				t.Fatalf("解析不该失败：%v", err)
 			}
@@ -48,14 +63,129 @@ func TestDesktopFlagsFromArgsAreCanonical(t *testing.T) {
 	}
 }
 
-// TestDesktopFlagsRejectsGarbageValue 非法取值报error，不静默按 false 登记掉。
+// TestRegistrationRoundTrips 登记项的用途本身：开机那条命令行跑出来的形状，必须与登记那一刻一致。
+//
+// 为什么这条最值得钉：上面那张表判的是「写了什么」，而真正的判据是「开机得到什么」。
+// 默认翻转之后这两件事第一次不相等 —— 省略行、写反行、把否定拼法登记成正形式，
+// 都在「参数看起来对」的同时让下一次开机差一张脸，而那次开机不在任何测试里。
+func TestRegistrationRoundTrips(t *testing.T) {
+	corpus := [][]string{
+		nil,
+		{"--tray"},
+		{"--tray=false"},
+		{"--no-tray"},
+		{"--window"},
+		{"--window=false"},
+		{"--no-tray", "--window"},
+		{"--tray", "--window=false"},
+		{"--window", "--no-tray"},
+	}
+	for _, facts := range []hostFacts{deskFacts, headlessFacts, {trayPossible: true, shellBuilt: true, resides: true, bare: true}} {
+		for _, args := range corpus {
+			now, err := desktopFlagsRequested(args, facts)
+			if err != nil {
+				t.Fatalf("%v / %+v：%v", args, facts, err)
+			}
+			registered := desktopFlagsOf(now, bootDefaults(deskBootOnly(facts)))
+			// 开机那条命令行 = exe + 固定的两项 + 登记进去的开关。固定的两项让 bare 恒为假。
+			boot := append([]string{"--rootDir", `D:\data`, "--port", "8420"}, registered...)
+			got, err := desktopFlagsRequested(boot, deskBootOnly(facts))
+			if err != nil {
+				t.Fatalf("开机那条命令行 %v：%v", boot, err)
+			}
+			for _, spec := range desktopFlagOrder {
+				if got[spec.on] != now[spec.on] {
+					t.Errorf("%v（facts %+v）登记成 %v，开机跑出来窗口=%v 托盘=%v，而当时是 窗口=%v 托盘=%v",
+						args, facts, registered, got[windowFlag], got[trayFlag], now[windowFlag], now[trayFlag])
+				}
+			}
+		}
+	}
+}
+
+// deskBootOnly 把「登记那一刻」的事实换成「开机那一刻」会成立的那两份：
+// 被登录项拉起来的一定驻留，也一定不裸（命令行里必然带着 --rootDir 与 --port）。
+func deskBootOnly(f hostFacts) hostFacts {
+	f.resides = true
+	f.bare = false
+	return f
+}
+
+// TestDesktopFlagsRejectsGarbageValue 非法取值报 error，不静默按 false 登记掉。
 //
 // 这一支单列出来是因为「静默按默认」恰好是最省事的实现：它让所有用例都绿，
 // 而用户命令行上明明写了 `--tray=1`（那是他会用的写法之一），登记里却什么都没有。
 func TestDesktopFlagsRejectsGarbageValue(t *testing.T) {
-	for _, args := range [][]string{{"--tray=maybe"}, {"--window=yes"}, {"--tray", "--window="}} {
-		if got, err := desktopFlagsFromArgs(args); err == nil {
+	for _, args := range [][]string{
+		{"--tray=maybe"},
+		{"--window=yes"},
+		{"--tray", "--window="},
+		// 否定拼法不接取值：放过去它就**留在参数里**往下走，配置层收到的是一份天外来客。
+		{"--no-tray=false"},
+		{"--no-tray=maybe"},
+	} {
+		if got, err := desktopFlagsForRegistration(args, deskFacts); err == nil {
 			t.Errorf("%v 里的非法取值被静默吞了，返回 %v", args, got)
+		}
+	}
+}
+
+// TestBootDefaultsAreTheRuledShape 「开机那条光秃秃的命令行」的形状就是裁定那条：托盘开、不开窗。
+//
+// 单独一格是因为整套规范化都踩在这份读数上：它错一格不会到处报错，只会让每个人开机那天
+// 多一张脸或少一枚图标。
+func TestBootDefaultsAreTheRuledShape(t *testing.T) {
+	on := bootDefaults(deskFacts)
+	if !on[trayFlag] {
+		t.Errorf("带壳的 Windows 开机默认不挂图标 —— 与 2026-09-28 的裁定相反")
+	}
+	if on[windowFlag] {
+		t.Errorf("开机默认开出窗口 —— 新形状是「最小化到托盘」，窗口要显式 --window 才开")
+	}
+	if got := bootDefaults(headlessFacts); got[trayFlag] || got[windowFlag] {
+		t.Errorf("无头机默认开出脸来了：%v", got)
+	}
+	// 冒烟那一次两张脸都不套默认：跑完就退，默认对它没有意义。
+	// 判的是 desktopFaces（真机那一条路），不是 bootDefaults —— 后者刻意把 resides 改回真，
+	// 因为被登记下去的那一条命令行总归是要驻留的。
+	smoke := deskFacts
+	smoke.resides = false
+	if got := desktopFaces(faceRequest{facts: smoke}); got[trayFlag] || got[windowFlag] {
+		t.Errorf("冒烟式运行被套上了桌面默认：%v", got)
+	}
+	// 静态那一半，理由不是讲究而是实测：bootDefaults 里那两格强制（resides=true / bare=false）
+	// **行为看不见** —— 托盘那道闸门排在窗口前面（trayOn 为真时窗口恒假），把 bare 写成 true
+	// 上面三条判据照样全绿（台账 FA5 就是这一格）。同一条链上两道同型闸门互相遮蔽，
+	// 只有文本看得见；而它守的是「开机那条命令行是拼出来的」这份事实 ——
+	// 一旦将来托盘的默认再变一次，猜错这份事实就是往登录项里登记一张落空的脸。
+	body := funcBody(t, codeOf(t, "desktop_flags.go"), "bootDefaults")
+	for _, need := range []*regexp.Regexp{
+		regexp.MustCompile(`f\.bare\s*=\s*false`),
+		regexp.MustCompile(`f\.resides\s*=\s*true`),
+	} {
+		if !need.MatchString(body) {
+			t.Errorf("bootDefaults 里少了 %s：那份「开机命令行必然带着 --rootDir 与 --port」的事实被写成了猜的", need)
+		}
+	}
+}
+
+// TestHostFactsAreReadFromTheHost 静态围栏：currentHostFacts 那四格里除 bare 之外都必须
+// 现场读，一个常量都不许写。
+//
+// 三条判据都吃到**收尾那个逗号**：只判「表达式在场」的话，`trayPossible: tray.Supported() || true,`
+// 这种「看着还在、实际恒真」的改写照样绿（台账 N3 第一轮的红就是靠这条咬住的）。
+// 三个常量各有自己的坏法：`trayPossible: true` 让 linux 与无桌面会话的每一次默认启动都去挂
+// 一枚挂不上的图标（并把「本平台没有托盘形态」那句真话变成噪音）；`resides: true` 让冒烟模式
+// 被套上桌面脸；`shellBuilt: true` 则把一条开机必然落空的窗口登记进登录项。
+func TestHostFactsAreReadFromTheHost(t *testing.T) {
+	body := funcBody(t, codeOf(t, "desktop_flags.go"), "currentHostFacts")
+	for _, need := range []*regexp.Regexp{
+		regexp.MustCompile(`trayPossible:\s*tray\.Supported\(\),`),
+		regexp.MustCompile(`shellBuilt:\s*desktop\.ShellBuilt\(\),`),
+		regexp.MustCompile(`resides:\s*true,\s*bare:\s*bare`),
+	} {
+		if !need.MatchString(body) {
+			t.Errorf("currentHostFacts 里没有 %s：这一格被写成常量之后，纯函数那张表全绿而真机上多一张脸", need)
 		}
 	}
 }
@@ -70,13 +200,28 @@ func TestBothAutostartEntriesShareOneCanonicaliser(t *testing.T) {
 
 	// 真机那一条：先算出这份现值，再把它同时递给 Build（HTTP 面）与 handler（托盘/窗口）。
 	flags := strings.Index(serve, "desktopFlags := desktopFlagsOf(")
-	build := strings.Index(serve, "Build(config, config.DBPath(), listenPort, desktopFlags...)")
+	on := strings.Index(serve, "desktopOn := trayOn || windowOn")
+	build := strings.Index(serve, "Build(config, config.DBPath(), listenPort, desktopOn, desktopFlags...)")
 	auto := strings.Index(serve, "handler.NewDesktopAutostartHandler(config, listenPort, desktopFlags...)")
-	if flags < 0 || build < 0 || auto < 0 {
-		t.Fatalf("服务模式那条接线认不出：算=%d Build=%d handler=%d（两处调用点必须都吃 desktopFlags）", flags, build, auto)
+	if flags < 0 || on < 0 || build < 0 || auto < 0 {
+		t.Fatalf("服务模式那条接线认不出：算=%d 脸=%d Build=%d handler=%d（两处调用点必须都吃 desktopFlags）", flags, on, build, auto)
 	}
-	if flags > build || flags > auto {
-		t.Errorf("先算再传：算=%d Build=%d handler=%d", flags, build, auto)
+	if flags > build || flags > auto || on > build {
+		t.Errorf("先算再传：算=%d 脸=%d Build=%d handler=%d", flags, on, build, auto)
+	}
+	// 「开着几张脸」与「偏离了几条」必须是两个表达式。这条不是形式主义：#68 把登记项的规范化
+	// 改成「只写与缺省不同的那一面」之后，`--no-tray` 第一次进了那份列表，于是当时那句
+	// `len(d.DesktopFlags) > 0` 把最该判掉的一种（明确关掉托盘的无头服务）判成了「开着桌面脸」，
+	// 表现是 e2e 里那条 reveal 真的去起浏览器（C22/C24）。
+	if !regexp.MustCompile(`DesktopOn:\s+desktopOn\b`).MatchString(serve) {
+		t.Error("Build 收了 desktopOn 却没递给 web.Deps —— 参数收下不用在 Go 里既不报编译错也不在运行期说话")
+	}
+	if strings.Contains(serve, "len(desktopFlags) > 0") {
+		t.Error("把 desktopFlags 的长度当成「开着桌面脸」：那份列表记的是偏离项，`--no-tray` 也在里面")
+	}
+	// 与真机那一条比的是**同一份** boot 默认：两处各写一份 defaults 迟早分叉。
+	if n := strings.Count(serve, "bootDefaults(currentHostFacts(") + strings.Count(codeOf(t, "desktop_flags.go"), "bootDefaults(facts)"); n != 2 {
+		t.Errorf("bootDefaults 的调用点是 %d 处（真机 1 + 命令行路 1），一处漏了登记项就会按错的默认省略行", n)
 	}
 	// 最后一跳：Build **收下**参数不等于它把参数递给 HTTP 面 —— 可变参数「收下不用」在 Go 里
 	// 既不报未使用也不在运行期说话，而表现是「两条脸里只有托盘那一条带着开关」。
@@ -103,6 +248,72 @@ func TestBothAutostartEntriesShareOneCanonicaliser(t *testing.T) {
 	}
 	if !strings.Contains(cli, "desktopFlags...") {
 		t.Error("--autostart 路里算出来了却没拼进登记参数")
+	}
+	// 真实现必须真的取本机事实，而不是把测试里那份常量抄一遍。
+	wrapper := codeOf(t, "desktop_flags.go")
+	if !strings.Contains(wrapper, "return desktopFlagsForRegistration(args, currentHostFacts(false))") {
+		t.Error("desktopFlagsFromArgs 不再用 currentHostFacts：登记的默认与真实进程不是一回事")
+	}
+}
+
+// TestFaceWantedCoversBothFaces 钉住「这一趟是来要界面的」那一条判据本身。
+//
+// 第一条就是 #82 复现出来的那一格：出厂默认（裸启动 ⇒ 起托盘、不开窗）下面，双击图标的人
+// 要的正是界面，而当时唯一的读数 windowOn 是假 —— 于是那一条命令行既叫不醒对面那一个的
+// 黑窗保险，也在被锁拒掉之外的一切失败路径上把一个一闪就没的终端留给了用户。
+// 真机读数在 scratch/wailsdep/drive82.py（A 格 0.13 秒退出、日志里没有那两句话）。
+//
+// 为什么这条纯函数判据不多余：两条下游各自吃它的结果，而它错的那一种方向（把带参数的脚本
+// 也算成「要界面」）会让 e2e 与登录项卡在等一次没人按的回车上 —— 那一格在真机探针之外，
+// 只有这张表能提前一天说破。
+func TestFaceWantedCoversBothFaces(t *testing.T) {
+	for _, c := range []struct {
+		name                         string
+		windowOn, trayOn, bare, want bool
+	}{
+		{"出厂默认那一次双击：不开窗，但托盘按默认开着", false, true, true, true},
+		{"显式要窗口、带了别的参数（登录项登记了 --window 就是这一种）", true, false, false, true},
+		{"窗口与托盘都开着、命令行不裸", true, true, false, true},
+		{"脚本带参数拉起、托盘按默认开着：不许往他屏幕上放东西", false, true, false, false},
+		{"--no-tray 且本次构建没有壳（Linux／无头）：两张脸都没有", false, false, true, false},
+		{"纯无头服务", false, false, false, false},
+	} {
+		if got := faceWanted(c.windowOn, c.trayOn, c.bare); got != c.want {
+			t.Errorf("%s：判成 %v，应为 %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestFaceWantedIsReadFromOnePlace 静态围栏：这一条判据只许有**一处**写法，两个下游都吃它。
+//
+// 这不是风格问题，是本轮那个缺陷的根因形状：同一个人被两条路径用两种表达式回答，#68 改判
+// 那天只搬动了其中一条，另一条（黑窗保险）就在出厂形状下整条不可达了，而全仓没有一格会红 ——
+// 包测试吃的是递进去的四个真值，它判不出「上游递的那个真值在默认形状下永远不真」。
+// 于是这里钉三件事：算一次、两个下游各读一次、以及那条原始表达式不许再出现在 impl.go 里。
+func TestFaceWantedIsReadFromOnePlace(t *testing.T) {
+	// 每一枚钉都先过 collapseWS —— 两份文本比较的是**同一种形状**（全部空白被洗掉）。
+	// 直接把带空格的源码原文当判据串写在这里会永远读不到，而那种红看起来像「接线没改」。
+	pin := collapseWS
+	serve := pin(codeOf(t, "impl.go"))
+	if n := strings.Count(serve, pin("wantsFace := faceWanted(windowOn, trayOn, bare)")); n != 1 {
+		t.Errorf("runServe 里那份现值算了 %d 次（应为正好一次），两处各算就是两条判据", n)
+	}
+	if n := strings.Count(serve, pin("s.failStartup(err, wantsFace, bare)")); n != 3 {
+		t.Errorf("三条启动失败路径里只有 %d 条吃了这份现值", n)
+	}
+	if !strings.Contains(serve, pin("if wantsFace {")) {
+		t.Error("被锁拒掉那一条不再读 wantsFace：两条下游会从中间分叉（本轮缺陷的原样）")
+	}
+	// 反向：那条展开式不许留在调用点。留着它就是「改一处漏一处」的下一次。
+	if strings.Contains(serve, pin("windowOn || (trayOn && bare)")) {
+		t.Error("impl.go 里又出现了展开的 `windowOn || (trayOn && bare)`：判据必须只住在 faceWanted 一处")
+	}
+	def := pin(codeOf(t, "desktop_flags.go"))
+	if !strings.Contains(def, pin("func faceWanted(windowOn, trayOn, bare bool) bool {")) {
+		t.Fatal("faceWanted 的函数头认不出（改名要连同两条下游一起改）")
+	}
+	if n := strings.Count(def, pin("return windowOn || (trayOn && bare)")); n != 1 {
+		t.Errorf("判据本体出现 %d 次（应为 1）", n)
 	}
 }
 

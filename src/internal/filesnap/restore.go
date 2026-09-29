@@ -88,6 +88,8 @@ const (
 	// 刻意比 ls-tree 宽一个量级：这一条进程要活到最后一个文件写完（临时文件 + rename 都在
 	// 它的水位线之下），而 restoreTotalMaxBytes 允许几百 MB。给它 diff 那档 20s 的表现是
 	// 「大文件回退必超时」，且超时之后文件已经写了一半。
+	//
+	// 读侧另有一段没有上限的等待，见 finishBatch 顶上那条登记（#93）—— 别把这一格当成它的闸门。
 	restoreBatchTimeoutSec = 300
 	// lsTreeFieldSep ls-tree -l -z 里 size 与路径之间那个制表符。
 	lsTreeFieldSep = "\t"
@@ -237,6 +239,7 @@ func (s *Snapshooter) writeBlobs(gitDir string, plans []RestorePlan, resolve fun
 	ctx, cancel := newGitCtx(restoreBatchTimeoutSec)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.gitBin, "--git-dir", gitDir, "cat-file", "--batch")
+	cmd.WaitDelay = gitDrainWait
 	cmd.Dir = gitDir
 	cmd.Env = gitEnv(gitDir)
 	stdin, err := cmd.StdinPipe()
@@ -247,6 +250,8 @@ func (s *Snapshooter) writeBlobs(gitDir string, plans []RestorePlan, resolve fun
 	if err != nil {
 		return fmt.Errorf("%w: cat-file 输出管道接不上: %v", ErrUnavailable, err)
 	}
+	// 读侧的上限不在这里，也**不**在 cmd.WaitDelay：见 finishBatch 顶上那条登记（#93）。
+	// 一句话版本 —— WaitDelay 只兜住「等进程退出」那一段，而这段读取拿到 EOF 之前根本走不到 Wait。
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
@@ -294,6 +299,13 @@ func (s *Snapshooter) writeBlobs(gitDir string, plans []RestorePlan, resolve fun
 // 要落成一句人话，不能靠退出码猜。
 //
 // 超时单独成错（与 exec 同一纪律）： DeadlineExceeded 与「git 觉得没问题」不是一类事。
+//
+// #93（登记在册，未修）：cmd.WaitDelay 只兜住「等进程退出」那一段，兜不到上面那三句读取。
+// cat-file 走的是 StdoutPipe，读端拿到 EOF 之前根本走不到 Wait —— 若 git 拉起的东西继承了
+// 同一根 stdout 写端又没跟着死，io.Copy 就是那一句没上限的等待，握着的是同步 revert 请求 +
+// 该工作区的影子库锁。本机实测两条出路都不成立：Windows 匿名管道的读端拒绝 SetReadDeadline
+// （Go 的 os.Pipe 拿不到 IOCP），把读取搬进协程再超时返回则会让它在锁外继续 rename 用户文件。
+// 真要收口得动用进程树（Windows job object / POSIX 进程组 + SIGKILL），那是另一批的活。
 func finishBatch(br *bufio.Reader, cmd *exec.Cmd, stderr *strings.Builder, timedOut bool, err error) error {
 	_, _ = io.Copy(io.Discard, br)
 	waitErr := cmd.Wait()
@@ -459,6 +471,16 @@ func writeFileFrom(abs string, mode os.FileMode, r io.Reader, size int64) error 
 func newGitCtx(timeoutSec int) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
 }
+
+// gitDrainWait 是「git 进程已经没了、但 stdout 管道还被人握着」这段等待的上界。
+//
+// 不设它，超时的两句人话永远说不出口：exec.CommandContext 到点只 Kill 直接子进程，而
+// 继承同一根管道的东西（凭据管理器、fsmonitor、任何被 git 拉起又没跟着走的 helper）还活着时
+// cmd.Wait() 就收不到 EOF —— 调用方手里握着该 worker 的闸门和产出窗口，那一轮再也回不来。
+// 写成 var 而不是常量：用例要把这一段调小来判「到点真的返回」，而不是真等满三秒。
+// 与 newGitCtx / gitEnv 同一纪律：两条 spawn 路径（exec 与 cat-file --batch）共用一份，
+// 各记着办就会一边超时一边不超时。
+var gitDrainWait = 3 * time.Second
 
 // gitEnv 屏蔽用户的全局/系统 gitconfig + 绝不等凭据。exec 与 cat-file --batch 共用一份，
 // 免得两条 spawn 路径各自记着办 —— 少带一条，表现都是「本机偏好悄悄改了仓库行为」。

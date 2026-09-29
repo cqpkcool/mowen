@@ -73,6 +73,21 @@ async function launch() {
   return chromium.launch({ executablePath: resolveChrome(), headless: true });
 }
 
+/** 持久化 profile 启动（返回 BrowserContext，可直接喂给 openApp / finish）。
+ *
+ *  为什么需要：playwright 默认的 launch() 起的是无痕上下文，Chromium 对无痕站点
+ *  直接判「不可安装」（Page.getInstallabilityErrors 返回 in-incognito），
+ *  beforeinstallprompt 永远不发 —— 桌面壳那一格的判定必须有真 profile 才测得到。
+ *  目录由调用方给（临时目录），结束随套件删掉。
+ */
+async function launchPersistent(userDataDir) {
+  return chromium.launchPersistentContext(userDataDir, {
+    executablePath: resolveChrome(),
+    headless: true,
+    args: ['--no-first-run', '--no-default-browser-check']
+  });
+}
+
 /** 挂上 console / pageerror 收集器。返回句柄 {errors, warns, logs, pageErrors} */
 function watch(page) {
   const h = { errors: [], warns: [], logs: [], pageErrors: [] };
@@ -165,6 +180,7 @@ module.exports = {
   check,
   summary,
   launch,
+  launchPersistent,
   watch,
   openApp,
   hasText,

@@ -88,25 +88,51 @@ func NewAiManagementConfig(rootDir string) ConfigService {
 		props:    newProps(),
 	}
 	c.loadDefaults()
-	c.ensureDirs()
+	rootErr := c.ensureDirs()
 	c.seedUserFileIfAbsent()
 	c.loadUserFile()
 	c.backfillMissingDefaults()
 	c.applyEnvOverrides()
-	log.Info("配置就绪 rootDir=" + c.rootDir)
+	level, msg := readyLine(c.rootDir, rootErr)
+	if level == "error" {
+		log.Error(msg)
+	} else {
+		log.Info(msg)
+	}
 	return c
+}
+
+// readyLine 定「配置加载完了」这一句到底怎么说。
+//
+// 收成一份纯函数为的是能测：日志走的是全局异步通道，在测试里抓不到（抓 stdout 会与本族
+// 其它用例抢句柄），而这一句的对错恰恰只有一件事 —— **数据根本来就建不出来时不许说「就绪」**。
+// 之前它就是那么写的：实测 drive52 的 B/C/D 三组日志里，四行「创建目录失败」之后紧跟的
+// 一句是「配置就绪」，再下一行才是「启动失败」。三句话里中间那句是假话，而它恰好是唯一
+// 一句在说「走到哪一步了」的话，读日志的人会被它带偏成「配置没问题，是后面别的东西坏了」。
+func readyLine(rootDir string, rootErr error) (level, msg string) {
+	if rootErr != nil {
+		return "error", "配置没有就绪：数据根目录不可用 rootDir=" + rootDir + ": " + rootErr.Error()
+	}
+	return "info", "配置就绪 rootDir=" + rootDir
+}
+
+// ensureDirs 建出数据根与它的三个子目录，交出**数据根自己**那一条失败（子目录的失败只 WARN：
+// 它们各自的使用方在用到时会再报，而数据根建不出来是「这一轮启动必死」的那种）。
+func (c *aiManagementConfig) ensureDirs() error {
+	var rootErr error
+	for _, p := range []string{c.rootDir, c.McpDir(), c.SkillsDir(), c.Workspace()} {
+		if err := common.EnsureDir(p); err != nil {
+			log.Warn("创建目录失败 " + p + ": " + err.Error())
+			if p == c.rootDir {
+				rootErr = err
+			}
+		}
+	}
+	return rootErr
 }
 
 func (c *aiManagementConfig) loadDefaults() {
 	c.props.putAll(defaults)
-}
-
-func (c *aiManagementConfig) ensureDirs() {
-	for _, p := range []string{c.rootDir, c.McpDir(), c.SkillsDir(), c.Workspace()} {
-		if err := common.EnsureDir(p); err != nil {
-			log.Warn("创建目录失败 " + p + ": " + err.Error())
-		}
-	}
 }
 
 // seedUserFileIfAbsent 首次启动在数据目录生成 config.properties。
@@ -931,8 +957,17 @@ func max(a, b int) int {
 	return b
 }
 
-// ResolveRootDir 解析 --rootDir 命令行参数，缺省 ./.mowen。
+// defaultRootName 是「命令行与系统属性都没写根」时那一份数据根的名字。
+const defaultRootName = ".mowen"
+
+// ResolveRootDir 解析 --rootDir 命令行参数：命令行 → 系统属性 ai.rootDir → 缺省根。
+//
+// 这一层只负责「把宿主事实递进去」，三条口径本身住在 defaultRootDir 里（那里能测）。
 func ResolveRootDir(args []string) string {
+	return resolveRootDir(args, os.Executable, os.TempDir)
+}
+
+func resolveRootDir(args []string, exePath func() (string, error), tempDir func() string) string {
 	dir := ""
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--rootDir" && i+1 < len(args) {
@@ -948,7 +983,40 @@ func ResolveRootDir(args []string) string {
 		dir = SysProp("ai.rootDir")
 	}
 	if strings.TrimSpace(dir) == "" {
-		dir = ".mowen"
+		path, err := exePath()
+		if err != nil {
+			// 取不到 exe 位置时按「没有这份事实」处理：交给 defaultRootDir 回落 cwd。
+			path = ""
+		}
+		dir = defaultRootDir(path, tempDir())
 	}
 	return common.AbsNorm(dir)
+}
+
+// defaultRootDir 定那份缺省数据根落在**哪里**。纯函数：两份宿主事实都从外面递进来
+// （exePath = os.Executable 的结果，取不到传空；tempDir = os.TempDir），三条口径都能在测里构造。
+//
+// 为什么不能跟着当前工作目录（这就是改这一族的理由，真机量过的：drive63）：同一个 exe 从不同
+// 地方被拉起来，cwd 是不一样的 —— 快捷方式把「起始位置」填成别处、从别的目录敲全路径、外壳拉起
+// 登录项时给的工作目录由不得我们。而数据根跟着 cwd 走的后果不是「路径不好看」，是**同一份应用有
+// 两套数据**：昨天在那里建的任务今天不见了，而用户手上没有任何线索把这两件事连起来。
+//
+// 为什么显式写出来的相对路径仍然按 cwd 解析（不归这里管）：那是调用方自己给的路径，
+// 悄悄改写它等于推翻一条命令行。
+//
+// 为什么临时构建目录里那份 exe 不算「安装位置」：开发态的 `go run` 把可执行文件放在
+// go-build 那一类目录里（%TEMP%\go-build…\，设了 GOTMPDIR 时是构建缓存 …\go-build\…），
+// 按它定根会把开发者的数据根搬进一个会被回收的目录 —— 比跟着 cwd 更糟，而且那一格是这个人每天碰的。
+// 「哪一类目录算被回收的」这条判据不在这里写：与登录项那一侧共用 common.ThrowawayBuildDir，
+// 两边各写一份时口径会分叉（分叉的实测形状见那个包的开头）。
+// 有了这条豁免，判不出来时一律退化成「照今天的形状」，
+// 也就是说被这条放过的形状里没有一种是「今天能用、改完变坏」。
+func defaultRootDir(exePath, tempDir string) string {
+	if strings.TrimSpace(exePath) == "" || !filepath.IsAbs(exePath) {
+		return defaultRootName
+	}
+	if common.ThrowawayBuildDir(exePath, tempDir) {
+		return defaultRootName
+	}
+	return filepath.Join(filepath.Dir(exePath), defaultRootName)
 }

@@ -115,6 +115,8 @@
 - `canRevert` 长在任务列表的每一行上，判据是「该链有 `snap_from` **且** `files_json` 真记下了路径」——有基准没路径 = 回退了个空，那一行按钮本就不该出现。REST 与 SSE 两条推送共用 `sessionTaskRows` 一份构造（两处各写一遍必分叉，`canRevert` 会只在刷新后出现）。
 - **两次 spawn 拿全部内容**：一次 `ls-tree` 拿元数据，一条常驻 `cat-file --batch` 按哈希逐个吐正文并直接落盘。Windows 起进程几十毫秒起步，逐个 `cat-file` 就是一个同步请求里十几秒的进程风暴。喂进去的是 `ls-tree` 给回来的 40 位十六进制哈希，不是用户字符串。
 - 上界：待写正文合计 256MB，超了直接拒并给一句话（「先清掉大文件再回退」），不做「写到一半满了停」——半份账比没账更容易误导。整批作废的那一类（`cat-file` 起不来 / 读到一半断流）不回「部分成功」。
+- **每一次 git 都要在到点之后说得出话**（#91，2026-09-29）。`exec.CommandContext` 的超时只**杀直接子进程**，而孙子（Windows 上的 shim、任何继承了 stdout 写端的后代）还活着时 `Wait` 收不到 EOF ⇒ 「git 超时」那两句人话永远说不出口，调用方连 worker 调度槽一起吊在那里。本机读数：不设 `WaitDelay` 时 20 秒过去 `Wait` 仍未返回，设成 2s 后 4s 内返回且已收集的输出一个字节不少。git 那两处 spawn 各带上限（`filesnap.go:358` 与 `restore.go:242`），整类由 `common/subproc_drain_fence_test.go` 扫 `src/internal` 每一处 `exec.CommandContext` 绑定。**报错方向在这两处是「仍报失败」，不是保留输出**：那份 stdout 要被当机器可读清单解析，一句被截断的 `ls-tree` 会读成「那个路径不在基准树里」，回退就把用户本来就有的文件删掉。
+- **`WaitDelay` 结构上兜不到的那一处登记在册，而不是装成修好了**（#93 待裁定）：`cat-file --batch` 的读侧在走到 `Wait` 之前会一直读下去，而 Windows 的匿名管道拒绝 `SetReadDeadline`（见 `restore.go:303` 那段）。给它挂一个「读够 N 字节就断」的旋钮在本机永远不生效，那是假装修。
 - 回执里 `laterTouched` 非空时弹窗要橙色警告：这些文件在本任务之后又被别的任务改过，回退会连带把那部分抹掉。
 
 ## 5. 真实仓库写操作（worktree.go）
@@ -212,9 +214,14 @@
 | 浏览器级：芯片→弹层→检出/新建→初始化两步流→目录一支（含原生目录选择弹窗） | `e2e/run_branch_pop.sh` + `e2e/verify_branch_pop.js` |
 | 回退入口的前端契约（↩ 的两条判据各管一件事、整类闸门的位置与数量、预览与执行的键名对账、POST 绝不回传清单、三类失败各自有一句人话、弹窗类名↔样式双向对账）| `web/static_revert_contract_test.go` |
 | 浏览器级：两轮真写盘 → 回退任务 A（写回 + 删除，逐字节比磁盘）→ 再回退任务 B（基准是 A 之后那份，且撤不到 A 建的文件）；以及**同一份库**重启后本机没有 git 时整类入口一枚不画、目录一支照旧点得开 | `e2e/run_task_revert.sh` + `e2e/verify_task_revert.js` / `e2e/verify_git_off_ui.js` |
+| git / 浏览器 / rg / 媒体每一条 spawn 的收尸上限：`Helper` 的取值口径、孙子握着 stdout 写端时到点仍报**失败**（清单被截断比没清单更坏）、给人看的那份输出保留并补一句「可能少了最后一截」 | `filesnap/waitdelay_test.go`、`tool/browserexec/waitdelay_test.go` |
+| 整类围栏：`src/internal` 每一处 `exec.CommandContext` 绑定都带上限（归属按绑定处的**位置区间**算，不按变量名建索引——browserexec 两条路径都叫 `ecmd`，按名字合成就把「每一处」退化成「至少一处」），出厂预算必须是「退出量级」的 1~10s | `common/subproc_drain_fence_test.go`（`TestFenceEveryCommandContextCarriesWaitDelay` / `TestFenceDrainWaitBudgetsAreExitSized`）|
+| 源文件编码本身：全仓库 `.go` 必须是合法 UTF-8 且**不含 C1 区间**（U+0080–U+009F，双重编码唯一会产出的那段），且扫描名单规模与中文文件数各有下限（防「扫了个空集」这种假绿）| `common/source_encoding_fence_test.go`（`TestFenceSourceFilesAreReadableUTF8`）|
 
 > 评审发现的缺口（`worktree.go` 无单测、两个 branch handler 与 init plan/apply 无测试、分支弹层无任何静态围栏）已在完善轮以单测 + 静态围栏 + 浏览器级 e2e 补齐（上表全部行）。
 > 承重性由四组变异验证背书：分支/初始化那一族 17 条（M13 把 `validBranchName` 里「禁 HEAD 保留名」那行改成不匹配的字面量 ⇒ 前提自证用例变红；M14 把「摘除自废规则」那行换成永不匹配的字面量 ⇒ 真 git 行为用例与清洗表驱动双双变红；M15 把 `commondir` 文件名改成不存在的 ⇒ linked worktree 清单退回恒空、行为用例变红；M16 把遍历跳 `.git` 的判据退回带 `IsDir()` ⇒ `.git` 指针文件重新混进画像、行为用例变红；M17 撤掉文档围栏的「剥整行注释」一步 ⇒ 注册被整行注释掉仍判活、自检用例变红）、目录那一支 20 条（含「把路由注册整行注释掉」——Go 侧源码判据出口统一过 goStripLineComments 才抓得住它）、逐行改动那一族 15 条（改回开预览、收据丢 messageId、删除行重新不可点、`patch` 自己攒行、不剥 CRLF、CSS 改类名、路由不注册、`Patch` 去拿工作树锁、去掉字节上界、`-p` 放到 git、在飞读数改用阻塞 Capture、跨会话不比对、tree 读不出时回空 diff、`snap_to` 不落库），以及 filesnap/handler 侧的既有闸门族，全部被对应用例抓住，无一漏网。
 >
 > 任务级回退与「没有 git 就整类不摆 git 功能」这一族由**两层**背书。静态围栏 17 条（↩ 少一个判据、闸门挪位或短路、`gitUiOn` 改写、请求键名分家、POST 回传清单、部分失败不 return、成功不重问、明细行挂上点击、弹窗类名单边缺失等）全部被抓。浏览器级 6 条跑在真产物上（`e2e/run_task_revert.sh` 两格：拆掉 ↩ 的 git 判据 / 拆掉 `fileDiffable` 的 git 判据 / 拆掉芯片族的整类闸门 ⇒ 第 2 格红；砍掉 `deleteOne` 那条腿或 `toWrite` 那条腿、把 `laterTouched` 钉成 false ⇒ 第 1 格的磁盘判据红），六条全被抓。
 > 这两层的分工不是重复：围栏证「接线写在正确的位置」，e2e 证「这条接线在真浏览器 + 真 git + 真磁盘上确实动起来」。e2e 第一次跑就撞出一处只有磁盘能暴露的假象——假模型按整段上下文数工具调用，第二轮一进来就看见上一轮留下的两次 `run_terminal_cmd`，于是一个字节都没写；表现是「任务 B 没有文件改动 ⇒ `canRevert=false` ⇒ ↩ 不画」，看着完全像产品缺陷。判据本身没错，错的是夹具把两轮当成了一轮（改成本轮计数后 23/23 + 10/10）。
+>
+> 上面那句「四组」只数 git 域自己那几族。#91/#90A/#92（2026-09-29）这一批跨了四个包（filesnap、browserexec、nuphus、common），另起一份台账 `scratch/drainmut/run_all.py`：**22 格 = 17 抓 + 5 对照必须绿**，0 MISSED / 0 非法变异。git 域在册的是 W 组那 12 格（W1/W2 = filesnap 少 `WaitDelay` / 哨兵写错，都由行为用例判红；W5/W6 rg、W7 媒体、W8 新增一处 spawn 不带上限还把注释写成「已带」、W10 出厂预算调到 50ms）。这一轮同时踩出**三处台账自己的缺陷**，记在这儿是因为它们都会伪装成产品红：① 判决只能认 `--- PASS/FAIL: 那一格`，不能吃退出码——Windows 上被杀进程的孙子还映射着测试二进制时，`go: unlinkat …test.exe: Access is denied` 会把一次 PASS 打成非 0；② 乱码变异的方向反了（`decode('utf-8').encode('latin-1')`）只会得到一串 `?`、里面根本没有 C1，那条判据本来就不该抓它，表现为 MISSED；③ 临时新建的 `.go` 里留 unused import 会被编译器先接管 = **非法变异**而不是抓到（表现为 build failed，读成「围栏有效」就把台账的假绿当成功）。另有一条通用规矩在本轮落地：账面脚本**同文件两处改动会互相覆盖**，所以变更多处时必须一次落一份 dict 并带幂等闸。

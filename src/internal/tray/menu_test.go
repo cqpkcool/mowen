@@ -101,6 +101,16 @@ func TestAutostartMenuItemVoicePerState(t *testing.T) {
 			name: "漂移了但对齐不了", a: AutostartState{Supported: true, Registered: true, Reason: "跑的是临时构建"},
 			wantLabel: "临时构建", wantEnabled: false, wantChecked: true,
 		},
+		{
+			// 比「指向别处」更糟的一种：那条路径上的程序**整个不在盘上**，开机压根不会起来。
+			// 界面那侧（12c-desktop-autostart.js）早就把这两种分成两句话，托盘不能含糊。
+			name: "登记的程序已不在", a: AutostartState{Supported: true, Registered: true, CanEnable: true, StaleExe: true},
+			wantLabel: "已不在", wantEnabled: true, wantChecked: true,
+		},
+		{
+			name: "程序已不在且改不回", a: AutostartState{Supported: true, Registered: true, StaleExe: true, Reason: "随机端口"},
+			wantLabel: "已不在", wantEnabled: false, wantChecked: true,
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -156,6 +166,78 @@ func TestToggleTarget(t *testing.T) {
 				t.Errorf("点击应写 on=%v，实际 %v", c.wantOn, on)
 			}
 		})
+	}
+}
+
+// TestMenuPromiseIsTheClickDirection 菜单那句「点一下…」与 ToggleTarget 判的方向必须同一件事。
+//
+// 这一族最坏的形状不是说法不清楚，而是**行上写着改回、那一下却把登记摘掉**：用户按字面点了，
+// 第二天开机那条指向别处的登记照样在盘上，而屏幕上从头到尾没出现过「取消」二字。
+// 界面那侧（12c-desktop-autostart.js 的 wantOff）有一条同形判据，托盘这一侧此前没有。
+func TestMenuPromiseIsTheClickDirection(t *testing.T) {
+	on := func(a AutostartState) (bool, error) {
+		st := readyState()
+		st.Autostart = a
+		return ToggleTarget(st)
+	}
+	labelOf := func(a AutostartState) string {
+		st := readyState()
+		st.Autostart = a
+		return itemByID(BuildMenu(st), IDAutostart).Label
+	}
+	drift := AutostartState{Supported: true, Registered: true, CanEnable: true}
+	stale := AutostartState{Supported: true, Registered: true, CanEnable: true, StaleExe: true}
+	cases := []struct {
+		name string
+		a    AutostartState
+	}{
+		{"未开启", AutostartState{Supported: true, CanEnable: true}},
+		{
+			// CanEnable 与 CanDisable 同时为真才是本机健康的形状（端口定死、exe 不在构建缓存里）：
+			// 只给 CanDisable 会让「谓词被放宽」那一类变异在这里走不到承诺分支，白给一格绿。
+			name: "已开启且一致",
+			a:    AutostartState{Supported: true, Registered: true, Matches: true, CanEnable: true, CanDisable: true},
+		},
+		{"漂移", drift},
+		{"漂移且已不在", stale},
+		{"漂移但对齐不了", AutostartState{Supported: true, Registered: true, Reason: "随机端口"}},
+		{"漂移且已不在、对齐不了", AutostartState{Supported: true, Registered: true, StaleExe: true, Reason: "随机端口"}},
+		{
+			// 理论上到不了的一格（Windows 删不掉正在跑的 exe；非 Windows 没有托盘形态），
+			// 但它正是「说法与动作分家」那颗雷的探测器：谁把 stale 那一支挪到「已开启」之前、
+			// 条件又不带 realigns，这一格当场红 —— 而那格错法是菜单写着改回、那一下在摘登记。
+			name: "指向本机、可那条路径上的程序已不在",
+			a:    AutostartState{Supported: true, Registered: true, Matches: true, StaleExe: true, CanDisable: true},
+		},
+	}
+	scanned := 0
+	for _, c := range cases {
+		label := labelOf(c.a)
+		if !strings.Contains(label, "开机自启") {
+			t.Fatalf("用例 %q 的标签 %q 不是那一行（空集不算通过）", c.name, label)
+		}
+		scanned++
+		writes, err := on(c.a)
+		if strings.Contains(label, "点一下") {
+			if err != nil {
+				t.Errorf("%q：标签写着「点一下」，那一下却报错 %v", c.name, err)
+				continue
+			}
+			if !writes {
+				t.Errorf("%q：标签写着「点一下改回/对齐」，ToggleTarget 却判成摘登记", c.name)
+			}
+			continue
+		}
+		// 不承诺「点一下」的行只许是两种：一句「已开启」（那一下是取消），或整行灰着/报错。
+		if err == nil && !writes && !strings.Contains(label, "已开启") {
+			t.Errorf("%q：那一下真的是摘登记（on=false），标签却没说这是「已开启」：%q", c.name, label)
+		}
+		if err == nil && writes && strings.Contains(label, "已开启") {
+			t.Errorf("%q：标签写着「已开启」，那一下却又去登记一遍：%q", c.name, label)
+		}
+	}
+	if scanned < len(cases) {
+		t.Fatalf("只扫到 %d/%d 行：判据空转", scanned, len(cases))
 	}
 }
 

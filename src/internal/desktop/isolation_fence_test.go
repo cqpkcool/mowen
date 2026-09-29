@@ -546,6 +546,138 @@ func renderExpr(fset *token.FileSet, x ast.Expr) string {
 	return b.String()
 }
 
+// TestShellMeasuresForegroundInsteadOfAssumingIt 「窗口显示出来了」与「用户看见它了」必须分开答，
+// 而后者必须是**量出来的**。
+//
+// 这一格钉的是 #54 那个谎不会再回来。原来的形状是 `wailsruntime.WindowShow(ctx)` 之后无条件
+// `return true`：Wails 内部那一次 SetForegroundWindow 的返回值它自己不看（v2.16 frontend.go），
+// 于是被 Windows 前台锁拒掉时，本包仍然报告成功，一路传到第二个实例的日志里就成了
+// 「已把那个实例的窗口带回前台」—— 而屏幕上什么都没变。真机实测到的正是这个。
+//
+// 判据按文件名点名两份，而不是走 scanWailsFiles：量前台的那一份**不引 Wails**（它只碰 user32），
+// 那条扫描根本走不到它。两份都读剥掉注释之后的源码；无标签构建连这两份文件都不编，没有别处能拦。
+//
+// 四条判据各管一个失效方向：
+//   - show() 的返回语句整条钉住：第二格必须来自 raiseToForeground()，写死 true 或漏掉都算红；
+//   - 「已经在前台就不必再动」那道短路必须排在抢前台之前：少了它，每一次唤醒都白调一次
+//     SetForegroundWindow，而那次调用在已经成功的情形下反而可能把焦点抖一下；
+//   - 抢前台那一句必须**同时**量返回值与量前台是谁：只看返回值不够（系统在「决定只闪一下」
+//     那几档里也给 TRUE），只看前台是谁则读不出「我们到底有没有试过」；
+//   - 失败那一步必须闪任务栏，且排在收口之前：那是用户手上唯一剩下的线索，
+//     少了它，这一次失败在屏幕上就完全没有痕迹（回到「双击了，什么都没发生」）。
+func TestShellMeasuresForegroundInsteadOfAssumingIt(t *testing.T) {
+	code := taggedShellCode(t)
+	if !strings.Contains(code, "return RevealResult{Shown: true, Foreground: raiseToForeground()}") {
+		t.Error("show() 不再按「显示出来了 + 有没有真的到前台」两格回答：前台锁拒绝会被读成成功，" +
+			"而那是 #54 的原身")
+	}
+	body := funcBodyOf(t, code, "func raiseToForeground() bool {")
+	// 「已经在前台就不必再动」必须排在自己抢一次之前：反过来的话每一次唤醒都白调一次
+	// SetForegroundWindow，而那次调用在已经成功的情形下反而可能把焦点抖一下。
+	guard := strings.Index(body, "if foregroundWindow() == hwnd {")
+	raise := strings.Index(body, "if setForegroundWindow(hwnd) && foregroundWindow() == hwnd {")
+	if guard < 0 || raise < 0 {
+		t.Fatalf("量前台的两句话认不出来了（短路=%d 抢前台=%d）：%s", guard, raise, body)
+	}
+	if guard > raise {
+		t.Errorf("「已经在前台」那道短路排到了抢前台之后（%d > %d）：%s", guard, raise, body)
+	}
+	// 抢不到那一步：闪任务栏必须**紧跟着**收口。判紧邻而不是判在场 —— 函数体里另有两处
+	// `return false`（找不到自己的窗口、以及闪完之后），按在场判的话「闪那一句被挪到别的分支里」
+	// 这种改法照样全绿，而屏幕上从此没有任何痕迹。
+	if !adjacentStatement(body, "flashTaskbar(hwnd)", "return false") {
+		t.Errorf("抢不到前台之后没有紧跟着闪任务栏再收口：%s", body)
+	}
+}
+
+// taggedShellFiles 是「带 desktop 标签才编得到」的那几份实现，按文件名点名。
+//
+// 不用 scanWailsFiles 的理由写在上面那条用例里：这一族里最要紧的一份（量前台的那一份）
+// 压根不引 Wails。新增实现文件时要记得登记进来 —— 漏登记的后果是那一份没有围栏，
+// 而不是围栏变红，所以这里同时钉一条「份数不许少于二」。
+var taggedShellFiles = []string{
+	filepath.Join("internal", "desktop", "desktop_windows.go"),
+	filepath.Join("internal", "desktop", "foreground_windows.go"),
+}
+
+func taggedShellCode(t *testing.T) string {
+	t.Helper()
+	root := srcRootOf(t)
+	var code string
+	for _, rel := range taggedShellFiles {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("读 %s 失败：%v", rel, err)
+		}
+		code += codeOnly(t, rel, string(raw)) + "\n"
+	}
+	if len(taggedShellFiles) < 2 {
+		t.Fatal("带标签的实现只剩一份：量前台那一份没了，这条围栏就没有落点")
+	}
+	return code
+}
+
+// funcBodyOf 从一份源码里切出某个函数的函数体（按 gofmt 的形状：收在那个顶格的右花括号上）。
+//
+// 之所以要切而不是整份文件找：本包别处也写着 flashTaskbar / setForegroundWindow 这些名字
+// （定义就在隔壁），整份文件里的先后顺序证明不了「在那一个函数里」的顺序。
+func funcBodyOf(t *testing.T, code, header string) string {
+	t.Helper()
+	i := strings.Index(code, header)
+	if i < 0 {
+		t.Fatalf("找不到 %s：那一格函数没了，而它的判据全在下面几条里", header)
+	}
+	rest := code[i+len(header):]
+	j := strings.Index(rest, "\n}")
+	if j < 0 {
+		t.Fatalf("%s 的函数体切不出来（没有顶格的右花括号）", header)
+	}
+	return rest[:j]
+}
+
+// TestStubNeverClaimsAForeground 桩那一份必须回零值：Shown 与 Foreground 都为假。
+//
+// 无壳构建里 Shown 为假是有用例的（TestRevealIsFalseWhenNoWindowIsAlive 两个构建都跑），
+// 但 Foreground 那一格只有在桩写成 `RevealResult{Foreground: true}` 这种形状时才有人答错，
+// 而那种写法编译得过、也不被任何一条运行期用例照到（调用方只在 Shown 为真时才读它）。
+// 判据按 AST 走：函数体只许是一条 return 一个**空的** composite literal。
+func TestStubNeverClaimsAForeground(t *testing.T) {
+	rel := filepath.Join("internal", "desktop", "desktop_stub.go")
+	raw, err := os.ReadFile(filepath.Join(srcRootOf(t), rel))
+	if err != nil {
+		t.Fatalf("读 %s 失败：%v", rel, err)
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), rel, string(raw), 0)
+	if err != nil {
+		t.Fatalf("解析 %s 失败：%v", rel, err)
+	}
+	var found bool
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name.Name != "Reveal" {
+			continue
+		}
+		found = true
+		if fn.Body == nil || len(fn.Body.List) != 1 {
+			t.Errorf("%s 的 Reveal 不是一句 return：无壳构建里这一格不该有别的判断", rel)
+			continue
+		}
+		ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+		if !ok || len(ret.Results) != 1 {
+			t.Errorf("%s 的 Reveal 不是「return 一个值」：%s", rel, typeTextOf(ret))
+			continue
+		}
+		lit, ok := ret.Results[0].(*ast.CompositeLit)
+		if !ok || len(lit.Elts) != 0 {
+			t.Errorf("%s 的 Reveal 回的不是零值：%s（无壳构建里说「抢到前台了」是凭空说的）",
+				rel, typeTextOf(ret))
+		}
+	}
+	if !found {
+		t.Errorf("%s 里没有 Reveal：桩与实现的导出口少一半", rel)
+	}
+}
+
 // shellDualFiles 是同一个导出口的两份实现：带标签的那份真开窗，另一份只回 ErrUnsupported。
 //
 // 桩不引 Wails，所以 scanWailsFiles 走不到它 —— 这一条判据要按名字点名两个文件。
@@ -597,7 +729,8 @@ func TestShellStubAndImplShareOneSurface(t *testing.T) {
 // 这个出口今天只有一个读者：app 那侧「裸启动（在资源管理器里双击图标）默认开一个窗口」的
 // 那条默认。它答错的两个方向都不报错，而后果不对称：
 //   - 桩那一份回真 ⇒ 无壳构建的裸启动会认定「窗口这一族在」，于是登录项里被登记进一条
-//     `--window`（desktopFlagsOf 记的是「这一进程正开着哪几张脸」）。下一次开机起来的仍是
+//     `--window`（desktopFlagsOf 记的是「这一进程与开机默认不同的那一面」，而一个从来没
+//     开起来的窗口正是这么一条差异）。下一次开机起来的仍是
 //     没有窗口的后台服务，而界面上那个开关在登记的那一刻明明是绿的 —— 与 #37 那一族要治的
 //     「开机起来一个什么脸都没有的服务」是同一类谎，只是方向反过来。
 //   - 实现那一份回假 ⇒ 双击图标从此不出窗口，这一族存在的理由就此消失，而全仓只有这里知道。

@@ -59,42 +59,65 @@
 .sb-edge { position: absolute; pointer-events: auto; }
 
 /* 边与角的宽度不同是照 Windows 自己的做法：角要负责两个方向，点不准就是「按下去没反应」，
-   所以给到 12px；边只负责一个方向，5px 已经比原生边框宽了（原生是隐形的 4px 命中区）。
-   边条在两端各让开一个角的范围，免得 5px 的边压在 12px 的角上、让角的一条边失灵。
+   所以给到 12px；边只负责一个方向，给 4px —— 与原生那条隐形边框的命中宽度一模一样，
+   用户学过的「贴着边拖」在两边是同一个手感。
+   边条在两端各让开一个角的范围，免得 4px 的边压在 12px 的角上、让角的一条边失灵。
    角一律写在边**之后**：同特异性下后来者赢，重叠处该由角说了算。 */
-.sb-e-n { top: 0; left: 12px; right: 12px; height: 5px; cursor: ns-resize; }
-.sb-e-s { bottom: 0; left: 12px; right: 12px; height: 5px; cursor: ns-resize; }
-.sb-e-w { left: 0; top: 12px; bottom: 12px; width: 5px; cursor: ew-resize; }
-.sb-e-e { right: 0; top: 12px; bottom: 12px; width: 5px; cursor: ew-resize; }
+.sb-e-n { top: 0; left: 12px; right: 12px; height: 4px; cursor: ns-resize; }
+.sb-e-s { bottom: 0; left: 12px; right: 12px; height: 4px; cursor: ns-resize; }
+.sb-e-w { left: 0; top: 12px; bottom: 12px; width: 4px; cursor: ew-resize; }
+.sb-e-e { right: 0; top: 12px; bottom: 12px; width: 4px; cursor: ew-resize; }
 .sb-e-nw { left: 0; top: 0; width: 12px; height: 12px; cursor: nwse-resize; }
 .sb-e-ne { right: 0; top: 0; width: 12px; height: 12px; cursor: nesw-resize; }
 .sb-e-sw { left: 0; bottom: 0; width: 12px; height: 12px; cursor: nesw-resize; }
 .sb-e-se { right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize; }
 
-/* 无边框形状下把整块界面往里让：左右下各让出边框带的 5px。上边不让 —— 那里就是 .topbar
- * （它兼作拖动区，原生形状下标题栏也贴着窗口顶沿）。
+/* 那条 1px 的发丝框就是「自定义窗体边框」本身：无边框之后窗口与桌面之间再没有任何分隔，
+ * 屏幕上只剩一片同色，用户认不出这张窗的外沿在哪、也就认不出哪里能拖能缩。
  *
- * 这三格是承重的，不是留白好看。WM_NCCALCSIZE 把整块窗口让成客户区之后，界面是**贴着**窗口的
- * 三条外沿铺的，而那三条外沿上铺着可缩放的边框带：不让开的话，右侧滚动条最外那 5px 落进
- * ew-resize 里，用户按下去缩的是窗口、滚的不是列表 —— 而那条列表恰恰是日常用得最多的一条。
- * 底部同理（输入框的下沿）。
- *
- * 那条 inset 阴影就是「自定义窗体边框」本身：无边框之后窗口与桌面之间再没有任何分隔，
- * 屏幕上只剩一片同色，用户认不出这张窗的外沿在哪、也就认不出哪里能拖能缩。阴影画在 body 的
- * 内沿，而内沿这 1px 恰好落在让出来的带上、没有被任何子元素盖住，于是它是一条贴着窗口边的
- * 发丝框。写在 body 上而不是写在八条带子上：带子是命中区，画色会让它变成可见的装饰条。
- *
- * 为什么写在 html 的 class 上而不是 `.sb-btns` 的兄弟选择器：body 是 flex 纵列，带子是
- * fixed（脱离文档流），两者没有父兄关系可推；而这个 class 同时就是 JS 那句「标记在，才把
- * 这一族放出来」的落点 —— 一个钩子指两件事，判据只有一处。
+ * 画在 `.sb-edges` 的 ::before 上，不再画在 body 上。两个理由：① 界面现在是**贴着窗沿**铺的，
+ * body 的内沿就是窗口边，画在它上面会被任何一块铺到边的内容盖住；② `.sb-edges` 本身是
+ * fixed + inset 0 + 全站最高层 + pointer-events:none，它的 ::before 继承那个 none ——
+ * 于是一条框盖在所有内容之上（这才是框该待的层），而一份点击都不吃。
+ * 带子上仍然不画色：那八条是命中区，画色会把它们变成可见的装饰条。
  */
-html.sb-frameless body {
-  padding: 0 5px 5px 5px;
+.sb-edges::before {
+  content: "";
+  position: absolute;
+  inset: 0;
   box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
+/* 无边框形状下界面**不再往里让**（这一条只做「什么都不留」这件事，删掉它不会改变外观，
+ * 留着是为了让 e2e 那句「padding 四边全 0」有出处可查）。
+ *
+ * 为什么不让了还站得住：这 4px 落在每条边本来就有的空白里 —— `.topbar` 自带 `padding: 0 8px`
+ * （所以最右那枚 ✕ 距窗口右沿还有 8px，带子吃不到它，这一格由 e2e 的 C8a 量着）、左栏 42px 里
+ * 32px 的按钮居中（两侧各留 5px）、输入区下方留着一大段 padding。
+ *
+ * 剩下那一问「带子会不会盖住滚动条」已经在真机上量过，答案是**主页面没有这一问**：
+ * `html,body{height:100%}` + body 是 flex 纵列且 `overflow:hidden`，滚动的位置全在内部各段，
+ * 而那些段都不贴窗口右沿 —— 把页面放大到约 470% 之后，右沿仍然只有「一条跟着 CSS 放大的发丝框
+ * + 面板底色」，没有贴边的纵向滚动条（读数与判据 `scratch/wailsdep/drive_scroll2.py` 的 A1/A2/B0；
+ * 同一轮还量到这张窗最小就是 640x480 CSS，所以「把窗缩到内容溢出」这条路本来就走不通）。
+ * 带子本身的命中宽度是 4 CSS 像素 = 6 物理像素，逐像素悬停可复现（`drive_scroll4.py` 的 S3）。
+ *
+ * 仍未量到的一格照实记：**满屏那几面**的滚动条确实长在窗口右沿上 —— `04-tasks-modals-trace.css`
+ * 里那条 `modal-body`（`flex:1; overflow-y:auto`）装在 `100vw` 的 box 里，滚动条贴的是**元素**的
+ * 右沿、也就是窗口的右沿（那 22px 的右内衬在滚动容器内侧，挪不动它）。带子比界面里任何东西都高，
+ * 所以那里会被吃掉最外 4 CSS 像素，剩下的可抓宽度 = 轨道宽 − 4。轨道宽在本机量不到：无头给的是
+ * 覆盖式（`offsetWidth-clientWidth` 恒 0，e2e 的 C8a 因此只作读数不作判据），而真机那一面要先有
+ * worker 才点得进去，探针又没有页面 DOM 通道（UIA 在 WebView2 里只看得见浏览器自带的隐藏按钮名，
+ * 列不出页面元素，就没有可点坐标的出处）。所以那一句按「未验」记，不拿推断当已证。
+ */
+html.sb-frameless body { padding: 0; }
+
 /* 兼作拖动区的那条栏：允许选中文字的话，一拖就变成划选标题（原生标题栏也不让选）。
-   只在这一族下关 —— 浏览器那张脸里 .topbar 的文字是**该**能选的，用户会复制那句副标题。 */
+   只在这一族下关 —— 浏览器那张脸里 .topbar 的文字是**该**能选的，用户会复制那句副标题。
+
+   为什么这几条写在 html 的 class 上而不是 `.sb-btns` 的兄弟选择器：body 是 flex 纵列，带子是
+   fixed（脱离文档流），两者没有父兄关系可推；而这个 class 同时就是 JS 那句「标记在，才把
+   这一族放出来」的落点 —— 一个钩子指两件事，判据只有一处。 */
 html.sb-frameless .topbar {
   user-select: none;
   -webkit-user-select: none;

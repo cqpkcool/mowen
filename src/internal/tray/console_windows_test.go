@@ -73,30 +73,65 @@ func TestConsoleProcessIDsNeverProbesWithNil(t *testing.T) {
 		t.Error("读到 0 个 PID 没有按失败处理：把 API 失败当成了「只有我们一个」")
 	}
 }
-// 通知宿主的 OnReady 只能出现在它之后。
+// TestConsoleHiddenOnlyAfterTheIconIsUp 钉住那句承诺：藏控制台只发生在图标真的挂上之后。
 //
-// 把 OnReady 提到 NIM_ADD 之前也能编译、也过不了任何端到端测试 —— 只有在没有桌面会话的
+// 把 OnReady 提到挂图标之前也能编译、也过不了任何端到端测试 —— 只有在没有桌面会话的
 // 机器上（服务会话、断开的远程桌面）才暴露：shell 拒绝登记图标，而控制台已经藏了。
+//
+// 换掉 Win32 那一层之后，这一格里「图标挂上了」的证据从 NIM_ADD 的返回值变成了两件事：
+// 一是 onReady 里 SetIcon 排在 OnReady 之前（库真的把图标递进 shell 了），
+// 二是 Run 那个等待上限的分支 —— 库把初始化失败咽进 stdlib log 且不回执，
+// 于是「没来」就是唯一的可见证据，而那一侧**必须**不动 OnReady（它一被调用，宿主就把窗口藏了）。
+// 两条都是形状判据：在 `go test` 里真起托盘会把跑测试的人的图标挂上去。
 func TestConsoleHiddenOnlyAfterTheIconIsUp(t *testing.T) {
-	loop := codeTextOf(t, "tray_windows.go")
-	add := strings.Index(loop, "if err := shellNotifyIcon(nimAdd, &t.nid); err != nil {")
-	guard := strings.Index(loop, "if t.deps.OnReady != nil {")
-	call := strings.Index(loop, "t.deps.OnReady()")
-	if add < 0 || guard < 0 || call < 0 {
-		t.Fatalf("接线形状变了：NIM_ADD=%d 守卫=%d 调用=%d", add, guard, call)
+	shell := codeTextOf(t, "tray_fyne_windows.go")
+	body := trayFuncBody(t, shell, "(t *fyneTray) onReady")
+	setIcon := strings.Index(body, "systray.SetIcon(t.icons[iconSlotNormal])")
+	apply := strings.Index(body, "t.apply(t.deps.snapshotOrZero())")
+	guard := strings.Index(body, "if t.deps.OnReady != nil {")
+	call := strings.Index(body, "t.deps.OnReady()")
+	ready := strings.Index(body, "close(t.ready)")
+	if setIcon < 0 || apply < 0 || guard < 0 || call < 0 || ready < 0 {
+		t.Fatalf("接线形状变了：图标=%d 首张菜单=%d 守卫=%d 调用=%d 放行=%d", setIcon, apply, guard, call, ready)
 	}
-	if !(add < guard && guard < call) {
-		t.Errorf("OnReady 不再排在 NIM_ADD 成功之后（%d/%d/%d）：控制台会在图标挂不上时也被藏掉", add, guard, call)
+	if !(setIcon < guard && guard < call) {
+		t.Errorf("OnReady 不再排在 SetIcon 之后（%d/%d）：控制台会在图标挂不上时也被藏掉", setIcon, guard)
 	}
-	// 中间必须真的把失败返回掉，而不是记一行继续往下走。
-	if !strings.Contains(loop[add:guard], "return fmt.Errorf(") {
-		t.Error("NIM_ADD 失败后没有返回，OnReady 会在没图标的时候照样被调到")
+	// 菜单也要排在藏窗口之前：反过来的现场是「黑窗没了，右键只有一张空菜单」。
+	if !(apply < guard) {
+		t.Errorf("第一张菜单排在 OnReady 之后（%d/%d）：宿主藏窗口时屏幕上还没有菜单", apply, guard)
 	}
-	// 通知循环活着（ready）在前、通知宿主（OnReady）在后：顺序倒了的话，
-	// 回调里出错会把 Run 一起卡住。
-	ready := strings.Index(loop, "ready <- func() {")
-	if !(ready < guard) {
-		t.Errorf("OnReady 抢在了 ready 之前（%d/%d）", ready, guard)
+	// 放行循环（close(t.ready)）在通知宿主之后：顺序倒了的话，OnReady 里出错会先把
+	// Run 推进轮询循环，宿主那一侧的失败就没人收了。
+	if !(call < ready) {
+		t.Errorf("close(t.ready) 抢在了 OnReady 之前（%d/%d）", call, ready)
+	}
+	// 全文件只许这一处调用：多一处就多一条不经过图标的路径。
+	if n := strings.Count(shell, "t.deps.OnReady()"); n != 1 {
+		t.Errorf("OnReady 的调用点有 %d 处（应为 1）：挂图标之外的那条路也会把窗口藏掉", n)
+	}
+
+	// 等不到回执那一格：要停循环、要报错，而且不许碰到 OnReady。
+	run := trayFuncBody(t, shell, "Run")
+	at := strings.Index(run, "case <-time.After(trayReadyWait):")
+	if at < 0 {
+		t.Fatal("找不到等待上限那个分支：库把失败咽了，这一格就是「没挂上」的唯一判据")
+	}
+	branch := run[at:]
+	if next := strings.Index(branch[len("case <-time.After(trayReadyWait):"):], "case "); next >= 0 {
+		branch = branch[:len("case <-time.After(trayReadyWait):")+next]
+	}
+	if !strings.Contains(branch, "t.stop()") {
+		t.Error("超时分支没有 stop()：等不到图标就把那个半死的循环留在系统里")
+	}
+	if !strings.Contains(branch, "return errors.New(") {
+		t.Error("超时分支没有返回错误：宿主的日志里读不到「这次托盘没起来」")
+	}
+	if strings.Contains(branch, "OnReady") {
+		t.Error("超时分支调了 OnReady：没挂上图标也把控制台藏掉了")
+	}
+	if strings.Contains(branch, "close(t.ready)") {
+		t.Error("超时分支放行了 ready：Run 会当成就绪并开始轮询一张不存在的菜单")
 	}
 }
 

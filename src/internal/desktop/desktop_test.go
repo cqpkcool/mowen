@@ -311,13 +311,20 @@ func TestFramelessShellDoesNotOfferANativeMenu(t *testing.T) {
 	}
 }
 
-// 没有窗口的时候 Reveal 必须回假 —— 调用方（托盘那一行「打开主界面」）据此决定去叫浏览器。
+// 没有窗口的时候 Reveal 必须回「没显示」—— 调用方（托盘那一行「打开主界面」）据此决定去叫浏览器。
 //
-// 两个构建都跑这一格：不带标签时它是桩的那一句 `return false`；带 desktop 标签时它是真实现里
-// 「activeShell 还没建立」那一条。回真的后果不是报错，是托盘以为窗口已经在前台了、什么都不做，
-// 于是用户双击图标屏幕上没有任何反应 —— 那正是这一族要修的那个缺陷的镜像版本。
+// 两个构建都跑这一格：不带标签时它是桩的那一句 `return RevealResult{}`；带 desktop 标签时它是
+// 真实现里「activeShell 还没建立」那一条。回真的后果不是报错，是托盘以为窗口已经在前台了、
+// 什么都不做，于是用户双击图标屏幕上没有任何反应 —— 那正是这一族要修的那个缺陷的镜像版本。
+//
+// 顺带钉住零值的另一格：Shown 为假时 Foreground 也必须为假。连窗口都没有却说「抢到前台了」，
+// 是比「有窗口没抢到」更难查的一种谎（调用方两句实话都说不出来）。
 func TestRevealIsFalseWhenNoWindowIsAlive(t *testing.T) {
-	if Reveal() {
-		t.Error("窗口还没起来（本包没有跑过 Run），Reveal 却回了真：调用方会以为已经把窗口带到前台了")
+	got := Reveal()
+	if got.Shown {
+		t.Error("窗口还没起来（本包没有跑过 Run），Reveal 却回了 Shown：调用方会以为已经把窗口带到前台了")
+	}
+	if got.Foreground {
+		t.Error("没有窗口，Reveal 却回了 Foreground：那一句「用户看见它了」是凭空说的")
 	}
 }

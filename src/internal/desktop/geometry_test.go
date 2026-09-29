@@ -314,6 +314,55 @@ func TestPaceForKeepsTheFastTierForTheWholeTrail(t *testing.T) {
 	}
 }
 
+// TestWaitTrackerReceiptOnlyWaitsWhenTheTrackerRan 真的把「退出时等不等那份写盘回执」跑三遍。
+//
+// 出处是 #83：抄形状的协程只在 OnStartup 走到那一行时才起，而两种退出里它压根没跑（停止信号
+// 落在建窗口之前的那几百毫秒 / wails.Run 建窗口半路失败，比如本机没有 WebView2 Runtime）。
+// 那时 geomDone 永远无人关，无条件等就是每次退出白等满上限 —— 最疼的那一次正是降级那一格：
+// 用户双击图标后屏幕上什么都没有，等的就是紧随其后的那句解释，而这一等把它推后了半秒。
+//
+// 为什么这三格值得执行而不是钉文本：判断本身与操作系统无关（一条 select、一个布尔、一个上限），
+// 只是长在 tagged 文件旁边所以本来量不到 —— 抽出来就能真跑（同 paceFor 的口径）。三格两两互补：
+// 删掉闸门第一格红，删掉「等回执」那条 select 分支第二格红，反过来把上限当摆设第三格红。
+func TestWaitTrackerReceiptOnlyWaitsWhenTheTrackerRan(t *testing.T) {
+	const limit = 120 * time.Millisecond
+
+	t.Run("协程没起：不等那份不会来的回执", func(t *testing.T) {
+		done := make(chan struct{}) // 这一趟没有生产者：trackGeometry 根本没跑
+		start := time.Now()
+		waitTrackerReceipt(done, false, limit)
+		if spent := time.Since(start); spent >= limit/2 {
+			t.Errorf("没起协程还等了 %v（上限 %v）：#83 那次空等原样回来了", spent, limit)
+		}
+	})
+
+	t.Run("起了协程：回执一到就走", func(t *testing.T) {
+		done := make(chan struct{})
+		go func() {
+			time.Sleep(limit / 6)
+			close(done)
+		}()
+		start := time.Now()
+		waitTrackerReceipt(done, true, limit)
+		if spent := time.Since(start); spent >= limit/2 {
+			t.Errorf("回执 %v 就到了却等到 %v：等回执那条分支没生效，写得再快也要等满上限", limit/6, spent)
+		}
+	})
+
+	t.Run("起了协程但那次写盘卡住：等满上限就走，绝不挂死", func(t *testing.T) {
+		done := make(chan struct{}) // 协程起了，但那一次写盘再也不回来
+		start := time.Now()
+		waitTrackerReceipt(done, true, limit)
+		spent := time.Since(start)
+		if spent < limit*9/10 {
+			t.Errorf("协程起了、回执没到，却只等了 %v（上限 %v）：那等于不等，最后一次挪动会被进程先退掉", spent, limit)
+		}
+		if spent > 2*limit {
+			t.Errorf("上限 %v 没兜住，实等 %v：一次坏掉的写盘拖住了整条收尾序列", limit, spent)
+		}
+	})
+}
+
 // TestGeometryMovesTheWindowItselfInsteadOfViaWails 钉住「形状自己量、状态问 Wails」那条分界。
 //
 // 这一格是本批最像「围栏」的一格，也是最必要的一格：那个文件带 `windows && desktop` 标签，
@@ -338,10 +387,16 @@ func TestGeometryMovesTheWindowItselfInsteadOfViaWails(t *testing.T) {
 			t.Errorf("形状那两头又走回 Wails 了（%s）：那两套货币与那句「加在工作区左上角之上」都会回来", banned)
 		}
 	}
+	// #81：GetWindowRect 量的是「此刻屏幕上占着哪一块」，最大化时那是整块工作区 —— 实测
+	// 2582x1562@-11,-11 把用户放下的 1200x840@180,135 顶掉（scratch/t81/drive81.py）。
+	// 记账那一头只许问还原矩形。
+	if strings.Contains(code, collapse(`user32.NewProc("GetWindowRect")`)) {
+		t.Error("读形状又走回 GetWindowRect 了：最大化那一种会把普通位置抹掉")
+	}
 	for _, need := range []string{
 		collapse(`const wailsWindowClass = "wailsWindow"`),
 		collapse("hwnd := selfWindow()"),
-		collapse("x, y, w, h, ok := windowRect(hwnd)"),
+		collapse("x, y, w, h, ok := normalRect(hwnd)"),
 		collapse("return WindowGeometry{X: x, Y: y, W: w, H: h, Maximised: wailsruntime.WindowIsMaximised(ctx)}, true"),
 		collapse("if !setWindowRect(hwnd, g.X, g.Y, g.W, g.H) {"),
 		collapse("wailsruntime.WindowMaximise(ctx)"),
@@ -350,11 +405,18 @@ func TestGeometryMovesTheWindowItselfInsteadOfViaWails(t *testing.T) {
 		collapse("if int(pid) == me {"),
 		// 一次到位，且不动 z 序、不抢前台。
 		collapse("uintptr(swpNoZOrder|swpNoActivate)"),
-		collapse("procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))"),
+		// 还原矩形那一头：length 必须在调用**之前**设成结构体自身的字节数，否则
+		// GetWindowPlacement 一律回 FALSE 且不报错（与 monitorInfo.cbSize 同一族坑：设错了
+		// 不是红，是读数永远拿不到，于是这一族整条失忆）。两处调用各自都要设，所以两处都钉。
+		collapse("procGetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))"),
+		collapse("procSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))"),
 	} {
 		if !strings.Contains(code, need) {
 			t.Errorf("翻译那一步少了 %q（去掉空白后应能整段读到）", need)
 		}
+	}
+	if n := strings.Count(code, collapse("wp.length = uint32(unsafe.Sizeof(wp))")); n != 2 {
+		t.Errorf("WINDOWPLACEMENT 的 length 应当在两处调用前各设一次（读一处、写一处），实得 %d 次", n)
 	}
 	// 找不到句柄与搬被拒都各有退路，而且两条都不许硬试：搬错地方比不搬糟糕得多。
 	for _, need := range []string{
@@ -365,9 +427,53 @@ func TestGeometryMovesTheWindowItselfInsteadOfViaWails(t *testing.T) {
 			t.Errorf("缺了「搬不动就退回默认位」那一条退路：%q", need)
 		}
 	}
-	// 自量的那两处读窗都要在采样那条口之后（不许有人绕过 sampleGeometry 直接读）。
-	if n := strings.Count(code, collapse("hwnd := selfWindow()")); n != 2 {
-		t.Errorf("selfWindow 应当正好被用两次（读一次、搬一次），实得 %d 次", n)
+	// 自量的那几处读窗都要在采样那条口之后（不许有人绕过 sampleGeometry 直接读）。
+	// 三次：读形状一次、贴普通矩形一次、最大化那一种写还原矩形一次。
+	if n := strings.Count(code, collapse("hwnd := selfWindow()")); n != 3 {
+		t.Errorf("selfWindow 应当正好被用三次（读一次、贴普通位一次、贴还原矩形一次），实得 %d 次", n)
+	}
+}
+
+// ── 初始尺寸夹进工作区（#57）───────────────────────────────────────
+
+// TestFitToWorkAreaOnlyShrinksAndOnlyWhenTheScreenIsKnown 钉住开窗前那一夹的四条口径。
+//
+// 这一格的存在理由是真机量出来的那一种坏（scratch/wailsdep/drive57.py）：没有上限时 Windows
+// 不缩窗，而是夹到「整屏 + 一圈隐形边框」再按工作区居中，于是顶边落到屏幕外 29 物理像素，
+// 无边框窗的三枚窗口钮第一次开机就看不见。判据要能分别指住「没夹」「只夹了一维」
+// 「读数坏了还硬夹」和「把比屏幕小的那次也缩了」这四种不同的坏法。
+func TestFitToWorkAreaOnlyShrinksAndOnlyWhenTheScreenIsKnown(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		w, h, areaW, areaH int
+		wantW, wantH       int
+	}{
+		{"默认尺寸在 150% 屏上一个都不改", 1280, 860, 1707, 1027, 1280, 860},
+		{"宽高都超出：两维一起夹", 4000, 3000, 1707, 1027, 1707, 1027},
+		{"只宽超（超宽屏上的高窄窗）", 4000, 600, 1707, 1027, 1707, 600},
+		{"只高超", 1280, 3000, 1707, 1027, 1280, 1027},
+		// 正好等于工作区是「铺满」那一种正常形状，不该被当成超出（判据是 > 而不是 >=）。
+		{"正好铺满工作区", 1707, 1027, 1707, 1027, 1707, 1027},
+		{"4K 屏上的 4K 窗", 3840, 2160, 3840, 2113, 3840, 2113},
+		// 工作区比下限还小：屏幕赢过 minWidth —— 一个比 640 窄但完整可见的窗，
+		// 好过一个 640 宽却被推到屏幕外、连钮都点不着的窗。
+		{"小屏（远程桌面 800x600）上的默认尺寸", 1280, 860, 800, 560, 800, 560},
+		{"读不到工作区（一块屏都没认出来）：一个都不改", 4000, 3000, 0, 0, 4000, 3000},
+		{"读数只坏了一维：整条都不夹", 4000, 3000, 1707, 0, 4000, 3000},
+		{"读成负数（API 把 -1 交回来）：整条都不夹", 4000, 3000, -1, 1027, 4000, 3000},
+	} {
+		gotW, gotH := fitToWorkArea(tc.w, tc.h, tc.areaW, tc.areaH)
+		if gotW != tc.wantW || gotH != tc.wantH {
+			t.Errorf("%s：fitToWorkArea(%d,%d,%d,%d)=(%d,%d) want (%d,%d)",
+				tc.name, tc.w, tc.h, tc.areaW, tc.areaH, gotW, gotH, tc.wantW, tc.wantH)
+		}
+	}
+	// 这一夹只许往小里改：任何一次「把窗口放大」都是另一件事（那是 clampSize 的下限），
+	// 混在一处写就会在某个缩放置顶的时刻把默认窗撑满整屏。
+	for _, tc := range [][4]int{{1000, 700, 1920, 1080}, {1280, 860, 1280, 860}} {
+		if w, h := fitToWorkArea(tc[0], tc[1], tc[2], tc[3]); w > tc[0] || h > tc[1] {
+			t.Errorf("这一夹把尺寸放大了：(%d,%d)→(%d,%d) 上限(%d,%d)", tc[0], tc[1], w, h, tc[2], tc[3])
+		}
 	}
 }
 
@@ -437,167 +543,203 @@ func TestGeometryFileNameHasOneProducer(t *testing.T) {
 	}
 }
 
+// TestFitRememberedIntoOnlyMovesWhatCannotFit 钉住恢复路径那一夹的两半：装不下才动、动就两步都做。
+//
+// 这一格是 #58 的判据。失效样子（drive58.py 实测）：一份 4K 上拉满的 3000x2000 在拔掉外接屏的
+// 第二天被原样 SetWindowPos 贴上去，Windows 把超限那一份夹成「整屏 + 一圈隐形边框」，右下角落在
+// (1731,1091) 而那块屏的可用矩形只有 1707x1027 —— 顶边还剩 1697 个像素可拖，于是 planRestore
+// 的 reachableFrom 判它「回得来」，整块右下角在屏外的内容却看不到也滚不到。
+//
+// 反向那一半和正向一样是判据，而且它更容易被「顺手修好」破坏：贴着一块屏的右边缘或下沿停放是
+// 日常用法，尺寸放得下、位置越出去那一半同样一个字都不许改 —— 那一类窗靠顶边那条栏拖回来是
+// 正常操作。所以「恰好铺满」与「贴右边停一半」两格都必须原样返回。
+func TestFitRememberedIntoOnlyMovesWhatCannotFit(t *testing.T) {
+	screen := VirtualScreen{X: 0, Y: 0, W: 2560, H: 1540} // 本机 150% 那一份物理读数（drive60/dpicurrency 量过）
+	secondary := VirtualScreen{X: 2560, Y: 0, W: 3840, H: 2160}
+	for _, tc := range []struct {
+		name  string
+		in    WindowGeometry
+		area  VirtualScreen
+		want  WindowGeometry
+		moves bool // 这一格该不该被改动（原样返回的格必须 false，围栏据此钉「不改」而不是「改了也对」）
+	}{
+		{"默认尺寸原样", WindowGeometry{X: 213, Y: 83, W: 1280, H: 860}, screen, WindowGeometry{X: 213, Y: 83, W: 1280, H: 860}, false},
+		{"恰好铺满那块可用矩形", WindowGeometry{X: 0, Y: 0, W: 2560, H: 1540}, screen, WindowGeometry{X: 0, Y: 0, W: 2560, H: 1540}, false},
+		{"贴右边缘停放（尺寸放得下、位置越出去）", WindowGeometry{X: 1650, Y: 100, W: 1500, H: 900}, screen, WindowGeometry{X: 1650, Y: 100, W: 1500, H: 900}, false},
+		{"副屏上的形状按副屏那一份夹", WindowGeometry{X: 2900, Y: 100, W: 3000, H: 1800}, secondary, WindowGeometry{X: 2900, Y: 100, W: 3000, H: 1800}, false},
+		{"主屏左边的负坐标副屏，放得下就不动", WindowGeometry{X: -1440, Y: 0, W: 1400, H: 900}, VirtualScreen{X: -1440, Y: 0, W: 1440, H: 900}, WindowGeometry{X: -1440, Y: 0, W: 1400, H: 900}, false},
+		{"宽高都超：夹尺寸并把矩形拉回屏内", WindowGeometry{X: 10, Y: 10, W: 3000, H: 2000}, screen, WindowGeometry{X: 0, Y: 0, W: 2560, H: 1540}, true},
+		{"只有宽超", WindowGeometry{X: 100, Y: 100, W: 3000, H: 800}, screen, WindowGeometry{X: 0, Y: 100, W: 2560, H: 800}, true},
+		{"只有高超，且位置本来就压着下沿", WindowGeometry{X: 200, Y: 800, W: 1000, H: 2000}, screen, WindowGeometry{X: 200, Y: 0, W: 1000, H: 1540}, true},
+		{"超限且放在右下角：夹完整体拉回，右下角必须进屏", WindowGeometry{X: 2000, Y: 1200, W: 3000, H: 2000}, screen, WindowGeometry{X: 0, Y: 0, W: 2560, H: 1540}, true},
+		{"副屏被拔掉之后：那份 4K 上的形状按主屏夹", WindowGeometry{X: 2900, Y: 100, W: 3000, H: 1800}, screen, WindowGeometry{X: 0, Y: 0, W: 2560, H: 1540}, true},
+		{"读不到那块屏（零值）时一个都不改", WindowGeometry{X: 10, Y: 10, W: 3000, H: 2000}, VirtualScreen{}, WindowGeometry{X: 10, Y: 10, W: 3000, H: 2000}, false},
+		{"只有一维读不到（0）也不改", WindowGeometry{X: 10, Y: 10, W: 3000, H: 2000}, VirtualScreen{W: 2560}, WindowGeometry{X: 10, Y: 10, W: 3000, H: 2000}, false},
+	} {
+		got := fitRememberedInto(tc.in, tc.area)
+		if got != tc.want {
+			t.Errorf("%s：期望 %+v，实得 %+v", tc.name, tc.want, got)
+			continue
+		}
+		// 「不改」这一半要单独钉：把上面任何一格的期望改成动了之后，只有 moves=false 的格会红；
+		// 少了这一条断言，moves 那一位就只是个注释。
+		if moved := got != tc.in; moved != tc.moves {
+			t.Errorf("%s：%s（实得 %+v，进去的是 %+v）", tc.name,
+				map[bool]string{true: "不该动却动了", false: "该动却没动"}[tc.moves], got, tc.in)
+		}
+	}
+	// 只许往小里改，而且改完必须真的放得下 —— 这两条是「夹了但还是超出」那一种形状的边界。
+	for _, in := range []WindowGeometry{{X: 10, Y: 10, W: 9999, H: 9999}, {X: -9999, Y: -9999, W: 9999, H: 9999}} {
+		got := fitRememberedInto(in, screen)
+		if got.W > in.W || got.H > in.H {
+			t.Errorf("夹完反而更大：%+v → %+v", in, got)
+		}
+		if got.X+got.W > screen.X+screen.W || got.Y+got.H > screen.Y+screen.H || got.X < screen.X || got.Y < screen.Y {
+			t.Errorf("夹完还在屏外：%+v 对 %v", got, screen)
+		}
+	}
+	// 上限取的是**可用矩形**而不是整块屏：那一格含任务栏，等高时顶边会压到任务栏底下，
+	// 正好把这一族要救的那三枚钮又弄没一次（与 fitToWorkArea 同一个理由）。
+	if fitRememberedInto(WindowGeometry{W: 2560, H: 1600}, screen).H != 1540 {
+		t.Error("高度按整块屏（1600）夹了：应当按可用矩形 1540")
+	}
+	// 货币必须一致：盘上那份与这块可用矩形都是物理像素（实测比值 1.5，见 fitRememberedInto 那段
+	// 说明）。这一格钉的是「不要给任何一边乘除」—— 一旦有人加换算，物理 3000 会变成 2000 再夹，
+	// 表现是「夹得莫名其妙小一圈」，而包测试那侧只看数字看不到。
+	if got := fitRememberedInto(WindowGeometry{X: 0, Y: 0, W: 3000, H: 2000}, screen); got.W != 2560 || got.H != 1540 {
+		t.Errorf("那一夹出现了换算：期望按物理像素直接夹到 2560x1540，实得 %+v", got)
+	}
+}
+
+// TestPlacementRectForKeepsTheSpotTheUserLeft 是 #81 的判据：账本上 maximised=true 那一种，
+// 那四个数字是「还原之后该落在哪」，所以它要么原样、要么按同一套判据夹一份，绝不能被当成
+// 「最大化那一刻的屏幕矩形」处理。
+//
+// 三个出口分别对应三种坏法：
+//   - 放得下 ⇒ 逐字节原样。这一格是这一族那句承诺的全部内容（「回到我放下的地方」），也是
+//     最容易在「顺手归一化」中被破坏的一格；
+//   - 装不下 ⇒ 用**同一个** fitRememberedInto 夹（老账本里那份 2582x1562@-11,-11 就是这样自愈成
+//     「铺满」的，drive81 实测读到的就是这种形状）；判据说的是「必须与 fitRememberedInto 的
+//     输出逐字节相同」，这样将来有人给普通那一支加了一条规则，最大化这一支自动跟上；
+//   - 连 sane() 都过不了 ⇒ false，调用方因此一个字都不写。这一格的反面是「拿一份说不清在
+//     哪的矩形去钉住窗口的好位置」，而那只有真窗口才看得出来。
+func TestPlacementRectForKeepsTheSpotTheUserLeft(t *testing.T) {
+	screen := VirtualScreen{X: 0, Y: 0, W: 2560, H: 1540}
+	secondary := VirtualScreen{X: 2560, Y: 0, W: 3840, H: 2160}
+	for _, tc := range []struct {
+		name   string
+		in     WindowGeometry
+		area   VirtualScreen
+		want   WindowGeometry
+		wantOK bool
+	}{
+		{"用户放下的普通位置原样交出来", WindowGeometry{X: 180, Y: 135, W: 1200, H: 840, Maximised: true}, screen, WindowGeometry{X: 180, Y: 135, W: 1200, H: 840, Maximised: true}, true},
+		{"副屏上放下的位置按副屏那块夹", WindowGeometry{X: 2900, Y: 100, W: 3000, H: 1800, Maximised: true}, secondary, WindowGeometry{X: 2900, Y: 100, W: 3000, H: 1800, Maximised: true}, true},
+		{"贴着那块屏的右边缘停放也不动", WindowGeometry{X: 1650, Y: 100, W: 1500, H: 900, Maximised: true}, screen, WindowGeometry{X: 1650, Y: 100, W: 1500, H: 900, Maximised: true}, true},
+		// 老账本（最大化矩形那一版写下的）：夹成那块屏的可用矩形，还原之后是「铺满」。
+		{"旧口径那份屏幕矩形：夹而不是搬到谁都不知道在哪", WindowGeometry{X: -11, Y: -11, W: 2582, H: 1562, Maximised: true}, screen, WindowGeometry{X: 0, Y: 0, W: 2560, H: 1540, Maximised: true}, true},
+		{"读不到那块屏时一个都不改", WindowGeometry{X: -11, Y: -11, W: 2582, H: 1562, Maximised: true}, VirtualScreen{}, WindowGeometry{X: -11, Y: -11, W: 2582, H: 1562, Maximised: true}, true},
+		{"尺寸低于被记住的下限：不写", WindowGeometry{X: 100, Y: 100, W: 200, H: 840, Maximised: true}, screen, WindowGeometry{}, false},
+		{"坐标是手改出来的荒谬值：不写", WindowGeometry{X: 99999999, Y: 100, W: 1200, H: 840, Maximised: true}, screen, WindowGeometry{}, false},
+	} {
+		got, ok := placementRectFor(tc.in, tc.area)
+		if ok != tc.wantOK || (ok && got != tc.want) {
+			t.Errorf("%s：期望 (%+v, %v)，实得 (%+v, %v)", tc.name, tc.want, tc.wantOK, got, ok)
+		}
+		if tc.wantOK {
+			// 「必须走那一条夹」的判据认口径不认写法：结果必须与直接调 fitRememberedInto 逐字节相同。
+			if want := fitRememberedInto(tc.in, tc.area); got != want {
+				t.Errorf("%s：与 fitRememberedInto 的输出分叉了（%+v vs %+v）—— 这里再写一遍怎么夹就是两套判据", tc.name, got, want)
+			}
+		}
+	}
+	// 非最大化那一种不归这一格管（它走 applyGeometry 的普通那一支）：这里不求它，但也不许
+	// 在这一格里被特判 —— 两条出口必须共用同一套夹取，所以「最大化与否」这个字段在这里不该出现。
+	if src := desktopCode(t, "geometry.go"); strings.Contains(funcBodyOf(t, src, "func placementRectFor"), "Maximised") {
+		t.Error("placementRectFor 里出现了 Maximised：那一位是调用方的分岔依据，夹取判据不该再看它")
+	}
+}
+
+// TestSaveFailureSaysOncePerShape 钉住 #84 那句话的节流判据：同一份形状只说一遍，换了形状再说。
+//
+// 出处是真机读数（scratch/wailsdep/t84/drive84.py）：数据根只读、或者盘上先有一个同名目录时
+// SaveGeometry 每拍都失败，而「重试」那一条要求 last 不前进 ⇒ 同一份形状每拍重新过一遍采样闸门、
+// 每拍再说一遍，实测六秒印了 **6 遍**（每秒一遍，直到进程结束）。日志同时写文件与控制台，
+// 一个工作日约两万八千行 WARN，把里面真正有用的那几句埋掉。
+//
+// 为什么这一格能真跑而不是只能钉文本：判断本体只是「这两份读数是不是同一张窗」，与操作系统无关，
+// 它本来量不到仅仅因为长在 tagged 的 loop 里 —— 抽成纯函数就能真跑（同 paceFor、
+// waitTrackerReceipt 的口径）。「重试照旧」那一半住在调用方（last 不前进），由接线围栏钉；
+// 「成功之后归零」也在调用方（本函数看不见「成功」这件事），所以下面的真值表把归零后的那一拍
+// 直接写成 noted=零值。
+func TestSaveFailureSaysOncePerShape(t *testing.T) {
+	a := WindowGeometry{X: 180, Y: 135, W: 1200, H: 840}
+	b := WindowGeometry{X: 900, Y: 200, W: 1000, H: 700}
+	none := WindowGeometry{} // 「还没为任何一份形状说过」
+
+	for _, tc := range []struct {
+		name       string
+		noted, cur WindowGeometry
+		wantSay    bool
+		wantNext   WindowGeometry
+	}{
+		{"开局第一次失败：说", none, a, true, a},
+		{"同一份形状第二拍：不说（刷屏本体就在这一格）", a, a, false, a},
+		{"用户又摆了一次：那是新事实，说", a, b, true, b},
+		{"只差 1 像素也要说：那一挪同样没记住", a, WindowGeometry{X: 181, Y: 135, W: 1200, H: 840}, true, WindowGeometry{X: 181, Y: 135, W: 1200, H: 840}},
+		{"只有最大化那一位不同也要说", a, WindowGeometry{X: 180, Y: 135, W: 1200, H: 840, Maximised: true}, true, WindowGeometry{X: 180, Y: 135, W: 1200, H: 840, Maximised: true}},
+		{"成功之后归零，同一份形状再说一遍：说", none, a, true, a},
+		{"零值对零值：没说过也没得说，不重复记", none, none, false, none},
+	} {
+		say, next := saveFailureSays(tc.noted, tc.cur)
+		if say != tc.wantSay {
+			t.Errorf("%s：say=%v want %v（noted=%+v cur=%+v）", tc.name, say, tc.wantSay, tc.noted, tc.cur)
+		}
+		// next 必须单独断言：把「说过了」那一支写成回零值或回 noted，上面每一条 say 照样全绿，
+		// 而刷屏原样回来 —— 这一格才是「说过」这件事的落点。
+		if next != tc.wantNext {
+			t.Errorf("%s：next=%+v want %+v", tc.name, next, tc.wantNext)
+		}
+	}
+
+	// 把 loop 那一侧的最小序列演两遍，因为真值表逐格都看不住「连跑」：
+	//   - 同一份形状连失败三拍只该响一次（第二种坏法：next 丢了信息）；
+	//   - 三份形状轮着来该响三次（第二种坏法：把节流写成「整个进程只说一次」—— 那会让用户
+	//     后来每一次没记住都静默，而那一句本来是唯一的线索）。
+	said := 0
+	for noted, n := none, 0; n < 3; n++ {
+		say, next := saveFailureSays(noted, a)
+		if say {
+			said++
+		}
+		noted = next
+	}
+	if said != 1 {
+		t.Errorf("同一份形状连三拍说了 %d 遍：应当只响第一遍（%d>1 是刷屏没掐住，0 是这句话永远说不出来）", said, said)
+	}
+	said = 0
+	noted := none
+	for _, cur := range []WindowGeometry{a, b, a} {
+		say, next := saveFailureSays(noted, cur)
+		if say {
+			said++
+		}
+		noted = next
+	}
+	if said != 3 {
+		t.Errorf("三份形状轮着失败只说了 %d 遍：每一次都是新事实，节流不能掐成「一辈子一次」", said)
+	}
+
+	// 「归零值」能当哨兵，靠的是它过不了 sane()：loop 里走到失败分支那一份 cur 一定先过了采样
+	// 闸门（`!cur.sane()` 那一支会 continue），所以永远不会撞上「还没说过」这个值。撞上的话表现
+	// 是每拍都说 —— 而这一条一红就说明有人把下限放宽到允许 0×0 那份形状。
+	if none.sane() {
+		t.Error("零值形状过了 sane()：它不能再当「还没为任何一份形状说过」的哨兵，节流会整条失效")
+	}
+}
+
 // collapse 去掉所有空白：printer 可能把 composite literal 打成一行、也可能换行，判据不该跟着
 // 排版走。但整段原文去掉空白后必须**连续**出现 —— 允许中间插东西就等于允许这条接线不见。
 func collapse(s string) string {
 	return strings.Join(strings.Fields(s), "")
-}
-
-// ── 壳那一侧的接线（读带标签的实现，无标签构建也能跑）──────────────
-
-// TestGeometryAppliesBeforeTheHostIsNotified 钉住「搬窗口」排在「通知宿主」之前，以及退出
-// 序列真的等那份写盘回执。
-//
-// 两条各有其失效样子，而且都只在真机上看得见：
-//   - 搬窗口排在 OnReady 之后：OnReady 做的事是藏掉控制台黑窗，于是用户先看见一张居中窗、
-//     再看见它自己跳走 —— 「记住位置」这件事的全部价值就是「它在我放下的地方」，那一下
-//     跳动正好把这件事说破；
-//   - 不等回执：最后一次挪动落在「协程还在写、进程已经退」之间，表现同样是「刚摆好的那次
-//     没记住」。等必须有上限（geometryStopWait），否则一次坏掉的写盘会拖住整个退出序列。
-//
-// 判据读盘上那份文件而不是编译进来的那一份：无标签构建里这个文件不存在于二进制，
-// 没有第二处能拦（与本包 TestShellReadiesTheHostOnlyWhenTheWindowStayedUp 同一条口径）。
-func TestGeometryAppliesBeforeTheHostIsNotified(t *testing.T) {
-	flat := collapse(desktopCode(t, "desktop_windows.go"))
-	apply := strings.Index(flat, collapse("s.applyGeometry(ctx)"))
-	track := strings.Index(flat, collapse("go s.trackGeometry(ctx)"))
-	ready := strings.Index(flat, collapse("s.spec.OnReady()"))
-	if apply < 0 || track < 0 || ready < 0 {
-		t.Fatalf("搬窗口的接线认不出：apply=%d track=%d 通知=%d", apply, track, ready)
-	}
-	if !(apply < track && track < ready) {
-		t.Errorf("搬窗口/起抄录/通知宿主三条不再按顺序（%d/%d/%d）", apply, track, ready)
-	}
-	for _, need := range []string{
-		"geomStop:make(chanstruct{}),geomDone:make(chanstruct{})}",
-		collapse("close(app.geomStop)"),
-		collapse("case <-app.geomDone:"),
-		collapse("case <-time.After(geometryStopWait):"),
-		collapse("return runErr"),
-	} {
-		if !strings.Contains(flat, need) {
-			t.Errorf("实现里少了 %q（去掉空白后应能整段读到）", need)
-		}
-	}
-	// 两个通道必须**同时**建：只建一个的话 close(nil) panic 在退出路径上，
-	// 而那条 panic 会吃掉后面整条收尾序列（服务不收尾、日志不 flush）。
-	if strings.Contains(flat, "geomStop:make(chanstruct{})}") {
-		t.Error("shell 只建了 geomStop 没建 geomDone：Run 末尾那一句会永远等不到回执")
-	}
-}
-
-// TestGeometryTracksWhileAliveAndNeverAtStop 抄录那条协程自己得收口：回执无条件关、
-// 而**每一次读窗口都发生在窗口还活着的时候**。
-//
-// 「没给文件」那一种也要把 geomDone 关掉 —— Run 末尾等的是这份回执，不关的话每次退出都要
-// 空等满 500ms，而那正好是这一族最难归因的一种红（表现为「关窗口之后进程慢半拍才走」）。
-//
-// 「停机那一刻不再读」这一条是本轮真机跑出来的（2026-09-27，scratch/wailsdep/drive47.py）：
-// 旧形状是「geomStop 里补读一次再写」，而那一刻 wails.Run 已经返回、窗口已经销毁 ——
-// Wails 读尺寸要按窗口 DPI 换算，已销毁句柄的 DPI 是 0，于是整数除零 panic 带走整个进程。
-// 包测试永远演不出这一幕（没有窗口），所以它同时需要这条文本判据与那一跑真机读数。
-func TestGeometryTracksWhileAliveAndNeverAtStop(t *testing.T) {
-	code := collapse(desktopCode(t, "geometry_windows.go"))
-	head := collapse("func (s *shell) trackGeometry(ctx context.Context) {")
-	sampleHead := collapse("func (s *shell) sampleGeometry(ctx context.Context) (g WindowGeometry, ok bool) {")
-	track, atSample := strings.Index(code, head), strings.Index(code, sampleHead)
-	if track < 0 || atSample < 0 {
-		t.Fatalf("认不出函数头：track=%d sample=%d", track, atSample)
-	}
-	// body 只取 trackGeometry 自己那一段。下一份文件级函数就是它的右边界 —— 不切这一刀，
-	// sampleGeometry 与 currentGeometry 的函数体也算进来了，下面那条「不许直接读」必假红。
-	body := code[track:atSample]
-	if !strings.HasPrefix(body[len(head):], collapse("defer close(s.geomDone)")) {
-		t.Errorf("trackGeometry 的第一句不是 defer close(geomDone)：早返回的那一条路会把回执吞掉")
-	}
-	for _, need := range []string{
-		collapse("case <-s.geomStop:"),
-		collapse("cur, ok := s.sampleGeometry(ctx)"),
-		// 三道闸合成一条，而且顺序要紧：读不到 / 没变 / 不值得记，任何一条都不许动 last ——
-		// last 不动就意味着下一次判的是「相对上一次记对的那一份变了没有」。
-		collapse("if !ok || SameShape(cur, last) || !cur.sane() {"),
-		collapse("SaveGeometry(s.spec.GeometryFile, cur)"),
-		// 两档节奏：静止一秒、记下最后一笔之后按 200ms 追打一段。少了第二档，「拖完不到一秒
-		// 就点关闭」那一种就永久丢一次挪动，而那正是这一族唯一看得见的价值。
-		// 判据切档只许走 paceFor 这一句、而且要在 for 的后置语句上（写在分支里的话，
-		// 「写失败」那一条会漏 —— 挪动发生了却没记上，下一拍已经退回慢档）；两档本身的意义
-		// 由 TestPaceForKeepsTheFastTierForTheWholeTrail 在纯函数上判。
-		collapse("moved := time.Now().Add(-geometryTrail)"),
-		collapse("for wait := geometryPoll; ; wait = paceFor(time.Since(moved)) {"),
-		collapse("case <-time.After(wait):"),
-		collapse("last = cur"),
-		collapse("moved = time.Now()"),
-	} {
-		if !strings.Contains(body, need) {
-			t.Errorf("抄录协程里少了 %q", need)
-		}
-	}
-	// last 只在**写成功**之后才前进：写在错误分支之前（或者把那条 continue 摘掉）的话，
-	// 一次写盘失败就被记成「已经记过了」，之后再也不重试 —— 表现同样是「那次挪动没记住」。
-	if !strings.Contains(body, collapse("continue")+"}"+collapse("last = cur")) {
-		t.Error("last 不是紧跟在「写成功」之后前进的：写失败那一次会被当成已记账")
-	}
-	// 「刚刚动过」那个时刻只许在**写成功**之后前进。写在采样闸门那一条分支里（窗口明明安静着，
-	// 每拍却都被当成刚动过）的话，追打窗口被无限延长、节奏再也回不到慢档 —— 而这条坏法在
-	// paceFor 自己身上完全看不出来，所以只能钉住两处相邻：闸门那条必须是**光一条 continue**。
-	if !strings.Contains(body, collapse("if !ok || SameShape(cur, last) || !cur.sane() {")+"continue}") {
-		t.Error("采样闸门那条分支里除了 continue 还做了别的事：静止的窗口会被永久追着抄")
-	}
-	if !strings.Contains(body, collapse("last = cur")+collapse("moved = time.Now()")) {
-		t.Error("moved 不是紧跟在 last = cur 之后前进的：记账时刻与写盘成功之间又分了家")
-	}
-	// geomStop 那一条分支里**一次都不许读窗口**。这不是风格问题，是真机量出来的事故：那一句
-	// 跑在 wails.Run 返回之后，窗口已经销毁，而 Wails 读尺寸要按窗口 DPI 换算
-	// （`winc.ScaleToDefaultDPI` = `pixels*96/GetDpiForWindow(hwnd)`，已销毁的句柄回 0）
-	// ⇒ 整数除零 panic 在这条协程里 ⇒ 整个进程带着没跑完的收尾序列一起没了（退出码 2）。
-	// 判据切分支自己那一段：轮询那一条读窗口是天经地义的，整段比会假红。
-	stopAt := strings.Index(body, collapse("case <-s.geomStop:"))
-	tickAt := strings.Index(body, collapse("case <-time.After(wait):"))
-	if stopAt < 0 || tickAt <= stopAt {
-		t.Fatalf("认不出 geomStop 与到点那一条的边界：stop=%d tick=%d", stopAt, tickAt)
-	}
-	if stopBranch := body[stopAt:tickAt]; strings.Contains(stopBranch, "Geometry(ctx)") {
-		t.Error("geomStop 分支里还在读窗口：那一刻它已经销毁了，读一次就 panic 一次（退出码 2 + 收尾序列不跑）")
-	}
-	// 读形状只许走 sampleGeometry 那一条口。直接读 currentGeometry 的那一种坏法很安静：
-	// 窗口缩在任务栏里时 Win32 的矩形是系统占位值 (-32000,-32000)，它过得了 sane()（那条判
-	// 的是坐标上限，不是这种「藏起来」），于是占位坐标被记进盘上；下次开机 planRestore 认它
-	// 「回不来」，连上一次真正放下的位置都一起丢了 —— 用户看到的是「记性还不如没有」。
-	if strings.Contains(body, collapse("s.currentGeometry(ctx)")) {
-		t.Error("trackGeometry 里直接读了 currentGeometry：绕过采样闸门的那一路会把占位坐标写盘")
-	}
-	sample := code[atSample:]
-	// 兜 panic 那一句必须是**第一个** defer：判据按前缀走，写在两次读窗之后的 recover
-	// 拦不到第一次读——那一句自己就会炸。
-	if !strings.HasPrefix(sample[len(sampleHead):], collapse("defer func() {")) {
-		t.Error("sampleGeometry 的第一句不是那个兜 panic 的 defer：窗口正在销毁时读到的那一次会带走整个进程")
-	}
-	for _, need := range []string{
-		collapse("if recover() != nil {"),
-		collapse("g, ok = WindowGeometry{}, false"),
-		collapse("if wailsruntime.WindowIsMinimised(ctx) {"),
-	} {
-		if !strings.Contains(sample, need) {
-			t.Errorf("采样闸门里少了 %q", need)
-		}
-	}
-	if strings.Index(sample, collapse("defer func() {")) > strings.Index(sample, "wailsruntime.") {
-		t.Error("recover 的 defer 排在了第一次读窗口之后：那次读自己就会 panic")
-	}
-	// 轮询用的度量必须做过符号绕回：uintptr 直接转 int 时，读不到（-1）会长成一块
-	// 宽到离谱的屏幕，于是「该不该搬」那道闸门常开。
-	if !strings.Contains(code, collapse("return int(int32(uint32(r)))")) {
-		t.Error("GetSystemMetrics 的返回值没有按 32 位有符号绕回")
-	}
-}
-
-// desktopCode 读盘上那份带标签实现（判据只看代码，注释先剥掉）。
-func desktopCode(t *testing.T, name string) string {
-	t.Helper()
-	rel := filepath.Join("internal", "desktop", name)
-	raw, err := os.ReadFile(filepath.Join(srcRootOf(t), rel))
-	if err != nil {
-		t.Fatalf("读 %s 失败：%v", rel, err)
-	}
-	return codeOnly(t, rel, string(raw))
 }

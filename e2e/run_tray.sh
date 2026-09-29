@@ -21,6 +21,15 @@
 # ⚠️ 写入段是**有条件执行**的：只在 TRAY_UI=1 且本机原本没有登记项时，才让面板页真点一次
 #    （点完自己撤销）。那条已有的登记可能是用户自己启用的，测试无权覆盖。
 #
+# 自 #68 起托盘是「不写就开着」的，所以本套件的判据面要划清一条界限 —— 这条界限是实测出来的，
+# 不是我挑的省事说法：
+#   ✅ 判得出：这一族的进程真起得来、降级与故障那几句真话有没有说谎、面板页发得出来、读得到现值。
+#   ❌ 判不出：「没写开关的那一次**真的**多出来一枚图标」—— 图标挂上时产品**一行日志都不写**
+#      （OnReady 只去藏控制台，而 Git Bash 下没有控制台可藏），优雅收尾那条「托盘已随宿主收尾」
+#      也到不了：e2e 只能按端口 taskkill /T /F（R2），拿不到 SIGTERM。
+#      ⇒ 少一枚图标与多一枚图标在这套件的输出里是同一个形状，写一条「没有『托盘不可用』」
+#      去当默认的判据是一条**永远绿**的围栏（把默认改回关也照样绿）。那一格归 drive66 真机段。
+#
 # 用法：bash e2e/run_tray.sh
 # 环境变量：
 #   MOWEN_E2E_PORT    第一个服务端口（默认 8475）
@@ -84,12 +93,16 @@ field() {
 log_has() { grep -qF -- "$1" "$2" 2>/dev/null; }
 
 # start_on <port> <log> <额外参数...> —— 漂移段的第二个实例（e2e_start_server 的口是写死的那个）
+#
+# ⚠️ 根在这里自己递，不交给调用点：产品的缺省根钉在 exe 所在目录，少这一句它会写到
+#    仓库根那一份 .mowen 上（和开发者的真数据同一份）。e2e 围栏按行判「起了 $E2E_BIN 的
+#    命令必须带 --rootDir」，靠调用点传参的写法过不了那道判据，也不该过。
 start_on() {
   local port="$1" log="$2"; shift 2
   local i
   e2e_require_free_port "$port" || return 2
   ( cd "$DATA_DIR" && export NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" MOWEN_PORT="$port" \
-      && exec "$E2E_BIN" "$@" > "$log" 2>&1 ) &
+      && exec "$E2E_BIN" --rootDir="$ROOT_ARG" "$@" > "$log" 2>&1 ) &
   e2e_register "$!" "$port"
   for i in {1..40}; do
     curl -s -m 2 --noproxy '*' "http://127.0.0.1:$port/api/health" >/dev/null 2>&1 && return 0
@@ -144,6 +157,36 @@ if log_has "--tray 在冒烟模式下不生效" "$E2E_RUNDIR/tray-smoke.log"; th
 else
   note FAIL "冒烟模式收了 --tray 却没说它不生效（退出码 $SMRC）：说了不做比不说更坏"
   e2e_tail_log "$E2E_RUNDIR/tray-smoke.log" 12
+fi
+
+# ── 0c. --no-tray 那一面：明说不要图标的人，服务照常驻留，而且没人替他喊「本平台没有」
+# 这一格判的是「关掉之后剩下什么」，**不**判「挂着的时候挂没挂上」（后者判不出，见文件头那段）。
+# 它抓得到三类真缺陷：`--no-tray` 认不出（当成未知开关 → 整条路启动失败）、关掉之后仍去起
+# 托盘（把用户的「不要」当耳旁风）、以及把「被明确关掉」报成「本平台没有托盘形态」。
+LOG0C="$E2E_RUNDIR/server-notray.log"
+if ! start_on "$PORT2" "$LOG0C" --no-tray; then
+  note FAIL "--no-tray 的进程起不来或没 responding：纯后台那一条形状整条断了"
+  e2e_tail_log "$LOG0C" 20
+else
+  note PASS "--no-tray 的进程起来了并 responding（: $PORT2）"
+  if log_has "本平台没有托盘形态" "$LOG0C"; then
+    note FAIL "明说 --no-tray 却被告知「本平台没有托盘形态」：把用户的取舍说成了平台的限制"
+  fi
+  if log_has "托盘不可用" "$LOG0C"; then
+    note FAIL "--no-tray 还去起托盘（「托盘不可用」只有起过之后才可能说得出）"
+  fi
+  # 图标只是这族的一面；自启的读数长在 HTTP 面上，跟图标在不在无关 —— 关掉一面不该带走另一面。
+  api "$PORT2" GET /api/desktop/autostart
+  if [ "$CODE" = "200" ]; then
+    note PASS "没有图标时 GET /api/desktop/autostart 照样读得出（$CODE）"
+  else
+    note FAIL "没有图标时 GET /api/desktop/autostart → $CODE：主界面菜单上那一格会空掉"
+  fi
+fi
+e2e_kill_port "$PORT2"
+if ! e2e_assert_port_free "$PORT2" 6; then
+  echo "[e2e] --no-tray 那一格没把端口让出来，后面的第二个实例起不来"
+  exit 2
 fi
 
 # ── 1. 起服务：这一条真的挂图标、真的进消息循环
@@ -324,7 +367,7 @@ fi
 e2e_kill_port "$PORT"
 if ! e2e_assert_port_free "$PORT" 6; then
   note FAIL "第一个服务没退干净，第二个 --tray 实例起不来（同数据根有单实例锁）"
-elif ! start_on "$PORT2" "$LOG2" --tray --rootDir="$ROOT_ARG"; then
+elif ! start_on "$PORT2" "$LOG2" --tray; then
   note FAIL "第二个带 --tray 的服务（:$PORT2）起不来"
   e2e_tail_log "$LOG2" 15
 else

@@ -9,7 +9,6 @@ package app
 // 在 desktop 与 tray 两个包里另有纯函数用例。
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -121,17 +120,19 @@ func TestWindowRequestParsing(t *testing.T) {
 		name     string
 		args     []string
 		wantOn   bool
+		wantWrit bool
 		wantRest []string
 		wantErr  string
 	}{
-		{"没给", []string{"--port=9000"}, false, []string{"--port=9000"}, ""},
-		{"只给开关", []string{"--window"}, true, []string{}, ""},
-		{"显式要窗口", []string{"--window=true", "--port=9"}, true, []string{"--port=9"}, ""},
-		{"命令行推翻登录项里的 --window", []string{"--window=false"}, false, []string{}, ""},
-		{"两个开关都给", []string{"--tray", "--window", "--port=9"}, true, []string{"--tray", "--port=9"}, ""},
-		{"取值不是布尔", []string{"--window=maybe"}, false, nil, "只能是 true 或 false"},
+		{"没给", []string{"--port=9000"}, false, false, []string{"--port=9000"}, ""},
+		{"只给开关", []string{"--window"}, true, true, []string{}, ""},
+		{"显式要窗口", []string{"--window=true", "--port=9"}, true, true, []string{"--port=9"}, ""},
+		{"命令行推翻登录项里的 --window", []string{"--window=false"}, false, true, []string{}, ""},
+		{"两个开关都给", []string{"--tray", "--window", "--port=9"}, true, true, []string{"--tray", "--port=9"}, ""},
+		{"窗口没有否定拼法", []string{"--no-window"}, false, false, []string{"--no-window"}, ""},
+		{"取值不是布尔", []string{"--window=maybe"}, false, false, nil, "只能是 true 或 false"},
 	} {
-		on, rest, err := windowRequest(tc.args)
+		got, rest, err := windowRequest(tc.args)
 		if tc.wantErr != "" {
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Errorf("%s：expected err %q, got %v", tc.name, tc.wantErr, err)
@@ -141,8 +142,8 @@ func TestWindowRequestParsing(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s：unexpected error %v", tc.name, err)
 		}
-		if on != tc.wantOn {
-			t.Errorf("%s：on=%v", tc.name, on)
+		if got.on != tc.wantOn || got.written != tc.wantWrit {
+			t.Errorf("%s：%+v，期望 on=%v written=%v", tc.name, got, tc.wantOn, tc.wantWrit)
 		}
 		if strings.Join(rest, ",") != strings.Join(tc.wantRest, ",") {
 			t.Errorf("%s：rest=%v want %v", tc.name, rest, tc.wantRest)
@@ -158,14 +159,17 @@ func TestWindowRequestParsing(t *testing.T) {
 // 是共用解析器自己的，按文件比会把它也算成抄回去的那一份。
 func TestDesktopSwitchesShareOneParser(t *testing.T) {
 	src := map[string]string{"trayRequest": codeOf(t, "tray_cli.go"), "windowRequest": codeOf(t, "window_cli.go")}
-	want := map[string]string{"trayRequest": "boolFlagRequest(args, trayFlag)", "windowRequest": "boolFlagRequest(args, windowFlag)"}
+	want := map[string]string{
+		"trayRequest":   "readFlag(args, trayFlag, noTrayFlag)",
+		"windowRequest": `readFlag(args, windowFlag, "")`,
+	}
 	for name, file := range src {
 		body := funcBody(t, file, name)
 		if !strings.Contains(body, want[name]) {
 			t.Errorf("%s 不再转交共用解析器：%s", name, want[name])
 		}
 		if strings.Contains(body, "rest = make(") {
-			t.Errorf("%s 自己重新起了一份循环：以后 boolFlagRequest 改了不生效在这里", name)
+			t.Errorf("%s 自己重新起了一份循环：以后 readFlag 改了不生效在这里", name)
 		}
 	}
 }
@@ -309,29 +313,6 @@ func TestWindowSetAutostartWritesThroughTheSameFace(t *testing.T) {
 	}
 }
 
-// TestWindowTitleIsTheInstalledAppName 窗口标题与 PWA 安装名必须同一句话。
-//
-// 装成应用的那次和开原生窗口的那次会在任务栏上各留一枚，名字分叉没有任何功能后果，
-// 只有「这是同一个东西吗」的困惑 —— 所以它恰恰是最容易各改一处的地方。
-func TestWindowTitleIsTheInstalledAppName(t *testing.T) {
-	raw, err := os.ReadFile("../web/static/manifest.webmanifest")
-	if err != nil {
-		t.Fatalf("读 manifest 失败：%v", err)
-	}
-	var m struct {
-		Name string `json:"name"`
-	}
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatalf("manifest 解析失败：%v", err)
-	}
-	if m.Name == "" {
-		t.Fatal("manifest 里没有 name 这一项")
-	}
-	if windowTitle != m.Name {
-		t.Errorf("窗口标题与安装名分叉了：窗口=%q 安装=%q", windowTitle, m.Name)
-	}
-}
-
 // ── 开不出来时不连累服务 ───────────────────────────────────────────
 
 func TestWindowFailureNeverStopsServing(t *testing.T) {
@@ -360,7 +341,8 @@ func TestWindowFailureNeverStopsServing(t *testing.T) {
 // TestWindowDegradationBranchesStayDistinct 三种「没有窗口」的说法各走各的分支。
 //
 // 判据用静态形状而不是抓日志，理由与托盘那一族同一条：日志异步落笔，单测里抓它要么靠 sleep、
-// 要么靠 sync.Once 的 FlushLog（别的用例先跑过就永久失效）。并分支的两种后果各有其真实难查：
+// 要么靠全进程那一份 FlushLog（#86 之后它可重复冲，但冲的是整个进程的 writer，仍然替别人
+// 排空）。并分支的两种后果各有其真实难查：
 // 把「构建没带壳」说成 Warn，用户会去查自己是不是装坏了；把真故障说成 Info，
 // 那条 CreateWindow 失败就永远进不了日志的注意范围。
 func TestWindowDegradationBranchesStayDistinct(t *testing.T) {
@@ -480,7 +462,8 @@ func TestBrowserFailureKeepsServing(t *testing.T) {
 // TestBrowserFallbackExplainsOnConsole 叫浏览器成与不成，黑窗上都要留下一句人读得懂的话。
 //
 // 这一格只能静态钉，理由是这一族自己写下的那条：日志异步落笔，单测里抓它要么靠 sleep、
-// 要么靠别的用例先跑过的 FlushLog（见 TestWindowDegradationBranchesStayDistinct 的说明）。
+// 要么靠全进程那一份 FlushLog（见 TestWindowDegradationBranchesStayDistinct 的说明：#86 起
+// 可重复冲，但它冲的是整个进程的 writer，替这一格排空的同时也把别人那几行一起带走了）。
 // 而这两句话恰恰是本族存在的理由（浏览器起不来时屏幕上仍然什么都没有，日志是唯一的交代），
 // 只能钉代码。两条各钉一层：整条 if 语句原文（吞掉的写法 `_ = env.open(...)` 编译得过、
 // 行为用例也全绿 —— 它照样叫了一次浏览器，只是不说为什么没叫成），以及成功那句播报在场。
@@ -749,7 +732,7 @@ func TestTrayOpensTheNativeWindowWhenOneIsAlive(t *testing.T) {
 	}
 
 	body := funcBody(t, codeOf(t, "tray_cli.go"), "startTray")
-	ask := strings.Index(body, "if reveal() {")
+	ask := strings.Index(body, "if reveal().Shown {")
 	open := strings.Index(body, "tray.DefaultBrowserCommand(")
 	if ask < 0 || open < 0 {
 		t.Fatalf("OpenMain 的接线认不出：问窗口=%d 叫浏览器=%d", ask, open)
@@ -757,7 +740,7 @@ func TestTrayOpensTheNativeWindowWhenOneIsAlive(t *testing.T) {
 	if ask > open {
 		t.Errorf("先叫浏览器再问窗口（%d/%d）：藏起来的那张脸回不来，屏幕上还多出一扇", ask, open)
 	}
-	if gap := body[ask+len("if reveal() {") : open]; !strings.Contains(gap, "return nil") {
+	if gap := body[ask+len("if reveal().Shown {") : open]; !strings.Contains(gap, "return nil") {
 		t.Errorf("带回窗口之后没有立刻收口，浏览器那条命令还会被执行：%q", gap)
 	}
 	if !strings.Contains(body, "reveal := o.Reveal") {
@@ -772,7 +755,7 @@ func TestSmokeModeTellsAboutWindow(t *testing.T) {
 		t.Error("--window 在冒烟模式下没有交代：说了不做比不说更坏")
 	}
 	// 摘开关必须排在冒烟分派之前，否则 RunSmoke 拿到一份含 --window 的脏参数。
-	strip := strings.Index(src, "windowOn, rest, err := windowRequest(rest)")
+	strip := strings.Index(src, "windowReq, rest, err := windowRequest(rest)")
 	smoke := strings.Index(src, "if smoke {")
 	if strip < 0 || smoke < 0 || strip > smoke {
 		t.Errorf("--window 摘得比冒烟分派还晚（%d/%d）", strip, smoke)
@@ -781,8 +764,9 @@ func TestSmokeModeTellsAboutWindow(t *testing.T) {
 
 // TestDefaultEnvsPointAtTheRealShell 两张脸的默认口必须指向真壳，不能是不做事的闭包。
 //
-// 这是本族接线里唯一一处「填错也编译得过」的地方：windowEnv 的三个字段都是普通函数类型，
-// 写成 `quit: func() {}` 或 `reveal: func() bool { return false }` 一声不响。后果分别是
+// 这是本族接线里唯一一处「填错也编译得过」的地方：windowEnv 的几个字段都是普通函数类型，
+// 写成 `quit: func() {}` 或 `reveal: func() desktop.RevealResult { return desktop.RevealResult{} }`
+// 一声不响。后果分别是
 // Ctrl+C 与托盘上的「退出」再也关不掉窗口（转发协程叫的是一个空函数，然后把信号放回通道，
 // 可主线程还在消息循环里，谁都不会再来读它），以及托盘那一行永远去叫浏览器、藏起来的窗口
 // 再也回不来。测试用的假口永远照不到这一处（它们自己就是 func(){...}），所以只能静态钉。
@@ -822,150 +806,5 @@ func TestDefaultEnvsPointAtTheRealShell(t *testing.T) {
 		if strings.Contains(body, "func(") {
 			t.Errorf("%s 里出现了字面闭包：默认口应当只有「指向真实现」这一种写法", c.fn)
 		}
-	}
-}
-
-// ── #49：命令行上没写 --window 时的那个默认 ──────────────────────────
-
-// TestBoolFlagNamedSeesEveryWrittenSpelling 「写没写过」那一格的四条边界。
-//
-// 吃错参数（拿摘之后的 rest）与吃错语义（把 boolFlagRequest 那份取值当「写过」）在真机上
-// 是同一个表现：显式写了 `--window=false` 的人仍被开出窗口。所以「--window=false 算写过」
-// 必须在这里就有正面用例，而不是只靠下面那条静态围栏。
-func TestBoolFlagNamedSeesEveryWrittenSpelling(t *testing.T) {
-	cases := []struct {
-		args []string
-		want bool
-		name string
-	}{
-		{[]string{"--window"}, true, "只写开关"},
-		{[]string{"--window=false"}, true, "显式写否（这一格是整个默认的命门）"},
-		{[]string{"--window=", "--rootDir", "d:/x"}, true, "写了空值也算写过（取值由解析那边报错）"},
-		{[]string{"--tray"}, false, "别的开关"},
-		{[]string{"--windowx"}, false, "名字更长的开关不算"},
-		{[]string{"--rootDir", "d:/--window"}, false, "取值里含这三个字不算"},
-		{[]string{}, false, "什么都没带"},
-	}
-	for _, tc := range cases {
-		if got := boolFlagNamed(tc.args, windowFlag); got != tc.want {
-			t.Errorf("%s：boolFlagNamed(%q) = %v，期望 %v", tc.name, tc.args, got, tc.want)
-		}
-	}
-}
-
-// TestResolveWindowFlagShape 「没写」时到底开不开的那张表。
-//
-// 六格各有名字，因为它们各自的失效面不一样：带壳那两格管「无壳构建的裸启动会往登录项里
-// 登记一条开机必然落空的窗口」，裸启动那两格管「`server.exe --rootDir …` 是有人在配置起进程，
-// 不是双击图标要看界面的人」，最后两格管「用户显式写下的那句话推翻默认」—— 这一条是
-// 「默认」这个词唯一还能成立的条件，掉了它，登录项里那份 `--window=false` 会在开机那天
-// 凭空放出一个窗口。
-func TestResolveWindowFlagShape(t *testing.T) {
-	on := launchFacts{shellBuilt: true, bare: true}
-	noShell := launchFacts{shellBuilt: false, bare: true}
-	noBare := launchFacts{shellBuilt: true, bare: false}
-	cases := []struct {
-		name              string
-		written, explicit bool
-		f                 launchFacts
-		want              bool
-	}{
-		{"显式要窗口（带参数）", true, true, noBare, true},
-		{"显式要窗口（无壳构建也照写）", true, true, launchFacts{}, true},
-		{"显式不要窗口 + 带壳裸启动", true, false, on, false},
-		{"带壳 + 裸启动 → 开", false, false, on, true},
-		{"带壳但带了参数 → 不开", false, false, noBare, false},
-		{"裸启动但这次构建没壳 → 不开", false, false, noShell, false},
-		{"两个都不满足 → 不开", false, false, launchFacts{}, false},
-	}
-	for _, tc := range cases {
-		if got := resolveWindowFlag(tc.written, tc.explicit, tc.f); got != tc.want {
-			t.Errorf("%s：resolveWindowFlag(%v, %v, %+v) = %v，期望 %v",
-				tc.name, tc.written, tc.explicit, tc.f, got, tc.want)
-		}
-	}
-}
-
-// TestWindowDefaultWiringFeedsBothArgVectors 静态围栏：那条默认必须吃到**摘之前**与
-// **摘之后**两份参数，而且要排在冒烟分派之前。
-//
-// 这一格是整个功能里唯一「填错也编译得过、单测也照样绿」的接线：resolveWindowFlag 是纯函数，
-// 上面那张表怎么改它都能绿；只有 impl.go 把 args 与 rest 递反了，用户显式那句才会失效。
-// 所以四条判据分别钉住四个失效方向：
-//   - `boolFlagNamed(args, …)` —— 递 rest 则「写过」永远为假，`--window=false` 推翻不了默认；
-//   - `bare: len(rest) == 0` —— 递 args 则桌面开关自己把自己挤成「带了参数」，
-//     登录项拉起与只带 `--tray` 的那一种形状全都不会开窗；
-//   - `shellBuilt: desktop.ShellBuilt()` —— 写成常量 true 时代码仍然编译，无壳构建的裸启动
-//     会登记一条落空的登录项；
-//   - `if !smoke {` 守卫 + 整段排在 `if smoke {` 之前 —— 冒烟跑完就退，没有窗口可等。
-func TestWindowDefaultWiringFeedsBothArgVectors(t *testing.T) {
-	src := codeOf(t, "impl.go")
-
-	call := regexp.MustCompile(`windowOn\s*=\s*resolveWindowFlag\(`)
-	if n := len(call.FindAllStringIndex(src, -1)); n != 1 {
-		t.Fatalf("resolveWindowFlag 的调用点是 %d 处，应为 1（两处赋默认迟早分叉）", n)
-	}
-	at := call.FindStringIndex(src)[0]
-	// 只取这一条语句本身：跨行赋值按右括号收口，免得把紧邻的冒烟分支也圈进来。
-	stmt := src[at:]
-	if cut := strings.Index(stmt, "\n\t}\n"); cut > 0 {
-		stmt = stmt[:cut]
-	}
-
-	for _, need := range []*regexp.Regexp{
-		regexp.MustCompile(`boolFlagNamed\(\s*args\s*,\s*windowFlag\s*\)`),
-		// 三个判据都吃到**收尾那个符号**为止（`,`, `}`）。只钉到表达式本身的话，
-		// `desktop.ShellBuilt() || true` 这一种「看着还在、实际恒真」的改写照样匹配 ——
-		// 台账 N3 第一轮就是这么绿的：围栏抓不到，红的却是那条变异自己的编译。
-		regexp.MustCompile(`bare:\s*len\(\s*rest\s*\)\s*==\s*0\s*\}`),
-		regexp.MustCompile(`shellBuilt:\s*desktop\.ShellBuilt\(\),`),
-	} {
-		if !need.MatchString(stmt) {
-			t.Errorf("那条默认里没有 %s：这一格错了，纯函数的用例全绿而真机行为相反", need)
-		}
-	}
-	// 反向：两个向量不能给同一个变量（递反只错一半，正好好骗过逐条正面的判据）。
-	if regexp.MustCompile(`boolFlagNamed\(\s*rest\b`).MatchString(src) {
-		t.Error("「写没写过」读的是摘之后的 rest：那里已经没有 --window 了，用户那句 `--window=false` 再也推翻不了默认")
-	}
-	if regexp.MustCompile(`bare:\s*len\(\s*args\b`).MatchString(src) {
-		t.Error("「裸不裸」读的是摘之前的 args：桌面开关自己会把自己挤成「带了参数」，双击以外的桌面形状全不开窗")
-	}
-
-	// 顺序三钉：摘开关 → 定默认 → 冒烟分派 → runServe。
-	strip := strings.Index(src, "windowOn, rest, err := windowRequest(rest)")
-	guard := strings.Index(src, "if !smoke {")
-	smoke := strings.Index(src, "if smoke {")
-	serve := strings.Index(src, "return s.runServe(rest, trayOn, windowOn)")
-	if strip < 0 || guard < 0 || smoke < 0 || serve < 0 {
-		t.Fatalf("接线认不出：摘=%d 守卫=%d 冒烟=%d runServe=%d", strip, guard, smoke, serve)
-	}
-	if strip > at {
-		t.Errorf("定默认排在摘开关之前（%d/%d）：windowOn 此刻还没有值", at, strip)
-	}
-	if guard > at {
-		t.Errorf("默认没有 !smoke 守卫：冒烟模式跑完就退，却会被算成要开窗，界面上多出一句谎")
-	}
-	if at > smoke {
-		t.Errorf("定默认排在冒烟分派之后（%d/%d）：那条守卫已经不管这一处", at, smoke)
-	}
-	if at > serve {
-		t.Errorf("定默认排在 runServe 之后：窗口开关早就被用掉了")
-	}
-}
-
-// TestShellBuiltPortIsUsedOnlyForTheDefault 反向围栏：`desktop.ShellBuilt()` 在本包只有一处
-// 调用点，而且不在降级那一段里。
-//
-// 「这次的构建带不带壳」与「这次能不能真开出窗口」是两件事：后者由 openWindow 按
-// ErrUnsupported / ErrNoWebView2 现场回答，而那句话只有在**真的尝试过**之后才说得出。
-// 拿前者去短路后者，用户看到的就变成「什么都不发生」—— 而那正是 #48 要消掉的那一种。
-func TestShellBuiltPortIsUsedOnlyForTheDefault(t *testing.T) {
-	if n := strings.Count(codeOf(t, "impl.go"), "desktop.ShellBuilt()"); n != 1 {
-		t.Errorf("impl.go 里 desktop.ShellBuilt() 出现 %d 次，应为 1（只在默认那一格）", n)
-	}
-	cli := codeOf(t, "window_cli.go")
-	if strings.Contains(cli, "ShellBuilt") {
-		t.Error("开窗那条路自己查起构建形状：开不出来时该说的是现场那句解释，不是构建标签")
 	}
 }

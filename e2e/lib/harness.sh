@@ -246,6 +246,26 @@ e2e_start_server() {
   local dir="$1" port="$2" log="$3"; shift 3
   e2e_require_free_port "$port" || return 2
   mkdir -p "$dir"
+  # 数据根必须**显式**递出去，不能靠 cwd。今天这份「每个套件一套数据」的隔离来自
+  # ( cd "$dir" && exec ... ) 那个副作用，而产品的缺省根已经改成钉在 exe 所在目录
+  # （见 config.defaultRootDir：同一个 exe 从别处拉起时 cwd 会变，数据根跟着变就等于
+  # 同一份应用有两套数据）。到那时 $dir 只是工作目录，不再是数据根 —— 所有套件会并到
+  # 仓库根下那一份 .mowen 上，既互相污染也污染开发者的真数据。
+  # 已经在命令行上给了根的套件不覆盖（run_tray / run_autostart 的漂移段自己选根）。
+  local a has_root=1
+  for a in "$@"; do
+    case "$a" in --rootDir|--rootDir=*) has_root=0 ;; esac
+  done
+  if [ "$has_root" = "1" ]; then set -- --rootDir="$dir/.mowen" "$@"; fi
+  # 托盘自 #68 起是**不写就开着**的默认，而这一条路只管启动服务、一次都不碰屏幕：不摘掉它，
+  # 跑一轮套件会在通知区域里挂几十枚图标（每个套件一枚），而图标挂不上的那种会话（断开的
+  # RDP、没有通知区域）还要每个进程各等一次 5s 的回执才继续。
+  # 自己提了托盘的套件不覆盖 —— 判的是「写没写过」，后写的那一条会赢（run_tray.sh 就是这一类）。
+  local has_tray=1
+  for a in "$@"; do
+    case "$a" in --tray|--tray=*|--no-tray) has_tray=0 ;; esac
+  done
+  if [ "$has_tray" = "1" ]; then set -- --no-tray "$@"; fi
   echo "[e2e] 启动测试服务 :$port（数据目录 $dir）"
   # 先 export（内建）再 exec：`exec VAR=x cmd` 不是合法赋值形式（bash 会把 VAR=x
   # 当成命令名），且 env 外部命令在精简 Git Bash 里可能缺失；export+exec 仍保证

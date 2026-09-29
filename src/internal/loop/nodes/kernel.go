@@ -162,6 +162,13 @@ type Kernel struct {
 	stderr *syncBuffer
 	pid    int
 
+	// quit 在 closeLocked 里关闭：判死之后没有人再读 lines，
+	// reader 协程必须能从「往 lines 发送」这一步脱身（见 readStdout）。
+	quit     chan struct{}
+	quitOnce sync.Once
+	// waited 由 cmd.Wait 那条协程关闭，供用例断言子进程真的被收尸。
+	waited chan struct{}
+
 	seq  int
 	dead bool
 	mu   sync.Mutex
@@ -203,26 +210,41 @@ func startKernel(dir, kind string, env []string) (*Kernel, error) {
 	if err != nil {
 		return nil, err
 	}
-	k := &Kernel{kind: kind, cmd: cmd, stdin: stdin, lines: make(chan string, 1), stderr: &syncBuffer{}, pid: -1}
+	k := &Kernel{kind: kind, cmd: cmd, stdin: stdin, lines: make(chan string, 1),
+		stderr: &syncBuffer{}, pid: -1, quit: make(chan struct{}), waited: make(chan struct{})}
 	cmd.Stderr = k.stderr
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	k.pid = cmd.Process.Pid
-	go func() {
-		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if line == "" {
-				continue
-			}
-			k.lines <- line
-		}
-		close(k.lines)
-	}()
-	go func() { _ = cmd.Wait() }()
+	go k.readStdout(stdout)
+	go func() { _ = cmd.Wait(); close(k.waited) }()
 	return k, nil
+}
+
+// readStdout 把内核的 JSON-line 响应搬进 lines，进程退出后关闭 channel（Exec 据此判「内核已退出」）。
+//
+// 发送必须在 select 里带上 quit：closeLocked 之后没有任何人再读 lines，
+// 而 lines 只有 1 格缓冲 —— 裸发送会把这条协程永久钉死，连带它手里那份最大 8MB 的
+// scanner 缓冲（nvm shim 那类「Kill 只打到包装进程、孙进程照样往 stdout 喷」的环境里，
+// 判死后仍会有成串响应涌进来，第二次发送就是钉死点）。
+// 退出时照样 close(lines)：让可能还在 select 的消费者立刻拿到 EOF，而不是干等到 deadline。
+func (k *Kernel) readStdout(stdout io.Reader) {
+	defer close(k.lines)
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		// quit 为 nil（手工构造的 Kernel）时这一支永不就绪，等价于裸发送。
+		select {
+		case k.lines <- line:
+		case <-k.quit:
+			return
+		}
+	}
 }
 
 var (
@@ -361,6 +383,9 @@ func (k *Kernel) close() {
 }
 
 func (k *Kernel) closeLocked() {
+	// 先喊停 reader：这条之后 lines 再没有人读（closeLocked 会把 dead 置上的调用方一路带到重建）。
+	// Once 是因为 closeLocked 会被重复调用（超时判死 → 上层再 MarkDead / CloseAll）。
+	k.quitOnce.Do(func() { close(k.quit) })
 	// 顺序有讲究：先关 stdin，两个 harness 都是「stdin EOF 即自行退出」，
 	// 这样即使 Kill 打不到真解释器（node 被 nvmd/nvm 的 shim 包装时，Kill 只终结包装进程，
 	// 孙进程仍活着），内核也会自己收摊；Kill 只是兜底。

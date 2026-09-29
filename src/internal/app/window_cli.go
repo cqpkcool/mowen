@@ -34,16 +34,19 @@ const (
 	windowHeight = 860
 )
 
-// windowRequest 从参数里摘出 --window，返回「要不要开窗口」与剩下的参数。
+// windowRequest 从参数里摘出 --window，返回「写成什么样」与剩下的参数。
 //
 // 摘干净的道理与 --tray 同一条：配置层看到一个天外来客参数，最好的情况是被忽略，
-// 最坏的是它以后被某个同名参数认领。--window=false 同样要留 —— 登录项里带着 --window 之后，
+// 最坏的是它以后被某个同名参数认领。`--window=false` 同样要留 —— 登录项里带着 --window 之后，
 // 用户想「这一次只跑服务」时应该能在命令行上推翻它，而不是去改注册表。
-func windowRequest(args []string) (on bool, rest []string, err error) {
-	return boolFlagRequest(args, windowFlag)
+//
+// 这一族没有否定拼法（不写 `--no-window`）：窗口本来就是不写不开的那一张脸，
+// 加一种拼法只会多出「两种写法谁赢」这一格，而它一个用户也不服务。
+func windowRequest(args []string) (flagValue, []string, error) {
+	return readFlag(args, windowFlag, "")
 }
 
-// launchFacts 是「这条命令行上没写 --window」时定默认所需的两份宿主事实。
+// launchFacts 是「这条命令行上没写 --window」时定默认所需的三份宿主事实。
 //
 // 刻意收在结构体里而不是函数参数上：两个裸 bool 的调用点写出来是
 // `resolveWindowFlag(false, true, true, false)`，没有人能在读的时候知道哪个是哪个，
@@ -51,16 +54,23 @@ func windowRequest(args []string) (on bool, rest []string, err error) {
 type launchFacts struct {
 	// shellBuilt 是这次的构建真的带桌面壳（两个标签都齐）。没有壳时默认开窗只会留下一句
 	// 「本次构建没有桌面外壳」，而更要紧的是它会跟着进登录项（见 desktop_flags.go 那一段：
-	// 登记的是「这一进程正开着哪几张脸」）—— 一条开机后必然落空的登记。
+	// 登记的是「这一进程与开机默认不同的那一面」，开不起来的窗口正是这么一条差异 —— 一条开机后必然落空的登记。
 	shellBuilt bool
 	// bare 是除了桌面开关以外一个参数都没带。在资源管理器里双击图标就是这一种。
 	bare bool
+	// trayOn 是**已经定下来的**那张托盘脸。窗口默认排在其后不是省事，是改判的内容：
+	// 2026-09-28 起裸启动默认只起托盘、不开窗，于是「裸启动就开窗」这条旧默认只在
+	// 托盘真的没开的时候才成立（`--no-tray`、或本平台挂不上图标）。
+	// 它必须是解析完托盘之后再递进来的**结果**，不能是「命令行上写没写过 --tray」——
+	// 拿写法当事实的话，默认起托盘的那一次会被判成「没有托盘」，窗口就跟着旧默认开出来了。
+	trayOn bool
 }
 
 // resolveWindowFlag 定「这一次到底开不开窗口」。
 //
-// 三条口径按优先级：命令行上显式写过（`--window=false` 也算写过）永远由它说了算；没写过时
-// 只有「带壳构建 + 裸启动」这一种形状默认开。
+// 三条口径按优先级：命令行上显式写过（`--window=false` 也算写过）永远由它说了算；
+// 没写过时，托盘开着就不开窗（新默认，2026-09-28 的改判）；托盘没开才回到旧那条
+// ——「带壳构建 + 裸启动」才开。
 //
 // 为什么信号不是「控制台是不是我们自己的」（那一族判据就在 tray 包里，看着正好）：登录项
 // 拉起的那一次同样是**自己一张控制台**，而它带的正是要无头的那一份形状 —— 拿控制台当信号
@@ -71,6 +81,9 @@ type launchFacts struct {
 func resolveWindowFlag(written, explicit bool, f launchFacts) bool {
 	if written {
 		return explicit
+	}
+	if f.trayOn {
+		return false
 	}
 	return f.shellBuilt && f.bare
 }
@@ -87,7 +100,7 @@ func resolveWindowFlag(written, explicit bool, f launchFacts) bool {
 type windowEnv struct {
 	run    func(desktop.Spec) error
 	quit   func()
-	reveal func() bool
+	reveal func() desktop.RevealResult
 	hide   func() error
 	open   func(url string) error
 }
@@ -183,7 +196,7 @@ func openWindow(env windowEnv, o windowOptions, sig chan os.Signal) (keepServing
 	spec := windowSpec(o)
 	// 控制台那张黑窗要等**窗口起来了**再收：开不出来时它是用户唯一还看得见的线索
 	// （「本机没有 WebView2 Runtime，服务照常运行」那句就印在上面）。回执由壳给出，
-	// 与 --tray 那一族「NIM_ADD 成功了才 hide」是同一条先后。
+	// 与 --tray 那一族「图标挂上了才 hide」是同一条先后。
 	//
 	// 藏的过程本身不致命：没能藏只是屏幕上还留着一张丑窗口，不值得把已经起来的窗口关掉。
 	//

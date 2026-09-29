@@ -61,10 +61,12 @@ type openView struct {
 	goos    func() string
 	command func(goos, url string) (string, []string, error)
 	spawn   func(exe string, args []string) error
-	// reveal 把此刻活着的那个原生窗口带回前台，回假表示「这个进程没有窗口可带回」
-	// （没带 --window、构建没带壳、窗口已经收掉）。默认实现就是 desktop.Reveal，
-	// 在未带 desktop 标签的构建里那是那个恒假的桩 —— 所以这一格在测试与真机上是同一个口。
-	reveal func() bool
+	// reveal 把此刻活着的那个原生窗口带回屏幕上，回一份两格分开答的回执（desktop.RevealResult）：
+	// Shown 为假表示「这个进程没有窗口可带回」（没带 --window、构建没带壳、窗口已经收掉），
+	// Foreground 为假表示「窗口出来了，但用户没看见它」（Windows 前台锁）。
+	// 默认实现就是 desktop.Reveal，在未带 desktop 标签的构建里那是那个恒回零值的桩 ——
+	// 所以这一格在测试与真机上是同一个口。
+	reveal func() desktop.RevealResult
 }
 
 func defaultOpenView() openView {
@@ -87,8 +89,10 @@ func defaultOpenView() openView {
 const maxOpenURLLen = 4096
 
 // NewDesktopOpenHandler 收两份宿主事实：home 是本进程的服务地址（reveal 的退路要开的那一页），
-// desktopOn 是这个进程开没开桌面脸（--window 或 --tray 的现值，来自 desktopFlagsOf）。
-// 两条路由里只有 reveal 用得到它们，open-url 一个字都不看 —— 它只看调用方是谁、地址是什么。
+// desktopOn 是这个进程开没开桌面脸（--window 或 --tray 两条现值里任意一条为真）。
+// 它**不是** `len(desktopFlags) > 0`：那份列表从 #68 起记的是「与开机缺省不同的那几面」，
+// 一个明确关掉托盘的无头服务在里面有一条 `--no-tray`，脸却一张都没有。
+// 两条路由里只有 reveal 用得到这两个字段，open-url 一个字都不看 —— 它只看调用方是谁、地址是什么。
 func NewDesktopOpenHandler(home string, desktopOn bool) *DesktopOpenHandler {
 	return &DesktopOpenHandler{api: defaultOpenView(), home: home, desktopOn: desktopOn}
 }
@@ -159,14 +163,19 @@ func (h *DesktopOpenHandler) openRoute(c *services.Ctx) error {
 // 闸门与 open-url 共用 localCallOnly 那两道（对端环回 + 同源）。副作用只到「换一下 z 序 /
 // 起一个浏览器看自家页面」，比那条的「按调用方给的地址起进程」小，但不因此免检：
 // 地址是自家常量，可起进程这件事本身仍然只该由本机的自己人决定。
+//
+// mode=window 那一份多带一个 foreground：说那句话的人（第二个实例）与做这件事的人（本进程）
+// 不是同一个，而「窗口显示出来了」与「用户看见它了」是两件事 —— 前台锁会让后者失败，
+// 而 Wails 自己不看那一句的返回值（见 desktop.RevealResult）。少了这一格，对面就只能永远
+// 说「已带回前台」，而屏幕上什么都没变。
 func (h *DesktopOpenHandler) revealRoute(c *services.Ctx) error {
 	// 一条都不读请求体：这条口的语义是「带回**你自己的**主界面」，不是「打开我给的地址」。
 	// 读它就等于给 open-url 开了一个绕过白名单的别名。
 	if !localCallOnly(c) {
 		return nil
 	}
-	if h.api.reveal() {
-		c.Ok(revealMode("window"))
+	if r := h.api.reveal(); r.Shown {
+		c.Ok(revealWindow(r.Foreground))
 		return nil
 	}
 	if !h.desktopOn || h.home == "" {
@@ -189,6 +198,16 @@ func (h *DesktopOpenHandler) revealRoute(c *services.Ctx) error {
 func revealMode(mode string) jsonx.Object {
 	o := jsonx.NewObject()
 	o.Put("mode", mode)
+	return o
+}
+
+// revealWindow 是 mode=window 那一份回执：mode 之外必须带 foreground。
+//
+// 只有 window 这一档带它：browser / none 两档里本进程压根没有窗口，「抢到前台」这件事
+// 无从谈起，而调用方也只在 mode=window 时才读这一格（见 internal/app/wake_cli.go）。
+func revealWindow(foreground bool) jsonx.Object {
+	o := revealMode("window")
+	o.Put("foreground", foreground)
 	return o
 }
 

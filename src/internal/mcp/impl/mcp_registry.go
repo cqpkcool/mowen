@@ -39,6 +39,9 @@ type McpRegistry struct {
 	mu      sync.Mutex
 	states  map[string]*ServerState
 	started bool
+	// gen 连接代次：每次 Stop 自增。建连中的协程写回状态前先比对自己出发时的代次，
+	// 不一致就直接把那条连接关掉 —— 见 Start 里的迟到者分支。
+	gen uint64
 }
 
 // Of 构造注册表。对应 Java McpRegistry.of。
@@ -87,6 +90,7 @@ func (r *McpRegistry) Start() {
 	}
 	connectTimeout := r.connectTimeoutMs
 	callTimeout := r.callTimeoutMs
+	gen := r.gen
 	// 先占位，标记已启动，避免并发二次 Start
 	for _, def := range defs {
 		r.states[def.ID()] = &ServerState{def: def}
@@ -96,8 +100,8 @@ func (r *McpRegistry) Start() {
 
 	// 各 server 独立建连 + 拉取工具，失败仅记入各自状态；并行执行以缩短启动窗口
 	// （每台 Connect/ListTools 受各自 connectTimeout/callTimeout 约束，互不阻塞）。
-	// 注意：本函数仍「阻塞到全部完成」才返回（调用方视角与串行一致），
-	// 只是把串行累加的数倍 connectTimeout 压缩为最慢单台的耗时。
+	// 注意：本函数仍「阻塞到全部完成」才返回 —— 代价是「最慢的那一台」（默认握手 30s×2 请求）。
+	// 因此进程启动**不**在本函数上等待：见 app.Build 里的后台协程，只有 /api/mcp/reload 同步等。
 	var wg sync.WaitGroup
 	for _, def := range defs {
 		def := def
@@ -122,6 +126,13 @@ func (r *McpRegistry) Start() {
 				st.toolsView = r.buildTools(st)
 			}
 			r.mu.Lock()
+			if r.gen != gen {
+				// 迟到者：这一代已经被 Stop 掉了（关机或 reload）。写回状态表等于往一个
+				// 再也没人关的 map 里塞一条活连接 —— 子进程就这么漏在进程外。
+				r.mu.Unlock()
+				client.Close()
+				return
+			}
 			r.states[def.ID()] = st
 			r.mu.Unlock()
 		}()
@@ -130,16 +141,29 @@ func (r *McpRegistry) Start() {
 }
 
 // Stop 关闭全部连接并清空状态。对应 Java McpRegistry.stop。
+//
+// 【可用性】Close 必须在锁外：stdio 传输的 Close 会等子进程真的退出
+// （Kill 之后再 `<-readerDone`，见 stdio_transport.go 的 Close），举着 r.mu 等就是让
+// AllTools / Status / ConnectedCount 在这几秒里全部排队 —— 面板上看到的是整个 MCP 冻住。
+// 锁内只做「摘状态表 + 代次自增」，之后落地的连接由 Start 的迟到者分支自己关掉。
 func (r *McpRegistry) Stop() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	targets := make([]spi.McpClient, 0, len(r.states))
 	for _, st := range r.states {
 		if st.client != nil {
-			st.client.Close()
+			targets = append(targets, st.client)
 		}
 	}
 	r.states = map[string]*ServerState{}
 	r.started = false
+	r.gen++
+	r.mu.Unlock()
+
+	// 仍在返回前关完：调用方（cleanup / reload）拿到的语义是「这一代的连接都断了」，
+	// 只是等待期间不再霸占注册表的锁。
+	for _, c := range targets {
+		c.Close()
+	}
 }
 
 // Reload 重建并重启。对应 Java McpRegistry.reload。

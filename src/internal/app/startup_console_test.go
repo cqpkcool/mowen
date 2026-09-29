@@ -44,12 +44,17 @@ func (r *pauseRecorder) env() consolePauseEnv {
 // 四条里最容易被当成冗余的是 stdinIsConsole —— 它挡住的是整族脚本与 e2e：它们用新控制台
 // 拉起进程、把 stdout 收进日志文件，形状与双击几乎一样（控制台确实只归我们），区别只在
 // 没有人能按键。少了那一条，探针里「启动失败」那一格就从 77ms 变成永久等待。
+//
+// 第一条真值从 #82 起读的是 wantsFace（这一趟是不是来要界面，判据在 desktop_flags.go 的
+// faceWanted）而不是 windowOn。这张表**判不出**上游递错——它只吃四个 bool ——所以那条
+// 接线交给 TestFaceWantedIsReadFromOnePlace 与真机那一跑（drive82.py）；这一格留着的作用是
+// 「四条缺一就不留」这条形状本身不许松。
 func TestShouldHoldConsoleNeedsAllFour(t *testing.T) {
 	if !shouldHoldConsole(true, true, true, true) {
 		t.Error("四条都成立时不留窗口：双击失败的人什么也看不见")
 	}
 	for _, c := range [][4]bool{
-		{false, true, true, true}, // 无头服务 / 登录项：本来就不该往桌面上放东西
+		{false, true, true, true}, // 无头的服务与登录项：本来就不该往桌面上放东西
 		{true, false, true, true}, // 命令行上带了参数：那是自己敲命令的人
 		{true, true, false, true}, // 继承的是用户自己的终端：不许卡住别人的 shell
 		{true, true, true, false}, // stdin 被重定向：没人能按键，等了也是白等
@@ -87,7 +92,7 @@ func TestHoldFailedConsoleStaysSilentWhenGated(t *testing.T) {
 			rec := &pauseRecorder{ours: oc[0], console: oc[1]}
 			holdFailedConsole(rec.env(), c[0], c[1])
 			if rec.waits != 0 || len(rec.lines) != 0 {
-				t.Errorf("windowOn=%v bare=%v consoleOurs=%v stdin=%v 却开口 %d 句、等待 %d 次",
+				t.Errorf("wantsFace=%v bare=%v consoleOurs=%v stdin=%v 却开口 %d 句、等待 %d 次",
 					c[0], c[1], oc[0], oc[1], len(rec.lines), rec.waits)
 			}
 		}
@@ -146,7 +151,7 @@ func TestFailStartupPinsHoldOnEveryStartupFailure(t *testing.T) {
 	// 都是方法，打印出来是 `func (s *serverApp) runServe(`。判据找不到函数必须当场红，
 	// 不许在空集上恒真。
 	body := collapseWS(methodBody(t, implCode, "runServe"))
-	if n := strings.Count(body, "s.failStartup(err,windowOn,bare)"); n != 3 {
+	if n := strings.Count(body, "s.failStartup(err,wantsFace,bare)"); n != 3 {
 		t.Errorf("runServe 里 failStartup 被调用 %d 次（应为 3：抢锁、装配、监听）", n)
 	}
 	// 反向的那半边要按函数体判，不能按整份文件判：Run 里那两处开关解析失败仍然自己打日志
@@ -160,7 +165,7 @@ func TestFailStartupPinsHoldOnEveryStartupFailure(t *testing.T) {
 	self := collapseWS(codeOf(t, "startup_console.go"))
 	failBody := collapseWS(methodBody(t, codeOf(t, "startup_console.go"), "failStartup"))
 	ask := strings.Index(failBody, `common.LogOf("Server").Errorf("启动失败:%v",err)`)
-	do := strings.Index(failBody, "holdFailedConsole(defaultConsolePauseEnv(),windowOn,bare)")
+	do := strings.Index(failBody, "holdFailedConsole(defaultConsolePauseEnv(),wantsFace,bare)")
 	if ask < 0 || do < 0 {
 		t.Fatalf("failStartup 本体形状变了：说原因=%d 留窗口=%d", ask, do)
 	}
@@ -262,7 +267,7 @@ func TestWaitForEnterReportsFailedReadButNotASignal(t *testing.T) {
 	// 两条 case 各钉「整条语句」（含它冒号后的那一句）：只数片段的话，「两条分支互换返回」
 	// 这种坏法仍然保留 `case err := <-seen:` 与 `return err` 两个片段各自在场，照样绿。
 	if !strings.Contains(collapsed, "caseerr:=<-seen:returnerr") {
-		t.Error(`读那一条 case 不再带着读的结果返回（要见到 `+"`case err := <-seen:`"+`紧跟`+"`return err`"+`）：15 秒兜底从此永远不会触发`)
+		t.Error(`读那一条 case 不再带着读的结果返回（要见到 ` + "`case err := <-seen:`" + `紧跟` + "`return err`" + `）：15 秒兜底从此永远不会触发`)
 	}
 	if !strings.Contains(collapsed, "case<-stop:returnnil") {
 		t.Error("信号那一路不再算「已经看见了」：Ctrl+C 关掉窗口的人会再被按住 15 秒")

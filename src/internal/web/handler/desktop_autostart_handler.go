@@ -53,7 +53,8 @@ func defaultAutostartView() autostartView {
 
 // NewDesktopAutostartHandler 装配桌面自启路由。port 是**这个进程此刻真的在监听**的端口
 // （由 app.Build 传入的 portOf 结果），不是 config.Port() —— 钉错的端口等于登记一个没人听的口。
-// shellFlags 同理是现值：这个进程正开着哪几张桌面脸（`--tray` / `--window`），由调用方规范化后传入，
+// shellFlags 同理是现值算出来的**偏离清单**：这一进程与开机那条命令行的不同之处（`--tray` /
+// `--no-tray` / `--window` / `--no-window`），由调用方规范化后传入，
 // 本函数只把它原样搬进登记项 —— 判据若在这里再解析一遍，两个入口迟早分叉。
 func NewDesktopAutostartHandler(config cfg.ConfigService, port int, shellFlags ...string) *DesktopAutostartHandler {
 	return &DesktopAutostartHandler{config: config, port: port, shellFlags: shellFlags, api: defaultAutostartView()}
