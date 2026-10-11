@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 )
 
@@ -66,50 +65,35 @@ func (e *SummarizeExecutor) Execute(ctx *NodeContext) (string, string, error) {
 		return last, "passed", nil
 	}
 
-	prompt := summarizePrompt(last, ctx.Dialog.digest(), cfg)
-	evalID := "sum-" + ctx.Run.ID + "-" + ctx.Node.ID
-	evalReq := &agentsvc.AgentRequest{
-		Worker:  ctx.Host,
-		Session: ctx.Req.Session,
-		Model:   ctx.Req.Model,
-		Mode:    ctx.Req.Mode,
-		Stream:  false,
-	}
-	ls, err := ctx.NewEvalSession(evalReq, agentsvc.NOOP, evalID)
+	// 本节点那条评估会话：压缩与摘要两次调用都跑在它上面，口径只交给它（摘要节点从不碰主会话）。
+	tr := newNodeCompactionTrace(ctx)
+	defer tr.record(ctx)
+	ls, err := newNodeEvalSession(ctx, "sum-"+ctx.Run.ID+"-"+ctx.Node.ID)
 	if err != nil {
 		ctx.MarkError(err.Error())
 		return "", "error", nil
 	}
 	defer ls.Close()
-	if nc, ok := ls.(nodeConfigurable); ok {
-		nc.ApplyNodeOverride(NodeModelOverride(ctx.Node, ctx.Req.Model))
-	}
-	if ctx.Calls != nil {
-		*ctx.Calls++
-	}
-	resp, err := ls.ModelStep(prompt)
-	logModelReturn("summarize", ctx.Node, ctx.Run, resp, err)
-	if exp, ok := ls.(lastRequestExposer); ok {
-		req := exp.LastRequest()
-		logModelSubmit("summarize", ctx.Node, ctx.Run, prompt, req)
-		if req != nil && ctx.NodeRun != nil {
-			ctx.NodeRun.RequestJSON = req.ToJSON().JSON()
-		}
-	}
+	tr.attach(ls)
+
+	// 先压再生成摘要：摘要器读的也是这份文本，它超预算时同样会撑爆那一次调用的窗口。
+	text := tr.flow(ctx, "summarize-compact", last)
+	prompt := summarizePrompt(text, ctx.Dialog.digest(), cfg)
+	// true = 这一次是本节点真正提交给模型的那一次，占 node_run.request_json。
+	out, fromModel, err := promptOnce(ctx, ls, "summarize", prompt, clip(text, cfg.MaxChars), true)
 	if err != nil {
 		ctx.MarkError(err.Error())
 		return "", "error", nil
 	}
-	if resp == nil || strings.TrimSpace(resp.Content) == "" {
+	if !fromModel {
 		// 摘要失败不该把整轮判死：回退成「硬截断的原文」，下游至少拿到部分信息。
-		fallback := clip(last, cfg.MaxChars)
+		fallback := out
 		ctx.Inject(fallback)
 		ctx.SetLastOutput(fallback)
 		ctx.MarkDone(fallback)
 		return fallback, "passed", nil
 	}
 
-	out := strings.TrimSpace(resp.Content)
 	if cfg.Mode == summarizeRollingMode {
 		// 滚动模式：新摘要留在 run 级状态里，下一轮回环时它就是「既有摘要」。
 		if d := ctx.Dialog; d != nil {
@@ -123,7 +107,7 @@ func (e *SummarizeExecutor) Execute(ctx *NodeContext) (string, string, error) {
 		ctx.NodeRun.Output = out
 		b, _ := json.Marshal(map[string]any{
 			"mode": cfg.Mode, "fromChars": len([]rune(last)), "toChars": len([]rune(out)),
-			"raw": clip(resp.Content, 4000),
+			"raw": clip(out, 4000),
 		})
 		ctx.NodeRun.ResponseJSON = string(b)
 	}

@@ -25,11 +25,28 @@ func modelSpeaker(n *loopdao.LoopNode) string {
 // ModelExecutor 模型节点：单步调 LLM。
 // 仅生成回复并捕获 tool_calls，不执行工具——工具执行交给 ToolsExecutor。
 // 每个 model 节点调用会自增 ctx.Calls，供引擎上限检查。
+//
+// 本节点带「上下文压缩」入口（2026-09-24 用户裁定，此前是独立的 compact 节点）：
+// workConfig 里的 compressMode 与七个同名参数决定「紧接本节点的这一次模型调用」怎么压，
+// 见 compress_config.go。它与其余六类调 LLM 的节点共用同一套入口与同一份判据。
 type ModelExecutor struct{}
 
 func (e *ModelExecutor) Type() string { return loopdao.LoopNodeModel }
 
 func (e *ModelExecutor) Execute(ctx *NodeContext) (string, string, error) {
+	// 本节点的压缩入口（画布上点节点图标开的那一格）：先交口径，再压「本轮要交给模型的那份上游投递」。
+	//
+	// 顺序不能反：口径要先交给会话（三条腿——修剪 / 压历史 / 提交前压缩——都按它判水位），
+	// 投递那份要在下面 TakeInject 之前压完，否则模型读到的仍是原文。
+	tr := newNodeCompactionTrace(ctx)
+	// record 必须最先登记：defer 是 LIFO，它要在 takeHistory 之后跑，才拿得到「本轮压过历史」那份读数。
+	defer tr.record(ctx)
+	tr.attach(ctx.LS)
+	// 摘要器真实烧掉的 LLM 调用必须计入 run 级 calls（否则节点自称没调模型，实际每轮在花钱）。
+	// 压历史发生在 ModelStep 内部（那里才是「本轮用户文本已进上下文」的安全边界），报告由会话递给这里。
+	defer tr.takeHistory(ctx, ctx.LS)
+	tr.injectAtOnce(ctx)
+
 	// 首节点注入任务；聊天主链路若已由调度器落库用户消息则传空串，避免重复落库。
 	userText := ""
 	if !*ctx.TaskInjected {

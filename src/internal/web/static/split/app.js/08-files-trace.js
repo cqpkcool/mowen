@@ -1,9 +1,123 @@
   function openFile(path) {
     if (!S.worker) return;
     if (isImageFile(path)) { FileModal.openImage(path); return; }
+    if (isOfficeFile(path)) { openDocument(path); return; }
     api('GET', API + '/' + S.worker.id + '/files/read?path=' + encodeURIComponent(path)).then(function (d) {
       FileModal.open(d.path, d.content || '', d.path, true);
     }).catch(fail);
+  }
+
+  // 文档预览：Office / RTF 等经服务端 LibreOffice→PDF，前端 PDF.js 渲染（见 renderPdf / ensurePdfJs）。
+  var OFFICE_EXT_RE = /\.(docx?|xlsx?|pptx?|odt|ods|odp|rtf)$/i;
+  function isOfficeFile(name) { return OFFICE_EXT_RE.test(name || ''); }
+
+  /** 文档预览入口：把 worker 工作区里的 Office/RTF 文件经后端转 PDF 后交给 PDF.js 渲染。 */
+  function openDocument(path) {
+    if (!S.worker) return;
+    var name = String(path || '').split('/').pop();
+    document.getElementById('fmName').textContent = name;
+    FileModal.state = { name: name, path: path, editable: false, binary: true, doc: true };
+    var preview = document.getElementById('fmBodyPreview');
+    preview.innerHTML = '';
+    var loading = document.createElement('div');
+    loading.className = 'fm-pdf-loading';
+    loading.textContent = '正在转换并加载文档…';
+    preview.appendChild(loading);
+    preview.classList.remove('empty');
+    fetch(API + '/' + S.worker.id + '/files/pdf?path=' + encodeURIComponent(path))
+      .then(function (resp) {
+        var ct = resp.headers.get('Content-Type') || '';
+        if (resp.status === 200 && ct.indexOf('application/pdf') >= 0) {
+          return resp.arrayBuffer().then(function (buf) { renderPdf(buf); });
+        }
+        return resp.json().catch(function () { return {}; }).then(function (j) {
+          throw new Error((j && j.message) || ('文档加载失败（HTTP ' + resp.status + '）'));
+        });
+      })
+      .catch(function (e) {
+        preview.innerHTML = '<div class="fm-pdf-err"></div>';
+        preview.querySelector('.fm-pdf-err').textContent = (e && e.message) || String(e);
+        preview.classList.add('empty');
+      });
+    var ta = document.getElementById('fmTextarea');
+    ta.value = '（文档文件，不支持文本查看与编辑）';
+    ta.readOnly = true;
+    FileModal.updateLineNumbers();
+    document.getElementById('fmSave').style.display = 'none';
+    FileModal.switchTab('preview');
+    document.getElementById('fileModal').classList.add('active');
+  }
+
+  /** 懒加载 vendor/pdfjs（UMD → window.pdfjsLib），并设置 worker 路径。 */
+  function ensurePdfJs() {
+    return new Promise(function (resolve, reject) {
+      if (window.pdfjsLib) { resolve(window.pdfjsLib); return; }
+      var s = document.createElement('script');
+      s.src = 'vendor/pdfjs/pdf.min.js?v=20261009v4';
+      s.onload = function () {
+        if (!window.pdfjsLib) { reject(new Error('pdf.min.js 已加载但不含 pdfjsLib')); return; }
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdfjs/pdf.worker.min.js?v=20261009v4';
+        resolve(window.pdfjsLib);
+      };
+      s.onerror = function () { reject(new Error('pdf.min.js 加载失败')); };
+      document.head.appendChild(s);
+    });
+  }
+
+  /** 把 PDF 字节渲染成可翻页 / 缩放的 canvas 页（放进 #fmBodyPreview）。 */
+  function renderPdf(bytes) {
+    ensurePdfJs().then(function (pdfjsLib) {
+      var preview = document.getElementById('fmBodyPreview');
+      preview.innerHTML = '';
+      preview.classList.remove('empty');
+      var wrap = document.createElement('div'); wrap.className = 'fm-pdf';
+      var bar = document.createElement('div'); bar.className = 'fm-pdf-bar';
+      var prev = document.createElement('button'); prev.className = 'btn tiny'; prev.textContent = '上一页';
+      var next = document.createElement('button'); next.className = 'btn tiny'; next.textContent = '下一页';
+      var zoomOut = document.createElement('button'); zoomOut.className = 'btn tiny'; zoomOut.textContent = '缩小';
+      var zoomIn = document.createElement('button'); zoomIn.className = 'btn tiny'; zoomIn.textContent = '放大';
+      var label = document.createElement('span'); label.className = 'fm-pdf-page'; label.textContent = '加载中…';
+      bar.appendChild(prev); bar.appendChild(next); bar.appendChild(zoomOut); bar.appendChild(zoomIn); bar.appendChild(label);
+      var pages = document.createElement('div'); pages.className = 'fm-pdf-pages';
+      wrap.appendChild(bar); wrap.appendChild(pages);
+      preview.appendChild(wrap);
+      pdfjsLib.getDocument({ data: bytes }).promise.then(function (pdf) {
+        var pageNum = 1, scale = 1.2;
+        function renderPage(n) {
+          pdf.getPage(n).then(function (page) {
+            var dpr = window.devicePixelRatio || 1;
+            var viewport = page.getViewport({ scale: scale * dpr });
+            var canvas = document.createElement('canvas');
+            canvas.className = 'fm-pdf-canvas';
+            canvas.width = Math.floor(viewport.width);
+            canvas.height = Math.floor(viewport.height);
+            canvas.style.width = Math.floor(viewport.width / dpr) + 'px';
+            canvas.style.height = Math.floor(viewport.height / dpr) + 'px';
+            pages.innerHTML = '';
+            pages.appendChild(canvas);
+            var ctx = canvas.getContext('2d');
+            page.render({ canvasContext: ctx, viewport: viewport }).promise.catch(function (e) {
+              label.textContent = '第 ' + n + ' 页渲染失败：' + ((e && e.message) || e);
+            });
+            label.textContent = n + ' / ' + pdf.numPages;
+          }).catch(function (e) {
+            label.textContent = '第 ' + n + ' 页加载失败：' + ((e && e.message) || e);
+          });
+        }
+        renderPage(pageNum);
+        prev.onclick = function () { if (pageNum > 1) { pageNum--; renderPage(pageNum); } };
+        next.onclick = function () { if (pageNum < pdf.numPages) { pageNum++; renderPage(pageNum); } };
+        zoomOut.onclick = function () { scale = Math.max(0.5, scale - 0.2); renderPage(pageNum); };
+        zoomIn.onclick = function () { scale = Math.min(3, scale + 0.2); renderPage(pageNum); };
+      }).catch(function (e) {
+        preview.innerHTML = '<div class="fm-pdf-err">PDF 解析失败：' + ((e && e.message) || e) + '</div>';
+        preview.classList.add('empty');
+      });
+    }).catch(function (e) {
+      var preview = document.getElementById('fmBodyPreview');
+      preview.innerHTML = '<div class="fm-pdf-err">PDF.js 加载失败：' + ((e && e.message) || e) + '</div>';
+      preview.classList.add('empty');
+    });
   }
 
   /* ========================= 全屏文件编辑弹窗（FileModal） ========================= */

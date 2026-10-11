@@ -3,6 +3,7 @@ package nodes
 import (
 	"strings"
 
+	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
@@ -154,6 +155,36 @@ func (e *ToolsExecutor) Execute(ctx *NodeContext) (string, string, error) {
 	}
 
 	out := ctx.LastOutputVal()
+	// M2：把「模型这一轮真正看到的工具观察」写回数据通道，覆盖上游那句模型自述。
+	// 工具结果此前只进会话历史（模型下一轮看得到），lastOutput 却从不被本节点更新，
+	// 于是挂在工具下游的 [观察摘要] 只拿到「我先把文件写下来」这类短句，短到够不上压缩阈值，节点空转。
+	// 口径同 repl.go：lastOutput 供 UI / output 规则 / 摘要输入；进模型上下文的那一份在会话历史里，
+	// 这里不 Inject，避免同一条观察被喂两次。
+	if obs := clip(toolObservations(ctx.LS), toolObsMaxChars); obs != "" {
+		out = obs
+	}
+	// 工具观察回读日志：这是模型下一轮真正看到的东西，也是「工具到底报了成功还是失败」的唯一日志出口。
+	// 此前它只进会话历史，日志里只有 [tools←返回] 完成 —— 工具悄悄返回「发送失败: …」时，
+	// 从日志完全看不出，排查只能靠猜。
+	traceLog.Infof("[tools←观察] worker=%s run=%s node=%s(%s) %s",
+		ctx.Run.WorkerID, ctx.Run.ID, ctx.Node.ID, ctx.Node.Type, preview(out, previewText))
+	ctx.SetLastOutput(out)
 	ctx.MarkDone(out)
 	return out, "passed", nil
+}
+
+// toolObsMaxChars 工具观察写回 lastOutput 的总长上界（rune）。
+// 单条观察在 agent 层已按 toolOutputLimit 截断，这里只兜「一轮并行多个工具」的总量：
+// 上界过大会把 node_run 行和下游摘要输入推到数万字符，过小则丢掉多个工具的结果。
+const toolObsMaxChars = 8000
+
+// toolObservations 读取最近一次 ToolStep 回喂给模型的工具观察原文。
+// 走 agentsvc.ToolObservationReader 能力探测（接口声明在 agent/services，生产实现侧有编译期断言）：
+// 探测不到（测试桩）时返回空串，调用方回落到旧口径（透传上游输出），零破坏。
+func toolObservations(ls agentsvc.LoopSession) string {
+	r, ok := ls.(agentsvc.ToolObservationReader)
+	if !ok {
+		return ""
+	}
+	return r.LastToolObservations()
 }

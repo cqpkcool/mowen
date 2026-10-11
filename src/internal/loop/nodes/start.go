@@ -14,7 +14,7 @@ type toolListingSession interface {
 // StartExecutor 开始节点：循环入口。
 //
 // 职责（调试可观测性）：把「会话创建/复用、任务注入、配置加载、上下文初始化」四类准备工作
-// 写入本节点 node run 的 request_json / output，供逐轮明细面板的「开始节点」可视化。
+// 写入本节点 node run 的 request_json / output，供节点执行明细面板的「开始节点」可视化。
 //
 // 注意：开始节点只做展示，不实际落库任务文本、不拼装模型请求——
 // 真正的任务注入与上下文组装由首个 model 节点统一完成（避免重复落库 / 重复注入）。
@@ -65,6 +65,10 @@ func (e *StartExecutor) Execute(ctx *NodeContext) (string, string, error) {
 	taskObj.Put("injected", injected)
 	taskObj.Put("userPersisted", ctx.UserPersisted)
 	taskObj.Put("text", taskText)
+	// text 与 task 分家：text 只装「本节点真正追加进上下文的那份」（未注入时才等于原文），
+	// task 恒为本轮任务原文。少了后者，已注入的会话在面板「任务注入」那一节里就只剩一行状态、
+	// 任务本身一个字都看不到——而那一节的名字承诺了它有任务。
+	taskObj.Put("task", ctx.Task)
 
 	// 上下文初始化：system + 首条 user（任务文本）；历史为空时即初始消息列表。
 	ctxInit := jsonx.NewObject()

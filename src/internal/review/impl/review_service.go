@@ -34,8 +34,6 @@ import (
 
 var log = common.LogOf("ReviewService")
 
-const defaultMaxRevisions = 3
-
 // ReviewServiceImpl 评审编排实现（无工作室容器：评审直接按 worker_id 归属）。
 type ReviewServiceImpl struct {
 	dispatcher ReviewDispatcher
@@ -232,7 +230,7 @@ func (s *ReviewServiceImpl) ReviewAfterTask(workerID, sessionID, taskID string) 
 	case reviewsvc.CycleApproved:
 		return &chat.ReviewOutcome{Decision: "approved"}
 	case reviewsvc.CycleExhausted:
-		return &chat.ReviewOutcome{Decision: "exhausted", ReviewerName: strings.Join(names, "、")}
+		return &chat.ReviewOutcome{Decision: reviewsvc.CycleExhausted, ReviewerName: strings.Join(names, "、")}
 	case reviewsvc.CycleError:
 		return &chat.ReviewOutcome{Decision: "error"}
 	default:

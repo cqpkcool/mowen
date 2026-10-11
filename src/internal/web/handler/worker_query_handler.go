@@ -3,12 +3,9 @@ package handler
 import (
 	"github.com/mowen/mowen-go/src/internal/buildmessage"
 	"github.com/mowen/mowen-go/src/internal/common"
-	"github.com/mowen/mowen-go/src/internal/compression"
-	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/web/services"
-	"unicode/utf8"
 )
 
 // WorkerQueryHandler worker 数据查询路由（非聊天）：消息、历史、清空、调用追踪、待办、上下文用量。
@@ -24,7 +21,6 @@ func NewWorkerQueryHandler(owner *WorkerHandler) *WorkerQueryHandler {
 func (h *WorkerQueryHandler) register(r *services.Router) {
 	for _, p := range PREFIXES {
 		r.Get(p+"/:id/messages", h.messages)
-		r.Get(p+"/:id/pending-tasks", h.pending)
 		r.Delete(p+"/:id/pending-tasks/:taskId", h.deletePending)
 		r.Get(p+"/:id/running-tasks", h.running)
 		r.Get(p+"/:id/session-tasks", h.sessionTasks)
@@ -33,9 +29,16 @@ func (h *WorkerQueryHandler) register(r *services.Router) {
 		r.Get(p+"/:id/chat-history", h.history)
 		r.Post(p+"/:id/clear-context", h.clear)
 		r.Get(p+"/:id/round-traces", h.roundTraces)
-		r.Get(p+"/:id/todo-list", h.todos)
 		r.Get(p+"/:id/context-usage", h.contextUsage)
-		r.Post(p+"/:id/compress-context", h.compressContext)
+		r.Post(p+"/:id/compact-now", h.compactNow)
+		r.Get(p+"/:id/context-compactions", h.contextCompactions)
+		r.Get(p+"/:id/context-folded", h.contextFolded)
+		r.Post(p+"/:id/context-restore", h.contextRestore)
+		r.Get(p+"/:id/context-messages", h.contextMessages)
+		r.Post(p+"/:id/context-message-update", h.contextMessageUpdate)
+		r.Post(p+"/:id/context-message-add", h.contextMessageAdd)
+		r.Post(p+"/:id/context-message-remove", h.contextMessageRemove)
+		r.Post(p+"/:id/context-message-delete", h.contextMessageDelete)
 	}
 }
 
@@ -48,16 +51,6 @@ func (h *WorkerQueryHandler) messages(c *services.Ctx) error {
 	arr := jsonx.NewArray()
 	for _, m := range list {
 		arr.Add(m.ToJSON())
-	}
-	c.Ok(arr)
-	return nil
-}
-
-func (h *WorkerQueryHandler) pending(c *services.Ctx) error {
-	w := h.owner.mustWorker(c)
-	arr := jsonx.NewArray()
-	for _, p := range h.owner.dispatcher.PendingItems(w.ID) {
-		arr.Add(p.ToJSON())
 	}
 	c.Ok(arr)
 	return nil
@@ -124,14 +117,23 @@ func (h *WorkerQueryHandler) clear(c *services.Ctx) error {
 	h.owner.memory.Clear(sid)
 	// 级联清理：清空会话时一并删除关联的 agentloop 运行记录。
 	// 任务产生的 run 按 task_id 逐个删除；手动运行产生的 run（task_id 为空）按 node_runs.session_id 删除。
+	// derr 必须分叉处理而不是 `derr == nil && n > 0`：那种写法把「删失败」和「本来就没得删」画等号，
+	// 于是会话已清空而 run 残留时，库里留下一批指向不存在任务的运行记录，且无人知道是哪一次清的场。
 	taskList := h.owner.tasks.ListBySession(w.ID, sid)
 	if h.owner.loopEngine != nil {
 		for _, t := range taskList {
-			if n, derr := h.owner.loopEngine.DeleteRunsByTaskID(t.ID); derr == nil && n > 0 {
+			n, derr := h.owner.loopEngine.DeleteRunsByTaskID(t.ID)
+			if derr != nil {
+				log.Error("级联删除 agentloop 运行记录失败 task=" + t.ID + ": " + derr.Error())
+				continue
+			}
+			if n > 0 {
 				log.Info("级联删除 agentloop 运行记录 task=" + t.ID + " runs=" + itoa(n))
 			}
 		}
-		if n, derr := h.owner.loopEngine.DeleteRunsBySessionID(sid); derr == nil && n > 0 {
+		if n, derr := h.owner.loopEngine.DeleteRunsBySessionID(sid); derr != nil {
+			log.Error("级联删除 agentloop 运行记录(按会话)失败 sid=" + sid + ": " + derr.Error())
+		} else if n > 0 {
 			log.Info("级联删除 agentloop 运行记录(按会话) sid=" + sid + " runs=" + itoa(n))
 		}
 	}
@@ -139,7 +141,10 @@ func (h *WorkerQueryHandler) clear(c *services.Ctx) error {
 	// 联动清理该会话关联的审批历史（reviewer_runs / reviewer_decisions），
 	// 避免会话已清空后时间线仍残留本轮评审记录。
 	if h.owner.reviewerRuns != nil {
-		runs, _ := h.owner.reviewerRuns.ListByWorker(w.ID)
+		runs, rerr := h.owner.reviewerRuns.ListByWorker(w.ID)
+		if rerr != nil {
+			log.Error("清空会话时读取评审运行列表失败 worker=" + w.ID + " sid=" + sid + ": " + rerr.Error())
+		}
 		var runIDs []string
 		for _, r := range runs {
 			if r.SessionID == sid {
@@ -147,196 +152,177 @@ func (h *WorkerQueryHandler) clear(c *services.Ctx) error {
 			}
 		}
 		if len(runIDs) > 0 && h.owner.reviewerDecisions != nil {
-			_ = h.owner.reviewerDecisions.DeleteByRunIDs(runIDs)
+			if derr := h.owner.reviewerDecisions.DeleteByRunIDs(runIDs); derr != nil {
+				log.Error("删除评审决策明细失败 sid=" + sid + " runs=" + itoa(len(runIDs)) + ": " + derr.Error())
+			}
 		}
-		_ = h.owner.reviewerRuns.ClearBySession(w.ID, sid)
+		if derr := h.owner.reviewerRuns.ClearBySession(w.ID, sid); derr != nil {
+			log.Error("清空评审运行记录失败 worker=" + w.ID + " sid=" + sid + ": " + derr.Error())
+		}
 	}
 	log.Info("清空会话 " + sid)
 	c.OkEmpty()
 	return nil
 }
 
-func (h *WorkerQueryHandler) todos(c *services.Ctx) error {
-	w := h.owner.mustWorker(c)
-	sid := c.QOr("sessionId", c.Q("session_id"))
-	if isBlank(sid) {
-		sid = h.owner.defaultSessionId(w)
-	}
-	list, err := h.owner.conversations.ListTodos(sid)
-	if err != nil {
-		rethrow(err, "列出待办失败")
-	}
-	arr := jsonx.NewArray()
-	for _, t := range list {
-		arr.Add(t.ToJSON())
-	}
-	c.Ok(arr)
-	return nil
-}
+// dock「AI自主规划列表」面板与它的 GET /:id/todo-list 端点已删除（2026-09-24）：
+// 同一份清单在步骤芯片与进度条步骤段上已有显示面，且两者都从消息里的 tool_calls 现推，
+// 不需要第二次读库。todo_write 工具保留（清单回喂给模型），但它此前落的那张 todos 表
+// 从来没有读者，已于 v12 删除。
 
 // ------------------------------------------------------------ 上下文用量
 
+// contextUsage 「上下文用量」面板的唯一数据源：messages_compactions 里这个会话的那一行（方案 §4）。
+//
+// 这里**不再现算任何一个数**。过去这个端点自己扫 messages 表数字符、把工具段写成
+// 「对话消息 × 30%」、把连接器段硬编码成 0、再用 charToToken=2.5 把字符换算成第三套 token——
+// 于是截图上「内容占用 50.4%」和顶部「59.9%」两个数都算得对，两个都没法拿来决策（§1 V-4）。
+// 现在整份请求在提交前那一刻被量过一次（compaction.CompressForSubmit 落这一行），一次主键查询读全。
+//
+// 没有这一行就是**没有读数**，如实返回 available=false：端点失败或无数据时前端过去会退回
+// 本地兜底估算，面板上看不出那是兜底数，读的人和判据都以为量到了东西。
 func (h *WorkerQueryHandler) contextUsage(c *services.Ctx) error {
 	w := h.owner.mustWorker(c)
 	sid := c.QOr("sessionId", c.Q("session_id"))
 	if isBlank(sid) {
 		sid = h.owner.defaultSessionId(w)
 	}
-	// 使用 RuneCountInString 计算字符数（非字节），中英文统一按「字符」计量
-	sysChars := utf8.RuneCountInString(w.SystemPrompt)
-	list, _ := h.owner.conversations.ListByWorker(w.ID, 500)
-	msgChars := 0
-	// 已存储（全量历史）估算：与压缩器/面板统一口径（buildmessage.EstimateTokens），仅作「已存储」副指标。
-	storedTokens := buildmessage.EstimateTokens(w.SystemPrompt)
-	var lastMsgContent string
-	for _, m := range list {
-		content := m.Content
-		if content == "" {
-			continue
-		}
-		msgChars += utf8.RuneCountInString(content)
-		storedTokens += buildmessage.EstimateTokens(content)
-		lastMsgContent = content // 保留最后一条用于 preview
-		if len(m.ToolCalls) > 0 {
-			tc := utf8.RuneCountInString(m.ToolCalls)
-			msgChars += tc * 2
-			storedTokens += buildmessage.EstimateTokens(m.ToolCalls) * 2
-		}
-	}
-	skillChars := utf8.RuneCountInString(w.UserMemory)
-	storedTokens += buildmessage.EstimateTokens(w.UserMemory)
-	totalChars := maxInt(sysChars+msgChars+skillChars, 1)
-	// 模型上下文窗口（ai.context.maxTokens）：取 worker 生效值（全局默认叠加 workers.config 覆盖），
-	// 使面板分母与 prepareContext / NewLoopSession 实际使用的预算口径一致。
-	effCfg := cfg.NewMergedConfig(h.owner.config, w.ConfigJSON())
-	maxTokens := effCfg.ContextMaxTokens() // 模型上下文窗口（ai.context.maxTokens）
-
-	// R1: 分子优先真实 usage（最近一次采样上报的 promptTokens），无采样记录时回退为全量存储历史估算。
-	sentTokens, sentSource := h.resolveSentTokens(sid, w)
-
-	// R3/R4: 压缩状态来自会话级持久化快照（compression_snapshots 表，跨重启耐久）。
-	// autoCompressed=是否曾生效；compression 携带次数与明细。
-	snap := compression.Get(sid)
-
-	// 真实采样缺失时，若本会话曾压缩，则以「压缩后体量（LastEstimatedChars）」作为实际发送估算，
-	// 避免把全量存储历史（未压缩）误当成实际发送、造成「发了 300K 却未压缩」的假象。
-	// LastEstimatedChars 在 token 模式即为 token 数（与 maxTokens 同单位），可直接比对窗口。
-	if sentSource == "estimate" && snap != nil && snap.Count > 0 && snap.LastEstimatedChars > 0 {
-		sentTokens = snap.LastEstimatedChars
-		sentSource = "compression"
-	}
-
-	toolChars := int(float64(msgChars) * 0.3)
-	msgCharsNet := maxInt(msgChars-toolChars, 0)
-	// 各分类占比统一与「容量上限」比：分母 = maxTokens × charToToken（字符口径，与 totalChars 同单位）。
-	// 这样每项显示的是「占用 maxTokens 容量的百分比」，而非「在已用内容中的占比」。
-	charToToken := 2.5
-	maxChars := int(float64(maxTokens) * charToToken)
-	if maxChars <= 0 {
-		maxChars = totalChars // 兜底：容量上限异常时退回已用字符，避免除零
-	}
-
+	row := h.owner.conversations.GetContextUsage(sid)
 	result := jsonx.NewObject()
-	result.Put("totalTokens", maxTokens)
-	result.Put("usedTokens", storedTokens) // 已存储（全量历史估算）
-	result.Put("maxTokens", maxTokens)
-	result.Put("sentTokens", sentTokens) // 实际发送（真实 usage > 压缩后估算 > 未压缩存储估算）
-	result.Put("sentSource", sentSource) // "usage" | "compression" | "estimate"
-	result.Put("totalChars", totalChars)
-	result.Put("charBudget", effCfg.ContextCharBudget())
-
-	result.Put("autoCompressed", snap.Count > 0)
-	result.Put("compression", compressionToJSON(snap))
-
-	// 构造各分类的文本预览（截断至 300 字符）
-	sysPreview := truncatePreview(w.SystemPrompt, 300)
-	msgPreview := truncatePreview(lastMsgContent, 300)
-	skillPreview := truncatePreview(w.UserMemory, 300)
-
-	cats := jsonx.NewArray()
-	cats.Add(categoryWithPreview("system", "系统提示词", "#4FC3F7", sysChars, maxChars, sysChars, sysPreview,
-		"DB 表 `workers.system_prompt` 列（worker 级配置，新建时继承自 role preset 或全局默认；可在「员工运行参数 → 系统提示词」修改）"))
-	cats.Add(category("tools", "工具及子智能体", "#FFB74D", toolChars, maxChars, toolChars,
-		"估算值：对话消息 × 30%（工具规格随每次 chatStream 动态组装，无独立持久化字段）"))
-	cats.Add(categoryWithPreview("messages", "对话消息", "#BA68C8", msgCharsNet, maxChars, msgCharsNet, msgPreview,
-		"DB 表 `messages.content` 列（每条对话消息落库 content；含 `tool_calls` 的行按 2× 计重）"))
-	cats.Add(category("connectors", "连接器及MCP", "#4DD0E1", 0, maxChars, 0,
-		"估算值：当前未统计（连接器配置在 workers.model_config 子树，每次 chat 按启用状态组装）"))
-	cats.Add(categoryWithPreview("skills", "技能", "#7986CB", skillChars, maxChars, skillChars, skillPreview,
-		"DB 表 `workers.user_memory` 列（worker 级长期记忆 / skills 内容，运行时编辑落库）"))
-	result.Put("categories", cats)
+	// 压缩前后对比那个入口要不要露出来，由这两个数决定（都为零就没有可看的东西）：
+	//   · outOfContext —— 当前有几条已移出上下文（逐条原文与恢复长在 context-folded）；
+	//   · compactionCount —— 这个会话压过几次。只看上一个会漏掉「压过、但全被放回了」那种会话。
+	// 两个都是 COUNT，挂在本接口这一支按秒轮询的读上；逐条原文那一支只在弹窗打开时才读。
+	outOfContext := h.owner.conversations.CountOutOfContext(sid)
+	compactionCount := h.owner.conversations.CountCompactions(sid)
+	if row == nil {
+		result.Put("available", false)
+		result.Put("outOfContext", outOfContext)
+		result.Put("compactionCount", compactionCount)
+		result.Put("detail", "这个会话还没有用量读数：面板上每一格都来自某一次真实提交前量出的整份请求，一次都没提交过就没有数。")
+		result.Put("categories", jsonx.NewArray())
+		c.Ok(result)
+		return nil
+	}
+	// 分段读数与 est_before 出自同一次组装、同一个估算器 ⇒ Σ 分段必须严格相等（方案 §4 自证断言 1）。
+	// 不等就是接线错（某一段被换成了另一份数据），交给面板挂异常标记，而不是在这里悄悄抹平。
+	// 整串只解析一次：下面 `segments` 那一格与这里的累加必须是**同一份**分段，解析两遍等于
+	// 让自证断言拿一份数据和它自己的副本比 —— 谁都发现不了错。
+	segs := jsonx.ParseArray(row.SegmentsJSON)
+	segTok, segChars := map[string]int{}, map[string]int{}
+	sumTok, sumChars := 0, 0
+	for _, o := range segs.Objects() {
+		k := o.Str("key")
+		segTok[k], segChars[k] = o.Int("tokens"), o.Int("chars")
+		sumTok += segTok[k]
+		sumChars += segChars[k]
+	}
+	result.Put("available", true)
+	result.Put("sessionId", row.SessionID)
+	result.Put("outOfContext", outOfContext)
+	result.Put("compactionCount", compactionCount)
+	// 顶部百分比：分子是真 tokenizer 吐回的 sent_tokens，分母是**当时**落库的窗口。
+	// 分母不落库的话，事后换模型或改配置再解释这张历史读数会得出另一个百分比。
+	result.Put("totalTokens", row.WindowTokens)
+	result.Put("maxTokens", row.WindowTokens)
+	result.Put("sentTokens", row.SentTokens)
+	// sentSource 只有两个值：真有过 provider 回传是 "usage"，否则 "none"（不再有第三套估算口径）。
+	result.Put("sentSource", boolString(row.SentTokens > 0, "usage", "none"))
+	result.Put("usedTokens", row.EstBefore) // 整份请求口径的估算（含 tools 与系统块）
+	result.Put("estAfter", row.EstAfter)
+	result.Put("threshold", row.Threshold)
+	result.Put("compressCount", row.CompressCount)
+	result.Put("lastStage", row.LastStage)
+	result.Put("truncated", row.Truncated)
+	result.Put("beforeJson", row.BeforeJSON)
+	result.Put("afterJson", row.AfterJSON)
+	result.Put("updatedAt", row.UpdatedAt)
+	result.Put("segmentsOk", row.WindowTokens > 0 && sumTok == row.EstBefore)
+	result.Put("segments", segs)
+	result.Put("totalChars", sumChars)
+	comp := jsonx.NewObject()
+	comp.Put("count", row.CompressCount)
+	comp.Put("lastStage", row.LastStage)
+	comp.Put("estBefore", row.EstBefore)
+	comp.Put("estAfter", row.EstAfter)
+	comp.Put("threshold", row.Threshold)
+	comp.Put("truncated", row.Truncated)
+	comp.Put("updatedAt", row.UpdatedAt)
+	result.Put("compression", comp)
+	result.Put("categories", h.usageCategories(w, row.WindowTokens, segTok, segChars))
 	c.Ok(result)
 	return nil
 }
 
-// resolveSentTokens 计算「实际发送量」：优先取该会话最近一次逐轮追踪上报的 promptTokens（真实 usage，
-// 与 provider 计费一致），无逐轮记录时回退为「系统提示 + 会话历史」的统一口径估算（下一次请求大小）。
-// 返回 (tokens, source)，source ∈ {"usage","estimate"}，供前端标注数据来源。
-func (h *WorkerQueryHandler) resolveSentTokens(sid string, w *daosvc.Worker) (int, string) {
-	if raw := h.owner.conversations.LatestRoundTokens(sid); raw != "" {
-		if o := jsonx.ParseObject(raw); o != nil {
-			if n := o.Int("prompt"); n > 0 {
-				return n, "usage"
-			}
+// usageCategories 面板那六格。五格有真读数（提交前那一刻逐段量出来的），一格刻意留 null：
+//   - 「连接器及 MCP」——MCP 工具声明本来就在请求的 tools 数组里，已并入工具段，再单列一次就是重复计数。
+//
+// null 而不是 0：0 是「量出来就是 0」，null 才是「这一格没有读数」。过去这两格一个硬编码 0、
+// 一个按 msgChars×30% 编出来，五格里两格是假的，而面板上看不出哪两格是。
+//
+// 「技能」那一格原本是 2026-09 之前留下的错位：它显示的文本是 `workers.user_memory`（界面上叫
+// 「用户记忆」，与技能无关），却同时写着「这一列不随请求发出、清空它不会改变水位」。
+// 用户记忆现在每次调用都作为独立 system 块前置注入，那句话成了假的——所以这一格改名并接上真读数。
+// 读数取自分段行（本次提交**实际发出的那一份**），不是 `w.UserMemory` 字段本身：
+// 该字段留空时注入的是全局默认记忆（ai.worker.defaults.userMemory），按字段量会显示 0，
+// 而模型实际收到的那份是全局默认——「面板说没花钱、请求里全是钱」正是这格存在的反例。
+func (h *WorkerQueryHandler) usageCategories(w *daosvc.Worker, window int,
+	segTok, segChars map[string]int) jsonx.Array {
+	// textPreview 只服务「分类详情」弹窗（它要给人看一眼原文长什么样），
+	// 不参与任何读数。整份请求的原文在同一次的 before_json / after_json 里。
+	// 这条端点是被前端按 1.5 秒节流轮询的，所以预览只读 content 那一列：
+	// 旧写法 ListByWorker(w.ID, 500) 把 500 条整行（含五坨 JSON）读出来，只为留最后一条非空正文。
+	sysPreview := truncatePreview(w.SystemPrompt, 300)
+	skillPreview := truncatePreview(w.UserMemory, 300)
+	msgPreview := truncatePreview(h.owner.conversations.LastContentByWorker(w.ID), 300)
+	cat := func(key, label, color, source string, hasReading bool, tokens, chars int, preview string) jsonx.Object {
+		o := jsonx.NewObject()
+		o.Put("name", key)
+		o.Put("label", label)
+		o.Put("color", color)
+		if hasReading && window > 0 {
+			o.Put("tokens", tokens)
+			o.Put("chars", chars)
+			o.Put("pct", float64(tokens)*100.0/float64(window)) // 与顶部同一分母
+		} else {
+			o.Put("tokens", nil)
+			o.Put("chars", nil)
+			o.Put("pct", nil)
 		}
-	}
-	est := buildmessage.EstimateTokens(w.SystemPrompt)
-	if msgs, err := h.owner.conversations.ListHistory(sid, 0, 0); err == nil {
-		for _, m := range msgs {
-			est += buildmessage.EstimateTokens(m.Content)
-			if len(m.ToolCalls) > 0 {
-				est += buildmessage.EstimateTokens(m.ToolCalls) * 2
-			}
-		}
-	}
-	return est, "estimate"
-}
-
-// compressionToJSON 将会话压缩快照转对外 JSON（次数 + 最近一次明细 + 触发原因分布）。
-func compressionToJSON(s *compression.Snapshot) jsonx.Object {
-	o := jsonx.NewObject()
-	o.Put("compressed", s.Compressed)
-	o.Put("count", s.Count)
-	o.Put("lastDropped", s.LastDropped)
-	o.Put("lastShrunk", s.LastShrunk)
-	o.Put("lastCompacted", s.LastCompacted)
-	o.Put("lastEstimatedChars", s.LastEstimatedChars)
-	o.Put("lastBudgetChars", s.LastBudgetChars)
-	o.Put("lastAt", s.LastAt)
-	if len(s.Reasons) > 0 {
-		ro := jsonx.NewObject()
-		for k, v := range s.Reasons {
-			ro.Put(k, v)
-		}
-		o.Put("reasons", ro)
-	}
-	return o
-}
-
-func category(name, label, color string, chars, total int, pctChars int, source string) jsonx.Object {
-	o := jsonx.NewObject()
-	o.Put("name", name)
-	o.Put("label", label)
-	o.Put("color", color)
-	pct := 0.0
-	if total > 0 {
-		pct = float64(pctChars) * 100.0 / float64(total)
-	}
-	o.Put("pct", pct)
-	o.Put("chars", chars)
-	if source != "" {
 		o.Put("source", source)
+		if preview != "" {
+			o.Put("textPreview", preview)
+		}
+		return o
 	}
-	return o
+	arr := jsonx.NewArray()
+	arr.Add(cat(buildmessage.SegmentSystem, "系统提示词", "#4FC3F7",
+		"本次提交里那条系统块：起点是 `workers.system_prompt`（可在「员工运行参数 → 系统提示词」改，画布节点可逐节点覆盖），压缩过的那一轮还会带上 `[历史摘要]`。",
+		true, segTok[buildmessage.SegmentSystem], segChars[buildmessage.SegmentSystem], sysPreview))
+	arr.Add(cat(buildmessage.SegmentTools, "工具及子智能体", "#FFB74D",
+		"本次请求 `tools` 数组的全量声明（内置工具 + 子智能体 + MCP 工具，按当次启用状态组装）。它每次都完整发出去，判据过去看不见它——真实用量与水位对不上的主要来源。",
+		true, segTok[buildmessage.SegmentTools], segChars[buildmessage.SegmentTools], ""))
+	arr.Add(cat(buildmessage.SegmentMessage, "对话消息", "#BA68C8",
+		"`messages` 表的历史正文与 `tool_calls`。**不含**下面两行的注入块：那两类只活在本次请求里，不落库、不写回 messages，所以单独计量。",
+		true, segTok[buildmessage.SegmentMessage], segChars[buildmessage.SegmentMessage], msgPreview))
+	arr.Add(cat(buildmessage.SegmentUserMemory, "用户记忆", "#AED581",
+		"`[用户记忆 · 用户设定]` 块：起点是 `workers.user_memory`（界面「用户记忆」那一栏），**留空时继承全局默认** `ai.worker.defaults.userMemory`。每次模型调用都前置注入，超出预算会截断并留下可见标记。开关：`ai.context.userMemoryEnabled`（员工可在运行参数局部覆盖）。",
+		true, segTok[buildmessage.SegmentUserMemory], segChars[buildmessage.SegmentUserMemory], skillPreview))
+	arr.Add(cat(buildmessage.SegmentMemory, "记忆注入", "#90A4AE",
+		"`[长期记忆]` 锚点块（原始需求 + 用户约束原句 + 会话实体）与 `[召回记忆]` 片段块。同样每次调用都注入、不写回 messages。开关：`ai.context.anchorEnabled` / `ai.context.recallEnabled`。",
+		true, segTok[buildmessage.SegmentMemory], segChars[buildmessage.SegmentMemory], ""))
+	arr.Add(cat("connectors", "连接器及MCP", "#4DD0E1",
+		"无独立读数：MCP 工具就是 `tools` 数组的一部分，已并入「工具及子智能体」段。工具**调用结果**的原文在 `messages` 的 tool 角色消息里，也已并入对话消息段。",
+		false, 0, 0, ""))
+	return arr
 }
 
-// categoryWithPreview 带文本预览的分类构造器（textPreview 用于压缩对比弹窗展示原始内容）
-func categoryWithPreview(name, label, color string, chars, total int, pctChars int, textPreview string, source string) jsonx.Object {
-	o := category(name, label, color, chars, total, pctChars, source)
-	if textPreview != "" {
-		o.Put("textPreview", textPreview)
+// boolString 二选一（避免为两处读数在响应里塞一个语义模糊的布尔）。
+func boolString(cond bool, on, off string) string {
+	if cond {
+		return on
 	}
-	return o
+	return off
 }
 
 // truncatePreview 安全截取字符串至 maxRunes 个字符，超出则加 "…" 后缀
@@ -349,216 +335,4 @@ func truncatePreview(s string, maxRunes int) string {
 		return s
 	}
 	return string(runes[:maxRunes]) + "…"
-}
-
-func (h *WorkerQueryHandler) compressContext(c *services.Ctx) error {
-	w := h.owner.mustWorker(c)
-	b := c.Body()
-	categoryName := b.Str("category")
-	if isBlank(categoryName) {
-		c.Fail(400, common.CodeBadRequest, "缺少 category 参数")
-		return nil
-	}
-	apply := b.Bool("apply")
-	before := h.snapshotCategoryStats(w, categoryName)
-	if !apply {
-		after := h.simulateProjectedAfter(w, categoryName, before)
-		result := jsonx.NewObject()
-		result.Put("category", categoryName)
-		result.Put("applied", false)
-		result.Put("detail", "预览：以下为压缩后的预估结果，点击「保存」将正式应用，点击「取消」放弃。")
-		result.Put("before", before)
-		result.Put("after", after)
-		c.Ok(result)
-		return nil
-	}
-
-	sid := h.owner.defaultSessionId(w)
-	deleted := 0
-	detail := ""
-	switch categoryName {
-	case "messages":
-		total := h.owner.conversations.CountBySession(sid)
-		toDelete := maxInt(total/2, 1)
-		deleted = h.owner.conversations.DeleteOldestMessages(sid, toDelete)
-		detail = "删除了 " + itoa(deleted) + " 条旧消息（原 " + itoa(total) + " 条）"
-	case "system":
-		sysRunes := utf8.RuneCountInString(w.SystemPrompt)
-		if w.SystemPrompt != "" && sysRunes > 100 {
-			newLen := sysRunes / 2
-			w.SystemPrompt = string([]rune(w.SystemPrompt)[:newLen]) + "\n\n…[已压缩]"
-			if _, err := h.owner.workers.Update(w); err != nil {
-				rethrow(err, "更新系统提示词失败")
-			}
-			detail = "系统提示词截断至 " + itoa(newLen) + " 字符"
-		} else {
-			detail = "系统提示词过短，无需压缩"
-		}
-	case "skills":
-		if w.UserMemory != "" {
-			w.UserMemory = ""
-			if _, err := h.owner.workers.Update(w); err != nil {
-				rethrow(err, "清空技能记忆失败")
-			}
-			detail = "已清空技能/记忆内容"
-		} else {
-			detail = "无技能内容可清空"
-		}
-	case "tools", "connectors":
-		if categoryName == "tools" {
-			detail = "工具及子智能体为估算值，无法直接压缩"
-		} else {
-			detail = "连接器及MCP 无存储内容"
-		}
-	default:
-		c.Fail(400, common.CodeBadRequest, "未知分类: "+categoryName)
-		return nil
-	}
-
-	wAfter, err := h.owner.workers.FindByID(w.ID)
-	if err != nil || wAfter == nil {
-		wAfter = w
-	}
-	after := h.snapshotCategoryStats(wAfter, categoryName)
-	result := jsonx.NewObject()
-	result.Put("category", categoryName)
-	result.Put("deleted", deleted)
-	result.Put("applied", true)
-	result.Put("detail", detail)
-	result.Put("before", before)
-	result.Put("after", after)
-	c.Ok(result)
-	return nil
-}
-
-func (h *WorkerQueryHandler) snapshotCategoryStats(w *daosvc.Worker, categoryName string) jsonx.Object {
-	// 统一使用 RuneCountInString（与 contextUsage 一致）
-	sysChars := utf8.RuneCountInString(w.SystemPrompt)
-	list, _ := h.owner.conversations.ListByWorker(w.ID, 500)
-	msgChars := 0
-	var lastMsgContent string
-	for _, m := range list {
-		if m.Content == "" {
-			continue
-		}
-		msgChars += utf8.RuneCountInString(m.Content)
-		lastMsgContent = m.Content
-		if len(m.ToolCalls) > 0 {
-			msgChars += utf8.RuneCountInString(m.ToolCalls) * 2
-		}
-	}
-	skillChars := utf8.RuneCountInString(w.UserMemory)
-	toolChars := int(float64(msgChars) * 0.3)
-	msgCharsNet := maxInt(msgChars-toolChars, 0)
-	totalChars := maxInt(sysChars+msgChars+skillChars, 1)
-	charToToken := 2.5
-
-	snap := jsonx.NewObject()
-	snap.Put("totalChars", totalChars)
-	snap.Put("usedTokens", int(float64(totalChars)/charToToken))
-
-	catChars := 0
-	var catPreview string
-	switch categoryName {
-	case "system":
-		catChars = sysChars
-		catPreview = truncatePreview(w.SystemPrompt, 300)
-	case "messages":
-		catChars = msgCharsNet
-		catPreview = truncatePreview(lastMsgContent, 300)
-	case "skills":
-		catChars = skillChars
-		catPreview = truncatePreview(w.UserMemory, 300)
-	case "tools":
-		catChars = toolChars
-	}
-	catPct := 0.0
-	if totalChars > 0 {
-		catPct = float64(catChars) * 100.0 / float64(totalChars)
-	}
-	snap.Put("catChars", catChars)
-	snap.Put("catPct", catPct)
-	if catPreview != "" {
-		snap.Put("textPreview", catPreview)
-	}
-	if categoryName == "messages" {
-		sid := h.owner.defaultSessionId(w)
-		snap.Put("messageCount", h.owner.conversations.CountBySession(sid))
-	}
-	return snap
-}
-
-func (h *WorkerQueryHandler) simulateProjectedAfter(w *daosvc.Worker, categoryName string, before jsonx.Object) jsonx.Object {
-	after := jsonx.NewObject()
-	var catChars int
-	var afterPreview string
-	switch categoryName {
-	case "system":
-		sysRunes := utf8.RuneCountInString(w.SystemPrompt)
-		if sysRunes > 100 {
-			catChars = sysRunes / 2
-			// 【缺陷修复】sysRunes 是**字符数**，却直接当**字节下标**切片：
-			// 中文提示词会切在字符中间产生乱码，且与同文件 compressContext 的 []rune 实现不一致
-			// （预览与实际压缩结果不符）。改为按 rune 切片。
-			afterPreview = truncatePreview(string([]rune(w.SystemPrompt)[:sysRunes/2]), 300) + "…[已压缩]"
-		} else {
-			catChars = sysRunes
-			afterPreview = truncatePreview(w.SystemPrompt, 300)
-		}
-	case "skills":
-		catChars = 0
-		afterPreview = "" // 技能压缩后清空
-	case "messages":
-		list, _ := h.owner.conversations.ListByWorker(w.ID, 500)
-		total := len(list)
-		drop := maxInt(total/2, 1)
-		if total == 0 {
-			catChars = 0
-			after.Put("messageCount", 0)
-		} else {
-			kept := 0
-			var keptContent string
-			for i := drop; i < total; i++ {
-				if list[i].Content != "" {
-					kept++
-					keptContent = list[i].Content // 保留最后一条用于 preview
-				}
-			}
-			catChars = listNetChars(list[drop:])
-			after.Put("messageCount", kept)
-			afterPreview = truncatePreview(keptContent, 300)
-		}
-	case "tools", "connectors":
-		catChars = before.Int("catChars")
-	}
-	beforeCat := before.Int("catChars")
-	delta := beforeCat - catChars
-	totalChars := maxInt(before.Int("totalChars")-delta, 1)
-	catPct := 0.0
-	if totalChars > 0 {
-		catPct = float64(catChars) * 100.0 / float64(totalChars)
-	}
-	after.Put("catChars", catChars)
-	after.Put("catPct", catPct)
-	after.Put("totalChars", totalChars)
-	after.Put("usedTokens", int(float64(totalChars)/2.5))
-	if afterPreview != "" {
-		after.Put("textPreview", afterPreview)
-	}
-	return after
-}
-
-func listNetChars(msgs []*daosvc.MessageRow) int {
-	total := 0
-	for _, m := range msgs {
-		if m.Content == "" {
-			continue
-		}
-		total += utf8.RuneCountInString(m.Content)
-		if len(m.ToolCalls) > 0 {
-			total += utf8.RuneCountInString(m.ToolCalls) * 2
-		}
-	}
-	toolChars := int(float64(total) * 0.3)
-	return maxInt(total-toolChars, 0)
 }

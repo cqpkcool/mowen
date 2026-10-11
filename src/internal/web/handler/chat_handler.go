@@ -52,6 +52,7 @@ func (h *ChatHandler) chat(c *services.Ctx) error {
 // runSyncChat 在 producing 窗口内直接跑 agent，结束后返回完整 history。
 func (h *ChatHandler) runSyncChat(w *daosvc.Worker, req *agentsvc.AgentRequest) jsonx.Object {
 	sid := req.SessionID()
+	h.persistSyncUserMessage(req)
 	h.owner.bus.StartProducing(w.ID, sid)
 	h.owner.cancels.MarkRunning(w.ID, sid)
 	defer func() {
@@ -69,6 +70,30 @@ func (h *ChatHandler) runSyncChat(w *daosvc.Worker, req *agentsvc.AgentRequest) 
 		log.Warn("同步对话未成功 session=" + r.SessionID + " error=" + r.Error)
 	}
 	return data
+}
+
+// persistSyncUserMessage 同步 /chat 的用户消息落库，与排队路径 ChatSessionManager.runOne 同口径：
+// 先落库再调模型，模型那一轮挂了也不丢用户输入。
+//
+// 为什么这一句必须由 handler 来做：全仓写「用户消息行」的只有两处 —— runOne（排队/流式）
+// 与 interject（插话）。agent 与画布节点都不落库（NewLoopSession 的注释即如此约定），
+// 它们只把 req.UserText 追加进内存上下文。所以同步路径不落库的后果是用户看得见的：
+// 本轮照常回答，刷新后自己那句气泡凭空消失，下一轮建上下文时也看不到上一轮说过什么。
+//
+// 置 UserPersisted 是这半边契约的下半段：history 里已经有这句话了，model 节点必须不再注入
+// （nodes/model.go 据此把 ctx.Task 传空串），否则模型会收到重复的用户消息。
+//
+// 空串＝这句真的没写进去（AppendUser 现在把 DAO 的错误回传，不再回自己生成的行 id），
+// 此时保持 false，由会话侧的 historyCarriesUserTurn 把它补回上下文 —— 宁可重复也别缺话。
+// 补之前这条承诺是假的：判据恒真，而 agent 侧那道防线只问「历史里有没有 user 消息」，
+// 老会话里上一轮那句就会替它答「有」。
+func (h *ChatHandler) persistSyncUserMessage(req *agentsvc.AgentRequest) {
+	if req == nil || strings.TrimSpace(req.UserText) == "" {
+		return
+	}
+	if h.owner.AppendUserMessage(req.SessionID(), req.UserText, req.Images, req.Attachments) != "" {
+		req.UserPersisted = true
+	}
 }
 
 type syncListener struct {

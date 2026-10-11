@@ -55,20 +55,20 @@ func TestStartFailureDoesNotSelfDeadlock(t *testing.T) {
 
 // TestCdPrefixIsPlatformAware 回归测试：
 //
-// 早期实现无条件拼 Windows 语法 `cd /d "<cwd>" & <command>`，
+// 早期实现无条件拼 Windows 语法 `cd /d "x" & <command>`，
 // 而 POSIX 走 /bin/sh -c —— `cd` 报错且 `&` 把命令丢进后台，
 // 真正命令跑在进程自身 cwd 而非工作区。
 //
-// 修正后：Windows 前缀【不再加内层引号】——Go 组装 argv 会对整条命令重新加引号，
-// 并把内层 " 转义为 \"，而 cmd.exe 不按 \" 解析，反会报"语法不正确"且 cd 失效。
-// 真正的工作目录由 cmd.Dir（配合 cmd.exe /D 禁用 AutoRun）保证，cd 前缀仅为冗余保险。
+// 中间一版 Windows 前缀刻意【不加】引号：那时整条命令走 Go 的 argv 转义，内层 " 会变成 \"
+// 而 cmd.exe 不认（缺陷 M1）。M1 修好后命令行由 shellCmdLine 原始拼装、引号原样下发 ⇒
+// Windows 前缀恢复加引号（真正需要它的是含 & 的目录名，见 TestCdPrefixSurvivesSpecialChars）。
 func TestCdPrefixIsPlatformAware(t *testing.T) {
 	got := cdPrefix("/tmp/work space")
 	if runtime.GOOS == "windows" {
-		// Windows：无引号、无被转义的 \"，且保持 `cd /d ` 前缀与 ` & ` 后缀
-		want := `cd /d /tmp/work space & `
+		// Windows：路径成对加引号，且保持 `cd /d ` 前缀与 ` & ` 后缀；绝不得出现被转义的 \"
+		want := `cd /d "/tmp/work space" & `
 		if got != want {
-			t.Fatalf("Windows 前缀不符合预期（应无引号、无转义）: 期望 %q 实际 %q", want, got)
+			t.Fatalf("Windows 前缀不符合预期（应为带引号的 cd /d … & ）: 期望 %q 实际 %q", want, got)
 		}
 		if strings.Contains(got, `\"`) {
 			t.Fatalf("Windows 前缀不得包含被转义的引号 \\\": %q", got)

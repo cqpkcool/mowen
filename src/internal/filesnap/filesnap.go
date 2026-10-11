@@ -25,6 +25,7 @@ import (
 	"sync"
 
 	"github.com/mowen/mowen-go/src/internal/common"
+	"github.com/mowen/mowen-go/src/internal/subproc"
 )
 
 // ErrUnavailable 影子快照不可用（没有 git 二进制 / 快照失败 / 工作区取不到）。
@@ -355,6 +356,7 @@ func (s *Snapshooter) exec(timeoutSec int, gitDir, dir string, args []string) (s
 	ctx, cancel := newGitCtx(timeoutSec)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.gitBin, args...)
+	subproc.NoConsole(cmd)
 	cmd.WaitDelay = gitDrainWait
 	cmd.Dir = dir
 	cmd.Env = gitEnv(gitDir)

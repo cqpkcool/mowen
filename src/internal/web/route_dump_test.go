@@ -8,13 +8,16 @@ package web
 // 所以改为把装配好的路由表原样 dump 出来。
 //
 // 默认跳过（常规 go test 不应产生文件副作用）；需要时：
-//   DUMP_ROUTES=1 go test ./src/internal/web/ -run TestDumpRoutes -v
-//   node build_tmp/audit_routes.js      # 前端 app.js ↔ 路由表
-//   node build_tmp/audit_e2e_routes.js  # e2e/*.js   ↔ 路由表
+//   DUMP_ROUTES=1 go test ./internal/web/ -run TestDumpRoutes -v
+//
+// 交叉审计（前端分片 / e2e ↔ 路由表）现在由两处承担：本包的 TestRouteTableSync（表 ↔ 真实装配）
+// 与 docs/project-function-map.md 的 §2「调用方」列（围栏 function_map_fence_test.go F-1）。
+// 原先挂在 build_tmp/ 下的两个 node 审计脚本已随该目录一起删除，别再往那儿找。
 
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/mowen/mowen-go/src/internal/chat"
@@ -37,7 +40,7 @@ func TestDumpRoutes(t *testing.T) {
 	handler.NewBasicInfoHandler(nil).Register(router)
 	handler.NewFsHandler(nil).Register(router)
 	handler.NewUploadHandler(nil).Register(router)
-	handler.NewRolePresetHandler(nil, wh).Register(router)
+	handler.NewRolePresetHandler(nil, wh, nil).Register(router)
 	handler.NewReviewHandler(nil, wh, nil, nil, nil, nil).Register(router)
 
 	// 可选扩展（mcp / skills / tools / debug）：生产里由 cmd/server 装配后传入，
@@ -50,6 +53,7 @@ func TestDumpRoutes(t *testing.T) {
 	// agent loop 画布：生产里条件注册（需 engine 非空），这里全 nil 装配纳入审计，与 RouteTable 对齐。
 	handler.NewAgentLoopHandler(nil, wh, nil, nil, nil, nil, nil, nil).Register(router)
 	router.Get("/api/tools", func(c *services.Ctx) error { return nil })
+	router.Post("/api/tools/execute", func(c *services.Ctx) error { return nil })
 
 	router.Get("/api/health", func(c *services.Ctx) error { return nil })
 
@@ -58,7 +62,13 @@ func TestDumpRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if err := os.WriteFile("../../../build_tmp/routes_dump.json", out, 0644); err != nil {
+	// build_tmp/ 不在版本控制里（且已不存在）：不建目录就直接写，会让这条诊断通道每次都以
+	// "文件写不出去" 的形式失败 —— 而它是 DUMP_ROUTES 唯一的用途。
+	path := "../../../build_tmp/routes_dump.json"
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir dump 目录: %v", err)
+	}
+	if err := os.WriteFile(path, out, 0644); err != nil {
 		t.Fatalf("write dump: %v", err)
 	}
 	t.Logf("已导出 %d 条路由 → build_tmp/routes_dump.json", len(routes))

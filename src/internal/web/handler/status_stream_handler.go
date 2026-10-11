@@ -5,7 +5,6 @@ import (
 
 	"github.com/mowen/mowen-go/src/internal/bg"
 	"github.com/mowen/mowen-go/src/internal/common"
-	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
@@ -54,9 +53,8 @@ func (h *StatusStreamHandler) stream(c *services.Ctx) error {
 	}
 
 	// 初始快照立即推送：刷新页面后第一时间拿到真实状态，不依赖内容流 reset 帧的到达时机。
-	if list0, err0 := h.owner.workers.List(); err0 == nil {
-		h.pushSnapshotWith(sse, wid, list0)
-	}
+	// force=true 就是为这一次：不能因为「版本没动」而复用上一条连接算出来的读数。
+	h.pushSnapshotWith(sse, wid, h.owner.statusSnapshot(true))
 
 	keep := time.NewTicker(5 * time.Second)
 	defer keep.Stop()
@@ -76,9 +74,7 @@ func (h *StatusStreamHandler) stream(c *services.Ctx) error {
 			}
 			// 任何数据变更都意味着状态可能变化，先推最新的 status 快照；
 			// 再对非 status 事件推一个同名数据事件，告诉前端该刷新哪块面板。
-			if list, lerr := h.owner.workers.List(); lerr == nil {
-				h.pushSnapshotWith(sse, wid, list)
-			}
+			h.pushSnapshotWith(sse, wid, h.owner.statusSnapshot(false))
 			if ev.Type != common.EventStatus {
 				// 服务端把对应数据一并推过去，前端可直接刷新 UI，不必再发 GET。
 				h.attachPayload(&ev)
@@ -193,27 +189,14 @@ func (h *StatusStreamHandler) buildCommitteePayload(workerID string) jsonx.Objec
 }
 
 // buildSessionTasksPayload 构造某会话的任务列表（与 GET /session-tasks 返回结构一致）。
+//
+// 「结构一致」是靠**共用构造函数**实现的，不是靠两边各写一遍再对齐注释：这一份会覆盖前端已渲染的
+// 列表，少一个键就等于把 REST 那一次问来的东西抹掉（回退按钮就是这么丢的）。
 func (h *StatusStreamHandler) buildSessionTasksPayload(workerID, sessionID string) jsonx.Object {
 	if workerID == "" || sessionID == "" || h.owner.tasks == nil {
 		return nil
 	}
-	arr := jsonx.NewArray()
-	// 与 GET /session-tasks 保持一致：带上 hasOutput，供前端发送前只清「空壳任务」。
-	withOutput := h.owner.tasks.TaskIDsWithOutput(sessionID)
-	for _, t := range h.owner.tasks.ListBySession(workerID, sessionID) {
-		obj := t.ToJSON()
-		obj.Put("hasOutput", withOutput[t.ID])
-		if h.owner.cycles != nil {
-			if cycle, err := h.owner.cycles.FindByTask(t.ID); err == nil && cycle != nil {
-				obj.Put("reviewCycleStatus", cycle.Status)
-				obj.Put("reviewCycleRound", cycle.Round)
-			}
-		}
-		// failed 任务附带失败详情（与 GET /session-tasks 保持一致），SSE 推送的任务列表同样可点「失败」展开。
-		attachFailReason(h.owner.loopRuns, obj, t.ID, t.Status)
-		arr.Add(obj)
-	}
-	return jsonx.NewObject().Put("tasks", arr)
+	return jsonx.NewObject().Put("tasks", h.owner.sessionTaskRows(workerID, sessionID))
 }
 
 // buildBackgroundTasksPayload 构造后台任务列表（与 GET /background-tasks 返回结构一致）。
@@ -241,15 +224,37 @@ func (h *StatusStreamHandler) rootTaskIDOf(taskID string) string {
 	return taskID
 }
 
-// pushSnapshotWith 推一帧 status：每个 worker 的运行/排队任务数与运行中的会话列表（复用已查询的列表）。
-func (h *StatusStreamHandler) pushSnapshotWith(sse *services.Sse, wid string, list []*daosvc.Worker) {
+// pushSnapshotWith 推一帧 status：每个 worker 的运行/排队任务数与运行中的会话列表。
+//
+// 读数取自 WorkerHandler.statusSnapshot（按事件版本缓存），所以 N 个标签页收到同一个事件时
+// 只有一遍查库 —— 这条流本来就是「现在的状态」，不是逐事件流水，同版本重算是纯浪费。
+// wid 非空时只发该 worker 那几行（过滤在缓存之外做，缓存永远是全量）。
+func (h *StatusStreamHandler) pushSnapshotWith(sse *services.Sse, wid string, rows jsonx.Array) {
 	arr := jsonx.NewArray()
-	for _, w := range list {
-		if wid != "" && w.ID != wid {
+	for i := 0; i < rows.Size(); i++ {
+		o := rows.Obj(i)
+		if wid != "" && o.Str("id") != wid {
 			continue
 		}
-		run := h.owner.dispatcher.RunningItems(w.ID)
-		pend := h.owner.dispatcher.PendingItems(w.ID)
+		arr = append(arr, o)
+	}
+	root := jsonx.NewObject()
+	root.Put("ts", time.Now().UnixMilli())
+	root.Put("workers", arr)
+	sse.Send("status", root)
+}
+
+// buildStatusRows 查一遍全部 worker 的状态读数。只经由 WorkerHandler.statusSnapshot 调用，
+// 这样「一次事件一遍查库」才是结构上成立的，而不是靠每个调用点自觉。
+func (h *WorkerHandler) buildStatusRows() jsonx.Array {
+	arr := jsonx.NewArray()
+	list, err := h.workers.List()
+	if err != nil {
+		return arr
+	}
+	for _, w := range list {
+		run := h.dispatcher.RunningItems(w.ID)
+		pend := h.dispatcher.PendingItems(w.ID)
 		sess := jsonx.NewArray()
 		seen := map[string]bool{}
 		for _, it := range run {
@@ -262,20 +267,20 @@ func (h *StatusStreamHandler) pushSnapshotWith(sse *services.Sse, wid string, li
 		o.Put("id", w.ID)
 		// P0-3：busy 纳入 producing 态——评审阶段任务已 done 但仍在 producing 窗口内，
 		// RunningItems 为空，须用 IsProducingAny 补判，否则误报「空闲」（审计 R-3）。
-		o.Put("busy", len(run) > 0 || h.owner.bus.IsProducingAny(w.ID))
+		o.Put("busy", len(run) > 0 || h.bus.IsProducingAny(w.ID))
 		// reviewing：该员工是否有进行中的评审跑次。仅当 busy 时才有意义（空闲员工不可能在审核），
 		// 用于把「busy」细分为「生成中」vs「审核中」。
 		reviewing := false
-		if h.owner.reviewerRuns != nil {
-			if active, err := h.owner.reviewerRuns.HasActiveRun(w.ID); err == nil {
+		if h.reviewerRuns != nil {
+			if active, err := h.reviewerRuns.HasActiveRun(w.ID); err == nil {
 				reviewing = active
 			}
 		}
 		// 评审同步跑完时 reviewer_runs 仅有瞬时 running 行（创建与置 done 在同一次调用内原子完成），
 		// 状态流在「运行中」窗口内收不到 reviewing=true；改看评审周期态（reviewing/revising）兜底，
 		// 使「审核中…」在评审活跃期稳定出现（chatstatus_review_cycle S2）。
-		if !reviewing && h.owner.cycles != nil {
-			if active, err := h.owner.cycles.HasActiveCycle(w.ID); err == nil && active {
+		if !reviewing && h.cycles != nil {
+			if active, err := h.cycles.HasActiveCycle(w.ID); err == nil && active {
 				reviewing = true
 			}
 		}
@@ -283,10 +288,38 @@ func (h *StatusStreamHandler) pushSnapshotWith(sse *services.Sse, wid string, li
 		o.Put("running", len(run))
 		o.Put("pending", len(pend))
 		o.Put("runningSessions", sess)
-		arr.Add(o)
+		arr = append(arr, o)
 	}
-	root := jsonx.NewObject()
-	root.Put("ts", time.Now().UnixMilli())
-	root.Put("workers", arr)
-	sse.Send("status", root)
+	return arr
+}
+
+// statusSnapshot 取当前事件版本下的全量 worker 状态读数，同版本只算一遍。
+//
+// force=true 供连接刚建立那一次用：那时可能一个事件都还没播过（版本仍是上一条连接的
+// 那个数），复用缓存会把「刷新页面立刻看到真实状态」这条既有契约弄丢
+// （见 stream 里初始快照那段注释）。
+//
+// 缓存以总线版本为键，所以它天然跟着变更走；总线为 nil（单测里的隔离 handler）时
+// Version() 恒为 0，此时每次重算 —— 与加缓存前的行为逐字一致。
+//
+// 「这个版本算过了没有」用 statusRows != nil 判，不另设 bool：buildStatusRows 连空表都返回
+// 非 nil 的空数组（jsonx.Array{}），所以 nil 唯一的意思就是「一次都还没算」。
+// 那是一条会被改坏的不变量（哪天 error 分支改成 return nil，缓存就在第一次空读数之后
+// 永久吐 nil），所以它有用例钉着，而不是靠这里的一句话。
+func (h *WorkerHandler) statusSnapshot(force bool) jsonx.Array {
+	if h.events == nil {
+		// 没有总线就没有版本可依据：Version() 会恒为 0，于是「版本没变」永远成立，
+		// 缓存就变成「第一次算完再也不更新」。这里显式每次重算，回到加缓存前的行为。
+		return h.buildStatusRows()
+	}
+	v := h.events.Version()
+	h.statusMu.Lock()
+	defer h.statusMu.Unlock()
+	if !force && h.statusRows != nil && h.statusVer == v {
+		return h.statusRows
+	}
+	rows := h.buildStatusRows()
+	h.statusRows = rows
+	h.statusVer = v
+	return rows
 }

@@ -106,11 +106,16 @@ func fenceLangs(text string) []string {
 }
 
 // kernelForLang 代码块语言标注 → 内核类型（未知语言返回空串表示不执行）。
+//
+// 名单只收「投进内核真能跑起来」的写法：内核是裸 vm.Script / exec，没有转译步骤，
+// 所以 ts / typescript 曾被收在这里却必然以语法错误收场——那份失败会被登记成
+// 「代码跑挂了」（pass=false），把上游模型拖进一轮毫无意义的修复回环；
+// 按不执行走 skip 才是诚实形状（跳过说明还会列出实际收到的围栏语言）。
 func kernelForLang(lang string) string {
 	switch lang {
 	case "python", "py", "python3":
 		return KernelPython
-	case "", "js", "javascript", "node", "nodejs", "mjs", "ts", "typescript":
+	case "", "js", "javascript", "node", "nodejs", "mjs":
 		return KernelNode
 	}
 	return ""

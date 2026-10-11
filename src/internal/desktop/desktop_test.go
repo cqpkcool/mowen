@@ -87,12 +87,6 @@ func TestMenuRowsCarriesTheThreeRuledItems(t *testing.T) {
 			t.Errorf("第 %d 行是 %q，应为 %q", i+1, got[i], want[i])
 		}
 	}
-	// 状态面板 / 地址行是托盘那张脸特有的，不该跟着搬到窗口菜单上。
-	for _, r := range rows {
-		if r.ID == tray.IDPanel || r.ID == tray.IDAddressLine {
-			t.Errorf("窗口菜单里出现了托盘特有的 %q", r.ID)
-		}
-	}
 }
 
 // 开机自启那一行的四种现值必须原样透过来的 —— 窗口这边重新拼一份标签就是两份真相。
@@ -326,5 +320,45 @@ func TestRevealIsFalseWhenNoWindowIsAlive(t *testing.T) {
 	}
 	if got.Foreground {
 		t.Error("没有窗口，Reveal 却回了 Foreground：那一句「用户看见它了」是凭空说的")
+	}
+}
+
+// 托盘图标上那一次左键的全部判断力就在这一行真值表上：「看得见」要两条读数一起成立。
+//
+// 为什么要单独钉最小化那一格（第三行）：Windows 把最小化的窗仍然算 visible —— WS_VISIBLE
+// 没被清，IsWindowVisible 照回真。只读那一条的话，一张躺在任务栏里的窗会被判成「看得见」，
+// 于是左键那一下把它**收进任务栏**（本来就在里面，等于从视野里消失第二次）。用户此刻要的
+// 从来是「把它带回来」。这一半判据在带标签那侧没有行为等价物（真窗才量得出），所以谓词
+// 不住在 desktop_windows.go 里，正是为了这一格能跑。
+func TestOnScreenNeedsBothReadings(t *testing.T) {
+	cases := []struct {
+		visible, iconic bool
+		want            bool
+		why             string
+	}{
+		{true, false, true, "摆在屏幕上"},
+		{true, true, false, "最小化在任务栏里：系统说 visible，用户说的不是"},
+		{false, false, false, "藏起来了"},
+		{false, true, false, "两条都反对"},
+	}
+	for _, c := range cases {
+		if got := onScreen(c.visible, c.iconic); got != c.want {
+			t.Errorf("onScreen(%v,%v)=%v，应为 %v（%s）", c.visible, c.iconic, got, c.want, c.why)
+		}
+	}
+}
+
+// 没有窗口时 Visible 与 Hide 各自该回什么：两个构建都跑这一格（桩回假，带标签那份是
+// activeShell 还没建立那一条），口径与上面那条 Reveal 同源。
+//
+// 两条都是「回真会骗人」的方向：Visible 回真 ⇒ 托盘左键去收一张不存在的窗，屏幕上什么都不动，
+// 而日志写着「已隐藏」；Hide 回真 ⇒ 左键那一下回报成功、实际什么都没发生 —— 这一族的教训
+// 从头到尾都是「静默的成功比报错贵」。
+func TestVisibleAndHideAreFalseWithoutAShell(t *testing.T) {
+	if Visible() {
+		t.Error("本包没跑过 Run（没有壳），Visible 却回了真")
+	}
+	if Hide() {
+		t.Error("没有壳的时候 Hide 回了真：调用方会以为窗已经被收掉")
 	}
 }

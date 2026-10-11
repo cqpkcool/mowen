@@ -32,7 +32,9 @@ func ForegroundByPID(pid int) error {
 		return false
 	})
 	if found == 0 {
-		return fmt.Errorf("进程 %d 没有可见窗口，面板可能已经被关掉", pid)
+		// 哨兵一起带出去：调用方（Panel.Show）据此重起一张窗，而不是把错误报给用户了事 ——
+		// 留着这个 pid，此后每一次点击都落到同一次失败上（真机 2026-10-08 三连 WARN）。
+		return fmt.Errorf("进程 %d 没有可见窗口，面板可能已经被关掉: %w", pid, ErrNoVisibleWindow)
 	}
 	if isIconic(found) {
 		showWindow(found, swRestore) // 最小化时必须先还原，否则 SetForegroundWindow 只点亮任务栏图标

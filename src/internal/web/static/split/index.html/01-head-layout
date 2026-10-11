@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title> AI 工作台</title>
+<title>Mowen AI 工作台</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='1.92' y='1.92' width='28.16' height='28.16' rx='7.04' fill='%234A86E8'/%3E%3Cpath d='M7.68 23.68L7.68 8.96M7.68 8.96L16 17.92M16 17.92L24.32 8.96M24.32 8.96L24.32 23.68' fill='none' stroke='%23FFFFFF' stroke-width='4.16' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=20260927v1">
+<link rel="stylesheet" href="style.css?v=20261011v38">
 <!-- 桌面壳：装成独立窗口靠这两行（清单见 static/manifest.webmanifest） -->
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#2B2B2B">
@@ -60,7 +60,7 @@
     </div>
     <!-- 右侧：状态 + 操作区 -->
     <div class="tb-right">
-      <span class="conn-status" id="connStatus" title="服务连接状态">
+      <span class="conn-status" title="服务连接状态">
         <span class="conn-dot online" id="connDot"></span>
         <span id="connLabel">就绪</span>
       </span>
@@ -113,6 +113,12 @@
       <div class="ctx-item" id="tsMenuAutostart" style="display:none;">
         <svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2v5.3"/><path d="M4.7 4.3a4.8 4.8 0 1 0 6.6 0"/></svg>
         <span id="tsMenuAutostartLabel">开机自动启动</span>
+      </div>
+      <!-- Qdrant 管理：本机向量库进程。与自启那一行不同，这里**没有**按能力隐藏 ——
+           「程序不在盘上」正是最需要看得见的一态，藏起来就等于让用户只剩文档里那句终端命令 -->
+      <div class="ctx-item" id="tsMenuQdrant">
+        <svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="4.2" rx="4.6" ry="1.7"/><path d="M3.4 4.2v7.6c0 .9 2.1 1.7 4.6 1.7s4.6-.8 4.6-1.7V4.2"/><path d="M3.4 8c0 .9 2.1 1.7 4.6 1.7s4.6-.8 4.6-1.7"/></svg>
+        <span id="tsMenuQdrantLabel">Qdrant 管理</span>
       </div>
     </div>
   </nav>
@@ -171,6 +177,17 @@
             </div>
 
             <div class="chat-input">
+              <!-- 运行中进度条：转圈 + 步骤 i/n + 本轮已改动的文件数与净增删行。只在忙时挂，
+                   钉在输入框上方，聊天区滚到哪儿都看得见（JS 见 app.js「输入框区常驻指示器」一节）。
+                   顺序（2026-09-23 用户裁定，参照产品同图）：进度条在上、待发队列在下、输入框最下。
+                   包一层 wrap 只为给明细弹层当定位参照：.run-pill 自己 overflow:hidden（整行不许撑破
+                   输入框），弹层做成它的子节点会被裁掉半截，所以弹层必须是它的兄弟。
+                   弹层是悬停展开（2026-10-08 用户裁定，与 #ctxGaugePop 同一套）：显示归
+                   .run-pill-wrap:hover，两段触发器悬停时把弹层切成自己那段的明细。 -->
+              <div id="runPillWrap" class="run-pill-wrap" hidden>
+                <div id="runPill" class="run-pill"></div>
+                <div id="runPillPop" class="chip-pop rp-pop"></div>
+              </div>
               <!-- 本地待发队列：任务在跑时输入只留在本机（localStorage），本轮结束后按序推送。
                    每行三个动作：插话（送进正在执行的那轮）/ 编辑 / 删除。 -->
               <div id="localQueue" class="local-queue" hidden></div>
@@ -182,15 +199,17 @@
                 <div id="atMenu" class="slash-menu" hidden></div>
                 <div class="composer-bar">
                   <div class="composer-tools">
+                  <!-- 快捷模型设置：悬停展开（2026-10-08 用户裁定，与 #ctxGaugeWrap 同一套机制）。
+                       包一层 wrap 只为当 popover 的定位参照（absolute 贴按钮上方）与 :hover 宿主 ——
+                       显示归 .qm-wrap:hover，JS 只在移入时拉一次远端模型配置、离开时把子菜单归零。 -->
+                  <div id="qmWrap" class="qm-wrap">
                     <button id="btnQuickModel" class="btn tiny ghost" type="button" title="快捷设置：模型 + 推理强度（按 worker 是否继承全局决定读写端点）"><svg class="qm-icon" viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg> <span id="qmMainLabel">—</span> <span id="qmSubLabel" class="qm-sub">—</span> <span class="qm-caret">▾</span></button>
-                    <span id="chatStatus" class="status idle">空闲</span>
-                    <button id="btnClearChat" class="btn tiny ghost" disabled>清空会话</button>
-                    <div id="quickModelPopover" class="quick-popover" hidden>
+                    <div id="quickModelPopover" class="quick-popover">
                       <div class="qm-row" data-qm-row="model" id="qmRowModel">
                         <span class="qm-row-label">模型</span>
                         <span class="qm-row-value"><span class="qm-row-vtext" id="qmModelText">—</span> <span class="qm-row-caret">▸</span></span>
                       </div>
-                      <div class="qm-row" data-qm-row="reasoning" id="qmRowReasoning">
+                      <div class="qm-row" data-qm-row="reasoning">
                         <span class="qm-row-label">推理强度</span>
                         <span class="qm-row-value"><span class="qm-row-vtext" id="qmReasoningText">—</span> <span class="qm-row-caret">▸</span></span>
                       </div>
@@ -198,6 +217,9 @@
                       <div id="qmSubmenu" class="qm-submenu" hidden></div>
                     </div>
                   </div>
+                  <span id="chatStatus" class="status idle">空闲</span>
+                  <button id="btnClearChat" class="btn tiny ghost" disabled>清空会话</button>
+                </div>
                   <div class="bar-spacer"></div>
                   <div class="composer-actions">
                     <button class="icon-btn" id="btnAttach" title="附件">
@@ -213,6 +235,16 @@
                   </div>
                 </div>
               </div>
+              <!-- 同一行的右端再挂一枚上下文用量进度条（2026-09-24 用户按参照产品提）：常驻、
+                   悬停出读数窗体，窗体就是唯一的读写面（分类明细交互在这里，dock 那份面板已删）。
+                   两个「必须兄弟」的理由，与上面 #runPillWrap 那一条同源：
+                     · 进度条不能放进 #wsChips —— loadWorkspaceChips 每次刷新都 host.innerHTML=''；
+                     · 窗体不能放进进度条 —— paintCtxGauge 每次读数都整段重建本体。
+                   显示与否由 CSS :hover 决定，芯片与窗体之间那一段空隙由 .ctx-gauge-pop 的
+                   ::before 补成同一块 hover 命中区（否则指针一走过来就断，读数还来不及看）。
+                   它没有 .open 类：#runPillPop 自 2026-10-08 起也是悬停展开，两处是同一套机制。
+                   窗体里的分类明细交互弹出 body 级的模态窗（#ctxCatPopup），
+                   不嵌在这层里，所以窗体本身收起来不会把它带走。 -->
               <div class="ws-row">
                 <!-- 工作区 / git 分支芯片：这一轮在哪个目录、哪个分支上干活。
                      非 git 仓库时后端 branch 给空，分支芯片画「没有可用的本地分支」说明态。
@@ -222,6 +254,10 @@
                 <div id="wsChipsWrap" class="ws-chips-wrap">
                   <div id="wsChips" class="ws-chips"></div>
                   <div id="branchPop" class="chip-pop branch-pop"></div>
+                </div>
+                <div id="ctxGaugeWrap" class="ctx-gauge-wrap">
+                  <div id="ctxGauge" class="ctx-gauge"></div>
+                  <div id="ctxGaugePop" class="chip-pop ctx-gauge-pop"></div>
                 </div>
               </div>
               <input type="file" id="fileAttach" accept="*/*" multiple hidden aria-label="附加文件（多选）">
@@ -235,7 +271,7 @@
     <!-- 右：dock（chat-head 下方，chat-content 右侧相邻列） -->
     <aside class="col col-right" id="colRight">
     <!-- 手风琴式折叠面板：每个面板独立标题栏 + 可折叠内容区 -->
-    <div class="dock-accordion" id="dockAccordion">
+    <div class="dock-accordion">
 
       <!-- 会话面板 -->
       <div class="dock-acc-section active worker-only-dock" data-acc="session">
@@ -271,30 +307,11 @@
             <button id="btnReloadFiles" class="btn tiny ghost" disabled>刷新</button>
             <button id="btnSwitchDir" class="btn tiny ghost" disabled>切换目录</button>
           </div>
-          <div id="filePath" class="path mono">—</div>
           <ul id="fileList" class="file-list"></ul>
           <div id="fileEmpty" class="empty small">空目录</div>
         </div>
       </div>
 
-
-      <!-- 任务清单面板 -->
-      <div class="dock-acc-section collapsed worker-only-dock" data-acc="todos">
-        <div class="dock-acc-header" data-toggle="todos">
-          <svg class="dah-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="12" height="12" rx="2"/><path d="M4.5 8.5l2 2 4.5-5"/></svg>
-          <span class="dah-title">AI自主规划列表</span>
-          <svg class="dah-grip" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><line x1="3" y1="4.5" x2="11" y2="4.5"/><line x1="3" y1="7" x2="11" y2="7"/><line x1="3" y1="9.5" x2="11" y2="9.5"/></svg>
-          <svg class="dah-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
-        </div>
-        <div class="dock-acc-body">
-          <div class="panel-head">
-            <button id="btnReloadTodos" class="btn tiny ghost" disabled>刷新</button>
-            <span class="phint">Agent 自主规划的任务，含 待办 / 进行中 / 已完成 状态</span>
-          </div>
-          <ul id="todoList" class="msg-list"></ul>
-          <div id="todoEmpty" class="empty small">该会话还没有 Agent 规划的任务</div>
-        </div>
-      </div>
 
       <!-- 消息队列面板 -->
       <div class="dock-acc-section collapsed worker-only-dock" data-acc="pending">
@@ -307,32 +324,15 @@
         <div class="dock-acc-body">
           <div class="panel-head">
             <button id="btnReloadPending" class="btn tiny ghost" disabled>刷新</button>
-            <span class="phint">你发送但 Agent 还没消费的消息，通常瞬间处理完</span>
-            <span class="phint">存放位置：DB 表 tasks · SQLite &lt;rootDir&gt;/worker.db（清空会话会一并删除该会话全部 task 行）</span>
           </div>
           <ul id="sessionTaskList" class="msg-list"></ul>
           <div id="pendingEmpty" class="empty small">当前没有任务</div>
         </div>
       </div>
 
-      <!-- 上下文用量面板 -->
-      <div class="dock-acc-section collapsed worker-only-dock" data-acc="context">
-        <div class="dock-acc-header" data-toggle="context">
-          <svg class="dah-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4v4l3 2"/></svg>
-          <span class="dah-title">上下文用量</span>
-          <svg class="dah-grip" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><line x1="3" y1="4.5" x2="11" y2="4.5"/><line x1="3" y1="7" x2="11" y2="7"/><line x1="3" y1="9.5" x2="11" y2="9.5"/></svg>
-          <svg class="dah-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
-        </div>
-        <div class="dock-acc-body">
-          <div class="panel-head">
-            <button id="btnReloadCtxUsage" class="btn tiny ghost" disabled>刷新</button>
-            <span class="phint">展开自动加载，也可手动刷新获取最新数据</span>
-          </div>
-          <div class="ctx-dock-body" id="ctxDockBody">
-            <div class="ctx-loading">展开后自动加载…</div>
-          </div>
-        </div>
-      </div>
+      <!-- 上下文用量面板整节已删（2026-09-24 用户裁定）：读数与分类明细两个交互搬到输入框上方
+           那枚进度条的悬停窗体里，dock 这一份是同一个面板的第二张脸。（「按分类手工压缩」连同
+           「消息构建说明」弹窗已于 2026-09-25 整链删除。） -->
 
       <!-- 后台任务面板（worker 视图：管理与该 worker 同进程启动的后台服务/进程；含端口/首页/PID/状态） -->
       <div class="dock-acc-section collapsed worker-only-dock" data-acc="background-tasks">
@@ -373,6 +373,468 @@
     </aside>
     </div><!-- /chat-main -->
   </section><!-- /col-mid -->
+  <!-- ========================= 维护弹窗族：角色预设 / 模型配置值表 / 全局默认配置
+       这三张不再是居中的浮动卡片，形状与下方 Qdrant 面板同一种（覆盖图标条右侧、顶栏以下
+       那一整块）。挂在 .layout 里而不是 body 下面，为的是用网格表达覆盖范围
+       （grid-column: 2 / -1），不把图标条那 42px 抄第二遍。判据在 style.css/05 的
+       .modal.region 那一段。 ========================= -->
+<!-- ========================= 弹窗：角色预设维护 ========================= -->
+<div class="modal region" id="modalRolePresets" hidden>
+  <div class="modal-box">
+    <div class="modal-head qp-head">
+      <span class="qp-title">角色预设维护</span>
+      <span class="spacer"></span>
+      <button class="qp-close" data-close type="button" title="关闭（Esc）" aria-label="关闭">
+        <svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <!-- 两步同弹窗：#rpListView（列表）与 #rpForm（编辑）互斥显示。
+           旧版把表单内嵌在长列表下方，点「编辑」后表单落在折叠线以下，界面看着像没反应。 -->
+      <div id="rpListView">
+        <div class="maint-toolbar">
+          <input id="rpSearch" type="text" class="maint-search" placeholder="搜索名称 / 角色…" aria-label="搜索角色预设（按名称/角色过滤）" />
+          <button id="rpNew" class="btn primary" type="button">+ AI 新建预设</button>
+        </div>
+        <div class="maint-table-wrap">
+          <table class="maint-table">
+            <thead>
+              <tr>
+                <th>名称</th><th>角色</th><th>工作模式</th><th>默认工具</th><th>内置</th><th class="col-act">操作</th>
+              </tr>
+            </thead>
+            <tbody id="rpRows"></tbody>
+          </table>
+          <div id="rpEmpty" class="empty small">暂无预设</div>
+        </div>
+      </div>
+      <!-- 新建步：只要一个角色名。角色定位 / 系统提示词 / 工作模式 / 默认工具由一次
+           function calling（强制 create_role_preset）生成，人工修改一律走「编辑」。 -->
+      <div id="rpCreateView" hidden>
+        <div class="maint-form-title">AI 新建预设</div>
+        <div class="rp-create-hint">只填角色名。它的角色定位、系统提示词、工作模式和默认工具由 AI 生成；要改哪一项，之后在「编辑」里改。</div>
+        <div class="form-group">
+          <label for="rpCName">角色名 *</label>
+          <input id="rpCName" type="text" placeholder="例如：小红书爆款文案写手" maxlength="40" />
+        </div>
+        <div class="form-group">
+          <label for="rpCHint">一句话补充（可选）</label>
+          <input id="rpCHint" type="text" placeholder="它主要产出什么、语气或边界…" maxlength="200" />
+        </div>
+        <div class="rp-create-act">
+          <button class="btn primary" id="rpCGo" type="button">AI 生成并保存</button>
+        </div>
+        <div class="maint-form-err" id="rpCreateErr"></div>
+      </div>
+      <!-- 编辑表单：只在「编辑」某一条预设时出现 -->
+      <div class="maint-form" id="rpForm" hidden>
+        <div class="maint-form-title" id="rpFormTitle">编辑预设</div>
+        <div id="rpFormMain">
+          <div class="form-group">
+            <label for="rpFName">名称 *</label>
+            <input id="rpFName" type="text" placeholder="例如：工作助手" maxlength="40" />
+          </div>
+          <div class="form-group">
+            <label for="rpFRole">角色</label>
+            <input id="rpFRole" type="text" placeholder="例如：日常事务 / 通用助理" maxlength="40" />
+          </div>
+          <div class="form-group">
+            <div class="form-group-label">工作模式</div>
+            <div class="worker-form-mode-row" id="rpFModeRow">
+              <div class="mode-pick" data-mode="assistant">助理</div>
+              <div class="mode-pick" data-mode="plan">计划</div>
+              <div class="mode-pick" data-mode="ask">问答</div>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="rpFPrompt">系统提示词</label>
+            <textarea id="rpFPrompt" rows="12" placeholder="描述该预设的职责、语气与约束…"></textarea>
+            <div class="worker-form-hint" id="rpFPromptCount">0 字</div>
+          </div>
+        </div>
+        <div id="rpFormSide">
+          <div class="form-group">
+            <label class="worker-check">
+              <input type="checkbox" id="rpFCapOn" />
+              <span>限制默认工具</span>
+            </label>
+            <div class="worker-form-hint">不勾选＝该预设不限制工具，套用它的员工保持原有勾选；勾选后再勾出这个角色用得上的工具。</div>
+          </div>
+          <div class="form-group">
+            <div class="form-group-label">可用工具</div>
+            <div class="cap-tools-bar">
+              <input type="text" class="cap-tools-search" name="rp_cap_tools_search" placeholder="搜索工具…" />
+              <button type="button" class="cap-tools-expand-all">全部展开</button>
+            </div>
+            <div id="rpToolsList" class="cap-list" data-tools-list="1"></div>
+          </div>
+        </div>
+        <div class="maint-form-err" id="rpFormErr"></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span class="maint-foot-hint" id="rpFootHint"></span>
+      <div class="spacer"></div>
+      <button class="btn ghost" id="rpBack" type="button" hidden>返回列表</button>
+      <button class="btn ghost" id="rpCancel" type="button">关闭</button>
+      <button class="btn primary" id="rpSave" type="button" hidden>保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ========================= 弹窗：模型配置值表 ========================= -->
+<div class="modal region" id="modalModelTable" hidden>
+  <div class="modal-box">
+    <div class="modal-head qp-head">
+      <span class="qp-title">模型配置值表</span>
+      <span class="spacer"></span>
+      <button class="qp-close" data-close type="button" title="关闭（Esc）" aria-label="关闭">
+        <svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="maint-toolbar">
+        <input id="mtSearch" type="text" class="maint-search" placeholder="搜索名称 / 模型 / provider…" aria-label="搜索模型配置（按名称/模型/provider 过滤）" />
+        <button id="mtNew" class="btn primary" type="button">+ 新建配置</button>
+      </div>
+      <div class="maint-table-wrap">
+        <table class="maint-table">
+          <thead>
+            <tr>
+              <th>名称</th><th>provider</th><th>模型</th><th>Base URL</th><th>内置</th><th class="col-act">操作</th>
+            </tr>
+          </thead>
+          <tbody id="mtRows"></tbody>
+        </table>
+        <div id="mtEmpty" class="empty small">暂无配置</div>
+      </div>
+      <!-- 编辑 / 新建表单 -->
+      <div class="maint-form" id="mtForm" hidden>
+        <div class="maint-form-title" id="mtFormTitle">新建配置</div>
+        <div class="mf-row">
+          <div class="mf-cell"><label for="mtFName">名称 *</label><input id="mtFName" type="text" placeholder="例如：我的云端模型" /></div>
+          <div class="mf-cell"><label for="mtFProvider">provider *</label>
+            <select id="mtFProvider" class="worker-select"></select>
+          </div>
+        </div>
+        <div class="mf-row">
+          <div class="mf-cell"><label for="mtFModel">模型名 *</label><input id="mtFModel" type="text" placeholder="gpt-4o / deepseek-chat" /></div>
+          <div class="mf-cell"><label for="mtFBaseUrl">Base URL *</label><input id="mtFBaseUrl" type="text" placeholder="https://api.openai.com/v1" /></div>
+        </div>
+        <div class="mf-row">
+          <div class="mf-cell"><label for="mtFApiKey">API Key</label><input id="mtFApiKey" type="password" placeholder="留空表示不修改" autocomplete="off" /></div>
+          <div class="mf-cell mf-cell-sm"><label for="mtFTemp">温度</label><input id="mtFTemp" type="number" step="0.1" min="0" max="2" value="0.7" /></div>
+          <div class="mf-cell mf-cell-sm"><label for="mtFMaxTokens">最大 Token</label><input id="mtFMaxTokens" type="number" min="1" value="100000" /></div>
+        </div>
+        <div class="mf-row">
+          <!-- 超时统一以「秒」为单位展示与输入（后端仍按毫秒存储，JS 读写时换算）；
+               此前这里直接填毫秒大数（120000），与「超时」的直觉单位不符，也和员工/评审员界面不一致。 -->
+          <div class="mf-cell mf-cell-sm"><label for="mtFTimeoutMs">超时（秒）</label><input id="mtFTimeoutMs" type="number" min="1" step="1" value="600" /></div>
+          <div class="mf-cell mf-cell-sm"><label for="mtFConnMs">连接超时（秒）</label><input id="mtFConnMs" type="number" min="1" step="1" value="8" /></div>
+          <div class="mf-cell mf-cell-sm"><label for="mtFRetries">失败重试次数</label><input id="mtFRetries" type="number" min="0" max="5" value="1" /></div>
+        </div>
+        <div class="mf-row">
+          <div class="mf-cell mf-cell-sm"><label for="mtFRetryCap">重试次数硬上限</label><input id="mtFRetryCap" type="number" min="0" max="20" value="5" title="网络层重试总次数的硬上限（与上方「失败重试次数」独立维度）；0 表示回落默认 5" /></div>
+          <div class="mf-cell mf-cell-sm"><label for="mtFRetryBackoffMs">退避封顶（毫秒）</label><input id="mtFRetryBackoffMs" type="number" min="0" step="100" value="3000" title="指数退避的封顶值，避免退避无限增长；0 表示回落默认 3000ms" /></div>
+        </div>
+        <div class="mf-row">
+          <label class="chk-label"><input type="checkbox" id="mtFThinking" /> <span>thinking（推理模式）</span></label>
+          <label class="chk-label"><input type="checkbox" id="mtFVision" /> <span>支持视觉（图片输入）</span></label>
+          <label class="chk-label">推理强度
+            <select id="mtFReasoning" class="cfg-select">
+              <option value="">（不指定）</option>
+              <option value="minimal">最小</option>
+              <option value="low">低</option>
+              <option value="medium">中</option>
+              <option value="high">高</option>
+              <option value="maximum">最高</option>
+            </select>
+          </label>
+        </div>
+        <div class="maint-form-err" id="mtFormErr"></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span class="maint-foot-hint"></span>
+      <div class="spacer"></div>
+      <button class="btn ghost" id="mtBack" type="button" hidden>← 返回列表</button>
+      <button class="btn ghost" id="mtCancel" type="button">关闭</button>
+      <button class="btn primary" id="mtSave" type="button" hidden>保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ========================= 弹窗：基础信息维护 ========================= -->
+<div class="modal region" id="modalBasicInfo" hidden>
+  <div class="modal-box">
+    <div class="modal-head qp-head">
+      <span class="qp-title">全局默认配置</span>
+      <span class="spacer"></span>
+      <button class="qp-close" data-close type="button" title="关闭（Esc）" aria-label="关闭">
+        <svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body wm-two-col">
+      <!-- 左侧：分类导航 -->
+      <nav class="wm-cats" id="biSidebar">
+        <div class="wm-cats-title">配置分类</div>
+        <div class="wm-cat-list">
+            <div class="wm-cat-item active" data-cat="model" data-panel="model" onclick="switchGlobalCat('model')">模型配置</div>
+          <div class="wm-cat-item" data-cat="memory" data-panel="memory" onclick="switchGlobalCat('memory')">记　　忆</div>
+          <div class="wm-cat-item" data-cat="capabilities" data-panel="capabilities" onclick="switchGlobalCat('capabilities')">能　　力</div>
+            <div class="wm-cat-item" data-cat="runtime" data-panel="runtime" onclick="switchGlobalCat('runtime')">运行参数</div>
+          <div class="wm-cat-item" data-cat="devenv" data-panel="devenv" onclick="switchGlobalCat('devenv')">开发环境</div>
+          <div class="wm-cat-item" data-cat="nonemployee" data-panel="nonemployee" onclick="switchGlobalCat('nonemployee')">组织配置</div>
+        </div>
+      </nav>
+      <!-- 右侧：面板内容 -->
+      <div class="wm-form" id="biConfigMain">
+        <div class="wm-pane worker-config-panel" data-panel="runtime">
+          <div class="wm-pane-header">运行参数</div>
+          <div class="cap-two-col">
+            <!-- 内部子导航 -->
+            <nav class="cap-sub-nav">
+              <div class="cap-sub-item active" data-sub="basic" onclick="switchRuntimeSub('basic')">基本信息</div>
+              <div class="cap-sub-item" data-sub="schedule" onclick="switchRuntimeSub('schedule')">调度与连接</div>
+              <div class="cap-sub-item" data-sub="chatmode" onclick="switchRuntimeSub('chatmode')">对话模式</div>
+              <div class="cap-sub-item" data-sub="context" onclick="switchRuntimeSub('context')">上下文与工具</div>
+              <div class="cap-sub-item" data-sub="guard" onclick="switchRuntimeSub('guard')">护栏与安全</div>
+            </nav>
+            <!-- 子面板 -->
+            <div class="cap-sub-body">
+              <!-- 基本信息（只读） -->
+              <div class="cap-sub-pane active" data-sub="basic">
+                <div class="info-readonly" id="biReadonly"></div>
+              </div>
+              <!-- 调度与连接（可编辑） -->
+              <div class="cap-sub-pane" data-sub="schedule">
+                <div class="maint-form-subtitle">调度与连接参数（保存即生效，无需重启）</div>
+                <div id="cfgFieldsSchedule" class="cfg-fields"></div>
+              </div>
+              <!-- 对话模式（可编辑） -->
+              <div class="cap-sub-pane" data-sub="chatmode">
+                <div class="maint-form-subtitle">对话模式配置（保存即生效，无需重启）</div>
+                <div id="cfgFieldsChatmode" class="cfg-fields"></div>
+              </div>
+              <!-- 上下文与工具（可编辑） -->
+              <div class="cap-sub-pane" data-sub="context">
+                <div class="maint-form-subtitle">上下文与工具配置（保存即生效，无需重启）</div>
+                <div id="cfgFieldsContext" class="cfg-fields"></div>
+              </div>
+              <!-- 护栏与安全（可编辑） -->
+              <div class="cap-sub-pane" data-sub="guard">
+                <div class="maint-form-subtitle">死循环 / 停滞防护与输出截断（保存即生效，无需重启）</div>
+                <div id="cfgFieldsGuard" class="cfg-fields"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="wm-pane active worker-config-panel" data-panel="model">
+          <div class="wm-pane-header">模型配置</div>
+          <div class="maint-form-subtitle">全局默认模型（新 worker 未单独设置模型时继承）</div>
+          <div class="form-group">
+            <div class="form-group-label">预设选择</div>
+            <button type="button" id="btnPickGlobalModelPreset" class="btn small">从模型配置值表中选择</button>
+          </div>
+          <div class="worker-form-grid2">
+            <div class="form-group">
+              <label for="gProvider">Provider</label>
+              <select id="gProvider" class="worker-select"></select>
+            </div>
+            <div class="form-group">
+              <label for="gModel">Model</label>
+              <input id="gModel" type="text" placeholder="例如：Qwen3.6-35B-A3B-8bit" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="gBaseUrl">Base URL</label>
+            <input id="gBaseUrl" type="text" placeholder="http://host:port/v1" />
+          </div>
+          <div class="form-group">
+            <label for="gApiKey">API Key</label>
+            <input id="gApiKey" type="text" placeholder="留空表示不修改" />
+          </div>
+          <div class="worker-form-grid2 grid-row3">
+              <div class="form-group">
+                  <label for="gReasoning">推理强度</label>
+                  <select id="gReasoning">
+                      <option value="">（不指定）</option>
+                      <option value="minimal">最小</option>
+                      <option value="low">低</option>
+                      <option value="medium">中</option>
+                      <option value="high">高</option>
+                      <option value="maximum">最高</option>
+                  </select>
+              </div>
+              <div class="form-group">
+                  <label for="gTemp">Temperature</label>
+                  <input id="gTemp" type="number" step="0.1" min="0" max="2" value="0.7" />
+              </div>
+              <div class="form-group">
+                  <label for="gMaxTokens">Max Tokens</label>
+                  <input id="gMaxTokens" type="number" min="1" value="8192" />
+              </div>
+          </div>
+          <div class="global-check-stack">
+            <label class="worker-check">
+              <input type="checkbox" id="gThinking" />
+              <span>Thinking（推理模式 / chain-of-thought）</span>
+            </label>
+            <label class="worker-check">
+              <input type="checkbox" id="gVision" />
+              <span>支持视觉（图片输入）</span>
+            </label>
+
+            <label class="worker-check">
+              <input type="checkbox" id="gGlobalStream" checked />
+              <span>流式输出（SSE 逐 token 返回）</span>
+            </label>
+          </div>
+          <div style="margin-top:8px">
+            <button type="button" class="btn ghost" id="btnProbeGlobal">测试连接</button>
+            <div id="probeResultGlobal" class="probe" style="margin-top:6px"></div>
+          </div>
+        </div>
+        <!-- ═══ 面板：记忆 ═══ -->
+        <div class="wm-pane worker-config-panel" data-panel="memory">
+          <div class="wm-pane-header">默认记忆</div>
+          <div class="form-group">
+            <label for="gUserMemory">默认用户记忆</label>
+            <textarea id="gUserMemory" class="dock-textarea" placeholder="所有 worker 默认继承的用户记忆…"></textarea>
+            <div class="worker-form-hint">保存后所有新建 worker 自动继承此记忆。</div>
+          </div>
+          <div class="form-group">
+            <label for="gClientConfig">默认客户配置</label>
+            <textarea id="gClientConfig" class="dock-textarea" placeholder="所有 worker 默认继承的客户配置…"></textarea>
+            <div class="worker-form-hint">保存后所有新建 worker 自动继承此客户配置。</div>
+          </div>
+        </div>
+        <!-- ═══ 面板：能力 ═══ -->
+        <div class="wm-pane worker-config-panel" data-panel="capabilities">
+          <div class="wm-pane-header">默认能力</div>
+          <div class="cap-two-col">
+            <!-- 左侧：子分类导航 -->
+            <nav class="cap-sub-nav">
+              <div class="cap-sub-item active" data-sub="tools" onclick="switchDefaultsSub('tools')">工具</div>
+              <div class="cap-sub-item" data-sub="skills" onclick="switchDefaultsSub('skills')">技能</div>
+              <div class="cap-sub-item" data-sub="mcp" onclick="switchDefaultsSub('mcp')">MCP</div>
+            </nav>
+            <!-- 右侧：子面板内容 -->
+            <div class="cap-sub-body">
+              <!-- 工具子面板 -->
+              <div class="cap-sub-pane active" data-sub="tools">
+                <div class="form-group">
+                  <label class="worker-check">
+                    <input type="checkbox" id="gToolsEnabled" checked />
+                    <span>默认启用工具（function calling）</span>
+                  </label>
+                  <div class="worker-form-hint">默认开启。关闭后新 worker 不调用任何 function 工具；下列工具可单独取消勾选以停用。</div>
+                </div>
+                <div class="form-group">
+                  <div class="form-group-label">可用工具（取消勾选可单独停用）</div>
+                  <div class="cap-tools-bar">
+                    <input type="text" class="cap-tools-search" name="g_cap_tools_search" placeholder="搜索工具…">
+                    <button type="button" class="cap-tools-expand-all">全部展开</button>
+                  </div>
+                  <div id="gToolsList" class="cap-list" data-tools-list="1"></div>
+                </div>
+              </div>
+              <!-- 技能子面板 -->
+              <div class="cap-sub-pane" data-sub="skills">
+                <div class="form-group">
+                  <label class="worker-check">
+                    <input type="checkbox" id="gSkillsEnabled" checked />
+                    <span>默认启用技能（skill）</span>
+                  </label>
+                  <div class="worker-form-hint">默认开启。关闭后新 worker 不加载任何技能；下列技能可单独取消勾选以停用。</div>
+                </div>
+                <div class="form-group">
+                  <div class="form-group-label">可用技能（取消勾选可单独停用）</div>
+                  <div id="gSkillsList" class="cap-list"></div>
+                </div>
+              </div>
+              <!-- MCP 子面板 -->
+              <div class="cap-sub-pane" data-sub="mcp">
+                <div class="form-group">
+                  <label class="worker-check">
+                    <input type="checkbox" id="gMcpEnabled" checked />
+                    <span>默认启用 MCP</span>
+                  </label>
+                  <div class="worker-form-hint">默认开启。关闭后新 worker 不连接任何 MCP 服务器；下列服务器可单独取消勾选以停用。</div>
+                </div>
+                <div class="form-group">
+                  <div class="form-group-label">已注册 MCP 服务器（取消勾选可单独停用）</div>
+                  <div id="gMcpList" class="cap-list"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="wm-pane worker-config-panel" data-panel="nonemployee">
+          <div class="wm-pane-header">非员工信息</div>
+          <div class="maint-form-subtitle">系统级 / 组织配置</div>
+          <div class="form-group">
+            <label for="gNonEmployeeInfo">非员工信息</label>
+            <textarea id="gNonEmployeeInfo" class="dock-textarea" placeholder="记录与具体员工/客户无关的系统级、组织级配置，例如组织名称、业务背景、全局约定…"></textarea>
+            <div class="worker-form-hint">该信息不属于任何具体员工或客户，属于系统/组织维度；保存后对所有 worker 可见。</div>
+          </div>
+        </div>
+        <div class="wm-pane worker-config-panel" data-panel="devenv">
+          <div class="wm-pane-header">开发环境</div>
+          <div class="maint-form-subtitle">全局默认开发者环境（客户端本机工具链路径，保存即生效）</div>
+          <div class="form-group">
+            <button class="btn ghost" id="devEnvDetect" type="button">检测本机环境并填充</button>
+            <div class="worker-form-hint">自动探测本机操作系统与 Java / Maven / Python / Go / Node.js 的安装路径，填充到下方「工具链路径」多行文本控件并整段生成「开发环境说明」（该文本保存后作为系统提示词提交给模型）；探测到的路径才会覆盖，没找到的不动已填的值。点「保存」后生效。</div>
+          </div>
+          <div class="form-group">
+            <label for="devEnvPaths">工具链路径（每行一条「名称: 路径」）</label>
+            <textarea id="devEnvPaths" class="dock-textarea" rows="5" spellcheck="false" placeholder="Maven: C:\tools\apache-maven\bin\mvn.cmd&#10;Go: C:\Program Files\Go\bin\go.exe&#10;Python: C:\Python311\python.exe&#10;Java: C:\Program Files\Java\jdk-17\bin\java.exe&#10;Node.js: C:\Program Files\nodejs\node.exe"></textarea>
+            <div class="cfg-key" title="双击复制完整 key">key: mavenPath / goPath / pythonPath / javaPath / nodePath (config.properties)</div>
+            <div class="worker-form-hint">每行一条「工具链名: 路径」，名称支持 Maven / Go / Python / Java / Node.js（大小写不限，冒号中英文均可）；保存时按名称解析回各 config key，无法识别的非空行会阻止保存并提示。</div>
+          </div>
+          <div id="cfgFieldsDevEnv" class="cfg-fields"></div>
+        </div>
+        <div class="maint-form-err" id="biFormErr"></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span class="maint-foot-hint">host / port / 路径需重启服务生效（界面只读）</span>
+      <div class="spacer"></div>
+      <button class="btn ghost" data-close>取消</button>
+      <button class="btn primary" id="biSave" type="button">保存</button>
+    </div>
+  </div>
+</div>
+
+  <!-- ========================= Qdrant 管理：本机向量库进程（覆盖图标条右侧那一整块，见 style.css/16） ========== -->
+  <section class="qdrant-panel" id="qdrantPanel">
+    <header class="qp-head">
+      <span class="qp-title">Qdrant 管理</span>
+      <span class="qp-state" id="qpState"></span>
+      <span class="spacer"></span>
+      <button class="qp-btn" id="qpRefreshBtn" type="button" title="重新读一次状态">刷新</button>
+      <button class="qp-btn qp-btn-primary" id="qpStartBtn" type="button" title="拉起本机那个向量库程序">启动</button>
+      <button class="qp-btn" id="qpStopBtn" type="button" title="收掉本程序拉起的那一个">停止</button>
+      <button class="qp-close" id="qpCloseBtn" type="button" title="关闭（Esc）" aria-label="关闭">
+        <svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+      </button>
+    </header>
+    <div class="qp-body">
+      <div class="qp-grid">
+        <div class="qp-cell"><span class="qp-k">服务地址</span><span class="qp-v" id="qpBase"></span></div>
+        <div class="qp-cell"><span class="qp-k">本机程序</span><span class="qp-v" id="qpExe"></span></div>
+        <div class="qp-cell"><span class="qp-k">版本</span><span class="qp-v" id="qpVersion"></span></div>
+        <div class="qp-cell"><span class="qp-k">进程</span><span class="qp-v" id="qpPid"></span></div>
+      </div>
+      <!-- 连不上的那句实话 / 刚退出是为什么，都落这一行（空着时它自己不占位，见 CSS 的 :empty） -->
+      <div class="qp-notice" id="qpNotice"></div>
+      <div id="qpList"></div>
+    </div>
+    <footer class="qp-foot">
+      只停本程序自己拉起的那一个；那个地址已有别的服务在应答时，这里不会再起第二个实例。
+      知识库节点用哪个集合由「全局默认配置」的 kb.collection 决定，这个面板只管进程与看集合。
+    </footer>
+  </section>
   </section><!-- /layout -->
   </div>
 </main>

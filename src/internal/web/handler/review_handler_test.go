@@ -306,7 +306,7 @@ func TestReviewHandler_ReviewerRunDetail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create run: %v", err)
 	}
-	// 提交数据来源（role=request）：评审员逐轮明细「提交了什么数据」维度。
+	// 提交数据来源（role=request）：评审员节点明细「提交了什么数据」维度。
 	if err := revMsgDao.Append(&revmodel.ReviewerMessage{RunID: run.ID, ReviewerID: rev.ID, Role: "request", Content: `[{"role":"user","content":"hello"}]`, Seq: 1}); err != nil {
 		t.Fatalf("append request msg: %v", err)
 	}

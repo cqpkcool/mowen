@@ -66,6 +66,7 @@ func (h *WorkerCrudHandler) create(c *services.Ctx) error {
 	log.Info("创建 worker " + w.ID + " / " + w.Name)
 	o := w.ToJSON()
 	o.Put("visionEnabled", h.effectiveVision(w))
+	o.Put("wechatEnabled", h.owner.EffectiveConfig(w.ID).WeChatEnabled())
 	o.Put("busy", false)
 	c.Ok(o)
 	return nil
@@ -80,6 +81,7 @@ func (h *WorkerCrudHandler) list(c *services.Ctx) error {
 	for _, w := range list {
 		o := w.ToJSON()
 		o.Put("visionEnabled", h.effectiveVision(w))
+		o.Put("wechatEnabled", h.owner.EffectiveConfig(w.ID).WeChatEnabled())
 		o.Put("busy", len(h.owner.dispatcher.RunningItems(w.ID)) > 0)
 		arr.Add(o)
 	}
@@ -91,6 +93,7 @@ func (h *WorkerCrudHandler) detail(c *services.Ctx) error {
 	w := h.owner.mustWorker(c)
 	o := w.ToJSON()
 	o.Put("visionEnabled", h.effectiveVision(w))
+	o.Put("wechatEnabled", h.owner.EffectiveConfig(w.ID).WeChatEnabled())
 	o.Put("busy", len(h.owner.dispatcher.RunningItems(w.ID)) > 0)
 	c.Ok(o)
 	return nil
@@ -147,6 +150,7 @@ func (h *WorkerCrudHandler) update(c *services.Ctx) error {
 	h.owner.InvalidateWorkerCache(w.ID)
 	o := w.ToJSON()
 	o.Put("visionEnabled", h.effectiveVision(w))
+	o.Put("wechatEnabled", h.owner.EffectiveConfig(w.ID).WeChatEnabled())
 	o.Put("busy", len(h.owner.dispatcher.RunningItems(w.ID)) > 0)
 	c.Ok(o)
 	return nil
@@ -171,6 +175,12 @@ func (h *WorkerCrudHandler) remove(c *services.Ctx) error {
 	h.owner.tasks.DeleteByWorker(wid)
 	// 3) worker 级取消信号
 	h.owner.cancels.Cancel(wid)
+	// 3.5) 该 worker 正持有微信监听时一并停掉（监听跟随 worker 生命周期）。
+	if h.owner.wechatMgr != nil {
+		if holder, running := h.owner.wechatMgr.ListenerStatus(); running && holder == wid {
+			h.owner.wechatMgr.Stop()
+		}
+	}
 	// 4) 删除 worker 行
 	if err := h.owner.workers.Delete(wid); err != nil {
 		rethrow(err, "删除 worker 失败")

@@ -70,8 +70,6 @@ func ErrModelNotConfigured(msg string) *BizError {
 	return NewBizError(CodeModelNotConfigured, msg)
 }
 
-// ErrQueueFull 入站队列已满。
-func ErrQueueFull(msg string) *BizError { return NewBizError(CodeQueueFull, msg) }
 
 // ErrForbidden 请求来源/权限不被允许（如非本机来源触发高危动作）。
 func ErrForbidden(msg string) *BizError { return NewBizError(CodeForbidden, msg) }

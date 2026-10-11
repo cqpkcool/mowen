@@ -23,7 +23,7 @@ type DesktopAutostartHandler struct {
 	port   int
 	// shellFlags 是**这个进程此刻正以哪几张脸在跑**（`--tray` / `--window` 的正形式）。
 	// 登录项钉的是「开机后究竟要跑什么」，缺了它，在窗口菜单上点的这一次开启，
-	// 下次开机起来的是一个没有窗口、没有图标的后台服务。
+	// 下次开机起来就少了一张脸（窗口那一半 —— 图标倒还挂着：不写开关就按默认挂，见 resolveTrayFlag）。
 	shellFlags []string
 	api        autostartView
 }
@@ -142,8 +142,9 @@ func (h *DesktopAutostartHandler) current() (autostart.Target, autostart.Entry, 
 //
 // 端口：随机端口（冒烟模式）登记的地址每次开机都在变，PWA 图标是按 origin 装的，钉了也点不开。
 // 桌面开关：登录项里钉的是「开机后究竟要跑什么」这一整行 —— 少了 `--window` / `--tray`，
-// 用户明明是在窗口菜单和托盘图标上点的那一下，下次开机起来的却是一个没有窗口、没有图标的
-// 后台服务，桌面形态恰好在开机那一刻消失。不在这儿解析、只用调用方给好的现值：
+// 用户明明是在窗口菜单和托盘图标上点的那一下，下次开机起来却少了他当面要的那张脸
+// （窗口那一张；#68 之后不写开关也仍默认挂着图标，所以这句话说的不是「什么都不出现」），
+// 桌面形态恰好在开机那一刻消失。不在这儿解析、只用调用方给好的现值：
 // 一条链上解析两遍 `--tray=maybe`，两遍的处置方式不可能一直一致。
 func (h *DesktopAutostartHandler) entryArgs() []string {
 	var args []string

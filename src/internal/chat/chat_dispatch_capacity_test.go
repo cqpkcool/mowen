@@ -154,6 +154,8 @@ func mustEnsure(t *testing.T, f *dao.Factory, sid string) {
 
 func mustEnsureW(t *testing.T, f *dao.Factory, sid, wid string) {
 	t.Helper()
+	// 会话行有外键指向 workers，父行不在则 Ensure 直接报错（它不把失败翻成 nil）
+	mustSeedWorker(t, f, wid)
 	if _, err := f.Sessions.Ensure(sid, wid, "t-"+sid, "assistant"); err != nil {
 		t.Fatalf("Ensure %s: %v", sid, err)
 	}

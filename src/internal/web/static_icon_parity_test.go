@@ -12,7 +12,7 @@ package web
 //  2. exe 的 .syso 里装的就是 .ico 里那 8 张图（改了 .ico 忘了重算 = 红）；
 //  3. 组图标在**壳去取的那个编号**上（这一格是桌面壳开出来没有图标那次的出处）；
 //  4. 品牌色与前端主题的 --accent 是同一个值（换了主题色忘了换记号 = 红）；
-//  5. 托盘那条**运行时现画**、盘上没有资产的路线还在调共享的那枚记号。
+//  5. 托盘那条由代码给出字节、盘上没有独立资产的路线还接在共享记号上（且不再自己现画）。
 //
 // 判据口径：位图比**像素**、容器比**字节**。PNG 的编码字节会随 Go 工具链的编码器实现变，
 // 拿字节比资产会让一次无关升级变成一片假红；而「.syso 与 .ico 同一批」比的是原样搬运的字节，
@@ -307,29 +307,48 @@ func TestFaviconLineIsTheGeneratedMark(t *testing.T) {
 
 // 1e 托盘这一条路线必须还在用共享的那枚记号。
 //
-// 为什么单独钉：托盘是四条路线里唯一**运行时现画**的那一条（按 DPI 出 20/24/32），
-// 盘上没有它的资产，所以上面那几格逐像素比对都管不到它。它一旦重新持有自己的形状 ——
-// 无论是有人把 brandmark.Render 换成别的画法，还是在本包里又抄了一份距离场 ——
-// 表现就是「任务栏上那枚和桌面上那枚不一样」，而全仓库没有一处会红。
-// 那正是这个记号历史上分叉过一次的方式。
+// 为什么单独钉：四条路线里只有托盘的图标字节是**代码当场给出**的（exe / 安装 / favicon 那三条
+// 读的是盘上资产），它一旦重新持有自己的形状 —— 无论是换成另一份画法，还是在本包里又抄一份
+// 距离场 —— 表现就是「任务栏上那枚和桌面上那枚不一样」，而上面那几格逐字节比对全管不到它，
+// 因为它们比的是盘上的文件。那正是这个记号历史上分叉过一次的方式。
+//
+// 换掉自写的那层 Win32 之后，这条同源反而更硬了：托盘拿的就是 brandmark.EncodeICO() 的返回值，
+// 而盘上那份 .ico（→ exe 图标）逐字节等于同一个函数的输出，那一格由上面的字节比对钉着。
+// 所以本格只钉接线：两串字节都得真的从 brandmark 来、且告警那一串真的被递进 shell。
 func TestTrayDrawsTheSharedMarkAtBothCallSites(t *testing.T) {
-	src := readRepoFile(t, "../tray/tray_windows.go")
+	shell := goStripLineComments(readRepoFile(t, "../tray/tray_fyne_windows.go"))
 	for _, need := range []string{
-		"newHIcon(brandmark.Render(size, false))", // 常态
-		"newHIcon(brandmark.Render(size, true))",  // 告警态
+		"brandmark.EncodeICO()",     // 常态：与 exe 图标同一串字节
+		"brandmark.EncodeICOAlert()", // 告警态：同一份形状，只多一个角标
+		"slot = iconSlotAlert",       // 告警那串字节真的换上了，不是画好放着
 	} {
-		if !strings.Contains(src, need) {
-			t.Errorf("托盘没在原地调 %s：这一条路线脱离共享记号了（现画的图标没人比过）", need)
+		if !strings.Contains(shell, need) {
+			t.Errorf("托盘的接线里没有 %q：这一条路线脱离共享记号了（它自己那枚图标没人比过）", need)
 		}
 	}
-	// 反向：本包里不许再持有一份形状定义。只看代码，注释里提一句旧函数名不算。
-	for _, f := range []string{"../tray/icon.go", "../tray/icon_windows.go"} {
+
+	// 反向两条，按整个包扫（新增文件自动在扫描面里）：
+	//   - 不许再按 DPI 现画位图 —— 那份位图盘上没有可比的对象，同源链就此断掉；
+	//   - 不许持有任何形状定义（func RenderIcon / 距离场那几个名字是旧实现留下的痕迹）。
+	names, err := filepath.Glob("../tray/*.go")
+	if err != nil || len(names) < 10 {
+		t.Fatalf("扫不到托盘包的源码（命中 %d 个文件）：这条围栏在空集上恒真", len(names))
+	}
+	scanned := 0
+	for _, f := range names {
+		if strings.HasSuffix(f, "_test.go") {
+			continue // 测试里出现 brandmark.Render 是拿它做期望值，不是第二条交付路线
+		}
+		scanned++
 		code := goStripLineComments(readRepoFile(t, f))
-		for _, dead := range []string{"func RenderIcon", "glyphSegments", "roundCoverage", "warnLayer"} {
+		for _, dead := range []string{"brandmark.Render(", "func RenderIcon", "glyphSegments", "roundCoverage", "warnLayer"} {
 			if strings.Contains(code, dead) {
-				t.Errorf("%s 里还有 %q：形状定义只能在 internal/brandmark 有一份，两份必然分叉", f, dead)
+				t.Errorf("%s 里还有 %q：形状与位图都只能在 internal/brandmark 有一份，两份必然分叉", filepath.Base(f), dead)
 			}
 		}
+	}
+	if scanned < 8 {
+		t.Fatalf("托盘包的非测试源文件只有 %d 个：扫描面缩到没有意义了", scanned)
 	}
 }
 

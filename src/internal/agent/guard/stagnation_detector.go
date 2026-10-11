@@ -12,9 +12,6 @@ import (
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 )
 
-// nz null/空白安全取值（Go 无 null string，保留同名对齐 Java 调用点语义）。
-func nz(s string) string { return s }
-
 // StagnationDetector 停滞检测器——判断 agent 是否在「相同工具 + 相同参数 + 相同输出」的死循环中。
 //
 // 签名公式: fingerprint(name|arguments) + output。
@@ -87,7 +84,7 @@ func (d *StagnationDetector) Observe(tc model.ToolCall, result tsvc.ToolResult, 
 		d.streak = 0
 		return &Verdict{Streak: 0, Stagnated: false, NeedsFeedback: false, ToolName: tc.Name, Signature: "", Skipped: true}
 	}
-	sig := tc.Fingerprint() + "\x01" + nz(result.Output)
+	sig := tc.Fingerprint() + "\x01" + result.Output
 
 	var diag string
 	if sig == d.lastSignature {
@@ -144,12 +141,12 @@ func (d *StagnationDetector) buildStagnationDiag(tc model.ToolCall, result tsvc.
 	sb.WriteString("=== 停滞诊断（首次重复 streak=2）===\n")
 	sb.WriteString("  tool=" + tc.Name + "\n")
 	sb.WriteString("  args=" + peekArgs(tc.Args()) + "\n")
-	output := nz(result.Output)
+	output := result.Output
 	if len(output) > 300 {
 		runes := []rune(output)
 		output = string(runes[:150]) + " … [省略 " + fmt.Sprint(len(runes)-300) + " 字符] … " + string(runes[len(runes)-150:])
 	}
-	sb.WriteString(" output[" + fmt.Sprint(len(nz(result.Output))) + "]=" + output + "\n")
+	sb.WriteString(" output[" + fmt.Sprint(len(result.Output)) + "]=" + output + "\n")
 	sb.WriteString("  ok=" + fmt.Sprint(result.Ok) + "\n")
 	return sb.String()
 }

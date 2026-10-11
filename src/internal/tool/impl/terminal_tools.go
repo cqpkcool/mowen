@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
 	bg "github.com/mowen/mowen-go/src/internal/bg/services"
+	"github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/tool/services"
 )
@@ -213,7 +215,7 @@ func runViaBackground(cmd string, args jsonx.Object, ctx *services.ToolContext) 
 	cwd := ctx.WorkingDir()
 	t0 := time.Now()
 
-	task := store.Start(ctx.SessionID(), cmd, cwd)
+	task := store.StartWithEnv(ctx.SessionID(), cmd, cwd, devEnvExtraEnv(ctx))
 	if background {
 		return "[后台任务已启动] task_id=" + task.ID + "\n" +
 			"命令: " + cmd + "\n" +
@@ -250,6 +252,23 @@ func runViaBackground(cmd string, args jsonx.Object, ctx *services.ToolContext) 
 		out = "（无输出）"
 	}
 	return head + out, nil
+}
+
+// devEnvExtraEnv 从全局配置读取开发者环境工具链路径，解析为「前置 PATH」环境覆盖（"K=V"）。
+// 无配置 / config 不可用时返回 nil（不改动子进程环境）。仅纳入存在的 bin 目录，
+// 把 go/python/mvn/java/node 等优先指向用户配置的工具链。
+func devEnvExtraEnv(ctx *services.ToolContext) []string {
+	if cfg := ctx.Config(); cfg != nil {
+		if dirs := config.ResolveDevEnvBinDirs(cfg.DevEnvPaths()); len(dirs) > 0 {
+			sep := string(os.PathListSeparator)
+			key := "PATH"
+			if runtime.GOOS == "windows" {
+				key = "Path"
+			}
+			return []string{key + "=" + strings.Join(dirs, sep) + sep + os.Getenv(key)}
+		}
+	}
+	return nil
 }
 
 // ------------------------------------------------------------ get_task_output

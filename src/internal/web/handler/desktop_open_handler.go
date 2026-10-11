@@ -153,9 +153,12 @@ func (h *DesktopOpenHandler) openRoute(c *services.Ctx) error {
 // 叫回前台。跨进程没有别的通道，但锁的身份文件里存着对方的服务地址，于是这条路是现成的。
 //
 // 三段判定与托盘「打开主界面」那一条**同一个口径**（见 internal/app/impl.go 里 Reveal 那一段）：
-//  1. 有活窗口 → 带回前台，回 mode=window；
-//  2. 没有窗口但开着桌面脸（只起了 --tray 的机器上，窗口被 X 藏起来了）→ 把自己的地址交给
-//     默认浏览器，回 mode=browser；这一步复用的还是 tray.DefaultBrowserCommand 那一份命令行；
+//  1. 有活窗口 → 带回前台，回 mode=window。这一档今天**只在 `--window --tray` 一起开、或裸启动
+//     而托盘没开**那两种形状下可达：2026-10-06 起挂着托盘的默认不再建那张没露面的窗（形状照
+//     wxbot），所以「双击图标叫起一个已经在跑的托盘态进程」得到的是一扇浏览器，不是原生窗；
+//  2. 没有窗口但开着桌面脸（带壳构建只起托盘、构建没带壳、或用户明写了 `--window=false`）→
+//     把自己的地址交给默认浏览器，回 mode=browser；这一步复用的还是 tray.DefaultBrowserCommand
+//     那一份命令行；
 //  3. 一个桌面入口都没开（纯后端服务、e2e 里那些 server）→ 回 mode=none，**一次进程都不起**。
 //     这一格承重的不是返回值而是那个 0：这一条接口和 open-url 一样能被本机任意进程打到，
 //     少了 desktopOn 那道判定，一条乱发的 POST 就能在服务器上弹出浏览器。

@@ -1,3 +1,87 @@
+  // ============================================================ 上下文占用（节点执行明细那三格）
+  //
+  // v10 起画布上没有独立压缩节点：压缩长在**调 LLM 的节点**上，压的是「紧接着那一次模型调用」的数据。
+  // 这张名单与后端 nodes/compress_config.go 的使用点同源（漏一类 = 那一类节点压了却在看板上没有读数；
+  // 多一类 = 面板凭空承诺一个压根不调模型的节点的压缩结论），跨语言那一头由契约测试钉住。
+  var AL_COMPACT_ENTRY_TYPES = ['model', 'e2e', 'intent', 'judge', 'validate', 'plan', 'summarize'];
+
+  // 有「会话历史」这条通道的节点：只有整轮跑在**主会话**上的那两类。
+  // 其余五类另起一次性评估会话调那一次模型，那份会话里没有累积消息可压——所以那一格是「不适用」，
+  // 不是「未触发」：把「这里压根没这条通道」写成「这轮没压」，读的人会以为去配参数能换来点什么。
+  var AL_COMPACT_HISTORY_TYPES = ['model', 'e2e'];
+
+  // 三张中文表的键 = compaction.Mode* / Blocked* / Reason* 三组常量的全量（漏一项，界面上就是裸英文）。
+  var AL_COMPACT_MODE_TEXT = {
+    auto: 'auto（水位越过阈值才压，与模型节点每轮前的自动护栏同一判据）',
+    force: 'force（此处无条件压一次）',
+    detect: 'detect（只报水位，不动手）',
+    off: 'off（该入口不接线：修剪 / 压历史 / 提交前压缩三条都不做）'
+  };
+  var AL_COMPACT_BLOCKED_TEXT = {
+    budget_off: '压缩总开关关闭（触发预算为 0）',
+    not_due: '水位未越过阈值（估算 token ≤ 预算 × 触发比例）',
+    disabled: '该入口的压缩开关是关着的（不是判据没过，是这里不压）',
+    build_failed: '上下文组装失败，已放弃本次',
+    nothing_to_compact: '没有可压内容',
+    would_grow: '压完反而变大，已回滚不提交'
+  };
+  var AL_COMPACT_REASON_TEXT = {
+    overBudget: '水位越过阈值',
+    manual: 'force 档明确按下的那一次'
+  };
+
+  function compactModeText(m) { return AL_COMPACT_MODE_TEXT[m] || m || '无读数（后端没回显模式）'; }
+  function compactBlockedText(b) { return AL_COMPACT_BLOCKED_TEXT[b] || b || '未知'; }
+  function compactReasonText(r) { return AL_COMPACT_REASON_TEXT[r] || r || '未记原因'; }
+
+  /** compactHistoryText 「本轮压历史」那一格：三态各有各的话（不适用 / 无读数 / 触发与否）。 */
+  function compactHistoryText(nodeType, ct) {
+    if (AL_COMPACT_HISTORY_TYPES.indexOf(nodeType) < 0) {
+      return '不适用：本节点在一次性评估会话上调那一次模型，那份会话没有累积历史可压';
+    }
+    var hr = ct.history;
+    if (!hr) {
+      return '无读数：主会话这一轮没交回历史压缩报告（它不支持压缩，或在护栏之前就失败）';
+    }
+    var level = '（当前 ' + (hr.estBefore || 0) + ' / 触发线 ' + (hr.threshold || 0) + ' tokens）';
+    if (hr.acted) {
+      return '已压缩（' + compactReasonText(hr.reason) + '）：' + (hr.estBefore || 0) + ' → ' + (hr.estAfter || 0) +
+        ' tokens（预算 ' + (hr.budget || 0) + '，触发线 ' + (hr.threshold || 0) + '；消息 ' +
+        (hr.messagesBefore || 0) + ' → ' + (hr.messagesAfter || 0) + ' 条，摘要调用 ' + (hr.summaryCallCount || 0) +
+        ' 次' + (hr.stage ? '，停在阶梯 ' + hr.stage : '') + '）';
+    }
+    if (hr.mode === 'detect' && hr.wouldAct) {
+      return '未触发（detect 只报水位：判据成立，这一处若动手会压）' + level;
+    }
+    return '未触发（' + compactBlockedText(hr.blocked) + '）' + level;
+  }
+
+  /** compactInputText 「本轮压流程数据」那一格：压的是即将进本节点那一次模型的 prompt 片段。
+   *  注意它**不改节点产出**——产出仍是模型自己的回复或节点的判定，与 v10 前那个独立压缩节点不同
+   *  （那里输出就是压缩后的文本）。 */
+  function compactInputText(ct) {
+    if (ct.mode === 'off') return 'off 档：这一处压根不接线，没有去量这份流程数据';
+    var ir = ct.input;
+    if (!ir) return '无读数：这一轮没有可压的流程数据（上游没产出，或压缩用的评估会话没起来）';
+    var level = '（触发线 ' + (ir.threshold || 0) + '，当前 ' + (ir.estBefore || 0) + ' tokens';
+    if (ir.acted) {
+      return '已压缩（' + compactReasonText(ir.reason) + '）：进模型的就是这份压缩后的文本' + level +
+        ' → ' + (ir.estAfter || 0) + ' tokens，' + (ir.charsBefore || 0) + ' 字 → ' + (ir.charsAfter || 0) + ' 字）';
+    }
+    if (ir.wouldAct) return '未压（detect 只报水位：判据成立，这一处若动手会压），原文照进模型' + level + '）';
+    return '未压（' + compactBlockedText(ir.blocked) + '），原文照进模型' + level + '）';
+  }
+
+  /** compactEffectiveText 这一处真正生效的那套参数（配置层算出来的，不是面板上填的那套）。 */
+  function compactEffectiveText(ct) {
+    var eff = ct.effective || {};
+    var keys = Object.keys(eff);
+    if (!keys.length) return '无读数：会话没回显生效参数（这条腿按 worker 全局口径跑）';
+    var allZero = keys.every(function (k) { return !eff[k]; });
+    if (allZero) return '无读数：回显的参数全是零值（这条会话不支持压缩口径，实际按 worker 全局口径跑）';
+    return keys.map(function (k) { return k + '=' + eff[k]; }).join('　');
+  }
+
   function renderNodeTree(roundTraces, nodeRuns, panel) {
     var rtList = roundTraces.slice();
     var modelRtIdx = 0;
@@ -42,9 +126,14 @@
       var duration = nr.endedAt && nr.startedAt ? (nr.endedAt - nr.startedAt) + 'ms' : '—';
       var roundInfo = nr.round ? '第 ' + nr.round + ' 轮' : '';
 
-      // 模型节点按顺序取对应的 round_traces
+      // 模型节点取 round_traces 只在「这一轮真的跑完了」时推进游标：trace 行是模型返回之后
+      // 才落的（recordRoundTrace 排在返回处理之后，且报错/取消的分支直接 return），
+      // 所以 status != done 的模型节点压根没有 trace 可配。
+      // 曾经这里是无条件推进的：一次中断留下的 status=running 节点（request_json 也是空的）
+      // 会白吃掉一格，从那一刻起这个会话的面板整条尾巴都往后错一位，
+      // 跨 run 还会把上一个 run 的末轮配到下一个 run 的首轮 trace 上。
       var rt = {};
-      if (nodeType === 'model' && modelRtIdx < rtList.length) {
+      if (nodeType === 'model' && nr.status === 'done' && modelRtIdx < rtList.length) {
         rt = rtList[modelRtIdx];
         modelRtIdx++;
       }
@@ -56,13 +145,21 @@
       var rtToolCalls = rtArray(rt.returnedToolCalls);
       var rtToolsExec = rtArray(rt.toolsExecuted);
 
-      // round_traces 缺失回退：agentloop 画布路径不写 round_traces（仅旧 DefaultAgent 写），
-      // 模型节点的 rt 恒为空。提交参数改从节点自带 request_json 取（ModelExecutor 在
-      // 「请求已组装、尚未提交」时即时落库的真实请求体），返回详情从 response_json 取，
-      // 保证「模型思考」节点始终能对照「本次提交了什么 ↔ 产出了什么」。
+      // request_json / response_json 是 ModelExecutor 在「请求已组装、尚未提交」与「模型返回」
+      // 两个时刻落库的真请求体与真回包（画布路径两条都写，内置 loop 也会经 loopSessionState 写）。
       var modelReqJ = (nodeType === 'model' && nr.requestJson) || {};
       var modelRespJ = (nodeType === 'model' && nr.responseJson) || {};
-      var effMsgs = rtMsgs.length ? rtMsgs : rtArray(modelReqJ.messages);
+      // 「提交了什么」只认 request_json，rt 那份退回作兜底（节点没有 request_json 时，
+      // 例如历史行或由 chat_events 轨迹重建出来的节点）。
+      // 为什么不能优先用 rt.submitted_messages：它记的是 s.messages（会话内存里的历史），
+      // 不是组装完发出去那份——本轮 attach 进去的系统块与压缩块都不在其中，
+      // 实测同一轮相差 1~2 条、压缩那几轮 rt 反而多 10~22 条，
+      // 而且 26/112 条的第一条直接是 user（压根没有人设与注入块）——面板显示它就是在展示一份没发出去的请求。
+      // 来源芯片不因此丢：nodeRunObject 在读取侧已给 request_json 的 messages 补过 source
+      // （buildmessage.MessageSource 按角色 + 头部判），只有要靠运行时位置判的那三档（本轮输入 / 会话历史 /
+      // 循环生成）在这一路标不出来。
+      var reqMsgs = rtArray(modelReqJ.messages);
+      var effMsgs = reqMsgs.length ? reqMsgs : rtMsgs;
       var effCfg = rtCfg;
       if (!Object.keys(effCfg).length && (modelReqJ.model || modelReqJ.temperature != null)) {
         effCfg = {};
@@ -145,9 +242,12 @@
             ? '已注入（跳过重复）'
             : (taskInj.userPersisted ? '用户消息已由调度器落库（跳过重复落库）' : '待注入为首条 user 消息');
           body.appendChild(makeKV('状态', status));
-          if (taskInj.text) {
+          // text = 本节点真正追加的那份（已注入时为空）；task = 本轮任务原文，恒在。
+          // 只读 text 的话，凡是注入过的会话这一节都是空白——状态说「已注入」，却不说明注入了什么。
+          var taskShow = taskInj.text || taskInj.task;
+          if (taskShow) {
             var pre = el('pre', 'rt-node-pre');
-            pre.textContent = String(taskInj.text);
+            pre.textContent = String(taskShow);
             body.appendChild(pre);
           }
         }));
@@ -215,7 +315,7 @@
             body.appendChild(makeSubSection('提交消息（' + effMsgs.length + ' 条）', function (body) {
               // 来源统计
               var srcCount = {};
-              effMsgs.forEach(function (m) { var s = m && m.source ? m.source : 'other'; srcCount[s] = (srcCount[s] || 0) + 1; });
+              effMsgs.forEach(function (m) { var s = m && m.source ? m.source : 'unannotated'; srcCount[s] = (srcCount[s] || 0) + 1; });
               if (Object.keys(srcCount).length) {
                 var statWrap = el('div', 'rt-src-stat');
                 Object.keys(srcCount).sort().forEach(function (s) {
@@ -228,7 +328,7 @@
               effMsgs.forEach(function (m, mi) {
                 var row = el('div', 'rt-msg');
                 row.appendChild(el('span', 'rt-msg-idx', '#' + (mi + 1)));
-                row.appendChild(el('span', 'rt-src rt-src-' + srcClass(m && m.source), (m && m.source) || 'other'));
+                row.appendChild(el('span', 'rt-src rt-src-' + srcClass(m && m.source), (m && m.source) || 'unannotated'));
                 row.appendChild(el('span', 'rt-msg-role', (m && m.role) || '?'));
                 var c = el('div', 'rt-msg-content');
                 c.textContent = (!m || m.content == null ? '' : String(m.content));
@@ -503,6 +603,11 @@
         // ② 路由决策（来自运行时 EDGE_TAKEN：命中规则 label + 理由 + 目标节点）
         var dec = nr.responseJson || {};
         var decSec = makeSection('路由决策', function (body) {
+          // 分支节点不调模型，所以这一节没有「提交信息 / 模型参数」——空着会被读成数据丢了，显式说明。
+          if (dec.noModel) {
+            body.appendChild(el('div', 'rt-route-reason-row',
+              '本节点不调用模型，选边由引擎按规则求值（因此没有提交信息 / 模型参数）'));
+          }
           if (dec.label) {
             body.appendChild(el('div', 'rt-route-label-row', '命中规则：' + dec.label));
           }
@@ -512,11 +617,43 @@
           if (dec.nextNode) {
             var nextRow = el('div', 'rt-route-next-row');
             nextRow.appendChild(el('span', 'rt-route-label', '走向：'));
-            nextRow.appendChild(el('span', 'rt-route-target', nodeTypeLabel(dec.nextNode) + '（' + dec.nextNode + '）'));
+            nextRow.appendChild(el('span', 'rt-route-target', routeTargetText(dec)));
             body.appendChild(nextRow);
           }
           if (!dec.label && !dec.reason && !dec.nextNode) {
             body.appendChild(el('div', 'rt-empty', '无路由决策记录（运行时未下发 EDGE_TAKEN 或未落库）'));
+          }
+
+          // ③ 评估依据（引擎落库的整张规则清单求值结果 + 输入信号快照）。
+          //    只给命中那一条回答不了「为什么不是那条 skip」——排在命中项之后、没轮到的规则也要看得见。
+          //    历史 nodeRun 没有这两个键，整节不渲染（不靠前端凭不存在的数据编内容）。
+          var decRules = Array.isArray(dec.rules) ? dec.rules : [];
+          var sig = dec.signals || {};
+          if (decRules.length || (sig && Object.keys(sig).length)) {
+            body.appendChild(makeSubSection('评估依据（规则按出边顺序求值，首条命中即停）', function (sb) {
+              if (decRules.length) {
+                var rw = el('div', 'rt-cfg');
+                decRules.forEach(function (r, ri) {
+                  rw.appendChild(makeKV('#' + (ri + 1) + ' ' + ((r && r.label) || '?'),
+                    routeRuleStateText(r) + ' → ' + routeTargetText(r)));
+                });
+                sb.appendChild(rw);
+              }
+              if (sig && Object.keys(sig).length) {
+                sb.appendChild(el('div', 'rt-sub sub2', '求值时的输入快照'));
+                var sw = el('div', 'rt-cfg');
+                var sj = sig.judge || {};
+                sw.appendChild(makeKV('判定', sj.verdict || '无判定'));
+                if (sj.score !== undefined) sw.appendChild(makeKV('分数', String(sj.score)));
+                if (sj.issues !== undefined) sw.appendChild(makeKV('问题数', String(sj.issues)));
+                if (sj.skipReason) sw.appendChild(makeKV('不适用原因', sj.skipReason));
+                if (sj.intent) sw.appendChild(makeKV('意图', sj.intent));
+                if (sig.toolCalls !== undefined) sw.appendChild(makeKV('工具调用数', String(sig.toolCalls)));
+                if (sig.outputChars !== undefined) sw.appendChild(makeKV('上游输出', sig.outputChars + ' 字符'));
+                if (sig.planRemaining !== undefined) sw.appendChild(makeKV('计划剩余步骤', String(sig.planRemaining)));
+                sb.appendChild(sw);
+              }
+            }));
           }
         });
         body.appendChild(decSec);
@@ -977,43 +1114,70 @@
       }
 
       // ==========================================
-      //  9. 上下文压缩（compact）：报告结构见 loop/nodes/compact.go
-      //     ignoredKeys 必须显式显示——那是「面板上填了、后端不认」的假旋钮，不写出来没人会发现。
+      //  9. 上下文占用——七类调 LLM 节点各有一份**本节点这一次执行**的压缩读数。
+      //     出处：node_run.response_json.compaction（nodes/compress_config.go 的 nodeCompactionTrace）。
+      //     三格是真读数：压缩模式 / 本轮压历史 / 本轮压流程数据。
+      //     刻意不列「本轮压提交前」与「分类明细」：那两格的唯一出处是 messages_compactions 那一行
+      //     （会话级 upsert，只留最近一次提交），一次节点执行没有它的落点——写在这里就是拿整条会话的账
+      //     冒充这一轮。要看那两格去芯片行右端那枚进度条的悬停窗体（同一份 /context-usage 回包）。
+      //     「不适用」和「没有读数」分两格说：judge/plan 那五类在一次性评估会话上调那一次模型，
+      //     那份会话没有累积消息——不是「这轮没压」，是这一处压根不存在历史这条通道。
+      // ==========================================
+      if (AL_COMPACT_ENTRY_TYPES.indexOf(nodeType) >= 0) {
+        var cTrace = (nr.responseJson || {}).compaction || null;
+        body.appendChild(makeSection('上下文占用（本节点这一次执行）', function (cb) {
+          if (!cTrace) {
+            cb.appendChild(el('div', 'rt-empty', '这一次执行没有压缩读数：该记录早于「压缩入口并入调 LLM 节点」，或节点在走到压缩之前就失败'));
+            return;
+          }
+          cb.appendChild(makeKV('压缩模式', compactModeText(cTrace.mode)));
+          cb.appendChild(makeKV('本轮压历史', compactHistoryText(nodeType, cTrace)));
+          cb.appendChild(makeKV('本轮压流程数据', compactInputText(cTrace)));
+          cb.appendChild(makeKV('本次生效参数', compactEffectiveText(cTrace)));
+        }));
+      }
+
+      // ==========================================
+      //  9b. 老数据：v10 迁移之前的独立 compact 节点。画布上已经摘掉，新数据不再产生这种 node_run，
+      //      但迁移之前的老会话记录还在库里，得照样读成中文。
+      //      外层那四个键（report / input / ignoredKeys / overrides）是当时节点 marshal 的形状，
+      //      后端如今已无生产者，所以改键名不会有任何新数据来告诉你读空了——只能靠这条注释钉住。
+      //      ignoredKeys 必须显式显示——那是「面板上填了、后端不认」的假旋钮，不写出来没人会发现。
+      //      input 那份不能省：它回答的是「流向下游的那段文本到底被压了没有」，与历史那侧是两个结论。
       // ==========================================
       if (nodeType === 'compact') {
         var cState = nr.responseJson || {};
         var cRep = cState.report || {};
-        var cModeText = {
-          auto: 'auto（到点才压，与模型节点每轮前的自动护栏同一判据）',
-          force: 'force（此处无条件压一次）',
-          detect: 'detect（只报水位，不动历史）'
-        };
-        var cBlockedText = {
-          budget_off: '压缩总开关关闭（触发预算为 0）',
-          cooldown: '上次压缩省不足，冷却期内',
-          not_due: '既未超阈值也未到间隔',
-          below_min_compactable: '历史规模未达最小可压下限',
-          build_failed: '上下文组装失败，已放弃本次',
-          nothing_to_compact: '没有可压内容',
-          below_min_reduction: '未达收缩护栏比例，放弃并进入冷却'
-        };
-        body.appendChild(makeSection('上下文压缩（改写会话历史，不改流向下游的那份文本）', function (cb) {
+        var cInp = cState.input || null;
+        body.appendChild(makeSection('上下文压缩（两份数据：会话历史 + 上游那份产出）', function (cb) {
           if (!cState.report) {
             cb.appendChild(el('div', 'rt-empty', '未取得压缩结果（会话不支持压缩，或节点在执行前失败）'));
             return;
           }
-          cb.appendChild(makeKV('方式', cModeText[cRep.mode] || cRep.mode));
-          cb.appendChild(makeKV('结论', cRep.acted ? '已压缩（' + (cRep.reason || '') + '）'
+          cb.appendChild(makeKV('方式', compactModeText(cRep.mode)));
+          cb.appendChild(makeKV('会话历史', cRep.acted ? '已压缩（' + compactReasonText(cRep.reason) + '）'
             : cRep.mode === 'detect'
-              ? (cRep.wouldAct ? '判据成立，此处可压缩（detect 不动手）' : '未达压缩条件（' + (cBlockedText[cRep.blocked] || cRep.blocked) + '）')
-              : '未压缩（' + (cBlockedText[cRep.blocked] || cRep.blocked || '未知') + '）'));
-          cb.appendChild(makeKV('估算 token', (cRep.estBefore || 0) + (cRep.acted ? ' → ' + (cRep.estAfter || 0) : '') +
+              ? (cRep.wouldAct ? '判据成立，此处可压缩（detect 不动手）' : '未达压缩条件（' + compactBlockedText(cRep.blocked) + '）')
+              : '未压缩（' + compactBlockedText(cRep.blocked) + '）'));
+          cb.appendChild(makeKV('历史估算 token', (cRep.estBefore || 0) + (cRep.acted ? ' → ' + (cRep.estAfter || 0) : '') +
             '（预算 ' + (cRep.budget || 0) + '，触发线 ' + (cRep.threshold || 0) + '）'));
           cb.appendChild(makeKV('消息条数', (cRep.messagesBefore || 0) + ' → ' + (cRep.messagesAfter || 0) +
             '（摘要模型调用 ' + (cRep.summaryCallCount || 0) + ' 次）'));
           if ((cRep.dropped || 0) + (cRep.compacted || 0) + (cRep.shrunk || 0) > 0) {
             cb.appendChild(makeKV('明细', '丢弃 ' + (cRep.dropped || 0) + ' 条 · 摘要 ' + (cRep.compacted || 0) +
               ' 条 · 折叠工具结果 ' + (cRep.shrunk || 0) + ' 条'));
+          }
+          // 内容通道那一份：同一阈值下的另一个结论（可能一个压了、另一个没到线）。
+          if (!cInp) {
+            cb.appendChild(makeKV('上游那份产出', '内容通道为空，本节点没有可压的文本'));
+          } else {
+            cb.appendChild(makeKV('上游那份产出', cInp.acted ? '已压缩，流往下游的就是压缩后的文本（' + compactReasonText(cInp.reason) + '）'
+              : cInp.mode === 'detect'
+                ? (cInp.wouldAct ? '判据成立，此处可压缩（detect 不动手，原文继续往下传）' : '未达压缩条件（' + compactBlockedText(cInp.blocked) + '），原文继续往下传')
+                : '未压缩（' + compactBlockedText(cInp.blocked) + '），原文继续往下传'));
+            cb.appendChild(makeKV('产出估算 token', (cInp.estBefore || 0) + (cInp.acted ? ' → ' + (cInp.estAfter || 0) : '') +
+              '（同一触发线 ' + (cInp.threshold || 0) + '，' + (cInp.charsBefore || 0) + ' 字' +
+              (cInp.acted ? ' → ' + (cInp.charsAfter || 0) + ' 字' : '') + '）'));
           }
           if (cState.ignoredKeys && cState.ignoredKeys.length) {
             cb.appendChild(el('div', 'rt-err', '未识别的参数（本次未生效）：' + cState.ignoredKeys.join('、')));
@@ -1026,6 +1190,12 @@
             }).join('　')));
           }
         }));
+        // 压过时节点输出**就是**那份压缩文本（未压时输出只是上面那行水位说明，不重复贴一遍）。
+        if (cInp && cInp.acted && nr.output) {
+          body.appendChild(makeSection('流出数据（压缩后的那份文本，不再是原文）', function (body) {
+            body.appendChild(rtPre(nr.output));
+          }));
+        }
       }
 
       // ==========================================
@@ -1086,11 +1256,13 @@
     return out;
   }
 
-  // 工具调用行下的文件行：📁 文件 + 可点击路径（经 openFile 文件弹窗打开，可渲染预览 html）。
+  // 工具调用行下的文件行：线性文件图标 + 可点击路径（经 openFile 文件弹窗打开，可渲染预览 html）。
   function appendTraceFileRow(tcRow, filePaths) {
     if (!filePaths.length) return;
     var filesRow = el('div', 'rt-tool-files');
-    filesRow.appendChild(el('span', 'rt-sub sub2', '📁 文件：'));
+    var filesLabel = el('span', 'rt-sub sub2', '');
+    filesLabel.innerHTML = ICO_FILE_SVG + ' 文件：';
+    filesRow.appendChild(filesLabel);
     filePaths.forEach(function (fp) {
       var link = el('span', 'rt-file-link', fp.length > 60 ? '…' + fp.slice(-60) : fp);
       link.title = '点击打开：' + fp;

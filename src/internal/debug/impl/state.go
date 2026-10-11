@@ -50,12 +50,6 @@ func (s *DebugState) Clear(flag string) {
 	delete(s.flags, flag)
 }
 
-// IsArmed 该标志是否已置位。
-func (s *DebugState) IsArmed(flag string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.flags[flag]
-}
 
 // Bump 累加某计数器（如 arm 调用次数）。
 func (s *DebugState) Bump(key string) {

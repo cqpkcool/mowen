@@ -1,0 +1,316 @@
+/* ============================================================ 压缩前后对比弹窗（02b-ctx-compaction-history.js）
+ *
+ * 另开一片而不是并进 04-tasks-modals-trace.css：那一片已经 876 行，离 repo_size_fence 的
+ * 1000 行闸门只剩 124 行，装不下这个弹窗。
+ *
+ * 颜色一律走 --text / --text-dim / --border / --accent 那几枚 token，与用量弹层同源：
+ * 这个弹窗读的是同一批数字，两处配色不同就会让人以为是两个系统的数。
+ */
+
+/* 入口那一行长在用量弹层里（窗体定宽 300px），所以不做第二枚按钮的排面，只给一句可点的话。 */
+.ctx-folded-row { margin-top: 6px; }
+.ctx-folded-btn {
+  width: 100%; text-align: left; font-size: 10.5px; line-height: 1.5;
+  padding: 2px 0; border: 0; background: transparent;
+  color: var(--text-dim, #808890); cursor: pointer; font-family: inherit;
+}
+.ctx-folded-btn:hover { color: var(--accent); }
+
+/* 这一族住在 .fullscreen-modal 里（与文件编辑/节点明细那几张同一层），所以盒子、上沿让位、
+   关闭按钮全归 05 那一片管，这里只补这一族自己的东西。 */
+/* 标题旁边那句状态（正在读取 / 正在放回 / 一句口径）。header-left 是 align-items:flex-end，
+   所以它靠基线对齐就够，不再自己撑一行。 */
+.fullscreen-modal .cxh-sub {
+  margin-left: 10px; font-size: 11px; color: var(--text-dim, #808890); align-self: center;
+}
+/* .mowen-content 是等宽字体（它是给代码看的），这一族读的是对话原文与中文标签，换回界面字体。
+   字体栈与 body 同源（01:97），两处不同就会让人以为是两套系统的数。 */
+.fullscreen-modal .cxh-body {
+  font: 13px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", Roboto, sans-serif;
+  padding: 14px 18px 26px;
+}
+
+.cxh-sec { margin-bottom: 18px; }
+.cxh-sec-title {
+  font-size: 12px; font-weight: 600; color: var(--text, #e6e6e6);
+  margin-bottom: 8px; padding-bottom: 4px;
+  border-bottom: 1px solid var(--border, rgba(255,255,255,.08));
+}
+
+/* 上半：压过哪几次。五列都是后端原样给的数，这里不排单位、不做换算，所以列宽要能容下
+   「47.6K → 22.8K t」这种最长的组合。 */
+.cxh-hist { width: 100%; border-collapse: collapse; font-size: 11px; }
+.cxh-hist td {
+  padding: 4px 8px 4px 0; vertical-align: top;
+  border-bottom: 1px solid var(--border, rgba(255,255,255,.05));
+  color: var(--text, #cccccc); white-space: nowrap;
+}
+.cxh-hist td.cxh-num { font-family: var(--mono, monospace); text-align: right; }
+.cxh-hist td.cxh-when { color: var(--text-dim, #808890); }
+.cxh-hist td.cxh-did { color: var(--accent); }
+.cxh-hist td.cxh-did-none { color: var(--text-dim, #808890); }
+
+/* 那一行本身就是开关（点开看明细），所以要给得出「可以点」与「已经开着」两种样子。 */
+.cxh-hist tr.cxh-hist-row { cursor: pointer; }
+.cxh-hist tr.cxh-hist-row:hover td { background: rgba(255, 255, 255, .03); }
+.cxh-hist tr.cxh-hist-open td { background: rgba(255, 255, 255, .05); }
+/* 明细那一行整行铺开：五列的表格塞不进一份参数快照，所以它自己一格、colspan 到底。 */
+.cxh-hist tr.cxh-detail > td, .cxh-detail-cell { padding: 0 8px 10px 0; border-bottom: 1px solid var(--border, rgba(255,255,255,.05)); white-space: normal; }
+.cxh-detail-box {
+  border-left: 2px solid var(--border, rgba(255,255,255,.14));
+  padding: 2px 0 2px 10px; font-size: 11px; color: var(--text, #cccccc);
+}
+.cxh-kv { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
+.cxh-kv-k { flex: 0 0 72px; color: var(--text-dim, #808890); white-space: nowrap; }
+/* 参数那一格最长（十几颗旋钮），允许折行但不许把盒子撑出横向滚动。 */
+.cxh-kv-v { flex: 1 1 auto; min-width: 0; word-break: break-word; }
+.cxh-kv-v, .cxh-mini-row { font-family: var(--mono, monospace); font-size: 10.5px; }
+.cxh-mini {
+  margin: 3px 0 5px; border: 1px solid var(--border, rgba(255,255,255,.07));
+  border-radius: 4px; background: rgba(0,0,0,.16); padding: 4px 7px;
+}
+.cxh-mini-row { padding: 1px 0; color: var(--text, #c8c8c8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cxh-detail-box .btn { margin-top: 4px; }
+
+/* 「只看这一次移出的」生效时那条说明与它的出口。 */
+.cxh-filter {
+  display: flex; align-items: center; gap: 10px; margin: 6px 0;
+  padding: 5px 8px; border-radius: 4px;
+  background: rgba(255,255,255,.04); border: 1px solid var(--border, rgba(255,255,255,.08));
+}
+.cxh-filter-lab { font-size: 10.5px; color: var(--text-dim, #9aa0a6); margin-right: auto; }
+
+.cxh-warn { font-size: 10.5px; color: #d9a441; margin: 6px 0; }
+
+/* 下半：已移出的行。整段原文就地展开，所以每一行自己滚，而不是让整页跟着变长。 */
+.cxh-list { display: flex; flex-direction: column; gap: 8px; }
+.cxh-row {
+  border: 1px solid var(--border, rgba(255,255,255,.08));
+  border-radius: 5px; padding: 7px 9px; background: rgba(255,255,255,.02);
+}
+.cxh-meta { display: flex; align-items: center; gap: 8px; font-size: 10.5px; color: var(--text-dim, #808890); }
+.cxh-meta .cxh-check { margin-right: 0; }
+.cxh-role {
+  color: var(--text, #cccccc); border: 1px solid var(--border, rgba(255,255,255,.14));
+  border-radius: 3px; padding: 0 5px; font-size: 10px;
+}
+.cxh-name, .cxh-seq, .cxh-tok, .cxh-at, .cxh-chars { white-space: nowrap; }
+.cxh-tok, .cxh-chars { font-family: var(--mono, monospace); }
+.cxh-chars { color: var(--text-dim, #808890); opacity: .8; }
+/* 任务归属：id 本身很长，只在这枚芯片里显示，靠 title 看全；它不是这一行的身份（#seq 才是）。 */
+.cxh-task {
+  max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-dim, #808890); border: 1px solid var(--border, rgba(255,255,255,.1));
+  border-radius: 3px; padding: 0 4px; font-size: 9.5px;
+}
+/* 「是哪一次压缩移出的」：与上半区那一行的时刻同字，所以它是一枚对照标签，不是一种状态。
+   比旁边那几个元信息再淡一档，避免一列行里出现四五个同强度的数。 */
+.cxh-from {
+  white-space: nowrap; color: var(--text-dim, #808890); opacity: .75;
+  border-bottom: 1px dotted var(--border, rgba(255,255,255,.18));
+}
+.cxh-text {
+  margin: 6px 0 0; padding: 6px 8px; max-height: 160px; overflow: auto;
+  font-family: var(--mono, monospace); font-size: 10.5px; line-height: 1.5;
+  white-space: pre-wrap; word-break: break-word;
+  color: var(--text, #c8c8c8); background: rgba(0,0,0,.18); border-radius: 4px;
+}
+
+.cxh-foot {
+  display: flex; align-items: center; gap: 10px; margin-top: 12px;
+  padding-top: 10px; border-top: 1px solid var(--border, rgba(255,255,255,.08));
+}
+.cxh-checkall { width: 13px; height: 13px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.cxh-checkall-lab { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-dim, #9aa0a6); margin-right: auto; }
+
+/* ───────────────────────── 上下文消息管理（02c-ctx-message-manager.js）───────────────────────── */
+/* 标题旁那句状态（正在读取 / 一句口径）。header-left 是 align-items:flex-end，靠基线对齐即可。 */
+.fullscreen-modal .cmm-sub {
+  margin-left: 10px; font-size: 11px; color: var(--text-dim, #808890); align-self: center;
+}
+/* 主弹窗头部的两枚入口（新增 / 导出）。btn tiny ghost 同族，只钉住不被 flex 挤压。 */
+.cmm-head-add, .cmm-head-export { flex-shrink: 0; }
+
+/* 新增表单收在二级弹出框里（2026-10-09 用户裁定）：主弹窗是「看与管」的清单，
+   常驻一条新增栏等于每次打开都先路过一个用不上的表单。z-index 必须压过
+   .fullscreen-modal(9999)，遮罩盖住主弹窗时焦点才落在「新增」这一件事上。
+   上沿从 --topbar-h 起算（topbar_region 围栏的口径）：顶栏是唯一的拖动区与窗口钮宿主，
+   小窗开着也必须拖得动这张窗。 */
+.cmm-add-modal {
+  display: none; position: fixed; inset: var(--topbar-h) 0 0 0; z-index: 10001;
+  align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .45);
+}
+.cmm-add-modal.active { display: flex; }
+.cmm-add-modal-box {
+  width: min(640px, 92vw);
+  background: var(--editor-bg, #1e1e1e);
+  border: 1px solid var(--border, rgba(255,255,255,.14)); border-radius: 8px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .5);
+  color: var(--text, #cccccc);
+}
+/* 小窗头部与关闭钮不复用 .fullscreen-modal 那套（样式作用域钉在 .fullscreen-modal 上），自给自足。 */
+/* 头部统一成主框架 .chat-head 那一条形状（2026-10-11 用户裁定「modal-head / qp-head 等头部统一成 chat-head」）。
+   保留 justify-content:space-between（标题与关闭钮两端对齐），其余 box 与 chat-head 同款。 */
+.cmm-add-modal-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  flex: 0 0 auto;
+  padding: 6px; border-bottom: 1px solid var(--border); background: var(--titlebar); border-radius: 0;
+  font-size: 13px; font-weight: 600; user-select: none;
+}
+.cmm-add-modal-title { color: var(--text-strong, #e6e6e6); }
+.cmm-add-modal-close {
+  cursor: pointer; color: var(--text-dim, #808890); font-size: 14px; line-height: 1;
+  padding: 2px 4px;
+}
+.cmm-add-modal-close:hover { color: var(--red, #f47b7b); }
+.cmm-add-modal-body { padding: 14px; }
+/* 底部一排：左端放校验提示（先写点什么再新增），右端取消 / 新增。 */
+.cmm-add-modal-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.cmm-add-sub { font-size: 11px; color: #d9a441; min-height: 1em; }
+.cmm-add-foot-gap { flex: 1 1 auto; }
+.cmm-add-cancel, .cmm-add-btn { flex-shrink: 0; }
+
+/* 新增表单那一行（如今只活在二级弹出框里）。 */
+.cmm-add-bar {
+  display: flex; align-items: flex-start; gap: 8px;
+}
+.cmm-add-role { flex-shrink: 0; font-family: var(--mono, monospace); font-size: 11.5px; }
+/* .modal-body select 的 width:100% 会把本 select 撑满整行、把同行 textarea 挤没（e2e 截图实测），
+   这里用更高优先级的选择器 + 显式 flex-basis 钉死宽度。 */
+.cmm-add-bar .cmm-add-role { flex: 0 0 110px; width: 110px; }
+.cmm-add-text, .cmm-edit-text {
+  flex: 1; resize: vertical; min-width: 0;
+  font-family: inherit; font-size: 12px; line-height: 1.55; color: var(--text, #c8c8c8);
+  background: rgba(0,0,0,.22); border: 1px solid var(--border, rgba(255,255,255,.14)); border-radius: 4px;
+  padding: 5px 8px;
+}
+.cmm-add-text:focus, .cmm-edit-text:focus { outline: none; border-color: var(--accent); }
+.cmm-hint { font-size: 10.5px; color: var(--text-dim, #808080); line-height: 1.5; margin-bottom: 10px; }
+
+/* 清单 = 一根**时间线**：左轨编号圆点 + 贯穿竖线，右侧是行本体。
+   行与行之间刻意不留 gap —— 竖线要跨过这个间距接到下一个圆点，留了 gap 就得靠负外边距去补。
+   间距改由 .cmm-main 的下外边距给（它不是左轨的兄弟边距，竖线照样铺满整行高度）。 */
+.cmm-list { display: flex; flex-direction: column; }
+.cmm-row { display: flex; align-items: stretch; }
+.cmm-rail {
+  position: relative; flex: 0 0 42px;
+  display: flex; justify-content: center; padding-top: 3px;
+}
+/* 竖线：自本行圆点中心画到行底（行底即下一行的行顶），最后一行不画 ——
+   否则列表尾巴上会拖出一条没有终点的线。 */
+.cmm-rail::before {
+  content: ''; position: absolute; left: 50%; top: 31px; bottom: 0;
+  width: 2px; margin-left: -1px; border-radius: 1px;
+  background: linear-gradient(180deg, rgba(255,255,255,.20), rgba(255,255,255,.05));
+}
+.cmm-row:last-child .cmm-rail::before { display: none; }
+.cmm-dot {
+  position: relative; z-index: 1;   /* 压在竖线之上，圆点是实心的 */
+  width: 28px; height: 28px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--mono, monospace); font-size: 10.5px; font-weight: 700; letter-spacing: .2px;
+  color: #fff;                                    /* 圆点底色一律深色渐变，白字恒可读 */
+  background: linear-gradient(135deg, #64748b, #475569);   /* other 兜底：石板灰 */
+  box-shadow: 0 0 0 3px rgba(255,255,255,.045), 0 1px 4px rgba(0,0,0,.5);
+}
+/* 四类主要角色各一色，与 .cmm-role-* 的正文色同系：一处标角色、一处标位置，色彩是同一套。 */
+.cmm-row-user .cmm-dot {
+  background: linear-gradient(135deg, #38bdf8, #2563eb);
+  box-shadow: 0 0 0 3px rgba(56,189,248,.14), 0 1px 6px rgba(37,99,235,.5);
+}
+.cmm-row-assistant .cmm-dot {
+  background: linear-gradient(135deg, #c084fc, #7c3aed);
+  box-shadow: 0 0 0 3px rgba(168,85,247,.14), 0 1px 6px rgba(124,58,237,.5);
+}
+.cmm-row-system .cmm-dot {
+  background: linear-gradient(135deg, #f472b6, #db2777);
+  box-shadow: 0 0 0 3px rgba(244,114,182,.14), 0 1px 6px rgba(219,39,119,.5);
+}
+.cmm-row-tool .cmm-dot {
+  background: linear-gradient(135deg, #2dd4bf, #0891b2);
+  box-shadow: 0 0 0 3px rgba(45,212,191,.14), 0 1px 6px rgba(8,145,178,.5);
+}
+/* 行本体：平时只有一层极淡的底，**边框透明占位** —— 选中/编辑时才给边框上色，
+   否则那两处状态一出现就会把整行挤窄 1px（时间线上每行错 1px 看得出来）。 */
+.cmm-main {
+  flex: 1 1 auto; min-width: 0; margin-bottom: 12px;
+  padding: 8px 11px; border-radius: 8px;
+  border: 1px solid transparent; background: rgba(255,255,255,.022);
+  transition: border-color .15s ease, background .15s ease;
+}
+.cmm-row:hover .cmm-main { background: rgba(255,255,255,.04); }
+.cmm-row-selected .cmm-main { border-color: rgba(74,158,255,.45); background: rgba(74,158,255,.07); }
+.cmm-row-editing .cmm-main {
+  border-color: var(--accent, #4a9eff);
+  box-shadow: inset 0 0 0 1px rgba(74,158,255,.25);
+}
+.cmm-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; flex-wrap: wrap; cursor: pointer; }
+/* meta 空白处点一下 = 折叠/展开该行；交互元件自己把指针形状要回来，别跟着 meta 变手型。 */
+.cmm-meta button, .cmm-meta input, .cmm-meta .cmm-fold { cursor: pointer; }
+.cmm-check { width: 13px; height: 13px; margin: 0; accent-color: var(--accent); cursor: pointer; flex: 0 0 auto; }
+.cmm-role {
+  font-family: var(--mono, monospace); font-size: 10.5px; padding: 1px 7px; border-radius: 3px;
+  background: rgba(255,255,255,.07); color: var(--text, #c8c8c8);
+}
+.cmm-role-user { color: #7ec8ff; }
+.cmm-role-assistant { color: #ffd479; }
+.cmm-role-system { color: #c792ea; }
+.cmm-seq, .cmm-tok, .cmm-chars, .cmm-src {
+  font-size: 10.5px; color: var(--text-dim, #808890); font-family: var(--mono, monospace);
+}
+.cmm-text {
+  margin: 0; padding: 6px 8px; max-height: 180px; overflow: auto;
+  font-family: var(--mono, monospace); font-size: 11px; line-height: 1.5;
+  white-space: pre-wrap; word-break: break-word;
+  color: var(--text, #c8c8c8); background: rgba(0,0,0,.18); border-radius: 4px;
+}
+/* 操作组如今长在 meta 行内（推到右端），不再孤悬卡片底 —— 正文长的行不必滚到底才够得着按钮。
+   margin-top 在 meta 里没有意义，改用 margin-left:auto 把三枚顶到行尾。 */
+.cmm-ops { display: flex; align-items: center; gap: 6px; }
+.cmm-meta .cmm-ops { margin: 0 0 0 auto; }
+/* 折叠开关：▾ 常态朝下，折叠时逆时针转 90° 朝右；转场给得出，方向变化才看得见。 */
+.cmm-fold {
+  flex: 0 0 auto; width: 16px; height: 16px; margin-left: 1px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 10px; line-height: 1; color: var(--text-dim, #808890);
+  user-select: none; transition: transform .15s ease, color .15s ease;
+}
+.cmm-fold:hover { color: var(--accent); }
+.cmm-row-collapsed .cmm-fold { transform: rotate(-90deg); }
+/* 折叠态：只藏正文。meta（含操作按钮）恒可见 —— 折叠的意义是省正文的高度，不是藏操作。 */
+.cmm-row-collapsed .cmm-text { display: none; }
+.cmm-row-collapsed .cmm-main { margin-bottom: 8px; }
+.cmm-del-armed { color: #ff6b6b !important; border-color: #ff6b6b !important; font-weight: 600; }
+.cmm-edit-ops { border-top: 1px dashed var(--border, rgba(255,255,255,.10)); padding-top: 7px; }
+
+/* 多选动作条：贴在滚动容器底部（sticky），勾完直接动手，不必滚回列表顶上找按钮。
+   底色必须不透明（下面就是滚过来的行），否则半透明底会把正文透成花的。 */
+.cmm-sel-bar {
+  position: sticky; bottom: 0; z-index: 2;
+  display: flex; align-items: center; gap: 8px;
+  margin-top: 4px; padding: 7px 10px;
+  border: 1px solid var(--border, rgba(255,255,255,.12)); border-radius: 8px;
+  background: rgba(26,26,26,.96); box-shadow: 0 -6px 16px rgba(0,0,0,.35);
+}
+.cmm-sel-all-lab {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 11px; color: var(--text-dim, #9aa0a6); cursor: pointer; user-select: none;
+}
+.cmm-sel-all { width: 13px; height: 13px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.cmm-sel-info { font-size: 11px; color: var(--text-dim, #808890); font-family: var(--mono, monospace); }
+.cmm-sel-gap { flex: 1 1 auto; }   /* 把三个批量按钮推到右端 */
+/* 一条都没勾时三个动作都点不动：浅到看得见、点着没反应（而不是点了弹一句「先勾选」）。 */
+.cmm-sel-bar button:disabled { opacity: .4; cursor: not-allowed; }
+/* 三个批量动作只区分「后果」：清空是退路（淡）、移出可放回（琥珀）、删除不可逆（淡红常驻）。
+   不可逆那枚不该和旁边的移出长得一样 —— 这是整条选择条上唯一需要先看清再点的按钮。 */
+.cmm-sel-clear { color: var(--text-dim, #808890); }
+.cmm-sel-remove { color: #ffd479; border-color: rgba(255,212,121,.35) !important; }
+.cmm-sel-del { color: #ff6b6b; border-color: rgba(255,107,107,.4) !important; }
+/* 批量删除的武装态：填成实心红，与单行那枚（.cmm-del-armed，描边红）区分开 ——
+   「哪一枚是当前待确认的」在两处同时在屏时必须一眼看得出来。 */
+.cmm-sel-armed {
+  color: #fff !important; background: #b4232a !important;
+  border-color: #ff6b6b !important; font-weight: 600;
+}
+.cmm-sel-armed:disabled { opacity: 1; cursor: pointer; }

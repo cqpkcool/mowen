@@ -1,13 +1,12 @@
 package impl
 
 import (
-	"archive/zip"
-	"encoding/xml"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/ledongthuc/pdf"
+	"github.com/mowen/mowen-go/src/internal/docproc"
+	dpi "github.com/mowen/mowen-go/src/internal/docproc/spi"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/tool/services"
 )
@@ -42,10 +41,14 @@ func (t *docExtractTextTool) Execute(args jsonx.Object, ctx *services.ToolContex
 			return fmt.Sprintf("提取 PDF 文本失败：%s", err), nil
 		}
 	case "docx", "pptx", "xlsx":
-		text, err = extractOOXMLText(inAbs)
-		if err != nil {
-			return fmt.Sprintf("提取文档文本失败：%s", err), nil
+		// 交给 docproc，一份出处。这里原本自带一套「把包里所有 <t> 拼起来」的粗提取，
+		// 它连 xlsx 的单元格都不按坐标还原（只把共享字符串表整张抄一遍），
+		// 于是同一份表格在 doc_read 与这里读出来是两个答案。
+		res, e := docproc.Default().Read(inAbs, dpi.ReadOptions{})
+		if e != nil {
+			return fmt.Sprintf("提取文档文本失败：%s", docFriendly(e)), nil
 		}
+		text = res.Markdown
 	default:
 		return fmt.Sprintf("不支持的文档格式：.%s（支持 docx / pptx / xlsx / pdf）", ext), nil
 	}
@@ -85,74 +88,7 @@ func extractPDFText(abs string) (string, error) {
 	return sb.String(), nil
 }
 
-// extractOOXMLText 用标准库解析 Open XML（docx/pptx/xlsx）文本，零外部依赖。
+// extractOOXMLText 已删除：OOXML 的提取只有 docproc 一处实现。
 //
-// 策略：遍历 zip 内相关 part，用 xml.Decoder 流式读取所有文本 run（<w:t>/<a:t>/<t>），
-// 并在段落（w:p / a:p）与表格行（row）边界补换行，尽量保留可读性。
-func extractOOXMLText(abs string) (string, error) {
-	zr, e := zip.OpenReader(abs)
-	if e != nil {
-		return "", fmt.Errorf("打开文档失败（可能不是有效的 Open XML 压缩包）：%s", e)
-	}
-	defer zr.Close()
-	var sb strings.Builder
-	for _, f := range zr.File {
-		if !ooxmlWantedPart(f.Name) {
-			continue
-		}
-		rc, oe := f.Open()
-		if oe != nil {
-			continue
-		}
-		extractPartText(rc, &sb)
-		rc.Close()
-	}
-	return sb.String(), nil
-}
-
-func ooxmlWantedPart(name string) bool {
-	switch {
-	case name == "word/document.xml":
-		return true
-	case strings.Contains(name, "word/header") || strings.Contains(name, "word/footer"):
-		return true
-	case strings.HasPrefix(name, "ppt/slides/slide"):
-		return true
-	case strings.HasPrefix(name, "ppt/notesSlides/"):
-		return true
-	case name == "xl/sharedStrings.xml":
-		return true
-	case strings.HasPrefix(name, "xl/worksheets/sheet"):
-		return true
-	}
-	return false
-}
-
-func extractPartText(rc io.Reader, sb *strings.Builder) {
-	dec := xml.NewDecoder(rc)
-	for {
-		tok, e := dec.Token()
-		if e == io.EOF {
-			return
-		}
-		if e != nil {
-			return
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			switch t.Name.Local {
-			case "t":
-				// 紧邻的文本 CharData 即 run 内容
-				nt, ne := dec.Token()
-				if ne == nil {
-					if cd, ok := nt.(xml.CharData); ok {
-						sb.Write(cd)
-						sb.WriteString(" ")
-					}
-				}
-			case "p", "row":
-				sb.WriteString("\n")
-			}
-		}
-	}
-}
+// 留两份的话，「docx 里有什么」在 doc_read 与 doc_extract_text 两侧就会分叉——
+// 而分叉的表现形式是模型看到两个答案，不是编译错误。

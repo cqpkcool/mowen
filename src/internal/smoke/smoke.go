@@ -30,7 +30,7 @@ func Run(baseURL string) error {
 		{"GET", "/", ""},
 		{"GET", "/api/health", ""},
 		{"GET", "/api/ai/config", ""},
-		{"GET", "/api/ai/config/providers", ""},
+		{"GET", "/api/ai/config/kinds", ""},
 		{"POST", "/api/ai/workers", `{"name":"web冒烟-` + time.Now().Format("150405") + `","system_prompt":"你好"}`},
 		{"GET", "/api/ai/workers", ""},
 		{"GET", "/api/ai/workers/xxx", ""},

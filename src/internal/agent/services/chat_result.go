@@ -43,8 +43,6 @@ type ChatResult struct {
 const (
 	// EXIT_STOP 正常结束：模型不再请求工具。
 	EXIT_STOP = "stop"
-	// EXIT_MAX_ROUNDS 达到最大循环轮数被强制收尾。
-	EXIT_MAX_ROUNDS = "max_rounds"
 	// EXIT_CANCELLED 用户点了停止。
 	EXIT_CANCELLED = "cancelled"
 	// EXIT_LOOP_DETECTED 模型连续重复同一工具调用，判定打转并终止。

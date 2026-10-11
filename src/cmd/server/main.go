@@ -16,7 +16,8 @@ func main() {
 	var launcher app.ServerApp = app.NewServerApp()
 	code := launcher.Run(os.Args[1:])
 	// os.Exit 不会跑任何 defer，而运行日志是**异步**投给 writer 的：不等它就退，
-	// 屏幕上一个字都不会留下。Run 里的几条早退路径（参数判非法、单实例锁非「已被占」、
+	// <rootDir>/log/server.log 里一个字都不会留下（2026-10-07 起那份文件是唯一的出口，
+	// 屏幕上本来也不再有字）。Run 里的几条早退路径（参数判非法、单实例锁非「已被占」、
 	// Build 失败、端口绑定失败）走的正是这一类 —— 它们各有一句「启动失败: …」，
 	// 而那一句恰恰是用户唯一需要的下一句话。
 	//

@@ -9,7 +9,9 @@ import (
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/common"
+	"github.com/mowen/mowen-go/src/internal/compaction"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
+	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopnodes "github.com/mowen/mowen-go/src/internal/loop/nodes"
@@ -71,7 +73,7 @@ type traceStep struct {
 	Err       error
 }
 
-// tracingSession 包装底层 LoopSession：每次 ModelStep/ToolStep 都通过 StepRecorder 记录，
+// tracingSession 包装底层 LoopSession：每次 ModelStep/ToolStep 都通过 *testRecorder 记录，
 // 从而把「提交了什么数据 / 返回了什么数据」完整暴露给节点测试功能。生产运行不使用本包装。
 type tracingSession struct {
 	inner agentsvc.LoopSession
@@ -97,24 +99,48 @@ func (t *tracingSession) ToolStep(calls []model.ToolCall) (bool, string, error) 
 func (t *tracingSession) SessionID() string { return t.inner.SessionID() }
 func (t *tracingSession) Close()            { t.inner.Close() }
 
-// CompactContext 把「就地压缩上下文」原样转发给被包装的真会话。
+// SetNodeCompaction / CompactionEffective / TakeLastCompaction 把模型节点那三条压缩出口原样转发给
+// 被包装的真会话。
 //
-// 不转发会怎样：默认画布的回喂口出厂就挂着「上下文压缩」节点，而压缩节点靠能力探测拿这个入口；
-// 探针包装层一旦不实现，节点在**试跑**里必然报「当前会话不支持上下文压缩」，而 TestNode 遇到出错
-// 节点就中断推进——于是画布上位于压缩节点下游的每个节点都再也试跑不了。真实运行不走本包装层，
-// 所以这个失效只在「测试此节点」上出现，正式跑一次都碰不到。
-//
-// 真会话不支持时返回 nil（不是伪造一份报告），由执行器如实报「不支持」。
-func (t *tracingSession) CompactContext(mode string, overrides jsonx.Object) *agentsvc.CompactReport {
-	if c, ok := t.inner.(agentsvc.ContextCompactor); ok {
-		return c.CompactContext(mode, overrides)
+// 不转发会怎样：试跑时模型节点的压缩入口静默失效——面板上那个开关在「测试此节点」里按了没反应，
+// 而正式跑一次真的会压。测试与真实运行给出两种答案，正是试跑探针存在的意义所在。
+// 真会话不支持时（测试桩）跳过，语义与执行器里的能力探测一致。
+func (t *tracingSession) SetNodeCompaction(in compaction.NodeConfig) {
+	if c, ok := t.inner.(compaction.Configurer); ok {
+		c.SetNodeCompaction(in)
+	}
+}
+
+func (t *tracingSession) CompactionEffective() compaction.Effective {
+	if c, ok := t.inner.(compaction.Configurer); ok {
+		return c.CompactionEffective()
+	}
+	return compaction.Effective{}
+}
+
+func (t *tracingSession) TakeLastCompaction() *compaction.Report {
+	if c, ok := t.inner.(compaction.Configurer); ok {
+		return c.TakeLastCompaction()
 	}
 	return nil
 }
 
-// 编译期确保探针包装层始终满足压缩节点的能力探测接口（签名漂移会在这里直接编译失败，
-// 而不是等到某个下游节点的试跑静默变红）。
-var _ agentsvc.ContextCompactor = (*tracingSession)(nil)
+// 编译期确保探针包装层始终满足模型节点压缩入口的探测接口（签名漂移会在这里直接编译失败，
+// 而不是等到某个节点的试跑静默变红）。
+var _ compaction.Configurer = (*tracingSession)(nil)
+
+// AppendCompactionAudit 把「节点压了一份文本」的审计行转给被包装的真会话去落。
+//
+// 不转发会怎样：试跑路径下模型节点的压缩入口照常压了文本、照常花了一次模型调用，审计表里却一行都没有——
+// 「压缩入口到底动过什么」在测试与真实运行之间给出两种答案。真会话没有 DAO 时安静跳过
+// （TestNode 的 Persist=false，本就不该写真实运行历史）。
+func (t *tracingSession) AppendCompactionAudit(row *daosvc.ContextCompactionRow) {
+	if a, ok := t.inner.(compaction.AuditReporter); ok {
+		a.AppendCompactionAudit(row)
+	}
+}
+
+var _ compaction.AuditReporter = (*tracingSession)(nil)
 
 // ----------------------------------------------------------- 结果类型
 
@@ -505,11 +531,35 @@ func (e *Engine) buildNodeTrace(node *loopdao.LoopNode, nr *loopdao.LoopNodeRun,
 		}
 		flowing.Put("output", lastOutput)
 
-	case loopdao.LoopNodeCompact:
-		// 压缩节点不向下游产出内容：它的产出是「会话历史变小了」+ 一份水位报告（落在 ResponseJSON）。
-		submitted.Put("note", "压缩节点改写会话历史本身，不向下游传新内容")
+	case loopdao.LoopNodeCompress:
+		// 分层压缩一次执行发「段数 + 1」次调用：逐段抽要点都不占 request_json，只有最后那次归并占
+		// （见 nodes/compress.go 里 promptOnce 的 recordRequest）。追踪跟着这个口径取**最后一次**模型步骤，
+		// 取第一次的话面板上提交的是某一段的抽取提示词，而节点落库的那一份是归并——两屏对不上。
+		for i := len(steps) - 1; i >= 0; i-- {
+			s := steps[i]
+			if s.Kind != "model" {
+				continue
+			}
+			if s.Request != nil {
+				submitted = chatRequestToJSON(s.Request)
+			}
+			if s.Response != nil {
+				returned = s.Response.ToJSON()
+			} else if s.Err != nil {
+				returned.Put("error", s.Err.Error())
+			}
+			break
+		}
+		modelCalls := 0
+		for _, s := range steps {
+			if s.Kind == "model" {
+				modelCalls++
+			}
+		}
+		submitted.Put("modelCalls", modelCalls)
+		returned.Put("modelCalls", modelCalls)
 		if nr.ResponseJSON != "" {
-			returned = jsonx.ParseObject(nr.ResponseJSON)
+			returned.Put("state", jsonx.ParseObject(nr.ResponseJSON))
 		}
 		flowing.Put("output", lastOutput)
 
@@ -519,6 +569,17 @@ func (e *Engine) buildNodeTrace(node *loopdao.LoopNode, nr *loopdao.LoopNodeRun,
 			returned = jsonx.ParseObject(nr.ResponseJSON)
 		}
 		flowing.Put("output", lastOutput)
+
+	case loopdao.LoopNodeKnowledge:
+		// 检索节点也不调 LLM，但它有一份 repl 没有的产出：投给下一次模型生成的资料块。
+		// 那一格必须出现在追踪里——「只写了 lastOutput、没 Inject」是这批节点历史上踩过的同一个坑，
+		// 少了这一格，单节点试跑的两屏看起来都正常，而下游模型其实什么都没收到。
+		submitted.Put("note", "知识库检索节点不调用 LLM，把查询交给向量库召回片段")
+		if nr.ResponseJSON != "" {
+			returned = jsonx.ParseObject(nr.ResponseJSON)
+		}
+		flowing.Put("output", lastOutput)
+		flowing.Put("injected", st.pendingInject)
 
 	case loopdao.LoopNodeBranch:
 		submitted.Put("note", "分支节点不调用 LLM，仅按 branch_cond_json 选边")

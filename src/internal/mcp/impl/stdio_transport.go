@@ -13,6 +13,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/mcp"
 	"github.com/mowen/mowen-go/src/internal/mcp/model"
+	"github.com/mowen/mowen-go/src/internal/subproc"
 )
 
 // stdioCloseWait 是 Close 等读取协程收尾的上限。声明成 var 只为测试可临时调小，生产不改。
@@ -56,6 +57,7 @@ func (t *StdioTransport) Open() error {
 		return mcp.NewMcpError("MCP(stdio) 缺少启动命令: " + t.def.ID())
 	}
 	cmd := exec.Command(t.def.Command(), t.def.Args()...)
+	subproc.NoConsole(cmd)
 	// 合并环境变量（对齐 Java pb.environment() 写回）
 	env := os.Environ()
 	for k, v := range t.def.Env() {

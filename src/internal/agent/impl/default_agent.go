@@ -12,12 +12,11 @@ package impl
 
 import (
 	"sync"
-	"time"
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/buildmessage"
-	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/common"
+	"github.com/mowen/mowen-go/src/internal/compaction"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	msvc "github.com/mowen/mowen-go/src/internal/memory/services"
@@ -37,8 +36,14 @@ type DefaultAgent struct {
 	// 由 WorkerHandler 注入（读穿缓存 + 保存失效），使正在跑的 agent loop 每轮重新读取最新 worker 配置
 	//（如工具禁用列表、运行参数），保存后立即生效而无需新会话/重启。空则为 no-op。
 	workerReloader func(workerID string) *daosvc.Worker
-	// builder buildmessage 算法（最优实现）：负责历史压缩 + 消息组装，由工厂创建。
+	// builder 消息组装底座（每轮模型调用前，轻、无压缩），由工厂创建。
 	builder buildmessage.MessageBuilder
+	// compactSvc 历史压缩门面（重、只在安全边界上跑），实现见 internal/compaction。
+	// 与 builder 分开持有：压缩参数要能按节点/按调用注入，组装侧不需要这些参数。
+	compactSvc *compaction.Service
+	// compactBuilder 测试注入点：替掉「压一遍历史」那一步的产出（见 compaction.ContextBuilder）。
+	// nil = 用 compactSvc 本身，即线上路径。判据与副作用始终是真实现。
+	compactBuilder compaction.ContextBuilder
 	// rr / rrOnce 防失忆能力的会话级缓存（无损副仓索引 + 召回/锚点块缓存）。
 	// 见 recall.go：这里必须是惰性初始化——既有构造方式与测试桩大量使用字面量构造 DefaultAgent。
 	rr     *recallRuntime
@@ -57,6 +62,7 @@ func NewDefaultAgent(config cfg.ConfigService,
 		tools:           tools,
 		dbg:             common.NewDebugLog(config.DebugLogEnabled(), config.RootDir()),
 		builder:         buildmessage.Default(),
+		compactSvc:      compaction.New(),
 	}
 }
 
@@ -66,23 +72,6 @@ func (a *DefaultAgent) SetWorkerReloader(fn func(workerID string) *daosvc.Worker
 	a.workerReloader = fn
 }
 
-// reloadWorker 运行中重新拉取最新 worker 配置并写回 req.Worker（若刷新器可用）。
-// 使正在跑的 agent loop 在每轮重新读取最新 worker 配置（如工具禁用列表、模式、工作目录），
-// worker 保存后立即生效，无需新会话/重启。刷新覆盖与该 worker 相关的全部运行期配置，
-// 而非单个字段：工具规格由 computeToolSpecs 据此重算，模式与工作目录在此同步，
-// 工具执行期再由 handleToolCalls 的禁用黑名单兜底拦截（双保险）。
-func (a *DefaultAgent) reloadWorker(req *agentsvc.AgentRequest) {
-	if a.workerReloader == nil || req == nil || req.Worker == nil {
-		return
-	}
-	if w := a.workerReloader(req.Worker.ID); w != nil {
-		req.Worker = w
-		// 模式：worker 弹窗改了 Mode（如 assistant↔ask）后，下一轮的只读策略随之生效。
-		if w.Mode != "" {
-			req.Mode = w.Mode
-		}
-	}
-}
 
 // roundOutcome 一轮主循环的结果：结束原因 exit，以及是否需要 break（stop / cancelled / looped）。
 //
@@ -96,43 +85,8 @@ type roundOutcome struct {
 	Err       string // 原始错误文案（如 "Client.Timeout exceeded while reading body"），EXIT_ERROR 时透传给前端
 }
 
-// runErrStr 从 roundOutcome 中提取人类可读的错误描述。EXIT_ERROR 优先透传原始 error 文案，
-// 让前端能区分"超时/网络/服务端错误"，而非永远显示泛化文案。
-func runErrStr(o *roundOutcome) string {
-	if o == nil || o.Exit == "" {
-		return "未知错误"
-	}
-	switch o.Exit {
-	case agentsvc.EXIT_ERROR:
-		if o.Err != "" {
-			return "模型调用失败（" + o.Err + "）"
-		}
-		return "模型调用失败（超时/网络/服务端错误）"
-	default:
-		return o.Exit
-	}
-}
 
-// handleRunError 统一收尾异常：按类型补全错误信息并走 fail 收尾。
-func (a *DefaultAgent) handleRunError(result *agentsvc.ChatResult, out agentsvc.AgentListener, err error) {
-	if be := common.AsBizError(err); be != nil {
-		a.fail(result, out, be.Code+": "+be.Msg)
-		return
-	}
-	log.Errorf("agent 主循环异常 session=%s err=%v", result.SessionID, err)
-	a.fail(result, out, "模型调用失败: "+common.Brief(err))
-}
 
-// finalizeResult 收尾：填耗时、派发 DONE 事件（SSE 必须有 DONE 收尾）；不再写一级调用追踪。
-func (a *DefaultAgent) finalizeResult(result *agentsvc.ChatResult, req *agentsvc.AgentRequest,
-	messages []model.ChatMessage, start time.Time, out agentsvc.AgentListener) {
-	result.DurationMs = time.Since(start).Milliseconds()
-	a.dbg.Event(result.SessionID, "run_end",
-		"exit", result.ExitCondition, "success", result.Success,
-		"rounds", result.Rounds, "durationMs", result.DurationMs,
-		"tools", len(result.ToolsCalled))
-	out.OnEvent(agentsvc.NewAgentEvent(agentsvc.DONE, result.ToJSON()))
-}
 
 // ------------------------------------------------------------ 工具执行
 

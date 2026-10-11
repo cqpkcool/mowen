@@ -13,15 +13,7 @@ type DebugException struct {
 	cause error
 }
 
-// NewDebugException 仅消息的构造。
-func NewDebugException(msg string) *DebugException {
-	return &DebugException{msg: msg}
-}
 
-// NewDebugExceptionCause 带原因的构造。
-func NewDebugExceptionCause(msg string, cause error) *DebugException {
-	return &DebugException{msg: msg, cause: cause}
-}
 
 // Error 实现 error 接口。
 func (e *DebugException) Error() string {

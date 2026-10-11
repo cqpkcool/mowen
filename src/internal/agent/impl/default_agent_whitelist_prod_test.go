@@ -13,7 +13,7 @@ import (
 // 生产真实数据回归（2026-09-12 抓自 .mowen/worker.db 的 worker w-mtqovr769d2914f）。
 //
 // 背景：用户在能力面板只勾选了 11 个文件/终端/任务类工具 + 1 个 find-skills 技能，
-// 但「逐轮明细 → 注册提交的工具」仍显示 79 个（全量）。该 79 条 trace 实际产生于
+// 但「节点执行明细 → 注册提交的工具」仍显示 79 个（全量）。该 79 条 trace 实际产生于
 // 配置保存之前（msg ts 13:39:57 < worker.updated_at 13:40:29），属于历史记录；
 // 本测试用同一份生产配置直接驱动完整过滤链，证明「只按选中项注册」确实生效。
 //
@@ -72,11 +72,11 @@ type policyRegistry struct {
 	list []tsvc.Tool
 }
 
-func (r *policyRegistry) Register(tsvc.Tool)                        {}
-func (r *policyRegistry) Get(string) tsvc.Tool                      { return nil }
-func (r *policyRegistry) List() []tsvc.Tool                         { return r.list }
-func (r *policyRegistry) ReplaceGroup(string, []tsvc.Tool) int      { return 0 }
-func (r *policyRegistry) Specs(bool) jsonx.Array                    { return jsonx.NewArray() }
+func (r *policyRegistry) Register(tsvc.Tool)                   {}
+func (r *policyRegistry) Get(string) tsvc.Tool                 { return nil }
+func (r *policyRegistry) List() []tsvc.Tool                    { return r.list }
+func (r *policyRegistry) ReplaceGroup(string, []tsvc.Tool) int { return 0 }
+func (r *policyRegistry) Specs(bool) jsonx.Array               { return jsonx.NewArray() }
 func (r *policyRegistry) Invoke(string, jsonx.Object, *tsvc.ToolContext) tsvc.ToolResult {
 	return tsvc.NewToolResult("", true, "", 0)
 }

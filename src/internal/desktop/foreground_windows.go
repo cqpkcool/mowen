@@ -44,6 +44,7 @@ var (
 	procGetForegroundWindow = user32.NewProc("GetForegroundWindow")
 	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
 	procIsIconic            = user32.NewProc("IsIconic")
+	procIsWindowVisible     = user32.NewProc("IsWindowVisible")
 	procShowWindow          = user32.NewProc("ShowWindow")
 	procFlashWindowEx       = user32.NewProc("FlashWindowEx")
 )
@@ -93,6 +94,14 @@ func foregroundWindow() uintptr {
 
 func isIconic(hwnd uintptr) bool {
 	r, _, _ := procIsIconic.Call(hwnd)
+	return r != 0
+}
+
+// windowVisible 问的是 WS_VISIBLE 那一位。**它不等于「用户看得见」**：最小化的窗这一位仍是真，
+// 而一张被别的程序整个盖住的窗也仍是真 —— 后者是这一族不管的（前台锁那一段讲的是另一件事），
+// 前者由 onScreen 折掉。
+func windowVisible(hwnd uintptr) bool {
+	r, _, _ := procIsWindowVisible.Call(hwnd)
 	return r != 0
 }
 

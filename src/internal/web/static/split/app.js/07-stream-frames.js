@@ -3,7 +3,7 @@
     if (ev === 'tool_start') { toolStart(data); return; }
     if (ev === 'tool_end') { toolEnd(data); return; }
     // 执行轨迹（Reflection Graph Trace）：节点进入/结束 + 条件分支命中。
-    // 逐轮明细 modal 不自动刷新，轨迹事件只驱动左侧执行轨迹。
+    // 节点执行明细 modal 不自动刷新，轨迹事件只驱动左侧执行轨迹。
     if (ev === 'node_run') {
       if (window.Trace) {
         // 挂载点曾被历史重建抹掉（S._liveMountLost）：本轮接下来可能只剩纯工具节点，既没有
@@ -32,7 +32,7 @@
     if (ev === 'user_msg') { onUserMsgFrame(data); return; }
     // tool_delta 等暂不渲染
     //    // trace_ready 事件不再发出（一级调用追踪面板已删除）。
-    // round_ready：逐轮明细 modal 改为纯手动刷新，这里只消费事件不拉取。
+    // round_ready：节点执行明细 modal 改为纯手动刷新，这里只消费事件不拉取。
     if (ev === 'round_ready') { return; }
     // 评审阶段级可见（P0-1）：review_start 渲染「正在审查」气泡，review_done/review_error 把它原地
     // 更新为结束态。评审过程（评审员思考 / 工具调用）一律不下发、不渲染；审查结论也不写
@@ -41,7 +41,7 @@
     if (ev === 'review_done' || ev === 'review_error') { onReviewDoneFrame(data, ev); return; }
   }
 
-  // 评审阶段级可见：渲染「🔍 正在审查…」系统气泡（按 taskId 标记，供 review_done 原地更新）。
+  // 评审阶段级可见：渲染「正在审查…」系统气泡（放大镜线性图标 + 文案，按 taskId 标记，供 review_done 原地更新）。
   // 评审过程（评审员的思考 / 工具调用）一律不下发、不渲染，聊天区在审查期间只有这一条状态消息。
   function onReviewStartFrame(data) {
     var taskId = (data && data.taskId) || '';
@@ -49,7 +49,9 @@
     if (!body) return;
     var wrap = el('div', 'tmsg review');
     if (taskId) wrap.setAttribute('data-review-task', taskId);
-    wrap.appendChild(el('div', 'bubble', '🔍 正在审查…'));
+    var bub = el('div', 'bubble', '');
+    bub.innerHTML = ICO_SEARCH_SVG + ' 正在审查…';
+    wrap.appendChild(bub);
     body.appendChild(wrap);
     S.live = null;
     ChatScroll.scroll();
@@ -69,7 +71,7 @@
     if (!body) return;
     if (decision === 'error') {
       // 仅调用失败保留聊天区告警（需人介入）。
-      var text = '⚠️ 审查调用失败，详见委员会面板';
+      var text = '⚠ 审查调用失败，详见委员会面板';
       var cls = 'tmsg review error';
       var existing = null;
       if (taskId) {
@@ -266,23 +268,18 @@
       if (S.live) S.live = null;   // 与正常路径一致：工具执行后模型继续输出时另起新气泡
       return;
     }
-    var card = el('div', 'toolcard');
-    var th = el('div', 'th');
-    th.appendChild(el('span', 'tname', name));
-    th.appendChild(el('span', 'tstate', '执行中…'));
-    card.appendChild(th);
-    // todo_write 参数即完整 todos JSON，已在「AI自主规划列表」dock 展示，聊天区不展开刷屏（仍显示结果行）。
-    if (argsStr && name !== 'todo_write') card.appendChild(pre('targs', argsStr));
-
+    // 折叠卡三形态（执行中 / 完成 / 失败）的唯一出处是 buildToolCallCard/buildToolCallInline，
+    // 刷新侧 buildFromRows 从 _tv 信封重建走的也是同一对函数——两边不再各拼一遍 DOM。
+    var startT = { name: name, args: argsStr, running: true };
+    var inline = buildToolCallInline(startT);
+    var card = inline.querySelector('.toolcard');
     if (nest) {
-      var summary = buildToolSummary(name, argsStr || name);
-      var inline = buildCollapsibleInline(summary, card, name);
       // 极简模式：工具调用默认收起，只显示一行摘要；点击行可展开查看参数/结果卡
       nest.appendChild(inline);
-      pendingToolCards[key] = { card: card, inline: inline, inTrace: true };
+      pendingToolCards[key] = { card: card, inline: inline, inTrace: true, name: name, args: argsStr };
     } else {
       body.appendChild(card);
-      pendingToolCards[key] = { card: card, inTrace: false };
+      pendingToolCards[key] = { card: card, inTrace: false, name: name, args: argsStr };
     }
     // 工具执行后模型还会继续输出：结束当前气泡，后续 delta 建新气泡
     if (S.live) S.live = null;
@@ -300,6 +297,17 @@
       }
     }
     var pt = pendingToolCards[key] || null;
+    var out = d.result !== undefined ? d.result : d.output;
+    if (pt && pt.inTrace && pt.inline) {
+      // 轨迹折叠路径：整行按 buildToolCallInline 重建并原地替换——实时终态 DOM 与刷新侧
+      // 从 _tv 信封重建的是同一次函数调用的产物（摘要换结果预览、工具完成自动收起都内含）。
+      var fname = d.name || pt.name || 'tool';
+      var fresh = buildToolCallInline({ name: fname, args: pt.args || '', ok: d.ok, ms: d.ms, output: out || '' });
+      if (pt.inline.parentNode) pt.inline.parentNode.replaceChild(fresh, pt.inline);
+      delete pendingToolCards[key];
+      ChatScroll.scroll();  // 工具结束：智能滚动
+      return;
+    }
     var card = pt ? pt.card : null;
     // 兜底：映射未命中（如历史卡片/非 trace 场景）时按 DOM 倒序匹配同名「执行中…」卡片
     if (!card) {
@@ -311,20 +319,10 @@
     }
     if (!card) return;
     delete pendingToolCards[key];
+    // 平铺回退路径（无轨迹的纯聊天）：保持原地更新——这条形态没有历史侧重建对应物，形态不变。
     card.className = 'toolcard ' + (d.ok === false ? 'fail' : 'ok');
     card.querySelector('.tstate').textContent = (d.ok === false ? '失败' : '完成') + (d.ms ? ' · ' + d.ms + 'ms' : '');
-    var out = d.result !== undefined ? d.result : d.output;
     card.appendChild(pre(null, out || ''));
-    // trace 内挂时：同步更新折叠行摘要，并随工具完成自动收起（节点折叠后结果一并隐藏）。
-    if (pt && pt.inline) {
-      var label = pt.inline.querySelector('.tool-label');
-      if (label) label.textContent = buildToolSummary(d.name || 'tool', out || '');
-      var panel = pt.inline.querySelector('.tool-panel');
-      var expander = pt.inline.querySelector('.tool-expand');
-      if (panel) panel.style.display = 'none';
-      if (expander) { expander.style.transform = ''; expander.title = '展开'; }
-      pt.inline.classList.remove('expanded');
-    }
     ChatScroll.scroll();  // 工具结束：智能滚动
   }
 
@@ -350,7 +348,7 @@
     return $('#traceModal') && $('#traceModal').classList.contains('active') ? (S._rtSessionId || '') : '';
   }
 
-  // 手动刷新逐轮明细：先记录当前折叠态，拉取后原样恢复（刷新不再冲掉手动折叠）。
+  // 手动刷新节点执行明细：先记录当前折叠态，拉取后原样恢复（刷新不再冲掉手动折叠）。
   function manualTraceRefresh() {
     if (!_rtSessionId()) return;
     S._rtOpenState = collectRtOpenState();
@@ -421,7 +419,7 @@
     return true;
   }
 
-  // 打开「逐轮明细」modal。
+  // 打开「节点执行明细」modal。
   // 唯一公开入口：顶部工具栏按钮（sessionId 视角）+ 任务列表每行的「明细」按钮（taskId 视角）。
   // 行为：
   //   1) 把当前会话写入 S._rtSessionId（_rtSessionId() 自动拿 modal active 状态判断是否触发 round 自动刷新）
@@ -433,7 +431,7 @@
     if (!S.sessionId) { toast('当前会话为空', 'warn'); return; }
     var sessionId = S.sessionId;
     var shortId = sessionId.length > 14 ? sessionId.slice(0, 14) + '…' : sessionId;
-    $('#traceTitle').textContent = '逐轮明细 · ' + shortId +
+    $('#traceTitle').textContent = '节点执行明细 · ' + shortId +
       (taskId && taskLabel ? ' · ' + taskLabel : '');
     S._rtSessionId = sessionId;
     S._rtTraceId = '';
@@ -467,7 +465,7 @@
     if (liveEl) body.insertBefore(sep, liveEl);
     else body.appendChild(sep);
     ChatScroll.scroll();  // 轮次分隔：智能滚动
-    // 逐轮明细 modal 不自动刷新（手动 ⟳ 按钮负责）。
+    // 节点执行明细 modal 不自动刷新（手动 ⟳ 按钮负责）。
   }
 
   // openRoundMessage：轮次边界处立即创建本轮助手 live 消息，并把 Trace 缓冲的本轮 node_run
@@ -568,6 +566,15 @@
   }
 
   function finishLive(d) {
+    // 尾帧竞态收口（D5）：最后一个 delta 排的 md 慢路径 rAF 若晚于 done 帧到达，
+    // 回调守卫（S.live !== lv）会跳过渲染，气泡残留原始 markdown 文本；而「history 安全网
+    // 拒绝覆盖」路径不会再经 renderHistory 重画，分叉就永久留在屏上。收口前先同步补渲染一次。
+    if (S.live && S.live.text && S.live.bubble) {
+      var lvd = S.live;
+      lvd._mdQueued = false;
+      if (hasMd(lvd.text)) lvd.bubble.innerHTML = md(lvd.text);
+      else lvd.bubble.textContent = lvd.text;
+    }
     if (d && d.sessionId) {
       S.sessionId = d.sessionId;
       localStorage.setItem(LS_SESSION, d.sessionId);
@@ -583,10 +590,9 @@
         log('warn', 'render', 'finishLive 跳过整帧重渲染：服务端 history 未覆盖 DOM 已有用户消息，防止丢消息（点 worker 刷新可恢复）');
       }
     }
-    // 本轮结束：实时芯片要么已被上面的重建替换成静态芯片，要么就是这条兜底路径还留在 DOM 里
-    // —— 两种情况都要把残留的「进行中」结算掉并作废本轮实时状态（下一轮从干净状态开始）。
-    sealLiveSteps();
-    liveStepsEl = null;   // 结算完即作废引用：否则下一轮的 todo_write 会去重画上「上一轮那枚芯片」
+    // 本轮结束：实时清单作废（收据芯片由上面的历史重建按 stampTurnSteps 盖出来；
+    // 走「history 不覆盖 DOM 所以跳过重渲染」那条兜底路时本轮不留收据，刷新即恢复）。
+    // 输入框上方的进度条随 setBusy(false) 收掉，不在这里结算。
     liveStepsTodos = null;
     // 运行失败：把错误明确渲染到聊天区。DONE 帧的 renderHistory 会把 onError 已加的错误气泡冲掉，
     // 这里在重渲染之后重建一次，确保用户一定看得到报错原因。
@@ -607,9 +613,6 @@
     pendingToolCards = {};
     if (S.worker) loadCtxUsage();  // 一轮结束，刷新上下文用量实时进度条
     // busy 态由 dispatch('done'/'error') 按 pending 计数统一解除；此处不再无条件复位
-    if (!document.querySelector('.dock-acc-section[data-acc="todos"]').classList.contains('collapsed')) {
-      loadTodos().catch(fail);
-    }
     if (!document.querySelector('.dock-acc-section[data-acc="pending"]').classList.contains('collapsed')) {
       loadPending().catch(fail);
       loadSessionTasks().catch(fail);
@@ -758,10 +761,8 @@
     var p = path === undefined ? S.fileDir : path;
     return api('GET', API + '/' + S.worker.id + '/files?path=' + encodeURIComponent(p || '.')).then(function (d) {
       S.fileDir = d.path || '.';
-      $('#filePath').textContent = (d.workingDir || '') + (S.fileDir && S.fileDir !== '.' ? ' / ' + S.fileDir : '');
       renderFiles(d.entries || []);
     }).catch(function (e) {
-      $('#filePath').textContent = '（无法读取目录）';
       renderFiles([]);
       if (e && e.code !== 'NOT_FOUND') throw e;
     });

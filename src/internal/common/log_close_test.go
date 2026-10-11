@@ -62,5 +62,4 @@ func TestLogFlushCloseNoDeadlock(t *testing.T) {
 	}
 
 	// 清理：本测试关闭了全局 writer，避免影响后续（若有其他测试）再重置。
-	_ = os.Stdout
 }

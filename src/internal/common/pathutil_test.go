@@ -1,6 +1,7 @@
 package common
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -127,7 +128,14 @@ func TestPathSegments(t *testing.T) {
 }
 
 func TestEnsureDirLongPath(t *testing.T) {
-	base := t.TempDir()
+	// 不用 t.TempDir()：它自带的清理是「失败即判用例失败」，而这条用例的产出恰恰是一个
+	// 超过 MAX_PATH 的深层目录 —— 在未开启长路径支持的 Windows 上 RemoveAll 会 Access denied，
+	// 于是「断言全过、只因清不掉临时目录」被打成红。断言跑完就够，清理只作 best-effort。
+	base, err := os.MkdirTemp("", "ensuredir-long")
+	if err != nil {
+		t.Fatalf("创建临时目录失败: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
 	// 嵌套 40 层、每段 20 字符：在 Windows 上总长轻松超过 MAX_PATH(260)，
 	// 用来验证 EnsureDir 的长路径兜底（非 Windows 平台这条用例天然通过）。
 	deep := base

@@ -2,7 +2,9 @@ package services
 
 import (
 	"fmt"
+	"regexp"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
@@ -67,11 +69,17 @@ func (e *Engine) ensureRunnableGraph(workerID string) (*loopdao.AgentLoop, []*lo
 	}
 
 	// 清掉旧节点/连线后重新 seeds（与「重置为内置默认画布」同口径）。
+	// 删除失败要出声：静默 half-clear 会让新旧节点并存、出边翻倍，而下一行日志
+	// （「已自动 seeds 默认图」）读起来像一切正常。
 	for _, n := range nodes {
-		_ = e.deps.Nodes.Delete(n.ID)
+		if derr := e.deps.Nodes.Delete(n.ID); derr != nil {
+			log.Warnf("[agentloop] reseed 删旧节点失败 worker=%s node=%s: %v", workerID, n.ID, derr)
+		}
 	}
 	for _, ed := range edges {
-		_ = e.deps.Edges.Delete(ed.ID)
+		if derr := e.deps.Edges.Delete(ed.ID); derr != nil {
+			log.Warnf("[agentloop] reseed 删旧连线失败 worker=%s edge=%s: %v", workerID, ed.ID, derr)
+		}
 	}
 	wc := e.workerConfigOf(workerID)
 	loopType := loopdao.LoopTypeStandard
@@ -113,10 +121,14 @@ func (e *Engine) ensureRunnableGraph(workerID string) (*loopdao.AgentLoop, []*lo
 	if v := ValidateForRun(loop, nodes, edges); len(v) > 0 && loopType != loopdao.LoopTypeStandard {
 		// 选定类型的模板仍不可用 → standard 兜底再 seeds 一次。
 		for _, n := range nodes {
-			_ = e.deps.Nodes.Delete(n.ID)
+			if derr := e.deps.Nodes.Delete(n.ID); derr != nil {
+				log.Warnf("[agentloop] reseed(standard 兜底) 删旧节点失败 worker=%s node=%s: %v", workerID, n.ID, derr)
+			}
 		}
 		for _, ed := range edges {
-			_ = e.deps.Edges.Delete(ed.ID)
+			if derr := e.deps.Edges.Delete(ed.ID); derr != nil {
+				log.Warnf("[agentloop] reseed(standard 兜底) 删旧连线失败 worker=%s edge=%s: %v", workerID, ed.ID, derr)
+			}
 		}
 		if err := loopdao.SeedDefaultGraph(e.deps.Nodes, e.deps.Edges, workerID, wc); err != nil {
 			return nil, nil, nil, err
@@ -155,9 +167,16 @@ func (e *Engine) startRun(workerID, task, chatSessionID string, opts RunOptions,
 	// 会话：聊天主链路复用真实会话；手动运行新建会话。
 	sessionID := chatSessionID
 	if sessionID == "" {
-		sessionID = e.newSession(host.ID)
+		id, err := e.newSession(host.ID)
+		if err != nil {
+			return nil, err
+		}
+		sessionID = id
 	}
-	sess := e.ensureSession(sessionID, host.ID)
+	sess, err := e.ensureSession(sessionID, host.ID)
+	if err != nil {
+		return nil, err
+	}
 
 	// 构造底层请求（与 runAgent 一致），供 LoopSession 复用 worker 的 model/mode/工具策略。
 	modelCfg := cfg.DefaultModelConfig().Merge(host.ModelConfigJSON())
@@ -328,7 +347,7 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 	cur := entry
 	execCount := 0
 	// round：画布循环「轮次」计数，仅模型节点执行时 +1；工具 / 判断 / 验证 / E2E 节点沿用上一模型轮次。
-	// 落库到 agentloop_node_runs.round，供逐轮明细弹窗标题行显示「第 N 轮」（见 docs 逐轮明细树形改造需求 4.2）。
+	// 落库到 agentloop_node_runs.round，供节点执行明细弹窗标题行显示「第 N 轮」（见 docs 节点执行明细树形改造需求 4.2）。
 	round := 0
 	// budgetTier：剩余模型调用预算已提示到第几档（见 budgetNotice），避免每轮重复注入。
 	budgetTier := 0
@@ -342,17 +361,24 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 	for cur != "" {
 		if r := e.mustAbort(opts.CancelCh, &st.calls, startTime, callLimit, timeLimitMs); r != "" {
 			// 退出条件：用户取消 / 调用次数或时长超限。区分具体是哪种上限，便于事后判断。
-			reason := "limit"
+			// reason 进日志，why 进 run.ErrorMsg 给用户看——两者必须说同一件事，
+			// 否则收尾实况（见 unfinishedNote）只能写出「达到运行上限（）」这种空括号。
+			reason, why := "limit", ""
 			switch {
 			case r == loopdao.LoopStatusAborted:
-				reason = "abort(用户取消)"
+				reason, why = "abort(用户取消)", "用户已停止"
 			case callLimit > 0 && st.calls >= callLimit:
 				reason = fmt.Sprintf("limit(调用次数超限 calls=%d>=%d)", st.calls, callLimit)
+				why = fmt.Sprintf("模型调用次数达到上限（%d 次）", callLimit)
 			default:
 				reason = fmt.Sprintf("limit(时长超限 time>=%dms)", timeLimitMs)
+				why = fmt.Sprintf("运行时长达到上限（已跑 %s）", time.Since(startTime).Round(time.Second))
 			}
 			common.LogOf("AgentLoop").Infof("[run:exit] worker=%s run=%s reason=%s calls=%d 耗时=%s",
 				run.WorkerID, run.ID, reason, st.calls, time.Since(startTime).Round(time.Millisecond))
+			if run.ErrorMsg == "" {
+				run.ErrorMsg = why
+			}
 			abort = r
 			break
 		}
@@ -490,16 +516,30 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 				"reason", reason,
 			))
 			// 把分支路由决策一并落库到该节点的 node_run（ResponseJSON），
-			// 供逐轮明细弹窗「路由决策」子项读取（见 docs 逐轮明细树形改造需求 4.3 / 4.4.6）。
+			// 供节点执行明细弹窗「路由决策」子项读取（见 docs 节点执行明细树形改造需求 4.3 / 4.4.6）。
 			// 注意：intent 节点的 ResponseJSON 已含分类模型的完整返回，这里增量合并而非覆盖。
 			if nr != nil {
 				obj := jsonx.ParseObject(nr.ResponseJSON)
 				if obj == nil {
 					obj = jsonx.NewObject()
 				}
-				obj.Put("nextNode", next).Put("label", label).Put("reason", reason)
+				nextName := nodeDisplayName(nodeByID[next])
+				obj.Put("nextNode", next).Put("nextName", nextName).
+					Put("label", label).Put("reason", reason)
+				if t := nodeByID[next]; t != nil {
+					obj.Put("nextType", t.Type)
+				}
+				// 分支节点没有「提交信息 / 模型参数」可看，因为它压根不调模型（BranchExecutor 只透传）。
+				// 光空着会被读成「数据丢了」（2026-09-23 用户就是这么问的），所以显式写一行自证，
+				// 并附上整张规则清单的求值结果——排在命中项之后的规则要能看出「没轮到它」。
+				if node.Type == loopdao.LoopNodeBranch {
+					obj.Put("noModel", true)
+					obj.PutAll(branchDecisionTrace(node, outEdges[node.ID], nodeByID, env, next))
+				}
 				nr.ResponseJSON = obj.JSON()
-				e.deps.NodeRuns.Update(nr)
+				if _, err := e.deps.NodeRuns.Update(nr); err != nil {
+					log.Warnf("[agentloop] 路由决策落库失败 node=%s(%s): %v", node.ID, node.Type, err)
+				}
 			}
 		}
 	}
@@ -507,11 +547,126 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 	if lastEndOutput == "" {
 		lastEndOutput = st.lastOutput
 	}
+	// 收尾一致性透出：三种「其实没做完」的收尾，必须在答复后面补一句实况。
+	// 画布流程矩阵（engine_canvas_matrix_test.go）实测：撞上限的 10 格与判负收尾的 3 格，
+	// 交给用户的是模型上一轮的中间过程短语（「先把文件落下来」）或一段裸异常栈——
+	// 既没说没做完，也没说为什么停。用户看到的就是「它答完了，但东西不在」。
+	//
+	// 两条实况是**并列**而不是二选一：「自检未通过」讲质量，「文件没落盘」讲有没有东西，
+	// 知道其中一条推不出另一条。peer-debate 的 S4/S5 两格同时犯这两条（共识判负 + 零交付通道），
+	// 只播一条就等于漏播——矩阵对那两格的断言就是这条并列关系的钉子。
+	notes := make([]string, 0, 2)
+	if n := unfinishedNote(abort, run.ErrorMsg, st.lastJudge); n != "" {
+		notes = append(notes, n)
+	}
+	if n := undeliveredNote(lastEndOutput, st.artifacts); n != "" {
+		notes = append(notes, n)
+	}
+	if len(notes) > 0 {
+		note := strings.Join(notes, "\n")
+		if trimmed := strings.TrimSpace(lastEndOutput); trimmed != "" {
+			lastEndOutput = trimmed + "\n\n" + note
+		} else {
+			lastEndOutput = note
+		}
+	}
 	// 回写本轮实际模型调用次数（model/judge/e2e 各自产生调用时经 *Calls 自增），
 	// 否则运行记录的 totalCalls 恒为 0。
 	run.TotalCalls = st.calls
 	run.LastOutput = lastEndOutput
 	return abort
+}
+
+// unfinishedNote 收尾要补的那句实况；空串表示这一轮做完且自审通过，不该添话。
+//
+// 为什么补在引擎收尾而不是各节点：最终答复由 runGraph 收尾处定，节点只管自己那段产出；
+// 而「最后一次自检是什么结论」只有在这里才是终态——中间轮次的 fail 会被下一轮的判定覆盖，
+// 中途播报等于把「还没修好」说成「修坏了」。
+func unfinishedNote(abort, reason string, j *loopnodes.Judgment) string {
+	switch {
+	case abort == loopdao.LoopStatusLimit:
+		if strings.TrimSpace(reason) == "" {
+			reason = "达到调用次数或时长上限"
+		}
+		return "———\n本轮未完成：" + reason + "。以上是停止前的最后一步，不是最终结果。"
+	case abort == loopdao.LoopStatusAborted:
+		if strings.TrimSpace(reason) == "" {
+			reason = "已中止"
+		}
+		return "———\n本轮未完成：" + reason + "。以上是中止前的最后产出，不是最终结果。"
+	case j != nil && !j.Pass && !j.Skipped:
+		// skipped（不适用）不播报：三态裁定见 docs，「本项无测试对象」不是「没做完」。
+		issues := strings.TrimSpace(strings.Join(j.Issues, "；"))
+		if issues != "" {
+			issues = "（" + clipNote(issues, 200) + "）"
+		}
+		return "———\n注意：收尾前最后一次自检未通过" + issues + "。以上是最后一版产出，请核对后再使用。"
+	}
+	return ""
+}
+
+// clipNote 按字符（而非字节）截断说明里的判定原文，避免把整段 stderr 灌进答复气泡。
+func clipNote(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
+// deliveryClaimWords 答复里表示「东西已经交出去了」的措辞。
+// 只认这一类固定搭配，不认散落的「完成」：问答答复常有「先做完 X 再看 Y」，
+// 而「已完成」在模型输出里几乎总是紧跟交付物，误报面小得多。
+var deliveryClaimWords = []string{"已完成", "已交付", "已写入", "已创建", "已生成", "已保存"}
+
+// fileNameClaimRe 答复里形如「名字.扩展名」的文件名 token。
+//
+// 点号前至少两个字符（所以英文缩写 "e.g." 不命中），扩展名首位必须是字母（所以 "v1.2" 不命中），
+// 字符类刻意不含 "/"，于是 `a/b/app.js` 只截出 `app.js` 而不是把整条路径或 URL 当成一个文件名。
+var fileNameClaimRe = regexp.MustCompile(`[0-9A-Za-z_][0-9A-Za-z_\-.+]{1,110}\.[A-Za-z][A-Za-z0-9]{0,5}`)
+
+// deliveryNoteMaxFiles 实况里最多点几个文件名：再多会把答复气泡撑成清单。
+const deliveryNoteMaxFiles = 3
+
+// undeliveredNote 答复承诺交付了具体文件、本轮却一次写文件动作都没有时补的那句实况；空串表示不必添话。
+//
+// 为什么这件事只有引擎知道：simple 与 peer-debate 的干活节点出厂关着工具（矩阵红格③修的就是这个），
+// codeact 的交付走 [内核执行] 而不落盘——三张画布都没有文件交付通道，模型却照样能写
+// 「已完成：app.js」。用户看到的就是「它说交付了，东西不在」。节点层谁也管不着这句谎：
+// 答复文本是 model 节点的产出，产物清单是 tools 节点的产出，两者的对账只能在 run 收尾做。
+//
+// 三个条件缺一不可，为的是不给纯问答添噪音：①本轮产物清单为空；②答复里有交付承诺；③承诺点到了文件名。
+// 刻意不说模型「撒谎」，只附一条可核对的事实——文件可能是更早轮次写下的，本轮确实没动过。
+func undeliveredNote(answer string, artifacts []string) string {
+	if len(artifacts) > 0 || !containsAnyWord(answer, deliveryClaimWords) {
+		return ""
+	}
+	var names []string
+	seen := map[string]bool{}
+	for _, tok := range fileNameClaimRe.FindAllString(answer, -1) {
+		if seen[tok] {
+			continue
+		}
+		seen[tok] = true
+		names = append(names, tok)
+		if len(names) == deliveryNoteMaxFiles {
+			break
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "———\n注意：本轮没有执行过任何写文件操作，答复里提到的 " + strings.Join(names, "、") +
+		" 未在工作区落盘（若是更早轮次写入的，请核对工作区后再使用）。"
+}
+
+func containsAnyWord(s string, words []string) bool {
+	for _, w := range words {
+		if strings.Contains(s, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // executeNode 执行单个节点：创建 nodeRun，交给 loopnodes.Factory 对应的 Executor 执行，
@@ -542,13 +697,19 @@ func (e *Engine) executeNode(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host
 		Persist:        true,
 		NewEvalSession: e.deps.Agent.NewLoopSession,
 		// model 节点在「提交前」即时落库 request_json（见 NodeContext.PersistNow）。
-		PersistNodeRun: func(nr *loopdao.LoopNodeRun) { e.deps.NodeRuns.Update(nr) },
+		// 失败必须出声：这里的静默与同文件 persistFailed 机制同口径 —— 不落库的 request_json
+		// 会让节点明细里「提交信息」空着，读的人分不清是没记还是记失败。
+		PersistNodeRun: func(nr *loopdao.LoopNodeRun) {
+			if _, err := e.deps.NodeRuns.Update(nr); err != nil {
+				log.Warnf("[agentloop] node_run 即时落库失败 node=%s: %v", nr.NodeID, err)
+			}
+		},
 	}
 	// 运行期共享状态（上游产出/判定/工具调用、产物清单、plan/reflect/dialog/counts/kernel）。
 	st.bind(ctx, startTime, opts.CancelCh)
 	// 节点测试模式下 Persist=false，不落库（详见 Engine.TestNode）。
 	// persistFailed：Create/Update 落库失败标记，随轨迹事件以 persistError 下发——该行在库里
-	// 缺失或停留在旧状态，逐轮明细会读不到本节点，需要可见而非只留在日志里。
+	// 缺失或停留在旧状态，节点执行明细会读不到本节点，需要可见而非只留在日志里。
 	persistFailed := false
 	if ctx.Persist {
 		if _, err := e.deps.NodeRuns.Create(nr); err != nil {
@@ -599,7 +760,7 @@ func (e *Engine) executeNode(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host
 
 // publishNodeRun 下发单个节点的运行轨迹事件（实时）。
 // persistError=true 表示本节点的 node_run 行落库失败（Create/Update 出错），前端据此标注该行
-// 在逐轮明细里可能缺失或停留在旧状态，而非静默丢失。
+// 在节点执行明细里可能缺失或停留在旧状态，而非静默丢失。
 //
 // round = 本次执行所属的模型轮次（running 与 done 两帧取同一个值）。前端按它切「第 N / M 轮」
 // 轨迹块，录制器按它给轨迹行打 round —— 两者都不必再等 ROUND 帧，见调用点注释。
@@ -625,7 +786,11 @@ func (e *Engine) publishNodeRun(opts RunOptions, runID string, node *loopdao.Loo
 func (e *Engine) updateLoopStatus(loop *loopdao.AgentLoop, status string) {
 	loop.Status = status
 	loop.UpdatedAt = nowMs()
-	e.deps.Loops.Update(loop)
+	// 失败要出声：画布状态停在旧值是运维读不出「库里 running、内存已收口」这种分裂的唯一线索。
+	// 广播照旧 —— 前端实时面依赖 NotifyLoopStatus，落库失败不能让两条一起哑掉。
+	if _, err := e.deps.Loops.Update(loop); err != nil {
+		log.Warnf("[agentloop] 画布状态落库失败 worker=%s status=%s: %v", loop.WorkerID, status, err)
+	}
 	if e.deps.NotifyLoopStatus != nil {
 		e.deps.NotifyLoopStatus(loop.WorkerID, status)
 	}
@@ -665,7 +830,11 @@ func (e *Engine) finalizeRun(run *loopdao.LoopRun, loop *loopdao.AgentLoop, abor
 		run.Status = loopdao.LoopStatusDone
 	}
 	run.EndedAt = nowMs()
-	e.deps.Runs.Update(run)
+	// run 终态落库失败必须留痕：库里停在 running 的行会在「运行列表」里一直呼吸，
+	// 没有这行日志，事后无从分辨是没跑完还是没写进。
+	if _, err := e.deps.Runs.Update(run); err != nil {
+		log.Warnf("[agentloop] run 终态落库失败 run=%s: %v", run.ID, err)
+	}
 	if lastWorkerRun {
 		e.updateLoopStatus(loop, loopdao.LoopStatusIdle)
 	}

@@ -51,7 +51,7 @@ func readMust(t *testing.T, path, what string) []byte {
 // 正则一条都没命中，测试全绿。
 func readMustLF(t *testing.T, path, what string) string {
 	t.Helper()
-	return strings.ReplaceAll(string(readMust(t, path, what)), "\r\n", "\n")
+	return fenceText(string(readMust(t, path, what)))
 }
 
 func readPackBat(t *testing.T) string {
@@ -68,7 +68,7 @@ func TestPackBuildCarriesDesktopTags(t *testing.T) {
 	if !strings.Contains(bat, `set "TAGS=desktop,production"`) {
 		t.Error(`pack_desktop.bat 里没有 set "TAGS=desktop,production"：交付包的构建标签漂了`)
 	}
-	if !strings.Contains(bat, `go build -trimpath -tags "%TAGS%" -o "%EXE%" ./src/cmd/server`) {
+	if !strings.Contains(bat, `go build -trimpath -ldflags "-H=windowsgui" -tags "%TAGS%" -o "%EXE%" ./src/cmd/server`) {
 		t.Error(`pack_desktop.bat 的构建语句换了形状：那条引用 TAGS 与 EXE 两个变量的写法要一并搬过来，否则上面那条钉成了空话`)
 	}
 }
@@ -247,6 +247,38 @@ func TestPackRefusesStrayStageBeforeBuilding(t *testing.T) {
 		if strings.HasPrefix(low, "rd ") || strings.HasPrefix(low, "rmdir ") ||
 			strings.HasPrefix(low, "del ") || strings.Contains(low, " /s /q ") {
 			t.Errorf("pack_desktop.bat 真在跑的行里删了 staging：%q —— 那里面可能是某人跑过包内 exe 留下的数据根，打包脚本没有删数据的职权", s)
+		}
+	}
+}
+
+// TestDesktopBuildsAreGuiSubsystem 钉「双击不许闪一张黑控制台」：两个桌面构建入口都要带
+// -ldflags "-H=windowsgui"，一个都不许少。
+//
+// 为什么这一条只能钉在构建命令上、代码里没有第二道能接住：PE 头里的 subsystem 字段决定 Windows
+// 会不会在 main 跑起来**之前**替进程新建一张控制台。第一句 Go 代码跑起来时那张窗口已经在屏幕上了，
+// 所以「起来之后再把它藏掉」这类补救从原理上就晚了一步 —— 用户看到的正是那一段「闪一下」。
+// 本仓曾经有过那样一套藏窗口的机器（tray.HideConsole / ConsoleIsOwn + 等宿主回执），2026-10-07
+// 整族删除：GUI 子系统下进程名下压根没有控制台，那套机器永远只能藏到别人（终端）的窗口，
+// 于是它从「补救」变成了「唯一一处会误伤真终端的风险」。这个 flag 因此是唯一的一道。
+//
+// 为什么两个入口按整类钉、不只钉交付包那一份：少配的那一份是**本机**那份（仓库根 server.exe，
+// 也是 e2e 用的那一份）。交付包干净、开发机每次启动闪一下，这条形状与「只在 pack 上少一个
+// production」是同一种漂移，只是方向相反。
+//
+// 换来的代价实测只有一条，且不在命令行输出上：在 cmd 窗口里手敲一句时 shell 不再等这份 exe。
+// `--autostart=status` 那类输出在 `cmd /c` 与 PowerShell 里都照旧出字、照旧等（两份子系统各量过一次）。
+// e2e 那一路与子系统无关 —— harness 的主清理手段从来是按端口反查 PID（$! 在本平台上本来就不可靠），
+// 日志是 exec 时重定向到文件的那一路。
+func TestDesktopBuildsAreGuiSubsystem(t *testing.T) {
+	const buildBatPath = "../../../build_desktop.bat"
+	for _, e := range []struct{ path, out, what string }{
+		{buildBatPath, `%OUT%`, "本机那份（build_desktop.bat）"},
+		{packBatPath, `%EXE%`, "交付包那份（pack_desktop.bat）"},
+	} {
+		bat := readMustLF(t, e.path, e.what)
+		want := `go build -trimpath -ldflags "-H=windowsgui" -tags "%TAGS%" -o "` + e.out + `" ./src/cmd/server`
+		if !strings.Contains(bat, want) {
+			t.Errorf("%s 的构建语句少了 -ldflags \"-H=windowsgui\"：建出来是 console 子系统的 exe，别人双击会先闪一张黑控制台再进托盘", e.what)
 		}
 	}
 }

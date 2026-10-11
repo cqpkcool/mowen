@@ -23,7 +23,7 @@ func (h *TaskHandler) register(r *services.Router) {
 		r.Post(p+"/:id/task", h.submitTask)
 		r.Get(p+"/:id/worker-status", h.status)
 		r.Get(p+"/:id/tasks", h.listTasks)
-		r.Post(p+"/:id/cancel", h.cancel)
+		// 停止按钮走 stop-task；/cancel 曾是绑同一个 handler 的别名，已无人调用故删除。
 		r.Post(p+"/:id/stop-task", h.cancel)
 	}
 }

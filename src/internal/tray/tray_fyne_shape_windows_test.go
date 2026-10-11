@@ -10,7 +10,7 @@ package tray
 // 而那些正是本仓库所有测试一律不碰的东西（见 Deps 顶上那段「真桌面会话一个都不能碰」）。
 //
 // 所以每条判据都指着「哪一句在哪个函数里、按什么顺序」，改错必撞。
-// 真机那几格（图标是我们那枚 M、八行都在、角标随登录项变）留给 drive66 那一族。
+// 真机那几格（图标是我们那枚 M、九行都在、角标随登录项变）留给 drive66 那一族。
 
 import (
 	"strings"
@@ -80,13 +80,13 @@ func TestShellNeverRebuildsAfterTheFirstMenu(t *testing.T) {
 
 // TestShellDoesNotCallHostClosuresUnderLock 钉住那把锁的边界。
 //
-// mu 之内只许调 systray 自己的建表/改属性。走进 State（读注册表 + 探端口）或 ShowPanel
+// mu 之内只许调 systray 自己的建表/改属性。走进 State（读注册表 + 探端口）或起窗
 // （spawn 一个浏览器进程）的话，另两条线程（点击的 goroutine、刷新的 tick）就排在一次
 // 外部调用后面 —— 现场正是「图标点不动」。
 func TestShellDoesNotCallHostClosuresUnderLock(t *testing.T) {
 	code := codeTextOf(t, fyneShellFile)
 	apply := shellFuncBody(t, code, "(t *fyneTray) apply")
-	for _, banned := range []string{"t.deps.State(", "t.deps.Actions", "d.ShowPanel", "t.deps.ShowPanel("} {
+	for _, banned := range []string{"t.deps.State(", "t.deps.Actions"} {
 		if strings.Contains(apply, banned) {
 			t.Errorf("apply 里出现了 %s：这一段整块在 mu 之内（宿主闭包不许抱着锁调）", banned)
 		}

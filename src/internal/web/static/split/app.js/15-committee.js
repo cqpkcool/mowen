@@ -12,7 +12,7 @@
     return '待定';
   }
 
-  // 委员会面板：与 dock 中其他面板（会话/文件/AI自主规划列表/任务列表）共用同一套组件词汇。
+  // 委员会面板：与 dock 中其他面板（会话/文件/任务列表）共用同一套组件词汇。
   // 折叠外壳由 index.html 提供；此处只渲染内部 list / 工具条，默认直接展开委员列表。
   function renderCommittee(view) {
     var el = $('#committeeView');
@@ -22,12 +22,12 @@
     html += '<div class="members-toolbar">';
     html += '<button class="btn tiny" id="btnReviewerAdd">+ 添加评审员</button>';
     var autoBtnCls = 'btn tiny ghost' + (cmAutoGenerating ? ' btn-loading' : '');
-    var autoBtnText = cmAutoGenerating ? '生成中…' : '🤖 自动生成';
+    var autoBtnText = cmAutoGenerating ? '生成中…' : ICO_BOT_SVG + ' 自动生成';
     var autoBtnDisabled = cmAutoGenerating ? ' disabled' : '';
     html += '<button class="' + autoBtnCls + '" id="btnReviewerAuto" title="按当前员工人设让下游 LLM 推荐 3 个互补评审员"' + autoBtnDisabled + '>' + autoBtnText + '</button>';
     html += '<button class="btn tiny danger ghost" id="btnReviewerClear" title="清空本员工全部评审员（评审员本体删除，历史评审记录保留）">清空</button>';
     html += '<button class="btn tiny ghost" id="btnReviewerRefresh" title="手动刷新委员列表">刷新</button>';
-    html += '<button class="btn tiny ghost" id="btnReviewHistory" title="弹出全屏历史评审记录（时间线）">📜 历史评审记录</button>';
+    html += '<button class="btn tiny ghost" id="btnReviewHistory" title="弹出全屏历史评审记录（时间线）">' + ICO_HISTORY_SVG + ' 历史评审记录</button>';
     html += '</div>';
     html += '<div id="rvList" class="members"></div>';
 
@@ -87,7 +87,7 @@
     // 委员列表 + 本工作室全部评审跑次（含决策）一次性拉取：把跑次按 reviewerId 分组后挂到各委员卡片下，
     // 点击某条审批记录复用现有 reviewerRunModal 弹窗看完整调用过程（诊断记录/历史 tab 已移除，数据改挂此处）。
     // 后端额外回传 currentTaskId（最近一次跑次归属的根任务）；内联审批记录只展示该任务的跑次，
-    // 其余历史全部仍由全屏时间线（📜 历史评审记录）呈现。
+    // 其余历史全部仍由全屏时间线（「历史评审记录」按钮）呈现。
     //
     // 注意：除了切换 worker / 手动刷新，其它数据刷新由 /status-stream 的 SSE 帧携带 payload 直接驱动，
     // 不再发 GET 轮询。cmApplyCommitteeData 复用同一段分组/渲染逻辑。
@@ -181,7 +181,7 @@
         html += '<div class="rv-records-head">' + head + '</div>';
         if (runs.length === 0) {
           // 当前任务还没有该评审员的跑次，但历史里存在 → 引导去全屏时间线查看全部。
-          html += '<div class="empty tiny">当前任务暂无评审记录（共 ' + runsAll.length + ' 条历史，点 📜 查看）</div>';
+          html += '<div class="empty tiny">当前任务暂无评审记录（共 ' + runsAll.length + ' 条历史，点「历史评审记录」查看）</div>';
         } else {
           html += '<ul class="rv-run-list">';
           runs.forEach(function (run) {
@@ -207,7 +207,7 @@
     box.innerHTML = html;
     // 恢复手动刷新前的滚动位置（renderCommittee 重写 DOM 时会丢失）
     box.scrollTop = _rvScrollTops['rvList'] || 0;
-    // 审批记录点击 → 复用现有逐轮明细弹窗
+    // 审批记录点击 → 复用现有节点执行明细弹窗
     box.querySelectorAll('.rv-run-item[data-run]').forEach(function (it) {
       it.addEventListener('click', function (e) {
         e.stopPropagation();
@@ -544,7 +544,7 @@
     });
   }
 
-  // ---------------------------------------------------------- 评审员逐轮明细弹窗（委员卡片「审批记录」点击触发）
+  // ---------------------------------------------------------- 评审员节点明细弹窗（委员卡片「审批记录」点击触发）
   // 复用 worker 的 rt-/tl- 样式：模型构建参数卡 + 评审对话流时间线 + 最终决策卡。
   function rrRoleLabel(role) {
     switch (role) {
@@ -560,7 +560,7 @@
   function openReviewerRunModal(runId) {
     if (!_committeeWorkerId) { toast('请先选择员工', 'warn'); return; }
     var title = $('#rrTitle');
-    if (title) title.textContent = '评审员逐轮明细 · ' + (runId.length > 12 ? runId.slice(0, 12) + '…' : runId);
+    if (title) title.textContent = '评审员节点明细 · ' + (runId.length > 12 ? runId.slice(0, 12) + '…' : runId);
     var body = $('#rrBody');
     if (body) body.innerHTML = '<div class="rt-loading">加载评审明细…</div>';
     $('#reviewerRunModal').classList.add('active');

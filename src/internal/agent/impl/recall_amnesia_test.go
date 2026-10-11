@@ -280,7 +280,7 @@ func newTwelveTurnScenario(t *testing.T, tag string) (fx *amnesiaFixture, compac
 	cfg := fx.a.config
 	history := fx.mem.LoadContext(fx.sid)
 	historyLenBefore := len(history)
-	compacted, rpt, err := fx.a.builder.BuildContext(buildmessage.Request{
+	compacted, rpt, err := fx.a.compactSvc.BuildContext(buildmessage.Request{
 		History:               history,
 		CharBudget:            cfg.ContextCharBudget(),
 		TokenBudget:           3000, // 远小于实际体量 → 必然触发结构压缩

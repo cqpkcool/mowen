@@ -21,6 +21,13 @@ import (
 	"github.com/mowen/mowen-go/src/internal/web/webstatic"
 )
 
+// lf 把 CRLF 折成 LF。围栏一律在**读盘边界**上折，而不是把每条正则改成 `\r?\n`：
+// 仓库存的是 LF，但本机 `core.autocrlf=true`，谁用 Windows 编辑器存一次就整文件翻成 CRLF，
+// 而且行尾翻转**不进 `git diff`**（改前实测：工作树 578 个源文件里 196 个整文件是 CRLF，
+// HEAD 里抽查 400 个一个都没有）⇒ 翻没翻看不出来，只能让判据不依赖它。
+// `\r` 在 Go/JS/CSS/SQL 里不承载语义，折它不削弱任何一条断言的判别力。
+func lf(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
+
 // readStatic 读嵌入的前端文件（测试工作目录 = 本包目录）。
 // 走 webstatic.Read 而非直接读 embed：文件被拆成 static/split/<name>/ 分片时，这里拿到的
 // 仍是浏览器会拿到的同一份拼接结果，契约测试因此不必跟着文件结构改。
@@ -30,7 +37,7 @@ func readStatic(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatalf("读取 static/%s 失败：%v", name, err)
 	}
-	return string(b)
+	return lf(string(b))
 }
 
 // readGo 读同模块其它包的源码（权威定义所在处）。
@@ -40,7 +47,7 @@ func readGo(t *testing.T, rel string) string {
 	if err != nil {
 		t.Fatalf("读取 %s 失败：%v", rel, err)
 	}
-	return string(b)
+	return lf(string(b))
 }
 
 // readGoPkg 拼接一个 Go 包目录下全部非测试源码。
@@ -290,7 +297,7 @@ func jsObjectRegion(t *testing.T, src, prefix string) string {
 // 为什么单独立一条（而非靠 e2e 兜）：alTabsHTML 拼出的串会被直接塞进 .modal-body，
 // 后面紧跟的 .modal-foot 与它**同级**。少关一个 </div> 时 HTML 不报任何错，浏览器只是把
 // foot 认作 .modal-body 的子孙 —— 弹窗从此少一行 flex，「保存」按钮在内容高的 Tab 上
-// （模型节点「配置」Tab 的压缩段：一个下拉 + 六个参数框、e2e 的工具清单、规则多的分支）被 overflow:hidden 整条裁掉。
+// （模型节点「配置」Tab 的压缩段：一个下拉 + 七个参数框、e2e 的工具清单、规则多的分支）被 overflow:hidden 整条裁掉。
 // 这类失效没有编译期信号、也没有 API 信号，只有像素，所以在这里断言字符串层面的配平。
 func TestStaticAlTabsClosesItsOwnContainer(t *testing.T) {
 	src := jsStripLineComments(readStatic(t, "agentloop.js"))
@@ -400,6 +407,65 @@ func TestStaticEdgeOverlapDetectionWired(t *testing.T) {
 	}
 	if !strings.Contains(edges, "edgeSamples(") {
 		t.Fatal("renderEdges 不再用 edgeSamples 采样：压线判定与绘制的线形会漂移")
+	}
+}
+
+// TestStaticEdgeMidpointPaintsTransparent 连线中点上的那两样东西都不许填实色：
+// ✕ 删除钮的底盘（JS 里那枚 circle）与分支出边标签的底板（CSS 的 .rf-cv-edge-label-bg）。
+// 两者画在**同一个中点**上，实心填色会把连线拦腰截断，标签底板还会把 ✕ 整个盖在底下
+// （2026-10-05 用户按截图裁定「背景改成透明」）。
+//
+// 判据各取那一枚元素自己的属性表，不往整段函数体里扫 `fill: 'none'`：✕ 的两笔本来就填 none，
+// 扫整段会让「圆盘换回实心」这一刀照样绿。
+func TestStaticEdgeMidpointPaintsTransparent(t *testing.T) {
+	edges := jsFuncBody(t, jsStripLineComments(readStatic(t, "agentloop.js")), "function renderEdges() {")
+	badge := regexp.MustCompile(`svgNode\('circle', \{ r: 10[^\n]*\}\)`).FindString(edges)
+	if badge == "" {
+		t.Fatal("renderEdges 里找不到 ✕ 徽章那枚 circle（r: 10）：徽章形状改了要同步本判据")
+	}
+	if !strings.Contains(badge, "fill: 'none'") {
+		t.Fatal("✕ 徽章底盘不再是透明的（fill: 'none'）：实心圆盘会截断连线")
+	}
+	if bg := cssRule(t, ".rf-cv-edge-label-bg"); !strings.Contains(bg, "fill: transparent") {
+		t.Fatal(".rf-cv-edge-label-bg 不再是透明的：标签底板会把连线和同位置那枚 ✕ 一起盖掉")
+	}
+}
+
+// TestStaticEdgeDeleteBadgeAvoidsLabel ✕ 徽章要让开分支标签芯片，且让开之后仍然点得着。
+//
+// 两者原本都落在 (midX, midY)，芯片在可见层里后画、盖在徽章之上 ⇒ 悬停时根本看不见那枚 ✕
+// （2026-10-05 裁定「把 X 的位置也一起修了」）。挪位置带来一个新的静默面：可见徽章画在
+// translate(xgX,xgY)，命中圆却是另一处 cx/cy——挪其一忘其二就变成「看得见点不着」，
+// 而 hover 态由命中层触发，用户连徽章都看不到，等于整枚删除钮失效且没有任何报错。
+// 所以这里钉四条：
+//  1. 徽章与命中圆引用同一对坐标变量（位置只有一个出处）；
+//  2. 命中圆不许再钉回几何中点；
+//  3. 退让量取自芯片宽度、并按边长夹住（短边不能把徽章推到源卡片上）；
+//  4. 芯片宽度 lblW 是标签底板与退让量共同的出处——alBranchEdgeLabel 在 renderEdges 里只许调一次，
+//     两处各算各的会让「避让的宽度」和「画出来的宽度」分叉。
+func TestStaticEdgeDeleteBadgeAvoidsLabel(t *testing.T) {
+	edges := jsFuncBody(t, jsStripLineComments(readStatic(t, "agentloop.js")), "function renderEdges() {")
+
+	if !strings.Contains(edges, "translate(' + xgX + ',' + xgY + ')") {
+		t.Fatal("✕ 徽章不再按 xgX/xgY 定位：避让分支标签的那次挪位被改掉了")
+	}
+	if !strings.Contains(edges, "cx: xgX, cy: xgY") {
+		t.Fatal("✕ 的命中圆没跟着徽章挪位：徽章画在芯片外、能点中的还在中点，删除钮等于失效")
+	}
+	if strings.Contains(edges, "cx: midX") {
+		t.Fatal("命中圆还钉在几何中点 midX 上：与徽章的 xgX 是两个点")
+	}
+	if !strings.Contains(edges, "lblW / 2 + 14") {
+		t.Fatal("退让量不再由芯片宽度推出：徽章与标签会重新叠回同一个点上")
+	}
+	if !strings.Contains(edges, "Math.min(lblW / 2 + 14, len * 0.28)") {
+		t.Fatal("退让量不再按边长夹住：短边的徽章会被推到源卡片上")
+	}
+	if n := len(regexp.MustCompile(`alBranchEdgeLabel\(`).FindAllString(edges, -1)); n != 1 {
+		t.Fatalf("renderEdges 里 alBranchEdgeLabel 被调用 %d 次（只许 1 次）：避让宽度与芯片宽度会分叉", n)
+	}
+	if !strings.Contains(edges, "rect.setAttribute('width', lblW)") {
+		t.Fatal("标签底板宽度不再用 lblW：芯片实际画多宽和徽章让开多宽成了两个数")
 	}
 }
 

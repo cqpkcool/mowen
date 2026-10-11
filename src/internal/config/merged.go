@@ -1,6 +1,10 @@
 package config
 
-import "github.com/mowen/mowen-go/src/internal/jsonx"
+import (
+	"strings"
+
+	"github.com/mowen/mowen-go/src/internal/jsonx"
+)
 
 // mergedConfig 合并配置：以全局 ConfigService 为基底，叠加某 worker 的局部覆盖（workers.config）。
 //
@@ -198,6 +202,50 @@ func (m *mergedConfig) DefaultMode() string {
 	return m.os("defaultMode", m.base.DefaultMode())
 }
 
+// ---------------------------------------------------- 微信 1:1 自动回复（worker 可在「运行参数」局部覆盖；覆盖键=前端 getter 名）
+//
+// 「启动」语义：worker 弹窗勾选 weChatEnabled + 点「启动微信监听」后，该 worker 以自己的
+// merged 配置（本方法组）驱动监听；targetWorkerId 留空时回落到启动它的 worker 自身。
+
+func (m *mergedConfig) WeChatEnabled() bool {
+	return m.ob("weChatEnabled", m.base.WeChatEnabled())
+}
+
+func (m *mergedConfig) WeChatMode() string {
+	return m.os("weChatMode", m.base.WeChatMode())
+}
+
+func (m *mergedConfig) WeChatPollIntervalMs() int {
+	return m.oi("weChatPollIntervalMs", m.base.WeChatPollIntervalMs())
+}
+
+func (m *mergedConfig) WeChatDryRun() bool {
+	return m.ob("weChatDryRun", m.base.WeChatDryRun())
+}
+
+func (m *mergedConfig) WeChatMaxHistory() int {
+	return m.oi("weChatMaxHistory", m.base.WeChatMaxHistory())
+}
+
+func (m *mergedConfig) WeChatAutoSend() bool {
+	return m.ob("weChatAutoSend", m.base.WeChatAutoSend())
+}
+
+func (m *mergedConfig) WeChatTargetWorkerId() string {
+	v := strings.TrimSpace(m.os("weChatTargetWorkerId", m.base.WeChatTargetWorkerId()))
+	// 兼容历史误存：早期前端把 string 类型字段当数字框处理，空值经 Number("") 变成 0
+	// 落库；"0"/"false" 一律视作未配置（回落「启动它的 worker 自身」）。
+	if v == "0" || v == "false" {
+		return ""
+	}
+	return v
+}
+
+// DevEnvPaths 开发者环境工具链路径：全局默认，不随 worker 覆盖，直接回落基底。
+func (m *mergedConfig) DevEnvPaths() map[string]string {
+	return m.base.DevEnvPaths()
+}
+
 // ReviewerTimeoutMs 评审级独立超时（毫秒），默认 120s。直接复用 base 实现（评审配置不随员工覆盖）。
 func (m *mergedConfig) ReviewerTimeoutMs() int {
 	return m.base.ReviewerTimeoutMs()
@@ -285,32 +333,16 @@ func (m *mergedConfig) ContextToolResultMaxChars() int {
 	return m.oi("contextToolResultMaxChars", m.base.ContextToolResultMaxChars())
 }
 
-func (m *mergedConfig) ContextCompactEvery() int {
-	return m.oi("contextCompactEvery", m.base.ContextCompactEvery())
-}
-
 func (m *mergedConfig) ContextCompactTriggerPercent() float64 {
 	return m.of("contextCompactTriggerPercent", m.base.ContextCompactTriggerPercent())
-}
-
-func (m *mergedConfig) ContextCompactMinSavedTokens() int {
-	return m.oi("contextCompactMinSavedTokens", m.base.ContextCompactMinSavedTokens())
-}
-
-func (m *mergedConfig) ContextCompactMinNewTokens() int {
-	return m.oi("contextCompactMinNewTokens", m.base.ContextCompactMinNewTokens())
 }
 
 func (m *mergedConfig) ContextCompactMode() string {
 	return m.os("contextCompactMode", m.base.ContextCompactMode())
 }
 
-func (m *mergedConfig) ContextCompactMaxReductionRatio() float64 {
-	return m.of("contextCompactMaxReductionRatio", m.base.ContextCompactMaxReductionRatio())
-}
-
-func (m *mergedConfig) ContextCompactMinCompactableTokens() int {
-	return m.oi("contextCompactMinCompactableTokens", m.base.ContextCompactMinCompactableTokens())
+func (m *mergedConfig) ContextEnforcement() string {
+	return m.os("contextEnforcement", m.base.ContextEnforcement())
 }
 
 func (m *mergedConfig) ContextCompactSummarizerBudget() int {
@@ -321,6 +353,16 @@ func (m *mergedConfig) ContextCompactSummarizerBudget() int {
 
 func (m *mergedConfig) ContextArchiveEnabled() bool {
 	return m.ob("contextArchiveEnabled", m.base.ContextArchiveEnabled())
+}
+
+// ContextArchiveMaxRows 副仓条数上限：worker 可用 contextArchiveMaxRows 局部覆盖（长会话的
+// 员工给更大窗口），否则回落全局。
+func (m *mergedConfig) ContextArchiveMaxRows() int {
+	return m.oi("contextArchiveMaxRows", m.base.ContextArchiveMaxRows())
+}
+
+func (m *mergedConfig) ContextArchiveMaxBytes() int {
+	return m.oi("contextArchiveMaxBytes", m.base.ContextArchiveMaxBytes())
 }
 
 func (m *mergedConfig) ContextRecallEnabled() bool {
@@ -341,6 +383,11 @@ func (m *mergedConfig) ContextRecallSnippetChars() int {
 
 func (m *mergedConfig) ContextAnchorEnabled() bool {
 	return m.ob("contextAnchorEnabled", m.base.ContextAnchorEnabled())
+}
+
+// ContextUserMemoryEnabled 用户记忆注入开关：worker 经 contextUserMemoryEnabled 局部覆盖，否则回落全局。
+func (m *mergedConfig) ContextUserMemoryEnabled() bool {
+	return m.ob("contextUserMemoryEnabled", m.base.ContextUserMemoryEnabled())
 }
 
 func (m *mergedConfig) ToolReadFileMaxLines() int {

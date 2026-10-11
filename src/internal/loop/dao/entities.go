@@ -12,12 +12,14 @@ import (
 
 // LoopStatus agent loop 画布/运行状态常量（与反思图同义，单图维度）。
 const (
-	LoopStatusIdle      = "idle"
-	LoopStatusRunning   = "running"
-	LoopStatusDone      = "done"
-	LoopStatusAborted   = "aborted"
-	LoopStatusError     = "error"
-	LoopStatusLimit     = "limit"
+	LoopStatusIdle    = "idle"
+	LoopStatusRunning = "running"
+	LoopStatusDone    = "done"
+	LoopStatusAborted = "aborted"
+	LoopStatusError   = "error"
+	LoopStatusLimit   = "limit"
+	// 零引用但不删：6 个状态常量里 4 个都零引用，只删这一条是假清理。
+	// 真缺陷是「运行状态词汇没有单一出处」，见 docs/project-function-map.md 的 T-3b 登记。
 	LoopStatusExhausted = "exhausted"
 )
 
@@ -37,11 +39,22 @@ const (
 	LoopNodeIntent    = "intent"    // 意图分流节点：单次 LLM 意图分类，按 branch_cond_json 的 intent 规则把不同意图路由到不同下游流程（Router 架构）
 	LoopNodePlan      = "plan"      // 计划节点：产出/推进结构化步骤队列与游标（Plan-and-Execute 架构）
 	LoopNodeSummarize = "summarize" // 观察摘要节点：把上游产出压成要点再入上下文（ReAct 工具返回压缩 / Peer 讨论滚动摘要）
-	LoopNodeCompact   = "compact"   // 上下文压缩节点：在画布指定位置压缩/检测整段会话上下文（改写模型真正看到的历史）
-	LoopNodeRepl      = "repl"      // 代码执行节点：常驻内核跑模型写出的代码，变量跨轮保留（CodeAct 架构）
-	LoopNodeValidate  = "validate"  // 校验闸门：等价于 judge + 通过/不通过语义，供 branch 路由
-	LoopNodeE2E       = "e2e"       // E2E 浏览器自动化测试：调 LLM 生成测试脚本并执行，产出 pass/fail + issues
-	LoopNodeEnd       = "end"       // 循环出口：产出最终答案并停止
+	// LoopNodeCompress 分层压缩节点：切段 → 逐段抽要点 → 一次归并。与 summarize 的分界是输入规模——
+	// 那份产出长过一次调用的窗口时，单发的摘要压不动，本节点按条目边界把它切成若干段分别抽取。
+	// 键名刻意用 compress 而不是旧的 compact：那是 v10 摘掉的独立压缩节点留下的退役名，只服务迁移与防复活围栏。
+	LoopNodeCompress = "compress"
+	// LoopNodeCompact 旧的独立「上下文压缩」节点类型（2026-09-24 用户裁定撤除）：压缩入口已并入
+	// model 节点（见 nodes/compress_config.go），画布上不再新建、引擎也不再执行它。
+	// 这个常量只为 v10 迁移与「不得复活」围栏保留名字——存量画布里的该类型节点由迁移摘掉并把参数搬到下游模型节点。
+	LoopNodeCompact  = "compact"
+	LoopNodeRepl     = "repl"     // 代码执行节点：常驻内核跑模型写出的代码，变量跨轮保留（CodeAct 架构）
+	LoopNodeValidate = "validate" // 校验闸门：等价于 judge + 通过/不通过语义，供 branch 路由
+	LoopNodeE2E      = "e2e"      // E2E 浏览器自动化测试：调 LLM 生成测试脚本并执行，产出 pass/fail + issues
+	// LoopNodeKnowledge 知识库检索节点：把用户原话（或上游产出）拿去向量库召回片段，
+	// 带编号引用注入下一次模型生成。与 tools/repl/branch 同族——**自身一次 LLM 都不调**，
+	// 因此既不进「七类调 LLM」名单（nodes/compress_config.go），也不进前端 AL_COMPACT_TYPES。
+	LoopNodeKnowledge = "knowledge"
+	LoopNodeEnd       = "end" // 循环出口：产出最终答案并停止
 )
 
 // AgentLoop worker agent loop 画布实体，对应 agentloop_graphs 表（1:1，worker_id 主键）。

@@ -18,7 +18,6 @@ func NewBasicInfoHandler(config cfg.ConfigService) *BasicInfoHandler {
 func (h *BasicInfoHandler) Register(r *services.Router) {
 	r.Get("/api/ai/config", h.getInfo)
 	r.Put("/api/ai/config", h.putInfo)
-	r.Post("/api/ai/config", h.putInfo)
 }
 
 func (h *BasicInfoHandler) getInfo(c *services.Ctx) error {

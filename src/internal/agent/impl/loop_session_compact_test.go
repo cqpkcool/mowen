@@ -7,6 +7,7 @@ import (
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/buildmessage"
 	"github.com/mowen/mowen-go/src/internal/client/model"
+	"github.com/mowen/mowen-go/src/internal/compaction"
 	"github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
@@ -14,11 +15,11 @@ import (
 
 // 本文件守护「agent loop 长任务上下文压缩」（2026-09-09）：
 // loop 路径历史上只在会话启动时压缩一次，长任务上下文无上限增长（实测单请求 97k tokens 后上游报错）。
-// 以下用例覆盖：超预算触发、定期触发节奏、预算内不动、工具组原子性、推理链计入估算。
+// 以下用例覆盖：越线必压、压完仍越线就继续压、预算内不动、压完变大回滚、工具组原子性、推理链计入估算。
 
-// countingBuilder 包装真实 builder，统计 BuildContext 调用次数（用于验证定期压缩节奏）。
+// countingBuilder 包装真实压缩门面，统计 BuildContext 调用次数（用于验证定期压缩节奏）。
 type countingBuilder struct {
-	inner buildmessage.MessageBuilder
+	inner compaction.ContextBuilder
 	n     int
 }
 
@@ -27,14 +28,10 @@ func (c *countingBuilder) BuildContext(req buildmessage.Request) ([]model.ChatMe
 	return c.inner.BuildContext(req)
 }
 
-func (c *countingBuilder) BuildRequest(msgs []model.ChatMessage, req buildmessage.Request) (*model.ChatRequest, error) {
-	return c.inner.BuildRequest(msgs, req)
-}
-
 // newCompactSession 构造一个只用于压缩测试的最小 loopSessionState。
-func newCompactSession(cfgSvc config.ConfigService, b buildmessage.MessageBuilder, msgs []model.ChatMessage) *loopSessionState {
+func newCompactSession(cfgSvc config.ConfigService, c compaction.ContextBuilder, msgs []model.ChatMessage) *loopSessionState {
 	return &loopSessionState{
-		agent:     &DefaultAgent{builder: b, tools: stubRegistry{}},
+		agent:     &DefaultAgent{builder: buildmessage.Default(), compactSvc: compaction.New(), compactBuilder: c, tools: stubRegistry{}},
 		req:       &agentsvc.AgentRequest{Worker: &daosvc.Worker{SystemPrompt: "sys"}, Session: &daosvc.WorkerSession{ID: "s1"}, Model: config.DefaultModelConfig(), Mode: "assistant"},
 		out:       agentsvc.NOOP,
 		sessionID: "s1",
@@ -42,7 +39,7 @@ func newCompactSession(cfgSvc config.ConfigService, b buildmessage.MessageBuilde
 		content:   &strings.Builder{},
 		reasoning: &strings.Builder{},
 		ctxCfg:    cfgSvc,
-		cs:        newCompactState(cfgSvc),
+		cs:        compaction.NewState(cfgSvc),
 	}
 }
 
@@ -89,11 +86,10 @@ func TestMaybeCompactContext_OverBudget(t *testing.T) {
 	base := config.NewAiManagementConfig(t.TempDir())
 	ov := jsonx.NewObject()
 	ov.Put("contextTokenBudget", 400) // 极小预算，强制超预算
-	ov.Put("contextCompactEvery", 0)  // 关闭定期，单独验证「超预算」分支
 	cfgSvc := config.NewMergedConfig(base, ov)
 
 	msgs := bigDialogue(12, 400)
-	s := newCompactSession(cfgSvc, buildmessage.Default(), msgs)
+	s := newCompactSession(cfgSvc, compaction.New(), msgs)
 	before := len(s.messages)
 	beforeEst := buildmessage.EstimateMessagesTokens(s.messages)
 	if beforeEst <= 400 {
@@ -103,8 +99,8 @@ func TestMaybeCompactContext_OverBudget(t *testing.T) {
 	s.round = 1
 	s.maybeCompactContext()
 
-	if s.cs.compactCount != 1 {
-		t.Fatalf("超预算应触发 1 次压缩，实际 cs.compactCount=%d", s.cs.compactCount)
+	if s.cs.CompactCount != 1 {
+		t.Fatalf("超预算应触发 1 次压缩，实际 cs.compactCount=%d", s.cs.CompactCount)
 	}
 	if len(s.messages) >= before {
 		t.Fatalf("压缩后条数应下降：before=%d after=%d", before, len(s.messages))
@@ -120,67 +116,72 @@ func TestMaybeCompactContext_OverBudget(t *testing.T) {
 	}
 }
 
-// TestMaybeCompactContext_NotDueWithinBudget 预算内且未到压缩间隔时，不得改动任何消息。
+// TestMaybeCompactContext_NotDueWithinBudget 水位未越过「预算 × 触发比例」这条线时，不得改动任何消息。
 func TestMaybeCompactContext_NotDueWithinBudget(t *testing.T) {
 	base := config.NewAiManagementConfig(t.TempDir())
 	ov := jsonx.NewObject()
-	ov.Put("contextTokenBudget", 5_000_000) // 极大预算：永不超
-	ov.Put("contextCompactEvery", 5)
+	ov.Put("contextTokenBudget", 5_000_000) // 极大预算：阈值 4_250_000，永不越线
 	cfgSvc := config.NewMergedConfig(base, ov)
 
 	msgs := bigDialogue(6, 200)
-	s := newCompactSession(cfgSvc, buildmessage.Default(), msgs)
+	s := newCompactSession(cfgSvc, compaction.New(), msgs)
 	before := len(s.messages)
-	s.round = 1 // 1 - 0 < 5，未到期
+	s.round = 1
 	s.maybeCompactContext()
-	if s.cs.compactCount != 0 || len(s.messages) != before {
-		t.Fatalf("预算内且未到期不应压缩：cs.compactCount=%d, %d→%d", s.cs.compactCount, before, len(s.messages))
+	if s.cs.CompactCount != 0 || len(s.messages) != before {
+		t.Fatalf("未超阈值不应压缩：cs.compactCount=%d, %d→%d", s.cs.CompactCount, before, len(s.messages))
 	}
 }
 
-// TestMaybeCompactContext_PeriodicCadence 定期压缩节奏：每 N 轮才调用一次 BuildContext，不重复压。
-func TestMaybeCompactContext_PeriodicCadence(t *testing.T) {
+// TestMaybeCompactContext_KeepsActingWhileOverThreshold 越线就压，压完仍越线就下一轮再压。
+//
+// 这条是 2026-09-23 裁定的**正面**断言：截图那格「水位 131%（89178/68000）却未压缩（cooldown）」的病因，
+// 就是旧判据在阈值之前还排着冷却/定期/规模下限三道闸，越是需要动手的那一档越被挡下。
+// 阈值刻意设得极低（500），使 forcedShrink 每轮砍半后**仍然**超线 ⇒ 每一轮都必须真的再压一次。
+func TestMaybeCompactContext_KeepsActingWhileOverThreshold(t *testing.T) {
 	base := config.NewAiManagementConfig(t.TempDir())
 	ov := jsonx.NewObject()
-	ov.Put("contextTokenBudget", 5_000_000) // 预算内，只验证定期分支
-	ov.Put("contextCompactEvery", 3)
+	ov.Put("contextTokenBudget", 10000)
+	ov.Put("contextCompactTriggerPercent", 0.05) // 阈值 500
 	cfgSvc := config.NewMergedConfig(base, ov)
 
-	cb := &countingBuilder{inner: buildmessage.Default()}
-	// 对话需超过 minCompactableTokens(5000) 下限，否则周期性 tick 也会因「无需压缩」而跳过（对齐 grok-build）。
-	s := newCompactSession(cfgSvc, cb, bigDialogue(14, 200))
+	cb := &forcedShrinkBuilder{}
+	s := newCompactSession(cfgSvc, cb, bigDialogue(10, 200))
 
-	// round=1,2：未到期 → 不调用；round=3：到期 → 调用一次；
-	// round=4：距上次 1 轮 → 不调用；round=6：距上次 3 轮 → 再调用一次。
-	want := []struct {
-		round int
-		calls int
-	}{
-		{1, 0}, {2, 0}, {3, 1}, {4, 1}, {6, 2},
-	}
-	for _, w := range want {
-		s.round = w.round
+	for round := 1; round <= 3; round++ {
+		s.round = round
 		s.maybeCompactContext()
-		if cb.n != w.calls {
-			t.Fatalf("round=%d 时 BuildContext 调用次数应为 %d，实际 %d", w.round, w.calls, cb.n)
+		if cb.n != round {
+			t.Fatalf("round=%d 应压第 %d 次，实际 BuildContext 调了 %d 次（冷却/定期闸不得复活）", round, round, cb.n)
 		}
+	}
+	if s.cs.CompactCount != 3 {
+		t.Fatalf("三轮各压一次，compactCount 应为 3，实际 %d", s.cs.CompactCount)
 	}
 }
 
-// TestMaybeCompactContext_RespectsZeroBudget 预算为 0（配置缺失）时压缩护栏整体关闭，不误伤消息。
+// TestMaybeCompactContext_RespectsZeroBudget 预算取不到（显式 0，且窗口/字符预算都被清零）时，
+// 压缩能力整体关闭：不烧调用、不误伤消息。
+//
+// 三条都得清，否则 merged 会按「窗口×0.85」把预算推导回来（P0-1），那条分支就不是本用例钉的对象。
 func TestMaybeCompactContext_RespectsZeroBudget(t *testing.T) {
 	base := config.NewAiManagementConfig(t.TempDir())
 	ov := jsonx.NewObject()
 	ov.Put("contextTokenBudget", 0)
 	ov.Put("contextCharBudget", 0)
+	ov.Put("contextMaxTokens", 0)
 	cfgSvc := config.NewMergedConfig(base, ov)
 
-	s := newCompactSession(cfgSvc, buildmessage.Default(), bigDialogue(6, 400))
+	cb := &countingBuilder{inner: compaction.New()}
+	s := newCompactSession(cfgSvc, cb, bigDialogue(6, 400))
 	before := len(s.messages)
 	s.round = 99
 	s.maybeCompactContext()
-	if s.cs.compactCount != 0 || len(s.messages) != before {
-		t.Fatalf("预算为 0 时不应压缩：cs.compactCount=%d, %d→%d", s.cs.compactCount, before, len(s.messages))
+	if cb.n != 0 {
+		t.Fatalf("无预算时不应调用 BuildContext，实际 %d 次", cb.n)
+	}
+	if s.cs.CompactCount != 0 || len(s.messages) != before {
+		t.Fatalf("预算为 0 时不应压缩：cs.compactCount=%d, %d→%d", s.cs.CompactCount, before, len(s.messages))
 	}
 }
 
@@ -205,7 +206,6 @@ func TestMaybeCompactContext_ReasoningTriggersCompression(t *testing.T) {
 	base := config.NewAiManagementConfig(t.TempDir())
 	ov := jsonx.NewObject()
 	ov.Put("contextTokenBudget", 400)
-	ov.Put("contextCompactEvery", 0)
 	cfgSvc := config.NewMergedConfig(base, ov)
 
 	msgs := make([]model.ChatMessage, 0, 20)
@@ -216,14 +216,14 @@ func TestMaybeCompactContext_ReasoningTriggersCompression(t *testing.T) {
 			Reasoning: strings.Repeat("推", 500), // 每条仅推理链就 ~1500 字节 ≈ 375 tokens
 		})
 	}
-	s := newCompactSession(cfgSvc, buildmessage.Default(), msgs)
+	s := newCompactSession(cfgSvc, compaction.New(), msgs)
 	if est := buildmessage.EstimateMessagesTokens(msgs); est <= 400 {
 		t.Fatalf("测试数据构造失败：估算 %d 应超预算 400", est)
 	}
 	s.round = 1
 	s.maybeCompactContext()
-	if s.cs.compactCount != 1 {
-		t.Fatalf("仅由推理链撑大的上下文也应触发压缩，actual cs.compactCount=%d", s.cs.compactCount)
+	if s.cs.CompactCount != 1 {
+		t.Fatalf("仅由推理链撑大的上下文也应触发压缩，actual cs.compactCount=%d", s.cs.CompactCount)
 	}
 	if len(s.messages) >= len(msgs) {
 		t.Fatalf("压缩后条数应下降：%d→%d", len(msgs), len(s.messages))
@@ -231,10 +231,9 @@ func TestMaybeCompactContext_ReasoningTriggersCompression(t *testing.T) {
 }
 
 // forcedShrinkBuilder 测试专用 mock：无论预算如何，BuildContext 直接返回历史的前一半消息，
-// 制造「压缩有效且节省可观」的假象（saved ≈ est/2，必超过最小节省阈值）。
+// 每轮把条数与估算量都砍半（用于钉「压完仍超线时下一轮继续压」的节奏）。
 type forcedShrinkBuilder struct {
-	inner buildmessage.MessageBuilder
-	n     int
+	n int
 }
 
 func (b *forcedShrinkBuilder) BuildContext(req buildmessage.Request) ([]model.ChatMessage, *buildmessage.Report, error) {
@@ -247,15 +246,10 @@ func (b *forcedShrinkBuilder) BuildContext(req buildmessage.Request) ([]model.Ch
 	return out, &buildmessage.Report{Truncated: true, Dropped: len(req.History) - half}, nil
 }
 
-func (b *forcedShrinkBuilder) BuildRequest(msgs []model.ChatMessage, req buildmessage.Request) (*model.ChatRequest, error) {
-	return b.inner.BuildRequest(msgs, req)
-}
-
-// nearNoopBuilder 测试专用 mock：BuildContext 几乎不压缩（只删最后 1 条），制造「省不足阈值」的假象，
-// 用于验证最小节省阈值护栏触发放弃。
+// nearNoopBuilder 测试专用 mock：BuildContext 几乎不压缩（只删最后 1 条），制造「省得很少」的结果，
+// 用于验证收缩护栏退出后「省得少也提交、且不留冷却」。
 type nearNoopBuilder struct {
-	inner buildmessage.MessageBuilder
-	n     int
+	n int
 }
 
 func (b *nearNoopBuilder) BuildContext(req buildmessage.Request) ([]model.ChatMessage, *buildmessage.Report, error) {
@@ -267,10 +261,6 @@ func (b *nearNoopBuilder) BuildContext(req buildmessage.Request) ([]model.ChatMe
 	return out, &buildmessage.Report{Truncated: true, Dropped: 1}, nil
 }
 
-func (b *nearNoopBuilder) BuildRequest(msgs []model.ChatMessage, req buildmessage.Request) (*model.ChatRequest, error) {
-	return b.inner.BuildRequest(msgs, req)
-}
-
 // TestMaybeCompactContext_TriggerPercent 百分比阈值（reserve headroom）生效：
 // 当 est 落在 (预算×阈值, 预算] 区间（即尚未硬超预算）时，也应触发压缩；阈值由配置控制而非硬预算。
 func TestMaybeCompactContext_TriggerPercent(t *testing.T) {
@@ -280,57 +270,26 @@ func TestMaybeCompactContext_TriggerPercent(t *testing.T) {
 	// 高阈值（0.99）→ 等效硬预算：est 未超阈值，不触发。
 	ovHigh := jsonx.NewObject()
 	ovHigh.Put("contextTokenBudget", 10000)
-	ovHigh.Put("contextCompactEvery", 0)
 	ovHigh.Put("contextCompactTriggerPercent", 0.99)
-	sHigh := newCompactSession(config.NewMergedConfig(base, ovHigh), &forcedShrinkBuilder{inner: buildmessage.Default()}, append([]model.ChatMessage{}, msgs...))
+	sHigh := newCompactSession(config.NewMergedConfig(base, ovHigh), &forcedShrinkBuilder{}, append([]model.ChatMessage{}, msgs...))
 	sHigh.round = 1
 	sHigh.maybeCompactContext()
-	if sHigh.cs.compactCount != 0 {
-		t.Fatalf("高阈值(0.99)下 est 未超阈值不应压缩，cs.compactCount=%d", sHigh.cs.compactCount)
+	if sHigh.cs.CompactCount != 0 {
+		t.Fatalf("高阈值(0.99)下 est 未超阈值不应压缩，cs.compactCount=%d", sHigh.cs.CompactCount)
 	}
 
 	// 低阈值（0.4）→ est 远超阈值，触发压缩（即便硬预算 10000 远未触及）。
 	ovLow := jsonx.NewObject()
 	ovLow.Put("contextTokenBudget", 10000)
-	ovLow.Put("contextCompactEvery", 0)
 	ovLow.Put("contextCompactTriggerPercent", 0.4)
-	sLow := newCompactSession(config.NewMergedConfig(base, ovLow), &forcedShrinkBuilder{inner: buildmessage.Default()}, append([]model.ChatMessage{}, msgs...))
+	sLow := newCompactSession(config.NewMergedConfig(base, ovLow), &forcedShrinkBuilder{}, append([]model.ChatMessage{}, msgs...))
 	sLow.round = 1
 	sLow.maybeCompactContext()
-	if sLow.cs.compactCount != 1 {
-		t.Fatalf("低阈值(0.4)下 est 超阈值应触发压缩，cs.compactCount=%d", sLow.cs.compactCount)
+	if sLow.cs.CompactCount != 1 {
+		t.Fatalf("低阈值(0.4)下 est 超阈值应触发压缩，cs.compactCount=%d", sLow.cs.CompactCount)
 	}
 	if len(sLow.messages) >= len(msgs) {
 		t.Fatalf("触发后条数应下降：%d→%d", len(msgs), len(sLow.messages))
-	}
-}
-
-// TestMaybeCompactContext_MinSavedThreshold 最小节省阈值护栏：压缩后节省 token 不足阈值时放弃本次压缩，
-// 不改动内存消息、不增加 cs.compactCount（对应 grok-build min_compactable_tokens 思想，防抖动）。
-func TestMaybeCompactContext_MinSavedThreshold(t *testing.T) {
-	base := config.NewAiManagementConfig(t.TempDir())
-	ov := jsonx.NewObject()
-	ov.Put("contextTokenBudget", 10000)
-	ov.Put("contextCompactEvery", 0)             // 关闭定期，仅验证超阈值分支
-	ov.Put("contextCompactTriggerPercent", 0.4)  // 阈值 4000，est≈4700 触发
-	ov.Put("contextCompactMinSavedTokens", 2000) // 最小节省 2000
-	cfgSvc := config.NewMergedConfig(base, ov)
-
-	msgs := bigDialogue(10, 200)
-	s := newCompactSession(cfgSvc, &nearNoopBuilder{inner: buildmessage.Default()}, msgs)
-	before := len(s.messages)
-	s.round = 1
-	s.maybeCompactContext()
-
-	// 触发了 BuildContext（证明 over 判断生效），但省不足 → 放弃。
-	if s.agent.builder.(*nearNoopBuilder).n != 1 {
-		t.Fatalf("应调用一次 BuildContext 后判定省不足，实际 n=%d", s.agent.builder.(*nearNoopBuilder).n)
-	}
-	if s.cs.compactCount != 0 {
-		t.Fatalf("省不足阈值应放弃压缩，cs.compactCount=%d", s.cs.compactCount)
-	}
-	if len(s.messages) != before {
-		t.Fatalf("放弃压缩后消息不应被改动：%d→%d", before, len(s.messages))
 	}
 }
 
@@ -347,25 +306,38 @@ func (s *stubSumm) Summarize([]model.ChatMessage) string {
 
 // TestMaybeCompactContext_FullReplaceCompresses 端到端（FullReplace 默认）：摘要器可用时整段对话被折叠为单条
 // system 摘要消息，替换全部历史；条数收缩为 1。
+//
+// 阶梯（P2）上线后这一级不再是「超预算后唯一会动手的那一级」：第 3 级（丢中段，不调模型）在它前面。
+// 所以这里用 countingBuilder 包一层真引擎——该包装不实现 dropMid，第 3 级按能力探测跳过，
+// 本用例钉的就剩第 4 级自己的产出形状（[历史摘要] 在第 0 条、仍留有 user 消息）。
+// 「第 3 级已经更省时不该被第 4 级顶掉」由 compaction 包的阶梯用例钉，两条各管一层。
+//
+// 档位刻意钉成 observe：本用例的对象是**第 4 级自己的产出形状**，而默认档 clip 会在这之后
+// 把残料再裁一轮并把 last_stage 改成 enforce_clip（最后动这份数据的是谁）。clip 那一刀由
+// TestMaybeCompactContext_ClipTrimsResidueAfterRollback 钉，两条各管一层。
 func TestMaybeCompactContext_FullReplaceCompresses(t *testing.T) {
 	base := config.NewAiManagementConfig(t.TempDir())
 	ov := jsonx.NewObject()
 	ov.Put("contextTokenBudget", 400) // 极小预算，强制超预算
-	ov.Put("contextCompactEvery", 0)
+	ov.Put("contextEnforcement", compaction.EnforceObserve)
 	cfgSvc := config.NewMergedConfig(base, ov)
 
 	stub := &stubSumm{summary: "简短摘要内容"}
 	msgs := bigDialogue(12, 400)
-	s := newCompactSession(cfgSvc, buildmessage.Default(), msgs)
+	cb := &countingBuilder{inner: compaction.New()}
+	s := newCompactSession(cfgSvc, cb, msgs)
 	s.summarizer = stub // 注入非空摘要器 → 走 fullreplace 路径
 	s.round = 1
-	s.maybeCompactContext()
+	rep := s.maybeCompactContext()
 
-	if s.cs.compactCount != 1 {
-		t.Fatalf("fullreplace 应压缩 1 次，actual compactCount=%d", s.cs.compactCount)
+	if s.cs.CompactCount != 1 {
+		t.Fatalf("fullreplace 应压缩 1 次，actual compactCount=%d", s.cs.CompactCount)
 	}
-	if stub.calls < 1 {
-		t.Fatalf("fullreplace 应调用一次摘要器，actual calls=%d", stub.calls)
+	if stub.calls != 1 || cb.n != 1 {
+		t.Fatalf("只应走到第 4 级一次：摘要器 %d 次、BuildContext %d 次", stub.calls, cb.n)
+	}
+	if rep.Stage != compaction.StageSummarizeAll {
+		t.Fatalf("last_stage 应为 %q，实际 %q", compaction.StageSummarizeAll, rep.Stage)
 	}
 	if len(s.messages) < 1 {
 		t.Fatalf("fullreplace 后应至少剩 1 条摘要，actual %d 条", len(s.messages))
@@ -380,99 +352,145 @@ func TestMaybeCompactContext_FullReplaceCompresses(t *testing.T) {
 	}
 }
 
-// TestMaybeCompactContext_FullReplaceRatioGuard 比例护栏（对齐 grok-build max_reduction_ratio=0.8）：
-// 摘要器返回「近全文」的退化摘要（压缩后体量 > 80% 原体量）→ 视为「没压够」而放弃本次压缩，消息不变。
-func TestMaybeCompactContext_FullReplaceRatioGuard(t *testing.T) {
+// growBuilder 制造「条数收缩、体量反而变大」的退化压缩：摘要器吐回一份比原文更肥的内容。
+// 用于钉住唯一保留的底线——压缩不得让上下文变大。
+type growBuilder struct {
+	n int
+}
+
+func (b *growBuilder) BuildContext(req buildmessage.Request) ([]model.ChatMessage, *buildmessage.Report, error) {
+	b.n++
+	// 只留 1 条：先过掉「条数没减少」那道判断，再用超大内容把 est 顶到压缩前之上。
+	return []model.ChatMessage{model.UserMessage(strings.Repeat("肥", 40000))},
+		&buildmessage.Report{Truncated: true, Dropped: len(req.History) - 1}, nil
+}
+
+// TestMaybeCompactContext_RollbackWhenCompactionGrows 「压完不得变大」是压缩的定义性底线，与阈值无关：
+// 退化摘要虽然收缩了条数，但估算量反而上涨 ⇒ 回滚、不提交、不计入压缩次数。
+//
+// 护栏（0.8 收缩比例）退出判据后，这一条是防「每轮白烧一次摘要、水位反而上涨」的唯一屏障：
+// 一旦提交变大的结果，下一轮必然再次满足阈值，就成了真正的死循环。
+//
+// 档位钉成 observe：本用例钉的是「阶梯会不会把变大那份提交出去」。默认档 clip 会在回滚之后
+// 另起一刀（裁的是**回滚后剩下的原样那份**，与变大那份无关），那一路由
+// TestMaybeCompactContext_ClipTrimsResidueAfterRollback 钉。
+func TestMaybeCompactContext_RollbackWhenCompactionGrows(t *testing.T) {
 	base := config.NewAiManagementConfig(t.TempDir())
 	ov := jsonx.NewObject()
-	ov.Put("contextTokenBudget", 400)
-	ov.Put("contextCompactEvery", 0)
+	ov.Put("contextTokenBudget", 400) // 极小预算：判据必然成立，直连执行层
+	ov.Put("contextEnforcement", compaction.EnforceObserve)
 	cfgSvc := config.NewMergedConfig(base, ov)
 
-	// 退化摘要：返回近全文的超大摘要，压缩后体量 > 80% 原体量 → 比例护栏应拒绝。
-	stub := &stubSumm{summary: strings.Repeat("x", 40000)}
-	msgs := bigDialogue(12, 400)
-	s := newCompactSession(cfgSvc, buildmessage.Default(), msgs)
-	s.summarizer = stub
+	gb := &growBuilder{}
+	msgs := bigDialogue(6, 200)
+	s := newCompactSession(cfgSvc, gb, msgs)
 	before := len(s.messages)
+	beforeEst := buildmessage.EstimateMessagesTokens(s.messages)
 	s.round = 1
-	s.maybeCompactContext()
 
-	if s.cs.compactCount != 0 {
-		t.Fatalf("退化摘要应被比例护栏拒绝，compactCount=%d", s.cs.compactCount)
+	rep := s.maybeCompactContext()
+	if rep.Acted || rep.Blocked != compaction.BlockedWouldGrow {
+		t.Fatalf("变大的压缩应回滚并报 would_grow，实际 acted=%v blocked=%s", rep.Acted, rep.Blocked)
+	}
+	if gb.n != 1 {
+		t.Fatalf("判据成立就该尝试一次压缩（回滚发生在提交之前），实际 BuildContext %d 次", gb.n)
+	}
+	if rep.EstAfter != beforeEst {
+		t.Fatalf("回滚那份就是原样发出的那份，est_after 必须等于 est_before：%d vs %d", rep.EstAfter, beforeEst)
+	}
+	if rep.WouldBeAfter <= beforeEst {
+		t.Fatalf("报告应如实给出变大后那份的大小：before=%d wouldBe=%d", beforeEst, rep.WouldBeAfter)
+	}
+	if s.cs.CompactCount != 0 {
+		t.Fatalf("回滚不应计入压缩次数，compactCount=%d", s.cs.CompactCount)
 	}
 	if len(s.messages) != before {
-		t.Fatalf("比例护栏拒绝后消息不应改动：%d→%d", before, len(s.messages))
+		t.Fatalf("回滚后消息不应改动：%d→%d", before, len(s.messages))
 	}
 }
 
-// TestMaybeCompactContext_CooldownAfterFutile 冷却：一次无意义压缩（省不足）后进入冷却期，
-// 冷却期内即便仍超阈值也不重复空转 BuildContext，直到定期节奏再次重试点。
-func TestMaybeCompactContext_CooldownAfterFutile(t *testing.T) {
+// TestMaybeCompactContext_ClipTrimsResidueAfterRollback 默认档（clip）在会话这条腿上的形状：
+// 阶梯那一级「压完变大」的结果照旧不提交（上面的回滚底线一动不动），但回滚之后剩下的那份原样
+// 历史仍在阈值之上 ⇒ 保底按完整组硬裁。这一条钉的是**档位真的接到了这条腿**——阶梯与保底的
+// 各自语义都在 compaction 包里钉，而「配置默认值有没有走到 maybeCompactContext」只能在这里钉
+// （历史上「面板上填了等于没填」的那类缺陷就长这样）。
+func TestMaybeCompactContext_ClipTrimsResidueAfterRollback(t *testing.T) {
+	base := config.NewAiManagementConfig(t.TempDir())
+	ov := jsonx.NewObject()
+	ov.Put("contextTokenBudget", 400) // 极小预算：判据必然成立
+	cfgSvc := config.NewMergedConfig(base, ov)
+
+	gb := &growBuilder{}
+	msgs := bigDialogue(12, 400)
+	s := newCompactSession(cfgSvc, gb, msgs)
+	before := len(s.messages)
+	beforeEst := buildmessage.EstimateMessagesTokens(s.messages)
+	s.round = 1
+
+	rep := s.maybeCompactContext()
+	if !rep.Acted || rep.Stage != compaction.StageEnforceClip || rep.Blocked != "" {
+		t.Fatalf("阶梯回滚后应由保底接管并清空 blocked：acted=%v stage=%q blocked=%q", rep.Acted, rep.Stage, rep.Blocked)
+	}
+	if gb.n != 1 {
+		t.Fatalf("第 4 级仍只该试一次（保底不调模型）：BuildContext %d 次", gb.n)
+	}
+	// 「变大那份没提交」这条底线不因保底而松动：growBuilder 吐的是单条 4 万字 user，一条都不该出现。
+	for _, m := range s.messages {
+		if len([]rune(m.Content)) > 400 {
+			t.Fatalf("把摘要回滚掉的那份肥结果被提交了出去：role=%s 字数=%d", m.Role, len([]rune(m.Content)))
+		}
+	}
+	if rep.WouldBeAfter <= beforeEst {
+		t.Fatalf("变大那份的大小仍要如实留痕（回滚与保底是两件事）：before=%d wouldBe=%d", beforeEst, rep.WouldBeAfter)
+	}
+	if rep.EstAfter >= rep.EstBefore || len(s.messages) >= before {
+		t.Fatalf("保底应真裁掉整组：%d→%d 条、读数 %d→%d", before, len(s.messages), rep.EstBefore, rep.EstAfter)
+	}
+	if s.cs.CompactCount != 1 {
+		t.Fatalf("裁动了就算一次压缩（下一轮的冷却/计数按它走）：compactCount=%d", s.cs.CompactCount)
+	}
+	if s.messages[0].Role != model.RoleUser {
+		t.Fatal("打头 user 被裁了：模型端会报 No user query found in messages")
+	}
+	if last := s.messages[len(s.messages)-1]; last.Role != model.RoleTool {
+		t.Fatalf("尾部保护窗内最新那条工具结果必须还在，got role=%s", last.Role)
+	}
+	assertNoOrphanToolResults(t, s.messages)
+}
+
+// TestMaybeCompactContext_FutileSavesStillCommitAndDoNotCoolDown 收缩护栏与冷却一起退出后：
+// 「只省一点点」的压缩也必须提交，且下一轮仍超线时必须再压一次。
+//
+// 这条直接钉住截图那格的病因（131% 水位 / 未压缩 / cooldown）：旧实现把省不足记成一次「无意义」，
+// 冷却 compactEvery 轮，于是最该继续瘦身的时候恰恰一动不动。
+//
+// 档位钉成 observe：本用例的对象是**阶梯的逐轮节奏**（省得少也提交、且没有冷却）。默认档 clip
+// 会在第 1 轮就把水位一次带回阈值之下，于是第 2 轮判据不再成立、BuildContext 只调一次——
+// 那是保底按设计生效，不是冷却复活。
+func TestMaybeCompactContext_FutileSavesStillCommitAndDoNotCoolDown(t *testing.T) {
 	base := config.NewAiManagementConfig(t.TempDir())
 	ov := jsonx.NewObject()
 	ov.Put("contextTokenBudget", 10000)
-	ov.Put("contextCompactEvery", 3)            // 每 3 轮定期
-	ov.Put("contextCompactTriggerPercent", 0.4) // 阈值 4000，est≈4700 始终 over
-	ov.Put("contextCompactMinSavedTokens", 2000)
+	ov.Put("contextCompactTriggerPercent", 0.4) // 阈值 4000，est≈4700，每轮只删 1 条 ⇒ 始终超线
+	ov.Put("contextEnforcement", compaction.EnforceObserve)
 	cfgSvc := config.NewMergedConfig(base, ov)
 
-	cb := &nearNoopBuilder{inner: buildmessage.Default()}
-	s := newCompactSession(cfgSvc, cb, bigDialogue(10, 200))
+	cb := &nearNoopBuilder{}
+	msgs := bigDialogue(10, 200)
+	s := newCompactSession(cfgSvc, cb, msgs)
+	before := len(s.messages)
 
-	// round=1 触发一次（省不足→放弃，记冷却）；2,3 冷却期早退；4 冷却解除，再次重试点（再放弃）。
-	want := []struct {
-		round int
-		calls int
-	}{
-		{1, 1}, {2, 1}, {3, 1}, {4, 2},
-	}
-	for _, w := range want {
-		s.round = w.round
+	for round := 1; round <= 3; round++ {
+		s.round = round
 		s.maybeCompactContext()
-		if cb.n != w.calls {
-			t.Fatalf("round=%d 时 BuildContext 调用次数应为 %d，实际 %d", w.round, w.calls, cb.n)
+		if cb.n != round {
+			t.Fatalf("round=%d 仍超阈值就该再压一次，实际 BuildContext %d 次（冷却不得复活）", round, cb.n)
 		}
 	}
-	if s.cs.compactCount != 0 {
-		t.Fatalf("全程省不足，cs.compactCount 应为 0，实际 %d", s.cs.compactCount)
+	if s.cs.CompactCount != 3 {
+		t.Fatalf("省得少也要提交，compactCount 应为 3，实际 %d", s.cs.CompactCount)
 	}
-}
-
-// TestMaybeCompactContext_PeriodicRequiresNewTokens P1-2：周期性压缩必须与「是否真的需要」解耦。
-//
-// 旧行为是「每 compactEvery 轮无条件压一次」。上下文毫无增长时仍压，既白烧一次摘要调用，
-// 又凭空制造一次失忆机会（每次压缩都是「压缩→失忆→重建交付物」死循环的潜在扳机）。
-// 新增门槛：距上次压缩以来新增 token 不足 compactMinNewTokens 则跳过。
-func TestMaybeCompactContext_PeriodicRequiresNewTokens(t *testing.T) {
-	base := config.NewAiManagementConfig(t.TempDir())
-	ov := jsonx.NewObject()
-	ov.Put("contextTokenBudget", 3000) // 小预算 → 必然超预算，压缩会真正生效
-	ov.Put("contextCompactEvery", 2)
-	ov.Put("contextCompactMinNewTokens", 4000)
-	cfgSvc := config.NewMergedConfig(base, ov)
-
-	cb := &countingBuilder{inner: buildmessage.Default()}
-	s := newCompactSession(cfgSvc, cb, bigDialogue(20, 200))
-
-	// 第 1 次：超预算 → 压缩成功，并记录「压缩后规模」作为下次判断净新增的基线。
-	s.round = 2
-	s.maybeCompactContext()
-	if s.cs.compactCount != 1 {
-		t.Fatalf("超预算应压缩 1 次，got %d", s.cs.compactCount)
-	}
-	if s.cs.lastCompactTokens <= 0 {
-		t.Fatalf("压缩成功后应记录基线 lastCompactTokens，got %d", s.cs.lastCompactTokens)
-	}
-
-	// 第 2 次：轮数已到，但上下文没有任何新增 → 应跳过（不再周期性空压）。
-	callsBefore := cb.n
-	s.round = 4
-	s.maybeCompactContext()
-	if cb.n != callsBefore {
-		t.Fatalf("上下文未增长时周期性压缩应跳过（P1-2），但仍调用了 BuildContext（%d→%d）", callsBefore, cb.n)
-	}
-	if s.cs.compactCount != 1 {
-		t.Fatalf("跳过后压缩计数不应增加，got %d", s.cs.compactCount)
+	if len(s.messages) != before-3 {
+		t.Fatalf("每轮各删 1 条：%d→%d", before, len(s.messages))
 	}
 }

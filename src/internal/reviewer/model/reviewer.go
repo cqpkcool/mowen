@@ -100,7 +100,7 @@ type ReviewerRun struct {
 	Status     string `json:"status"` // pending / running / done / failed
 	StartedAt  int64  `json:"startedAt"`
 	EndedAt    int64  `json:"endedAt"`
-	// 逐轮明细（v-latest 落库，对应「比任务的逐轮模型调用明细更详细」）：
+	// 节点执行明细（v-latest 落库，对应「比任务的逐轮模型调用明细更详细」）：
 	// ModelConfigJSON 本跑次实际解析出的模型配置；ToolSpecsJSON 实际下发给模型的工具规格；
 	// TokenUsageJSON 本跑次累计 token 用量。三者均为 JSON 字符串，空时分别为 '{}' / '[]' / '{}'。
 	ModelConfigJSON string `json:"modelConfig"`

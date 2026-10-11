@@ -23,7 +23,7 @@ const traceRoleExclusion = " AND role NOT IN ('trace_node','trace_output','trace
 // traceTraceRoleFilter 只取「执行轨迹行」的 SQL 片段（与 traceRoleExclusion 互补）。
 const traceTraceRoleFilter = " AND role IN ('trace_node','trace_output','trace_edge')"
 
-// ConversationDao 持久化层实现：会话子表（messages / chat_events / todos / round_traces / context_archives /
+// ConversationDao 持久化层实现：会话子表（messages / chat_events / round_traces / context_archives /
 // compression 快照）。
 //
 // 所有写入都做「父行存在性」前置校验：会话可能在对话进行中被删除，

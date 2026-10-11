@@ -14,6 +14,15 @@ import (
 //
 // 这四条共同打断根因链 R1：旧 clip() 保头丢尾 → 模型看不到失败原因 → 反复重跑同一条命令。
 
+// firstRunesLocal 只用于失败文案：掐前 n 个 rune，避免整段日志灌进测试输出。
+func firstRunesLocal(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
 // buildLogLines 构造 n 行的日志（每行形如 "line-<i>"，末行为关键错误行）。
 func buildLogLines(n int) string {
 	var sb strings.Builder

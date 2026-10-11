@@ -27,11 +27,9 @@ func NewConfigHandler(modelConfigs daosvc.IModelConfigDao, workersDao daosvc.IWo
 func (h *ConfigHandler) Register(r *services.Router) {
 	r.Get("/api/ai/config/model", h.getModel)
 	r.Put("/api/ai/config/model", h.putModel)
-	r.Post("/api/ai/config/model", h.putModel)
-	r.Get("/api/ai/config/providers", h.providers)
 	r.Get("/api/ai/config/kinds", h.kinds)
-	r.Get("/api/ai/config/probe", h.probe)
 	r.Post("/api/ai/config/probe", h.probe)
+	r.Post("/api/ai/config/devenv-detect", h.detectDevEnv)
 	r.Get("/api/ai/config/models", h.listModels)
 	r.Post("/api/ai/config/models", h.createModel)
 	r.Put("/api/ai/config/models/:id", h.updateModel)
@@ -64,11 +62,6 @@ func (h *ConfigHandler) putModel(c *services.Ctx) error {
 		rethrow(serr, "保存默认模型失败")
 	}
 	c.Ok(row.ToModelConfig().ToSafeJSON())
-	return nil
-}
-
-func (h *ConfigHandler) providers(c *services.Ctx) error {
-	c.Ok(jsonx.StrArray(sortedKinds()))
 	return nil
 }
 
@@ -174,6 +167,26 @@ func (h *ConfigHandler) probe(c *services.Ctx) error {
 		data.Put("models", models)
 	}
 	data.Put("latencyMs", time.Now().UnixMilli()-t0)
+	c.Ok(data)
+	return nil
+}
+
+// detectDevEnv 探测本机开发环境（操作系统 + 工具链路径 + 成品「开发环境说明」文本）。
+// 纯读操作：只 LookPath / 读环境变量 / 读系统版本，不写任何配置 ——
+// 落库由前端拿结果填进「开发环境」各输入框后走既有的 PUT /api/ai/config（用户点「保存」）。
+func (h *ConfigHandler) detectDevEnv(c *services.Ctx) error {
+	d := cfg.DetectDevEnv()
+	data := jsonx.NewObject()
+	data.Put("os", d.OS)
+	data.Put("arch", d.Arch)
+	data.Put("osVersion", d.OSVersion)
+	data.Put("pythonPath", d.PythonPath)
+	data.Put("goPath", d.GoPath)
+	data.Put("javaPath", d.JavaPath)
+	data.Put("mavenPath", d.MavenPath)
+	data.Put("nodePath", d.NodePath)
+	data.Put("envDesc", d.EnvDesc)
+	data.Put("detectedAt", d.DetectedAt)
 	c.Ok(data)
 	return nil
 }

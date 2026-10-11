@@ -4,6 +4,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/common"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
+	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
 
@@ -14,13 +15,16 @@ type RolePresetHandler struct {
 	// owner 用于发布角色预设变更事件（SSE 驱动前端角色预设下拉框 / 维护面板即时刷新），
 	// 与 ReviewHandler 同构；为 nil（单测隔离）时静默跳过发布。
 	owner *WorkerHandler
+	// tools 全局工具注册表：「AI 新建预设」既要把它当可选工具清单喂给模型，
+	// 又要拿它把模型现编的工具名筛掉。为 nil（扩展未装配）时该路由给出可见错误而不是空转。
+	tools tsvc.ToolRegistry
 }
 
 // PRESET_PREFIXES 路由前缀。
 var PRESET_PREFIXES = []string{"/api/ai/role-presets"}
 
-func NewRolePresetHandler(presets daosvc.IRolePresetDao, owner *WorkerHandler) *RolePresetHandler {
-	return &RolePresetHandler{presets: presets, owner: owner}
+func NewRolePresetHandler(presets daosvc.IRolePresetDao, owner *WorkerHandler, tools tsvc.ToolRegistry) *RolePresetHandler {
+	return &RolePresetHandler{presets: presets, owner: owner, tools: tools}
 }
 
 // emit 发布角色预设变更事件（SSE 驱动前端刷新），owner 未注入时静默跳过。
@@ -34,9 +38,9 @@ func (h *RolePresetHandler) Register(r *services.Router) {
 	for _, p := range PRESET_PREFIXES {
 		r.Get(p, h.list)
 		r.Post(p, h.create)
+		// 只给一个角色名，其余字段（定位/提示词/模式/默认工具）由一次 function calling 生成。
+		r.Post(p+"/auto-generate", h.autoGenerate)
 		r.Put(p+"/:id", h.update)
-		r.Post(p+"/:id/update", h.update)
-		r.Post(p+"/:id/delete", h.remove)
 		r.Delete(p+"/:id", h.remove)
 	}
 }
@@ -61,6 +65,10 @@ func (h *RolePresetHandler) create(c *services.Ctx) error {
 	rp.Role = b.StrOr("role", "")
 	rp.SystemPrompt = b.StrOr("systemPrompt", b.StrOr("system_prompt", ""))
 	rp.Mode = firstNonBlank(b.StrOr("mode", ""), "assistant")
+	// defaultTools：缺键 = 不限制（nil）；显式空数组 = 限制但零工具。两者语义不同，不能合并处理。
+	if b.Has("defaultTools") {
+		rp.DefaultTools = b.StrList("defaultTools")
+	}
 	if b.Has("sortOrder") {
 		rp.SortOrder = b.Int("sortOrder")
 	}
@@ -90,6 +98,9 @@ func (h *RolePresetHandler) update(c *services.Ctx) error {
 	}
 	if has(b, "mode") {
 		rp.Mode = b.StrOr("mode", rp.Mode)
+	}
+	if b.Has("defaultTools") {
+		rp.DefaultTools = b.StrList("defaultTools")
 	}
 	if b.Has("sortOrder") {
 		rp.SortOrder = b.Int("sortOrder")

@@ -49,6 +49,9 @@ func firstNonBlank(strs ...string) string {
 }
 
 // nz 空指针字符串回退 ""。
+//
+// 零引用但保留：同名的另 4 份恒等包装（agent/guard、agent/impl、client/impl、tool/impl）
+// 已连同调用点一起解包装，这一份是真做 nil 兜底，见 docs/project-function-map.md。
 func nz(s *string) string {
 	if s == nil {
 		return ""

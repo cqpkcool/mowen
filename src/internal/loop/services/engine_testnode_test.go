@@ -185,12 +185,13 @@ func TestEngineTestNodeReachesEnd(t *testing.T) {
 	if !res.Reached {
 		t.Fatalf("应走到 end 节点，reached=%v err=%s", res.Reached, res.Error)
 	}
-	// 默认画布路径：start→model→branch→tools→压缩→model→branch→end，共 8 节点。
-	// 逐元素断言而不是只数长度：压缩节点曾被试跑探针（tracingSession）挡住——探针没转发 CompactContext
-	// 时它会报错，而 TestNode 遇错即中断，于是它下游的所有节点都再也试跑不到，路径只会在末尾少一截。
+	// 默认画布路径：start→model→branch→tools→model→branch→end，共 7 节点。
+	// 逐元素断言而不是只数长度：压缩入口并入 model 节点后（2026-09-24），回喂那一圈少了一站，
+	// 而「探针有没有把 SetNodeCompaction 转发给真会话」是静默失效的（桩探测不到就跳过）——
+	// 只有整条类型序列能同时守住拓扑与「试跑到底跑到哪儿」。
 	wantTypes := []string{
 		loopdao.LoopNodeStart, loopdao.LoopNodeModel, loopdao.LoopNodeBranch, loopdao.LoopNodeTools,
-		loopdao.LoopNodeCompact, loopdao.LoopNodeModel, loopdao.LoopNodeBranch, loopdao.LoopNodeEnd,
+		loopdao.LoopNodeModel, loopdao.LoopNodeBranch, loopdao.LoopNodeEnd,
 	}
 	if len(res.Path) != len(wantTypes) {
 		t.Fatalf("期望 %d 个节点路径，实际=%d", len(wantTypes), len(res.Path))

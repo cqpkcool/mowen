@@ -19,10 +19,8 @@ func NewDebugHandler(debug spi.DebugExtension) *DebugHandler {
 
 func (h *DebugHandler) Register(r *services.Router) {
 	r.Get("/api/debug/probes", h.probes)
-	r.Get("/api/debug/status", h.status)
 	r.Post("/api/debug/reload", h.reload)
 	r.Get("/api/debug/:name", h.dispatch)
-	r.Post("/api/debug/:name", h.dispatch)
 }
 
 func (h *DebugHandler) probes(c *services.Ctx) error {
@@ -35,11 +33,6 @@ func (h *DebugHandler) probes(c *services.Ctx) error {
 	}
 	o.Put("probes", arr)
 	c.Ok(o)
-	return nil
-}
-
-func (h *DebugHandler) status(c *services.Ctx) error {
-	c.Ok(h.debug.Status())
 	return nil
 }
 

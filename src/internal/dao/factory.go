@@ -4,7 +4,6 @@ package dao
 import (
 	"database/sql"
 
-	"github.com/mowen/mowen-go/src/internal/compression"
 	"github.com/mowen/mowen-go/src/internal/dao/impl"
 	"github.com/mowen/mowen-go/src/internal/dao/services"
 )
@@ -42,38 +41,9 @@ func NewFactory(dbPath string) (*Factory, error) {
 	// 幂等播种内置数据
 	f.RolePresets.EnsureBuiltIns()
 	f.ModelConfigs.EnsureBuiltIns()
-	// 压缩快照持久化接线：Record 落 compression_snapshots 表，Get 优先读库（跨重启耐久）。
-	compression.SetPersister(
-		func(sessionID string, s *compression.Snapshot) {
-			f.Conversations.UpsertCompression(&services.ContextCompression{
-				SessionID:         sessionID,
-				Compressed:        s.Compressed,
-				Count:             s.Count,
-				LastDropped:       s.LastDropped,
-				LastShrunk:        s.LastShrunk,
-				LastCompacted:     s.LastCompacted,
-				LastEstimatedChars: s.LastEstimatedChars,
-				LastBudgetChars:   s.LastBudgetChars,
-				LastAt:            s.LastAt,
-			})
-		},
-		func(sessionID string) *compression.Snapshot {
-			c := f.Conversations.GetCompression(sessionID)
-			if c == nil {
-				return nil
-			}
-			return &compression.Snapshot{
-				Compressed:         c.Compressed,
-				Count:              c.Count,
-				LastDropped:        c.LastDropped,
-				LastShrunk:         c.LastShrunk,
-				LastCompacted:      c.LastCompacted,
-				LastEstimatedChars: c.LastEstimatedChars,
-				LastBudgetChars:    c.LastBudgetChars,
-				LastAt:             c.LastAt,
-			}
-		},
-	)
+	// 这里过去有一段 compression.SetPersister(...)：把那份进程内快照 map 的读写适配器接到
+	// compression_snapshots 表上。快照包退场后这张表的唯一读者/写者都没了，
+	// 会话级用量改走 messages_compactions（见 ConversationDao.GetContextUsage）。
 	return f, nil
 }
 

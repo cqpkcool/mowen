@@ -33,6 +33,8 @@ func NewCreateRolePresetTool(presets daosvc.IRolePresetDao) *createRolePresetToo
 				"· role：一句话角色定位（如「后端性能调优 / 技术顾问」），帮助识别，可选；\n"+
 				"· systemPrompt：该角色的系统提示词（可选但强烈建议）：用中文描述它的目标、专业知识、工作方式、语气与约束，越具体越称职；\n"+
 				"· mode：可选，默认对话模式（assistant / plan / ask），不填取 assistant。\n"+
+				"· defaultTools：可选，该角色的默认工具白名单（工具名字符串数组）。用户说「这个角色只用得上 X / 不要给它 Y」时填写；"+
+				"不填表示不限制，套用该预设的 worker 保持它原有的工具勾选。\n"+
 				"【结果】创建成功后返回新角色预设的 id 与名称，并提示它已出现在「角色预设」下拉框中。",
 			false, "worker",
 			services.Schema(services.Obj(
@@ -40,6 +42,8 @@ func NewCreateRolePresetTool(presets daosvc.IRolePresetDao) *createRolePresetToo
 				"role", services.Str("一句话角色定位 / 描述（可选）：如「后端性能调优 / 技术顾问」，便于用户在下拉框中识别。"),
 				"systemPrompt", services.Str("该角色的系统提示词（可选但强烈建议）：用中文描述其目标、专业知识、工作方式、语气与约束，越具体越称职。"),
 				"mode", services.Str("默认对话模式（可选）：assistant / plan / ask，不填则 assistant。"),
+				"defaultTools", services.Arr("该角色的默认工具名白名单（可选）：每项是一个已注册工具名，如 read_file / write_file / run_terminal_cmd。",
+					services.Str("工具名")),
 			), "name")),
 		presets: presets,
 	}
@@ -72,6 +76,11 @@ func (t *createRolePresetTool) Execute(args jsonx.Object, ctx *services.ToolCont
 		SystemPrompt: common.Nz(args.Str("systemPrompt")),
 		Mode:         common.FirstNonBlank(strings.TrimSpace(args.Str("mode")), "assistant"),
 		BuiltIn:      false,
+	}
+	// 缺键 = 不限制（nil）；显式空数组 = 限制但零工具。不要对缺键调用 StrList，
+	// 那会把「不限制」写成 "[]"，套预设的人莫名得到一个没有任何工具的角色。
+	if args.Has("defaultTools") {
+		rp.DefaultTools = args.StrList("defaultTools")
 	}
 	// 排到末尾：sort_order 取现有最大值 + 1，保证新建项出现在下拉框底部。
 	if list, err := t.presets.List(); err == nil {

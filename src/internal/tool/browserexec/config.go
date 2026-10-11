@@ -58,8 +58,6 @@ func NewBrowserExecConfig() *BrowserExecConfig {
 	}
 }
 
-// Backend 后端模式。
-func (c *BrowserExecConfig) Backend() string { return c.backend }
 
 // CdpURL 显式 CDP 地址（可空）。
 func (c *BrowserExecConfig) CdpURL() string { return c.cdpURL }
@@ -67,11 +65,7 @@ func (c *BrowserExecConfig) CdpURL() string { return c.cdpURL }
 // DefaultTimeoutS 默认超时秒数。
 func (c *BrowserExecConfig) DefaultTimeoutS() int { return c.defaultTimeout }
 
-// MaxTimeoutS 最大超时秒数。
-func (c *BrowserExecConfig) MaxTimeoutS() int { return maxTimeoutS }
 
-// MinTimeoutS 最小超时秒数。
-func (c *BrowserExecConfig) MinTimeoutS() int { return minTimeoutS }
 
 // PlaywrightDir 本地 Chromium 目录绝对路径。
 func (c *BrowserExecConfig) PlaywrightDir() string { return c.playwrightDir }

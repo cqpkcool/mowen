@@ -65,9 +65,21 @@ func newRecallFixture(t *testing.T, rows ...*daosvc.ContextArchiveRow) *recallFi
 		}
 		f.Conversations.AppendArchive(r)
 	}
-	// 副仓的 seq 由 DAO 分配（入参 seq 会被忽略），按插入顺序应为 1..n。
-	if got := f.Conversations.MaxArchiveSeq(sid); got != len(rows) {
-		t.Fatalf("夹具落库不完整：MaxArchiveSeq=%d，期望 %d", got, len(rows))
+	// 副仓的 seq 由 DAO 在取号临界区里分配（夹具这些行没带 seq），按插入顺序应为 1..n。
+	// 三个读数一起核：minSeq 必须是 1、maxSeq 必须等于行数——这正是「seq 稠密且同号唯一」，
+	// 写入侧的条数上限靠这一个性质把「允许存活的跨度」当成「存活的条数」。
+	// 空档那一例三条读数都应是 0（ArchiveStat 用 COALESCE 兜空表），不是 1/0/0 那种半吊子。
+	wantMin := 1
+	if len(rows) == 0 {
+		wantMin = 0
+	}
+	minSeq, maxSeq, cnt, err := f.Conversations.ArchiveStat(sid)
+	if err != nil {
+		t.Fatalf("夹具自证用的状态读数取不到（sid=%s）：%v", sid, err)
+	}
+	if cnt != len(rows) || maxSeq != len(rows) || minSeq != wantMin {
+		t.Fatalf("夹具落库不完整或 seq 不稠密：行数=%d 最大 seq=%d 最小 seq=%d，期望最小 %d、号段 1..%d",
+			cnt, maxSeq, minSeq, wantMin, len(rows))
 	}
 	return &recallFixture{ctx: tsvc.New(dir, w.ID, sid, f.Conversations, nil, nil), sid: sid}
 }

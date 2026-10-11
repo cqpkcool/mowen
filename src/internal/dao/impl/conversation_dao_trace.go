@@ -28,20 +28,20 @@ func (d *ConversationDao) AppendRoundTrace(t *services.RoundTrace) {
 		_, e := db.Exec(
 			"INSERT INTO round_traces(id,session_id,trace_id,task_id,round,seq,submitted_messages,submitted_config,submitted_tools,"+
 				"returned_content,returned_reasoning,returned_tool_calls,returned_finish_reason,returned_tokens,"+
-				"loop_detected,loop_streak,loop_prev_content,loop_cur_content,tools_executed,duration_ms,created_at) "+
-				"VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+				"loop_detected,loop_streak,loop_prev_content,loop_cur_content,tools_executed,duration_ms,compaction_json,created_at) "+
+				"VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 			t.ID, t.SessionID, orEmpty(t.TraceID), orEmpty(t.TaskID), t.Round, t.Seq, orEmpty(t.SubmittedMessages),
 			orEmpty(t.SubmittedConfig), orEmpty2(t.SubmittedTools, "[]"), orEmpty(t.ReturnedContent), orEmpty(t.ReturnedReasoning),
 			orEmpty2(t.ReturnedToolCalls, "[]"), orEmpty(t.ReturnedFinishReason), orEmpty(t.ReturnedTokens),
 			boolToInt(t.LoopDetected), t.LoopStreak, orEmpty(t.LoopPrevContent), orEmpty(t.LoopCurContent),
-			orEmpty2(t.ToolsExecuted, "[]"), t.DurationMs, t.CreatedAt)
+			orEmpty2(t.ToolsExecuted, "[]"), t.DurationMs, orEmpty(t.CompactionJSON), t.CreatedAt)
 		return e
 	})
 }
 
 const roundTraceCols = "id,session_id,trace_id,task_id,round,seq,submitted_messages,submitted_config,submitted_tools,returned_content," +
 	"returned_reasoning,returned_tool_calls,returned_finish_reason,returned_tokens,loop_detected,loop_streak," +
-	"loop_prev_content,loop_cur_content,tools_executed,duration_ms,created_at"
+	"loop_prev_content,loop_cur_content,tools_executed,duration_ms,compaction_json,created_at"
 
 // ListRoundTraces 按会话（可选 traceId / taskId）正序回看逐轮追踪（默认 200，上限 500）。
 // 三个过滤条件可自由组合：traceID 限定单次 Run，taskID 限定单条任务（一次任务对应一次 Run）。

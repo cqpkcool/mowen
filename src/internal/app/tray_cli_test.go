@@ -111,10 +111,8 @@ type fixture struct {
 	env     trayEnv
 	auto    *fakeAuto
 	book    *spawnBook
-	hideN   int
 	clipped []string
 	fgPids  []int
-	hideR   error
 	deps    tray.Deps
 	config  cfg.ConfigService
 	got     chan tray.Deps
@@ -125,6 +123,13 @@ type fixture struct {
 	// revealFG 是回执的第二格（有没有真的抢到前台）。默认假 —— 那是真机上最常见的一档，
 	// 而托盘这一行**不读**它：读到也不该因此去叫浏览器（见下面那一格的用例）。
 	revealFG bool
+	// onScreen / hideWin 是图标上那一次左键要用的两格：现量「窗在不在屏幕上」与「把它收掉」。
+	// 默认答「不在」，与 reveal 同一个道理：老用例不必为这一族新接线改自己，
+	// 而假答案的默认方向（不在）让任何漏接线的用例走回退路而不是凭空收窗。
+	onScreen  func() bool
+	onScreenN int
+	hideWin   func() bool
+	winHideN  int
 }
 
 // newFixture 交出一套「什么都不真动」的托盘环境。
@@ -134,13 +139,14 @@ func newFixture(t *testing.T) *fixture {
 	fx := &fixture{auto: &fakeAuto{v: sampleVerdict()}, book: &spawnBook{}, got: make(chan tray.Deps, 1), config: cfg.NewAiManagementConfig(t.TempDir())}
 	fx.env = trayEnv{
 		run:    fx.capture,
-		hide:   func() error { fx.hideN++; return fx.hideR },
 		finder: func() tray.BrowserFinder { return edgeOnDisk() },
 		spawn:  fx.book.launcher,
 		clip:   func(s string) error { fx.clipped = append(fx.clipped, s); return nil },
 		fg:     func(pid int) error { fx.fgPids = append(fx.fgPids, pid); return nil },
 	}
 	fx.reveal = func() bool { fx.revealN++; return false }
+	fx.onScreen = func() bool { fx.onScreenN++; return false }
+	fx.hideWin = func() bool { fx.winHideN++; return true }
 	return fx
 }
 
@@ -155,7 +161,7 @@ func (f *fixture) capture(_ context.Context, d tray.Deps) error {
 }
 
 func edgeOnDisk() tray.BrowserFinder {
-	exe := `C:\Program Files\Microsoft\Edge\Application\msedge.exe`
+	exe := edgeExe
 	return tray.BrowserFinder{
 		GOOS:     "windows", // 三平台候选目录要在任何主机上都可测，见 browser_test.go
 		Env:      map[string]string{},
@@ -163,6 +169,10 @@ func edgeOnDisk() tray.BrowserFinder {
 		Exists:   func(p string) bool { return p == exe },
 	}
 }
+
+// edgeExe 是夹具里「本机装了什么浏览器」这一份事实的唯一出处：断言 spawn 记录时要点名同一个值，
+// 两处各写一遍的话，改一处就会让另一处判据在「exe 名字不对」上假红。
+const edgeExe = `C:\Program Files\Microsoft\Edge\Application\msedge.exe`
 
 func noBrowserOnDisk() tray.BrowserFinder {
 	return tray.BrowserFinder{GOOS: "windows", Env: map[string]string{}, Exists: func(string) bool { return false }}
@@ -193,6 +203,9 @@ func (f *fixture) start(t *testing.T, quit func(), run func(context.Context, tra
 		Reveal: func() desktop.RevealResult {
 			return desktop.RevealResult{Shown: f.reveal(), Foreground: f.revealFG}
 		},
+		// 两格都转一道，理由与 Reveal 同一条：用例常在 start 之后才改答案。
+		OnScreen:   func() bool { return f.onScreen() },
+		HideWindow: func() bool { return f.hideWin() },
 	})
 	select {
 	case f.deps = <-f.got:
@@ -400,128 +413,6 @@ func TestTrayStatePropagatesReadError(t *testing.T) {
 
 // ── 那几件事的接线 ───────────────────────────────────────────────────
 
-func TestTrayActionsWired(t *testing.T) {
-	fx := newFixture(t)
-	quitCalls := 0
-	fx.start(t, func() { quitCalls++ }, nil)
-	deps := fx.deps
-
-	if err := deps.Validate(); err != nil {
-		t.Fatalf("接线不齐：%v", err)
-	}
-	// 菜单上每一行都要有对应的动作。漏一行的表现不是报错，是「那一项按下去没反应」。
-	st := fx.state(t)
-	for _, id := range []string{tray.IDOpenMain, tray.IDPanel, tray.IDAddressLine, tray.IDAutostart, tray.IDQuit} {
-		a := deps.Actions
-		if id == tray.IDPanel {
-			// 真机上 perform 会把 ShowPanel 换成 deps.ShowPanel，这里照做。
-			a.ShowPanel = func() error { return deps.ShowPanel(st) }
-		}
-		if err := tray.Dispatch(id, st, a); err != nil && strings.Contains(err.Error(), "没有接线") {
-			t.Errorf("菜单项 %s 没有接线：%v", id, err)
-		}
-	}
-
-	// 上面那五次 Dispatch 各自该留下什么：主界面起一个默认浏览器命令行、面板起一个 app 窗口、
-	// 地址行写一次剪贴板、退出行发一次信号。自启那一行此刻被 ToggleTarget 判成「不能对齐」，
-	// 所以它**一次都不该写** —— 那一格写错的代价是「用户点掉了一个灰着的菜单项，登录项却变了」。
-	lines := fx.book.lines()
-	opened := ""
-	for _, l := range lines {
-		if strings.HasPrefix(l, "rundll32.exe |") {
-			opened = l
-		}
-	}
-	if !strings.HasSuffix(opened, "http://127.0.0.1:8446") {
-		t.Errorf("打开主界面该走默认浏览器那条命令行并带上地址，得到 %q（全部=%v）", opened, lines)
-	}
-	if strings.Contains(opened, "cmd /c start") {
-		t.Error("不该退回 cmd /c start：带引号的地址会被 start 当成窗口标题")
-	}
-	if strings.Join(fx.clipped, ",") != "http://127.0.0.1:8446" {
-		t.Errorf("剪贴板里该只有那一个地址，得到 %v", fx.clipped)
-	}
-	if _, toggles := fx.auto.snapshot(); len(toggles) != 0 {
-		t.Errorf("判成「此刻不能登记」的那一行写了登录项：%v", toggles)
-	}
-	if quitCalls != 1 {
-		t.Errorf("退出那一行该发一次宿主信号，得到 %d 次", quitCalls)
-	}
-
-	// 菜单那一行的 on/off 由 ToggleTarget 定（tray 包里已测）；这里只钉「写这条路接没接上」，
-	// 以及「点哪一行就写哪一边」—— 反过来（永远写真）的接线编译与冒烟都发现不了。
-	if err := deps.Actions.SetAutostart(false); err != nil {
-		t.Fatalf("撤销失败：%v", err)
-	}
-	if err := deps.Actions.SetAutostart(true); err != nil {
-		t.Fatalf("登记失败：%v", err)
-	}
-	if _, toggles := fx.auto.snapshot(); strings.Join(bools(toggles), ",") != "false,true" {
-		t.Errorf("SetAutostart 没把那两次决定原样转给登录项那条路：%v", toggles)
-	}
-	if want := tray.PanelProfileDir(fx.config.RootDir()); deps.PanelProfile != want {
-		t.Errorf("面板配置目录该在数据根里：%q != %q", deps.PanelProfile, want)
-	}
-}
-
-// 有原生窗口的时候，托盘那一行「打开主界面」把窗口带回前台，而不是另起一张浏览器的脸。
-//
-// 这一格只在 `--window --tray` 那个组合上要紧，而它恰恰是要交付的那个形状：X 掉窗口只是把它
-// **藏起来**（HideOnClose 严格取自 trayOn），而菜单画在窗口上 —— 窗口一藏，那三行跟着不见了，
-// 用户手里只剩托盘这一行。它若去叫浏览器，藏起来的那张脸再也回不来，屏幕上还多出一张假脸。
-func TestOpenMainRevealsTheNativeWindowInsteadOfABrowser(t *testing.T) {
-	fx := newFixture(t)
-	asked := 0
-	fx.reveal = func() bool { asked++; return true }
-	fx.start(t, nil, nil)
-
-	if err := fx.deps.Actions.OpenMain("http://127.0.0.1:8446"); err != nil {
-		t.Fatalf("带回窗口那一次不该报错：%v", err)
-	}
-	if asked != 1 {
-		t.Errorf("那一行问了 %d 次「有没有窗口」，应为恰好 1 次", asked)
-	}
-	if lines := fx.book.lines(); len(lines) != 0 {
-		t.Errorf("窗口已经在前台了还起了 %d 个进程：%v", len(lines), lines)
-	}
-
-	// 中间那一档：窗口显示出来了，但 Windows 没把前台交给它（前台锁）。这一格**仍然不许**
-	// 去叫浏览器 —— 回执的第二格是给唤醒那条路（另一个进程，只能靠回执说话）用的，
-	// 而托盘这一行的用户刚刚亲手点过菜单，窗口就在他眼前。把 Foreground 读成 Shown 的话，
-	// 每一次抢前台失败都会多开一扇浏览器页面，而藏起来的那张脸仍然在原地。
-	fx.revealFG = false
-	fx.reveal = func() bool { asked++; return true }
-	if err := fx.deps.Actions.OpenMain("http://127.0.0.1:8446"); err != nil {
-		t.Fatalf("没抢到前台也不算失败：%v", err)
-	}
-	if lines := fx.book.lines(); len(lines) != 0 {
-		t.Errorf("没抢到前台就去叫浏览器了（多出一张脸）：%v", lines)
-	}
-	if asked != 2 {
-		t.Errorf("第二次点击没有再问一遍窗口（asked=%d）：菜单活得比任何一次点击久", asked)
-	}
-
-	// 反向那一半：答「没有窗口」时照旧去叫浏览器。没开 --window、没带壳的构建、窗口已经关掉 ——
-	// 三种情况都走这一条，少一格的话「修好窗口反而弄丢浏览器」就是下一次的重构事故。
-	fx2 := newFixture(t)
-	fx2.start(t, nil, nil) // 夹具默认那份恒回 false
-	if err := fx2.deps.Actions.OpenMain("http://127.0.0.1:8446"); err != nil {
-		t.Fatalf("没有窗口时该退回默认浏览器：%v", err)
-	}
-	if fx2.revealN != 1 {
-		t.Errorf("没有窗口时也该问过一回，问到 %d 次", fx2.revealN)
-	}
-	var opened []string
-	for _, l := range fx2.book.lines() {
-		if strings.HasPrefix(l, "rundll32.exe |") {
-			opened = append(opened, l)
-		}
-	}
-	if len(opened) != 1 || !strings.HasSuffix(opened[0], "http://127.0.0.1:8446") {
-		t.Errorf("没有窗口时该起一条默认浏览器命令并带上地址，得到 %v", opened)
-	}
-}
-
 // SetAutostart 的失败必须原样冒出去：静默的版本是「明天开机才发现它根本没开」。
 func TestTraySetAutostartPropagatesWriteError(t *testing.T) {
 	fx := newFixture(t)
@@ -533,91 +424,7 @@ func TestTraySetAutostartPropagatesWriteError(t *testing.T) {
 	}
 }
 
-func bools(bs []bool) []string {
-	out := make([]string, 0, len(bs))
-	for _, b := range bs {
-		out = append(out, map[bool]string{true: "true", false: "false"}[b])
-	}
-	return out
-}
-
-// TestTrayPanelWithoutBrowser 找不到浏览器时，那一次点击得到的是「为什么按不动」，
-// 不是一个空白窗口、也不是静默。
-func TestTrayPanelWithoutBrowser(t *testing.T) {
-	fx := newFixture(t)
-	fx.env.finder = func() tray.BrowserFinder { return noBrowserOnDisk() }
-	fx.start(t, nil, nil)
-	if fx.deps.PanelExe != "" {
-		t.Fatalf("本机没有浏览器，PanelExe 该留空：%q", fx.deps.PanelExe)
-	}
-	if err := fx.deps.ShowPanel(fx.state(t)); !errors.Is(err, tray.ErrNoBrowser) {
-		t.Errorf("面板那一行该报「找不到浏览器」，实际 %v", err)
-	}
-	// 主界面不依赖这次查找（走系统默认打开方式），不能被连累。
-	if err := fx.deps.Actions.OpenMain("http://x"); err != nil {
-		t.Errorf("找不到浏览器不该连累「打开主界面」：%v", err)
-	}
-}
-
-// TestTrayPanelReusesOneWindow 连点三次是一扇窗口，不是三扇。
-// 面板是一个完整的浏览器进程（几百 MB），这条规矩漏掉的代价用户看得见。
-func TestTrayPanelReusesOneWindow(t *testing.T) {
-	fx := newFixture(t)
-	fx.start(t, nil, nil)
-	st := tray.State{Serving: true, BaseURL: "http://127.0.0.1:8446/"}
-	for i := 0; i < 3; i++ {
-		if err := fx.deps.ShowPanel(st); err != nil {
-			t.Fatalf("第 %d 次显示面板失败：%v", i+1, err)
-		}
-	}
-	lines := fx.book.lines()
-	if len(lines) != 1 {
-		t.Fatalf("三次点击起了 %d 个面板进程：%v", len(lines), lines)
-	}
-	if !strings.Contains(lines[0], "--app=http://127.0.0.1:8446/tray.html") {
-		t.Errorf("面板该开在我们自己那页小面板上：%q", lines[0])
-	}
-	// 独立配置目录是「窗口属于本进程、于是 pid 当数」的前提；写成 rootDir 本身（复用用户配置）
-	// 会让 spawn 出去的命令被已有浏览器进程接管并立刻退出，第二次点击就再开一扇。
-	if want := "--user-data-dir=" + tray.PanelProfileDir(fx.config.RootDir()); !strings.Contains(lines[0], want) {
-		t.Errorf("面板配置目录该是数据根下那个独立目录，得到 %q（期望含 %q）", lines[0], want)
-	}
-	// 第二次、第三次点击不该再起进程，而该把那一扇带到前台。
-	if n := len(fx.fgPids); n != 2 {
-		t.Errorf("复用该走「带到前台」这条路，调了 %d 次（pids=%v）", n, fx.fgPids)
-	}
-}
-
 // ── 生命周期 ─────────────────────────────────────────────────────────
-
-// TestTrayHidesConsoleOnlyAfterIconIsUp 藏控制台是唯一一件「托盘没起来就做会很糟」的动作：
-// 没有桌面会话的机器上（服务会话、断开的远程桌面）shell 会拒绝登记，
-// 那一刻先把窗口藏掉，用户得到的是一个既没图标也没输出的服务进程。
-func TestTrayHidesConsoleOnlyAfterIconIsUp(t *testing.T) {
-	fx := newFixture(t)
-	fx.start(t, nil, nil)
-	if fx.hideN != 0 {
-		t.Fatalf("图标还没挂上就藏了控制台（%d 次）", fx.hideN)
-	}
-	if fx.deps.OnReady == nil {
-		t.Fatal("没接 OnReady：控制台永远不会被藏起来，--tray 等于没起作用")
-	}
-	fx.deps.OnReady()
-	if fx.hideN != 1 {
-		t.Errorf("图标挂上后该藏一次控制台，得到 %d", fx.hideN)
-	}
-}
-
-// 藏不住只是难看（窗口留着），不该把托盘或服务弄停。
-func TestTrayHideConsoleFailureIsContained(t *testing.T) {
-	fx := newFixture(t)
-	fx.hideR = errors.New("窗口藏不住")
-	fx.start(t, nil, nil)
-	fx.deps.OnReady() // 不该 panic，也不该有第二次
-	if fx.hideN != 1 {
-		t.Errorf("该只试过一次的：%d", fx.hideN)
-	}
-}
 
 // TestTrayFailureNeverStopsServing 托盘这一层的任何失败都只能是降级：
 // 服务才是被装起来的那个东西，一层壳没资格让它退出。
@@ -670,9 +477,12 @@ func TestTrayDegradationMessagesStayDistinct(t *testing.T) {
 	}
 }
 
-// TestTrayShutdownStopsLoopThenClosesPanel 退出序列：先取消消息循环（图标在那里摘掉），
-// 再收面板窗口。反过来的话 shell 手里会留下一条指向死窗口的登记 —— 一枚关不掉的幽灵图标。
-func TestTrayShutdownStopsLoopThenClosesPanel(t *testing.T) {
+// TestTrayShutdownStopsLoopThenClosesWindow 退出序列：先取消消息循环（图标在那里摘掉），
+// 再收窗口进程。反过来的话 shell 手里会留下一条指向死窗口的登记 —— 一枚关不掉的幽灵图标。
+//
+// 窗口侧收**一张**：主界面 app 模式窗那一个进程。这一格判的是「那一张要收」——
+// 漏收的话，屏幕上会留一扇指着已死端口的浏览器窗，而用户下一眼看到的就是那句「连不上」。
+func TestTrayShutdownStopsLoopThenClosesWindow(t *testing.T) {
 	fx := newFixture(t)
 	var order []string
 	h := fx.start(t, nil, func(ctx context.Context, d tray.Deps) error {
@@ -681,16 +491,15 @@ func TestTrayShutdownStopsLoopThenClosesPanel(t *testing.T) {
 		order = append(order, "loop-ended")
 		return ctx.Err()
 	})
-	st := tray.State{Serving: true, BaseURL: "http://127.0.0.1:8446"}
-	if err := fx.deps.ShowPanel(st); err != nil {
+	if err := fx.deps.Actions.OpenMain("http://127.0.0.1:8446"); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(fx.book.lines()); n != 1 {
-		t.Fatalf("面板窗口没起来：%v", fx.book.lines())
+		t.Fatalf("主界面窗没起来（spawn=%d）：%v", n, fx.book.lines())
 	}
 	h.Shutdown(time.Second)
 	if got := fx.book.killed(); got != 1 {
-		t.Errorf("面板进程没被收掉（Close 调了 %d 次）", got)
+		t.Errorf("窗口进程没被收干净（Close 调了 %d 次，应为 1）", got)
 	}
 	if strings.Join(order, ",") != "loop,loop-ended" {
 		t.Errorf("消息循环不是被取消后自己收尾的：%v", order)
@@ -778,6 +587,11 @@ func codeOf(t *testing.T, path string) string {
 	return sb.String()
 }
 
+// collapseWS 把空白整份抹掉，让「哪一句紧邻哪一句」这类判据不受换行与缩进影响。
+// 两侧都要过它：只抹源码不抹锚点，锚点里那个空格就永远对不上。
+// （原先住在 startup_console_test.go 里，那一份随「藏控制台」整族退场，而它有三个存活调用者。）
+func collapseWS(s string) string { return strings.Join(strings.Fields(s), "") }
+
 // TestTrayWiringReadsTheRealListeningPort 静态围栏：托盘拿到的端口必须与注册那条路由、
 // 装配服务时用的是**同一个值**。各取一次的写法（一次 listenPort、一次 a.Server.Port()）
 // 在随机端口模式下会分叉：Server.Port() 给的是系统临时分配的口，
@@ -822,19 +636,32 @@ func TestTrayServesOnlyWhenAskedAndStopsInOrder(t *testing.T) {
 	// 守卫与调用要**成对相邻**地钉：impl.go 里有两处 `if trayOn {`（冒烟那一处只是报「不生效」），
 	// 单钉守卫会被另一处顶掉 —— 字符串在场不等于接线生效。
 	gate := "if trayOn {\n\t\ttrayH = startTray(defaultTrayEnv(), trayOptions{"
-	for _, want := range []string{strip, "s.runServe(rest, trayOn, windowOn)", gate, "trayH.Shutdown(trayShutdownWait)"} {
+	for _, want := range []string{strip, "s.runServe(rest, plan)", gate, "trayH.Shutdown(trayShutdownWait)"} {
 		if !strings.Contains(run, want) {
 			t.Errorf("服务模式少了这一句接线：%s", want)
 		}
 	}
 	i := strings.Index(run, "serving.Store(false)")
 	j := strings.Index(run, "trayH.Shutdown(trayShutdownWait)")
-	k := strings.Index(run, "a.Server.Stop()")
+	// 收尾序列里那一次 Stop 要按「托盘之后」找，不能取全文首次出现：Start 之后还挂着一句
+	// defer a.Server.Stop()（兜的是有人往中间插早退），它理应排在全文更靠前的位置，
+	// 取首次出现会把这条顺序判据钉到那句 defer 上，从此再也测不出顺序。
+	k := -1
+	if j >= 0 {
+		if off := strings.Index(run[j:], "a.Server.Stop()"); off >= 0 {
+			k = j + off
+		}
+	}
 	if i < 0 || j < 0 || k < 0 {
 		t.Fatalf("关闭序列少了某一步：serving=%d tray=%d stop=%d", i, j, k)
 	}
 	if !(i < j && j < k) {
 		t.Errorf("关闭顺序倒了，应为 未就绪 → 收托盘 → 停服务，得到 %d/%d/%d", i, j, k)
+	}
+	// 那句 defer 自己也要钉：它才是「任何一条离开 runServe 的路都停得了 HTTP」的那一格
+	// （端口占着不放在真机上是「进程没了、下一次启动撞 BIND_FAILED」，只能靠人去猜）。
+	if !strings.Contains(run, "defer a.Server.Stop()") {
+		t.Error("Start 之后没有 defer a.Server.Stop()：将来有人在中间插一句早退，端口就留在那儿了")
 	}
 	// --tray 必须在分派到任何模式之前被摘掉：否则冒烟入口会拿到一份含 --tray 的参数，
 	// 而 rest 不回写等于把开关原样留给配置层（同一族 --autostart 撞过，台账 AC4）。

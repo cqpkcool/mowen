@@ -18,10 +18,6 @@ func Success(data jsonx.Object) DebugResult {
 	return DebugResult{Ok: true, Data: data}
 }
 
-// SuccessEmpty 成功结果（无数据）。
-func SuccessEmpty() DebugResult {
-	return DebugResult{Ok: true, Data: jsonx.NewObject()}
-}
 
 // Error 失败结果（携带错误原因）。
 func Error(msg string) DebugResult {

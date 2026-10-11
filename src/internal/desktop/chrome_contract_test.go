@@ -239,6 +239,17 @@ func TestWailsOptionsCarryBothFramelessHalves(t *testing.T) {
 	}
 }
 
+// TestWailsOptionsCarryStartHidden 钉住「StartHidden 从 Spec 递进 Wails」这一格。
+//
+// 托盘态那张隐藏窗就靠它：起窗时不放上屏幕，等用户点托盘再带回来。写死 true 会让
+// `--window` 也默认隐藏；写死 false 会让托盘态的窗一起露脸，违背「不许凭空放窗」。
+func TestWailsOptionsCarryStartHidden(t *testing.T) {
+	impl := readGoCode(t, chromeImplFile)
+	if !regexp.MustCompile(`StartHidden: *spec\.StartHidden`).MatchString(impl) {
+		t.Error("壳的实现里 StartHidden 没接 spec：托盘态隐藏窗会失效或反向影响显式 --window")
+	}
+}
+
 // reWindowsOptions 取 `Windows: &windows.Options{…}` 那一段的花括号内容。
 var reWindowsOptions = regexp.MustCompile(`Windows: *&windows\.Options\{([^{}]*)\}`)
 

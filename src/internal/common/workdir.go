@@ -1,13 +1,38 @@
 package common
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/mozillazg/go-pinyin"
 )
 
 // workerDefaultDirPrefix 留空工作目录的默认前缀：./.mowen/workspace/。
+//
+// ⚠ 这个形状是**应用自己派生的标记**，不是「按进程 cwd 打开的那条相对路径」：
+// 它在创建 worker 时被写进库（workers.working_dir），之后每次读都必须按**当时的数据根**重解，
+// 见 ResolveWorkingDir 里那条 remap。留着这个字面量而不是改成绝对路径，是为了让存量那批行
+// 不迁移也能被认出来；把它换掉（含大小写、含分隔符写法）会让那批行再也认不出来。
 const workerDefaultDirPrefix = "./.mowen/workspace/"
+
+// WorkerDefaultTail 把「默认形状」拆出后半段（<拼音>，或它下面的更深层）。
+// 分隔符先统一成 /，所以 `.\.mowen\workspace\X` 这种写法同样认。
+// 第二个返回值 false 表示这份取值不是默认形状（含空串、前缀不符、只有前缀没有目录名）。
+func WorkerDefaultTail(raw string) (string, bool) {
+	q := strings.TrimSpace(raw)
+	if q == "" {
+		return "", false
+	}
+	q = filepath.ToSlash(q)
+	if !strings.HasPrefix(q, workerDefaultDirPrefix) {
+		return "", false
+	}
+	tail := strings.Trim(q[len(workerDefaultDirPrefix):], "/")
+	if tail == "" || tail == "." {
+		return "", false
+	}
+	return tail, true
+}
 
 // WorkerDefaultWorkingDir 根据 worker 名推导默认工作目录：./.mowen/workspace/<拼音大写字母>。
 //
@@ -28,10 +53,12 @@ func WorkerDefaultWorkingDir(name string) string {
 }
 
 // ResolveWorkerWorkingDir worker 工作目录解析（留空即按 worker 名分配默认目录）：
-//   - raw 非空白 → ResolveWorkingDir 正常解析（相对/绝对均按原逻辑）
+//   - raw 非空白 → ResolveWorkingDir 正常解析（相对/绝对均按原逻辑；默认形状按数据根重解）
 //   - raw 空白   → 按 worker 名推导 ./.mowen/workspace/<拼音大写>（不再共享全局 workspace）
 //
 // name 为空（如调用方拿不到 worker）时 ResolveWorkingDir 内部回落 fallbackWorkspace。
+// fallbackWorkspace 就是数据根下的工作区（<rootDir>/workspace），默认目录也落它下面 ——
+// 与兜底同一套货币，不另开第三套。
 func ResolveWorkerWorkingDir(raw string, name string, fallbackWorkspace string) string {
 	if IsBlank(raw) {
 		if !IsBlank(name) {

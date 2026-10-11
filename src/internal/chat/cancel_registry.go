@@ -92,13 +92,6 @@ func (r *CancelRegistry) Cancelled(workerID, sessionID string) bool {
 	return false
 }
 
-// Clear 清除该 (worker,session) 两维度的取消标记。
-func (r *CancelRegistry) Clear(workerID, sessionID string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.clearLocked(workerID, sessionID)
-}
-
 // clearLocked 必须在持有 mu 时调用（避免与 MarkRunning/MarkDone 的锁重入死锁）。
 func (r *CancelRegistry) clearLocked(workerID, sessionID string) {
 	if notBlank(workerID) {

@@ -22,9 +22,9 @@
   font-size: 12px;
 }
 
-/* 目录选择器（对齐 mowen-core ws-picker） */
+/* 目录选择器（对齐 mowen-core ws-picker）。inset 从 --topbar-h 起算（#80，口径同 05 的 .ctx-popup-overlay）：这一层原来吃满整屏，开着的时候那条栏上的四点全部落在它身上。本分片正卡在体量围栏的 1,000 行上，所以这条只写成一行。 */
 .wp-mask {
-  position: fixed; inset: 0; background: rgba(0, 0, 0, .5);
+  position: fixed; inset: var(--topbar-h) 0 0; background: rgba(0, 0, 0, .5);
   display: flex; align-items: center; justify-content: center;
   z-index: 100;
 }
@@ -238,6 +238,19 @@
   border-left: 3px solid rgba(217,119,6,.85);
 }
 .who-avatar.reviewer-avatar { background: #b45309; }
+/* 微信客户消息（微信自动回复，source=wechat）：客户发来的话落库为用户消息后，
+   用微信品牌绿与「我发的」「评审反馈」三方可辨——绿描边 + 绿头像 + 「微信客户」标签。 */
+.tmsg.user.wx-msg .bubble {
+  background: rgba(22,163,74,.10);
+  border: 1px solid rgba(22,163,74,.42);
+  border-left: 3px solid rgba(22,163,74,.85);
+}
+.who-avatar.wx-cust-avatar { background: #16a34a; }
+.msg-src-tag.wx-src-tag {
+  border-color: rgba(22,163,74,.55);
+  color: #22c55e;
+  background: rgba(22,163,74,.12);
+}
 .msg-src-tag {
   display: inline-flex;
   align-items: center;
@@ -345,6 +358,10 @@
   white-space: nowrap;
 }
 .pop-row .pop-path { font-family: var(--mono, monospace); }
+/* 能点开预览的那一行才给指针与高亮（.clickable 由 filePopRow 按同一判据挂上）。
+   .chip-pop 上有 cursor:default，所以这里必须显式覆盖，否则整层弹层看着都不能点。 */
+.pop-row.clickable { cursor: pointer; border-radius: 4px; padding: 1px 0; }
+.pop-row.clickable:hover { background: rgba(74, 134, 232, .14); color: var(--text-strong); }
 .chip-mark {
   flex: 0 0 12px;
   width: 12px;
@@ -727,9 +744,6 @@
 .tool-inline.expanded .tool-expand {
   transform: rotate(90deg);
 }
-.tool-inline.expanded .tool-copy {
-  opacity: 1;
-}
 /* 展开面板 */
 .tool-panel {
   margin-top: 4px;
@@ -775,136 +789,4 @@
 
 .cursor { display: inline-block; width: 7px; background: var(--accent); animation: blink 1s step-start infinite; }
 @keyframes blink { 50% { opacity: 0; } }
-
-/* ------------------------------------------------------------ 输入区 */
-/* ========================= 输入区（对齐 mowen-core composer-box） ========================= */
-.chat-input {
-  flex: 0 0 auto;
-  padding: 8px 16px 50px;
-  background: var(--editor-bg);
-}
-
-/* 带边框圆角容器：textarea + bar 在内部 */
-.composer-box {
-  position: relative;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  background: var(--input-bg, #2d2d2d);
-  border: 1px solid var(--border-strong, #555);
-  border-radius: var(--radius, 8px);
-  padding: 12px 8px;
-}
-.composer-box:focus-within { border-color: var(--accent); }
-
-.composer-box textarea {
-  width: 100%;
-  background: transparent;
-  border: none;
-  outline: none;
-  resize: none;
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.5;
-  min-height: 24px;
-  max-height: 200px;
-  padding: 2px 0;
-  overflow-y: hidden;
-  box-sizing: border-box;
-}
-.composer-box textarea::placeholder { color: var(--text-faint, #666); }
-.composer-box textarea:disabled { color: var(--text-dim); }
-
-/* 本地待发队列：任务在跑时的输入先留在本机，本轮结束后按序推送 */
-.local-queue {
-  margin: 0 auto 6px;
-  max-width: 860px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  background: var(--input-bg, #2d2d2d);
-  border: 1px dashed var(--border-strong, #555);
-  border-radius: var(--radius, 8px);
-  padding: 6px 8px;
-}
-.local-queue[hidden] { display: none; }
-/* 只有「点了停止、自动推送被掐断」这一种异常态才有一行说明；常态列表上方不留文案 */
-.lq-stopped {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 11.5px;
-  color: var(--warning);
-}
-.lq-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 6px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, .03);
-}
-.lq-row:hover { background: rgba(255, 255, 255, .06); }
-/* 行首排队记号（图形前缀、无交互）；下方 .lq-text 单行省略是 2026-09-25 按参照图一的裁定，全文看悬停 title */
-.lq-mark { flex: 0 0 auto; display: inline-flex; color: var(--text-dim); }
-.lq-mark svg { width: 13px; height: 13px; }
-.lq-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.lq-att { font-size: 11px; color: var(--text-dim); flex: 0 0 auto; }
-.lq-btns { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
-/* 插话：图标 + 文字、无边框。它是这一行唯一的「会影响正在跑的这轮」的动作，
-   用accent 文字而非边框去区分，边框留给输入框那类真的需要「可填写」提示的控件。 */
-.lq-interject {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: none;
-  background: transparent;
-  color: var(--accent);
-  border-radius: 6px;
-  font-size: 11.5px;
-  line-height: 1;
-  padding: 5px 6px;
-  cursor: pointer;
-}
-.lq-interject:hover { background: rgba(255, 255, 255, .08); }
-.lq-interject:disabled { opacity: .45; cursor: default; }
-.lq-interject svg { width: 13px; height: 13px; }
-.lq-icon {
-  border: none;
-  background: transparent;
-  color: var(--text-dim);
-  border-radius: 6px;
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-.lq-icon:hover { background: rgba(255, 255, 255, .08); color: var(--text); }
-.lq-icon svg { width: 14px; height: 14px; }
-.lq-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  background: var(--editor-bg, #1e1e1e);
-  color: var(--text);
-  border: 1px solid var(--accent);
-  border-radius: 6px;
-  font-size: 12.5px;
-  line-height: 1.45;
-  padding: 5px 6px;
-  resize: none;
-  max-height: 120px;
-  box-sizing: border-box;
-}
 

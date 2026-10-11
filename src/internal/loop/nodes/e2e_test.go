@@ -115,11 +115,15 @@ func newE2ETestContext(artifacts *bool, ls agentsvc.LoopSession) *NodeContext {
 	}
 }
 
-// TestE2EExecutor_ArtifactGateFailsOnceThenSkips 验证 A 闸门的两段语义（2026-09-22 改判据）：
-// 第 1 次「零产物」置 **fail** 并把「先去实现、把文件写下来」投递给下一次模型生成；
-// 第 2 次起才是零成本 skipped（纯问答 / 纯分析任务的白名单，hello 不被拖进实现回环）。
+// TestE2EExecutor_ArtifactGateSkipsImmediately 验证 A 闸门（2026-09-22 回退为三态）：
+// 「本轮零可测产物」在**首次命中**即置 skipped（不适用），零成本结束，不回炉、不置 fail。
+//
+// 为什么必须首跳就 skip：fail 回炉那条路把「请先用工具把要交付的文件真实写入工作区」当成了任务指令，
+// 一个 hello 因此跑了 14 次模型执行 / 175.5s，凭空造出一整个数据分析项目（见 e2e.go 的 A 闸门注释）。
+// 一旦产物出现 ArtifactsProduced 就恒为 true，闸门与「二次放行」白名单再也不会生效——上界是**整条
+// 回炉链**的成本，不是闸门自身的零成本，所以这里钉的是「模型一次都收不到回喂」。
 // 两段都必须零成本：不发任何 LLM 调用、不执行任何工具（桩在误调 ModelStep 时直接报错、误执行工具时留痕）。
-func TestE2EExecutor_ArtifactGateFailsOnceThenSkips(t *testing.T) {
+func TestE2EExecutor_ArtifactGateSkipsImmediately(t *testing.T) {
 	art := false
 	modelCalled := false
 	toolCalled := false
@@ -136,7 +140,7 @@ func TestE2EExecutor_ArtifactGateFailsOnceThenSkips(t *testing.T) {
 		t.Fatalf("A 闸门不应返回错误，got %v", err)
 	}
 	if finish != "passed" {
-		t.Fatalf("A 闸门 finish 应为 passed（失败由 verdict 表达），got %q", finish)
+		t.Fatalf("A 闸门 finish 应为 passed（结论由 verdict 表达），got %q", finish)
 	}
 	if modelCalled {
 		t.Fatal("A 闸门下不应发起 LLM 调用（零成本）")
@@ -154,31 +158,37 @@ func TestE2EExecutor_ArtifactGateFailsOnceThenSkips(t *testing.T) {
 	if j == nil {
 		t.Fatal("应写入 Judgment")
 	}
-	if j.Skipped || j.Pass {
-		t.Fatalf("首轮零产物应置 fail 回炉（不是 skipped），实际 %+v", j)
+	if !j.Skipped {
+		t.Fatalf("首轮零产物应置 skipped（不适用），实际 %+v", j)
 	}
-	ask := strings.Join(j.Issues, "\n")
-	if !strings.Contains(ask, "可测产物") {
-		t.Fatalf("fail 应说明根因是无产物，实际 %q", ask)
+	// 三态里 skipped 归一为 Pass=true：不适用既不是通过也不是不通过，但绝不能把画布推向 model。
+	if !j.Pass {
+		t.Fatalf("skipped 归一后 Pass 应为 true（走 skip/pass 出边收口，不是 fail→model），实际 %+v", j)
 	}
-	if !strings.Contains(ask, "write_file") {
-		t.Fatalf("fail 要给出可执行动作（用哪个工具写文件），否则模型无从纠正，实际 %q", ask)
+	if len(j.Issues) != 0 {
+		t.Fatalf("不适用不该留下失败归因，实际 %+v", j.Issues)
 	}
-	if !strings.Contains(inject, "可测产物") {
-		t.Fatalf("失败原因必须投递给下一次模型生成，实际 inject=%q", inject)
+	if !strings.Contains(j.SkipReason, "可测产物") {
+		t.Fatalf("SkipReason 应说明根因是无产物，实际 %q", j.SkipReason)
+	}
+	if inject != "" {
+		t.Fatalf("零产物不得向模型回喂任何内容（这条边就是 14 次调用的起点），实际 inject=%q", inject)
 	}
 	if ctx.NodeRun.JudgeJSON == "" {
-		t.Fatal("fail 判定应落 judgeJson，供轨迹与详情面板复盘")
+		t.Fatal("skipped 判定应落 judgeJson，供轨迹与详情面板复盘")
 	}
-	if !strings.Contains(out, "不通过") {
-		t.Fatalf("本节点轨迹应说明不通过，实际 %q", out)
+	if !strings.Contains(ctx.NodeRun.JudgeJSON, `"skipped":true`) {
+		t.Fatalf("judgeJson 应带 skipped 标记（前端成本徽章据此显示「跳过·未调LLM」），实际 %s", ctx.NodeRun.JudgeJSON)
+	}
+	if !strings.Contains(out, "不适用") {
+		t.Fatalf("本节点轨迹应如实说明不适用，实际 %q", out)
 	}
 	// 什么都没测，不该烧掉测试迭代额度（额度只记真实测试轮数）。
 	if n := ctx.E2EState.Iterations[ctx.Node.ID]; n != 0 {
 		t.Fatalf("A 闸门不应计入测试迭代次数，实际 %d", n)
 	}
 
-	// 第 2 次仍零产物 → 放行 skip：这就是纯问答任务的白名单。
+	// 自环重进（同一轮里画布把 e2e 再跑一次）仍是 skipped：闸门幂等，不存在「二次才放行」的配额。
 	ctx.SetLastToolCalls([]model.ToolCall{{ID: "stale2", Name: "read_file"}})
 	_, finish2, err2 := (&E2EExecutor{}).Execute(ctx)
 	if err2 != nil || finish2 != "passed" {
@@ -190,15 +200,11 @@ func TestE2EExecutor_ArtifactGateFailsOnceThenSkips(t *testing.T) {
 	if tc := ctx.LastToolCallsVal(); len(tc) != 0 {
 		t.Fatalf("第 2 次（skip）也应清空工具调用信号，实际 %+v", tc)
 	}
-	j2 := ctx.LastJudgeVal()
-	if j2 == nil || !j2.Skipped || !j2.Pass {
-		t.Fatalf("第 2 次零产物应放行 skipped（且 skipped 归一为 Pass=true），实际 %+v", j2)
+	if j2 := ctx.LastJudgeVal(); j2 == nil || !j2.Skipped || !j2.Pass {
+		t.Fatalf("第 2 次零产物仍应 skipped（且归一为 Pass=true），实际 %+v", j2)
 	}
-	if !strings.Contains(j2.SkipReason, "可测产物") {
-		t.Fatalf("SkipReason 应说明无产物，实际 %q", j2.SkipReason)
-	}
-	if n := ctx.E2EState.NoArtifactStrikes[ctx.Node.ID]; n != 2 {
-		t.Fatalf("回炉计数应累计到 2，实际 %d", n)
+	if inject != "" {
+		t.Fatalf("第 2 次仍不得回喂模型，实际 inject=%q", inject)
 	}
 }
 
@@ -508,8 +514,8 @@ func TestE2EExecutor_IterationCapForcesConvergence(t *testing.T) {
 	art := true
 	called := false
 	ctx := newE2ETestContext(&art, &e2eZeroCostSession{modelCalled: &called}) // 达限后再调 ModelStep 直接报错
-	ctx.E2EState = NewE2EState(0)                             // 未注入配置 → 回落内置兜底上限
-	ctx.E2EState.Iterations[ctx.Node.ID] = ctx.E2EState.Max() // 已跑满上限（默认 12）
+	ctx.E2EState = NewE2EState(0)                                             // 未注入配置 → 回落内置兜底上限
+	ctx.E2EState.Iterations[ctx.Node.ID] = ctx.E2EState.Max()                 // 已跑满上限（默认 12）
 	out, finish, err := (&E2EExecutor{}).Execute(ctx)
 	if err != nil {
 		t.Fatalf("达限收敛不应返回错误: %v", err)
@@ -731,8 +737,10 @@ func TestE2EExecutor_RecordsRequestAndResponse(t *testing.T) {
 		ctx := newE2ETestContext(&art, &e2eZeroCostSession{modelCalled: &modelCalled})
 		*ctx.Artifacts = []string{"site/index.html", specPath}
 		exec := &E2EExecutor{
-			Probe:   e2eEnvOK,
-			RunSpec: func(e2erun.RunSpecRequest) (*e2erun.RunResult, error) { return &e2erun.RunResult{OK: true, Passed: 1, Total: 1}, nil },
+			Probe: e2eEnvOK,
+			RunSpec: func(e2erun.RunSpecRequest) (*e2erun.RunResult, error) {
+				return &e2erun.RunResult{OK: true, Passed: 1, Total: 1}, nil
+			},
 		}
 		if _, _, err := exec.Execute(ctx); err != nil {
 			t.Fatalf("不应返回错误: %v", err)

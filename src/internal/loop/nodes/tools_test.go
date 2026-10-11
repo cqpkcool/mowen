@@ -301,3 +301,108 @@ func goStrListAt(t *testing.T, src, header string) []string {
 	}
 	return out
 }
+
+// ------------------------------------------------------------ 观察写回数据通道（M2）
+
+// obsToolSession 带观察读口的工具会话桩：实现 agentsvc.ToolObservationReader，
+// 与生产 loopSessionState 同形状（探测走类型断言，不靠 LoopSession 主接口）。
+type obsToolSession struct {
+	fakeToolLoopSession
+	obs string
+}
+
+func (o *obsToolSession) LastToolObservations() string { return o.obs }
+
+const obsTwoTools = "[write_file]\nsite/index.html 已写入，内容 12 字节\n\n[read_file]\nline1\nline2"
+
+// TestToolsExecutor_WritesObservationBackToChannel M2 主断言：[执行工具] 把工具观察写回 lastOutput，
+// 覆盖上游模型那句自述（「我先把文件写下来」）。此前工具结果只进会话历史，节点数据通道从不更新，
+// 于是挂在工具下游的 [观察摘要] 永远拿到短句、够不上压缩阈值而空转。
+func TestToolsExecutor_WritesObservationBackToChannel(t *testing.T) {
+	ls := &obsToolSession{obs: obsTwoTools}
+	ctx := newToolTestContext(ls, []model.ToolCall{
+		{ID: "t1", Name: "write_file", Arguments: `{"file_path":"site/index.html","content":"<h1>hi</h1>"}`},
+		{ID: "t2", Name: "read_file", Arguments: `{"file_path":"a.txt"}`},
+	})
+	ctx.SetLastOutput("我先把文件写下来，然后再读一遍")
+	inject := ""
+	ctx.PendingInject = &inject
+
+	out, finish, err := (&ToolsExecutor{}).Execute(ctx)
+	if err != nil || finish != "passed" {
+		t.Fatalf("应正常通过，got finish=%q err=%v", finish, err)
+	}
+	if out != obsTwoTools {
+		t.Fatalf("返回值应为工具观察本体，实际 %q", out)
+	}
+	if ctx.LastOutputVal() != obsTwoTools {
+		t.Fatalf("lastOutput 应被观察覆盖（模型自述不得残留），实际 %q", ctx.LastOutputVal())
+	}
+	if ctx.NodeRun.Output != obsTwoTools {
+		t.Fatalf("节点产出应落观察（供轨迹与下游），实际 %q", ctx.NodeRun.Output)
+	}
+	// 不重复回喂：进模型上下文的那一份在会话历史里，这里只走数据通道，绝不 Inject。
+	if inject != "" {
+		t.Fatalf("观察不得投递给下一次模型生成（会喂两次），实际 %q", inject)
+	}
+}
+
+// TestToolsExecutor_MissingCapabilityFallsBack 探测不到读口（测试桩、或方法被改名）时回落旧口径：
+// 原样透传上游输出，绝不因为读不到就把数据通道清空。
+func TestToolsExecutor_MissingCapabilityFallsBack(t *testing.T) {
+	cases := []struct {
+		name string
+		ls   agentsvc.LoopSession
+	}{
+		{"会话不实现读口", &fakeToolLoopSession{}},
+		{"实现读口但本轮无观察", &obsToolSession{obs: ""}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := newToolTestContext(c.ls, []model.ToolCall{
+				{ID: "t1", Name: "read_file", Arguments: `{"file_path":"a.txt"}`},
+			})
+			ctx.SetLastOutput("上游的产出")
+			out, _, err := (&ToolsExecutor{}).Execute(ctx)
+			if err != nil {
+				t.Fatalf("Execute 出错：%v", err)
+			}
+			if out != "上游的产出" || ctx.LastOutputVal() != "上游的产出" {
+				t.Fatalf("读不到观察应保持透传上游产出，got out=%q lastOutput=%q", out, ctx.LastOutputVal())
+			}
+		})
+	}
+}
+
+// TestToolsExecutor_NoCallsKeepsChannel 无工具调用时走「透传」早退路径：
+// 即便会话有观察读口也不得读取（那是上一轮留下的），数据通道必须原样不动。
+func TestToolsExecutor_NoCallsKeepsChannel(t *testing.T) {
+	ls := &obsToolSession{obs: obsTwoTools}
+	ctx := newToolTestContext(ls, nil)
+	ctx.SetLastOutput("模型这句就是最终答复")
+	out, finish, err := (&ToolsExecutor{}).Execute(ctx)
+	if err != nil || finish != "passed" {
+		t.Fatalf("应正常通过，got finish=%q err=%v", finish, err)
+	}
+	if out != "模型这句就是最终答复" || ctx.LastOutputVal() != "模型这句就是最终答复" {
+		t.Fatalf("无工具调用时不得改写数据通道，got out=%q lastOutput=%q", out, ctx.LastOutputVal())
+	}
+}
+
+// TestToolsExecutor_ClipsObservation 一轮并行多个工具时观察总量有上界：
+// 超长部分截断，不把 node_run 行与下游摘要输入推到数万字符。
+func TestToolsExecutor_ClipsObservation(t *testing.T) {
+	ls := &obsToolSession{obs: strings.Repeat("很长的工具输出", toolObsMaxChars)}
+	ctx := newToolTestContext(ls, []model.ToolCall{{ID: "t1", Name: "read_file"}})
+	out, _, err := (&ToolsExecutor{}).Execute(ctx)
+	if err != nil {
+		t.Fatalf("Execute 出错：%v", err)
+	}
+	r := []rune(out)
+	if len(r) != toolObsMaxChars+1 || !strings.HasSuffix(out, "…") {
+		t.Fatalf("超长观察应截断到 %d 字并带省略号，实际 %d 字", toolObsMaxChars, len(r))
+	}
+	if ctx.LastOutputVal() != out {
+		t.Fatal("截断后的观察才是写回数据通道的那一份")
+	}
+}

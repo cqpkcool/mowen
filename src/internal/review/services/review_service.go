@@ -17,17 +17,12 @@ import (
 
 // 委员会 gate 策略。
 const (
-	// GateAllPass 全过才过：任一委员判 fail 即整体不通过。
-	GateAllPass = "all_pass"
-	// GateMajorityPass 多数通过：通过人数严格过半（pass*2 > total）即整体通过。
-	GateMajorityPass = "majority_pass"
 )
 
 // 评审委员裁决结果（解析自委员的 LLM 输出）。
 const (
 	VerdictPass      = "pass"
 	VerdictFail      = "fail"
-	VerdictUndecided = "undecided"
 	// VerdictError 评审委员因「模型配置 / 基础设施」调用失败而无法给出裁决（区别于真实 FAIL）。
 	// 真实 FAIL 由委员 LLM 正常返回 VERDICT:FAIL 产生；本值代表「评审根本没有跑起来」，
 	// 例如模型端点 4xx/5xx、连接被拒、鉴权失败、未配置可用模型。这类错误员工无法修复，
@@ -46,12 +41,6 @@ const (
 	CycleError = "errored"
 )
 
-// ReviewTrigger 一次评审触发请求（worker 完成任务时由引擎钩子投递）。
-type ReviewTrigger struct {
-	WorkerID  string
-	SessionID string
-	TaskID    string
-}
 
 // CommitteeView 委员会监控面板聚合视图（前端委员会面板用，不进员工数据）。
 type CommitteeView struct {

@@ -10,20 +10,6 @@ import (
 	"github.com/mowen/mowen-go/src/internal/dao/services"
 )
 
-// AppendChatLog 展示用聊天记录（含 notice 等不入上下文的消息）。
-// 聊天记录行恒为「已完成的普通消息」：轨迹字段留空、status=0（完成）。
-//
-// seq 不由调用方传入：chat_events 同时承载执行轨迹行，两类行必须共用同一序号空间，
-// 若聊天行继续沿用 messages.seq，后插入的轨迹行会排到旧序号之前、ORDER BY seq 失效。
-// 统一由 AppendChatLogRow 在插入的同一临界区内分配「会话内单调递增」序。
-func (d *ConversationDao) AppendChatLog(sessionID, taskID, role, content, rendered string) {
-	d.AppendChatLogRow(&services.MessageRow{
-		SessionID: sessionID, TaskID: taskID, Role: role,
-		Content: content, Rendered: rendered,
-		Status: services.TraceDone,
-	})
-}
-
 // AppendChatLogRow 追加一条 chat_events 行（含执行轨迹行的节点名 / 执行 guid / 父 guid / 状态），返回行 id。
 //
 // 执行轨迹行（role=trace_node/trace_output/trace_edge）由 agent loop 运行期增量写入：
@@ -51,24 +37,29 @@ func (d *ConversationDao) AppendChatLogRow(r *services.MessageRow) string {
 	if r.CreatedAt == 0 {
 		r.CreatedAt = time.Now().UnixMilli()
 	}
-	_ = d.ds.Exec(func(db *sql.DB) error {
-		// seq 分配与 INSERT 同处一个 Exec（见方法注释）：若分配失败则整行不落库，
-		// 免得出现「有行但 seq=0」破坏展示序。
-		if r.Seq <= 0 {
-			var mx int
-			if e := db.QueryRow(
-				"SELECT COALESCE(MAX(seq),0) FROM chat_events WHERE session_id=?", r.SessionID).Scan(&mx); e != nil {
-				return fmt.Errorf("读取 chat_events 最大 seq 失败: %w", e)
-			}
-			r.Seq = mx + 1
-		}
-		_, e := db.Exec(
-			"INSERT INTO chat_events("+chatLogCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-			r.ID, r.SessionID, orEmpty(r.TaskID), r.Role, orEmpty(r.Content), orEmpty(r.Rendered),
-			r.Seq, r.CreatedAt, orEmpty(r.Name), orEmpty(r.Guid), orEmpty(r.ParentID), r.Status, orEmpty(r.Reasoning), r.Round)
-		return e
-	})
+	_ = d.ds.Exec(func(db *sql.DB) error { return appendChatLogRowOn(db, r) })
 	return r.ID
+}
+
+// appendChatLogRowOn 在 x 上分配 seq 并插入 chat_events 行，不做父行校验、不填默认值。
+// x 可为 *sql.DB 或 *sql.Tx，理由同 appendMessageOn。
+//
+// seq 分配与 INSERT 必须在同一个 x 内（见 AppendChatLogRow 注释）：若分配失败则整行不落库，
+// 免得出现「有行但 seq=0」破坏展示序。
+func appendChatLogRowOn(x execer, r *services.MessageRow) error {
+	if r.Seq <= 0 {
+		var mx int
+		if e := x.QueryRow(
+			"SELECT COALESCE(MAX(seq),0) FROM chat_events WHERE session_id=?", r.SessionID).Scan(&mx); e != nil {
+			return fmt.Errorf("读取 chat_events 最大 seq 失败: %w", e)
+		}
+		r.Seq = mx + 1
+	}
+	_, e := x.Exec(
+		"INSERT INTO chat_events("+chatLogCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		r.ID, r.SessionID, orEmpty(r.TaskID), r.Role, orEmpty(r.Content), orEmpty(r.Rendered),
+		r.Seq, r.CreatedAt, orEmpty(r.Name), orEmpty(r.Guid), orEmpty(r.ParentID), r.Status, orEmpty(r.Reasoning), r.Round)
+	return e
 }
 
 // UpdateChatLogRow 按行 id 更新状态与内容（轨迹行：执行中 → 完成时回填输出内容），
@@ -211,32 +202,6 @@ func (d *ConversationDao) ListChatLog(sessionID string) ([]*services.MessageRow,
 		rows, e := db.Query(
 			"SELECT "+chatLogCols+" FROM chat_events "+
 				"WHERE session_id=?"+traceRoleExclusion+" ORDER BY seq ASC", sessionID)
-		if e != nil {
-			return e
-		}
-		defer rows.Close()
-		for rows.Next() {
-			m, e2 := mapChatLogRow(rows)
-			if e2 != nil {
-				return e2
-			}
-			out = append(out, m)
-		}
-		return rows.Err()
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// ListChatLogByTask 按 session + task 过滤的聊天记录（评审员严格读取 worker 当前 task 的 messages）。
-func (d *ConversationDao) ListChatLogByTask(sessionID, taskID string) ([]*services.MessageRow, error) {
-	var out []*services.MessageRow
-	err := d.ds.Exec(func(db *sql.DB) error {
-		rows, e := db.Query(
-			"SELECT "+chatLogCols+" FROM chat_events "+
-				"WHERE session_id=? AND task_id=?"+traceRoleExclusion+" ORDER BY seq ASC", sessionID, taskID)
 		if e != nil {
 			return e
 		}

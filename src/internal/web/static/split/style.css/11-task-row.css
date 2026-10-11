@@ -1,0 +1,167 @@
+/* ============================================================ dock「任务列表」节的行视觉
+ *
+ * 为什么单独一个分片、且排在最后：
+ *   03 分片里 `.msg-item .trace-btn`（原「评审跑次按钮」）与 `.task-row .pdel-btn` 同特异度、
+ *   靠书写顺序决胜，前者没被覆盖到的属性（color / margin-left / padding）会漏进任务行；
+ *   03 又已经 900+ 行、离 1,000 行体量围栏只剩几十行。所以这里用 `#sessionTaskList` 前缀
+ *   一次性收口（id 特异度高于两条旧规则），不再往 03 里堆补丁。
+ */
+
+/* ---- 行卡片 ---- */
+#sessionTaskList .task-row {
+  position: relative;
+  padding: 8px 10px 8px 12px;
+  margin-bottom: 2px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  transition: background .15s, border-color .15s;
+}
+#sessionTaskList .task-row:hover {
+  background: var(--panel-2);
+  border-color: rgba(255, 255, 255, .07);
+}
+
+/* 左侧状态色竖条：扫一眼列表就能看出哪条在跑，不用逐行去读第二行那颗药丸。 */
+#sessionTaskList .task-row::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 9px;
+  bottom: 9px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--tk-st, rgba(255, 255, 255, .12));
+}
+#sessionTaskList .task-row.st-running { --tk-st: #9AD17F; }
+#sessionTaskList .task-row.st-done { --tk-st: rgba(154, 209, 127, .5); }
+#sessionTaskList .task-row.st-failed { --tk-st: #FF9C8F; }
+#sessionTaskList .task-row.st-queue { --tk-st: #E7B877; }
+#sessionTaskList .task-row.st-reviewing { --tk-st: #E7B877; }
+#sessionTaskList .task-row.st-revising { --tk-st: #8BBCE8; }
+#sessionTaskList .task-row.st-cancelled { --tk-st: rgba(255, 255, 255, .22); }
+#sessionTaskList .task-row.st-stopped { --tk-st: #E8A0A0; }
+/* 只有「执行中」这一种状态值得动：其余状态静止。 */
+#sessionTaskList .task-row.st-running::before { animation: taskRailBreath 1.6s ease-in-out infinite; }
+@keyframes taskRailBreath {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #sessionTaskList .task-row.st-running::before { animation: none; }
+}
+
+/* 子任务的缩进沟槽里画一条引导线：原来只有裸 marginLeft，看不出挂在谁下面。 */
+#sessionTaskList .task-row.is-child::after {
+  content: '';
+  position: absolute;
+  left: -9px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border, rgba(255, 255, 255, .08));
+}
+
+/* ---- 首行：预览文本 ---- */
+#sessionTaskList .task-row .mpreview {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-strong);
+}
+
+/* ---- 操作按钮组：静止半透明常驻，别等 hover 才凭空蹦出来 ---- */
+#sessionTaskList .task-row .task-btns { gap: 2px; }
+#sessionTaskList .task-row .pdel-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  margin-left: 0;
+  opacity: .45;
+}
+#sessionTaskList .task-row .pdel-btn svg { width: 14px; height: 14px; display: block; }
+#sessionTaskList .task-row:hover .pdel-btn,
+#sessionTaskList .task-row .pdel-btn.active,
+#sessionTaskList .task-row .pdel-btn:focus-visible { opacity: 1; }
+/* 四枚图标静止时同色，hover 才各自上色（03 分片里的 per-kind hover 配色继续生效）。 */
+#sessionTaskList .task-row .pdel-btn { color: var(--text-dim); }
+
+/* ---- 元信息行：状态药丸是唯一重点，其余降成暗色文本 ---- */
+#sessionTaskList .task-row .mbottom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+/* 药丸和时间都不许在内部折行：改成 flex 之后它们会被压成「排队 / 中」两行，
+   行内布局一挤就先掉字，宁可整项不画也不要把状态名拆开。 */
+#sessionTaskList .task-row .mbottom > * {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+#sessionTaskList .task-row .mbottom .mrole {
+  font-size: 10.5px;
+  line-height: 16px;
+  padding: 0 6px;
+}
+/* 「我」和模式标签（assistant/plan/…）不是状态，去掉药丸底，别和状态抢注意力。
+   模式标签排在行尾且允许被压：dock 拖窄 / 子任务缩进两三级时，先掉的是这个最不重要的词，
+   而不是中间那个时间戳。 */
+#sessionTaskList .task-row .mbottom .mrole.user,
+#sessionTaskList .task-row .mbottom .mrole.assistant,
+#sessionTaskList .task-row .mbottom .mrole.ask,
+#sessionTaskList .task-row .mbottom .mrole.plan,
+#sessionTaskList .task-row .mbottom .mrole.agent {
+  background: transparent;
+  padding: 0;
+  color: var(--text-dim);
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+}
+#sessionTaskList .task-row .mbottom .mrole.assistant,
+#sessionTaskList .task-row .mbottom .mrole.ask,
+#sessionTaskList .task-row .mbottom .mrole.plan,
+#sessionTaskList .task-row .mbottom .mrole.agent {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+#sessionTaskList .task-row .mbottom .mtime {
+  /* 03 分片 `.msg-item .mtime{margin-left:auto}` 会把时间推到行尾：那样 dock 一窄，
+     被裁掉的就是时间戳而不是行尾的模式标签，所以这里显式按回自然顺序。 */
+  margin-left: 0;
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+#sessionTaskList .task-row .mbottom .msg-src-tag { font-size: 11px; }
+
+/* ---- 失败详情面板：与行卡片同圆角，左侧缩进到行的文字列下面 ---- */
+#sessionTaskList .task-error-panel {
+  margin: 4px 4px 4px 12px;
+  border-radius: 6px;
+}
+/* 「失败详情」右上角那颗 ×：03 分片的 `.task-row .pdel-btn` 基座管不到它（面板是行的兄弟节点，
+   不在行内），于是它一直顶着浏览器的默认按钮外观 —— 一块亮灰底。补上同一套静止/悬停口径。 */
+#sessionTaskList .task-error-panel .tep-close {
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+#sessionTaskList .task-error-panel .tep-close:hover {
+  background: rgba(199, 76, 80, .25);
+  color: #FF9C8F;
+}
+
+/* ---- 产物展开面板：对齐行的文字列，文件图标换成线性 SVG ---- */
+#sessionTaskList .task-artifacts-panel {
+  margin: 4px 2px 2px;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid var(--border, rgba(255, 255, 255, .06));
+  border-radius: 6px;
+  background: var(--panel-2);
+}
+#sessionTaskList .art-file-icon { display: inline-flex; align-items: center; color: var(--text-dim); }
+#sessionTaskList .art-file-icon svg { width: 12px; height: 12px; display: block; }

@@ -17,6 +17,7 @@ import (
 type noopMemory struct{}
 
 func (noopMemory) LoadContext(string) []model.ChatMessage                             { return nil }
+func (noopMemory) LoadContextRows(string) ([]model.ChatMessage, []string)             { return nil, nil }
 func (noopMemory) LoadChatLog(string) []model.ChatMessage                             { return nil }
 func (noopMemory) AppendUser(string, string, []model.ImageRef, []jsonx.Object) string { return "" }
 func (noopMemory) AppendAssistant(string, *model.ChatResponse)                        {}
@@ -25,8 +26,8 @@ func (noopMemory) AppendNotice(string, string)                                  
 func (noopMemory) AppendError(string, string)                                         {}
 func (noopMemory) Clear(string)                                                       {}
 func (noopMemory) ContextSize(string) int                                             { return 0 }
-func (noopMemory) SetTaskID(string)                                                   {}
-func (noopMemory) CurrentTaskID() string                                              { return "" }
+func (noopMemory) SetTaskID(string, string)                                           {}
+func (noopMemory) TaskIDFor(string) string                                            { return "" }
 func (noopMemory) UpdateLastAssistantContent(string, string)                          {}
 
 var _ msvc.MemoryStore = noopMemory{}

@@ -16,9 +16,11 @@ import (
 // mustFind → panic。对本包而言那一刻通常是「用户刚点了菜单里的一行」，而宿主是个常驻服务，
 // 于是表现成「服务起来几秒后自己没了」，日志里只有一行 panic。
 //
-// 表里现在只剩控制台、前台窗口、剪贴板、窗口枚举这四族：托盘那六百行（含曾经最容易挂错的
+// 表里现在只剩前台窗口、剪贴板、窗口枚举与自绘弹层这几族：托盘那六百行（含曾经最容易挂错的
 // 三条 —— GetDC/ReleaseDC 在 user32 而声明在 wingdi.h、CreateIconIndirect 在 user32 而非常见的
-// gdi32、Shell_NotifyIcon 在 shell32）2026-09-28 整批交给 fyne.io/systray，见 tray_fyne_windows.go。
+// gdi32、Shell_NotifyIcon 在 shell32）2026-09-28 整批交给 fyne.io/systray，见 tray_fyne_windows.go；
+// 控制台那两条（GetConsoleWindow / GetConsoleProcessList）随「藏黑窗」整族在 2026-10-07 退场，
+// 理由记在 winapi_windows.go 顶上那一段。
 // 那三条知识没有丢：它们记在台账的等价变异那一格里，不是记在代码里 ——
 // 代码里的注释只在代码活着时才有人读。
 //
@@ -33,11 +35,26 @@ var procsByDLL = []struct {
 		procShowWindow, procSetForegroundWindow, procAllowSetForegroundWindow,
 		procGetWindowThreadProcID, procEnumWindows, procIsWindowVisible, procIsIconic,
 		procOpenClipboard, procEmptyClipboard, procSetClipboardData, procCloseClipboard,
+		// 弹层：窗口与消息循环。GetDC/ReleaseDC 归这一组，尽管它们声明在 wingdi.h。
+		procGetDC, procReleaseDC, procGetCursorPos, procMonitorFromPoint, procGetMonitorInfo,
+		procRegisterClassEx, procCreateWindowEx, procDefWindowProc, procDestroyWindow,
+		procSetWindowPos, procSetWindowRgn, procInvalidateRect,
+		procGetMessage, procTranslateMessage, procDispatchMessage, procPostQuitMessage,
+		procPostMessage,
+		procSetCapture, procReleaseCapture, procBeginPaint, procEndPaint, procDrawText,
+		procGetSystemMetrics,
+		// 弹层的光标两条与上面同一组（WM_SETCURSOR 那一格要用）。
+		procLoadCursor, procSetCursor,
+	}},
+	{"gdi32.dll", []*windows.LazyProc{
+		procGetDeviceCaps, procCreateSolidBrush, procCreatePen, procSelectObject,
+		procDeleteObject, procGetStockObject, procRoundRect, procRectangle,
+		procCreateRoundRectRgn, procMoveToEx, procLineTo, procSetTextColor,
+		procSetBkMode, procCreateFont, procGetTextExtentPoint,
 	}},
 	{"kernel32.dll", []*windows.LazyProc{
-		procGetConsoleWindow, procGetConsolePIDList,
 		procGlobalAlloc, procMoveMemory,
-		procGlobalLock, procGlobalFree,
+		procGlobalLock, procGlobalFree, procGetModuleHandle,
 	}},
 }
 
@@ -95,9 +112,14 @@ func TestAllWin32ProcsAreListed(t *testing.T) {
 }
 
 // TestEasilyConfusedProcsAreInRightGroup 钉住「名字对但 DLL 容易记错」的归属。
-// 分组写错时上面那格也会红，但报的是「解析不出来」；这一格直接说出该在哪。
 //
-// 留下来的这一族全是剪贴板：它的内存操作在 kernel32（GlobalAlloc/GlobalLock/RtlMoveMemory），
+// 【这一格与上面那格的分工，是 #101 的 D2 那一格变异实测出来的】表上的组名只是**账本**：
+// LazyProc 自己带着声明处绑好的那份 DLL，所以把 procLoadCursor 在表里挪进 gdi32 一组，
+// 上面那格照样全绿（实跑得出来的，不是推测），只有这一格会红。真正会咬人的挂错发生在
+// **winapi_windows.go 的声明**那侧（写成 `gdi32.NewProc("LoadCursorW")`），那一格归上面那格抓
+// （Find 解析不出来）。两边各有一格：这里保「读代码的人对归属的模型」，那里保运行时。
+//
+// 留下来的这一族最早全是剪贴板：它的内存操作在 kernel32（GlobalAlloc/GlobalLock/RtlMoveMemory），
 // 而剪贴板本身在 user32 —— 一次复制跨两个 DLL，写的时候顺着「这是 GDI/内存的事」的直觉
 // 就把整组挂错了。
 func TestEasilyConfusedProcsAreInRightGroup(t *testing.T) {
@@ -118,7 +140,20 @@ func TestEasilyConfusedProcsAreInRightGroup(t *testing.T) {
 		{procOpenClipboard, "user32.dll", "同上，别跟着内存操作跑到 kernel32"},
 		{procGlobalAlloc, "kernel32.dll", "全局堆在 kernel32"},
 		{procMoveMemory, "kernel32.dll", "真名是 RtlMoveMemory，不在 user32 也不在 gdi32"},
-		{procGetConsolePIDList, "kernel32.dll", "控制台归 kernel32，不是那个更常见的 user32"},
+		// #99 弹层把 2026-09-28 记在台账里的那条老坑又捡回来一次：这三条的名字全都像 GDI 的，
+		// 其中两条真的不是。挂错的现场不是编译失败，是用户第一次右键时 panic。
+		{procGetDC, "user32.dll", "wingdi.h 里声明、user32.dll 里实现 —— 本族历史上栽过一次"},
+		{procReleaseDC, "user32.dll", "同上，成对的两条不会分家到两个 DLL"},
+		{procGetDeviceCaps, "gdi32.dll", "这一条真的在 gdi32，别跟着上面两条跑到 user32"},
+		// #101 光标那两条：系统光标（IDC_*）整套都在 user32，与绘制无关 —— 而 SetWindowRgn、
+		// RoundRect 那些就在 gdi32，弹层这一族两头都碰，一次改动里顺手把光标归给「画的那一侧」
+		// 是很自然的读法，那正是这里要说不自然的地方。
+		{procLoadCursor, "user32.dll", "IDC_* 那套系统光标在 user32（winuser.h）"},
+		{procSetCursor, "user32.dll", "与上面那条成对，同一次 WM_SETCURSOR 不会跨两个 DLL"},
+		// 投递与取文本那两条：名字像 GDI/像内核的都无妨，要紧的是**另一条同族消息函数**
+		// （SendMessage）根本不该出现在这里 —— 它同步等待，从 systray 的消息循环线程发给弹层
+		// 那条线程，就是把「一次右键」变成两条线程互相等待，现场是托盘整体冻住。
+		{procPostMessage, "user32.dll", "窗口消息在 user32；本族只用异步的那一条，没有 SendMessage"},
 	} {
 		if got := group(c.p); got != c.dll {
 			t.Errorf("%s 归在 %s，应为 %s（%s）", c.p.Name, got, c.dll, c.why)

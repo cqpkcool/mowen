@@ -6,7 +6,6 @@
     var atts = (S.attachments || []).slice();
     if (!text && !atts.length) { toast('请输入内容或选择文件', 'err'); return; }
 
-    clearPlaceholder();
     input.value = '';
     S._fitInput && S._fitInput();
     refreshComposerButtons();
@@ -122,6 +121,7 @@
   function submitSync(payload) {
     _stopRequested = false;  // 用户主动发消息：清除停止标记
     _streamDropCount = 0;
+    setHistorySteps(null);   // 新一轮开始：上一轮历史派生出的清单当场作废（进度条宁缺不假）
     setBusy(true);
     S.pending = (S.pending || 0) + 1;
     return api('POST', API + '/' + S.worker.id + '/chat', payload).then(function (data) {
@@ -161,6 +161,7 @@
   function submitStreaming(payload) {
     _stopRequested = false;  // 用户主动发消息：清除停止标记，允许新的 SSE 连接正常工作
     _streamDropCount = 0;     // 重置断流计数
+    setHistorySteps(null);   // 新一轮开始：上一轮历史派生出的清单当场作废（与 submitSync 同一句口径）
     setBusy(true);
     S.pending = (S.pending || 0) + 1;
     // 【修复】Producer 先于 Consumer：旧逻辑 ensureTail() 在 api() 之前执行，
@@ -191,15 +192,6 @@
       loadPending().catch(function () {});
       return delivered;
     });
-  }
-
-  /** 清除首屏占位（空会话提示），避免与真实消息混排。 */
-  function clearPlaceholder() {
-    var body = $('#chatBody');
-    var ph = $('#chatPlaceholder');
-    if (ph && ph.parentNode) ph.parentNode.removeChild(ph);
-    var placeholder = body.querySelector('.placeholder');
-    if (placeholder) body.removeChild(placeholder);
   }
 
   // ============================================================ 斜杠指令面板（/ 启动器：指令 + 技能）
@@ -576,8 +568,7 @@
     var bubble = el('div', 'bubble');
     wrap.appendChild(reasoningWrap);
     wrap.appendChild(bubble);
-    // 本轮已报过 todo 清单的话，把步骤芯片搬到这个新气泡的尾部（实时进度只跟最新气泡）
-    mountLiveSteps(wrap);
+    // 实时进度不再往每个新气泡里搬一枚芯片（那会跟手复制出多枚转圈）——统一看输入框上方的进度条。
     body.appendChild(wrap);
     // 执行轨迹：把轨迹容器挂到当前助手消息内、回复气泡之前（node_run 可能早于本调用，已在 Trace 内缓冲）
     if (window.Trace && window.Trace.bindLive) { try { Trace.bindLive(wrap); } catch (e) {} }
@@ -740,16 +731,15 @@
       l2.rtext.textContent = '';
       l2.rlabel.textContent = '推理异常（乱码）';
       l2.reasoning.classList.add('reasoning-abnormal');
-      var tip = el('div', 'reasoning-abnormal-tip', '⚠️ 模型输出异常（无意义乱码），已保留提交参数。可点击任务项上的 🐛 调试图标复现。');
+      var tip = el('div', 'reasoning-abnormal-tip', '⚠ 模型输出异常（无意义乱码），已保留提交参数。可点击任务项上的调试图标复现。');
       l2.rtext.appendChild(tip);
       ChatScroll.scroll();
       return;
     }
-    // 更新摘要标签：预览取正文**开头** 77 字，文本一过 80 字它就是常量 ⇒ 只在文案真的变了才写
+    // 更新摘要标签：预览与刷新侧（trace.js buildReasoningInline / 正文推理卡）共用
+    // reasonPreview 一个口径；文本一过 120 字它就是常量 ⇒ 只在文案真的变了才写
     if (l2.rlabel) {
-      var full = l2.rbuf;
-      var preview = full.length > 80 ? full.slice(0, 77) + '...' : full;
-      var label = '推理 ' + preview.replace(/\s+/g, ' ').trim();
+      var label = '推理 ' + reasonPreview(l2.rbuf);
       if (label !== l2._rlabel) { l2._rlabel = label; l2.rlabel.textContent = label; }
     }
     ChatScroll.scroll();  // 推理过程：智能滚动
@@ -810,6 +800,6 @@
     }
     finishLive(data);
     loadSessionTasks().catch(function () {}); // 任务完成（含 done/stopped/cancelled）后刷新会话任务列表
-    // 逐轮明细 modal 不自动刷新（会冲掉用户手动折叠态），由标题栏 ⟳ 按钮手动刷新。
+    // 节点执行明细 modal 不自动刷新（会冲掉用户手动折叠态），由标题栏 ⟳ 按钮手动刷新。
   }
 

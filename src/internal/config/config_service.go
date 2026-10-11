@@ -96,30 +96,19 @@ type ConfigService interface {
 	ContextHeadProtect() int
 	ContextTailRatio() int
 	ContextToolResultMaxChars() int
-	// ContextCompactEvery agent loop 长任务上下文压缩间隔（每 N 轮强制压缩一次；0=仅按预算触发）。
-	ContextCompactEvery() int
-	// ContextCompactTriggerPercent 运行期压缩的百分比触发阈值（0-1）：估算 token 超过「预算×阈值」即触发，
-	// 显式留出 reserve headroom，避免临门一脚才压（对齐 grok-build 85% + pi/opencode reserve 思想）。
+	// ContextCompactTriggerPercent 运行期压缩的**唯一**触发判据（0-1）：估算 token 超过「预算×阈值」即压缩。
+	// 2026-09-23 用户裁定：冷却 / 定期 / 最小可压 / 收缩护栏四道闸全部退出判据，此旋钮不再是「阈值之外
+	// 还要满足的条件」，而是「要不要动手」的全部答案。默认 0.85，显式留出 reserve headroom，
+	// 避免临门一脚才压（对齐 grok-build 85% + pi/opencode reserve 思想）。
 	ContextCompactTriggerPercent() float64
-	// ContextCompactMinSavedTokens 最小节省阈值：压缩后节省 token 不足该值视为无意义压缩，放弃本次压缩，
-	// 防抖动与无谓扰动（对齐 grok-build min_compactable_tokens 思想）。
-	ContextCompactMinSavedTokens() int
-	// ContextCompactMinNewTokens 周期性压缩（compactEvery）的前置门槛：距上次压缩以来
-	// 新增 token 不足该值时，即使轮数到了也不压缩。默认 4000；0/负 = 不启用该门槛（回到纯周期行为）。
-	// 用途：让「每 N 轮压一次」与「是否真的需要压」解耦——小上下文被周期性摘要纯属浪费，
-	// 且每次摘要都是一次失忆机会（P1-2）。
-	ContextCompactMinNewTokens() int
 	// ContextCompactMode 压缩模式（对齐 grok-build IntraCompactionMode）：
 	//   - "fullreplace"（默认）：整段对话一次性 LLM 摘要为单条，替换全部历史（grok-build 默认）；
 	//   - "headtail"：保留 head/tail 原样、仅摘要中段（旧结构算法，作为摘要器不可用时的 fallback）。
 	ContextCompactMode() string
-	// ContextCompactMaxReductionRatio 收缩护栏（0-1）：压缩后 token 数 > 压缩前 × 该比例即视为「没压够」而放弃，
-	// 强制压缩必须至少收缩 (1-比例) 的比例（grok-build max_reduction_ratio，默认 0.8 = 至少缩 20%）。
-	// 直接根治「绝对 minSaved 阈值过弱导致长任务上下文无界增长」。
-	ContextCompactMaxReductionRatio() float64
-	// ContextCompactMinCompactableTokens token 下限：整段估算 token 不足该值视为无需压缩（grok-build min_compactable_tokens，默认 5000）。
-	// 替代旧的「条数 < 4」弱判定，统一为 token 口径。
-	ContextCompactMinCompactableTokens() int
+	// ContextEnforcement 阶梯压不到位时的保底动作（ai.context.enforcement，默认 clip）：
+	//   - "observe"：只报读数，原样提交超限请求（旧行为）；
+	//   - "clip"：再做一次确定性硬裁（非 must-Keep 整组丢弃），直到判据落回阈值或候选耗尽。
+	ContextEnforcement() string
 	// ContextCompactSummarizerBudget 摘要器输入预算（token）：喂给 LLM 摘要的对话片段上限；
 	// 0 = 自动 = min(ContextMaxTokens - summaryMaxTokens - 2048, 上限保护)。fullreplace 前先经 fit ladder 裁到此预算内，
 	// 避免长对话撑爆摘要 prompt（对齐 grok-build summarizer_input_budget）。
@@ -131,6 +120,11 @@ type ConfigService interface {
 	//
 	// ContextArchiveEnabled 是否在工具输出截断**之前**把原文写入 context_archives（C1 无损副仓）。
 	ContextArchiveEnabled() bool
+	// ContextArchiveMaxRows 每会话副仓最多留多少条工具原文（条数上限，在写入处执法；<=0 不执法）。
+	ContextArchiveMaxRows() int
+	// ContextArchiveMaxBytes 每会话副仓最多留多少字符（size 之和，在召回缓存处执法；<=0 不执法）。
+	// 两个读数缺一不可：条数管不住「几条几万行的日志」，字符管不住「几万条短输出」。
+	ContextArchiveMaxBytes() int
 	// ContextRecallEnabled 是否按用户本轮提问检索副仓并回填片段（C2/C3 召回）。
 	ContextRecallEnabled() bool
 	// ContextRecallMaxItems 单次召回最多回填多少条文档。
@@ -141,6 +135,12 @@ type ConfigService interface {
 	ContextRecallSnippetChars() int
 	// ContextAnchorEnabled 是否每次模型调用都注入 [长期记忆] 锚点块（C4 锚点常驻）。
 	ContextAnchorEnabled() bool
+	// ContextUserMemoryEnabled 是否每次模型调用都注入 [用户记忆] 块（workers.user_memory，
+	// 留空则继承全局默认记忆 ai.worker.defaults.userMemory）。
+	//
+	// 它存在的意义：user_memory 这一栏有 UI、有列、有 CRUD，但**没有读者就等于没有功能**；
+	// 这个开关是「真注入」与「退回纯备注」的唯一分界，所以必须显式可关。
+	ContextUserMemoryEnabled() bool
 
 	// ---------------------------------------------------- P0-2 旧工具输出 prune（每轮渐进瘦身）
 	// ContextPruneProtectTurns prune 跳过最近 N 个模型轮次（默认 2）。
@@ -163,6 +163,20 @@ type ConfigService interface {
 	// 并支持 worker 局部覆盖（summaryMaxTokens / summaryMaxAttempts / summaryRetryDelaySecs /
 	// summaryMinChars / summaryFailThreshold / summaryCooldownMs）。
 	SummaryPolicy() SummaryPolicy
+
+	// ---------------------------------------------------- 微信 1:1 自动回复（companion 进程内 Go 包，仅 Windows 桌面机）
+	WeChatEnabled() bool
+	WeChatMode() string        // windows / mock
+	WeChatPollIntervalMs() int // 轮询间隔（毫秒），即周期截屏频率
+	WeChatDryRun() bool        // 灰度护栏：true=只填输入框不真正按发送键
+	WeChatMaxHistory() int     // 单客户会话上下文条数
+	WeChatAutoSend() bool      // false=只生成回复不发送
+	WeChatTargetWorkerId() string
+
+	// ---------------------------------------------------- 开发者环境（全局默认，客户端本机工具链路径）
+	// DevEnvPaths 返回开发者环境配置的工具链路径（mavenPath / goPath / pythonPath / javaPath /
+	// nodePath / envDesc → 用户配置的原始路径，未配置为空串）。终端工具据此把 bin 目录前置注入 PATH。
+	DevEnvPaths() map[string]string
 
 	// ---------------------------------------------------- 配置读写
 	WorkerDefaults() jsonx.Object

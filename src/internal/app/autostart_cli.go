@@ -75,8 +75,13 @@ func (s *serverApp) RunAutostart(mode string, args []string) int {
 	// 的后果 —— 带 --port=8446 启动登记出 8080，图标指向的地址开机后没人监听。
 	//
 	// 桌面开关同理带**这一条命令行里显式说过的**那几张脸（`--tray` / `--window`）：命令行上没写
-	// 就仍是无头登记 —— 今天 `--autostart=enable` 的主流用法是部署一个后台服务，硬写两个开关
-	// 会把那条路的语义改掉。取的是 os.Args 整条而不是摘过一遍的 rest：本分支自己的参数里就写着
+	// 就一个字也不钉，而「一个字也不钉」并不等于屏幕上什么都不出现 —— Windows 上被登录项拉起来的
+	// 那一次照样驻留，驻留就默认挂一枚托盘图标，少的只是那张露面的窗口（判据住在 resolveTrayFlag，
+	// 开机那一刻的形状由 TestBootDefaultsAreTheRuledShape 钉着）。
+	// 真要一座连图标都没有的后台服务，得在登记那一刻明写 `--autostart=enable --no-tray`：
+	// 那条否定与默认不同，会被照实钉进登记项。反过来把两张脸一律写进每一项，改的就是这条路的语义 ——
+	// 默认会变而登记不会，钉进去的旧默认成一条谁也没写过、却盖住新默认的死形状。
+	// 取的是 os.Args 整条而不是摘过一遍的 rest：本分支自己的参数里就写着
 	// 用户要的那张脸，而两种写法（`--tray` 与 `--tray=true`）的判据只有一份（见 desktop_flags.go）。
 	desktopFlags, derr := desktopFlagsFromArgs(os.Args[1:])
 	if derr != nil {

@@ -202,30 +202,6 @@ func mapChatLogRow(rows *sql.Rows) (*services.MessageRow, error) {
 	return msg, nil
 }
 
-// mapTodo todos 行 → 实体。
-func mapTodo(rows *sql.Rows) (*services.TodoRow, error) {
-	m, err := scanRow(rows)
-	if err != nil {
-		return nil, err
-	}
-	t := &services.TodoRow{}
-	t.ID = str(m, "id")
-	t.SessionID = str(m, "session_id")
-	t.Title = str(m, "title")
-	t.Description = str(m, "description")
-	t.Status = str(m, "status")
-	t.ActiveForm = str(m, "active_form")
-	t.Metadata = str(m, "metadata_json")
-	if t.Metadata == "" {
-		t.Metadata = "{}"
-	}
-	t.Seq = intv(m, "seq")
-	t.CreatedAt = int64v(m, "created_at")
-	t.UpdatedAt = int64v(m, "updated_at")
-	return t, nil
-}
-
-
 // mapRoundTrace round_traces 行 → 实体。
 func mapRoundTrace(rows *sql.Rows) (*services.RoundTrace, error) {
 	m, err := scanRow(rows)
@@ -262,6 +238,7 @@ func mapRoundTrace(rows *sql.Rows) (*services.RoundTrace, error) {
 		t.ToolsExecuted = "[]"
 	}
 	t.DurationMs = int64v(m, "duration_ms")
+	t.CompactionJSON = str(m, "compaction_json")
 	t.CreatedAt = int64v(m, "created_at")
 	return t, nil
 }
@@ -278,6 +255,7 @@ func mapRolePreset(rows *sql.Rows) (*services.RolePreset, error) {
 	p.Role = str(m, "role")
 	p.SystemPrompt = str(m, "system_prompt")
 	p.Mode = str(m, "mode")
+	p.DefaultTools = decodeDefaultTools(str(m, "default_tools"))
 	p.SortOrder = intv(m, "sort_order")
 	p.BuiltIn = boolv(m, "built_in")
 	p.CreatedAt = int64v(m, "created_at")

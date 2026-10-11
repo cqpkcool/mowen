@@ -4,6 +4,7 @@ package nuphus
 
 import (
 	"fmt"
+	"os"
 	"testing"
 
 	"github.com/mowen/mowen-go/src/internal/jsonx"
@@ -11,7 +12,13 @@ import (
 )
 
 func TestImageOcrFunctionCalling(t *testing.T) {
-	args := jsonx.ParseObject(`{"path":"F:/Program/onnx-models/00018069.jpg"}`)
+	// 路径守卫会拒绝工作目录之外的文件（这是预期安全行为，见 resolveInputFile），
+	// 所以用仓内 e2e 截图（相对包目录）；该文件由 e2e 套件生成，缺失时跳过。
+	const img = "../../../e2e/.run/verify_frontend_diag.png"
+	if _, err := os.Stat(img); err != nil {
+		t.Skipf("测试图片不存在（先跑一次 e2e 生成），跳过：%v", err)
+	}
+	args := jsonx.ParseObject(`{"path":"` + img + `"}`)
 	out, err := imageOcr(args, services.Of("."))
 	if err != nil {
 		t.Fatalf("image_ocr 调用失败: %v", err)
@@ -20,6 +27,9 @@ func TestImageOcrFunctionCalling(t *testing.T) {
 	fmt.Println(out)
 	if !contains(out, "blocks") {
 		t.Fatalf("image_ocr 输出缺少 blocks 字段: %s", out)
+	}
+	if !contains(out, `"available":true`) {
+		t.Fatalf("本地 OCR 引擎应可用（模型就绪时工厂不得降级到桩）: %s", out)
 	}
 }
 

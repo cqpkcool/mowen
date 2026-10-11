@@ -182,6 +182,83 @@ func TestStaticInterjectRouteWiredEndToEnd(t *testing.T) {
 	}
 }
 
+// reClassToken 按「完整类名」找已被摘掉的 lq-btn：后面必须不是标识符字符，
+// 否则仍然存在的按钮容器 .lq-btns 会被当成它而误判成回归。
+var reClassToken = regexp.MustCompile(`lq-btn[^\w-]`)
+
+// TestStaticQueueHeadLineAndInterject 钉住待发列表的「只有异常才播报」布局：
+//   - 常态上方不留任何说明行（图二里没有这一行），所以那句「当前任务结束后自动推送」不得回来；
+//   - 点过停止后的「不会自动推送」必须还在，而且只能在 _stopRequested 为真时出现 ——
+//     它是唯一能让用户看出「这一串看着像会自己发、其实永远不发」的地方，删了就是吞掉安全信号；
+//   - 「插话」是图标 + 文字、无边框，且类名 lq-interject 不能改：e2e 与 setBusy 重绘都按它选元素。
+func TestStaticQueueHeadLineAndInterject(t *testing.T) {
+	app := readStatic(t, "app.js")
+	render := jsFn(t, app, "function renderChatQueue() {")
+
+	for _, gone := range []string{"lq-head", "当前任务结束后自动推送"} {
+		if strings.Contains(render, gone) || strings.Contains(readStatic(t, "style.css"), gone) {
+			t.Fatalf("%q 又回来了：常态说明行已按图二删掉（app.js 与 style.css 要一起摘）", gone)
+		}
+	}
+	// 带边框的 lq-btn 整套摘掉，但 .lq-btns（按钮容器）还在 —— 所以要按「完整类名」找，不能裸 Contains。
+	if reClassToken.FindStringIndex(render) != nil || reClassToken.FindStringIndex(readStatic(t, "style.css")) != nil {
+		t.Fatal(`"lq-btn" 又回来了：插话已改为无边框的 .lq-interject，边框那套规则要一起摘`)
+	}
+	if !strings.Contains(render, "if (_stopRequested) {") {
+		t.Fatal("renderChatQueue 的停止播报不再受 _stopRequested 守卫：要么常态就吵，要么停止后彻底无声")
+	}
+	if !strings.Contains(render, "lq-stopped") || !strings.Contains(render, "不会自动推送") {
+		t.Fatalf("点停止后队列不再播报「不会自动推送」：用户会以为待发的那几条还在自己发\n%s", render)
+	}
+	if r := cssRule(t, ".lq-stopped"); !strings.Contains(r, "var(--warning)") {
+		t.Fatalf(".lq-stopped 必须用告警色（它只在异常态出现，与常态文案同色就看不出是告警）：%s", r)
+	}
+
+	if !strings.Contains(render, "el('button', 'lq-interject')") {
+		t.Fatal("插话按钮的类名不再是唯一的 lq-interject：改名会让 e2e 选不中、可用性刷新逻辑失配")
+	}
+	if !strings.Contains(render, "bIn.innerHTML = LQ_INTERJECT_SVG + '<span>插话</span>';") {
+		t.Fatal("插话不再是「↩ 图标 + 文字」：这一行的动作分量区分全靠它")
+	}
+	cst := regexp.MustCompile(`(?m)^  var LQ_INTERJECT_SVG = '(<svg[^']+)';$`).FindStringSubmatch(app)
+	if len(cst) != 2 {
+		t.Fatal("LQ_INTERJECT_SVG 不再是 app.js 顶部的常量（内联进渲染函数就没法和编辑/删除图标同处管理）")
+	}
+	if r := cssRule(t, ".lq-interject"); !strings.Contains(r, "border: none") {
+		t.Fatalf(".lq-interject 不再是无边框（图二里它和编辑/删除一样是裸按钮）：%s", r)
+	}
+}
+
+// TestStaticQueueSingleLineShape 钉住 2026-09-25 按参照图一裁定的单行布局：
+//   - 每条待发只占一行，放不下就省略号截断（pre-wrap / max-height 那套多行卡片形态不得回来）；
+//   - 全文靠悬停 title 兜底，行首带「排队中」记号 lq-mark（图标常量仍在 app.js 顶部统一管理）。
+func TestStaticQueueSingleLineShape(t *testing.T) {
+	app := readStatic(t, "app.js")
+	render := jsFn(t, app, "function renderChatQueue() {")
+
+	r := cssRule(t, ".lq-text")
+	for _, want := range []string{"white-space: nowrap", "text-overflow: ellipsis"} {
+		if !strings.Contains(r, want) {
+			t.Fatalf(".lq-text 不再是单行截断（缺 %s），图一布局被破坏：%s", want, r)
+		}
+	}
+	for _, gone := range []string{"pre-wrap", "max-height"} {
+		if strings.Contains(r, gone) {
+			t.Fatalf(".lq-text 里 %q 又回来了：多行撑高会让待发列表重新盖住输入区：%s", gone, r)
+		}
+	}
+
+	if !strings.Contains(render, "el('span', 'lq-mark')") {
+		t.Fatal("renderChatQueue 不再渲染行首排队记号 lq-mark")
+	}
+	if !strings.Contains(render, "tEl.title = it.text;") {
+		t.Fatal("单行截断后不再把全文挂到 title：用户没有任何途径看到被省略的那半句")
+	}
+	if !regexp.MustCompile(`(?m)^  var LQ_MARK_SVG = '<svg[^']+';$`).MatchString(app) {
+		t.Fatal("LQ_MARK_SVG 不再是 app.js 顶部的常量（与编辑/删除图标同处管理）")
+	}
+}
+
 // TestStaticEnterSendGuardsIME 「回车即发送」的多行输入框入口都要挡输入法组词。
 // 中文输入下按回车确认候选词，漏守卫就是把半截拼音发出去。
 // 判据取 `!e.shiftKey`（多行 composer 的签名）：弹窗里「Enter = 点主按钮」的那几处不是这类入口。

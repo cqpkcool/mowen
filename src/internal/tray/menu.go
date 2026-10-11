@@ -1,4 +1,4 @@
-// Package tray 是桌面形态的系统托盘：托盘图标 + 原生右键菜单 + 一个 app 模式的状态面板窗口。
+// Package tray 是桌面形态的系统托盘：托盘图标 + 一张自绘的右键菜单 + 一个 app 模式的状态面板窗口。
 //
 // 为什么值得在 Go 侧做（而不是前端）：装成 PWA 之后，浏览器关掉窗口不等于服务停了，
 // 而用户手里没有任何「服务此刻在不在跑、我该怎么关它」的可见把手。托盘是桌面应用里
@@ -8,13 +8,21 @@
 //
 //	menu.go / icon.go / browser.go / panel.go
 //	menu_plan.go / invoke.go               纯逻辑，任何平台都编译、都能测
+//	popup_style.go / popup_layout.go       同一族：弹层用什么颜色、多高、开在哪儿、点中第几行
 //	tray_fyne_windows.go                   Windows 的壳：把上面那些决定交给 fyne.io/systray
-//	winapi_windows.go                      壳之外剩下的那一小截 Win32（藏窗口 / 带回前台 / 剪贴板）
+//	popup_windows.go                       壳之外多出来的那一小截 Win32：造一张置顶临时窗、自己画菜单
+//	winapi_windows.go                      壳之外剩下的那一小截 Win32（藏窗口 / 带回前台 / 剪贴板 / 弹层用的那些入口点）
 //	tray_other.go                          非 Windows 的明说不支持
 //
-// 之所以能这么切：菜单长什么样、那一次点击该写开机自启还是关掉它、面板窗口该不该复用
-// —— 全是纯函数就能定死的决定。真正需要桌面会话的只有「把图标画上去、把消息收回来」。
+// 之所以能这么切：菜单长什么样、那一次点击该写开机自启还是关掉它、面板窗口该不该复用、
+// 弹层该开在光标哪儿、哪一行能选 —— 全是纯函数就能定死的决定。真正需要桌面会话的只有
+// 「把图标画上去、把消息收回来、把那一帧描出来」。
 // 于是 mac / linux 上这些决定照样有测试覆盖，而不会因为编译不进那层壳就变成没测过的代码。
+//
+// 【菜单为什么不再是「原生」那一张】系统那张 HMENU 能改的只有主题、字体与所有者绘制，
+// 给不出「与主页面一致」的那张深色卡片（#97 量的正是这件事，#99 是它的结论）。所以右键那一个
+// 钩子现在挂的是我们自己的一段绘制，色板与度量的唯一出处是页面那一份 style.css，
+// 等值由 web 包的 popup_palette_fence 钉着。
 //
 // ⚠️ 别把 cgo 依赖引到非 Windows 的文件里：systray 的 macOS 实现是 Objective-C（#import），
 // 一旦在无前缀的文件里被引用，CGO_ENABLED=0 的三档交叉编译（windows/amd64、windows/arm64、
@@ -79,11 +87,17 @@ type Item struct {
 // 不会有报错。围栏按「标签 ↔ 分派」成对钉住这点。
 const (
 	IDOpenMain    = "open-main"
-	IDPanel       = "show-panel"
+	IDOpenBrowser = "open-browser"
 	IDAutostart   = "autostart-toggle"
 	IDStatusLine  = "status-line"
-	IDAddressLine = "address-line"
 	IDQuit        = "quit"
+	// IDIconClick **不是菜单上的一行**：它是图标上那一次左键的 id。
+	//
+	// 为什么要给它一个和菜单行同一个命名空间的 id：左键、双击与菜单行最终都汇到
+	// invoke→Dispatch 那一段接线（invoke.go 顶上那一段讲的正是这件事），另开一条分派就等于
+	// 把「少接一件（面板、自启、退出）的表现都是那一行按下去什么都不发生」这个教训
+	// 在另一条路上重学一遍。
+	IDIconClick = "icon-click"
 )
 
 // BuildMenu 把事实翻成一张菜单。它是本包最需要被钉住的函数：菜单是用户唯一的可见面，
@@ -92,15 +106,8 @@ func BuildMenu(st State) []Item {
 	ready := st.Serving && strings.TrimSpace(st.BaseURL) != ""
 	items := []Item{
 		{ID: IDOpenMain, Label: "打开主界面", Enabled: ready},
-		{ID: IDPanel, Label: "状态面板", Enabled: ready},
+		{ID: IDOpenBrowser, Label: "在浏览器中打开", Enabled: ready},
 		{Separator: true},
-	}
-	if ready {
-		// 这一行可以点：点一下把地址写进剪贴板。「地址就在菜单里但复制不出来」是托盘类
-		// 应用最常见的别扭之处，而用户想做的往往就是「把这个地址发到别人机器上打开」。
-		items = append(items, Item{ID: IDAddressLine, Label: "服务地址  " + st.BaseURL + "（点击复制）", Enabled: true})
-	} else {
-		items = append(items, Item{ID: IDAddressLine, Label: "服务未就绪", Enabled: false})
 	}
 	items = append(items, Item{Separator: true}, autostartItem(st))
 	items = append(items, Item{Separator: true}, Item{ID: IDQuit, Label: "退出", Enabled: true})
@@ -192,12 +199,22 @@ func reasonOr(s string) string {
 // 测试装一套假动作就能把「点某一行 → 发生某件事」整条链钉死，
 // 而不需要真的有一个桌面会话、一个注册表项、一个浏览器进程。
 type Actions struct {
-	// OpenMain 用系统默认浏览器打开主界面（装了 PWA 时就是那个应用窗口）。
+	// OpenMain 打开**应用自己那张界面**，三档按优先级：有原生窗口就把它带回屏幕；
+	// 没有就起一张自己的 app 模式窗（无标签页、无地址栏）；本机连一个可记账的浏览器都没有，
+	// 才退回系统默认打开方式。
+	//
+	// 它与 OpenInBrowser 是**两张脸**，不是一条命令行的两个名字：这一行给的是「应用的一张窗」，
+	// 那一行给的是「默认浏览器里的一个标签页」。把它们并成一处就是用户报的那个缺陷。
 	OpenMain func(url string) error
-	// ShowPanel 显示状态面板：已经在显示就要**复用**那一个窗口，不得再起第二个。
-	ShowPanel func() error
-	// CopyAddress 把服务地址写进剪贴板。
-	CopyAddress func(url string) error
+	// OpenInBrowser 永远用系统默认浏览器打开主界面，不问窗口 —— 这一行存在的理由就是
+	// 「我此刻要用浏览器那张脸」（要看地址栏、要 F12、要把某一页单独开成标签）。
+	OpenInBrowser func(url string) error
+	// WindowVisible 问「此刻那张原生窗在屏幕上看得见吗」，只给图标上那一次左键用。
+	// nil = 这一族在本机构不上（无壳构建）：左键因此恒等于「打开主界面」，与菜单那一行同一条退路。
+	WindowVisible func() bool
+	// HideWindow 把那张窗从屏幕上收掉（藏，不是销毁）。只在 WindowVisible 回真时才会被问到，
+	// 所以它回错的后果是「按了一下没反应」—— 调用方必须回一个 error，不许静默。
+	HideWindow func() error
 	// SetAutostart 写登录项；on 由 ToggleTarget 决定。实现方负责写完回读。
 	SetAutostart func(on bool) error
 	// Quit 结束宿主进程。
@@ -208,7 +225,20 @@ type Actions struct {
 // 因为这一族操作改的是系统状态，静默失败的下一次暴露时间是「明天开机」。
 func Dispatch(id string, st State, a Actions) error {
 	switch id {
-	case IDOpenMain:
+	case IDOpenMain, IDIconClick:
+		// 左键那一下比菜单那一行多问一句「窗此刻就摆在屏幕上吗」：在 → 收掉；不在 → 走同一条
+		// 「先问原生窗、原生窗给不了才叫界面」的路（叫到哪一张界面由宿主那侧的 OpenMain 定，
+		// 见 tray_cli.go 里那三档 —— 本包不猜屏幕上有没有浏览器窗）。
+		//
+		// 菜单那一行**不问**这一格是刻意的：它的承诺是「把界面带给你」，窗已经开着时再 Show
+		// 一次也只是抢一次前台；把「已经开着」读成「该收掉」的只能是那一下左键 —— 用户按它
+		// 的时候看见的就是那张窗，他要的是把它挪开。
+		if id == IDIconClick && a.WindowVisible != nil && a.WindowVisible() {
+			if a.HideWindow == nil {
+				return errNoAction("隐藏主界面")
+			}
+			return a.HideWindow()
+		}
 		if a.OpenMain == nil {
 			return errNoAction("打开主界面")
 		}
@@ -216,19 +246,14 @@ func Dispatch(id string, st State, a Actions) error {
 			return errors.New("服务还没起起来，没有地址可打开")
 		}
 		return a.OpenMain(st.BaseURL)
-	case IDPanel:
-		if a.ShowPanel == nil {
-			return errNoAction("状态面板")
+	case IDOpenBrowser:
+		if a.OpenInBrowser == nil {
+			return errNoAction("在浏览器中打开")
 		}
-		return a.ShowPanel()
-	case IDAddressLine:
-		if a.CopyAddress == nil {
-			return errNoAction("复制地址")
+		if !st.Serving || strings.TrimSpace(st.BaseURL) == "" {
+			return errors.New("服务还没起起来，没有地址可打开")
 		}
-		if strings.TrimSpace(st.BaseURL) == "" {
-			return errors.New("还没有服务地址可复制")
-		}
-		return a.CopyAddress(st.BaseURL)
+		return a.OpenInBrowser(st.BaseURL)
 	case IDAutostart:
 		if a.SetAutostart == nil {
 			return errNoAction("开机自启")

@@ -29,7 +29,8 @@ func TestBackgroundTasksPanelEndpoints(t *testing.T) {
 	defer os.RemoveAll(tmp)
 
 	config := cfg.CreateFromArgs([]string{"--rootDir=" + tmp})
-	a, err := app.Build(config, filepath.Join(tmp, "worker.db"), 0)
+	// 第三个 false = 这个测试进程不开任何桌面脸（reveal 因此只会回 none，不起浏览器）。
+	a, err := app.Build(config, filepath.Join(tmp, "worker.db"), 0, false)
 	if err != nil {
 		t.Fatalf("build 失败: %v", err)
 	}

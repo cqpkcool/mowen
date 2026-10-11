@@ -2,6 +2,7 @@ package common
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 )
@@ -22,6 +23,13 @@ const (
 	EventBackgroundTasks WebEventType = "background_tasks"
 	// EventAgentLoops worker 的 agent loop 画布（节点/连线/运行）有变化。
 	EventAgentLoops WebEventType = "agent_loops"
+	// EventSessionMessages 某会话的消息/执行轨迹有变化（chat_log 追加了新行）。
+	//
+	// 为什么需要它：内容流（/chat/stream）是**客户端发起**的订阅，服务端空闲时那条连接会自己收尾。
+	// 于是「没有客户端生产者」的运行（微信自动回复、异步画布运行）跑完也没人通知浏览器，
+	// 前端只能等用户手动点 worker 刷新（重新拉历史）才看得到回复。
+	// 本事件就是给这类运行的通告口：前端收到后重新拉一次该会话历史。
+	EventSessionMessages WebEventType = "session_messages"
 	// EventRolePresets 角色预设（/api/ai/role-presets）有变化（创建/更新/删除）。
 	EventRolePresets WebEventType = "role_presets"
 )
@@ -49,6 +57,14 @@ type WebEvent struct {
 type WebEventBus struct {
 	mu   sync.RWMutex
 	subs map[*WebEventSub]struct{}
+
+	// seq 每次 Publish 自增，用来给「按事件缓存的派生读数」判新旧。
+	//
+	// 为什么放在总线上而不是每个消费者自己算：状态流那条流每个连接都要算一遍
+	// 全量 worker 快照（N 个标签页 × 每个事件），而它算的是**同一件事** ——
+	// 一个版本号就能让 N 次塌成 1 次。用 atomic 而不是挤 mu：Publish 走的是 RLock，
+	// 加写锁会把广播串行化，那是热路径。
+	seq atomic.Uint64
 }
 
 type WebEventSub struct {
@@ -87,6 +103,9 @@ func (b *WebEventBus) Unsubscribe(sub *WebEventSub) {
 
 // Publish 发布事件。订阅者若来不及消费，事件被丢弃（logged once）。
 func (b *WebEventBus) Publish(ev WebEvent) {
+	// 先自增再判订阅者：此刻没有订阅者，不代表缓存里没有旧读数 ——
+	// 连接是随时订上来的，跳过一次自增就等于让它拿着一版过期状态。
+	b.seq.Add(1)
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	if len(b.subs) == 0 {
@@ -99,4 +118,13 @@ func (b *WebEventBus) Publish(ev WebEvent) {
 			// 订阅者处理慢，丢弃事件保生产端。SSE 有初始快照兜底，丢失一帧可接受。
 		}
 	}
+}
+
+// Version 当前事件序号。见 seq 的说明：判「两个时刻之间有没有播报过变更」用。
+// nil 总线（单测里的隔离 handler）返回 0，调用方据此每次重算，行为与加缓存前一致。
+func (b *WebEventBus) Version() uint64 {
+	if b == nil {
+		return 0
+	}
+	return b.seq.Load()
 }

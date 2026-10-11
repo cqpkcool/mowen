@@ -93,6 +93,13 @@ func (b *SessionOutputBus) loadOrCreate(workerID, sessionID string) *sessionBus 
 
 // evictIdle 回收「已结束生产且空闲超过 busIdleTTL」的会话总线，防止长期运行后 buses 无限增长。
 // 仅针对非生产态总线：正在进行中的会话与结束 10 分钟内的会话不受影响（断线续连仍走 DB history，不依赖总线缓冲）。
+//
+// 仍挂着订阅者的总线一律不回收：buses 这张表是「事件路由的唯一寻址」，把键删掉并不影响已经
+// 拿到 sb 指针的订阅者 —— 它继续听那块已被摘出表的孤儿，而下一轮生产由 loadOrCreate 新建的
+// 总线接事件，两者不再相通。实际后果是「连接还活着、心跳照发、这一轮的字一个也看不见」，
+// 且只有刷新页面才好（ai.sse.idleMs 上限 3600 秒、resumeMaxWaitMs 上限 7 天，都远超 busIdleTTL
+// 的 10 分钟，所以这条路径是可达的，不是理论上的）。订阅者断开时 chat_handler 的 defer 必然退订，
+// 因此这个豁免不会把内存留住。
 func (b *SessionOutputBus) evictIdle() {
 	var expired []string
 	b.buses.Range(func(k, v any) bool {
@@ -100,8 +107,9 @@ func (b *SessionOutputBus) evictIdle() {
 		sb.mu.Lock()
 		producing := sb.producing
 		at := sb.lastActive
+		subscribed := len(sb.subs) > 0
 		sb.mu.Unlock()
-		if !producing && time.Since(at) > busIdleTTL {
+		if !producing && !subscribed && time.Since(at) > busIdleTTL {
 			expired = append(expired, k.(string))
 		}
 		return true
@@ -185,6 +193,9 @@ func (b *SessionOutputBus) IsProducingAny(workerID string) bool {
 }
 
 // HasBuffer 该 (worker,session) 是否有可重放的缓冲（仅生产窗口内才有）。
+//
+// 无生产侧调用点：chat_producing_window_test 的「产出读必须加锁」围栏按名钉住这一枚方法
+// （它扫描源码文本断言 mu.Lock 存在），所以它是对外契约的一部分，不是死码。
 func (b *SessionOutputBus) HasBuffer(workerID, sessionID string) bool {
 	sb := b.get(workerID, sessionID)
 	if sb == nil {

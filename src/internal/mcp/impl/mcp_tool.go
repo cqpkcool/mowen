@@ -45,8 +45,6 @@ func NewMcpTool(serverID string, meta *model.McpToolMeta, client spi.McpClient) 
 // ServerID 归属的 MCP 服务器 id。
 func (t *McpTool) ServerID() string { return t.serverID }
 
-// UnderlyingName MCP 服务器侧原始工具名（调用 tools/call 时使用）。
-func (t *McpTool) UnderlyingName() string { return t.underlyingName }
 
 // Execute 执行；把参数透传给 MCP 服务器并回填文本。对应 Java McpTool.execute。
 func (t *McpTool) Execute(args jsonx.Object, ctx *tsvc.ToolContext) (string, error) {

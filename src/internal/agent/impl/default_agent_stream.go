@@ -107,6 +107,8 @@ func (f *firstTokenTimer) Cancelled() bool {
 	return f.delegate.Cancelled()
 }
 
+// FirstTokenMs 零引用但不删：它是 firstTokenMs 字段的唯一读者，删了方法就把
+// 「测了首 token 延迟」变成纯写丢弃。要动它得连计时意图一起判，见 docs/project-function-map.md。
 func (f *firstTokenTimer) FirstTokenMs() int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()

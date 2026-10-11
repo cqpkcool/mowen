@@ -8,9 +8,11 @@ import (
 // 桌面开关与「开机自启登记项」之间的那道桥，外加「这一次到底开哪几张脸」的唯一判定。
 //
 // 为什么需要它：登录项里钉了什么，开机时就被执行什么。此前它只带 `--rootDir` 与 `--port`，
-// 于是「在窗口菜单上点了开机自启」的结果是下一次开机起来一个**没有窗口、没有图标**的后台服务 ——
+// 于是「在窗口菜单上点了开机自启」的结果是下一次开机起来一个**没有窗口**的进程 ——
+// （那时图标也还没挂上；#68 之后不写开关就会默认挂图标，见 resolveTrayFlag。）
 // 桌面形态恰好在用户最需要它的那一刻（开机）消失了。补法不是往登记项里硬写两个开关：
-// `--autostart=enable` 那条命令行路今天服务的仍是无头部署，硬写会让它的语义跟着变。
+// 「命令行上没写」今天也仍会挂着一枚图标 —— 被登录项拉起来的那一次驻留，驻留就默认挂图标，
+// 真正缺的从来只是那张露面的窗口；而把两张脸一律钉进每一项，会把「与默认不同才写」这条规范化废掉。
 //
 // 因此这里回答的是「**此刻这个进程**以哪张脸在跑」，与 `CurrentEntry` 的口径一致
 // （哪个 exe、哪个数据根、哪个端口，都是现值）。谁开着的就登记成谁，两种入口只是取不到
@@ -95,35 +97,58 @@ func resolveTrayFlag(written, explicit bool, f hostFacts) bool {
 	return f.trayPossible && f.resides
 }
 
-// desktopFaces 是「这个进程真的开哪几张脸」的唯一判定，两个入口都走它。
-//
-// 先后是刻意的：窗口的默认要拿**已经定下来的**托盘结果（resolveWindowFlag 里那句
-// `if f.trayOn { return false }`）。反过来的话（窗口先定、托盘后定）默认起托盘的那一次
-// 会先按旧规则把窗口开出来，再挂上图标 —— 屏幕上两张脸都有，而新默认一条也没生效，
-// 编译、单测、启动都不响。
-func desktopFaces(r faceRequest) map[string]bool {
-	trayOn := resolveTrayFlag(r.tray.written, r.tray.on, r.facts)
-	windowOn := resolveWindowFlag(r.window.written, r.window.on,
-		launchFacts{shellBuilt: r.facts.shellBuilt, bare: r.facts.bare, trayOn: trayOn})
-	return map[string]bool{trayFlag: trayOn, windowFlag: windowOn}
+// facePlan 是「这个进程真的开哪几张脸」的结果，比一张 map 多一点形状信息：
+// 窗口那一张是个具名取值（不建 / 建且露面），而登记项只关心后那一种。
+type facePlan struct {
+	tray   bool
+	window windowFace
 }
+
+// registrationView 把这份计划翻成登记项要比对的那份「哪几张脸开着」的映射。
+//
+// 窗口那一格递的是 startsVisible()：只有屏幕上真的有一张脸才值得写进注册表。挂在托盘上的
+// 那一种如今回 windowNone（2026-10-06 改判，形状照 wxbot），所以它与「没建窗」在这一格里
+// 长得一模一样 —— 这正是想要的：登记项不该替一条没人写过的差异做保，而 desktopFlagsOf 的
+// 第一条规范化规矩恰恰是「与默认相同的那一面继续省略」。
+func (p facePlan) registrationView() map[string]bool {
+	return map[string]bool{trayFlag: p.tray, windowFlag: p.window.startsVisible()}
+}
+
+// planFaces 是「这个进程真的开哪几张脸」的唯一判定，两个入口都走它。
+//
+// 先后是刻意的：窗口的默认要拿**已经定下来的**托盘结果（resolveWindowFace 里那句
+// `if f.trayOn { return windowNone }`）。反过来的话（窗口先定、托盘后定）默认起托盘的那一次
+// 会先按旧规则把一张**露面的**窗口开出来，再挂上图标 —— 屏幕上凭空多出一扇窗，
+// 而那条 2026-09-28 的裁定（不许凭空放窗）在出厂默认形状下被推翻，编译、单测都不响。
+func planFaces(r faceRequest) facePlan {
+	trayOn := resolveTrayFlag(r.tray.written, r.tray.on, r.facts)
+	face := resolveWindowFace(r.window.written, r.window.on,
+		launchFacts{shellBuilt: r.facts.shellBuilt, resides: r.facts.resides, bare: r.facts.bare, trayOn: trayOn})
+	return facePlan{tray: trayOn, window: face}
+}
+
+// desktopFaces 是 planFaces 的登记投影，保留这个名字给「只关心哪几张脸开着」的两处入口
+// （bootDefaults 与命令行那条登记路）与它们的表测试。
+func desktopFaces(r faceRequest) map[string]bool { return planFaces(r).registrationView() }
 
 // faceWanted 答的是「拉起这个进程的人是不是来要一张界面的」：要么他明写了窗口，要么裸启动
 // 被默认那张托盘接下来了。
 //
-// 为什么这一句必须只有一处：同一个问题有两个下游要问 —— 被单实例锁拒掉之后要不要去叫醒对面
-// 那一个（impl.go），以及启动失败时那张黑窗要不要留住（startup_console.go）。两条各写一遍的
+// 为什么这一句必须只有一处：同一个问题曾经有两个下游要问 —— 被单实例锁拒掉之后要不要去叫醒对面
+// 那一个（impl.go），以及启动失败时那张黑窗要不要留住（当时的 startup_console.go）。两条各写一遍的
 // 时候，2026-09-28 那条改判（裸启动默认起托盘、不开窗）只搬动了前者，后者仍写着 `windowOn &&
 // bare`。于是「双击图标、数据根又读不了」的人手里只剩一张闪一下就没了的黑窗，而 #52 立起来的
 // 那道整族保险在**出厂默认形状下一次都不会触发**（真机读数：0.13 秒退出、日志里那两句话根本没
 // 出现，见 scratch/wailsdep/drive82.py 的 A 组；正对照是同形状的 `--window`，它留住了）。
+// 2026-10-07 之后第二个下游没了（交付的 exe 是 GUI 子系统，名下压根没有黑窗可留），而这条规矩
+// 留着：判据只许有一份写法，第二个下游哪天回来，要么读这份现值、要么重新裁定一次。
 //
-// bare 写在判据**里面**而不是留给调用方各 AND 一次：两个下游要的其实是同一句话 —— 被脚本带
-// 参数拉起来的人看的是日志，既不该有人替他往屏幕上放东西，也不该把他的控制台卡在一句「按回车」上。
+// bare 写在判据**里面**而不是留给调用方各 AND 一次：要问这句话的人要的其实是同一句 ——
+// 被脚本带参数拉起来的人看的是日志，不该有人替他往屏幕上放东西。
 //
 // 判据里没有「这一次是不是开机」那一格：被登录项拉起来的那条命令行必然带着 --rootDir 与 --port
 // （见 bootDefaults 顶注），bare 自己就把它挡在外面了 —— 开机桌面上凭空多出一张必须手动关掉的
-// 黑窗，正是 shouldHoldConsole 从头到尾要防的那个方向。
+// 窗口，正是这条判据从头到尾要防的那个方向。
 func faceWanted(windowOn, trayOn, bare bool) bool {
 	return windowOn || (trayOn && bare)
 }

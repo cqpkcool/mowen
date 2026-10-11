@@ -227,7 +227,7 @@ func TestStaticRunPillSharesChipComputations(t *testing.T) {
 	app := readStatic(t, "app.js")
 	paint := jsFn(t, app, "function paintRunPill(host) {")
 
-	if !strings.Contains(paint, "stepStats(liveStepsTodos, false)") {
+	if !strings.Contains(paint, "stepStats(pillStepTodos(), false)") {
 		t.Fatal("paintRunPill 不再用 stepStats 算步骤：与脚部收据的口径分叉，运行中的 i/n 会和事后不一致")
 	}
 	if !strings.Contains(paint, "fileTotals(runPillFiles)") {
@@ -238,6 +238,73 @@ func TestStaticRunPillSharesChipComputations(t *testing.T) {
 		if strings.Contains(paint, banned) {
 			t.Fatalf("paintRunPill 里出现了 %q：进度条不该自己算，请回到 stepStats/fileTotals", banned)
 		}
+	}
+}
+
+// TestStaticRunPillStepsFallbackKeepsTurnIdentity 进度条步骤段的「历史兜底」那一半：一个写入者、
+// 一个读数出口、新一轮开始必须作废。
+//
+// 根因（2026-10-07，用户截图「缺少任务进度呢」）：liveStepsTodos 只活在浏览器内存里，唯一写入点是
+// SSE 的 todo_write 帧，而后端重放只保留最近 800 条事件（chat/session_output_bus.go maxBuffer）。
+// 长任务里那一帧被挤出窗口 ⇒ 刷新 / 重开窗口 / 第二个客户端看同一个在飞任务时，进度条上
+// 「N 个文件已修改」还在（那一段每 4s 现问服务端），「步骤 i / n」整段消失。
+// 实测同一个 run：第 12 轮刷新能恢复（帧还在窗口内）、第 14 轮刷新就没了。
+//
+// 补的是「同一张清单的第二来源」，所以三条形状缺一不可，每条都对应一种静默撒谎：
+//  1. 唯一读数出口 —— 两处渲染各读各的，会出现「条上有进度、点开明细是空的」；
+//  2. 唯一写入者 —— 兜底值一旦能被第二处增量合并，就会变成「上一轮的清单活到这一轮」；
+//  3. 新一轮开始作废 —— 漏了这一条，用户发完新消息、模型还没写清单的那一段，进度条报的是
+//     上一轮的任务清单（数字看着合理，全是假的）。
+func TestStaticRunPillStepsFallbackKeepsTurnIdentity(t *testing.T) {
+	app := readStatic(t, "app.js")
+
+	// ① 唯一读数出口，且顺序是「实时优先、历史兜底」。
+	helper := jsFn(t, app, "function pillStepTodos() {")
+	if !strings.Contains(helper, "return liveStepsTodos || historyStepsTodos;") {
+		t.Fatal("pillStepTodos 的优先序变了：反过来会让历史压过实时帧，进度停在上一张清单不动")
+	}
+	for _, c := range []struct{ where, body string }{
+		{"paintRunPill", jsFn(t, app, "function paintRunPill(host) {")},
+		{"syncRunPillPop", jsFn(t, app, "function syncRunPillPop() {")},
+	} {
+		if strings.Contains(c.body, "liveStepsTodos") || strings.Contains(c.body, "historyStepsTodos") {
+			t.Fatalf("%s 里直接摸了其中一个变量：绕开 pillStepTodos 就是第二个读数出口，条上那段与点开的明细早晚不一致", c.where)
+		}
+	}
+
+	// ② 唯一写入者：整个 app.js 里对兜底值的赋值只许出现在 setHistorySteps 内部
+	//   （减去那一格 `var … = null` 的声明，它不是写入者）。
+	if n := strings.Count(app, "historyStepsTodos =") - strings.Count(app, "var historyStepsTodos = null;"); n != 1 {
+		t.Fatalf("historyStepsTodos 被赋值 %d 次（只许 1 次，且在 setHistorySteps 里）：多一个写入者就多一个「上一轮清单漏进这一轮」的入口", n)
+	}
+	if !strings.Contains(jsFn(t, app, "function setHistorySteps(todos) {"), "historyStepsTodos =") {
+		t.Fatal("setHistorySteps 不再是那唯一的赋值点")
+	}
+	// 派生值必须整体重算，不做增量：尾组没有 todo_write 时 close() 要交出 null。
+	stamp := jsFn(t, app, "function stampTurnSteps(list) {")
+	for _, want := range []string{"tail = todos;", "msgs.length ? lastTurnTodos(msgs) : null", "return tail;"} {
+		if !strings.Contains(stamp, want) {
+			t.Fatalf("stampTurnSteps 缺 %q：尾组一旦做增量或保留上一组的值，进度条会报上一轮的任务清单", want)
+		}
+	}
+	if !strings.Contains(jsFn(t, app, "function renderHistory(list) {"), "setHistorySteps(stampTurnSteps(list))") {
+		t.Fatal("renderHistory 不再把尾组清单交给 setHistorySteps：兜底整条断源，刷新后进度段照旧会消失")
+	}
+
+	// ③ 作废点逐条点名（下限闸只数调用点，不数本测试文件自己的字面量）。
+	invalidate := map[string]string{
+		"renderHistory":   jsFn(t, app, "function renderHistory(list) {"),
+		"resetChatState":  jsFn(t, app, "function resetChatState() {"),
+		"submitSync":      jsFn(t, app, "function submitSync(payload) {"),
+		"submitStreaming": jsFn(t, app, "function submitStreaming(payload) {"),
+	}
+	for fn, body := range invalidate {
+		if !strings.Contains(body, "setHistorySteps(") {
+			t.Fatalf("%s 里没有 setHistorySteps：切会话或新一轮开始时兜底清单不作废，进度条会拿上一轮的清单画", fn)
+		}
+	}
+	if n := strings.Count(app, "setHistorySteps(") - 1; n < len(invalidate) {
+		t.Fatalf("setHistorySteps 的调用点只有 %d 处（<%d）：上面点名的作废/写入点被摘掉了", n, len(invalidate))
 	}
 }
 
@@ -545,18 +612,16 @@ func TestStaticPillDetailSharesChipRows(t *testing.T) {
 	if !strings.Contains(paint, "syncRunPillPop();") {
 		t.Fatal("paintRunPill 不再同步弹层：文件数每 4s 在涨，展开的明细却一直停在第一次那份")
 	}
-	if !strings.Contains(paint, "toggleRunPillPop('files')") {
-		t.Fatal("进度条的文件段没挂展开入口：它又变回一个不能点的数字")
+	if !strings.Contains(paint, "setRunPillPopKind('files')") {
+		t.Fatal("进度条的文件段没挂悬停入口：它又变回一个不带明细的数字（2026-10-08 起入口交互是悬停）")
 	}
-	// 展开态活过重绘：pill 整段重建，弹层的开合记在模块变量上，所以重绘不会把用户正看着的明细收掉。
-	if !strings.Contains(sync, "if (runPillPopOpen) pop.classList.add('open');") {
-		t.Fatal("syncRunPillPop 不再按 runPillPopOpen 决定展开：下一次轮询回包会把它强行收起")
+	// 展开方式是悬停（2026-10-08 用户裁定，与 #ctxGaugePop 同一套）：开合归 CSS :hover，
+	// 所以 sync 里不许再出现 .open 类的开合 —— 那是点击机制留下的旧状态机。
+	if strings.Contains(sync, "classList.add('open')") || strings.Contains(sync, "classList.remove('open')") {
+		t.Fatal("syncRunPillPop 里还在挂/摘 .open 类：显示已归 .run-pill-wrap:hover，这两句是点击时代的残留")
 	}
-	if !strings.Contains(sync, "runPillPopOpen = false;") {
-		t.Fatal("syncRunPillPop 的空清单分支没归零展开态：文件段消失后再次出现会自己弹开")
-	}
-	if !strings.Contains(render, "runPillPopOpen = false;") {
-		t.Fatal("renderRunPill 空闲分支没归零展开态：下一轮一开始就带着上一轮的弹层状态")
+	if !strings.Contains(cssRule(t, ".run-pill-wrap:hover .rp-pop"), "display: block") {
+		t.Fatal("style.css 缺少 .run-pill-wrap:hover .rp-pop 的显示规则：明细弹层永远悬停不出来")
 	}
 	// 光把变量归零不够：弹层是本体的兄弟节点，host.innerHTML='' 碰不到它，必须显式再同步一次。
 	// 这一条是被 e2e 的变异证明补上的 —— 摘掉那句同步后 45 条静态断言全绿，只有 C4c 红了，
@@ -566,43 +631,61 @@ func TestStaticPillDetailSharesChipRows(t *testing.T) {
 	}
 }
 
-// TestStaticStepDetailSharedByPillAndChip 「步骤 i / n」的明细：悬停读得到、两处同一份口径。
+// TestStaticStepDetailSharedByPillAndChip 「步骤 i / n」的明细：**只说一遍**，且两处同一份口径。
 //
 // 用户在长任务里问的第一句往往不是「改了几个文件」而是「到哪一步了」，而「步骤 1 / 4」这四个字
 // 一个字也答不了。所以进度条那一段与轮末收据那枚芯片都要给整张清单，而且必须是同一份：
-//   · 悬停摘要两处都走 stepsTip —— 各拼一遍就会出现「收据三行 ✓、进度条还挂着一行在转」；
-//   · 明细行两处都走 stepPopRows（理由同 filePopRows 那条）；
+//   · 明细行两处都走 stepPopRows（理由同 filePopRows：两处各写一遍，早晚一处能点开一处不能）；
 //   · 三态判据只许住在 stepState 一处：谁直接摸 t.status，谁就和「收尾把 in_progress 算作完成」
 //     脱钩，而脱钩的表现是同一个状态在两处画成两样。
+//
+// 【①那一格为什么是禁令而不是要求】2026-09-30 用户裁定：悬停那枚白色气泡去掉 —— 它是系统画的
+// `title`，内容与点开那张深色弹层一字不差，同一份清单在同一界面上说两遍、还是两种完全不同的长相。
+// 所以这一族现在钉的是「进度条那一层与步骤芯片上都不许再出现 title」，而不是原来那条「两处都从
+// stepsTip 拿摘要」（那个纯函数已随之删除）。**深色弹层里逐行的 title 不在禁令内**：那一行是
+// 被 .pop-path 的省略号截断的完整路径，弹层里读不全，删了就是真丢信息。
+// 实测过的边界（probe102，1400px 视口）：.rp-pop 宽 738px，60 字的步骤标题一个字都截不断；
+// .chip-pop 宽 460px，标题超过 ~34 个汉字才开始截 —— 那一格全文出口从此没了，是这条裁定的已知代价，
+// 待用户裁定（换行显示 vs 逐行 title），本围栏不替用户改口径。
 //
 // 弹层是两段共用的那一个节点，所以 kind 必须进重建签名：步骤 3/3 与「3 个文件」凑出同一个数字
 // 不算新鲜，切段不重建 = 点步骤段却看到上一段那叠文件。
 func TestStaticStepDetailSharedByPillAndChip(t *testing.T) {
 	app := readStatic(t, "app.js")
 	paint := jsFn(t, app, "function paintRunPill(host) {")
-	toggle := jsFn(t, app, "function toggleRunPillPop(kind) {")
+	kindFn := jsFn(t, app, "function setRunPillPopKind(kind) {")
 	sync := jsFn(t, app, "function syncRunPillPop() {")
 	chip := jsFn(t, app, "function buildStepsChip(todos, isFinal) {")
 	state := jsFn(t, app, "function stepState(t, isFinal) {")
 
-	// ① 悬停摘要：两处都从 stepsTip 拿，且真的挂到了节点上。
-	if !strings.Contains(paint, "stepsTrig.title = '本轮步骤清单：\\n' + stepsTip(liveStepsTodos, false)") {
-		t.Fatal("进度条的步骤段不再悬停出清单：鼠标移上去只看到「步骤 i / n」，看不到到底是哪几步")
-	}
-	if !strings.Contains(chip, "chip.title = '本轮步骤清单：\\n' + stepsTip(todos, isFinal)") {
-		t.Fatal("轮末收据的步骤芯片不再悬停出清单：它和进度条说的是两句话")
-	}
-	// ② 点击展开：步骤段是第二个入口，且「切段」与「收起」是两种不同动作。
-	if !strings.Contains(paint, "toggleRunPillPop('steps')") {
-		t.Fatal("进度条的步骤段没挂展开入口：title 读得到，点开却什么也没有")
-	}
-	for _, want := range []string{"if (runPillPopKind === kind) runPillPopOpen = !runPillPopOpen;", "runPillPopOpen = true;"} {
-		if !strings.Contains(toggle, want) {
-			t.Fatalf("toggleRunPillPop 缺 %q：点另一段会直接收起（用户以为点错了），或同段二次点击收不起来", want)
+	// ① 白色系统气泡：进度条整条（本体 + 两段触发器 + 它灌的那个弹层）与步骤芯片上都不许再挂 title。
+	//   钉的是「这几段函数体里不出现 .title」而不是「那句赋值不出现」—— 换一种写法
+	//   （chip.setAttribute('title', …)）也一样会冒出那个白框，所以两条都禁。
+	//   范围要盖到 toggle/sync：只禁 paintRunPill 的话，把赋值挪进同层的另一段函数照样冒泡，
+	//   而那一手在界面上与原来一模一样（台账 M12 实测过这条逃生口）。
+	for _, c := range []struct{ where, body string }{
+		{"paintRunPill（进度条本体与两段触发器）", paint},
+		{"setRunPillPopKind（两段共用的切段入口）", kindFn},
+		{"syncRunPillPop（往共用弹层里灌行的那一段）", sync},
+		{"buildStepsChip（轮末收据那枚步骤芯片）", chip},
+	} {
+		if strings.Contains(c.body, ".title") || strings.Contains(c.body, "setAttribute('title'") {
+			t.Fatalf("%s 里又出现了 title：悬停会重新冒出那个白色系统气泡，而它说的整张清单深色弹层里已经有了（2026-09-30 用户裁定去掉）", c.where)
 		}
 	}
+	if strings.Contains(app, "function stepsTip(") {
+		t.Fatal("stepsTip 又回来了：它存在的唯一理由就是喂那枚白色气泡，气泡没了它就是第二套清单文案（早晚与 stepPopRows 分叉）")
+	}
+	// ② 悬停切换：步骤段是第二个入口（2026-10-08 起入口交互是悬停，与 ctxGauge 同一套）。
+	//   切段必须真的换弹层内容 —— 悬停步骤段却看到上一段那叠文件，比没有入口更糟。
+	if !strings.Contains(paint, "setRunPillPopKind('steps')") {
+		t.Fatal("进度条的步骤段没挂悬停入口：清单在深色弹层里只剩这一个出口，把它摘了就没人答「到哪一步了」")
+	}
+	if !strings.Contains(kindFn, "runPillPopKind = kind;") || !strings.Contains(kindFn, "syncRunPillPop();") {
+		t.Fatal("setRunPillPopKind 缺「记 kind + 立即同步弹层」：切段后要等下一次 4s 轮询才换内容，用户看到的是别的段的清单")
+	}
 	// ③ 行构造与重建签名。
-	for _, want := range []string{"filePopRows(runPillFiles, { sid: S.sessionId })", "stepPopRows(liveStepsTodos, false)", "sig = 'steps:'", "sig = 'files:'"} {
+	for _, want := range []string{"filePopRows(runPillFiles, { sid: S.sessionId })", "stepPopRows(pillStepTodos(), false)", "sig = 'steps:'", "sig = 'files:'"} {
 		if !strings.Contains(sync, want) {
 			t.Fatalf("syncRunPillPop 缺 %q：弹层要么自己攒行，要么切段时不重建", want)
 		}
@@ -616,7 +699,7 @@ func TestStaticStepDetailSharedByPillAndChip(t *testing.T) {
 		!strings.Contains(state, "if (s === 'in_progress') return isFinal ? 'completed' : 'in_progress';") {
 		t.Fatal("stepState 不再直接读 t.status、或丢了「收尾把 in_progress 收口」那一格：三态判据的落点变了，本围栏需同步")
 	}
-	for _, fn := range []string{"function stepStats(todos, isFinal) {", "function stepPopRow(t, isFinal) {", "function stepsTip(todos, isFinal) {"} {
+	for _, fn := range []string{"function stepStats(todos, isFinal) {", "function stepPopRow(t, isFinal) {"} {
 		if strings.Contains(jsFn(t, app, fn), ".status") {
 			t.Fatalf("%s 里直接读了 .status：绕开 stepState 的那份判据会把 in_progress 算成两种结果", fn)
 		}
@@ -627,18 +710,19 @@ func TestStaticStepDetailSharedByPillAndChip(t *testing.T) {
 			t.Fatalf("buildStepsChip 里出现了 %q：它又自己攒行，两处明细早晚分叉", banned)
 		}
 	}
-	// ⑤ 样式接得上：步骤段要和文件段一样看着可点，正展开的那一段要点亮。
+	// ⑤ 样式接得上：步骤段要和文件段一样看着可点，悬停哪一段哪一段提亮（开合归 :hover，
+	//   2026-10-08 起不再有 .rp-seg-open 点亮态 —— 悬停本身就是「正看着这一段」的高亮）。
 	//   类名这一格必须显式钉：TestNoDeadCSSClasses 的判死语料把 web 包自己的 *.go 也算进去了
 	//   （后端确实会直接拼 HTML 片段），于是本围栏里写下的 "rp-steps-btn" 这个字面量本身就成了一枚
 	//   「生产者」—— 把 JS 退回裸 span 时它照样绿。变异 M17 实测就是这么漏的，只能在这里直接钉。
 	if !strings.Contains(paint, "el('span', 'rp-steps-btn')") {
-		t.Fatal("步骤段不再是 .rp-steps-btn 那枚可点容器：title 与点击都还在，界面上却看着完全不能点")
+		t.Fatal("步骤段不再是 .rp-steps-btn 那枚可悬停容器：入口都还在，界面上却看着完全不能碰")
 	}
 	if r := cssRule(t, ".rp-steps-btn"); !strings.Contains(r, "cursor: pointer") {
-		t.Fatal(".rp-steps-btn 没有 cursor: pointer：能点的步骤段与不能点的文本长得一样")
+		t.Fatal(".rp-steps-btn 没有 cursor: pointer：能悬停的步骤段与不能碰的文本长得一样")
 	}
-	if r := cssRule(t, ".rp-steps-btn.rp-seg-open"); !strings.Contains(r, "var(--accent)") {
-		t.Fatal("展开态没有点亮样式：一个弹层两个入口，看不出下面那一叠是步骤还是文件")
+	if r := cssRule(t, ".rp-steps-btn:hover"); !strings.Contains(r, "var(--text-strong)") {
+		t.Fatal(".rp-steps-btn:hover 没有提亮样式：悬停两段中的哪一段，用户看不出下面那一叠是谁的")
 	}
 }
 
@@ -670,7 +754,7 @@ func TestStaticRunPillPopIsSiblingOfPill(t *testing.T) {
 	if pill := cssRule(t, ".run-pill"); !strings.Contains(pill, "overflow: hidden") {
 		t.Fatal(".run-pill 的 overflow: hidden 被去掉了：本围栏的前提（弹层不能做成它的子节点）不再成立，需同步结构")
 	}
-	if !strings.Contains(cssRule(t, ".rp-pop.open"), "display: block") {
-		t.Fatal("style.css 缺少 .rp-pop.open 的显示规则：进度条的明细永远弹不出来")
+	if !strings.Contains(cssRule(t, ".run-pill-wrap:hover .rp-pop"), "display: block") {
+		t.Fatal("style.css 缺少 .run-pill-wrap:hover .rp-pop 的显示规则：进度条的明细永远悬停不出来")
 	}
 }

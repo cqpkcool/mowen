@@ -16,19 +16,20 @@ package desktop
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
 
 // ── 壳那一侧的接线（读带标签的实现，无标签构建也能跑）──────────────
 
-// TestGeometryAppliesBeforeTheHostIsNotified 钉住「搬窗口」排在「通知宿主」之前，以及退出
+// TestGeometryAppliesBeforeTrackingStarts 钉住「搬窗口」排在「起抄录协程」之前，以及退出
 // 序列真的等那份写盘回执。
 //
 // 两条各有其失效样子，而且都只在真机上看得见：
-//   - 搬窗口排在 OnReady 之后：OnReady 做的事是藏掉控制台黑窗，于是用户先看见一张居中窗、
-//     再看见它自己跳走 —— 「记住位置」这件事的全部价值就是「它在我放下的地方」，那一下
-//     跳动正好把这件事说破；
+//   - 搬窗口排在起抄录之后：抄录协程记下的第一帧就是「还没搬」的那个位置，用户先看见一张
+//     居中窗、再看见它自己跳走，而那一跳随后被当成用户的手动挪动写回盘 —— 「记住位置」
+//     这件事的全部价值就是「它在我放下的地方」，那一下跳动正好把这件事说破；
 //   - 不等回执：最后一次挪动落在「协程还在写、进程已经退」之间，表现同样是「刚摆好的那次
 //     没记住」。等必须有上限（geometryStopWait），否则一次坏掉的写盘会拖住整个退出序列；
 //   - 而起没起那条协程是要**问**的，不是假定的：它只在 OnStartup 真走到那一行时才起，两种退出
@@ -38,23 +39,27 @@ import (
 //     TestWaitTrackerReceiptOnlyWaitsWhenTheTrackerRan 真的跑出来量。
 //
 // 判据读盘上那份文件而不是编译进来的那一份：无标签构建里这个文件不存在于二进制，
-// 没有第二处能拦（与本包 TestShellReadiesTheHostOnlyWhenTheWindowStayedUp 同一条口径）。
-func TestGeometryAppliesBeforeTheHostIsNotified(t *testing.T) {
+// 没有第二处能拦（与本包 TestPendingQuitClosesTheAdoptPath 同一条口径）。
+//
+// 【这一格原先还钉第四条：搬窗口必须排在通知宿主之前】2026-10-07 之后那条通知没了 ——
+// 交付的 exe 是 GUI 子系统，名下压根没有控制台，`Spec.OnReady` 连同它唯一的用途
+// （藏掉那张黑窗）一起退场。顺序判据因此少一条腿，而留下来这三条自己就说得通：
+// 抄录协程一开跑就在读窗口位置，所以搬窗口必须先发生。
+func TestGeometryAppliesBeforeTrackingStarts(t *testing.T) {
 	flat := collapse(desktopCode(t, "desktop_windows.go"))
 	apply := strings.Index(flat, collapse("s.applyGeometry(ctx)"))
 	mark := strings.Index(flat, collapse("s.geomTracking = true"))
 	track := strings.Index(flat, collapse("go s.trackGeometry(ctx)"))
-	ready := strings.Index(flat, collapse("s.spec.OnReady()"))
-	if apply < 0 || mark < 0 || track < 0 || ready < 0 {
-		t.Fatalf("搬窗口的接线认不出：apply=%d 记下协程=%d track=%d 通知=%d", apply, mark, track, ready)
+	if apply < 0 || mark < 0 || track < 0 {
+		t.Fatalf("搬窗口的接线认不出：apply=%d 记下协程=%d track=%d", apply, mark, track)
 	}
 	// 「记下协程起了」必须夹在搬窗口与起协程**之间**：
 	//   - 挪到 go 之后：Run 末尾可能读到「没起」，于是等最后一次写盘那条保险在退得最快的那一次
 	//     里静默失效 —— 表现正是「刚摆好的那次没记住」；
 	//   - 挪到 applyGeometry 之前（比如并进上面那段收上下文的锁里）：停止信号落在建窗口之前那
 	//     一刀走的正是提前 return，那时协程根本不会起，标志却已经为真 ⇒ #83 那次空等原样回来。
-	if !(apply < mark && mark < track && track < ready) {
-		t.Errorf("搬窗口/记下起了协程/起抄录/通知宿主四条不再按顺序（%d/%d/%d/%d）", apply, mark, track, ready)
+	if !(apply < mark && mark < track) {
+		t.Errorf("搬窗口/记下起了协程/起抄录三条不再按顺序（%d/%d/%d）", apply, mark, track)
 	}
 	for _, need := range []string{
 		"geomStop:make(chanstruct{}),geomDone:make(chanstruct{})}",
@@ -523,6 +528,72 @@ func TestWriteFailureIsThrottledThroughThePureDecision(t *testing.T) {
 	if strings.Contains(body, collapse("SameShape(noted")) {
 		t.Error("trackGeometry 里内联重写了节流判据：判据必须只住在 saveFailureSays 那一处")
 	}
+}
+
+// TestHiddenWindowPathInShell 钉住「StartHidden 交给 Wails，而且只交在建窗那一刻」。
+//
+// 托盘态默认建一张不放上屏幕的窗：用户双击图标时屏幕上不出现窗口，点托盘「打开主界面」才
+// 把它带回来。StartHidden 必须来自 Spec，直接写死或起窗后再 WindowHide 一次都是错的 ——
+// 前者让所有窗口都隐藏，后者会先闪一下再藏。
+//
+// 2026-09-29 收窄过一次的那半判据仍然成立：托盘图标上那一次左键要能把窗收掉
+// （见 shell.hide），那是一次**运行期**的隐藏，与「建窗时就没放上屏幕」是两件事。
+// 所以判据不是「整个文件里不许出现 WindowHide」，而是「只许出现在 hide() 那一个函数体里，
+// 而且 Run 那一段一次都不许有」—— 原来那条缺陷（起窗路径上自己藏一次）照样红，
+// 而新加的这一条路（用户按下去才藏）不会被误伤。
+func TestHiddenWindowPathInShell(t *testing.T) {
+	src := desktopCode(t, "desktop_windows.go")
+	run := collapse(src)
+	appAt := strings.Index(run, collapse("wails.Run(&options.App{"))
+	hideAt := strings.Index(run, collapse("HideWindowOnClose: spec.HideOnClose,"))
+	startHiddenAt := strings.Index(run, collapse("StartHidden: spec.StartHidden,"))
+	if appAt < 0 || hideAt < 0 || startHiddenAt < 0 {
+		t.Fatalf("交给 Wails 的那份描述认不出：Run=%d 关窗=%d StartHidden=%d", appAt, hideAt, startHiddenAt)
+	}
+	// StartHidden 与 HideWindowOnClose 必须都挨在交给 Wails 的那份描述里：它们同属
+	// 「这张窗什么时候在屏幕上露面」，散到两处迟早分叉。
+	if !(startHiddenAt > appAt && startHiddenAt-appAt < 200) {
+		t.Errorf("StartHidden 没挨着写在交给 Wails 的那份描述里（%d/%d）", appAt, startHiddenAt)
+	}
+	if !(hideAt > appAt && hideAt-appAt < 200) {
+		t.Errorf("HideWindowOnClose 没挨着写在交给 Wails 的那份描述里（%d/%d）", appAt, hideAt)
+	}
+	// StartHidden 必须从 Spec 来，不许写死。
+	if !strings.Contains(run, collapse("StartHidden: spec.StartHidden")) {
+		t.Error("StartHidden 没接 spec：会被写死成恒真/恒假")
+	}
+	// 反向：不许有人在这里另加一条「起窗就先隐藏」的旁路。
+	if n := strings.Count(run, collapse("WindowHide")); n != 1 {
+		t.Errorf("desktop_windows.go 里 WindowHide 出现 %d 次（只许 hide() 那一次）：多出来的一次就是自建旁路", n)
+	}
+	runBody := shellFunc(t, src, "Run")
+	if strings.Contains(collapse(runBody), collapse("WindowHide")) {
+		t.Error("Run（起窗那一段）里出现了 WindowHide：起窗就先藏一次的旁路又回来了，那条路会闪一下")
+	}
+	if !strings.Contains(collapse(shellFunc(t, src, "hide")), collapse("WindowHide(ctx)")) {
+		t.Error("WindowHide 不在 shell.hide 里：运行期那一次收窗没有落点，托盘左键那一下就是空的")
+	}
+}
+
+// shellFunc 从已经剥掉注释、但**换行还在**的源码里切出一个函数体（按 `func 名字(` 或
+// `func (x *T) 名字(` 起，到下一个顶格 `}` 止）。够用就行：本包的函数都是这个形状，
+// 切不到就当场红，不会静默给一个空串。
+//
+// 传进来的必须是未 collapse 的那一份：切法靠两个「换行 + 顶格 }」的判据，而 collapse 把换行
+// 全删了 —— 拿折叠过的文本进来，这两条永远认不出，函数会在 t.Fatalf 里红成「换了写法」。
+func shellFunc(t *testing.T, code, name string) string {
+	t.Helper()
+	rx := regexp.MustCompile(`(?m)^func (?:\([^)]*\) )?` + regexp.QuoteMeta(name) + `\(`)
+	loc := rx.FindStringIndex(code)
+	if loc == nil {
+		t.Fatalf("认不出函数 %s：判据的切法已经不对（换了写法要连同这里一起改）", name)
+	}
+	rest := code[loc[1]:]
+	if end := strings.Index(rest, "\n}"); end >= 0 {
+		return rest[:end]
+	}
+	t.Fatalf("函数 %s 找不到结尾的顶格 }", name)
+	return ""
 }
 
 // desktopCode 读盘上那份带标签实现（判据只看代码，注释先剥掉）。

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/dao/impl"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
@@ -74,7 +75,8 @@ func (s *e2eAskLS) Close()            {}
 
 // newE2ECanvasEngine 用**出厂 e2e-test 画布**搭引擎（与 newSeededCanvasEngine 同法：只换工厂类型，
 // 不自己拼理想化的小图——要测的就是用户看到的那张画布把交接走不走得通）。
-func newE2ECanvasEngine(t *testing.T, ls *e2eAskLS) (
+// 会话形参取接口而非具体桩：同一条画布下要演多种模型行为（配合交 spec / 纯问答 / 见回炉文案就补文件）。
+func newE2ECanvasEngine(t *testing.T, ls agentsvc.LoopSession) (
 	eng *services.Engine, nodeOf func(typ string) *loopdao.LoopNode,
 	runsOf func(runID, nodeID string) []*loopdao.LoopNodeRun,
 ) {

@@ -12,7 +12,25 @@ func mustReadAppFile(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatalf("读 %s 失败: %v", name, err)
 	}
-	return string(src)
+	// 折行尾只住在 fenceText 一处（见本包 fence_line_ending_test.go），这里只管读。
+	return fenceText(string(src))
+}
+
+// autostartSwitchBlock 切出「按动作分派」那一个 switch 的整块（含它自己的收尾花括号）。
+//
+// 入参必须是 fenceText 折过行尾的正文（同族口径见 `internal/chat/chat_producing_window_test.go:399`
+// 与 `internal/agent/impl/fence_line_ending_test.go`）。切不出来时回空串，由调用方判红。
+func autostartSwitchBlock(src string) string {
+	start := strings.Index(src, "switch mode {")
+	if start < 0 {
+		return ""
+	}
+	body := src[start:]
+	end := strings.Index(body, "\n\t}\n")
+	if end < 0 {
+		return ""
+	}
+	return body[:end+len("\n\t}\n")]
 }
 
 // 开机自启的三条动作都必须在「不碰数据库、不抢单实例锁、不起监听」的前提下完成。
@@ -56,12 +74,10 @@ func TestAutostartCommandStaysOffTheServerPath(t *testing.T) {
 // 只有显式 enable/disable 才允许写注册表：status 与任何拼错的动作都必须一行都不写。
 func TestAutostartWritesOnlyOnExplicitAction(t *testing.T) {
 	src := mustReadAppFile(t, "autostart_cli.go")
-	start := strings.Index(src, "switch mode {")
-	if start < 0 {
-		t.Fatal("RunAutostart 里没有按动作分派的 switch")
+	body := autostartSwitchBlock(src)
+	if body == "" {
+		t.Fatal("RunAutostart 里切不出按动作分派的那块（没有 switch mode，或收尾花括号不在预期形状上）")
 	}
-	body := src[start:]
-	body = body[:strings.Index(body, "\n\t}\n")+len("\n\t}\n")]
 	for _, frag := range []string{`case "enable":`, "autostart.Enable(target, entry)", `case "disable":`, "autostart.Disable(target, entry)"} {
 		if !strings.Contains(body, frag) {
 			t.Errorf("动作分派块缺 %s", frag)

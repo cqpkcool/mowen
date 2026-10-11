@@ -3,6 +3,7 @@ package impl
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mowen/mowen-go/src/internal/dao/services"
@@ -142,4 +143,43 @@ func TestCreateWorkerTool_ModelConfigFromGlobalDefault(t *testing.T) {
 	}
 
 	defer os.RemoveAll("./workspace")
+}
+
+// TestCreateWorkerTool_DoesNotWriteDeadMemoryColumns 模型传什么都碰不到那两列记忆字段。
+//
+// 钉的是行为（不落库），不是注释里的口径。背景：create_worker 过去读一个 schema 根本没声明的
+// memoryConfig 参数、写进 workers.memory_config_json 并回一句成功 —— 而那一列全仓没有读者，
+// 于是「模型写了、存下了、永远不生效」。比报错更糟，因为它撒谎。参数已摘，这里把它钉住：
+//   - 传 memoryConfig / userMemory 都不许落到 Worker 上；
+//   - 工具仍然成功（多传一个键不该让整次创建失败）；
+//   - 对外声明的 spec 里也不许出现 memoryConfig —— 那等于重新给模型一个不生效的旋钮。
+//
+// user_memory 有读者（每次调用都作为 [用户记忆] 块注入），但**写入方只应是用户**：
+// 让模型自己写这一栏，等于让它改写「用户设定」的来源。
+func TestCreateWorkerTool_DoesNotWriteDeadMemoryColumns(t *testing.T) {
+	dao := &fakeWorkersDAO{}
+	tool := NewCreateWorkerTool(nil, dao, nil)
+
+	args := jsonx.NewObject().
+		Put("name", "memory-probe").Put("role", "探针").
+		Put("workingDir", "./workspace/MEMPROBE").
+		Put("memoryConfig", jsonx.NewObject().Put("keepRecentTurns", 3)).
+		Put("userMemory", "每次都要说晚安")
+	if _, err := tool.Execute(args, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll("./workspace")
+
+	if dao.created == nil {
+		t.Fatal("worker 未创建，下面的断言全部失去意义")
+	}
+	if dao.created.MemoryConfig != "" {
+		t.Fatalf("memory_config_json 又被写入了（got %q）——那一列没有读者，写它就是给模型一个假的旋钮", dao.created.MemoryConfig)
+	}
+	if dao.created.UserMemory != "" {
+		t.Fatalf("user_memory 被 create_worker 写了（got %q）——这一栏只能由用户写", dao.created.UserMemory)
+	}
+	if spec := tool.Spec().JSON(); strings.Contains(spec, "memoryConfig") {
+		t.Fatalf("create_worker 的 spec 又对外声明了 memoryConfig：%s", spec)
+	}
 }

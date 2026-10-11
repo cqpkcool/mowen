@@ -1,9 +1,6 @@
 package debug
 
 import (
-	"io"
-
-	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/debug/impl"
@@ -27,11 +24,6 @@ func Create(source spi.DebugSource) spi.DebugExtension {
 	return impl.Create(source, true)
 }
 
-// CreateEnabled 按数据源装配探针扩展（不启动），enabled=false 时不注册任何探针。
-// 对应 Java DebugFactory.create(source, enabled)。
-func CreateEnabled(source spi.DebugSource, enabled bool) spi.DebugExtension {
-	return impl.Create(source, enabled)
-}
 
 // Start 一步装配 + 启动；失败降级为「空探针集」而非抛异常（调试能力缺失不应阻断服务启动）。
 // 对应 Java DebugFactory.start。
@@ -48,28 +40,6 @@ func Start(config config.ConfigService,
 	return ext
 }
 
-// Smoke 复刻 Java DebugFactory.main 的打印部分（不依赖尚未翻译的 ConfigFactory / ToolFactory）：
-// 由调用方先准备好 config / tools（其余 DAO / MCP / Skill 可传 nil 降级），打印探针清单并逐个冒烟。
-// 若要完整等价 main，请在宿主服务中先构造 config / tools 再调用本函数。
-func Smoke(ext spi.DebugExtension, out io.Writer) {
-	log := common.LogOf("Debug")
-	log.Infof("[smoke] enabled = %v，探针 %d 个", ext.Enabled(), ext.Count())
-	for _, p := range ext.All() {
-		m := p.Meta()
-		if m.ArgHint != "" {
-			log.Infof("[smoke]   探针 %s [%s] %s（入参: %s）", m.Name, m.Kind.String(), m.Description, m.ArgHint)
-		} else {
-			log.Infof("[smoke]   探针 %s [%s] %s", m.Name, m.Kind.String(), m.Description)
-		}
-	}
-	log.Infof("[smoke] server   -> %s", clip(ext.Dispatch("server", nil).JSON()))
-	log.Infof("[smoke] tools    -> %s", clip(ext.Dispatch("tools", nil).JSON()))
-	log.Infof("[smoke] sessions -> %s", clip(ext.Dispatch("sessions", nil).JSON()))
-	log.Infof("[smoke] echo     -> %s", clip(ext.Dispatch("echo", nil).JSON()))
-	log.Infof("[smoke] 未知探针  -> %s", clip(ext.Dispatch("no-such-probe", nil).JSON()))
-	ext.Stop()
-	log.Info("[smoke] OK")
-}
 
 // clip 截断过长输出（用于冒烟日志可读性）。对应 Java DebugFactory.clip。
 func clip(s string) string {

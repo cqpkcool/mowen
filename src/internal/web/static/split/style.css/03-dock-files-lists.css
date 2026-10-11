@@ -193,72 +193,132 @@
 }
 .slash-menu[hidden] { display: none; }
 
-/* 快捷模型设置 popover（⚙ 按钮弹出：模型档位 + 推理强度 + 重置） */
+/* 快捷模型设置 popover（⚙ 按钮：模型档位 + 推理强度 + 子菜单）。
+   悬停展开（2026-10-08 用户裁定，与 #ctxGaugeWrap 同一套机制）：显示归 .qm-wrap:hover，
+   所以它不再是 JS 定位的 fixed 弹层，而是 absolute 贴在按钮上方的普通浮层；
+   #qmSubmenu 仍是 fixed（选项列表要按 row 几何避让视口边缘），定位计算在 JS。 */
+.qm-wrap { position: relative; display: inline-flex; }
 .quick-popover {
-  position: fixed;
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
   z-index: 60;
   background: var(--panel, #2b2f36);
   border: 1px solid var(--border, #3c3f45);
-  border-radius: 8px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, .32);
-  padding: 4px;
-  min-width: 220px;
+  /* 美化（2026-10-08）：圆角/阴影与 .qm-submenu 归成同一套 —— 子菜单现在贴着这张卡片的
+     右缘（见 12-bind.js openSubmenu），两张挨在一起要像一组控件，不是各画各的两个框。 */
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .38), 0 2px 6px rgba(0, 0, 0, .20);
+  padding: 6px;
+  /* 宽度：按内容撑开（width:max-content），常见模型名整名显示；只有超过上限才由下面
+     .qm-row-vtext 的省略号收尾。
+     注意：不能只给 .qm-row-value 加 min-width:0 —— absolute 元素的 shrink-to-fit 会退化成
+     取「最小内容宽」，卡片就塌回 min-width，普通的模型名也会被截掉尾巴（踩过）。 */
+  width: max-content;
+  min-width: 232px;
+  max-width: min(460px, calc(100vw - 32px));
   text-align: left;
 }
-.quick-popover[hidden] { display: none; }
+.qm-wrap:hover .quick-popover { display: block; }
+/* 「赶路时间」：几何上子菜单已**贴住 popover 右缘**、底边与被点那一行齐平（见 app.js/12-bind.js
+   openSubmenu 的定位注释），平着走一步就能上去；这一格只兜住斜着甩出去 / 走过头的那一下 ——
+   离开 wrap 不是立刻收，而是由 JS 挂 .qm-linger 再留 QM_LINGER_MS（500ms，见 app.js/12-bind.js）。 */
+.quick-popover.qm-linger { display: block; }
+/* 按钮与 popover 之间那 8px 缝隙不属于任何一个元素：指针从按钮往上走，穿过缝隙的那一刻
+   就离开 wrap，:hover 立刻掉，菜单在人还没碰到它之前就收了。popover 不是滚动容器
+   （滚动在 #qmSubmenu 上），所以 ::before 挂在 popover 上即可，宽度自适应、不会漏缝。 */
+.quick-popover::before { content: ''; position: absolute; top: 100%; left: 0; right: 0; height: 10px; }
 .quick-popover .qm-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 6px 12px;
+  gap: 12px;
+  padding: 7px 12px;
   font-size: 12.5px;
   color: var(--text, #e6e6e6);
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
-  transition: background .12s;
+  transition: background .14s ease, color .14s ease;
 }
-.quick-popover .qm-row:hover { background: rgba(255, 255, 255, .06); }
-.quick-popover .qm-row-label { color: var(--text, #e6e6e6); }
+.quick-popover .qm-row:hover { background: rgba(255, 255, 255, .09); }
+/* 展开态（.qm-open 由 JS 挂在当前展开子菜单的那一行上）：
+   **这一格原本完全没有样式** —— 点了「模型」行之后那一行在视觉上毫无变化，看不出是哪一行
+   把右边那张列表带出来的（2026-10-08 美化时补）。补成：品牌色淡底 + 左侧竖条 + 文字加粗，
+   配合下方 caret 转 90°，一眼看出「子菜单是这一行展开的」。
+   （特异性 .quick-popover .qm-row.qm-open 与 :hover 同为 (0,3,0)，靠写在后面取胜 ——
+     展开那一行即使被 hover 也保持高亮，不会被 hover 的灰底冲掉。） */
+.quick-popover .qm-row.qm-open {
+  background: rgba(74, 134, 232, .18);
+  box-shadow: inset 2px 0 0 var(--accent, #589DF6);
+}
+.quick-popover .qm-row.qm-open .qm-row-label {
+  color: var(--text-strong, #fff);
+  font-weight: 600;
+}
+.quick-popover .qm-row-label { color: var(--text, #e6e6e6); flex: 0 0 auto; }
 .quick-popover .qm-row-value {
   display: flex;
   align-items: center;
   gap: 4px;
   color: var(--text-strong, #fff);
+  /* 长模型名（如 Qwen3.8-Flash-Next-oQ4e-mtp）不许把卡片撑破：这一侧可压缩、末尾省略号 */
+  min-width: 0;
+  overflow: hidden;
 }
 .quick-popover .qm-row-vtext {
   font-family: var(--mono, 'Cascadia Code', Consolas, monospace);
   font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.quick-popover .qm-row-caret { font-size: 10px; color: var(--text-dim, #9aa0a6); margin-left: 2px; }
-/* 子菜单（fixed 定位独立于 popover，根据 row 几何计算 top/left 在 JS 完成）
+.quick-popover .qm-row-caret {
+  font-size: 10px;
+  color: var(--text-dim, #9aa0a6);
+  margin-left: 2px;
+  /* inline 元素 transform 无效，转 90° 前先变 inline-block；不被 value 的省略号压缩掉 */
+  display: inline-block;
+  flex: 0 0 auto;
+  transition: transform .16s ease, color .16s ease;
+}
+/* ▸ 展开时转成 ▾，与高亮一起指明「右边那张列表是这一行的」 */
+.quick-popover .qm-row.qm-open .qm-row-caret {
+  transform: rotate(90deg);
+  color: var(--accent, #589DF6);
+}
+/* 子菜单（fixed 定位独立于 popover，JS 按 row 几何算 left/bottom：贴 popover 右缘、底边与
+   被点那一行齐平 —— 见 app.js/12-bind.js openSubmenu）
    CSS 只负责 box：背景、圆角、内边距、上限高度与溢出滚动 */
 .qm-submenu {
   position: fixed;
   z-index: 61;
   background: var(--panel, #2b2f36);
   border: 1px solid var(--border, #3c3f45);
-  border-radius: 8px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, .32);
-  padding: 4px;
-  min-width: 140px;
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .38), 0 2px 6px rgba(0, 0, 0, .20);
+  padding: 5px;
+  min-width: 184px;                 /* 模型 id 通常比 140 宽，放宽一点少出现省略号 */
   max-height: 60vh;
   overflow-y: auto;
+  overscroll-behavior: contain;     /* 滚到底别把整个页面带着一起滚 */
 }
 .qm-submenu[hidden] { display: none; }
 .qm-submenu .qm-sub-opt {
   font-size: 12.5px;
   color: var(--text-strong, #ffffff);  /* 子菜单项统一亮色，避免被误认为「透明」 */
-  padding: 5px 12px;
+  padding: 6px 12px;
+  gap: 12px;
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: 6px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  transition: background .12s ease;
 }
-.qm-submenu .qm-sub-opt:hover { background: rgba(255, 255, 255, .10); }
+.qm-submenu .qm-sub-opt:hover { background: rgba(255, 255, 255, .12); }
 .qm-submenu .qm-sub-opt.selected {
-  background: rgba(74, 134, 232, .22);   /* 选中靠品牌色淡背景 + ✓ 标记，颜色不再加深 */
+  background: rgba(74, 134, 232, .26);   /* 选中靠品牌色淡背景 + ✓ 标记，颜色不再加深 */
   font-weight: 600;
 }
 .qm-submenu .qm-sub-opt.selected::after {
@@ -280,12 +340,12 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 140px;
+  max-width: 160px;
 }
 .qm-submenu .qm-sub-empty {
   font-size: 11px;
   color: var(--text-dim, #9aa0a6);
-  padding: 8px 12px;
+  padding: 10px 12px;
   font-style: italic;
 }
 #btnQuickModel {
@@ -618,7 +678,6 @@
 .dock-textarea:disabled { opacity: .5; cursor: not-allowed; }
 
 .panel-head { flex: 0 0 auto; display: flex; gap: 4px; padding: 8px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-.path { padding: 6px 10px; color: var(--text-dim); background: var(--panel-2); border-bottom: 1px solid var(--border); word-break: break-all; font-size: 11px; }
 
 .session-list, .file-list,  .msg-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
 
@@ -668,19 +727,13 @@
 .msg-item .mrole.assistant { background: rgba(80,135,60,.22); color: #9AD17F; }
 .msg-item .mrole.tool { background: rgba(199,84,80,.22); color: #F0A8A5; }
 .msg-item .mrole.system { background: rgba(150,150,150,.22); color: #cfcfcf; }
-.msg-item .mseq { color: var(--text-dim); }
 .msg-item .mrole.queue { background: rgba(220,170,60,.22); color: #E7C479; }
 .msg-item .mtime { color: var(--text-dim); margin-left: auto; }
 .msg-item .mmeta { font-size: 11px; color: var(--text-dim); margin-top: 4px; }
 
-/* 待办清单（dock 面板 #todoList） */
-.msg-item .tstatus { font-size: 11px; padding: 0 6px; border-radius: 999px; background: var(--panel-2); color: var(--text-dim); }
-.msg-item .tstatus.pend { background: rgba(220,170,60,.22); color: #E7C479; }
-.msg-item .tstatus.prog { background: rgba(74,134,232,.22); color: #8FBDEF; }
-.msg-item .tstatus.done { background: rgba(80,135,60,.22); color: #9AD17F; }
-.msg-item .ttitle { font-size: 13px; color: var(--text-strong); font-weight: 600; margin-top: 4px; word-break: break-word; }
+/* 待办清单的状态标签与标题样式已随 dock「AI自主规划列表」面板一起退场
+   （清单的唯一显示面是输入框上方的步骤段 + 每轮脚部的步骤芯片）。 */
 .msg-item .tdesc { font-size: 12px; color: var(--text); white-space: pre-wrap; word-break: break-word; margin-top: 2px; }
-.msg-item .tactive { font-size: 11px; color: var(--accent, #4A86E8); margin-top: 2px; }
 
 /* 后台任务条目（dock 后台任务面板 #bgTaskList） */
 .msg-item.bg-task { flex-direction: column; align-items: stretch; gap: 2px; }
@@ -705,22 +758,10 @@
   border-radius: 6px; font-family: var(--mono, monospace); font-size: 11px;
   color: var(--text); white-space: pre-wrap; word-break: break-word;
 }
-/* 评审跑次「逐轮明细」按钮：常驻可见、右对齐（覆盖 .pdel-btn 的 hover 才显隐语义）。 */
-.msg-item .trace-btn {
-  margin-left: 6px;
-  opacity: 1;
-  position: static;
-  flex: 0 0 auto;
-  background: rgba(74,134,232,.15);
-  border: 1px solid rgba(74,134,232,.35);
-  color: #8FBDEF;
-  border-radius: 4px;
-  font-size: 12px;
-  line-height: 1;
-  padding: 2px 6px;
-  cursor: pointer;
-}
-.msg-item .trace-btn:hover { background: rgba(74,134,232,.3); }
+/* 评审跑次的「评审员节点明细」按钮样式已删（原 `.msg-item .trace-btn` 一整块）：
+   那个入口 2026-09-26 改走委员卡片弹层，`.trace-btn` 现在唯一的生成点是任务行按钮，
+   而这块里没被 `.task-row .pdel-btn` 覆盖到的属性（color / margin-left / padding）
+   会漏进任务行，把「节点执行明细」那枚图标染成蓝色。收口在 11-task-row.css。 */
 /* 任务列表删除按钮 */
 .task-row .pdel-btn {
   flex: 0 0 auto;
@@ -736,7 +777,7 @@
 }
 .task-row:hover .pdel-btn { opacity: 1; }
 .task-row .pdel-btn:hover { background: rgba(199,76,80,.25); color: #C74C50; }
-/* 任务行操作按钮组（逐轮明细 + 删除） */
+/* 任务行操作按钮组（节点执行明细 + 删除） */
 .task-row .task-btns {
   flex: 0 0 auto;
   display: inline-flex;

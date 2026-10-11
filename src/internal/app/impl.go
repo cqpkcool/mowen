@@ -18,6 +18,12 @@ import (
 	"github.com/mowen/mowen-go/src/internal/dao"
 	"github.com/mowen/mowen-go/src/internal/debug"
 	"github.com/mowen/mowen-go/src/internal/instancelock"
+	"github.com/mowen/mowen-go/src/internal/kb"
+	// kb/gemma 与 kb/qdrant 在各自 init 里把实现类注册进 kb 工厂；不引入则知识域只剩降级替身
+	// （与上面 mcp/impl 那一行同一套形状）。gemma 在 CGO_ENABLED=0 下注册的构造器会答「本二进制为纯 Go 构建」，
+	// 节点把它作为不可用原因报出来，而不是静默零召回。
+	_ "github.com/mowen/mowen-go/src/internal/kb/gemma"
+	_ "github.com/mowen/mowen-go/src/internal/kb/qdrant"
 	"github.com/mowen/mowen-go/src/internal/mcp"
 	// mcp/impl 在 init 中把具体实现注册进 mcp 工厂；不引入则 mcp.Create 降级为空注册表。
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
@@ -30,6 +36,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/skill"
 	"github.com/mowen/mowen-go/src/internal/smoke"
 	"github.com/mowen/mowen-go/src/internal/tool"
+	"github.com/mowen/mowen-go/src/internal/wechat"
 	"github.com/mowen/mowen-go/src/internal/web"
 	"github.com/mowen/mowen-go/src/internal/web/handler"
 	"github.com/mowen/mowen-go/src/internal/web/services"
@@ -125,6 +132,37 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 		RunRetention: 20,
 	})
 
+	// 2.6) 知识库域（接口 + 实现类 + 工厂 + 独立包，与 engine/mcp 同一套形状）。
+	//
+	// 这里只登记进程级服务，不做任何探测、不加载模型：Service 里两个实现类都是懒构造
+	// （EmbeddingGemma 2 的权重 174MB，而绝大多数 worker 从没点过知识库节点），
+	// 构造点放在这里等于让每次启动都付一次磁盘读 + 一次 Qdrant 探活。
+	//
+	// 配置走 KBConfig 那一层而不是整个 ConfigService：后者是全仓最广的契约，
+	// 知识域只用到 14 枚 ai.kb.* 键。断言失败（自定义配置实现没带上这批键）时不装配，
+	// 于是画布上的知识节点报「知识库服务未装配」——那是看得见的错误，
+	// 比拿一份出厂配置去跑、让用户以为「改了 properties 不生效」便宜得多。
+	var kbSvc *kb.Service
+	kbCfg, ok := config.(cfg.KBConfig)
+	if !ok {
+		common.LogOf("App").Warnf("[kb] 配置实现未覆盖知识域键（cfg.KBConfig），知识库域本次不装配；" +
+			"画布上的知识库检索节点会报「服务未装配」而不是静默零召回")
+	} else {
+		kbConf := kb.ConfigFrom(kbCfg)
+		// 数据根下的工作区是「节点/面板那两格留空时该灌哪个目录」这条缺省的推导基准，
+		// 它不在 ai.kb.* 里（是数据根派生量，不是用户旋钮），只能在这里递进去。
+		// 漏递的后果不是报错而是缺省失效：DefaultCorpusDir 给空串，节点报「工作目录也推不出来」，
+		// 用户看到的是一句与生产环境对不上的话（测试夹具里才是真没接线）。
+		kbConf.WorkspaceRoot = config.Workspace()
+		// 数据根本身要单独递一份：它是「本机 qdrant.exe 该去哪儿找」的唯一出处
+		// （<DataRoot>/qdrant），而它同样不在 ai.kb.* 里——是这份安装的派生量，不是用户旋钮。
+		// 漏递的后果与 WorkspaceRoot 那条同族：管理器退化成「未装配」的解释器，
+		// 菜单里那一项点开了只会说推不出路径，而路径其实一直都在。
+		kbConf.DataRoot = config.RootDir()
+		kbSvc = kb.NewService(kbConf, kb.NewSqliteMeta(factory.DB(), nil))
+		kb.SetShared(kbSvc)
+	}
+
 	// 3) 扩展：mcp / skill / debug（无配置时各自降级为空注册表，不阻断启动）
 	//
 	// MCP 握手**不**在本函数上等：Build() 一直跑到 runServe 才 net.Listen，而一台不响应的
@@ -135,6 +173,20 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 	// 少了第二次 ReplaceGroup，MCP 工具就永远进不了全局注册表（面板却照样显示"已连接 N 个工具"）。
 	// 这条"后台灌组"的路不是新发明：/api/mcp/reload 一直是同样两行，且一直跑在 HTTP 协程里
 	// 与在飞轮次并发（见 mcp_handler.go 的 reload）。
+
+	// 3.2) 微信 1:1 自动回复接入（进程内 companion + 工具 + 显式启动的监听）：
+	//   - companion 在 mowen 进程内（接口+实现+工厂+独立包），零第三方程序；
+	//   - 三个工具（wechat_read_messages / wechat_send_message / wechat_get_history）注册进 "wechat" 分组，
+	//     供画布内模型自主调用（合并进能力白名单）；
+	//   - 监听不随全局配置自动启动：worker 编辑窗勾选「启用微信自动回复」并保存后，在该 worker 上
+	//     点「启动微信监听」才拉起（POST /api/ai/workers/:id/wechat/start），运行配置取该 worker 的
+	//     merged（worker 覆盖优先，回落全局），targetWorkerId 留空即以该 worker 为回复目标。
+	// Manager 自身实现 Client：工具只注册一次，companion 按 mode 重建后工具自动跟随。
+	wechatMgr := wechat.NewManager(wechat.ConfigFromService(config))
+	wechat.Register(tools, wechatMgr)
+	common.LogOf("App").Infof("[wechat] 接入层就绪（默认 mode=%s）；监听由 worker 编辑窗显式启动，当前未启动",
+		config.WeChatMode())
+
 	mcpReg := mcp.Create(config)
 	skills := skill.Start(config)
 	// MCP / 技能桥接出来的工具整体替换进全局注册表的对应分组
@@ -193,6 +245,8 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 		DesktopFlags: desktopFlags,
 		// 同一个道理的另一半：reveal 那道闸门读的是这一格，装配层不重新判一遍「开着几张脸」。
 		DesktopOn: desktopOn,
+		// 微信监听管理器：worker 编辑窗「启动微信监听」按钮的落点（start/stop/status）。
+		WechatMgr: wechatMgr,
 	})
 
 	// 取消登记处共享（P1-3 修 R-5）：WorkerHandler 自带 cancels，评审 loop 须查询同一实例才能感知
@@ -206,10 +260,14 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 		// 浏览器族排在最前：它是这一段里唯一会等外部进程的（上限见 nuphus.browserReapWait）。
 		// 放在关库之后 = 让一个卡死的 Chrome 挡在 SQLite 句柄归还前面，而那正是用户唯一能看见的
 		// 「退出很慢」；反过来它自己收不掉也只该挡住自己那一格。
+		wechatMgr.Stop()
 		tool.ShutdownBrowser()
 		dbg.Stop()
 		mcpReg.Stop()
 		skills.Stop()
+		// 知识域没装配时 kbSvc 是 nil，而 Service.Close 对 nil 安全（见其函数体第一行）；
+		// 排在关库之前：那条 HTTP 连接池与台账同属一个进程，退出的顺序应当与启动相反。
+		_ = kbSvc.Close()
 		_ = factory.Close()
 	}
 	return &Assembly{Server: server, Worker: workerHandler, Cleanup: cleanup}, nil
@@ -217,6 +275,18 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 
 // Run 解析参数并分派到对应模式，返回进程退出码。
 func (s *serverApp) Run(args []string) int {
+	// 日志的唯一出口，所以它必须排在**任何一句日志**之前 —— 包括下面那几条「启动失败」。
+	//
+	// 为什么在这里而不在 runServe 里（2026-10-07 之前就在 runServe）：那时每一条日志还往
+	// stdout/stderr 各拷一份，早退路径上少一个文件出口只是少一份拷贝；现在文件是唯一去处，
+	// 而参数判非法、冒烟、--autostart 三条路都到不了 runServe，那句「启动失败: …」会就此消失。
+	// 交付的 exe 是 GUI 子系统（双击起来名下没有控制台），于是「消失」的表现是
+	// 双击图标什么都没发生、也没有任何一行可查 —— 正是 #52 那一族要消灭的症状。
+	//
+	// 取根用 ResolveRootDir 而不是 CreateFromArgs：这里只要那个目录，不需要整份配置，
+	// 而 runServe 稍后自己会建（同一个 args，同一个结果）。
+	common.SetLogDir(cfg.ResolveRootDir(args))
+
 	// 开机自启的登记命令先走：它不开库、不起监听，也绝不能去抢单实例锁 ——
 	// 用户最自然的用法就是「一边开着服务一边把它加进登录项」。
 	if mode, rest, ok := autostartRequest(args); ok {
@@ -255,8 +325,8 @@ func (s *serverApp) Run(args []string) int {
 	// 冒烟模式不参与默认：它跑完就退，没有可驻留的那一段时间，套上桌面默认只会换来两句
 	// 「在冒烟模式下不生效」（下面那一支），而用户一个字也没提过这两个开关。
 	facts.resides = !smoke
-	faces := desktopFaces(faceRequest{tray: trayReq, window: windowReq, facts: facts})
-	trayOn, windowOn := faces[trayFlag], faces[windowFlag]
+	plan := planFaces(faceRequest{tray: trayReq, window: windowReq, facts: facts})
+	trayOn, windowOn := plan.tray, plan.window.startsVisible()
 
 	if smoke {
 		if trayOn {
@@ -274,29 +344,40 @@ func (s *serverApp) Run(args []string) int {
 		common.FlushLog()
 		return 0
 	}
-	return s.runServe(rest, trayOn, windowOn)
+	return s.runServe(rest, plan)
 }
 
 // runServe 服务模式：启动监听后阻塞驻留，收到 SIGINT / SIGTERM 时优雅关闭。返回进程退出码。
 //
-// trayOn 为真时额外做两件事：把控制台窗口在**图标挂上之后**藏起来，以及在退出前收掉
-// 托盘与它的面板窗口。windowOn 为真时再叠一件：把同一个服务地址开进一个原生窗口。
-// 除此之外与不带这两个开关的服务模式一字不差 —— 壳是一层壳，不该改变服务自身的生命周期，
-// 所以两段驻留（等信号 / 等窗口）之后接的是同一条收尾序列。
-func (s *serverApp) runServe(args []string, trayOn, windowOn bool) int {
-	config := cfg.CreateFromArgs(args)
-	common.SetLogDir(config.RootDir()) // 运行日志镜像到 <rootDir>/log/server.log（与 stdout 并存）
+// trayOn 为真时额外做一件事：在退出前收掉托盘与它的面板窗口。窗口那一张脸由 plan.window
+// 给出两种取值：
+//   - windowShown —— 建且露面（显式 --window，或没起托盘的裸启动）；
+//   - windowNone —— 压根不建（没带壳的构建、--window=false、挂着托盘的默认、无头那几种）。
+//
+// 这里曾有第三种「建而不露面」，2026-10-06 随它一起删了：挂着托盘时一张都不建，界面交给系统
+// 默认浏览器（形状照 wxbot）。
+//
+// 两种之间驻留等的是同一个东西：<-sig 全场只有那一处，两条分支接的是同一条收尾序列 ——
+// 壳是一层壳，不该改变服务自身的生命周期。
+func (s *serverApp) runServe(args []string, plan facePlan) int {
+	config := cfg.CreateFromArgs(args) // 日志出口已由 Run 第一句打开，这里不再开第二次
 	// E2E spec / 结果 / 截图落在数据根内（./.mowen/mowen-e2e/<runID>），与产出同生命周期。
 	e2erun.SetDataRoot(config.RootDir())
 
 	// bare = 「命令行上什么都没带」，也就是资源管理器双击那一种。Run 已经把 --window / --tray
 	// 摘掉了，所以这里这份 args 与 desktopFaces 判「裸不裸」用的是同一份。
-	// 它管两件事：启动失败时那行字要不要留下来（只有双击的人才需要），以及被锁拒掉时要不要去
-	// 叫醒对面那一个（见下面 wakeRunningInstance 那段判定）。
+	// 它只喂 faceWanted 一处（见下面 wakeRunningInstance 那段判定）。
 	bare := len(args) == 0
+	// 两张脸从这里取，取的是 Run 里那一份**判定结果**（planFaces），不在这里再判一遍：
+	// 「命令行写了什么」与「屏幕上出现什么」之间只隔这一层，多算一次就多一处会分叉的地方
+	// —— #82 那条事故形状就是同一个问题被两条路径各算一遍。
+	trayOn, windowOn := plan.tray, plan.window.startsVisible()
+	windowBuilds := plan.window.buildsWindow()
 	// wantsFace = 「这一趟是来要界面的」，判据只住在 faceWanted 里（为什么必须只有一处、以及
 	// #68 改判那天它是怎么被两条下游分岔的，都写在 desktop_flags.go 那一条上）。
-	// 下面两处都吃这一份现值：抢锁被拒时该不该去叫醒对面，以及三条启动失败路径上该不该留住黑窗。
+	// 下游现在只剩抢锁被拒时那一条：该不该去叫醒对面。曾经还有第二条（三条启动失败路径上
+	// 该不该把黑窗留住给人读），它随「藏控制台」整族在 2026-10-07 退场 —— 交付的 exe 是
+	// GUI 子系统，名下压根没有那张窗。
 	wantsFace := faceWanted(windowOn, trayOn, bare)
 
 	// 单实例锁：必须在 Build 之前 —— Build 的第一件事就是打开 worker.db。
@@ -323,7 +404,7 @@ func (s *serverApp) runServe(args []string, trayOn, windowOn bool) int {
 			common.FlushLog()
 			return exitAlreadyRunning
 		}
-		return s.failStartup(err, wantsFace, bare)
+		return s.failStartup(err)
 	}
 	defer instLock.Release()
 
@@ -338,14 +419,20 @@ func (s *serverApp) runServe(args []string, trayOn, windowOn bool) int {
 	desktopOn := trayOn || windowOn
 	a, err := Build(config, config.DBPath(), listenPort, desktopOn, desktopFlags...)
 	if err != nil {
-		return s.failStartup(err, wantsFace, bare)
+		return s.failStartup(err)
 	}
 
 	// Start 是非阻塞的：端口绑定失败立即返回，成功后 BaseURL() 已可用
 	if err := a.Server.Start(); err != nil {
 		a.Cleanup()
-		return s.failStartup(err, wantsFace, bare)
+		return s.failStartup(err)
 	}
+	// 端口从这一刻起归本进程所有，所以「把它收回来」也从这一刻起挂在每一条离开 runServe
+	// 的路上 —— 下面收尾序列里那次显式 Stop 是正常退出那一条，这一句 defer 兜的是
+	// 将来有人在这两者之间插一句早退（或这里出了 panic）：少一次 Stop 的表现是
+	// 进程没了而端口还占着，下一次启动撞 BIND_FAILED，而那一族只能靠人去猜。
+	// Stop 幂等，故末尾那次显式调用与这一条重复执行是安全的。
+	defer a.Server.Stop()
 	// 地址此刻才存在，故锁身份只能后补：第二次启动据此告诉用户去开哪个窗口。
 	instLock.SetBaseURL(a.Server.BaseURL())
 	// 重启续跑：把上次进程遗留的 pending / running 任务重新排入队列
@@ -384,26 +471,37 @@ func (s *serverApp) runServe(args []string, trayOn, windowOn bool) int {
 			Quit: nonBlockingQuit(sig),
 			// 托盘的「打开主界面」先问窗口：--window --tray 一起开时点 X 只是把窗口藏起来，
 			// 而那时用户手里只剩这一行 —— 直接去叫浏览器会让藏起来的那张脸永远回不来。
-			// 没有窗口（没带 --window、或没带壳的构建）时它恒假，行为与加这一行之前一字不差。
+			// 没有窗口时它恒假、于是这一行去起应用自己那张 app 模式窗
+			// （2026-10-07 与「在浏览器中打开」分家；本机没有可记账的浏览器才退到系统默认打开方式）。
 			Reveal: defaultWindowEnv().reveal,
+			// 左键那一下的「看得见吗 / 收起来」。同一个 env 上取的第三个入口 ——
+			// 窗口归谁管只有这一份答案，托盘不该再去别处要一次。
+			OnScreen:   defaultWindowEnv().onScreen,
+			HideWindow: defaultWindowEnv().hideWindow,
 		})
 	}
 
 	// 驻留等的是谁，二选一：
-	//   - 没有窗口可等 → 等停止信号（不带 --window 的常态）；
-	//   - 带 --window 且窗口真的开出来 → 主线程从这一刻起归 Wails 的消息循环所有
+	//   - 不建窗 → 等停止信号（无头那几种、明写了 --window=false 的那一次，以及脚本拉起
+	//     的托盘态）；
+	//   - 建窗（露面或隐藏） → 主线程从这一刻起归 Wails 的消息循环所有
 	//     （窗口和消息泵必须在同一条线程上），信号由 forwardStopSignal 那条协程读走、
 	//     翻译成「请窗口收掉自己」，窗口一返回就落到下面这条唯一的收尾序列上。
 	//
+	// 闸门锁的是 buildsWindow()：窗口那一族有三种取值 —— 不建、露面、隐藏 —— 后两种都要
+	// 泵消息循环，只有「不建」才走纯信号驻留。
+	//
 	// openWindow 回真表示这一次开不出窗口（构建没带壳 / 本机没有 WebView2 Runtime / 壳半路
 	// 坏了）：退回上面那条形状，服务照常驻留 —— 缺一个浏览器组件不该让后端进程退出。
-	if !windowOn || openWindow(defaultWindowEnv(), windowOptions{
+	if !windowBuilds || openWindow(defaultWindowEnv(), windowOptions{
 		URL: a.Server.BaseURL(),
 		// 只有同时挂了托盘才关窗即隐藏：没有托盘那张脸，窗口一关用户手里就没有任何把手了。
 		HideOnClose: trayOn,
 		// 同一份 trayOn 也作为**事实**递给窗口那一族：开不出窗口时要不要交给默认浏览器，
 		// 问的就是「屏幕上还有没有托盘那个把手」。
 		HasTray: trayOn,
+		// 托盘态下那张窗默认藏起来：双击图标启动时屏幕上不出现窗口，等用户点托盘再带回来。
+		StartHidden: plan.window == windowHidden,
 		// 窗口形状的账本跟着数据根走：换 rootDir 就是换一份手感，删掉数据根就该忘掉。
 		RootDir: config.RootDir(),
 		Auto:    auto,
@@ -422,6 +520,21 @@ func (s *serverApp) runServe(args []string, trayOn, windowOn bool) int {
 	common.LogOf("Server").Info("[server] 已停止")
 	common.CloseLog() // 释放 <rootDir>/log/server.log 文件句柄并 flush 缓冲
 	return 0
+}
+
+// failStartup 是三条启动失败路径共用的收尾：把原因说清、交出退出码 1。
+//
+// 收成一句而不是在三处各写两行的理由：三条各写一遍的话，以后加第四条「启动失败」的人会只抄
+// 打日志那一句，而漏掉的那半在真机上表现成「双击没反应，再双击还是没反应」。
+//
+// 这一句曾经还管「把双击出来的那张黑窗留住、等一次回车再关」：交付的 exe 现在是 GUI 子系统
+// （两份构建都带 -ldflags "-H=windowsgui"），名下压根不会有控制台，那一整套连同
+// tray.HideConsole / tray.ConsoleIsOwn 一起在 2026-10-07 退场。失败原因现在只有一个去处
+// （<rootDir>/log/server.log），而把它带出进程的是 cmd/server/main.go 里那一句 FlushLog ——
+// 这里不重复冲一次。
+func (s *serverApp) failStartup(err error) int {
+	common.LogOf("Server").Errorf("启动失败: %v", err)
+	return 1
 }
 
 // RunSmoke 冒烟模式：临时库 + 随机端口，验证核心 HTTP 接口后退出。

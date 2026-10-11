@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os/exec"
 	"runtime"
+
+	"github.com/mowen/mowen-go/src/internal/subproc"
 )
 
 // Run 在非 Windows 上没有形态可给。返回 ErrUnsupported 而**不是** panic、也不是静返回 nil：
@@ -25,15 +27,6 @@ func Run(ctx context.Context, deps Deps) error {
 	}
 	return ErrUnsupported
 }
-
-// HideConsole 非 Windows 上没有控制台窗口可藏。
-func HideConsole() error { return nil }
-
-// ConsoleIsOwn 非 Windows 上没有「这张黑窗归谁」可问，恒回假。
-//
-// 回假的方向是安全的：调用方据此**不动窗口**（不藏、也不为启动失败多留一会儿），
-// 而本平台本来也没有需要留的窗口。
-func ConsoleIsOwn() bool { return false }
 
 // ForegroundByPID 本平台没有「按进程 id 把窗口带到前台」的通用手段。
 // 报错即可：面板管理器把「进程还活着」当成不必重开，于是第二次点击不会起第二个窗口。
@@ -58,8 +51,10 @@ func CopyToClipboard(text string) error {
 	switch runtime.GOOS {
 	case "darwin":
 		cmd = exec.Command("pbcopy")
+		subproc.NoConsole(cmd)
 	default:
 		cmd = exec.Command("xclip", "-selection", "clipboard")
+		subproc.NoConsole(cmd)
 	}
 	in, err := cmd.StdinPipe()
 	if err != nil {

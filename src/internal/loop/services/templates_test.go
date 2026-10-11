@@ -50,15 +50,17 @@ func TestLoopTemplateGraphs(t *testing.T) {
 		}
 	}
 	cases := []expect{
-		{loopdao.LoopTypeStandard, 6, 6, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1, loopdao.LoopNodeCompact: 1}},
+		{loopdao.LoopTypeStandard, 5, 5, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1}},
 		{loopdao.LoopTypeSimple, 3, 2, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeEnd: 1}},
-		{loopdao.LoopTypeReflection, 7, 8, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeJudge: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1, loopdao.LoopNodeCompact: 1}},
-		{loopdao.LoopTypePlanExec, 8, 9, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 2, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1, loopdao.LoopNodePlan: 1, loopdao.LoopNodeCompact: 1}},
-		{loopdao.LoopTypeE2ETest, 8, 10, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeBranch: 2, loopdao.LoopNodeTools: 1, loopdao.LoopNodeE2E: 1, loopdao.LoopNodeEnd: 1, loopdao.LoopNodeCompact: 1}},
-		{loopdao.LoopTypeReact, 7, 7, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1, loopdao.LoopNodeSummarize: 1, loopdao.LoopNodeCompact: 1}},
-		{loopdao.LoopTypePeer, 7, 7, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 2, loopdao.LoopNodeJudge: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeEnd: 1, loopdao.LoopNodeCompact: 1}},
-		{loopdao.LoopTypeCodeAct, 6, 6, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeRepl: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeEnd: 1, loopdao.LoopNodeCompact: 1}},
-		{loopdao.LoopTypeRouter, 11, 14, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeIntent: 1, loopdao.LoopNodeModel: 3, loopdao.LoopNodeBranch: 2, loopdao.LoopNodeTools: 1, loopdao.LoopNodeRepl: 1, loopdao.LoopNodeEnd: 1, loopdao.LoopNodeCompact: 1}},
+		{loopdao.LoopTypeReflection, 6, 7, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeJudge: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1}},
+		{loopdao.LoopTypePlanExec, 7, 8, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 2, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1, loopdao.LoopNodePlan: 1}},
+		{loopdao.LoopTypeE2ETest, 7, 9, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeBranch: 2, loopdao.LoopNodeTools: 1, loopdao.LoopNodeE2E: 1, loopdao.LoopNodeEnd: 1}},
+		{loopdao.LoopTypeReact, 6, 6, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1, loopdao.LoopNodeSummarize: 1}},
+		{loopdao.LoopTypePeer, 6, 6, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 2, loopdao.LoopNodeJudge: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeEnd: 1}},
+		{loopdao.LoopTypeCodeAct, 5, 5, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeRepl: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeEnd: 1}},
+		{loopdao.LoopTypeRouter, 10, 13, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeIntent: 1, loopdao.LoopNodeModel: 3, loopdao.LoopNodeBranch: 2, loopdao.LoopNodeTools: 1, loopdao.LoopNodeRepl: 1, loopdao.LoopNodeEnd: 1}},
+		{loopdao.LoopTypeWechatReply, 8, 10, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 2, loopdao.LoopNodeJudge: 1, loopdao.LoopNodeBranch: 2, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1}},
+		{loopdao.LoopTypeKnowledgeQA, 4, 3, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeKnowledge: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeEnd: 1}},
 	}
 	for _, c := range cases {
 		if !advertised[c.loopType] {
@@ -129,10 +131,10 @@ func TestLoopTemplateGraphs(t *testing.T) {
 	}
 }
 
-// assertLayoutClean 用出厂尺寸（224×88）检查一张图的分层坐标是否可用。
+// assertLayoutClean 用出厂尺寸（96×80）检查一张图的分层坐标是否可用。
 func assertLayoutClean(t *testing.T, loopType string, ns []*loopdao.LoopNode, es []*loopdao.LoopEdge) {
 	t.Helper()
-	const w, h = 224, 88 // 必须等于 dao 里的 loopLayoutNodeW/H（前端 RF_CV_W/RF_CV_H）
+	const w, h = 96, 80 // 必须等于 dao 里的 loopLayoutNodeW/H（前端 RF_CV_W/RF_CV_H）
 	pos := loopdao.LoopDefaultPositions(ns, es)
 	type box struct {
 		id string
@@ -267,17 +269,17 @@ func TestPeerDebateAndCodeActTemplateWiring(t *testing.T) {
 	}
 }
 
-// TestCompactNodeSeededOnLoopCanvases 锁住出厂画布上「上下文压缩」节点的拓扑口径（templates.go 的注释即契约）：
-//  1. 有回环的模板恰好一个压缩节点，单步生成（simple）零个——判据用「图有没有环」机器核对，
-//     而不是把模板名硬编码进用例：将来新增模板会自动被这条围栏检查；
-//  2. 压缩节点必须真的在环上（顺着出边能走回自己），否则它每轮走不到，等于摆了个装饰；
-//  3. 恰好一进一出：压缩点是回喂线性段上的一站，不能做扇入扇出枢纽；
-//  4. 出边不得直指 end（结束前压一次没有下一轮可读）；
-//  5. 任何节点的分流规则都不得把目标改成压缩节点（分流要锚在真正干活的节点上才读得懂）；
-//  6. 出厂 workConfig 只允许 {"mode":"auto"} 一个键：十个压缩参数一律留空。
-//     留空=继承全局；填 contextTokenBudget=0 会被后端理解成「把压缩总开关关掉」，
-//     因此模板里绝不能图省事写 0，也不能预填任何全局值（那会让画布看起来"已配置"却悄悄盖掉面板）。
-func TestCompactNodeSeededOnLoopCanvases(t *testing.T) {
+// TestNoCompactNodeOnAnyLoopCanvas 出厂画布上不得再有独立的「上下文压缩」节点（2026-09-24 用户裁定）。
+//
+// 为什么这条要钉死而不是删掉旧用例了事：压缩入口长在 model 节点上之后，独立节点成了一个
+// 「摆了也不起作用」的装饰——画布上多一格、引擎里没有执行器，用户填的参数无人读取。
+// 三格围栏各自对应一个会静默复活的失败模式：
+//  1. 不得出现 compact 节点类型（模板或迁移把它写回来）；
+//  2. 有回环的画布上，至少一个 model 节点真的在环上——否则「每轮进模型前压一次历史」这个
+//     合并理由不成立，回喂口的水位没有任何人会去看（旧用例同款的「装饰」判据）；
+//  3. 出厂 model 节点不得预填任何压缩参数：留空 = 继承全局/worker 面板。预填会把「没配过」
+//     显示成「已配置」，而 contextTokenBudget=0 更是直接替用户把压缩总开关关掉。
+func TestNoCompactNodeOnAnyLoopCanvas(t *testing.T) {
 	dir := t.TempDir()
 	ds, err := impl.NewDataStore(dir + "/app.db")
 	if err != nil {
@@ -300,64 +302,71 @@ func TestCompactNodeSeededOnLoopCanvases(t *testing.T) {
 			t.Fatalf("type %s list: %v", lt.Type, err)
 		}
 
-		var cp *loopdao.LoopNode
-		nCP := 0
+		var models []*loopdao.LoopNode
 		for _, n := range ns {
 			if n.Type == loopdao.LoopNodeCompact {
-				nCP++
-				cp = n
+				t.Fatalf("type %s: 画布上出现了独立压缩节点 %s（入口已并入 model 节点，引擎里没有它的执行器）", lt.Type, n.ID)
+			}
+			if n.Type == loopdao.LoopNodeModel {
+				raw := strings.TrimSpace(n.WorkConfigJSON)
+				if raw == "" {
+					raw = "{}" // 出厂节点没配干活配置：空串不是合法 JSON，但语义就是「一个键都没有」
+				}
+				var cfg map[string]any
+				if e := json.Unmarshal([]byte(raw), &cfg); e != nil {
+					t.Fatalf("type %s: model 节点 %s 的 workConfig 不是合法 JSON：%q", lt.Type, n.TaskDesc, n.WorkConfigJSON)
+				}
+				for _, k := range append([]string{compressModeKey}, compactOverrideKeys...) {
+					if _, ok := cfg[k]; ok {
+						t.Fatalf("type %s: 出厂 model 节点 %s 预填了压缩参数 %s（应留空继承全局）：%s", lt.Type, n.TaskDesc, k, n.WorkConfigJSON)
+					}
+				}
+				models = append(models, n)
 			}
 		}
-		cyclic := graphHasCycle(ns, es)
-		if !cyclic {
-			if nCP != 0 {
-				t.Fatalf("type %s: 无回环的画布不该挂压缩节点（没有累积的历史可压），实际 %d 个", lt.Type, nCP)
-			}
+		if len(models) == 0 {
+			t.Fatalf("type %s: 画布上没有 model 节点，压缩入口无处可长", lt.Type)
+		}
+		if !graphHasCycle(ns, es) {
 			continue
 		}
-		if nCP != 1 {
-			t.Fatalf("type %s: 有回环却挂了 %d 个压缩节点（应为恰好 1 个；多了等于每轮压两次）", lt.Type, nCP)
-		}
-
-		var in, out []*loopdao.LoopEdge
-		for _, e := range es {
-			if e.ToNode == cp.ID {
-				in = append(in, e)
-			}
-			if e.FromNode == cp.ID {
-				out = append(out, e)
+		onRing := false
+		for _, m := range models {
+			if onCycle(es, m.ID) {
+				onRing = true
+				break
 			}
 		}
-		if len(in) != 1 || len(out) != 1 {
-			t.Fatalf("type %s: 压缩节点应一进一出（回喂线性段），实际入边=%d 出边=%d", lt.Type, len(in), len(out))
-		}
-		byID := map[string]*loopdao.LoopNode{}
-		for _, n := range ns {
-			byID[n.ID] = n
-		}
-		if nxt := byID[out[0].ToNode]; nxt == nil || nxt.Type == loopdao.LoopNodeEnd {
-			t.Fatalf("type %s: 压缩节点出边指向 %s，压完就结束没有下一轮可读", lt.Type, out[0].ToNode)
-		}
-		if !reaches(es, out[0].ToNode, cp.ID) {
-			t.Fatalf("type %s: 压缩节点不在回环上（从 %s 走不回它），每轮走不到 = 装饰", lt.Type, out[0].ToNode)
-		}
-		for _, n := range ns {
-			if n.ID == cp.ID {
-				continue
-			}
-			if strings.Contains(n.BranchCondJSON, cp.ID) {
-				t.Fatalf("type %s: 节点 %s(%s) 的分流规则把目标指向了压缩节点，分流应锚在真正干活的节点上",
-					lt.Type, n.TaskDesc, n.Type)
-			}
-		}
-		if got := cp.WorkConfig(); len(got.Keys()) != 1 || got.Get("mode") != "auto" {
-			t.Fatalf("type %s: 出厂压缩节点只应为 {\"mode\":\"auto\"}，实际 %s", lt.Type, cp.WorkConfigJSON)
+		if !onRing {
+			t.Fatalf("type %s: 有回环却没有任何 model 节点在环上——回喂时没有人在进模型前看水位", lt.Type)
 		}
 	}
 	// 反向兜底：用例确实覆盖到了「无环」那一类，否则上面那条 continue 分支永远走不到、围栏是空的。
 	if loopdao.NormalizeLoopType(loopdao.LoopTypeSimple) == "" {
 		t.Fatal("simple 模板消失，无环分支未被验证")
 	}
+}
+
+// compressModeKey / compactOverrideKeys 这组字符串是 nodes/compress_config.go 里同名符号的镜像：
+// 那两个符号未导出，跨包测试拿不到，只能重抄一份。漂移由 web 包的跨语言契约测试
+// TestStaticCompactPanelMatchesNodeWhitelist（前端面板 ↔ Go 白名单）兜住。
+var (
+	compressModeKey     = "compressMode"
+	compactOverrideKeys = []string{
+		"contextMaxTokens",
+		"contextTokenBudget", "contextCharBudget", "contextCompactTriggerPercent",
+		"contextHeadProtect", "contextTailRatio", "contextToolResultMaxChars",
+	}
+)
+
+// onCycle 节点自身是否在某个回环上：从它的任一出边目标出发能否走回它。
+func onCycle(es []*loopdao.LoopEdge, id string) bool {
+	for _, e := range es {
+		if e.FromNode == id && reaches(es, e.ToNode, id) {
+			return true
+		}
+	}
+	return false
 }
 
 // graphHasCycle 图（含自环之外的回边）是否有环。
@@ -887,8 +896,9 @@ func TestSeedE2EDefaultToolWhitelist(t *testing.T) {
 //     呈现顺序，两者必须一致，否则用户看到的规则和实际走法对不上。
 //     e2e 节点向模型要来的「写 spec」工具调用要靠这条边交出去，它自己不执行任何工具（旧实现在节点内
 //     起独立 eval 会话跑 ModelStep+ToolStep，写盘与修复既不落 node_run 也不发实时轨迹帧——是监控盲区）。
-//   - e2e:fail→model：零产物回炉与测试失败都要由握着主会话与全量工具的生成方去补实现；fail 边若指回
-//     e2e，回炉只是让测试节点自己再撞一次闸门，画布照样报完成。
+//   - e2e:fail→model：**真实测试跑挂**时要由握着主会话与全量工具的生成方去修；fail 边若指回
+//     e2e，回炉只是让测试节点自己再撞满迭代上限，没人去改产出文件。
+//     （「本轮零可测产物」不在这条边上——它是 skipped（不适用），直接 end。）
 //
 // 规则与边成对核对：只有一条正确不算通过，branchCond 里的 to 没有对应边同样跑不出去。
 func TestSeedE2ETestConvergenceRoutesToModel(t *testing.T) {
@@ -962,7 +972,7 @@ func TestSeedE2ETestConvergenceRoutesToModel(t *testing.T) {
 		got[r.Verdict] = r.To
 	}
 	if failIdx < 0 {
-		t.Fatal("缺 e2e:fail 规则：测挂 / 零产物无处回炉")
+		t.Fatal("缺 e2e:fail 规则：测试失败无处回炉修复")
 	}
 	want := map[string]string{"fail": modelNode.ID, "pass": endNode.ID, "skip": endNode.ID}
 	if len(got) != len(want) {

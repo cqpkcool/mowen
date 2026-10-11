@@ -24,6 +24,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/web/handler"
 	"github.com/mowen/mowen-go/src/internal/web/impl"
 	"github.com/mowen/mowen-go/src/internal/web/services"
+	"github.com/mowen/mowen-go/src/internal/wechat"
 )
 
 // nowMs 当前毫秒时间戳（对应 Java System.currentTimeMillis()）。
@@ -48,8 +49,6 @@ type Extensions struct {
 	Debug debugspi.DebugExtension
 }
 
-// NoExtensions 空扩展（不注册任何扩展路由），对应 Java WebExtensions.none()。
-func NoExtensions() Extensions { return Extensions{} }
 
 // OfExtensions 构造扩展聚合体，对应 Java WebExtensions.of(...)。
 func OfExtensions(tools tsvc.ToolRegistry, m mcp.Registry, skills skillspi.SkillRegistry,
@@ -123,6 +122,9 @@ type Deps struct {
 	// DesktopOn 是本进程**真的开着至少一张桌面脸**（托盘或窗口）的现值，由 app 侧从
 	// desktopFaces 的结果算好递进来。装配层只搬运：重新解析一遍会得到第二套判据。
 	DesktopOn bool
+	// WechatMgr 微信监听管理器（「worker 编辑窗 → 点启动」的落点）。为 nil 时
+	// wechat/start|stop|status 三条路由仍注册，但统一返回「未装配」错误（降级不阻断）。
+	WechatMgr *wechat.Manager
 }
 
 // Create 装配 HTTP 路由并返回 WebServer（尚未启动），对应 Java WebFactory.create。
@@ -155,6 +157,8 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		d.Conversations, d.Memory, d.Agent, d.Tasks, d.Cycles, d.ReviewerRuns, d.ReviewerDecisions, d.Reviewers, events)
 	// 注入 agentloop 运行 DAO：任务列表给 failed 任务附带失败详情（点「失败」徽章展开）。
 	workerHandler.SetLoopRunDao(d.LoopRuns)
+	// 注入微信监听管理器：wechat start/stop/status 三条路由的落点（nil 时路由降级返回未装配）。
+	workerHandler.SetWechatManager(d.WechatMgr)
 	// 注入 worker 配置刷新器：使运行中 agent loop 每轮重新拉取最新 worker 配置（读穿缓存 + 保存失效），
 	// worker 保存后立即生效，无需新会话/重启。
 	if da, ok := d.Agent.(*agentimpl.DefaultAgent); ok {
@@ -190,7 +194,7 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	// RolePresetHandler: 角色预设 CRUD API
 	if d.RolePresets != nil {
 		// Ext.Tools 是「AI 新建预设」的可选工具清单来源与幻觉工具名筛子；未装配时该路由自己报可见错误。
-		handler.NewRolePresetHandler(d.RolePresets, workerHandler).Register(router)
+		handler.NewRolePresetHandler(d.RolePresets, workerHandler, d.Ext.Tools).Register(router)
 	}
 
 	// ReviewHandler: 评审委员会 API（CRUD + 委员会监控 + 手动触发）。
@@ -234,6 +238,16 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		handler.NewAgentLoopHandler(d.LoopEngine, workerHandler,
 			d.LoopAgentLoops, d.LoopNodes, d.LoopEdges, d.LoopRuns, d.LoopNodeRuns, d.Conversations).Register(router)
 	}
+
+	// KnowledgeHandler: 知识库 HTTP 出口（库清单与可用性读数 + 把一个本机目录灌进库）。
+	// 服务本身是进程级单例（app/impl.go 里 kb.SetShared），这里只延迟取用——工厂可能跑在装配之前，
+	// 而取用点在每次请求里，未装配时核心层的 nil 守卫会把它报成「不可用 + 原因」而不是 panic。
+	handler.NewKnowledgeHandler(workerHandler).Register(router)
+
+	// QdrantHandler: 本机向量库进程的管理出口（状态 / 拉起 / 收掉）。
+	// 与知识库那两条同一个延迟取用形状：服务在 app/impl.go 里 kb.SetShared，工厂可能跑在其之前，
+	// 而取用点在每次请求里——未装配时核心层的 nil 守卫回的是「未装配 + 原因」，不是 panic。
+	handler.NewQdrantHandler().Register(router)
 
 	// 可选扩展路由：mcp / skill / tools / debug（注册表由 cmd/server 装配后传入，未装配则跳过）
 	registerExtensions(router, d.Config, d.Workers, d.Ext)
@@ -324,7 +338,7 @@ func registerExtensions(router *services.Router, config cfg.ConfigService, worke
 			if args == nil {
 				args = jsonx.NewObject()
 			}
-			ctx := tsvc.Of(resolveToolExecuteWorkdir(config, workers, c.Str("workerId")))
+			ctx := tsvc.OfConfig(resolveToolExecuteWorkdir(config, workers, c.Str("workerId")), config)
 			res := tools.Invoke(name, args, ctx)
 			c.Ok(jsonx.NewObject().
 				Put("ok", res.Ok).
@@ -344,8 +358,8 @@ func registerExtensions(router *services.Router, config cfg.ConfigService, worke
 
 // resolveToolExecuteWorkdir 解析 /api/tools/execute 的工作目录：
 //   - workerId 为空或 workers DAO 未装配 → 全局工作区（旧行为兜底）；
-//   - workerId 对应 worker 存在 → 与 agent 运行时同源解析（workingDir 缺省按 worker 名
-//     分配 ./.mowen/workspace/<拼音大写>，相对/绝对路径经安全校验，越界回退工作区）；
+//   - workerId 对应 worker 存在 → 与 agent 运行时同源解析（workingDir 缺省派生 <工作区>/<拼音大写>，
+//     用户填的相对/绝对路径经安全校验，越界回退工作区）；
 //   - workerId 查不到 → 全局工作区。
 func resolveToolExecuteWorkdir(config cfg.ConfigService, workers daosvc.IWorkersDao, workerID string) string {
 	ws := config.Workspace()

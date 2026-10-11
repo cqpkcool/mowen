@@ -113,9 +113,7 @@ func TestChatSessionManager_Smoke(t *testing.T) {
 	owner, f, closeFn := newTestOwner(t)
 	defer closeFn()
 
-	if _, err := f.Sessions.Ensure("s1", "w1", "t", "assistant"); err != nil {
-		t.Fatalf("Ensure session: %v", err)
-	}
+	mustEnsure(t, f, "s1")
 	bus := &SessionOutputBus{}
 	mgr := NewChatSessionManager(owner, bus, 2)
 	mgr.ResumeAll()
@@ -174,9 +172,7 @@ func TestChatSessionManager_Smoke(t *testing.T) {
 func TestChatSessionManager_BusyResendQueues(t *testing.T) {
 	owner, f, closeFn := newTestOwner(t)
 	defer closeFn()
-	if _, err := f.Sessions.Ensure("s1", "w1", "t", "assistant"); err != nil {
-		t.Fatalf("Ensure session: %v", err)
-	}
+	mustEnsure(t, f, "s1")
 	bus := &SessionOutputBus{}
 	mgr := NewChatSessionManager(owner, bus, 1)
 	mgr.ResumeAll()
@@ -234,9 +230,7 @@ func TestChatSessionManager_BusyResendQueues(t *testing.T) {
 func TestChatSessionManager_QueueFullAndDup(t *testing.T) {
 	owner, f, closeFn := newTestOwner(t)
 	defer closeFn()
-	if _, err := f.Sessions.Ensure("s1", "w1", "t", "assistant"); err != nil {
-		t.Fatalf("Ensure session: %v", err)
-	}
+	mustEnsure(t, f, "s1")
 	bus := &SessionOutputBus{}
 	mgr := NewChatSessionManager(owner, bus, 1)
 	mgr.ResumeAll()
@@ -278,9 +272,7 @@ func TestChatSessionManager_FailedTaskNotDone(t *testing.T) {
 	owner, f, closeFn := newTestOwner(t)
 	defer closeFn()
 	owner.agent = failAgent{} // 换成必失败 agent
-	if _, err := f.Sessions.Ensure("s1", "w1", "t", "assistant"); err != nil {
-		t.Fatalf("Ensure session: %v", err)
-	}
+	mustEnsure(t, f, "s1")
 	bus := &SessionOutputBus{}
 	mgr := NewChatSessionManager(owner, bus, 2)
 	mgr.ResumeAll()

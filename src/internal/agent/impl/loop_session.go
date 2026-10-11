@@ -13,7 +13,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/client/spi"
 	"github.com/mowen/mowen-go/src/internal/common"
-	"github.com/mowen/mowen-go/src/internal/compression"
+	"github.com/mowen/mowen-go/src/internal/compaction"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
@@ -42,11 +42,11 @@ type loopSessionState struct {
 	fingerprints map[string]int
 	stagnation   *guard.StagnationDetector
 	// doom P0-4：同工具 + 同参数的打转检测（签名不含输出，与 stagnation 职责分离）。
-	doom         *guard.DoomLoopDetector
-	textLoop     *guard.TextLoopDetector
-	pausedTools  map[string]bool
-	round        int
-	maxRounds    int
+	doom        *guard.DoomLoopDetector
+	textLoop    *guard.TextLoopDetector
+	pausedTools map[string]bool
+	round       int
+	maxRounds   int
 	// retryMax 模型调用失败重试次数：worker 生效配置（全局默认叠加 workers.config 覆盖），
 	// 会话创建时解析一次。0 也合法（不重试）；负值回退全局默认。
 	// 配置 schema 已约束 0–10，引擎不再额外封顶（此前硬上限 3 会导致 UI 配 5 实际只重试 3 次）。
@@ -60,6 +60,9 @@ type loopSessionState struct {
 	// lastReq 最近一次 ModelStep 组装出的模型请求（供可观测/测试探针读取，如 agent loop 的节点测试功能）。
 	// 仅记录指针，不增加任何拷贝开销；生产链路不使用它。
 	lastReq *model.ChatRequest
+	// lastToolObs 最近一次 ToolStep 追加进会话历史的 role=tool 观察（供画布 [执行工具] 节点写回数据通道）。
+	// 与 lastReq 同为探针字段：只留引用，不参与生产链路。
+	lastToolObs []model.ChatMessage
 	// onModelSubmit 模型请求「组装完成、尚未提交下游」时的回调（由画布 model 节点注册）。
 	// 目的：把下游请求即时落库，使调试面板在模型生成期间即可查到本次提交，而非等返回后才可见。
 	onModelSubmit func(*model.ChatRequest)
@@ -72,8 +75,20 @@ type loopSessionState struct {
 	// ctxCfg 生效的上下文预算配置（全局默认叠加 workers.config 覆盖）。
 	// 长任务运行期压缩需复用同一套预算，避免与会话启动时的首次压缩口径不一致。
 	ctxCfg cfg.ConfigService
+	// 画布模型节点本轮的压缩口径：模式、合并后的生效配置、审计归属。
+	//
+	// 由该节点的执行器在 ModelStep 之前调 SetNodeCompaction 写入：节点交口径，会话决定何时动手
+	//（动手点必须在「本轮用户文本已 append、请求尚未组装」这条安全边界上，只有会话看得到那一步）。
+	// 每进一个新 model 节点都会重写，
+	// 所以「上一个节点的旋钮」不会串到下一个节点——与 effSystemPrompt 同一套语义。
+	// 零值 = 这一路没有画布归属（评估会话的一次性 ModelStep），此时三条腿回落 ctxCfg + auto。
+	ncMode  string
+	ncCfg   cfg.ConfigService
+	ncScope compaction.Scope
+	// lastNC 本轮 maybeCompactContext 的那份报告，等节点取走计数（取走即清零，同一笔钱不报两遍）。
+	lastNC *compaction.Report
 	// cs 运行期压缩的可复用状态与配置（loop 会话与 Agent.Run 主循环共用，见 context_compact.go）。
-	cs *compactState
+	cs *compaction.State
 	// summarizer 语义压缩钩子（可选）；nil 时退化为纯结构压缩。
 	summarizer buildmessage.Summarizer
 	// curNodeID / curNodeType / curNodeStep：当前正在执行的画布节点（model 节点流式期间由 ModelExecutor 设置），
@@ -173,39 +188,21 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 	// 语义压缩钩子：用模型自身对中段做摘要（P0）。构造失败返回 nil，压缩器退化为纯结构压缩。
 	summarizer := newLLMSummarizer(a, req)
 	history := a.memory.LoadContext(sessionID)
-	// 防御性兜底（与 prepareContext 同口径）：极端情况下历史里可能没有任何用户消息，
-	// 此时直接把本轮输入作为 user 消息补入，避免聊天模板因缺少 user 角色而 400。
-	if !hasUserMessage(history) && strings.TrimSpace(req.UserText) != "" {
+	// 兜底（与 ModelStep 那道防线**不同尺**，见 historyCarriesUserTurn 注释）：本轮这句必须在这里。
+	// 契约是「先落库再调模型」，所以正常情况下它已经在 history 末尾；一旦那条写失败（只回一行 Warn，
+	// 且记忆层返回的是自己生成的行 id，调用方看不出写失败），存在性判据会被**上一轮那句**满足，
+	// 于是这一轮的提问整句缺席、模型答的是上一轮 —— 这里按正文核，把它补回上下文。
+	if !historyCarriesUserTurn(history, req.UserText) {
 		history = append(history, model.UserMessage(req.UserText))
 	}
-	messages, rpt, berr := a.builder.BuildContext(buildmessage.Request{
-		SystemPrompt: req.Worker.SystemPrompt,
-		History:      history,
-		Model: buildmessage.ModelSpec{
-			Model:           req.Model.Model,
-			Temperature:     req.Model.Temperature,
-			MaxTokens:       req.Model.MaxTokens,
-			Thinking:        req.Model.Thinking,
-			ReasoningEffort: req.Model.ReasoningEffort,
-			ImageURLEnabled: req.Model.ImageURLEnabled,
-			SupportsImages:  req.Model.ImageURLEnabled,
-			Stream:          req.Stream,
-		},
-		CharBudget:            effCfg.ContextCharBudget(),
-		TokenBudget:           effCfg.ContextTokenBudget(),
-		HeadProtect:           effCfg.ContextHeadProtect(),
-		TailRatio:             effCfg.ContextTailRatio(),
-		ToolResultMax:         effCfg.ContextToolResultMaxChars(),
-		CompactMode:           effCfg.ContextCompactMode(),
-		SummarizerInputBudget: effCfg.ContextCompactSummarizerBudget(),
-		SummaryMinKeepRate:    effCfg.ContextSummaryMinKeepRate(),
-		Summarizer:            summarizer,
-	})
+	messages, _, berr := a.contextBuilder().BuildContext(compaction.ContextRequest(
+		effCfg, modelSpecOf(req.Model, req.Stream), req.Worker.SystemPrompt, history, summarizer))
 	if berr != nil {
 		return nil, common.ErrBadRequest("上下文构建失败：" + berr.Error())
 	}
-	// 写入会话级压缩快照，供 /context-usage 面板回填真实的「自动压缩 N 次 / 本次折叠丢弃」信息。
-	compression.Record(sessionID, rpt, effCfg.ContextCharBudget())
+	// 这里过去有一行 compression.Record(...)：把会话构建期的压缩条数写进一份与表并存的进程内 map，
+	// 面板再读那份 map。快照包退场后读数只有一个出处 —— 每次提交前量一次、落一行的
+	// messages_compactions（见 submitPass）。
 
 	return &loopSessionState{
 		agent:           a,
@@ -231,21 +228,9 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 		baseMode:        req.Mode,
 		effSystemPrompt: req.Worker.SystemPrompt,
 		ctxCfg:          effCfg,
-		cs:              newCompactState(effCfg),
+		cs:              compaction.NewState(effCfg),
 		summarizer:      summarizer,
 	}, nil
-}
-
-// resolveCompactEvery 解析「长任务上下文压缩间隔」的 worker 生效值（轮）。
-// 0 或负 = 关闭定期压缩，仅按预算触发。config 为 nil 时返回 0（关闭）。
-func resolveCompactEvery(c cfg.ConfigService) int {
-	if c == nil {
-		return 0
-	}
-	if n := c.ContextCompactEvery(); n > 0 {
-		return n
-	}
-	return 0
 }
 
 // ApplyNodeOverride 注入当前画布节点的配置覆盖（系统提示词 / 模型 / 模式 / 工具禁用清单），
@@ -395,11 +380,16 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 
 	// P0-2：先把「旧的大块工具结果」渐进瘦身为占位符（不删消息、不动 DB）。
 	// 必须在压缩之前——多数情况下 prune 就能把上下文压回阈值内，从而**避免一次整段摘要**
-	//（整段摘要是本项目最高失忆风险的动作）。详见 maybePruneToolOutputs 注释。
-	s.maybePruneToolOutputs()
+	//（整段摘要是本项目最高失忆风险的动作）。详见 pruneToolOutputs 注释。
+	if s.compactActs() {
+		s.pruneToolOutputs(s.nodeCfg())
+	}
 
 	// 长任务上下文护栏：进入模型调用前，按需对循环内累积的消息重跑一次压缩。
 	// 见 maybeCompactContext 注释（历史上 loop 路径只在会话启动时压缩一次）。
+	//
+	// 位置刻意留在「本轮用户文本已 append、请求尚未组装」这条安全边界上：压的水位必须算上这一轮
+	// 要说的话，而画布节点只能把**口径**（模式 / 参数 / 归属）交进来，不能替会话决定何时动手。
 	s.maybeCompactContext()
 
 	// 最后防线：任何原因导致上下文失去 user 角色（压缩退化、历史异常等）都要补回，
@@ -412,6 +402,15 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 	if berr != nil {
 		return nil, berr
 	}
+	// 提交前压缩（方案 §2.1）：判据、快照与（必要时的）压缩动作都吃这份**真的会被发出去**的请求。
+	// 必须排在落 request_json 与发出下游调用之前——面板与画布上记的那份，和模型实际收到的那份
+	// 不能是两份数据，否则「水位 59.9% 却判据以为没超」这类矛盾又回来，只是换了个数。
+	//
+	// 与上面 maybeCompactContext 的分工（P1 期间两条并存）：那条压的是**会话内存里的历史**，
+	// 它的收益是 s.messages 本身不再膨胀，于是下一轮不必从满水位重新压一遍（每轮白烧一次摘要调用）；
+	// 这条补的是它看不见的三段（系统提示 / 召回块 / 全量工具声明），保证发出去的每一份都在预算内。
+	// 两条同轮的代价是多一次判定：只有第一条没压够时第二条才会动手。
+	subRep := s.submitPass(cr)
 	s.lastReq = cr
 	// 「提交前」回调：请求已组装、尚未发出下游调用。画布 model 节点借此把 request_json 即时落库，
 	// 使调试面板在模型生成期间即可查到本次提交（而非等返回后）。回调不得阻塞/改请求，仅做落库。
@@ -437,7 +436,10 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 	s.messages = append(s.messages, resp.ToAssistantMessage())
 
 	// 逐轮追踪（与 runRound 对齐；文本空转检测交给引擎在 branch 节点上游控，此处传 nil）。
-	s.agent.recordRoundTrace(s.req, s.result, s.round, s.preLoopCount, s.messages, cr, resp, nil, "", s.out)
+	// 两条压缩路径的读数在这一轮是两件不同的事（history 改内存里的 s.messages，submit 改发出去那份），
+	// 所以各存一份而不是合成一个数——合成就等于回答「这轮省了多少」时把两次搬运算成一次。
+	s.agent.recordRoundTrace(s.req, s.result, s.round, s.preLoopCount, s.messages, cr, resp, nil, "", s.out,
+		roundCompactionReading(s.lastNC, &subRep))
 	if dropped > 0 {
 		tip := "上一次工具调用的参数因长度限制被截断（已丢弃 " + itoa(dropped) + " 个残缺调用），请用更小的参数重新调用，或直接回答。"
 		s.agent.notice(s.sessionID, s.out, tip)
@@ -445,27 +447,26 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 	return resp, nil
 }
 
-// maybePruneToolOutputs 每轮模型调用前，把「最近 N 轮之外」的大块旧工具结果替换为占位符（P0-2）。
+// pruneToolOutputs 把「最近 N 轮之外」的大块旧工具结果替换为占位符（P0-2）。
 //
 // 与压缩的分工：压缩是「整段摘要」这种高失忆动作，prune 是「只抹掉已经不太可能被用到的原文」。
 // 二者共用同一个安全边界（上一轮工具结果已回喂、本轮模型调用尚未发出），但 prune 先跑：
 // 它常常能把上下文压回阈值内，于是压缩不被触发——这才是「不进上下文」路线的真正收益点。
 //
+// 配置取**当次生效的那一份**（入参）而不是 s.ctxCfg：画布节点覆盖了阈值时，两条腿必须按同一个
+// 水位决定动不动手，否则「修剪把水位压回去了」与「压缩以为还没到」会各说一遍话。
+//
 // 副作用边界（与压缩一致）：只改内存里的 s.messages，**不落库**。
 // 于是会话重建（刷新页面）后原文会从 DB 读回、prune 收益不持久——这是**有意的 fail-safe**：
 // 比「把清理结果写死进历史、之后再也拿不回原文」安全得多（何况副仓已存了未截断原文）。
-func (s *loopSessionState) maybePruneToolOutputs() {
+func (s *loopSessionState) pruneToolOutputs(c cfg.ConfigService) {
 	if s == nil || s.agent == nil || len(s.messages) == 0 {
 		return
 	}
-	c := s.ctxCfg
-	if c == nil {
-		c = s.agent.config
-	}
 	if c == nil {
 		return
 	}
-	opt := buildmessage.PruneOption{
+	opt := compaction.PruneOption{
 		ProtectRecentTurns: c.ContextPruneProtectTurns(),
 		MinChars:           c.ContextPruneMinChars(),
 		MinGainTokens:      c.ContextPruneMinGainTokens(),
@@ -473,13 +474,78 @@ func (s *loopSessionState) maybePruneToolOutputs() {
 		// 收益（省几千 token）远小于风险（反复重试同一条命令）。
 		ProtectErrors: true,
 	}
-	out, rep := buildmessage.PruneToolOutputs(s.messages, opt)
+	out, rep := compaction.PruneToolOutputs(s.messages, opt)
 	if !rep.Done {
 		return
 	}
 	s.messages = out
 	s.agent.dbg.Event(s.sessionID, "tool_prune",
 		"round", s.round, "pruned", rep.Pruned, "gainTokens", rep.GainTokens, "keptErrors", rep.KeptErrors)
+}
+
+// compactActs 本轮这条模型调用是否真会动手整形上下文。
+//
+// detect / off 都是「零副作用」的承诺（前者只读水位、后者压根不接），修剪同样要跳过——
+// 修剪虽然不删消息，但它改写内容，一个自称只读的入口悄悄改了历史就是说谎。
+// 空模式 = 没有画布归属（评估会话的一次性 ModelStep），按默认的 auto 处理。
+func (s *loopSessionState) compactActs() bool {
+	switch s.ncMode {
+	case "", compaction.ModeAuto, compaction.ModeForce:
+		return true
+	}
+	return false
+}
+
+// SetNodeCompaction 接收画布 model 节点交来的压缩口径（模式 / 参数覆盖 / 审计归属）。
+//
+// 覆盖键刻意与 worker 面板**同名**（contextMaxTokens / contextTokenBudget / contextCharBudget /
+// contextCompactTriggerPercent / contextHeadProtect / contextTailRatio / contextToolResultMaxChars），
+// 用户不需要学第二套词汇，也让「填了是不是真生效」可直接对答案。
+//
+// 只记口径、不当场动手：真正压是在紧随其后的 ModelStep 里（见 maybeCompactContext）。
+// 刻意不回写 s.ctxCfg——覆盖只对本节点这几次调用有效，下一个节点各自 set，节点之间互不影响。
+//
+// 合并只做一次、存在 s.ncCfg：判据（压历史）、修剪、提交前压缩三条腿读同一个对象，
+// 「新增一条腿忘了接节点参数」就失去了藏身之处。
+func (s *loopSessionState) SetNodeCompaction(in compaction.NodeConfig) {
+	eff := s.ctxCfg
+	if eff == nil {
+		eff = s.agent.config
+	}
+	if !in.Overrides.IsEmpty() && eff != nil {
+		eff = cfg.NewMergedConfig(eff, in.Overrides)
+	}
+	s.ncMode, s.ncCfg, s.ncScope = in.Mode, eff, in.Scope
+}
+
+// CompactionEffective 回显本轮生效的压缩参数（给节点的输入通道与审计行用同一份数）。
+//
+// 为什么节点要问会话而不是自己算：节点手上的覆盖是「键→值」，阈值、预算这些数只有配置层算得出来；
+// 节点自己再算一遍就是第二份判据（见 judge.go 那句「唯一实现」）。
+func (s *loopSessionState) CompactionEffective() compaction.Effective {
+	return compaction.ParamsFromConfig(s.nodeCfg()).Effective()
+}
+
+// nodeCfg 本轮生效的上下文配置：节点覆盖过用合并结果，否则回落 worker/全局口径。
+func (s *loopSessionState) nodeCfg() cfg.ConfigService {
+	if s.ncCfg != nil {
+		return s.ncCfg
+	}
+	if s.ctxCfg != nil {
+		return s.ctxCfg
+	}
+	if s.agent != nil {
+		return s.agent.config
+	}
+	return nil
+}
+
+// compactModeForNode 本轮压缩按哪个模式跑：画布没交就是 auto（与合并前的自动路径逐字相同）。
+func (s *loopSessionState) compactModeForNode() string {
+	if s.ncMode == "" {
+		return compaction.ModeAuto
+	}
+	return s.ncMode
 }
 
 // maybeCompactContext 长任务上下文护栏：每轮模型调用前，按需对循环内累积的消息重跑一次压缩。
@@ -489,52 +555,41 @@ func (s *loopSessionState) maybePruneToolOutputs() {
 // 上下文涨到单请求约 97k tokens，最终上游网关报错、整轮失败；短任务无感，长任务必踩。
 // 本方法把「压缩」从「每会话一次」提升为「每会话一次 + 运行期按需多次」。
 //
-// 判据、护栏与安全边界全部在 compactPass 里（画布压缩节点走同一份实现，不存在两套口径）。
-func (s *loopSessionState) maybeCompactContext() {
-	// 委托给 DefaultAgent 级共享实现，与 Agent.Run 主循环共用同一套触发/冷却/最小节省护栏（消除 F2 路径不一致）。
-	s.agent.maybeCompactContext(s.cs, s.round, &s.messages, s.effSystemPrompt, s.req, s.out, s.sessionID, &s.preLoopCount, s.summarizer)
+// 判据、回滚与安全边界全部在 compaction.Service.CompactPass 里（画布入口与提交前护栏走同一份实现，
+// 不存在两套口径）。模式 / 参数 / 归属取自本会话最近一次 SetNodeCompaction；
+// 没有画布归属时是 auto + worker 口径 + 零值 scope（审计行的 run/node 两列为空，那是常态不是缺数据）。
+func (s *loopSessionState) maybeCompactContext() compaction.Report {
+	rep := s.compactPass(s.compactModeForNode(), s.nodeCfg(), s.ncScope)
+	s.lastNC = &rep
+	return rep
 }
 
-// CompactContext 供画布「上下文压缩」节点调用的导出入口：在当前节点位置压缩（或只检测）一次 s.messages。
-//
-// overrides 用与 worker 面板**同名**的键（contextTokenBudget / contextCompactTriggerPercent /
-// contextCompactEvery / contextCompactMinNewTokens / contextCompactMinCompactableTokens /
-// contextCompactMaxReductionRatio），叠加到当次生效的上下文配置之上，且**只作用于本次调用**：
-// 不回写 s.ctxCfg，所以节点跑完后 ModelStep 的自动压缩仍回到全局/worker 口径——画布上某个节点的
-// 旋钮不该有跨节点的副作用。
-//
-// 但状态计数（compactCount / lastCompactRound / lastCompactTokens / 冷却）确实写进共享的 s.cs：
-// 节点压掉的那一次是真压缩，后续自动压缩必须知道「刚压过、现在多小」，否则会立刻再压一遍。
-//
-// mode 取 agentsvc.CompactModeAuto / Force / Detect；返回报告恒非 nil，未动手时看 Blocked 说明卡在哪道门。
-func (s *loopSessionState) CompactContext(mode string, overrides jsonx.Object) *agentsvc.CompactReport {
-	eff := s.ctxCfg
-	if eff == nil {
-		eff = s.agent.config
-	}
-	if !overrides.IsEmpty() && eff != nil {
-		eff = cfg.NewMergedConfig(eff, overrides)
-	}
-	rep := s.agent.compactPass(compactArgs{
-		cs:           s.cs,
-		round:        s.round,
-		messages:     &s.messages,
-		systemPrompt: s.effSystemPrompt,
-		req:          s.req,
-		out:          s.out,
-		sessionID:    s.sessionID,
-		preLoopCount: &s.preLoopCount,
-		summarizer:   s.summarizer,
-		cfg:          eff,
-		mode:         mode,
-	})
-	return &rep
+// TakeLastCompaction 取走并清空本轮压历史的报告（画布 model 节点据此把摘要调用计入 run 级上限）。
+func (s *loopSessionState) TakeLastCompaction() *compaction.Report {
+	r := s.lastNC
+	s.lastNC = nil
+	return r
 }
 
-// contextBuildRequest 组装一次「运行期压缩」所需的 buildmessage 请求（委托共享实现，见 context_compact.go）。
-func (s *loopSessionState) contextBuildRequest() buildmessage.Request {
-	return s.agent.contextBuildRequest(s.ctxCfg, s.effSystemPrompt, s.messages, s.req, s.summarizer)
+// AppendCompactionAudit 落画布节点「压一份文本」的审计行（target=input）。
+//
+// 节点包不持有 DAO，只有这里能写：见 compaction.AuditReporter。sessionId 由会话兜底补齐，
+// 其余归属（worker/run/node/round/前后两份内容与水位）只有节点知道，一律原样入库。
+// fail-open：DAO 未注入或落库报错都不回传错误——记不下审计绝不能让画布节点失败。
+func (s *loopSessionState) AppendCompactionAudit(row *daosvc.ContextCompactionRow) {
+	if s == nil || row == nil || s.agent == nil || s.agent.conversationDao == nil {
+		return
+	}
+	if row.SessionID == "" {
+		row.SessionID = s.sessionID
+	}
+	s.agent.conversationDao.AppendCompaction(row)
 }
+
+var (
+	_ compaction.Configurer    = (*loopSessionState)(nil)
+	_ compaction.AuditReporter = (*loopSessionState)(nil)
+)
 
 // callModelWithRetry 对模型调用做有限次重试，仅针对「瞬时可重试」错误。
 // 用户取消、鉴权 4xx 等确定性错误直接返回，不重试。
@@ -669,6 +724,28 @@ func resolveContextConfig(base cfg.ConfigService, w *daosvc.Worker) cfg.ConfigSe
 	return base
 }
 
+// resolveUserMemory 解析「用户记忆」的 worker 生效值：worker 非空值 → 全局默认记忆 → 空。
+//
+// 为什么只有一处：这一栏的继承规则在前端已经是「与全局默认一致则留空」（见
+// static/split/app.js/03-roles-dir-session-render.js 的 overrideText）。若运行期再写第二份
+// 回落逻辑，两处一旦口径不同，用户在界面上看到的「继承」与实际送进模型的内容就会分叉——
+// 而这正是本能力要根治的「存得下来但不起作用」。
+//
+// c 传的是 resolveContextConfig 的产物（mergedConfig），其 WorkerDefaults() 恒回落基底，
+// 所以这里读到的全局默认就是「基础信息维护」里那一份，不受 worker 覆盖影响。
+func resolveUserMemory(c cfg.ConfigService, w *daosvc.Worker) string {
+	if c == nil {
+		return ""
+	}
+	if w != nil && strings.TrimSpace(w.UserMemory) != "" {
+		return w.UserMemory
+	}
+	if wd := c.WorkerDefaults(); wd != nil {
+		return wd.Str("userMemory")
+	}
+	return ""
+}
+
 // isRetryableModelError 判断模型调用错误是否值得重试。
 // 仅「瞬时类」错误重试：网络抖动、5xx、限流；
 // 空闲超时（模型假活 / 线路静默）、用户取消、鉴权/参数 4xx 等不重试。
@@ -713,12 +790,17 @@ func isRetryableModelError(err error) bool {
 // 实现 agentsvc.LoopSession。返回 stop=true 表示应终止本轮（停滞/取消）。
 func (s *loopSessionState) ToolStep(calls []model.ToolCall) (bool, string, error) {
 	if len(calls) == 0 {
+		s.lastToolObs = nil
 		return false, "", nil
 	}
+	// 观察游标：handleToolCalls 会往 s.messages 尾部追加若干 role=tool 消息（外加护栏反馈那条
+	// role=user），先记下长度，执行完只取这段增量，不去全量扫历史。
+	obsFrom := len(s.messages)
 	// 禁用黑名单：节点覆盖优先（effConfig），否则取 worker.config（disabledToolNames 已处理）。
 	// 作为模型层过滤之外的兜底，worker 保存后立即生效——下一轮即使模型仍产出被禁工具调用也绝不执行。
 	o := s.agent.handleToolCalls(s.req, s.result, s.out, s.ctx, &s.messages, calls,
 		s.fingerprints, s.stagnation, s.pausedTools, s.round, disabledToolSet(s.disabledToolNames()), s.doom)
+	s.lastToolObs = toolMessagesFrom(s.messages, obsFrom)
 	if o.Cancelled {
 		return true, agentsvc.EXIT_CANCELLED, nil
 	}
@@ -796,16 +878,42 @@ type chatRequestExposer interface {
 // LastRequest 返回最近一次 ModelStep 组装出的模型请求（未调用过 ModelStep 时为 nil）。
 func (s *loopSessionState) LastRequest() *model.ChatRequest { return s.lastReq }
 
-// modelSubmitHook 注册「模型请求组装完成、尚未提交下游」时的回调。
-//
-// 用途：画布 model 节点在提交前把该请求即时落库（agentloop_node_runs.request_json），
-// 使调试面板在模型生成期间（乃至任务被中途停止时）就能查到「本次提交了什么」，
-// 而不是等模型返回后节点结束时才可见。
-//
-// 故意不进 agentsvc.LoopSession 接口——测试桩无需实现，只有生产 loopSessionState 实现它。
-type modelSubmitHook interface {
-	SetOnModelSubmit(func(*model.ChatRequest))
+// LastToolObservations 返回最近一次 ToolStep 回喂给模型的工具观察原文。
+// 实现 agentsvc.ToolObservationReader：画布 [执行工具] 节点据此把真实观察写回数据通道。
+func (s *loopSessionState) LastToolObservations() string {
+	return renderToolObservations(s.lastToolObs)
 }
+
+// toolMessagesFrom 取出下标 from 之后追加进历史的 role=tool 消息。
+// 只认 role=tool：同一段增量里可能还有护栏反馈那条 role=user 的提醒，它不是工具观察。
+func toolMessagesFrom(msgs []model.ChatMessage, from int) []model.ChatMessage {
+	if from < 0 || from >= len(msgs) {
+		return nil
+	}
+	var out []model.ChatMessage
+	for _, m := range msgs[from:] {
+		if m.Role == model.RoleTool {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// renderToolObservations 按「模型看到的那一份」渲染：每条以 [工具名] 起头，多条以空行分隔。
+func renderToolObservations(obs []model.ChatMessage) string {
+	parts := make([]string, 0, len(obs))
+	for _, m := range obs {
+		body := strings.TrimSpace(m.Content)
+		if m.Name != "" {
+			body = "[" + m.Name + "]\n" + body
+		}
+		parts = append(parts, body)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+var _ agentsvc.ToolObservationReader = (*loopSessionState)(nil)
+
 
 // SetOnModelSubmit 注册/清除（传 nil）提交前回调。引擎在单节点内同步注册，无需并发保护。
 func (s *loopSessionState) SetOnModelSubmit(fn func(*model.ChatRequest)) { s.onModelSubmit = fn }

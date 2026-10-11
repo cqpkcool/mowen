@@ -1,3 +1,10 @@
+  /** 编辑/新建表单与底部「保存 / 返回列表」按钮同开同关，收口到一处防三个节点显隐分叉。 */
+  function mtFormOpen(on) {
+    $('#mtForm').hidden = !on;
+    $('#mtSave').hidden = !on;
+    $('#mtBack').hidden = !on;
+  }
+
   function newModelRow() {
     mtEditingId = null;
     $('#mtFormTitle').textContent = '新建配置';
@@ -21,8 +28,7 @@
     $('#mtFVision').checked = !!m.imageUrlEnabled;
     $('#mtFReasoning').value = m.reasoningEffort || '';
     $('#mtFormErr').textContent = '';
-    $('#mtForm').hidden = false;
-    $('#mtSave').hidden = false;
+    mtFormOpen(true);
     $('#mtFName').focus();
   }
 
@@ -47,8 +53,7 @@
     $('#mtFVision').checked = !!r.imageUrlEnabled;
     $('#mtFReasoning').value = r.reasoningEffort || '';
     $('#mtFormErr').textContent = '';
-    $('#mtForm').hidden = false;
-    $('#mtSave').hidden = false;
+    mtFormOpen(true);
     $('#mtFName').focus();
   }
 
@@ -82,8 +87,7 @@
       ? api('PUT', MODEL_API + '/' + mtEditingId, body)
       : api('POST', MODEL_API, body);
     p.then(function () {
-      $('#mtForm').hidden = true;
-      $('#mtSave').hidden = true;
+      mtFormOpen(false);
       toast(mtEditingId ? '已更新配置' : '已新建配置', 'ok');
       return loadModelTable().then(function () { return loadModel(); });
     }).catch(fail);
@@ -155,6 +159,11 @@
           boolLab.htmlFor = cfgInputId(f.name);
           checkRow.appendChild(boolLab);
           fg.appendChild(checkRow);
+        } else if (f.type === 'string') {
+          // 文本字段必须用 text 输入并原样保留字符串（曾因落到 number 分支，空值经
+          // Number("")=0 落库成数字 0，如 weChatTargetWorkerId）。
+          input = el('input'); input.type = 'text'; input.id = cfgInputId(f.name);
+          input.value = (val == null || val === 0) ? '' : String(val);
         } else {
           input = el('input'); input.type = 'number'; input.id = cfgInputId(f.name);
           // 浮点字段（如轮询间隔秒，可小数）放开 step，否则 number input 默认 step=1 无法录入 0.2
@@ -200,14 +209,83 @@
       var val;
       if (f.type === 'select' || f.type === 'enum') val = inp.value;
       else if (f.type === 'bool') val = inp.checked;
+      else if (f.type === 'string') val = (inp.value || '').trim();
       else val = Number(inp.value);
       if (mode === 'worker') {
         var b = (base[f.name] === undefined || base[f.name] === null) ? f.def : base[f.name];
         if (valsEqual(val, b, f.type)) return;
+        // 字符串空值不写覆盖：视作「回落全局/未配置」，避免空串与 0 之类的脏值落库。
+        if (f.type === 'string' && val === '') return;
       }
       out[f.name] = val;
     });
     return out;
+  }
+
+  // ── 开发环境·工具链路径（多行文本控件）──
+  // 5 个路径 key（mavenPath/goPath/pythonPath/javaPath/nodePath）不再各自占一个 input，
+  // 合并进 #devEnvPaths 一个 textarea：每行「名称: 路径」，保存时按名称解析回各 config key。
+  var DEVENV_PATH_FIELDS = [
+    { key: 'mavenPath', label: 'Maven' },
+    { key: 'goPath', label: 'Go' },
+    { key: 'pythonPath', label: 'Python' },
+    { key: 'javaPath', label: 'Java' },
+    { key: 'nodePath', label: 'Node.js' }
+  ];
+  // 名称 → config key（小写匹配；node 三种常见写法都收）
+  var DEVENV_LABEL_MAP = {
+    'maven': 'mavenPath', 'go': 'goPath', 'python': 'pythonPath',
+    'java': 'javaPath', 'node.js': 'nodePath', 'nodejs': 'nodePath', 'node': 'nodePath'
+  };
+  var DEVENV_PATH_KEY_SET = { mavenPath: 1, goPath: 1, pythonPath: 1, javaPath: 1, nodePath: 1 };
+
+  /** 路径对象 → textarea 文本（固定 5 行，未填的留空，保持槽位可见）。 */
+  function devEnvPathsToText(paths) {
+    paths = paths || {};
+    return DEVENV_PATH_FIELDS.map(function (f) {
+      var v = paths[f.key];
+      return f.label + ': ' + (v == null ? '' : String(v));
+    }).join('\n');
+  }
+
+  /** textarea 文本 → { paths, unknown }。
+   * 每行「名称: 路径」（中英冒号均可，名称大小写不限）；名称识别不了的**非空行**进 unknown，
+   * 由保存侧拦截——防止用户手滑写错标签时路径被静默丢弃。 */
+  function devEnvTextToPaths(text) {
+    var out = { paths: {}, unknown: [] };
+    String(text || '').split(/\r?\n/).forEach(function (line) {
+      if (!line.trim()) return;
+      var m = line.match(/^\s*([^:：]+)\s*[:：]\s*(.*)$/);
+      var key = m ? DEVENV_LABEL_MAP[m[1].trim().toLowerCase()] : null;
+      if (!key) { out.unknown.push(line.trim()); return; }
+      out.paths[key] = m[2].trim();
+    });
+    return out;
+  }
+
+  /** 检测本机开发环境：POST /api/ai/config/devenv-detect（纯读，后端不落库），
+   *  把探测到的工具链路径合并进「工具链路径」多行文本控件、整段「开发环境说明」填进说明框；
+   *  点「保存」才真正生效。只覆盖探测到的路径：没找到的工具链不动用户已填的值（空覆盖会把手工填的路径擦掉）。 */
+  function detectDevEnv() {
+    var btn = $('#devEnvDetect');
+    if (btn) { btn.disabled = true; btn.textContent = '检测中…'; }
+    api('POST', '/api/ai/config/devenv-detect').then(function (d) {
+      var ta = $('#devEnvPaths');
+      if (ta) {
+        // 以控件里已解析出的路径为基座，探测到的 key 覆盖，再整体回写
+        var cur = devEnvTextToPaths(ta.value).paths;
+        ['mavenPath', 'goPath', 'pythonPath', 'javaPath', 'nodePath'].forEach(function (k) {
+          if (d[k]) cur[k] = d[k];
+        });
+        ta.value = devEnvPathsToText(cur);
+      }
+      var desc = document.getElementById(cfgInputId('envDesc'));
+      if (desc && d.envDesc) desc.value = d.envDesc;
+      var found = ['javaPath', 'mavenPath', 'pythonPath', 'goPath', 'nodePath'].filter(function (k) { return d[k]; }).length;
+      toast('检测完成：找到 ' + found + '/5 个工具链' + (d.osVersion ? ('，' + d.osVersion) : '') + '。点「保存」生效', 'ok');
+    }).catch(fail).finally(function () {
+      if (btn) { btn.disabled = false; btn.textContent = '检测本机环境并填充'; }
+    });
   }
 
   function openGlobalConfigModal() {
@@ -234,6 +312,14 @@
       renderConfigFields($('#cfgFieldsChatmode'), { schema: d.schema, values: d.values, mode: 'global', filterGroup: '对话模式' });
       renderConfigFields($('#cfgFieldsContext'), { schema: d.schema, values: d.values, mode: 'global', filterGroup: '上下文与工具' });
       renderConfigFields($('#cfgFieldsGuard'), { schema: d.schema, values: d.values, mode: 'global', filterGroup: '护栏与安全' });
+      // 开发环境（全局默认，客户端本机工具链路径）
+      // 5 个路径 key 已合并进上方 #devEnvPaths 多行文本控件，这里 schema 只留 envDesc。
+      renderConfigFields($('#cfgFieldsDevEnv'), {
+        schema: d.schema.filter(function (f) { return !DEVENV_PATH_KEY_SET[f.name]; }),
+        values: d.values, mode: 'global', filterGroup: '开发环境'
+      });
+      var devEnvTa = $('#devEnvPaths');
+      if (devEnvTa) devEnvTa.value = devEnvPathsToText(d.values || {});
       // 回填全局 worker 默认配置（记忆 + 能力开关）
       var wd = normalizeWorkerDefaults(d.values && d.values.workerDefaults);
       $('#gUserMemory').value = wd.userMemory || '';
@@ -337,11 +423,20 @@
   }
 
   function saveGlobalConfig() {
+    $('#biFormErr').textContent = '';
+    // 工具链路径：从多行文本控件解析回各 config key；识别不了的行拦截保存（防静默丢路径）
+    var devEnv = devEnvTextToPaths($('#devEnvPaths') ? $('#devEnvPaths').value : '');
+    if (devEnv.unknown.length) {
+      $('#biFormErr').textContent = '「工具链路径」存在无法识别的行（格式应为「Maven: 路径」，每行一条）：' + devEnv.unknown[0];
+      return;
+    }
     var bodyS = collectConfigFields($('#cfgFieldsSchedule'), { schema: CONFIG_SCHEMA, mode: 'global' });
     var bodyC = collectConfigFields($('#cfgFieldsChatmode'), { schema: CONFIG_SCHEMA, mode: 'global' });
     var bodyX = collectConfigFields($('#cfgFieldsContext'), { schema: CONFIG_SCHEMA, mode: 'global' });
     var bodyG = collectConfigFields($('#cfgFieldsGuard'), { schema: CONFIG_SCHEMA, mode: 'global' });
-    var body = Object.assign({}, bodyS, bodyC, bodyX, bodyG);
+    var bodyD = collectConfigFields($('#cfgFieldsDevEnv'), { schema: CONFIG_SCHEMA, mode: 'global' });
+    Object.assign(bodyD, devEnv.paths);
+    var body = Object.assign({}, bodyS, bodyC, bodyX, bodyG, bodyD);
     // 全局 worker 默认配置（记忆 + 能力开关）
     var gCap = S_globalCapEdit || { tools: capDefault(), skills: capDefault(), mcp: capDefault() };
     body.workerDefaults = {
@@ -379,17 +474,24 @@
   function renderWorkerConfig(w) {
     var ov = (w && w.config) ? (typeof w.config === 'string' ? safeJson(w.config) : w.config) : {};
     var merged = Object.assign({}, CONFIG_VALUES, ov);
-    // modalWorker 运行参数：3 个子分类（无基本信息 tab）
+    // 承接回复的 worker 默认=当前编辑的 worker：未配置（或历史脏值 0）时回填自身 id，
+    // 保存后显式落库，语义「本 worker 承接回复」。留空/apI 直启的兜底仍在 Manager.Start。
+    if (w && w.id && (!merged.weChatTargetWorkerId || merged.weChatTargetWorkerId === 0)) {
+      merged.weChatTargetWorkerId = w.id;
+    }
+    // modalWorker 运行参数：4 个子分类（无基本信息 tab）
     renderConfigFields($('#workerCfgFieldsSchedule'), { schema: CONFIG_SCHEMA, values: merged, base: CONFIG_VALUES, mode: 'worker', filterGroup: '调度与连接' });
     renderConfigFields($('#workerCfgFieldsChatmode'), { schema: CONFIG_SCHEMA, values: merged, base: CONFIG_VALUES, mode: 'worker', filterGroup: '对话模式' });
     renderConfigFields($('#workerCfgFieldsContext'), { schema: CONFIG_SCHEMA, values: merged, base: CONFIG_VALUES, mode: 'worker', filterGroup: '上下文与工具' });
     renderConfigFields($('#workerCfgFieldsGuard'), { schema: CONFIG_SCHEMA, values: merged, base: CONFIG_VALUES, mode: 'worker', filterGroup: '护栏与安全' });
+    // 微信自动回复组渲染进独立「微信」页签（监听启停 + 配置同页管理）
+    renderConfigFields($('#workerCfgFieldsWechat'), { schema: CONFIG_SCHEMA, values: merged, base: CONFIG_VALUES, mode: 'worker', filterGroup: '微信自动回复' });
   }
 
   /** 一键继承全局：把本 worker 的全部运行参数输入框回落到全局默认值，能力覆盖回落全局默认。
    * 仅影响前端编辑态，保存后 worker.config 才会真正只携带差异项（collectConfigFields 仅回写差异）。 */
   function resetWorkerToGlobal() {
-    ['workerCfgFieldsSchedule', 'workerCfgFieldsChatmode', 'workerCfgFieldsContext', 'workerCfgFieldsGuard'].forEach(function (id) {
+    ['workerCfgFieldsSchedule', 'workerCfgFieldsChatmode', 'workerCfgFieldsContext', 'workerCfgFieldsGuard', 'workerCfgFieldsWechat'].forEach(function (id) {
       CONFIG_SCHEMA.forEach(function (f) {
         var inp = document.getElementById(cfgInputId(f.name));
         if (!inp) return;
@@ -522,7 +624,7 @@
   }
 
   // 分组标签中文映射（按 group 字段值映射成截图里的可读名称）
-  var GROUP_LABELS = { core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划', worker: '管理', browser: 'browser', studio: 'studio', skill: '技能', mcp: 'MCP', media_video: '视频', media_image: '图片', media_doc: '文档', nuphus_browser: '浏览器', nuphus_desktop: '桌面' };
+  var GROUP_LABELS = { core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划', context: '上下文', worker: '管理', browser: 'browser', studio: 'studio', skill: '技能', mcp: 'MCP', media_video: '视频', media_image: '图片', media_doc: '文档', nuphus_browser: '浏览器', nuphus_desktop: '桌面' };
 
   /** 构造一条 cap-item 行（label + checkbox + 名称 + group badge + 只读 + 描述）。 */
   function buildCapItem(it, state, key) {
@@ -653,7 +755,8 @@
       var gLabel = GROUP_LABELS[g] || g;
       header.appendChild(el('span', 'cap-group-name', gLabel));
       header.appendChild(el('span', 'cap-group-count', String(gItems.length)));
-      header.appendChild(el('span', 'cap-group-on', '✓' + enabledCount));
+      var on = el('span', 'cap-group-on', '✓' + enabledCount);
+      header.appendChild(on);
       groupRow.appendChild(header);
       var body = el('div', 'cap-group-body' + (expanded ? '' : ' cap-group-body-collapsed'));
       gItems.forEach(function (it) { body.appendChild(buildCapItem(it, state, 'tools')); });
@@ -664,6 +767,14 @@
         syncExpandAllBtn(c);
       });
       groupRow.appendChild(body);
+      // 徽章必须跟着勾选走：enabledCount 是渲染那一刻的快照，而复选框的 change 只改内存里的
+      // state.selected（见 buildCapItem），于是取消两项后底部「已勾 N 个」实时变了、组头还停在
+      // 旧数字。从 DOM 现数而不是重算 state：白名单/旧黑名单两种模式都不用在这里分支。
+      groupRow.addEventListener('change', function () {
+        var n = 0;
+        body.querySelectorAll('input[type=checkbox]').forEach(function (cb) { if (cb.checked) n++; });
+        on.textContent = '✓' + n;
+      });
       c.appendChild(groupRow);
     });
 
@@ -713,7 +824,7 @@
     }
   }
 
-  /** 从容器反推当前编辑态（3 处 panels 共用渲染函数）。 */
+  /** 从容器反推当前编辑态（4 处 panels 共用渲染函数）。 */
   function _resolveStateForToolsList(c) {
     if (!c) return null;
     var id = c.id || '';
@@ -721,6 +832,7 @@
     if (id === 'gToolsList' && S_globalCapEdit) return S_globalCapEdit.tools;
     if (id === 'rvmToolsList' && _rvCapEdit) return _rvCapEdit.tools;
     if (id === 'rvToolsList' && _rvCapEdit) return _rvCapEdit.tools;
+    if (id === 'rpToolsList' && S_rpCapEdit) return S_rpCapEdit.tools;
     return null;
   }
 

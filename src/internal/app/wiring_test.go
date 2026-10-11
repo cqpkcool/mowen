@@ -75,3 +75,44 @@ func TestBuildDoesNotWaitForMcpHandshake(t *testing.T) {
 		t.Fatalf("MCP 工具组的灌入次数=%d，期望 2（开机占位一次 + 握手完成一次）", n)
 	}
 }
+
+// TestBuildWiresKnowledgeDomain 静态围栏：知识域三处接线必须都在，缺一处就是一种静默。
+//
+// 这条链路最容易「编译照过、单测照绿、线上没装」：Service 与画布节点都不 import 实现类，
+// 选型全靠 init 注册表，所以
+//   - 少一行 `_ "…/kb/gemma"`（或 qdrant）：工厂只会拿到降级替身，节点报「知识库不可用」，
+//     而替身的原因文案说得头头是道，看起来就像环境真没就位；
+//   - 不调 kb.SetShared：节点每次执行都拿到 nil 服务，画布上那一格恒报「未装配」；
+//   - 装配了却不进 cleanup：那条 HTTP 连接池要活到进程被杀。
+//     「收了依赖却不递下去」在本仓有先例（见上一条 MCP 围栏测的正是同一族形状）。
+func TestBuildWiresKnowledgeDomain(t *testing.T) {
+	raw, err := os.ReadFile("impl.go")
+	if err != nil {
+		t.Fatalf("读取 impl.go 失败: %v", err)
+	}
+	src := string(raw)
+	for _, want := range []string{
+		`_ "github.com/mowen/mowen-go/src/internal/kb/gemma"`,
+		`_ "github.com/mowen/mowen-go/src/internal/kb/qdrant"`,
+		"kb.SetShared(",
+		// 这一行是「两枚缺省」的电源：kb.Service.DefaultCorpusDir 只在 WorkspaceRoot 非空时才推得出
+		// 目录。漏递它不崩、也不报装配缺失——症状只是缺省整条失效，节点改报「连工作目录都推不出来」，
+		// 而 kb 包自己的单测是把 WorkspaceRoot 手工递进 Config 的，永远不会红。所以这一族只能静态判。
+		"kbConf.WorkspaceRoot = config.Workspace()",
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("知识域装配缺失：%s 不在 impl.go 里", want)
+		}
+	}
+	// Close 必须排在关库之前，且在 cleanup 那一段里（写在别处等于没退出处）。
+	at := strings.Index(src, "kbSvc.Close()")
+	if at < 0 {
+		t.Fatal("kbSvc.Close() 缺失：知识域的向量库连接池没人收，退出只能靠进程被杀")
+	}
+	if db := strings.Index(src, "factory.Close()"); db < 0 || at > db {
+		t.Fatal("kbSvc.Close() 排在 factory.Close() 之后：库句柄先归还，知识域收尾就没有确定的运行环境")
+	}
+	if !strings.Contains(src[:at], "cleanup := func()") {
+		t.Fatal("kbSvc.Close() 不在 cleanup 里：那条调用点在退出路径上跑不到")
+	}
+}

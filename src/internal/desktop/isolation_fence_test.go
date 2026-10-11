@@ -362,19 +362,23 @@ func adjacentStatement(code, a, b string) bool {
 	return false
 }
 
-// TestShellReadiesTheHostOnlyWhenTheWindowStayedUp 窗口那一侧的控制台回执：先建立上下文、
-// 再补那一刀 Ctrl+C、**只有没在退出时**才通知宿主。
+// TestPendingQuitClosesTheAdoptPath 窗口起来那一刻若已经有人在请它退出（停止信号落在建窗口的
+// 那几百毫秒里），补上的那一刀必须**收口**：记完上下文、请窗口退、然后立刻 return。
 //
-// 宿主拿这个回执做的事是「把控制台那张黑窗收掉」（app 那边的接线见 window_cli.go）。
-// 三条顺序各有其失效样子：
-//   - 排在 `s.ctx = ctx` 之前：藏窗口那一路将来若用到上下文（例如弹个框），拿到的是 nil；
-//   - 排在补刀之前 / 补刀之后不 return：Ctrl+C 落在建窗口那几百毫秒里时，窗口立刻就走，
-//     而它后面紧跟的一句把用户唯一的线索（那张黑窗，以及印在上面的「收到停止信号」）收掉了 ——
-//     表现是「按了没反应，进程还在」，与这一族要消灭的症状同名。
+// 两条判据各有其失效样子：
+//   - 补刀排在 `s.ctx = ctx` 之前：`wailsruntime.Quit(ctx)` 拿到的是 nil 上下文，那一刀压根
+//     落不下去，表现是「按了 Ctrl+C 没反应，进程还在」；
+//   - Quit 之后不 return：接着往下走的就是搬窗口 + 起抄录协程，于是用户从未见过的那张窗
+//     被搬到上次的坐标、形状被抄回盘上，而它同一瞬间就关了 —— 写盘那一次记的是一个
+//     谁都没看见的位置，下次开窗就摆在那儿。
+//
+// 【这一格原先还钉第三条：通知宿主必须排在这两条之后】2026-10-07 之后那条通知没了 ——
+// 交付的 exe 是 GUI 子系统，名下压根没有控制台，`Spec.OnReady`（连同它唯一的用途「把黑窗收掉」
+// 与它那句 nil 守卫）整族退场。留下来的两条腿自己就说得通，与宿主无关。
 //
 // 判据读的是带标签的那份实现，所以本文件顶上那条口径同样适用：无标签构建连这个文件都不编，
 // 没有第二处能拦。
-func TestShellReadiesTheHostOnlyWhenTheWindowStayedUp(t *testing.T) {
+func TestPendingQuitClosesTheAdoptPath(t *testing.T) {
 	rel := filepath.Join("internal", "desktop", "desktop_windows.go")
 	raw, err := os.ReadFile(filepath.Join(srcRootOf(t), rel))
 	if err != nil {
@@ -383,21 +387,15 @@ func TestShellReadiesTheHostOnlyWhenTheWindowStayedUp(t *testing.T) {
 	code := codeOnly(t, rel, string(raw))
 	ctx := strings.Index(code, "s.ctx = ctx")
 	guard := strings.Index(code, "if pending {")
-	ready := strings.Index(code, "s.spec.OnReady()")
-	if ctx < 0 || guard < 0 || ready < 0 {
-		t.Fatalf("回执接线认不出：建上下文=%d 补刀守卫=%d 通知=%d", ctx, guard, ready)
+	if ctx < 0 || guard < 0 {
+		t.Fatalf("补刀那一段认不出：建上下文=%d 守卫=%d", ctx, guard)
 	}
-	if !(ctx < guard && guard < ready) {
-		t.Errorf("通知宿主不再排在「建立上下文 + 补那一刀」之后（%d/%d/%d）", ctx, guard, ready)
+	if ctx > guard {
+		t.Errorf("补刀不再排在「建立上下文」之后（%d/%d）：那一刀递给 Quit 的是 nil 上下文", ctx, guard)
 	}
-	// 补刀那条路必须**收口**，不能记一笔继续往下走：接着往下走的那一句就是通知。
+	// 补刀那条路必须收口，不能记一笔继续往下走：后面紧跟的就是搬窗口与起抄录协程。
 	if !adjacentStatement(code, "wailsruntime.Quit(ctx)", "return") {
-		t.Error("Quit 之后没有立刻 return：正在退出的窗口照样会通知宿主，于是控制台被一起藏掉")
-	}
-	// 空守卫不是装饰：spec 由宿主拼，而桩构建里 Run 直接返回 ErrUnsupported，
-	// 谁忘了接 OnReady 就该什么都不做，而不是炸在 Wails 的启动回调里。
-	if !strings.Contains(code, "if s.spec.OnReady != nil {") {
-		t.Error("通知少了 nil 守卫：漏接线的代价变成整个服务崩在启动回调里")
+		t.Error("Quit 之后没有立刻 return：正在退出的窗口照样会被搬位置、被抄形状回盘")
 	}
 }
 

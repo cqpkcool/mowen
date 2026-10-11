@@ -155,7 +155,7 @@ func (a *streamAccumulator) mergeToolCalls(tcs jsonx.Array) {
 			if args := fn.Get("arguments"); args != nil {
 				s := jsonx.ToString(args)
 				if s != "" {
-					cur.Arguments = nz(cur.Arguments) + s
+					cur.Arguments = cur.Arguments + s
 				}
 			}
 		}

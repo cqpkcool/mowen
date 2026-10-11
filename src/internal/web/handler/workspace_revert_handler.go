@@ -237,8 +237,8 @@ func (h *FileHandler) workspaceTaskRevert(c *services.Ctx) error {
 	}
 	rep, err := p.snap.Restore(p.dir, plans, p.ctx.Resolve)
 	if err != nil {
-		// 整批作废的那一种（cat-file 起不来 / 读到一半断流）：这时可能已写了几个文件，
-		// 所以不回一份「部分成功」的账，只回这一句 —— 半份账比没账更容易让人做错决定。
+		// 整批作废的那一种（cat-file 起不来 / 读到一半断流 / 管道到点不再吐字节）：这时可能已写了
+		// 几个文件，所以不回一份「部分成功」的账，只回这一句 —— 半份账比没账更容易让人做错决定。
 		panic(common.ErrConflict("回退中途失败，未完成的文件不会继续写：" + err.Error()))
 	}
 	data := revertPlanJSON(p.basis, plans, total)

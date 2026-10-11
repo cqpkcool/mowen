@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/mowen/mowen-go/src/internal/bg/services"
 	"github.com/mowen/mowen-go/src/internal/common"
+	"github.com/mowen/mowen-go/src/internal/subproc"
 )
 
 // outputCap 累积输出字符上限（对齐 Java 的 200_000）。
@@ -82,6 +84,7 @@ type entry struct {
 	sessionID string
 	command   string
 	cwd       string
+	env       []string // 额外环境变量（"K=V"），仅终端工具注入开发者环境 PATH 时非空
 
 	mu       sync.Mutex
 	status   string
@@ -93,7 +96,7 @@ type entry struct {
 	startedAt time.Time // 任务创建时间（用于计算运行时长）
 }
 
-func (s *InMemoryBackgroundStore) Start(sessionID, command, cwd string) *services.BackgroundTask {
+func (s *InMemoryBackgroundStore) StartWithEnv(sessionID, command, cwd string, extraEnv []string) *services.BackgroundTask {
 	s.mu.Lock()
 	// 每会话并发上限：模型循环调用 run_in_background 可无限拉起常驻进程（每个还常驻输出缓冲），
 	// 且这些 running 任务原先永不被 reap 回收。超限时拒绝启动并回一个已失败的任务记录，
@@ -137,6 +140,7 @@ func (s *InMemoryBackgroundStore) Start(sessionID, command, cwd string) *service
 		sessionID: sessionID,
 		command:   command,
 		cwd:       cwd,
+		env:       extraEnv,
 		status:    services.StatusRunning,
 		exitCode:  -1,
 		done:      make(chan struct{}),
@@ -148,7 +152,7 @@ func (s *InMemoryBackgroundStore) Start(sessionID, command, cwd string) *service
 
 	// 确保工作目录：真正生效的是 cmd.Dir（OS 级，对所有子进程有效）+ cmd.exe /D（禁用 AutoRun），
 	// cd 前缀仅为冗余保险。start / npm run dev 等派生的子进程会继承 cmd.exe 的工作目录，因此同样落在 cwd。
-	// 注意：cd 前缀的语法是平台相关的（cmd 用 `cd /d x & cmd`，sh 用 `cd 'x' && cmd`），
+	// 注意：cd 前缀的语法是平台相关的（cmd 用 `cd /d "x" & cmd`，sh 用 `cd 'x' && cmd`），
 	// 早期版本无条件拼 Windows 语法，导致 POSIX 上 cd 报错且 `&` 把命令丢进后台、实际跑在进程自身 cwd。
 	execCmd := command
 	if cwd != "" {
@@ -156,16 +160,18 @@ func (s *InMemoryBackgroundStore) Start(sessionID, command, cwd string) *service
 	}
 
 	argv := shellArgv(execCmd)
-	cmd := exec.Command(argv[0], argv[1:]...)
+	// 子进程属性由平台决定：Windows 自己组装原始命令行（引号归我们管），POSIX 建独立进程组。
+	cmd := newShellCommand(argv)
 	if cwd != "" {
 		cmd.Dir = cwd // 双保险：exec.Cmd.Dir 对同进程命令生效
 	}
+	// 开发者环境注入：仅当调用方（终端工具）携带 extraEnv 时，将其覆盖进子进程环境
+	// （只覆盖同名键，保留 SystemRoot / HOME 等其余变量），从而把工具链 bin 目录前置到 PATH。
+	if len(e.env) > 0 {
+		cmd.Env = mergeEnv(e.env)
+	}
 	cmd.Stdout = &lineWriter{e: e}
 	cmd.Stderr = &lineWriter{e: e}
-	if !isWindows() {
-		// 建立独立进程组，便于 kill 整棵树
-		cmd.SysProcAttr = sysProcAttrNewPGrp()
-	}
 	e.mu.Lock()
 	e.cmd = cmd
 	e.mu.Unlock()
@@ -355,6 +361,33 @@ func (s *InMemoryBackgroundStore) List(sessionID string) []*services.BackgroundT
 	return out
 }
 
+// Start 启动一个后台命令（无额外环境），返回任务 id。委托 StartWithEnv（保持旧调用方契约）。
+func (s *InMemoryBackgroundStore) Start(sessionID, command, cwd string) *services.BackgroundTask {
+	return s.StartWithEnv(sessionID, command, cwd, nil)
+}
+
+// mergeEnv 把 extra（"K=V"）覆盖进当前进程环境副本，返回完整 env 列表。
+// 仅覆盖同名键，其余环境变量（含 Windows 必需的 SystemRoot / HOME 等）原样保留，
+// 避免子进程因丢失关键环境变量而启动失败。
+func mergeEnv(extra []string) []string {
+	m := map[string]string{}
+	for _, kv := range os.Environ() {
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			m[kv[:i]] = kv[i+1:]
+		}
+	}
+	for _, kv := range extra {
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			m[kv[:i]] = kv[i+1:]
+		}
+	}
+	out := make([]string, 0, len(m))
+	for k, v := range m {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
 // ------------------------------------------------------------ 内部
 
 func (s *InMemoryBackgroundStore) snapshot(e *entry) *services.BackgroundTask {
@@ -443,10 +476,13 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 func cdPrefix(cwd string) string {
 	if isWindows() {
 		// /d 兼容跨盘符切换；& 连接下一条命令（cmd 语法，与 shellArgv 的 cmd.exe /c 匹配）。
-		// 路径【不加】内层引号：Go 组装 argv 时会对整条命令重新加引号并把内层 " 转义为 \"，
-		// 而 cmd.exe 不按 \" 解析，会报"语法不正确"且 cd 失效。真正的工作目录由 cmd.Dir（cmd.exe /D 已禁用 AutoRun）保证，
-		// 这里仅作无引号的最佳努力——无空格路径直接生效；含空格路径即便 cd 报错也不影响后续命令（& 会继续执行）。
-		return `cd /d ` + cwd + ` & `
+		// 路径【加】引号：命令行现在由 shellCmdLine 原始拼装，引号原样下发（配合 /s），
+		// 不再像 M1 之前那样被 Go 转义成 \"。实测 cmd 的 cd 会把行尾整段当参数，所以纯空格
+		// 甚至括号目录不加引号也能切过去 —— 真正需要引号的是含 `&` 的目录名：
+		// 不加就会被 cmd 当命令分隔符，cd 到截断的前半段、剩下半段被当成命令执行。
+		// 真正的工作目录仍由 cmd.Dir（cmd.exe /D 已禁用 AutoRun）保证，这一句是给 `start`
+		// 之类派生子进程看的：它们继承的是 cmd.exe 的当前目录。
+		return `cd /d "` + cwd + `" & `
 	}
 	// POSIX：单引号包裹目录，&& 保证 cd 失败时不执行后续命令（避免跑在错误目录）。
 	return "cd '" + strings.ReplaceAll(cwd, `'`, `'\''`) + "' && "
@@ -462,9 +498,34 @@ func shellArgv(command string) []string {
 		// /D 禁用 Command Processor 的 AutoRun：用户机器上该注册表项常被设为 `cd /d <某目录>`，
 		// 会导致每次 cmd.exe 启动都被强行切到 AutoRun 目录，覆盖下面的 cmd.Dir 与 cd 前缀，
 		// 使 run_terminal_cmd 永远跑在错误目录、找不到 worker 工作区里的文件。
-		return []string{"cmd.exe", "/D", "/c", command}
+		// /s 让 cmd.exe 无条件剥掉 /c 后面首尾那一对引号（正是 shellCmdLine 补上的那一对），
+		// 不必依赖它那四条「保留引号」判据。实测：本仓库的命令行形状（首字符必为我们补的引号、
+		// 第三个字符不是引号）本来就走不到「保留」分支，去掉 /s 现有夹具依然绿 ——
+		// 因此 /s 是**确定化**（把结果写成契约，而不是靠对判据的推演），不是 M1 的修法本身。
+		// 真正的修法是 shellCmdLine 不再让 Go 把内部的 `"` 转义成 `\"`。
+		return []string{"cmd.exe", "/D", "/s", "/c", command}
 	}
 	return []string{"/bin/sh", "-c", command}
+}
+
+// shellCmdLine 按 Windows 命令行规则拼出**原始**命令行，供 syscall.SysProcAttr.CmdLine 使用。
+//
+// argv 的最后一个元素是整条用户命令，它**不加转义**、只补一对最外层引号：Go 默认拼装会把里面的
+// `"` 变成 `\"`，而 cmd.exe 不认 `\"` ⇒ `"C:/Program Files/node.exe" hello.js` 报
+// 「不是内部或外部命令」（缺陷 M1）。最外层这一对是给 cmd.exe 剥的，内部引号则原样交给它自己解析。
+// （`/s` 只是把这层解析变成无条件，实测去掉它这些用例照样绿 —— 挡 bug 的是「不转义」，不是 `/s`，
+// 账见 shellArgv 的注释。）
+func shellCmdLine(exePath string, argv []string) string {
+	parts := append([]string{quoteCmdLiteral(exePath)}, argv[1:len(argv)-1]...)
+	return strings.Join(parts, " ") + ` "` + argv[len(argv)-1] + `"`
+}
+
+// quoteCmdLiteral 只在含空白时补一对引号（可执行文件路径本身不含引号，故无需转义）。
+func quoteCmdLiteral(s string) string {
+	if !strings.ContainsAny(s, " \t") {
+		return s
+	}
+	return `"` + s + `"`
 }
 
 // detectPort 从命令文本中自动检测端口号。
@@ -500,9 +561,13 @@ func killTree(cmd *exec.Cmd) {
 	}
 	pid := cmd.Process.Pid
 	if isWindows() {
-		_ = exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid)).Run()
+		killer := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
+		subproc.NoConsole(killer)
+		_ = killer.Run()
 		return
 	}
-	_ = exec.Command("kill", "-9", "-"+strconv.Itoa(pid)).Run()
+	killer := exec.Command("kill", "-9", "-"+strconv.Itoa(pid))
+	subproc.NoConsole(killer)
+	_ = killer.Run()
 	_ = cmd.Process.Kill()
 }

@@ -18,7 +18,7 @@ import (
 //   - 同步（默认，状态流等自用连接）：Send/Comment 在调用方 goroutine 里直接落盘，持 mu 保证一帧不被劈开。
 //   - 泵（StartPump 之后，对话流用）：Send/Comment 只把帧塞进有界队列，由一个专属协程串行落盘。
 //     加这条通道是为了消灭「一个读不动 socket 的客户端把引擎 goroutine 卡在半个节点里」这个 wedge，
-//     不要在此处退回内联写。
+//     不要在此处退回内联写。泵停过之后连接进入终态：新帧只丢不写（见 route 的 stopped）。
 type Sse struct {
 	w      http.ResponseWriter
 	f      http.Flusher
@@ -30,6 +30,7 @@ type Sse struct {
 	quit    chan struct{}
 	done    chan struct{}
 	pumping bool
+	stopped bool // StopPump 彻底收尾后置真：此后新帧一律丢弃，绝不再内联写（见 route）
 	dropped int64
 }
 
@@ -97,6 +98,7 @@ func (s *Sse) StartPump() {
 	s.quit = make(chan struct{})
 	s.done = make(chan struct{})
 	s.pumping = true
+	s.stopped = false // 允许起停后重起（生产里每连接只起一次，这里只是不给自己留终态死锁）
 	go s.pumpLoop(s.q, s.quit, s.done)
 }
 
@@ -104,6 +106,7 @@ func (s *Sse) StartPump() {
 // （否则 handler 返回后还有协程往 ResponseWriter 里写字节，是 net/http 明确禁止的用法）。
 // within 内没排空只记一条 Warn 并继续等：卡住的写终会因连接被回收而报错，协程随即退出。
 // 返回 false 表示这次收尾花了超过 within（客户端太慢或已死），供调用方记指标。
+// 收尾后连接进入终态 stopped：此后的 Send/Comment 一律丢帧，不再交还给同步内联写（见 route）。
 func (s *Sse) StopPump(within time.Duration) bool {
 	s.mu.Lock()
 	if !s.pumping {
@@ -123,11 +126,13 @@ func (s *Sse) StopPump(within time.Duration) bool {
 		webLog.Warnf("SSE 写出协程 %s 内未收尾（客户端过慢或已断开），继续等待以免 handler 返回后仍有协程写连接 dropped=%d", within, dropped)
 		<-done
 	}
-	// 协程确实退出后才交还写出权：此后 q==nil，Send 走同步内联（见 route）。
+	// 协程确实退出后才交还写出权：此后 q==nil 且 stopped=true，route 只会丢帧，
+	// 不会再交还给同步内联路径（见 route）。
 	// 若在等 done 之前就把 q 清掉，一个仍在总线回调里的发布者会切到同步路径，
 	// 与泵协程「双双写同一个 ResponseWriter」把帧劈开。
 	s.mu.Lock()
 	s.q, s.quit, s.done = nil, nil, nil
+	s.stopped = true
 	s.mu.Unlock()
 	return clean
 }
@@ -177,16 +182,23 @@ func (s *Sse) writeFromPump(fr sseFrame) bool {
 	return true
 }
 
-// route 在锁内决定一帧的去向：true=已处理（入队或本连接已断），false=请调用方同步落盘。
+// route 在锁内决定一帧的去向：true=已处理（入队或直接丢弃），false=请调用方同步落盘。
 //
 // 判据是 q 而非 pumping：StopPump 置 pumping=false 后泵协程还要把队列尾部写完，那段时间里
-// q 仍非空，新帧继续走队列（可能被漏掉，但绝不会出现两个写者），直到 StopPump 等到协程退出
-// 才把 q 置 nil、把写出权交还调用方。
+// q 仍非空，新帧继续走队列（可能被丢，但绝不会出现两个写者），直到 StopPump 等到协程退出
+// 才把 q 置 nil 并置 stopped。
+//
+// stopped 是这道闸的**终态**：起停过泵的连接，其 handler 已经或即将返回，此后
+// ResponseWriter 归 net/http 所有，再内联写一个字节都是未定义行为（串台/panic）。
+// 而退订与 Publish 的遍历快照之间存在竞态窗口（chat_handler 的 defer 顺序无法消除：
+// 发布者可能已取到订阅者列表、尚未回调），所以这一侧必须禁写——丢帧的代价只是尾巴上一帧
+// 输出，内联写的代价是引擎协程重新被慢客户端 wedge（正是 StartPump 要消灭的东西）
+// 加字节落进已复用的连接。从未起过泵的连接（状态流自用同步写）不在此列，语义不变。
 func (s *Sse) route(fr sseFrame) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.broken {
-		return true // 已断链：任何路径都不许再写
+	if s.broken || s.stopped {
+		return true // 已断链 / 泵已彻底收尾：任何路径都不许再写
 	}
 	q := s.q
 	if q == nil {

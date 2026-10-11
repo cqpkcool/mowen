@@ -10,9 +10,9 @@ import (
 // 未显式配置 tokenBudget 时，压缩预算必须按**模型上下文窗口**推导（maxTokens × 0.85），
 // 而不是旧的 charBudget/4。
 //
-// 历史坑：charBudget=48000 → 48000/4 = 12000，仅为 128k 窗口的 8%。长任务每隔
-// compactEvery(8) 轮就必然越过阈值被压缩一次，而每次压缩都是「模型失忆 → 把刚产出的
-// 交付物从头重建 → 上下文暴涨 → 再次压缩」死循环的扳机。
+// 历史坑：charBudget=48000 → 48000/4 = 12000，仅为 128k 窗口的 8%。上下文一越过
+// 「预算 × 0.85」就被压一次，而每次压缩都是「模型失忆 → 把刚产出的交付物从头重建 →
+// 上下文暴涨 → 再次压缩」死循环的扳机。
 func TestContextTokenBudget_DerivesFromWindow(t *testing.T) {
 	c := NewAiManagementConfig(t.TempDir())
 	window := c.ContextMaxTokens()
@@ -51,10 +51,15 @@ func TestContextTokenBudget_RespectsSmallWindow(t *testing.T) {
 	}
 }
 
-// TestContextCompactMinNewTokensDefault P1-2：周期性压缩的新增 token 门槛默认值 4000。
-func TestContextCompactMinNewTokensDefault(t *testing.T) {
+// TestContextCompactTriggerPercentDefault 判据收敛后，「要不要压」只剩这一条：默认 0.85，
+// 且节点/worker 级覆盖必须真的改得到它（曾经的四个闸一并退出配置，见 aimgmt_drift_test 的 2b）。
+func TestContextCompactTriggerPercentDefault(t *testing.T) {
 	c := NewAiManagementConfig(t.TempDir())
-	if got := c.ContextCompactMinNewTokens(); got != 4000 {
-		t.Fatalf("ContextCompactMinNewTokens 默认应为 4000，got %d", got)
+	if got := c.ContextCompactTriggerPercent(); got != 0.85 {
+		t.Fatalf("ContextCompactTriggerPercent 默认应为 0.85，got %v", got)
+	}
+	m := NewMergedConfig(c, jsonx.NewObject().Put("contextCompactTriggerPercent", 0.6))
+	if got := m.ContextCompactTriggerPercent(); got != 0.6 {
+		t.Fatalf("覆盖应改到触发阈值，got %v", got)
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/client/model"
+	"github.com/mowen/mowen-go/src/internal/compaction"
 	"github.com/mowen/mowen-go/src/internal/dao/impl"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
@@ -15,16 +16,16 @@ import (
 	"github.com/mowen/mowen-go/src/internal/loop/services"
 )
 
-// stubCompact 测试桩的「上下文压缩」能力位：内嵌进各受控 LoopSession，让画布上的压缩节点
-// 在桩会话上能跑通（回一份「未动手」的报告，语义是「这次没压，历史照旧」）。
+// stubCompact 测试桩的「节点压缩入口」能力位：内嵌进各受控 LoopSession，记下 model 节点交来的
+// 压缩口径（模式 + 参数覆盖 + 审计归属）。
 //
-// 为什么桩需要它：默认画布的回喂口出厂就挂着一个 compact 节点，而该节点靠能力探测拿入口；
-// 探测失败即节点报错、整轮 run 以 error 收尾。生产实现（agent/impl.loopSessionState）本就支持，
-// 所以只有测试桩要声明这一位——**不要**为了让测试好写而把节点改成「不支持就静默跳过」，
-// 那等于把「填了不生效」这类缺陷重新放回来。
+// 为什么桩需要它：model 节点的压缩入口靠能力探测（compaction.Configurer）拿口径，探测不到时那一轮
+// 只是「没有画布归属的压缩」（回落 worker 口径与 auto），节点不会报错——所以这一位不是为了让画布跑通，
+// 而是**唯一能断言「面板上填的参数有没有真的走到压缩入口」的出口**（引擎级用例见
+// engine_compact_canvas_test.go）。删掉它，「填了等于没填」这个本轮改造的起因就重新没人报警了。
 //
-// compactCalls 记录每次收到的 (mode, overrides)：这是「面板上填的参数到底有没有走到压缩入口」
-// 的唯一可断言出口（引擎级断言见 engine_compact_canvas_test.go）。
+// 反过来：**不要**为了让测试好写而把节点改成「探测不到就报错」以外的形态（例如替桩造一份配置），
+// 那等于把判据的第二份实现塞进测试。
 type stubCompact struct {
 	compactCalls []stubCompactCall
 }
@@ -32,12 +33,21 @@ type stubCompact struct {
 type stubCompactCall struct {
 	Mode      string
 	Overrides jsonx.Object
+	Scope     compaction.Scope
 }
 
-func (s *stubCompact) CompactContext(mode string, overrides jsonx.Object) *agentsvc.CompactReport {
-	s.compactCalls = append(s.compactCalls, stubCompactCall{Mode: mode, Overrides: overrides})
-	return &agentsvc.CompactReport{Mode: mode, Blocked: agentsvc.CompactBlockedNotDue}
+func (s *stubCompact) SetNodeCompaction(in compaction.NodeConfig) {
+	s.compactCalls = append(s.compactCalls, stubCompactCall{Mode: in.Mode, Overrides: in.Overrides, Scope: in.Scope})
 }
+
+// CompactionEffective 回零值：桩没有真实配置层，「覆盖后到底生效成什么数」由 agent/impl 那侧的
+// 判据用例覆盖，这里再造一份就是把假数据当真值。
+func (s *stubCompact) CompactionEffective() compaction.Effective { return compaction.Effective{} }
+
+// TakeLastCompaction 恒 nil：桩会话没真压过历史，也就没有摘要调用要向 run 级计数交代。
+func (s *stubCompact) TakeLastCompaction() *compaction.Report { return nil }
+
+var _ compaction.Configurer = (*stubCompact)(nil)
 
 // scriptedLS 受控 LoopSession：第 1 次 ModelStep 产出工具调用，第 2 次产出纯文本；记录调用序列。
 // 用于验证「画布真正驱动 agent loop」——而非把整轮循环甩给 DefaultAgent.Run。
@@ -77,9 +87,19 @@ func (f *fakeWorkers) FindByID(id string) (*daosvc.Worker, error) { return f.w, 
 
 type fakeSessions struct {
 	daosvc.IWorkerSessionDao
+	// ensureErr 非空时让 Ensure 如实失败，用来验「会话行建不出来就别开跑」。
+	// failFirst 把失败限定在**第一次**调用上：手动运行那条路上 newSession 与 startRun
+	// 会连着确认同一个会话，两处各是一道闸 —— 让第一次失败、第二次成功，才分得清漏的是哪一道。
+	ensureErr error
+	failFirst bool
+	calls     int
 }
 
 func (f *fakeSessions) Ensure(sid, wid, title, mode string) (*daosvc.WorkerSession, error) {
+	f.calls++
+	if f.ensureErr != nil && (!f.failFirst || f.calls == 1) {
+		return nil, f.ensureErr
+	}
 	return &daosvc.WorkerSession{ID: sid, WorkerID: wid}, nil
 }
 func (f *fakeSessions) FindByID(sid string) (*daosvc.WorkerSession, error) {

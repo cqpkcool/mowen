@@ -158,7 +158,7 @@ type ReviewerRunDao interface {
 	Create(r *model.ReviewerRun) (*model.ReviewerRun, error)
 	FindByID(id string) (*model.ReviewerRun, error)
 	Update(r *model.ReviewerRun) error
-	// SetMeta 评审跑次完成后回填逐轮明细（实际模型配置 / 工具规格 / token 用量 / 请求端点 URL）。
+	// SetMeta 评审跑次完成后回填节点执行明细（实际模型配置 / 工具规格 / token 用量 / 请求端点 URL）。
 	SetMeta(runID, modelConfigJSON, toolSpecsJSON, tokenUsageJSON, requestURL string) error
 	ListByTask(taskID string) ([]*model.ReviewerRun, error)
 	ListByWorker(workerID string) ([]*model.ReviewerRun, error)
@@ -229,7 +229,7 @@ func (d *sqliteReviewerRunDao) Update(r *model.ReviewerRun) error {
 	return e
 }
 
-// SetMeta 评审跑次完成后回填逐轮明细（实际模型配置 / 工具规格 / token 用量 / 请求端点 URL）。
+// SetMeta 评审跑次完成后回填节点执行明细（实际模型配置 / 工具规格 / token 用量 / 请求端点 URL）。
 func (d *sqliteReviewerRunDao) SetMeta(runID, modelConfigJSON, toolSpecsJSON, tokenUsageJSON, requestURL string) error {
 	if modelConfigJSON == "" {
 		modelConfigJSON = "{}"

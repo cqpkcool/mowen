@@ -124,97 +124,161 @@
     setChatEnabled(false);
   }
 
-  // ============================================================ 上下文用量（dock-accordion 内嵌面板）
+  // ============================================================ 上下文用量（输入框行那枚进度条 + 它的悬停窗体）
   var S_ctxUsage = null; // 缓存最近一次数据
-  var ctxLoaded = false;  // 是否已加载过（避免重复展开加载）
-  var ctxBuildInfoEscHandler = null; // 「消息构建说明」弹窗的 ESC 关闭处理器（模块级，便于子窗体打开时判断是否拦截）
+  var ctxLoaded = false;  // 是否已加载过（避免每次悬停都发一次请求）
+  var ctxLoadErr = '';    // 最近一次读数请求为什么没拿到数——空态必须说得出这一句
   var ctxCatPopupEscHandler = null;  // 「分类详情」弹窗的 ESC 关闭处理器（模块级，便于上层弹窗打开时拦截）
+  // 手动压缩的进行中标记：窗体每 1.5s 就会被重画一次（流式期取数），按钮是每次新建的 DOM，
+  // 只靠 disabled 属性挡不住「重画后又能点一下」，所以这一格状态必须住在模块级。
+  var ctxCompacting = false;
 
-  /** 加载上下文用量数据并渲染到 dock 面板 */
+  /** 加载上下文用量读数：一次回包同时喂进度条和它的悬停窗体（同一份数据的两个尺寸）。 */
   function loadCtxUsage() {
-    var body = $('#ctxDockBody');
-    if (body) body.innerHTML = '<div class="ctx-loading">加载中…</div>';
-    return api('GET', API + '/' + S.worker.id + '/context-usage')
-      .then(function (d) { S_ctxUsage = d; ctxLoaded = true; renderCtxUsage(d); })
-      .catch(function () {
-        // API 不存在时用本地估算兜底
-        var est = estimateCtxUsage();
+    // 进度条先用「手上已有的那份」重画一次：第一次调用时手上没有，画出来的就是灰「—」+「正在读取」；
+    // 之后每次刷新（含流式期 1.5s 节流）保持上一个读数，等回包再换，避免每 1.5s 闪一次空窗。
+    paintCtxGauge(S_ctxUsage);
+    // sessionId 必须带上：后端在缺这个参数时回落 default 会话（worker_query_handler 的 contextUsage），
+    // 于是「在 A 会话里聊、面板显示 default 会话的用量」。进度条要贴着当前会话走，窗体同理。
+    var url = API + '/' + S.worker.id + '/context-usage?sessionId=' + encodeURIComponent(S.sessionId || '');
+    return api('GET', url)
+      .then(function (d) {
+        S_ctxUsage = d; ctxLoaded = true; ctxLoadErr = '';
+        paintCtxGauge(d);
+      })
+      .catch(function (e) {
+        // 不再回落本地估算：兜底数在窗体上长得和实测一模一样，读的人和判据都以为量到了东西
+        S_ctxUsage = null;
         ctxLoaded = true;
-        renderCtxUsage(est);
+        ctxLoadErr = '用量读数不可用：' + ((e && e.message) || '后端未返回读数') + '（此处不做本地估算）。';
+        paintCtxGauge(null);
       });
   }
 
+  /** ctxLevel 水位分档（60% / 85%）。面板那根条和进度条这一格必须同一档，
+   *  否则同一份读数在两处显示成不同颜色，读的人会以为换了个会话。 */
+  function ctxLevel(pct) {
+    return pct < 60 ? 'low' : (pct < 85 ? 'mid' : 'high');
+  }
+
   /**
-   * 渲染上下文用量面板。
-   * 数据格式：{ totalTokens, usedTokens, maxTokens, categories: [{ name, label, color, pct, chars, textPreview?, sub?: [] }] }
-   * 点击分类项展开详情（公式 / 文本长度 / 文本预览 / 压缩按钮）。
+   * 渲染上下文用量读数，写进进度条的悬停窗体。这里就是唯一的读面（dock 那份面板已删），
+   * 分类详情交互长在它身上。
+   * @param host 写进哪个容器（#ctxGaugePop）。
+   * 数据格式：{ available, sentTokens, totalTokens, usedTokens, estAfter, threshold,
+   *            compressCount, lastStage, segmentsOk, compression:{...},
+   *            categories: [{ name, label, color, pct, tokens, chars, source, textPreview? }] }
+   * 每一格都是后端从 messages_compactions 那一行读出来的，这里只做排版，不现算任何读数。
    */
-  function renderCtxUsage(d) {
-    var body = $('#ctxDockBody');
-    if (!d || !d.totalTokens) {
-      body.innerHTML = '<div class="ctx-empty">暂无用量数据</div>';
+  function renderCtxUsage(d, host) {
+    var body = host;
+    if (!body) return;
+    if (!d || !d.available) {
+      body.innerHTML = '<div class="ctx-empty">'
+        + escHtml((d && d.detail) || '这个会话还没有用量读数') + '</div>';
       return;
     }
 
-    var maxTok = d.maxTokens || d.totalTokens;
-    var usedTok = d.usedTokens || 0;
-    var sentTok = d.sentTokens || usedTok;  // 后端提供 sentTokens 时优先使用，否则 fallback 到 usedTokens
+    var maxTok = d.totalTokens || 0;
+    var usedTok = d.usedTokens || 0;      // 提交前整份请求的估算（含工具与系统块）
+    var sentTok = d.sentTokens || 0;      // 真 tokenizer 回传值；0 = 这一格还没有读数
+    var estAfter = d.estAfter || 0;
     var sentPct = maxTok > 0 ? ((sentTok / maxTok) * 100).toFixed(1) : '0.0';
-    var level = sentPct < 60 ? 'low' : (sentPct < 85 ? 'mid' : 'high');
-    var autoCompressed = d.autoCompressed;
+    var level = ctxLevel(Number(sentPct));
     var cats = d.categories || [];
-    var totalChars = d.totalChars || 0;
-    var sentSource = d.sentSource || 'estimate';
+    var sentSource = d.sentSource || 'none';
     var comp = d.compression || {};
 
-    // 压缩文案：有真实压缩次数时展示「自动压缩 N 次 · 本次折叠/丢弃明细 · 触发(原因分布)」，否则「未触发」。
-    var compText = '自动压缩未触发';
-    if (autoCompressed && comp.count) {
-      compText = '自动压缩 ' + comp.count + ' 次';
-      var parts = [];
-      if (comp.lastCompacted) parts.push('摘要折叠 ' + comp.lastCompacted);
-      if (comp.lastDropped) parts.push('丢弃 ' + comp.lastDropped);
-      if (comp.lastShrunk) parts.push('工具折叠 ' + comp.lastShrunk);
-      if (parts.length) compText += ' · 本次' + parts.join(' / ');
-      // P5：触发原因分布（overBudget / periodic / overBudget+periodic）。
-      if (comp.reasons && typeof comp.reasons === 'object') {
-        var rs = [];
-        for (var rk in comp.reasons) {
-          if (Object.prototype.hasOwnProperty.call(comp.reasons, rk)) rs.push(rk + '×' + comp.reasons[rk]);
-        }
-        if (rs.length) compText += ' · 触发(' + rs.join(' / ') + ')';
-      }
+    // 顶部百分比只在量到真实发送量时才有意义；没有 provider 回传就没有分子。
+    var pctHtml;
+    if (sentTok > 0) {
+      pctHtml = '<div class="ctx-pct">' + sentPct + '%</div>';
+    } else {
+      pctHtml = '<div class="ctx-pct">—</div>';
+    }
+    var srcLabel = sentSource === 'usage' ? 'provider 回传' : '尚无回传（模型未上报 token 用量）';
+
+    // 提交前压缩：这一行的 compressCount 只统计提交前那一条路径（会话内自动折叠另记 context_compactions）。
+    var compText = '提交前压缩未触发';
+    if (comp.count > 0) {
+      compText = '提交前压缩 ' + comp.count + ' 次';
+      if (comp.lastStage) compText += ' · 最近一级 ' + comp.lastStage;
+      if (estAfter > 0) compText += ' · 最近 ' + fmtChars(comp.estBefore || usedTok) + ' → ' + fmtChars(estAfter) + ' tokens';
+    }
+
+    // 估算与实测的偏差：两条读数出自同一次提交才有可比性，否则不显示（不拿旧值凑一个数）。
+    var errText = '';
+    if (comp.count > 0 && estAfter > 0 && sentTok > 0) {
+      var diff = estAfter - sentTok;
+      var dpct = sentTok > 0 ? (Math.abs(diff) / sentTok * 100).toFixed(1) : '0.0';
+      errText = '<div class="ctx-sub-detail">估算误差 ' + (diff >= 0 ? '+' : '-') + fmtChars(Math.abs(diff))
+        + ' tokens（' + dpct + '%）：估算 ' + fmtChars(estAfter) + ' / 实测 ' + fmtChars(sentTok) + '</div>';
     }
 
     var html = '<div class="ctx-total">';
-    html += '<div class="ctx-pct">' + sentPct + '%</div>';
-    var srcLabel = sentSource === 'usage' ? '真实用量'
-      : (sentSource === 'compression' ? '压缩后估算' : '未压缩估算（存储）');
-    html += '<div class="ctx-pct-detail">实际发送 ' + fmtChars(sentTok) + '/' + fmtChars(maxTok) + ' tokens（' + srcLabel + '）</div>';
-    html += '<div class="ctx-bar-wrap"><div class="ctx-bar-fill ' + level + '" style="width:' + Math.min(sentPct, 100) + '%"></div></div>';
-    html += '<div class="ctx-sub-detail">已存储 ' + fmtChars(usedTok) + ' tokens · ' + compText + '</div>';
+    html += pctHtml;
+    html += '<div class="ctx-pct-detail">' + (sentTok > 0 ? '实际发送 ' : '实际发送无读数 · ')
+      + fmtChars(sentTok) + '/' + fmtChars(maxTok) + ' tokens（' + srcLabel + '）</div>';
+    html += '<div class="ctx-bar-wrap"><div class="ctx-bar-fill ' + level + '" style="width:'
+      + Math.min(sentTok > 0 ? sentPct : 0, 100) + '%"></div></div>';
+    html += '<div class="ctx-sub-detail">本次提交前估算 ' + fmtChars(usedTok) + ' tokens · ' + compText + '</div>';
+    html += errText;
+    if (d.threshold > 0) {
+      html += '<div class="ctx-sub-detail">触发阈值 ' + fmtChars(d.threshold) + ' tokens'
+        + (d.truncated ? ' · 最近一次已截断兜底' : '') + '</div>';
+    }
+    if (d.segmentsOk === false) {
+      html += '<div class="ctx-sub-detail">⚠ 分段读数与总量不等（Σ分段 ≠ 估算总量），本次读数不可用于决策。</div>';
+    }
     html += '</div>';
 
-    // 分类列表 —— 各分类 pct 统一与 maxTokens 容量上限比（分母 = maxTokens × 2.5 字符），
-    // 合计 = 当前已用内容占容量上限的总比例（非 100%）
+    // 分类列表 —— 各分类 pct 与顶部同一个分母（当次落库的窗口 token），合计即真实占比之和。
+    // 只有「连接器及MCP」这一格后端给 null：不是 0，是「这一格没有独立读数」（它已并入工具段）。
+    // 用户记忆 / 记忆注入两格是真的分段读数，0 就表示这次确实没花 —— 别和 null 混着看。
     if (cats.length) {
-      var catSumPct = cats.reduce(function(s, c) { return s + (c.pct != null ? c.pct : 0); }, 0);
+      var catSumPct = cats.reduce(function (s, c) { return s + (c.pct != null ? c.pct : 0); }, 0);
       var sumLabel = catSumPct > 0 ? catSumPct.toFixed(1) + '%' : '\u2014';
-      html += '<div class="ctx-cat-section-label">内容占用（占 maxTokens ' + sumLabel + '）</div>';
+      html += '<div class="ctx-cat-section-label">内容占用（占窗口 ' + sumLabel + '）</div>';
       html += '<ul class="ctx-cat-list">';
       cats.forEach(function (c, ci) {
-      html += '<li class="ctx-cat-item" data-cat-idx="' + ci + '" data-cat-name="' + escHtml(c.name || '') + '">';
-      html += '<span class="ctx-cat-dot" style="background:' + (c.color || '#888') + '"></span>';
-      html += '<span class="ctx-cat-name">' + escHtml(c.label || c.name) + '</span>';
-      html += '<span class="ctx-cat-preq">' + (c.chars || 0).toLocaleString() + ' 字符</span>';
-      html += '<span class="ctx-cat-pct">' + (c.pct != null ? c.pct.toFixed(1) : '-') + '%</span>';
-      html += '</li>';
+        var mid = c.tokens != null ? fmtChars(c.tokens) + ' tokens' : '无读数';
+        html += '<li class="ctx-cat-item" data-cat-idx="' + ci + '" data-cat-name="' + escHtml(c.name || '') + '">';
+        html += '<span class="ctx-cat-dot" style="background:' + (c.color || '#888') + '"></span>';
+        html += '<span class="ctx-cat-name">' + escHtml(c.label || c.name) + '</span>';
+        html += '<span class="ctx-cat-preq">' + mid + '</span>';
+        html += '<span class="ctx-cat-pct">' + (c.pct != null ? c.pct.toFixed(1) + '%' : '\u2014') + '</span>';
+        html += '</li>';
       });
       html += '</ul>';
     }
 
-    // 消息构建说明 —— 点击弹出详情窗体
-    html += '<div class="ctx-build-info-row" id="ctxBuildInfoRow">' + CARET_SVG + ' 消息构建说明</div>';
+    // 手动压缩这一会话的历史。按下去压的是**库里的上下文成员**（被折掉的那几条置 in_context=0，
+    // 行不删、聊天气泡一条不少）。按完这一格会立刻变：「提交前估算」按折叠后的上下文重新量过并落库
+    // （2026-10-06 按用户裁定补的），顶部那枚 provider 回传的大百分比则清成「— · 尚无回传」——
+    // 旧发送量描述的是已经换掉的那份请求，留着就是拿旧读数冒充新的，等下一轮真提交才重新有数。
+    //
+    // 运行中不再禁用（2026-10-08 用户裁定「立即生效」）：改的是「哪几条进上下文」，每回合都重新
+    // 查库组装，所以从本轮后续回合起就生效 —— 按钮的唯一禁用理由是「这一次压缩还在飞」。
+    html += '<div class="ctx-compact-row">';
+    html += '<button type="button" class="ctx-compact-btn"'
+      + (ctxCompacting ? ' disabled' : '') + '>'
+      + (ctxCompacting ? '压缩中…' : '手动压缩') + '</button>';
+    html += '<span class="ctx-compact-hint">'
+      + (S.busy ? '运行中立即生效，本轮后续回合即用新上下文' : '压掉的行不删，聊天记录照旧可见') + '</span>';
+    // 上下文消息管理入口（编辑 / 移出 / 彻底删除 / 新增）：压的是「哪几条进上下文」这一列的邻居
+    // —— 它管的是上下文行本身。同一条裁定：运行中不再禁用（否则用户看着本轮跑不了却什么也查不了）。
+    html += '<button type="button" class="ctx-compact-btn ctx-msgs-btn" style="margin-left:auto">上下文消息</button>';
+    html += '</div>';
+
+    // 压缩前后对比的入口。两个数都是零就整行不渲染（这个会话既没压过、也没有已移出的行，
+    // 挂一个点开是空表的按钮等于多一枚常驻元素）；否则点开看的是两份数据：压过哪几次、
+    // 当前哪几条不进了（可逐条放回）。见同目录 02b-ctx-compaction-history.js。
+    var foldedN = d.outOfContext || 0;
+    if (foldedN > 0 || (d.compactionCount || 0) > 0) {
+      html += '<div class="ctx-folded-row"><button type="button" class="ctx-folded-btn">'
+        + (foldedN > 0 ? '已移出 ' + foldedN + ' 条 · 压缩前后对比' : '压缩前后对比')
+        + '</button></div>';
+    }
 
     body.innerHTML = html;
 
@@ -225,96 +289,96 @@
         openCtxCatPopup(idx);
       });
     });
-
-    // 绑定「消息构建说明」点击 → 弹出详情窗体
-    var buildRow = document.getElementById('ctxBuildInfoRow');
-    if (buildRow) {
-      buildRow.addEventListener('click', function () { openCtxBuildInfoPopup(); });
+    var compactBtn = body.querySelector('.ctx-compact-btn');
+    if (compactBtn) {
+      compactBtn.addEventListener('click', function () { compactContextNow(); });
+    }
+    var foldedBtn = body.querySelector('.ctx-folded-btn');
+    if (foldedBtn) {
+      foldedBtn.addEventListener('click', function () { openCtxCompactionDialog(); });
+    }
+    var msgsBtn = body.querySelector('.ctx-msgs-btn');
+    if (msgsBtn) {
+      msgsBtn.addEventListener('click', function () { openCtxMessagesDialog(); });
     }
   }
 
   /**
-   * 正式应用压缩（保存）：调用 compress-context?apply=true，成功后刷新面板并关闭当前对比窗体。
-   * @param fromBuildInfo 是否从「消息构建说明」弹窗触发。
-   *                       为 true 时：仅关闭对比窗体，保留「消息构建说明」弹窗（前一级窗体）可见，不返回主窗体。
-   *                       为 false 时：对比窗体本身即最高级，关闭即返回主窗体。
+   * 把一次手动压缩的结果排成一句话。
+   *
+   * folded=0 时必须说清「为什么一条都没移出」：阶梯停在第 1~2 级（只截断工具输出、不落库）
+   * 与「压根没动手」是两件不同的事，都显示成「压缩完成」就是让用户以为库里少了东西。
    */
-  function applyCtxCompress(catName, modalEl, fromBuildInfo) {
-    if (!S.worker) return;
-    var saveBtn = modalEl ? modalEl.querySelector('.ctx-btn-save') : null;
-    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '保存中…'; }
-    api('POST', API + '/' + S.worker.id + '/compress-context', { category: catName, apply: true })
-      .then(function (res) {
-        // 仅关闭当前对比窗体
-        if (modalEl) modalEl.remove();
-        if (fromBuildInfo) {
-          // 来自「消息构建说明」：保留该弹窗（前一级窗体），让用户回到说明而非主窗体
-          var bi = document.getElementById('ctxBuildInfoModal');
-          if (bi) { bi.style.display = ''; bi.classList.add('active'); }
-          // 将该分类的压缩按钮标记为「已压」（独立于其他分类）
-          markCbiCompressed(catName);
-        }
-        loadCtxUsage();
-        toast('已保存压缩：' + (res.detail || catName), 'ok');
+  function compactResultText(r) {
+    if (!r) return '压缩未返回读数';
+    if (r.folded > 0) {
+      // 那两个数是面板「提交前估算」那一格的前后两个时刻（后端按折叠后的上下文重新量了一遍），
+      // 不是引擎那次 force 的读数 —— 后者不含本轮注入块，两个数摆一起就不是同一个口径。
+      var reading = r.readingUpdated
+        ? ' · 顶部百分比已清成「尚无回传」，下一轮重新量'
+        : ' · 但面板读数没能刷新，上面那些数还是压之前的';
+      return '已移出 ' + r.folded + ' 条消息（提交前估算 ' + fmtChars(r.estBefore || 0) + '→'
+        + fmtChars(r.estAfter || 0) + ' tokens）' + reading;
+    }
+    return r.blockedText || ('没有移出任何消息（' + (r.blocked || r.refused || '未知原因') + '）');
+  }
+
+  /**
+   * 手动压一次当前会话的历史，并把压掉的那几条软移出上下文（in_context=0，行不删）。
+   *
+   * 运行中也能点（2026-10-08 用户裁定「立即生效」）：服务端不再按运行中拒绝，压完的名单从本轮
+   * 后续回合起生效（每回合重新查库组装）。前端剩下的唯一一道闸是这一格的重入（ctxCompacting）——
+   * 别的标签页里同一会话正在跑也不再被拦，那一份已经发出去的请求不受影响，之后的回合用新名单。
+   */
+  function compactContextNow() {
+    if (!S.worker || ctxCompacting) return;
+    ctxCompacting = true;
+    paintCtxGauge(S_ctxUsage); // 立刻把按钮换成「压缩中…」并禁用，不等回包
+    return api('POST', API + '/' + S.worker.id + '/compact-now', { sessionId: S.sessionId || '' })
+      .then(function (r) {
+        toast(compactResultText(r), (r && r.folded > 0) ? 'ok' : 'err');
+        return loadCtxUsage().catch(function () {});
       })
-      .catch(function (e) {
-        if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = '保存'; }
-        toast('保存失败：' + (e && e.message || '未知错误'), 'err');
+      .catch(function (e) { fail(e); })
+      .then(function () {
+        ctxCompacting = false;
+        // 回包那一次重画发生在标记还是 true 的时候，不补这一下按钮会永远停在「压缩中…」。
+        paintCtxGauge(S_ctxUsage);
       });
   }
 
   /**
-   * 将 build-info 弹窗中指定分类的压缩按钮标记为「已压」状态。
-   * 每个分类独立维护，互不影响。
-   */
-  function markCbiCompressed(catName) {
-    var bi = document.getElementById('ctxBuildInfoModal');
-    if (!bi) return;
-    bi.querySelectorAll('.cbi-compress-btn[data-cbi-cat="' + catName + '"]').forEach(function (btn) {
-      btn.textContent = '已压';
-      btn.classList.add('compressed');
-      btn.disabled = false; // 内容可能再次增长，仍允许重新压缩
-    });
-  }
-
-  /** 格式化数值（加千分位）—— 共用于 build-info 弹窗的压缩文本对比 */
-  function fmtVal(n) { return (n || 0).toLocaleString(); }
-
-  /**
    * 弹出分类详情窗体（仅展示：公式 / 文本长度 / 文本来源 / 文本预览 / 参数来源，不含压缩）。
-   * 压缩功能已按需求移除，弹窗内不再渲染「压缩」按钮。
+   * 数字一律取后端那一行落库的读数，这里只把它们排成一条看得懂的等式。
    */
   function openCtxCatPopup(idx) {
     if (!S_ctxUsage || !S_ctxUsage.categories) return;
     var c = S_ctxUsage.categories[parseInt(idx, 10)];
     if (!c) return;
 
-    var totalChars = S_ctxUsage.totalChars || 0;
-    var maxTok = S_ctxUsage.maxTokens || S_ctxUsage.totalTokens || 1;
+    var windowTok = S_ctxUsage.totalTokens || 0;
     var usedTok = S_ctxUsage.usedTokens || 0;
-    var cChars = c.chars || 0;
+    var cChars = c.chars != null ? c.chars : null;
+    var cTok = c.tokens != null ? c.tokens : null;
 
-    // 公式：占比统一与 maxTokens 容量上限比（分母 = maxTokens × 2.5 字符，与后端 maxChars 一致）
-    var maxChars = maxTok > 0 ? Math.round(maxTok * 2.5) : totalChars;
-    var formulaHtml = '';
-    if (maxChars > 0 && cChars > 0) {
-      formulaHtml = cChars.toLocaleString() + ' chars / ' + maxChars.toLocaleString() + ' chars（= maxTokens × 2.5）× 100% = ' + c.pct.toFixed(1) + '%';
-    } else if (maxTok > 0 && usedTok > 0) {
-      var catTok = Math.round(usedTok * (c.pct || 0) / 100);
-      formulaHtml = '~' + fmtChars(catTok) + ' tokens / ' + fmtChars(maxTok) + ' maxTokens ≈ ' + (c.pct || 0).toFixed(1) + '%';
+    // 公式：分段 token ÷ 当次窗口 × 100%。分子分母都是同一次提交前量出来的那一对。
+    var formulaHtml;
+    if (cTok != null && windowTok > 0) {
+      formulaHtml = fmtChars(cTok) + ' tokens / ' + fmtChars(windowTok)
+        + ' tokens（当次窗口）× 100% = ' + c.pct.toFixed(1) + '%';
     } else {
-      formulaHtml = '数据不足，无法计算公式';
+      formulaHtml = '这一格没有读数：它不是本次请求里可独立计量的部分（见下方文本来源）。';
     }
 
     var html = '';
     html += '<div class="ctx-popup-head"><span class="ctx-popup-dot" style="background:' + (c.color || '#888') + '"></span>';
     html += '<span class="ctx-popup-title">' + escHtml(c.label || c.name) + '</span>';
-    html += '<span class="ctx-popup-pct">' + (c.pct != null ? c.pct.toFixed(1) : '-') + '%</span>';
+    html += '<span class="ctx-popup-pct">' + (c.pct != null ? c.pct.toFixed(1) + '%' : '无读数') + '</span>';
     html += '<button type="button" class="x ctx-popup-close" title="关闭 (ESC)">✕</button></div>';
 
     html += '<div class="ctx-popup-body">';
     html += '<div class="ctx-detail-formula"><span class="ctx-detail-label">计算公式</span><span class="ctx-detail-value">' + formulaHtml + '</span></div>';
-    html += '<div class="ctx-detail-row"><span class="ctx-detail-label">文本长度</span><span class="ctx-detail-value ctx-detail-len">' + (cChars > 0 ? cChars.toLocaleString() + ' 字符' : '-') + '</span></div>';
+    html += '<div class="ctx-detail-row"><span class="ctx-detail-label">文本长度</span><span class="ctx-detail-value ctx-detail-len">' + (cChars != null ? cChars.toLocaleString() + ' 字符' : '-') + '</span></div>';
 
     // 文本来源（后端 contextUsage 按分类返回 source 字段，标注 DB 表/列/字段语义）
     var source = c.source || '';
@@ -329,28 +393,17 @@
       html += '<div class="ctx-detail-text-block"><span class="ctx-detail-label">文本预览</span>';
       html += '<pre class="ctx-text-preview">' + escHtml(truncated) + '</pre></div>';
     }
-
-    if (c.sub && c.sub.length) {
-      html += '<ul class="ctx-sub-list">';
-      c.sub.forEach(function (s) {
-        html += '<li class="ctx-sub-item">';
-        html += '<span class="ctx-sub-name">' + escHtml(s.label || s.name) + '</span>';
-        html += '<span class="ctx-sub-pct">' + (s.pct != null ? s.pct.toFixed(1) : '-') + '%</span>';
-        if (s.chars) html += '<span class="ctx-sub-chars">' + s.chars.toLocaleString() + ' chars</span>';
-        html += '</li>';
-      });
-      html += '</ul>';
-    }
     html += '</div>'; // body
 
-    // 参数来源说明
+    // 参数来源说明：四个数各自的出处，全部是 messages_compactions 那一行的列。
+    var comp = S_ctxUsage.compression || {};
     html += '<div class="ctx-popup-params">';
     html += '<div class="ctx-params-title">参数来源</div>';
     html += '<table class="ctx-params-table"><tbody>';
-    html += '<tr><td class="ctx-param-name">totalChars</td><td class="ctx-param-value">' + totalChars.toLocaleString() + '</td><td class="ctx-param-src">系统提示词长度 + 对话消息内容长度（含 tool_calls 双倍计重）</td></tr>';
-    html += '<tr><td class="ctx-param-name">maxTokens</td><td class="ctx-param-value">' + maxTok.toLocaleString() + '</td><td class="ctx-param-src">配置项 ai.context.maxTokens（默认 128000，可在「全局配置 / 员工运行参数」修改）</td></tr>';
-    html += '<tr><td class="ctx-param-name">charToToken</td><td class="ctx-param-value">2.5</td><td class="ctx-param-src">字符→Token 换算系数</td></tr>';
-    html += '<tr><td class="ctx-param-name">usedTokens</td><td class="ctx-param-value">' + usedTok.toLocaleString() + '</td><td class="ctx-param-src">⌊ totalChars ÷ charToToken ⌋</td></tr>';
+    html += '<tr><td class="ctx-param-name">window</td><td class="ctx-param-value">' + fmtChars(windowTok) + '</td><td class="ctx-param-src">当次生效的 <code>ai.context.maxTokens</code>（员工运行参数可覆盖），与水位同轮落库，事后改配置不会改写这次读数</td></tr>';
+    html += '<tr><td class="ctx-param-name">threshold</td><td class="ctx-param-value">' + fmtChars(comp.threshold || 0) + '</td><td class="ctx-param-src">⌊ 预算 × <code>ai.context.compactTriggerPercent</code> ⌋；预算未显式配置时取窗口 × 85%（<code>ai.context.tokenBudget</code>）</td></tr>';
+    html += '<tr><td class="ctx-param-name">est_before</td><td class="ctx-param-value">' + fmtChars(usedTok) + '</td><td class="ctx-param-src">提交前对<b>整份请求</b>（系统块 + <code>tools</code> 声明 + 消息）跑一遍 token 估算，就是判据看到的同一个数</td></tr>';
+    html += '<tr><td class="ctx-param-name">sent_tokens</td><td class="ctx-param-value">' + fmtChars(S_ctxUsage.sentTokens || 0) + '</td><td class="ctx-param-src">provider 回传的真实用量；0 表示这一轮模型没有上报 usage</td></tr>';
     html += '</tbody></table>';
     html += '</div>';
 
@@ -370,10 +423,9 @@
     // 绑定关闭按钮（✕）
     popup.querySelector('.ctx-popup-close').addEventListener('click', function () { closeCtxCatPopup(); });
 
-    // ESC 关闭（若 build-info 弹窗已开则不拦截，交由它处理）
+    // ESC 关闭
     ctxCatPopupEscHandler = function (e) {
       if (e.key !== 'Escape') return;
-      if (document.getElementById('ctxBuildInfoModal')) return;
       closeCtxCatPopup();
     };
     document.addEventListener('keydown', ctxCatPopupEscHandler);
@@ -388,310 +440,7 @@
     }
   }
 
-  /** 弹出「消息构建说明」全屏详情窗体（fullscreen-modal 风格） */
-  function openCtxBuildInfoPopup() {
-    // 移除已有实例
-    var existing = document.getElementById('ctxBuildInfoModal');
-    if (existing) existing.remove();
-
-    var modal = document.createElement('div');
-    modal.id = 'ctxBuildInfoModal';
-    modal.className = 'fullscreen-modal ctx-build-info-modal';
-    modal.addEventListener('click', function (e) { if (e.target === modal) closeCtxBuildInfoPopup(); });
-
-    // ══ header（close-btn 通过 JS 绑定，确保同时移除模块级 ESC 处理器）══
-
-    // ---- header（dock-tabs 多 tab：4 个章节各对应一个 tab，点击切换 body） ----
-    var hdr = '<div class="modal-header">';
-    hdr += '<div class="header-left dock-tabs">';
-    hdr += '<div class="dock-tab active" data-tab="data-source" id="cbiTabData">数据来源</div>';
-    hdr += '<div class="dock-tab" data-tab="compress" id="cbiTabCompress">自动压缩</div>';
-    hdr += '<div class="dock-tab" data-tab="trigger" id="cbiTabTrigger">触发与接口</div>';
-    hdr += '<div class="dock-tab" data-tab="config" id="cbiTabConfig">配置文件路径</div>';
-    hdr += '</div>';
-    hdr += '<div class="header-actions"><span class="close-btn ctx-build-info-close" title="关闭 (ESC)">✕</span></div>';
-    hdr += '</div>';
-
-    // ---- body：4 个 modal-body 对应 4 个 tab（第一个默认 active） ----
-    var bd = '';
-    bd += '<div class="modal-body active" data-tab="data-source" style="flex-direction:column;overflow:auto;padding:20px 28px">';
-
-    // ═══ Tab 1: 数据来源（5列：分类/来源/计算方式/全局配置保存位置/个人配置保存位置[含压缩]）═══
-    bd += '<div class="cbi-section"><div class="cbi-section-title">一、数据来源</div>';
-    bd += '<p class="cbi-desc">上下文用量面板中各分类的数据读取来源与字符计算方式。所有「已存储」值均从数据库 / 运行时内存实时读取。</p>';
-    bd += '<div class="cbi-table-wrap"><table class="cbi-table"><thead><tr>';
-    bd += '<th>分类</th><th>来源</th><th>计算方式</th><th>全局配置保存位置</th><th>个人配置保存位置</th>';
-    bd += '</tr></thead><tbody>';
-    // system — 可压缩
-    bd += '<tr><td>系统提示词</td><td><code>worker.systemPrompt</code></td><td>字符串 <code>.length</code></td>';
-    bd += '<td><code>ai-default-specs.properties</code><br><span class="cbi-path">classpath 配置层资源（随 jar 发布），运行时加载，非硬编码 Java 常量</span><br><code>&lt;rootDir&gt;/config.properties</code><br><span class="cbi-path">rootDir 默认 .mowen，即 &lt;项目根&gt;/.mowen/config.properties；首启由该资源 seed 生成，运行期可编辑</span><br><button type="button" class="cbi-compress-btn" data-cbi-cat="system" title="压缩系统提示词并查看前后文本对比">压缩</button></td>';
-    bd += '<td><code>workers</code> 表 <code>system_prompt</code> 列<br><span class="cbi-path">per-worker 运行时编辑落库（员工级 systemPrompt 覆盖默认值）</span><br><button type="button" class="cbi-compress-btn" data-cbi-cat="system" title="压缩系统提示词并查看前后文本对比">压缩</button></td></tr>';
-    // messages — 可压缩
-    bd += '<tr><td>对话消息</td><td><code>messages</code> 表<br>(<code>IConversationDao.listByWorker</code>)</td><td>各条 <code>content.length</code> 累加；<br><code>tool_calls</code> 双倍计重（×2）</td>';
-    bd += '<td>—（纯 DB 数据，无全局配置项）<br><button type="button" class="cbi-compress-btn" data-cbi-cat="messages" title="删除旧消息并查看前后文本对比">压缩</button></td>';
-    bd += '<td><code>messages</code> 表 <code>content</code> / <code>tool_calls</code> 列<br><span class="cbi-path">经 worker_sessions.worker_id 关联当前 worker；按 seq 排序</span><br><button type="button" class="cbi-compress-btn" data-cbi-cat="messages" title="删除旧消息并查看前后文本对比">压缩</button></td></tr>';
-    // tools — 不可压缩
-    bd += '<tr><td>工具及子智能体</td><td>对话消息的估算子集</td><td><code>msgChars × 30%</code><br>（内置工具 60% + 子智能体 40%）</td>';
-    bd += '<td><code>ai.worker.defaults.tools</code><br><span class="cbi-path">配置层资源内置 → &lt;rootDir&gt;/config.properties，JSON tools.enabled/disabled</span></td>';
-    bd += '<td><code>workers</code> 表 <code>config</code> 列<br><span class="cbi-path">JSON: config.tools（员工级工具覆盖）</span><br><span class="cbi-na">估算值</span></td></tr>';
-    // skills — 可压缩
-    bd += '<tr><td>技能 (Skills)</td><td><code>worker.userMemory</code></td><td>字符串 <code>.length</code></td>';
-    bd += '<td><code>ai.worker.defaults.skills</code><br><span class="cbi-path">配置层资源内置 → &lt;rootDir&gt;/config.properties，JSON skills.enabled/disabled</span><br><button type="button" class="cbi-compress-btn" data-cbi-cat="skills" title="清空技能内容并查看前后文本对比">压缩</button></td>';
-    bd += '<td><code>workers</code> 表 <code>user_memory</code> 列<br><span class="cbi-path">per-worker 长期记忆（JSON: userMemory 原文），运行时编辑落库</span><br><button type="button" class="cbi-compress-btn" data-cbi-cat="skills" title="清空技能内容并查看前后文本对比">压缩</button></td></tr>';
-    // connectors — 不可压缩
-    bd += '<tr><td>连接器及 MCP</td><td>MCP 工具调用结果</td><td>已计入「工具及子智能体」分类<br>（不单独统计）</td>';
-    bd += '<td><code>ai.worker.defaults.mcp</code><br><span class="cbi-path">配置层资源内置 → &lt;rootDir&gt;/config.properties，JSON mcp.enabled/disabled</span></td>';
-    bd += '<td><code>workers</code> 表 <code>config</code> 列<br><span class="cbi-path">JSON: config.mcp（员工级 MCP 配置）</span><br><span class="cbi-na">无存储</span></td></tr>';
-    bd += '</tbody></table></div></div>';
-    bd += '</div>'; // end tab1
-
-    // ═══ Tab 2: 自动压缩方式（MessageBuilder.buildDetailed）═══
-    bd += '<div class="modal-body" data-tab="compress" style="flex-direction:column;overflow:auto;padding:20px 28px">';
-    bd += '<div class="cbi-section"><div class="cbi-section-title">二、自动压缩方式（MessageBuilder.buildDetailed）</div>';
-    bd += '<p class="cbi-desc">每轮对话调用 <code>DefaultAgent.prepareContext()</code> → <code>MessageBuilder.buildDetailed(messages, charBudget)</code> 时，当原始总字符数超过预算即自动执行以下策略链。压缩后实际发送量（sentTokens）远小于 DB 存储量（usedTokens）。</p>';
-    bd += '<div class="cbi-table-wrap"><table class="cbi-table"><thead><tr><th>策略</th><th>说明</th><th>配置项</th><th>全局默认</th><th>保存位置</th></tr></thead><tbody>';
-    bd += '<tr><td>Head 保护</td><td>系统提示 + 开头 N 条消息永远保留，不被丢弃</td><td><code>ai.context.headProtect</code></td><td><b>3</b> 条</td><td><code>config.properties</code></td></tr>';
-    bd += '<tr><td>Tail 保护</td><td>按字符预算从最新往前保留最近窗口</td><td><code>ai.context.tailRatio</code></td><td><b>16%</b> of budget</td><td><code>config.properties</code></td></tr>';
-    bd += '<tr><td>工具结果瘦身</td><td>旧区工具结果超阈值 → 折叠为单行摘要</td><td><code>ai.context.toolResultMaxChars</code></td><td><b>4000</b> 字符</td><td><code>config.properties</code></td></tr>';
-    bd += '<tr><td>工具去重</td><td>同名+同内容的相邻工具结果 → 标注省略</td><td>内置逻辑</td><td>—</td><td>无独立配置</td></tr>';
-    bd += '<tr><td>安全边界对齐</td><td>绝不拆散 assistant <code>tool_calls</code> 与其 <code>tool</code> 结果</td><td>OpenAI 兼容约束</td><td>—</td><td>硬编码</td></tr>';
-    bd += '<tr><td>预算兜底丢弃</td><td>仍超预算时从最旧侧丢弃（tool 组原子移除）</td><td><code>ai.context.charBudget</code></td><td><b>48000</b> 字符</td><td><code>config.properties</code></td></tr>';
-    bd += '</tbody></table></div></div>';
-    bd += '</div>'; // end tab2
-
-    // ═══ Tab 3: 触发条件 & 手动接口 ═══
-    bd += '<div class="modal-body" data-tab="trigger" style="flex-direction:column;overflow:auto;padding:20px 28px">';
-    bd += '<div class="cbi-section"><div class="cbi-section-title">三、触发条件 &amp; 手动接口</div>';
-    bd += '<div class="cbi-text-block">';
-    bd += '<div class="cbi-item"><b>自动压缩触发：</b>每轮对话调用 <code>MessageBuilder.buildDetailed()</code>，当原始消息总字符数 &gt; <code>charBudget</code>（默认 48000）时自动执行上述全部压缩策略。压缩后实际发送量（sentTokens）远小于 DB 存储量（usedTokens），面板同时展示两者以区分「存储用量」与「实际发送量」。</div>';
-    bd += '<div class="cbi-item"><b>手动压缩接口：</b><code>POST /api/ai/workers/:id/compress-context</code><br>Body: <code>{"category":"messages"|"system"|"skills"|"tools"|"connectors"}</code><br>直接操作数据库删除/截断指定分类的存储内容，成功后自动刷新面板数据。</div>';
-    bd += '<div class="cbi-item"><b>容量上限：</b><code>ai.context.maxTokens</code>（默认 <b>128000</b> tokens），用于面板占比计算和用量告警阈值。修改后即时生效，无需重启。</div>';
-    bd += '<div class="cbi-item"><b>Token 换算：</b><code>usedTokens = ⌊ totalChars ÷ 2.5 ⌋</code>（中文字符约 1 token ≈ 2~3 chars，英文约 1 token ≈ 4 chars，取折中系数 2.5）。</div>';
-    bd += '</div></div>';
-    bd += '</div>'; // end tab3
-
-    // ═══ Tab 4: 配置文件路径汇总 ═══
-    bd += '<div class="modal-body" data-tab="config" style="flex-direction:column;overflow:auto;padding:20px 28px">';
-    bd += '<div class="cbi-section"><div class="cbi-section-title">四、配置文件路径汇总</div>';
-    bd += '<div class="cbi-table-wrap"><table class="cbi-table cbi-path-table"><thead><tr><th>层级</th><th>路径</th><th>说明</th><th>生效时机</th></tr></thead><tbody>';
-    bd += '<tr><td>L0 内置默认</td><td><code>ai-default-specs.properties</code></td><td>classpath 配置层资源（随 jar 发布），含 key / 默认值 / 注释，运行时被 AiManagementConfig 加载</td><td>打包时固定，无需编译 Java 即可改</td></tr>';
-    bd += '<tr><td>L1 本机全局</td><td><code>&lt;dataDir&gt;/config.properties</code></td><td>首次启动自动生成，由「基础信息维护」界面写入</td><td>host/port 需重启；其余热更新</td></tr>';
-    bd += '<tr><td>L2 员工覆盖</td><td><code>SQLite workers 表</code></td><td>每个 worker 的 systemPrompt / userMemory / tools_config 等</td><td>运行时即时</td></tr>';
-    bd += '<tr><td>L3 合并结果</td><td><code>MergedConfig</code></td><td>L2 有值用 L2，否则回落 L1，最终回落 L0</td><td>每次读取动态合并</td></tr>';
-    bd += '</tbody></table></div></div>';
-    bd += '</div>'; // end tab4
-
-    modal.innerHTML = hdr + bd;
-    document.body.appendChild(modal);
-    requestAnimationFrame(function () { modal.classList.add('active'); });
-
-    // 绑定 ✕ 关闭按钮（确保移除模块级 ESC 处理器）
-    var closeBtn = modal.querySelector('.ctx-build-info-close');
-    if (closeBtn) closeBtn.addEventListener('click', function () { closeCtxBuildInfoPopup(); });
-
-    // 绑定「压缩」按钮 → 带文本对比的压缩
-    modal.querySelectorAll('.cbi-compress-btn').forEach(function (btn) {
-      btn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        var catName = this.getAttribute('data-cbi-cat');
-        cbiCompressAndShowText(catName, this);
-      });
-    });
-
-    // 绑定 dock-tab 切换：点击 tab → active 切换 + 对应 body 显示
-    modal.querySelectorAll('.dock-tab').forEach(function (tab) {
-      tab.addEventListener('click', function () {
-        var key = this.getAttribute('data-tab');
-        // tab active 切换
-        modal.querySelectorAll('.dock-tab').forEach(function (t) { t.classList.remove('active'); });
-        this.classList.add('active');
-        // body 切换（按 data-tab 匹配）
-        modal.querySelectorAll('.modal-body').forEach(function (b) {
-          if (b.getAttribute('data-tab') === key) b.classList.add('active');
-          else b.classList.remove('active');
-        });
-      });
-    });
-
-    // ESC 关闭（模块级处理器，带子窗体拦截：若对比窗体仍打开，则 ESC 交给子窗体处理，不关闭本级）
-    ctxBuildInfoEscHandler = function (e) {
-      if (e.key !== 'Escape') return;
-      if (document.getElementById('ctxTextCompareModal')) return;
-      closeCtxBuildInfoPopup();
-    };
-    document.addEventListener('keydown', ctxBuildInfoEscHandler);
-  }
-
-  /** 关闭全屏构建说明窗体 */
-  function closeCtxBuildInfoPopup() {
-    if (ctxBuildInfoEscHandler) { document.removeEventListener('keydown', ctxBuildInfoEscHandler); ctxBuildInfoEscHandler = null; }
-    var m = document.getElementById('ctxBuildInfoModal');
-    if (m) m.remove();
-  }
-
-  /**
-   * 从「消息构建说明」弹窗的压缩按钮触发：
-   * 调用 compress-context 接口，获取 before/after 文本预览，弹出左右分栏文本对比窗体。
-   */
-  function cbiCompressAndShowText(catName, btnEl) {
-    if (!S.worker || !S_ctxUsage) return;
-
-    // 从当前面板数据取压缩前文本预览
-    var cats = S_ctxUsage.categories || [];
-    var catObj = null;
-    for (var i = 0; i < cats.length; i++) {
-      if (cats[i].name === catName) { catObj = cats[i]; break; }
-    }
-    var beforeText = (catObj && catObj.textPreview) || '';
-
-    // 按钮状态（记住原始文字，完成后恢复）
-    var prevLabel = btnEl.textContent || '压缩';
-    btnEl.disabled = true;
-    btnEl.textContent = '压缩中…';
-
-    api('POST', API + '/' + S.worker.id + '/compress-context', { category: catName })
-      .then(function (res) {
-        btnEl.disabled = false;
-        btnEl.textContent = prevLabel; // 恢复「压缩」或「已压」，不强制覆盖
-
-        var afterText = (res.after && res.after.textPreview) || '';
-        var detail = res.detail || '';
-
-        // 弹出文本对比窗体（预览模式，未落库）
-        openTextCompareModal(catName, catObj ? (catObj.label || catName) : catName, beforeText, afterText, res.before, res.after, detail, true);
-      })
-      .catch(function (e) {
-        btnEl.disabled = false;
-        btnEl.textContent = prevLabel; // 恢复原始状态
-        toast('压缩预览失败：' + (e && e.message || '未知错误'), 'err');
-      });
-  }
-
-  /**
-   * 弹出文本对比全屏窗体（左右分栏：压缩前 | 压缩后）
-   */
-  function openTextCompareModal(catName, catLabel, beforeText, afterText, beforeStats, afterStats, detail, fromBuildInfo) {
-    // 移除已有实例
-    var existing = document.getElementById('ctxTextCompareModal');
-    if (existing) existing.remove();
-
-    var modal = document.createElement('div');
-    modal.id = 'ctxTextCompareModal';
-    modal.className = 'fullscreen-modal ctx-text-compare-modal';
-    modal.addEventListener('click', function (e) { if (e.target === modal) modal.remove(); });
-
-    // ---- header ----
-    var hdr = '<div class="modal-header">';
-    hdr += '<div class="header-left"><span class="fm-name">文本对比 · ' + escHtml(catLabel) + '</span></div>';
-    hdr += '<div class="header-actions"><span class="close-btn" onclick="document.getElementById(\'ctxTextCompareModal\').remove()" title="关闭 (ESC)">✕</span></div>';
-    hdr += '</div>';
-
-    // ---- body ----
-    var bd = '<div class="modal-body active ctc-body">';
-
-    // 操作说明
-    bd += '<div class="ctc-detail">' + escHtml(detail) + '</div>';
-
-    // 统计摘要条
-    var bChars = (beforeStats && beforeStats.catChars) || beforeText.length;
-    var aChars = (afterStats && afterStats.catChars) || afterText.length;
-    bd += '<div class="ctc-summary">';
-    bd += '<span class="ctc-sum-before">压缩前: <b>' + fmtVal(bChars) + '</b> 字符</span>';
-    bd += '<span class="ctc-sum-arrow">' + CARET_SVG + '</span>';
-    bd += '<span class="ctc-sum-after">压缩后: <b>' + fmtVal(aChars) + '</b> 字符</span>';
-    if (bChars > 0) {
-      var reduced = bChars - aChars;
-      var pct = Math.round(reduced / bChars * 100);
-      bd += '<span class="ctc-sum-reduced">(减少 ' + fmtVal(reduced) + ' 字符, -' + pct + '%)</span>';
-    }
-    bd += '</div>';
-
-    // 左右分栏
-    bd += '<div class="ctc-panels">';
-    // 左：压缩前
-    bd += '<div class="ctc-panel ctc-panel-before"><div class="ctc-panel-head"><span class="ctc-panel-dot" style="background:#ef5350"></span>压缩前（原始）<span class="ctc-panel-chars">' + fmtVal(bChars) + ' chars</span></div>';
-    bd += '<pre class="ctc-panel-content">' + (beforeText ? escHtml(beforeText) : '<span class="ctc-empty">（无内容）</span>') + '</pre></div>';
-    // 右：压缩后
-    bd += '<div class="ctc-panel ctc-panel-after"><div class="ctc-panel-head"><span class="ctc-panel-dot" style="background:#4caf50"></span>压缩后<span class="ctc-panel-chars">' + fmtVal(aChars) + ' chars</span></div>';
-    bd += '<pre class="ctc-panel-content">' + (afterText ? escHtml(afterText) : '<span class="ctc-empty">（已清空）</span>') + '</pre></div>';
-    bd += '</div>'; // end panels
-
-    // 底部操作栏：返回 / 取消 / 保存
-    bd += '<div class="modal-foot ctc-foot">';
-    bd += '<button type="button" class="ctx-btn-return">返回</button>';
-    bd += '<div class="ctx-foot-right">';
-    bd += '<button type="button" class="ctx-btn-cancel">取消</button>';
-    bd += '<button type="button" class="ctx-btn-save" data-cat="' + escHtml(catName) + '">保存</button>';
-    bd += '</div></div>';
-
-    bd += '</div>'; // end body
-
-    modal.innerHTML = hdr + bd;
-    document.body.appendChild(modal);
-    requestAnimationFrame(function () { modal.classList.add('active'); });
-
-    // 返回：关闭文本对比窗体（若来自「消息构建说明」，下方该弹窗仍可见）
-    modal.querySelector('.ctx-btn-return').addEventListener('click', function () { modal.remove(); });
-    // 取消：放弃压缩，仅关闭窗体（数据库未变动）
-    modal.querySelector('.ctx-btn-cancel').addEventListener('click', function () { modal.remove(); });
-    // 保存：正式应用压缩
-    modal.querySelector('.ctx-btn-save').addEventListener('click', function () {
-      applyCtxCompress(catName, modal, !!fromBuildInfo);
-    });
-
-    // ESC 关闭
-    var escH = function (e) { if (e.key === 'Escape') { modal.remove(); document.removeEventListener('keydown', escH); } };
-    document.addEventListener('keydown', escH);
-  }
-
-  /** 本地估算（API 不可用时兜底）：基于当前会话消息数和配置粗估。 */
-  function estimateCtxUsage() {
-    var msgs = S.messages || [];
-    var sysPrompt = (S.worker && S.worker.systemPrompt) || '';
-    var sysChars = (sysPrompt || '').length; // JS .length 已是字符数（非字节）
-    var msgChars = 0;
-    var msgTexts = [];
-    msgs.forEach(function (m) {
-      var c = m.content || '';
-      msgChars += c.length;
-      if (c) msgTexts.push((m.role || 'msg') + ': ' + c.slice(0, 120));
-      if (m.tool_calls) { var tc = JSON.stringify(m.tool_calls); msgChars += tc.length * 2; msgTexts.push('tool_calls: ' + tc.slice(0, 120)); }
-    });
-    var toolChars = msgChars * 0.3;
-    var msgCharsNet = msgChars - toolChars;
-    var totalChars = Math.max(sysChars + msgChars, 1);
-    var maxTokens = 192000;
-    var charToToken = 2.5;
-    var usedTokens = Math.round(totalChars / charToToken);
-    // 占比统一与 maxTokens 容量上限比（分母 = maxTokens × charToToken 字符）
-    var maxChars = Math.round(maxTokens * charToToken);
-
-    var sysPreview = sysPrompt ? sysPrompt.slice(0, 300) : '';
-    var msgPreview = msgTexts.join('\n---\n').slice(0, 300);
-    var skillPreview = S.worker && S.worker.userMemory ? String(S.worker.userMemory).slice(0, 300) : '';
-
-    // 当总字符极少时，百分比无意义，标记为 null 让前端显示 "—"
-    var hasRealData = totalChars > 10;
-    return {
-      totalTokens: maxTokens,
-      usedTokens: usedTokens,
-      maxTokens: maxTokens,
-      sentTokens: usedTokens,       // 与 usedTokens 一致（本地估算无压缩概念）
-      autoCompressed: false,
-      totalChars: totalChars,
-      categories: [
-        { name: 'system', label: '系统提示词', color: '#4FC3F7', pct: hasRealData ? (sysChars / maxChars * 100) : null, chars: sysChars, textPreview: sysPreview },
-        { name: 'tools', label: '工具及子智能体', color: '#FFB74D', pct: hasRealData ? (toolChars / maxChars * 100) : null, chars: Math.round(toolChars),
-          sub: [
-            { name: 'builtin_tools', label: '内置工具', pct: hasRealData ? (toolChars * 0.6 / maxChars * 100) : null, chars: Math.round(toolChars * 0.6) },
-            { name: 'sub_agents', label: '子智能体', pct: hasRealData ? (toolChars * 0.4 / maxChars * 100) : null, chars: Math.round(toolChars * 0.4) }
-          ]},
-        { name: 'messages', label: '对话消息', color: '#BA68C8', pct: hasRealData ? (msgCharsNet / maxChars * 100) : null, chars: Math.round(msgCharsNet), textPreview: msgPreview },
-        { name: 'connectors', label: '连接器及MCP', color: '#4DD0E1', pct: 0, chars: 0 },
-        { name: 'skills', label: '技能', color: '#7986CB', pct: hasRealData ? (sysChars * 0.05 / maxChars * 100) : null, chars: Math.round(sysChars * 0.05), textPreview: skillPreview }
-      ]
-    };
-  }
+  /** 千分位/K 简写（token 读数用）：不足 1K 原样，够 1K 显示一位小数。 */
   function fmtChars(n) {
     if (n >= 1000) return (n / 1000).toFixed(1) + 'K';
     return String(n);
@@ -716,7 +465,10 @@
     // 恢复旧 worker 的运行状态到映射中（切换不丢失）
     if (prevId && prevBusy) _runningWorkerIds[prevId] = true;
     ctxLoaded = false; // 切 worker 后上下文需重新加载
-    var db = $('#ctxDockBody'); if (db) db.innerHTML = '<div class="ctx-loading">展开后自动加载…</div>';
+    // 上一个 worker 的读数不能留在这一格上冒充当前会话：清成「还没问」的空态，等悬停或下一轮收尾再拉。
+    S_ctxUsage = null;
+    ctxLoadErr = '';
+    paintCtxGauge(null);
     return api('GET', API + '/' + id).then(function (w) {
       S.worker = w;
       // 合并后：切换员工先退出旧工作室态，再按新 worker 反查其评审委员会（by-worker 端点）
@@ -746,7 +498,6 @@
         }).catch(function () {});
         // 切 worker 时同步刷新右侧所有 dock 面板（用已恢复的 S.fileDir，刷新不丢失）
         loadFiles(S.fileDir).catch(function () {});
-        loadTodos().catch(function () {});
         loadBackgroundTasks().catch(function () {});
         // 委员会滚动同步监听只注册一次（非轮询）；面板数据刷新由服务端 SSE 事件驱动。
         ensureCommitteeScrollSync();

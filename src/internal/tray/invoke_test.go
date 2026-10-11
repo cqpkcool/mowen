@@ -17,16 +17,15 @@ import (
 
 type clickBook struct {
 	opened  []string
-	copied  []string
+	browser []string
 	wrote   []bool
 	quitN   int
-	panelN  int
 	stateN  int
 	urls    []string // State 每次被叫到时该回哪个地址
 	stateEr error
 }
 
-func (b *clickBook) deps(panel *Panel, exe, profile string) Deps {
+func (b *clickBook) deps() Deps {
 	i := 0
 	state := func() (State, error) {
 		b.stateN++
@@ -42,7 +41,6 @@ func (b *clickBook) deps(panel *Panel, exe, profile string) Deps {
 	}
 	return Deps{
 		State: state,
-		Panel: panel, PanelExe: exe, PanelProfile: profile,
 		Actions: Actions{
 			OpenMain: func(url string) error {
 				b.opened = append(b.opened, url)
@@ -51,9 +49,8 @@ func (b *clickBook) deps(panel *Panel, exe, profile string) Deps {
 				}
 				return nil
 			},
-			ShowPanel: func() error { b.panelN++; return nil },
-			CopyAddress: func(url string) error {
-				b.copied = append(b.copied, url)
+			OpenInBrowser: func(url string) error {
+				b.browser = append(b.browser, url)
 				return nil
 			},
 			SetAutostart: func(on bool) error { b.wrote = append(b.wrote, on); return nil },
@@ -69,14 +66,13 @@ func TestInvokeRefreshOnlyForTheRowThatWritesBack(t *testing.T) {
 		why  string
 	}{
 		{IDAutostart, true, "SetAutostart 返回 nil 不等于登记真的落上了，菜单上的勾必须立刻回读现值"},
-		{IDOpenMain, false, "打开浏览器不改变任何现值"},
-		{IDPanel, false, "面板起没起不体现在菜单上"},
-		{IDAddressLine, false, "复制地址不改现值"},
+		{IDOpenMain, false, "带回界面不改变任何现值"},
+		{IDOpenBrowser, false, "在浏览器里打开同样不改变任何现值"},
 		{IDQuit, false, "这一行之后进程就没了"},
 	}
 	for _, tc := range cases {
 		book := &clickBook{}
-		d := book.deps(NewPanel((&spawnBook{}).launcher(), nil), `C:\Edge\msedge.exe`, `D:\data\profile`)
+		d := book.deps()
 		refresh, err := invoke(tc.id, d)
 		if err != nil {
 			t.Errorf("%s 这一步不该失败：%v", tc.id, err)
@@ -93,7 +89,7 @@ func TestInvokeRefreshOnlyForTheRowThatWritesBack(t *testing.T) {
 // 否则一秒的窗口期内服务起来/停掉，点下去的就是按旧现值决定的动作。
 func TestInvokeReReadsStateOnEveryClick(t *testing.T) {
 	book := &clickBook{urls: []string{"http://127.0.0.1:8421", "http://127.0.0.1:8422"}}
-	d := book.deps(nil, "", "")
+	d := book.deps()
 	if _, err := invoke(IDOpenMain, d); err != nil {
 		t.Fatalf("第一次点击失败：%v", err)
 	}
@@ -108,29 +104,30 @@ func TestInvokeReReadsStateOnEveryClick(t *testing.T) {
 	}
 }
 
-func TestInvokePanelUsesTheFreshAddress(t *testing.T) {
-	book := &spawnBook{}
-	cb := &clickBook{urls: []string{"http://127.0.0.1:8431"}}
-	d := cb.deps(NewPanel(book.launcher(), nil), `C:\Edge\msedge.exe`, `D:\data\profile`)
-	if _, err := invoke(IDPanel, d); err != nil {
-		t.Fatalf("面板这一行应能走通：%v", err)
+// TestInvokeOpenBrowserUsesTheFreshAddress 那一行拿的也是**现值**里的地址，而且走的不是
+// OpenMain 那条接线。
+//
+// 两条各有失效面：递旧地址 = 「浏览器打开的是昨天那个端口」；两行共用一条接线 = 菜单上写着
+// 两件事、点哪一下都是同一件，而这一族新加的这张窗恰恰要求两者分得开（一行带回原生窗，
+// 一行无论如何要浏览器）。
+func TestInvokeOpenBrowserUsesTheFreshAddress(t *testing.T) {
+	cb := &clickBook{urls: []string{"http://127.0.0.1:8441"}}
+	d := cb.deps()
+	if _, err := invoke(IDOpenBrowser, d); err != nil {
+		t.Fatalf("浏览器这一行应能走通：%v", err)
 	}
-	if len(book.calls) != 1 {
-		t.Fatalf("spawn 了 %d 次：%q", len(book.calls), book.calls)
+	if len(cb.browser) != 1 || cb.browser[0] != "http://127.0.0.1:8441" {
+		t.Errorf("递给浏览器的地址是 %v，应为刚读到的那一份", cb.browser)
 	}
-	if !strings.Contains(book.calls[0], "http://127.0.0.1:8431/tray.html") {
-		t.Errorf("面板加载的不是刚读到的那个地址：%s", book.calls[0])
-	}
-	// 宿主注入的 ShowPanel 必须被这份现值版顶掉：否则面板会去读别处缓存的地址。
-	if cb.panelN != 0 {
-		t.Errorf("Actions.ShowPanel 被直接调了 %d 次：invoke 该用自己的闭包把现值递进面板", cb.panelN)
+	if len(cb.opened) != 0 {
+		t.Errorf("浏览器那一行却走了 OpenMain 那条接线（%v）：菜单两行的分工在点击这一步就没了", cb.opened)
 	}
 }
 
 func TestInvokeStateFailureNamesItself(t *testing.T) {
 	sentinel := errors.New("端口还没定下来")
 	book := &clickBook{stateEr: sentinel}
-	d := book.deps(nil, "", "")
+	d := book.deps()
 	refresh, err := invoke(IDOpenMain, d)
 	if err == nil {
 		t.Fatal("读不到现值却报成功：菜单会照旧执行一个基于零值的动作")
@@ -149,41 +146,10 @@ func TestInvokeStateFailureNamesItself(t *testing.T) {
 	}
 }
 
-func TestInvokePanelRefusesWithoutBrowser(t *testing.T) {
-	cases := []struct {
-		name    string
-		panel   *Panel
-		exe     string
-		profile string
-	}{
-		{"没有面板管理器", nil, `C:\Edge\msedge.exe`, `D:\data\profile`},
-		{"找不到浏览器", NewPanel((&spawnBook{}).launcher(), nil), "  ", `D:\data\profile`},
-		{"没有配置目录", NewPanel((&spawnBook{}).launcher(), nil), `C:\Edge\msedge.exe`, ""},
-	}
-	for _, tc := range cases {
-		book := &clickBook{}
-		d := book.deps(tc.panel, tc.exe, tc.profile)
-		_, err := invoke(IDPanel, d)
-		if err == nil {
-			t.Errorf("%s：这一行还是走通了，用户会点了没反应", tc.name)
-			continue
-		}
-		if !errors.Is(err, ErrNoBrowser) {
-			t.Errorf("%s：报的不是「找不到浏览器」这个既有口径：%v", tc.name, err)
-		}
-		if got := actionTitle(err); got != "面板起不来" {
-			t.Errorf("%s：标题是 %q，该行灰掉与该行报错说的是同一件事", tc.name, got)
-		}
-		if book.panelN != 0 {
-			t.Errorf("%s：还是把宿主的 ShowPanel 调了出去", tc.name)
-		}
-	}
-}
-
 func TestInvokeUnknownRowIsNeverSilent(t *testing.T) {
 	for _, id := range []string{"nope", IDStatusLine} {
 		book := &clickBook{}
-		d := book.deps(nil, "", "")
+		d := book.deps()
 		refresh, err := invoke(id, d)
 		if err == nil {
 			t.Errorf("%q 按下去静默成功：菜单与分派对不上时没有任何痕迹", id)
@@ -202,7 +168,7 @@ func TestInvokeUnknownRowIsNeverSilent(t *testing.T) {
 // 吞掉原文的表现是「操作没有完成」后面什么都没有，用户与运维都无从下手。
 func TestActionTitleKeepsHostText(t *testing.T) {
 	book := &clickBook{urls: []string{"http://127.0.0.1:8441/boom"}}
-	d := book.deps(nil, "", "")
+	d := book.deps()
 	_, err := invoke(IDOpenMain, d)
 	if err == nil {
 		t.Fatal("浏览器起不来却报成功")
@@ -234,17 +200,20 @@ func TestReportUsesHostNotifyAndSurvivesNil(t *testing.T) {
 	}
 }
 
-// TestSnapshotOrZeroDoesNotLieAboutTheRow 取不到现值时给零值，而零值在菜单上写的是「服务未就绪」。
-// 这一格钉的不是那个函数，是它的**方向**：宁可说「未就绪」（真话的一半），
-// 不能说「没有这个功能」（菜单清空 = 假话，旧实现第一次读取失败留下的正是后者）。
+// TestSnapshotOrZeroDoesNotLieAboutTheRow 取不到现值时给零值，而零值在菜单上画的是
+// 一张灰着的菜单。这一格钉的不是那个函数，是它的**方向**：宁可灰掉可点行等服务回来，
+// 不能把菜单清空（菜单清空 = 「没有这个功能」的假话，旧实现第一次读取失败留下的正是后者）。
 func TestSnapshotOrZeroDoesNotLieAboutTheRow(t *testing.T) {
 	st := Deps{State: func() (State, error) { return State{}, errors.New("读不到") }}.snapshotOrZero()
 	if st.Serving || st.BaseURL != "" {
 		t.Errorf("零值不该有任何现值：%+v", st)
 	}
 	items := BuildMenu(st)
-	line := itemByID(items, IDAddressLine)
-	if line.Enabled || !strings.Contains(line.Label, "未就绪") {
-		t.Errorf("读不到现值时那一行变成了 %q（enabled=%v）：应当明说未就绪，而不是把行藏掉", line.Label, line.Enabled)
+	line := itemByID(items, IDOpenMain)
+	if line.Enabled {
+		t.Errorf("读不到现值时「打开主界面」还是可点的（%q）：应当灰着，而不是照旧执行一个基于零值的动作", line.Label)
+	}
+	if itemByID(items, IDQuit).Enabled != true {
+		t.Error("退出那行不许跟着灰掉：服务读不到时它是用户唯一的出口")
 	}
 }

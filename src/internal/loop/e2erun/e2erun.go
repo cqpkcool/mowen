@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mowen/mowen-go/src/internal/subproc"
 )
 
 //go:embed resources/mowen_e2e_runner.js
@@ -289,6 +291,7 @@ func runBounded(nodePath string, args, env []string, timeoutMs, graceMs int) (ti
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs+graceMs)*time.Millisecond)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, nodePath, args...)
+	subproc.NoConsole(cmd)
 	if len(env) > 0 {
 		cmd.Env = env
 	}

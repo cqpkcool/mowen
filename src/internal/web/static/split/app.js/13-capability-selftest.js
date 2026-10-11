@@ -755,113 +755,8 @@
     var el = $(sel); if (el) el.textContent = (txt == null ? '' : String(txt));
   }
 
-  function openRolePresetsModal() {
-    closeTsMenu();
-    rpEditingId = null;
-    $('#rpForm').hidden = true;
-    $('#rpSave').hidden = true;
-    $('#rpFormErr').textContent = '';
-    $('#rpSearch').value = '';
-    loadRolePresetsTable().catch(fail);
-    show('#modalRolePresets');
-  }
-
-  function loadRolePresetsTable() {
-    return api('GET', ROLE_PRESET_API).then(function (list) {
-      S.rolePresets = list || [];
-      renderRolePresetsTable($('#rpSearch').value);
-    });
-  }
-
-  function renderRolePresetsTable(filter) {
-    var box = $('#rpRows'); if (!box) return;
-    filter = (filter || '').toLowerCase();
-    var items = S.rolePresets.filter(function (p) {
-      return !filter || (p.name || '').toLowerCase().indexOf(filter) >= 0 || (p.role || '').toLowerCase().indexOf(filter) >= 0;
-    });
-    box.innerHTML = '';
-    $('#rpEmpty').style.display = items.length ? 'none' : 'block';
-    items.forEach(function (p) {
-      var tr = document.createElement('tr');
-      tr.innerHTML =
-        '<td class="cell-name">' + escHtml(p.name) + '</td>' +
-        '<td class="cell-sub">' + escHtml(p.role || '—') + '</td>' +
-        '<td>' + escHtml(p.mode || 'assistant') + '</td>' +
-        '<td>' + (p.builtIn ? '<span class="tag tag-builtin">内置</span>' : '') + '</td>' +
-        '<td class="col-act"><span class="row-act">' +
-          '<button class="btn link" data-act="edit">编辑</button>' +
-          (p.builtIn ? '' : '<button class="btn link danger" data-act="del">删除</button>') +
-        '</span></td>';
-      tr.querySelector('[data-act="edit"]').addEventListener('click', function () { editRolePreset(p); });
-      var del = tr.querySelector('[data-act="del"]');
-      if (del) del.addEventListener('click', function () { deleteRolePreset(p.id, p.name); });
-      box.appendChild(tr);
-    });
-  }
-
-  function newRolePreset() {
-    rpEditingId = null;
-    $('#rpFormTitle').textContent = '新建预设';
-    $('#rpFName').value = '';
-    $('#rpFRole').value = '';
-    $('#rpFPrompt').value = '';
-    setModePick('#rpFModeRow', 'assistant');
-    $('#rpFormErr').textContent = '';
-    $('#rpForm').hidden = false;
-    $('#rpSave').hidden = false;
-    $('#rpFName').focus();
-  }
-
-  function editRolePreset(p) {
-    rpEditingId = p.id;
-    $('#rpFormTitle').textContent = '编辑预设 · ' + (p.name || p.id);
-    $('#rpFName').value = p.name || '';
-    $('#rpFRole').value = p.role || '';
-    $('#rpFPrompt').value = p.systemPrompt || '';
-    setModePick('#rpFModeRow', p.mode || 'assistant');
-    $('#rpFormErr').textContent = '';
-    $('#rpForm').hidden = false;
-    $('#rpSave').hidden = false;
-    $('#rpFName').focus();
-  }
-
-  function setModePick(sel, mode) {
-    $$(sel + ' .mode-pick').forEach(function (b) {
-      b.classList.toggle('active', b.getAttribute('data-mode') === mode);
-    });
-  }
-
-  function saveRolePreset() {
-    var name = $('#rpFName').value.trim();
-    if (!name) { $('#rpFormErr').textContent = '名称不能为空'; return; }
-    var act = $('#rpFModeRow .mode-pick.active');
-    var mode = act ? act.getAttribute('data-mode') : 'assistant';
-    var body = {
-      name: name,
-      role: $('#rpFRole').value.trim(),
-      systemPrompt: $('#rpFPrompt').value,
-      mode: mode
-    };
-    var p = rpEditingId
-      ? api('PUT', ROLE_PRESET_API + '/' + rpEditingId, body)
-      : api('POST', ROLE_PRESET_API, body);
-    p.then(function () {
-      $('#rpForm').hidden = true;
-      $('#rpSave').hidden = true;
-      toast(rpEditingId ? '已更新预设' : '已新建预设', 'ok');
-      return loadRolePresetsTable();
-    }).catch(fail);
-  }
-
-  function deleteRolePreset(id, name) {
-    confirmDialog('删除角色预设「' + (name || id) + '」？').then(function (ok) {
-      if (!ok) return;
-      api('DELETE', ROLE_PRESET_API + '/' + id).then(function () {
-        toast('已删除', 'ok');
-        return loadRolePresetsTable();
-      }).catch(fail);
-    });
-  }
+  // 角色预设维护弹窗（两步录入 + 默认工具面板）已拆到 13b-role-preset-maint.js：
+  // 本分片装的是能力自检与工具测试，且已逼近 1,000 行体量上限。
 
   // ============================================================ 维护：模型配置值表
   var MODEL_API = '/api/ai/config/models';
@@ -870,15 +765,12 @@
     closeTsMenu();
     mtPickMode = false;
     mtEditingId = null;
-    $('#mtForm').hidden = true;
-    $('#mtSave').hidden = true;
+    mtFormOpen(false);
     $('#mtFormErr').textContent = '';
     $('#mtSearch').value = '';
     $('#mtNew').style.display = '';
     $('#modalModelTable .modal-head span').textContent = '模型配置值表';
     loadModelTable().catch(fail);
-    // 注入存储键小字（model_configs 表各列）
-    applyCfgKeyHints(document.getElementById('mtForm'), CFG_KEY_HINTS_MODEL_TABLE);
     show('#modalModelTable');
   }
 

@@ -329,14 +329,17 @@ func TestPump_StartIdempotentAndStopFlushesTail(t *testing.T) {
 	if n := len(w.snapshot()); n != 41 {
 		t.Fatalf("重复 StopPump 不该重放帧，实际落盘 %d 帧", n)
 	}
-	// 泵彻底退出后写出权交还调用方：此后 Send 内联落盘（未起泵连接的原有语义）。
+	// 停泵是终态：handler 已返回或即将返回，此后迟到的发布者（退订与 Publish 快照遍历的
+	// 竞态窗口）只允许被丢帧。交回同步内联写 = 往已归还 net/http 的 ResponseWriter 写字节，
+	// 且慢/死客户端会把引擎协程重新 wedge —— 正是泵要消灭的东西。
+	nBefore := w.writeCount()
 	s.Send("after", nil)
-	got = labels(w.snapshot())
-	if len(got) != 42 {
-		t.Fatalf("停泵后 Send 该同步内联写出，实际共 %d 帧", len(got))
+	s.Comment("after-c")
+	if got := len(w.snapshot()); got != 41 {
+		t.Fatalf("停泵后 Send/Comment 应丢帧，落盘从 41 变成 %d", got)
 	}
-	if got[41] != "after" {
-		t.Fatalf("停泵后的帧应为末帧，实际=%s", got[41])
+	if n := w.writeCount(); n != nBefore {
+		t.Fatalf("停泵后不得再触碰 ResponseWriter：Write 从 %d 增加到 %d", nBefore, n)
 	}
 }
 

@@ -62,10 +62,6 @@ const (
 	STAGNATION_ABORT = "stagnation_abort"
 	// STAGNATION_PAUSED 停滞护栏（温和终止）：达阈值时先暂停该工具并给模型一次换路机会时发出。
 	STAGNATION_PAUSED = "stagnation_paused"
-	// TEXT_LOOP_WARNING 纯文本空转：未达硬阈值但模型已连续多轮输出相同文本无工具调用，注入提前反馈时发出。
-	TEXT_LOOP_WARNING = "text_loop_warning"
-	// TEXT_LOOP_ABORT 纯文本空转：连续相同文本达硬阈值，判定空转并终止时发出。
-	TEXT_LOOP_ABORT = "text_loop_abort"
 	// ROUND_READY 逐轮调用追踪（round_traces 表）已落库后发出，前端订阅后刷新「逐轮追踪」面板。
 	// 触发时机：default_agent.recordRoundTrace 落库成功（每轮模型调用结束），供 scheduleRtRefresh 即时刷新。
 	ROUND_READY = "round_ready"

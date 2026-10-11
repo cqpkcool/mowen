@@ -49,13 +49,6 @@ func (r *Router) Delete(pattern string, route Route) *Router {
 	return r.On("DELETE", pattern, route)
 }
 
-// OnAll 同一处理器注册到多个前缀。
-func (r *Router) OnAll(method string, route Route, patterns ...string) *Router {
-	for _, p := range patterns {
-		r.On(method, p, route)
-	}
-	return r
-}
 
 // RouteInfo 一条已注册路由的可读描述，供自省/审计使用。
 type RouteInfo struct {

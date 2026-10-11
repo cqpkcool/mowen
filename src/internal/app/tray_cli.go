@@ -3,13 +3,13 @@ package app
 // 系统托盘的接线（组合根这一侧）。
 //
 // 分工照开机自启那一族：所有「此刻该显示什么、那一次点击该做什么」的判断都在 tray 包里
-// 以纯函数存在（BuildMenu / ToggleTarget / PanelCommand / trayState 的形状），本文件只做两件事 ——
-// 把宿主进程的事实喂给它们，以及把托盘的要求接回宿主进程（退出、剪贴板、浏览器、登录项）。
+// 以纯函数存在（BuildMenu / ToggleTarget / MainCommand / trayState 的形状），本文件只做两件事 ——
+// 把宿主进程的事实喂给它们，以及把托盘的要求接回宿主进程（退出、浏览器、登录项）。
 //
 // 因此这里对操作系统的全部入口都收在 trayEnv 一个结构体里，默认指向真系统：
 // 测试装一套假的 trayEnv，就能在**没有桌面会话、没有注册表、没有浏览器**的开发机上
-// 把整条接线跑完。反过来，任何一件接漏了（忘了 Quit、忘了 CopyAddress），
-// 表现都是托盘上那一行按下去没反应 —— 所以每条接线都有点名测试，见 tray_cli_test.go。
+// 把整条接线跑完。反过来，任何一件接漏了（忘了 Quit），
+// 表现都是托盘上那一行按下去没反应 —— 所以每条接线都有点名测试，见 tray_cli_test.go 与 tray_cli_faces_test.go。
 
 import (
 	"context"
@@ -143,10 +143,9 @@ func trayStateReader(auto autostartFace, status func() (serving bool, baseURL st
 	}
 }
 
-// trayEnv 是本族对操作系统的六个入口，默认全指向真系统。
+// trayEnv 是本族对操作系统的五个入口，默认全指向真系统。
 type trayEnv struct {
 	run    func(context.Context, tray.Deps) error
-	hide   func() error
 	finder func() tray.BrowserFinder
 	spawn  tray.ProcessLauncher
 	clip   func(string) error
@@ -156,7 +155,6 @@ type trayEnv struct {
 func defaultTrayEnv() trayEnv {
 	return trayEnv{
 		run:    tray.Run,
-		hide:   tray.HideConsole,
 		finder: tray.DefaultFinder,
 		spawn:  tray.SpawnLauncher,
 		clip:   tray.CopyToClipboard,
@@ -198,48 +196,83 @@ type trayOptions struct {
 	// 托盘菜单，「抢没抢到前台」对他不是新闻 —— 窗口就在眼前，看得见。第二格是给**唤醒**
 	// 那条路用的（第二个实例在另一个进程里，只能靠回执说话，见 wake_cli.go）。
 	Reveal func() desktop.RevealResult
+	// OnScreen 问「此刻那张原生窗在屏幕上看得见吗」，HideWindow 把它从屏幕上收掉。
+	// 两个都归**窗口那一族**回答，托盘只是被告知 —— 与上面 Reveal 同一条理由，所以也挂在这一处。
+	// 不给（nil）就是「这一族在本机构不上」：图标上那一次左键于是恒等于「打开主界面」。
+	OnScreen   func() bool
+	HideWindow func() bool
 }
 
 // trayHandle 是「图标已经交出去了」之后宿主手里的那张收据。
 type trayHandle struct {
 	cancel context.CancelFunc
 	done   chan struct{}
-	panel  *tray.Panel
+	// main 是「打开主界面」那一张 app 模式窗。收尾时收掉它 —— 漏掉的话，
+	// 屏幕上会留一扇指向已死端口的窗。
+	main *tray.Panel
 }
 
 // startTray 装好托盘并起它的循环，**不阻塞**：循环跑在托盘包自己那条（被锁进单个 OS 线程的）协程上。
 //
-// 浏览器只在这里找一次。找不到不报错、也不让启动失败 —— 面板只是托盘的一行菜单，
-// 而 PanelExe 留空的效果正是「那一行按下去，日志说明为什么按不动」，
-// 比静默把那一行藏掉诚实（用户会去问「我昨天的自启开关去哪了」）。
+// 浏览器只在这里找一次。找不到不报错、也不让启动失败 —— 「打开主界面」窗只是托盘的一行菜单，
+// 而 mainExe 留空的效果正是「那一行走系统默认打开方式」，比静默把那一行藏掉诚实
+// （用户会去问「我昨天的自启开关去哪了」）。
 func startTray(env trayEnv, o trayOptions) *trayHandle {
 	log := common.LogOf("Tray")
 	ctx, cancel := context.WithCancel(context.Background())
 
-	panel := tray.NewPanel(env.spawn, env.fg)
-	panelExe, err := env.finder().Find()
+	// 主界面那张窗是一个管理器：一个管理器只记一张窗，连点只会把它带到前台。
+	mainWin := tray.NewMainWindow(env.spawn, env.fg)
+	mainExe, err := env.finder().Find()
 	if err != nil {
-		// Find 那句话已经带上「主界面仍可用默认浏览器打开」，别再复述一遍。
-		log.Warnf("[tray] 状态面板暂时起不来：%v", err)
+		// Find 那句话已经带上「仍可用系统默认浏览器打开」，别再复述一遍。
+		log.Warnf("[tray] 找不到可用的浏览器，「打开主界面」窗暂时起不来：%v", err)
 	}
+	// 只找一次是刻意的：第二次 Find 会在点击那一刻多花一次磁盘探测，而它的回答不会更准。
+	rootDir := o.Config.RootDir()
 
 	// reveal 是「这一行按下去要不要把原生窗口带回来」的判定，宿主不给就没有窗口这一说：
 	// 与 Auto/Status/Quit 一样是必须接线的一项，缺了它按下去会当场 panic 在那一行的点击协程里 ——
 	// 那比静默退回浏览器好，因为静默退回正是这条路径一开始要修的缺陷。
 	reveal := o.Reveal
+	// 左键那一下的两个入口照 reveal 的写法提成局部量：Actions 里那两个闭包活到进程结束，
+	// 而 o 是一份会被人当参数传进来的值 —— 抓住字段而不是抓住整份 options，
+	// 读接线的人就不必去猜「那个闭包里的 o 还是不是这一份」。
+	onScreen := o.OnScreen
+	hideWindow := o.HideWindow
 
 	deps := tray.Deps{
 		State: trayStateReader(o.Auto, o.Status),
 		Actions: tray.Actions{
 			OpenMain: func(url string) error {
-				// 先问窗口：`--window --tray` 一起开时，X 掉的那一下只是把它藏起来，
-				// 而菜单跟着窗口一起不见了 —— 这一行是用户手里剩下的唯一把手。它若径直去叫
-				// 浏览器，屏幕上就多出一张脸，而本该带回来的那张仍在原地藏着（再也回不来）。
-				// 没有窗口时 Shown 恒假：没带 --window、没带壳的构建、窗口已经被关掉，
-				// 三种情况都照旧走浏览器，与加这一句之前一字不差。
+				// 三档，按「用户屏幕上该出现哪张脸」排：
+				//
+				// ① 先问原生窗。今天问得到的只有一种：`--window --tray` 一起开、而用户按了标题栏
+				// 那枚 X —— HideOnClose 把它藏起来而不是销毁，菜单跟着窗口一起不见了，这一行是
+				// 用户手里剩下的唯一把手，它若径直去叫浏览器，屏幕上多出一张脸，而本该带回的
+				// 那张再也回不来。
 				if reveal().Shown {
 					return nil
 				}
+				// ② 没有原生窗 → 起一张**自己的** app 模式窗（无标签页、无地址栏，尺寸与原生壳同源）。
+				// 这一档是 2026-10-07 按用户裁定加的：此前这一行与「在浏览器中打开」交回的是同一条
+				// `rundll32 … FileProtocolHandler`，于是两行菜单在屏幕上长得一模一样 —— 用户报的
+				// 「打开主界面与用浏览器打开 一样呢？」正是这件事。分工现在是：这一行 = 应用的一张窗，
+				// 那一行 = 默认浏览器里的一个标签页（要地址栏、要 F12 的时候用那条）。
+				//
+				// 走 mainWin 而不是直接 spawn：这张窗也要能被第二次点击复用。裸 spawn 一条
+				// `--app=…` 的话，第三次点就是三个浏览器进程。
+			if mainExe != "" {
+				mainURL, e := tray.MainWindowURL(url)
+				if e != nil {
+					return e
+				}
+				return mainWin.Show(tray.PanelSpec{Exe: mainExe, URL: mainURL, ProfileDir: tray.MainProfileDir(rootDir)})
+			}
+				// ③ 本机没有可记账的浏览器（没装 Edge/Chrome）：照旧交给系统默认打开方式。
+				//
+				// 这一档不能省 —— 少了它，「没装 Edge 的机器」上这一行就只剩一句报错，而菜单上
+				// 明明写着它。系统默认打开方式不依赖那次查找，所以它比②低一档却始终可用。
 				exe, args, err := tray.DefaultBrowserCommand(runtime.GOOS, url)
 				if err != nil {
 					return err
@@ -247,7 +280,32 @@ func startTray(env trayEnv, o trayOptions) *trayHandle {
 				_, err = env.spawn(exe, args)
 				return err
 			},
-			CopyAddress: env.clip,
+			OpenInBrowser: func(url string) error {
+				// 这一行**不问窗口**，永远交给默认浏览器 —— 它存在的理由就是「我此刻要的是
+				// 浏览器那张脸」（要地址栏、要 F12、要把某一页单独开成标签）。
+				//
+				// 走 openInDefaultBrowser 那一份，与窗口开不出来时的降级是同一条口；上面
+				// OpenMain 的退路却直接拿 tray.DefaultBrowserCommand + env.spawn 自己拼，那不是
+				// 重复：那一条要被夹具的 spawn book 记到账上（本包 TestTrayActionsWired 靠那笔账
+				// 说「这一行真的起了一条浏览器命令行」），而 openInDefaultBrowser 里用的是
+				// 真的 SpawnLauncher。两种接法各有各的用处，别在以后把它们并成一处。
+				return openInDefaultBrowser(url)
+			},
+			// 图标上那一次左键的两个入口。两个都**不进 Validate**（无壳构建压根没有窗口这一族），
+			// 缺任何一边，tray 那一侧就把左键当成「与菜单那一行同一条路」处理 —— 那正是
+			// --window=false 时该有的行为，而不是「按了没反应」。
+			WindowVisible: onScreen,
+			HideWindow: func() error {
+				if hideWindow == nil {
+					return errors.New("没有接线隐藏主窗口，左键那一下没做成")
+				}
+				if !hideWindow() {
+					// 看得见（上面刚问过）与收得掉之间隔着一次窗口销毁：那一刻标题栏的 X
+					// 可能正把这张窗收掉。说清「没做成」，不假装成功。
+					return errors.New("这一刻没有可收起的主窗口（它可能刚好被收掉了）")
+				}
+				return nil
+			},
 			SetAutostart: func(on bool) error {
 				if err := o.Auto.Toggle(on); err != nil {
 					return err
@@ -258,17 +316,7 @@ func startTray(env trayEnv, o trayOptions) *trayHandle {
 			},
 			Quit: o.Quit,
 		},
-		Panel:        panel,
-		PanelExe:     panelExe,
-		PanelProfile: tray.PanelProfileDir(o.Config.RootDir()),
 		Notify:       func(title, text string) { log.Warnf("[tray] %s：%s", title, text) },
-		// 图标真的挂上了才藏控制台。顺序在这条回调里而不在本函数里，是因为
-		// 「挂上了」这个事实只有托盘自己知道（壳登记成功才给就绪回执，等不到就不调这里）。
-		OnReady: func() {
-			if err := env.hide(); err != nil {
-				log.Warnf("[tray] 控制台没能藏起来：%v（服务照常跑，只是窗口还留着）", err)
-			}
-		},
 	}
 	// 不在这里再调一次 deps.Validate()：tray.Run 进去就调，而它报出来的那条正是
 	// 「接线漏了」。在这里挡一道只会多出一条没人走到的分支，测试那边直接断言 Validate 通过。
@@ -290,10 +338,10 @@ func startTray(env trayEnv, o trayOptions) *trayHandle {
 			}
 		}
 	}()
-	return &trayHandle{cancel: cancel, done: done, panel: panel}
+	return &trayHandle{cancel: cancel, done: done, main: mainWin}
 }
 
-// Shutdown 收掉托盘与面板窗口，在 Server.Stop 之前调用。
+// Shutdown 收掉托盘与主界面窗，在 Server.Stop 之前调用。
 //
 // 两处的顺序都是刻意的：
 //   - 先摘图标再关服务 —— 反过来会留下一个「图标还在、点开了却是连不上」的窗口，
@@ -310,8 +358,8 @@ func (h *trayHandle) Shutdown(wait time.Duration) {
 	case <-time.After(wait):
 		common.LogOf("Tray").Warnf("[tray] 消息循环 %v 内没有收尾，先继续关闭服务", wait)
 	}
-	if err := h.panel.Close(); err != nil {
-		// 面板进程杀不掉只意味着屏幕上多留一个连不上服务的窗口，不值得因此中断收尾。
-		common.LogOf("Tray").Warnf("[tray] 关闭面板窗口失败：%v", err)
+	if err := h.main.Close(); err != nil {
+		// 窗口进程杀不掉只意味着屏幕上多留一个连不上服务的窗口，不值得因此中断收尾。
+		common.LogOf("Tray").Warnf("[tray] 关闭窗口进程失败：%v", err)
 	}
 }

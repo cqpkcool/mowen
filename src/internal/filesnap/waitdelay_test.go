@@ -14,9 +14,9 @@ package filesnap
 //
 // 子进程就是本测试二进制自己：不依赖 git、不依赖 Chrome，跨平台。
 //
-// 这两格只覆盖 exec 那条「exec 自己拷管道」的路径。cat-file --batch 那条走 StdoutPipe 的
-// **读侧**没有等价用例，也**没有**上限 —— 那是登记在册的 #93（本机两条出路都不成立，
-// 理由写在 restore.go 的 finishBatch 顶上），别把这里的绿读成「这一族都兜住了」。
+// 这两格只覆盖 exec 那条「exec 自己拷管道」的路径。cat-file --batch 走的是 StdoutPipe，
+// 那条**读侧**的静默上限另有一族（batchread.go + batchread_test.go + batchread_fence_test.go，
+// 登记号 #93）：WaitDelay 够不到「读到 EOF 之前」那一段，所以两处是两个靶子，别互相顶账。
 
 import (
 	"fmt"

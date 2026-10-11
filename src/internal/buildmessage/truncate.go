@@ -39,6 +39,9 @@ var truncateModeByTool = map[string]TruncateMode{
 	"list_dir":         TruncateHead,
 	"grep":             TruncateHead,
 	"doc_extract_text": TruncateHead,
+	// doc_read 产出整篇 Markdown：头部是「这是哪份文档、什么格式」与锚点形状，
+	// 尾部只是最后一页——按中段截会把锚点切没，模型接着就按不存在的锚点发改写。
+	"doc_read": TruncateHead,
 	"pdf_extract_text": TruncateHead,
 	"run_terminal_cmd": TruncateMiddle,
 }

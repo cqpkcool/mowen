@@ -45,7 +45,6 @@ var RouteTable = []RouteDef{
 	{"POST", "/api/ai/workers/:id/task", "worker"},
 	{"GET", "/api/ai/workers/:id/worker-status", "worker"},
 	{"GET", "/api/ai/workers/:id/tasks", "worker"},
-	{"POST", "/api/ai/workers/:id/cancel", "worker"},
 	{"POST", "/api/ai/workers/:id/stop-task", "worker"},
 
 	{"GET", "/api/ai/workers/:id/sessions", "worker"},
@@ -57,6 +56,7 @@ var RouteTable = []RouteDef{
 	{"POST", "/api/ai/workers/:id/files", "worker"},
 	{"GET", "/api/ai/workers/:id/files/read", "worker"},
 	{"GET", "/api/ai/workers/:id/files/raw", "worker"},
+	{"GET", "/api/ai/workers/:id/files/pdf", "worker"},
 	{"POST", "/api/ai/workers/:id/files/write", "worker"},
 	{"POST", "/api/ai/workers/:id/files/delete", "worker"},
 	{"POST", "/api/ai/workers/:id/files/open", "worker"},
@@ -76,23 +76,35 @@ var RouteTable = []RouteDef{
 	{"POST", "/api/ai/workers/:id/background-tasks/:taskId/kill", "worker"},
 	{"GET", "/api/ai/workers/:id/background-tasks/:taskId/output", "worker"},
 
+	// 微信监听生命周期（worker 编辑窗「启动/停止微信监听」按钮）：start 以该 worker 的
+	// merged 微信配置拉起监听（targetWorkerId 留空 = 该 worker 自身即回复目标）；
+	// stop 幂等；status 返回 running/runningOn/mine。全进程单监听，新 start 替换旧的。
+	{"POST", "/api/ai/workers/:id/wechat/start", "worker"},
+	{"POST", "/api/ai/workers/:id/wechat/stop", "worker"},
+	{"GET", "/api/ai/workers/:id/wechat/status", "worker"},
+
 	// 状态流必须注册在 GET /:id 之前，否则 /api/ai/workers/status-stream 会被 :id 捕获为 workerId 而 404。
 	{"GET", "/api/ai/workers/status-stream", "worker"},
 
 	{"GET", "/api/ai/workers/:id/messages", "worker"},
-	{"GET", "/api/ai/workers/:id/pending-tasks", "worker"},
 	{"DELETE", "/api/ai/workers/:id/pending-tasks/:taskId", "worker"},
 	{"GET", "/api/ai/workers/:id/running-tasks", "worker"},
 	{"GET", "/api/ai/workers/:id/session-tasks", "worker"},
 	{"DELETE", "/api/ai/workers/:id/session-tasks/:taskId", "worker"},
 	{"GET", "/api/ai/workers/:id/session-tasks/:taskId/artifacts", "worker"},
-	{"GET", "/api/ai/workers/:workerId/tasks/:taskId/run-stats", "agentloop"},
 	{"GET", "/api/ai/workers/:id/chat-history", "worker"},
 	{"POST", "/api/ai/workers/:id/clear-context", "worker"},
 	{"GET", "/api/ai/workers/:id/round-traces", "worker"},
-	{"GET", "/api/ai/workers/:id/todo-list", "worker"},
 	{"GET", "/api/ai/workers/:id/context-usage", "worker"},
-	{"POST", "/api/ai/workers/:id/compress-context", "worker"},
+	{"POST", "/api/ai/workers/:id/compact-now", "worker"},
+	{"GET", "/api/ai/workers/:id/context-compactions", "worker"},
+	{"GET", "/api/ai/workers/:id/context-folded", "worker"},
+	{"POST", "/api/ai/workers/:id/context-restore", "worker"},
+	{"GET", "/api/ai/workers/:id/context-messages", "worker"},
+	{"POST", "/api/ai/workers/:id/context-message-update", "worker"},
+	{"POST", "/api/ai/workers/:id/context-message-add", "worker"},
+	{"POST", "/api/ai/workers/:id/context-message-remove", "worker"},
+	{"POST", "/api/ai/workers/:id/context-message-delete", "worker"},
 
 	// ───────────────────────── agentloop：worker 一对一 agent loop 画布（singular，按 :workerId 寻址）
 	{"GET", "/api/ai/workers/:workerId/agentloop", "agentloop"},
@@ -134,14 +146,39 @@ var RouteTable = []RouteDef{
 	{"DELETE", "/api/ai/workers/:workerId/cycles/:cid", "review"},
 	{"DELETE", "/api/ai/workers/:workerId/reviewer-runs", "review"},
 
+	// ───────────────────────── knowledge：知识库（状态读数 + 目录入库 + 面板上传 + 管理面板只读与逐篇/逐块写，全部按 :workerId 寻址）
+	// 同一前缀、按动词分末段：GET 读账/读篇/读块，POST 灌目录/传文件/预览/检索/新增块，PUT 编辑块，DELETE 逐篇删/逐块删。
+	// 预览与检索是只读的：面板要能「先把参数调对再按写入」，否则每次试参数都要等一轮嵌入。
+	// 块级写三条复用 chunks 这一末段（POST 追加 / PUT 编辑 / DELETE 删），与 docs 挂 GET+DELETE 同一形状，不新增末段。
+	{"GET", "/api/ai/workers/:workerId/knowledge/bases", "knowledge"},
+	{"POST", "/api/ai/workers/:workerId/knowledge/bases", "knowledge"},
+	{"POST", "/api/ai/workers/:workerId/knowledge/uploads", "knowledge"},
+	{"POST", "/api/ai/workers/:workerId/knowledge/preview", "knowledge"},
+	{"POST", "/api/ai/workers/:workerId/knowledge/search", "knowledge"},
+	{"GET", "/api/ai/workers/:workerId/knowledge/docs", "knowledge"},
+	{"DELETE", "/api/ai/workers/:workerId/knowledge/docs", "knowledge"},
+	{"GET", "/api/ai/workers/:workerId/knowledge/media", "knowledge"},
+	{"GET", "/api/ai/workers/:workerId/knowledge/chunks", "knowledge"},
+	{"POST", "/api/ai/workers/:workerId/knowledge/chunks", "knowledge"},
+	{"PUT", "/api/ai/workers/:workerId/knowledge/chunks", "knowledge"},
+	{"DELETE", "/api/ai/workers/:workerId/knowledge/chunks", "knowledge"},
+
+	// ───────────────────────── qdrant：本机向量库进程（读状态 / 拉起 / 收掉 / 删未使用集合 / 读集合点样例，全局单例，不按 worker 寻址）
+	// 五条都要：菜单里那一项一点开就得有读数，起与停只有这个已经跑着的进程能替用户做；
+	// 删集合只接受名字、且后端闸住「知识库在用」的那一个（Local.DeleteCollection）；
+	// 点样例是纯读的 GET（库信息格「点集合名看内容」那一面板的读口）。
+	{"GET", "/api/ai/qdrant/status", "qdrant"},
+	{"POST", "/api/ai/qdrant/start", "qdrant"},
+	{"POST", "/api/ai/qdrant/stop", "qdrant"},
+	{"POST", "/api/ai/qdrant/collection-delete", "qdrant"},
+	{"GET", "/api/ai/qdrant/collection-points", "qdrant"},
+
 	// ───────────────────────── config：AI 配置（provider / 模型 / 连通性探测）
 	{"GET", "/api/ai/config/model", "config"},
 	{"PUT", "/api/ai/config/model", "config"},
-	{"POST", "/api/ai/config/model", "config"},
-	{"GET", "/api/ai/config/providers", "config"},
 	{"GET", "/api/ai/config/kinds", "config"},
-	{"GET", "/api/ai/config/probe", "config"},
 	{"POST", "/api/ai/config/probe", "config"},
+	{"POST", "/api/ai/config/devenv-detect", "config"},
 	{"GET", "/api/ai/config/models", "config"},
 	{"POST", "/api/ai/config/models", "config"},
 	{"PUT", "/api/ai/config/models/:id", "config"},
@@ -150,7 +187,6 @@ var RouteTable = []RouteDef{
 	// ───────────────────────── basic_info：系统基础信息（运行参数维护）
 	{"GET", "/api/ai/config", "basic_info"},
 	{"PUT", "/api/ai/config", "basic_info"},
-	{"POST", "/api/ai/config", "basic_info"},
 
 	// ───────────────────────── fs：文件系统浏览
 	{"GET", "/api/fs/drives", "fs"},
@@ -171,9 +207,8 @@ var RouteTable = []RouteDef{
 	// ───────────────────────── role_preset：角色预设
 	{"GET", "/api/ai/role-presets", "role_preset"},
 	{"POST", "/api/ai/role-presets", "role_preset"},
+	{"POST", "/api/ai/role-presets/auto-generate", "role_preset"},
 	{"PUT", "/api/ai/role-presets/:id", "role_preset"},
-	{"POST", "/api/ai/role-presets/:id/update", "role_preset"},
-	{"POST", "/api/ai/role-presets/:id/delete", "role_preset"},
 	{"DELETE", "/api/ai/role-presets/:id", "role_preset"},
 
 	// ───────────────────────── mcp：扩展（条件注册，tool 注册表非空时）
@@ -181,7 +216,6 @@ var RouteTable = []RouteDef{
 	{"GET", "/api/mcp/tools", "mcp"},
 	{"GET", "/api/mcp/config", "mcp"},
 	{"PUT", "/api/mcp/config", "mcp"},
-	{"POST", "/api/mcp/config", "mcp"},
 	{"POST", "/api/mcp/reload", "mcp"},
 
 	// ───────────────────────── skill：扩展（条件注册，tool 注册表非空时）
@@ -194,12 +228,14 @@ var RouteTable = []RouteDef{
 
 	// ───────────────────────── debug：扩展（条件注册，debug 探针非空时）
 	{"GET", "/api/debug/probes", "debug"},
-	{"GET", "/api/debug/status", "debug"},
 	{"POST", "/api/debug/reload", "debug"},
 	{"GET", "/api/debug/:name", "debug"},
-	{"POST", "/api/debug/:name", "debug"},
 
-	// ───────────────────────── system：健康检查 + 全局工具清单（factory 内联注册）
+	// ───────────────────────── system：健康检查 + 全局工具清单/执行（factory 内联注册）
 	{"GET", "/api/health", "system"},
 	{"GET", "/api/tools", "system"},
+	// execute 由 factory 条件注册（需工具注册表非空），但前端能力自测面板一直在调它。
+	// 它此前只在 factory 里、不在这张表里，TestRouteTableSync 的装配段同样没它 —— 于是"表↔代码一致"
+	// 这条审计对它是空转的（docs/project-function-map.md §10.3）。
+	{"POST", "/api/tools/execute", "system"},
 }

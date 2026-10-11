@@ -28,14 +28,17 @@ import "sort"
 // 调用结果逐位相同（无 map 迭代参与定序）。
 //
 // 注意：loopLayoutNodeW / loopLayoutNodeH 必须与前端画布渲染尺寸保持一致
-// （agentloop.js 的 RF_CV_W / RF_CV_H，当前为 224×88）。端口中心位于节点
-// 垂直中点（RF_CV_PORT_Y = 88/2 = 44），连线据此从节点边缘起算。若前端改了
-// 节点尺寸，这里必须同步，否则自动布局的层间距会与真实节点尺寸错开、出现漂移。
+// （agentloop.js 的 RF_CV_W / RF_CV_H，当前为 96×80＝图标方块本身）。端口中心位于方块
+// 垂直中点（RF_CV_PORT_Y = 80/2 = 40），连线据此从方块左右边缘起算。节点名与摘要画在方块
+// **下方**（不在卡片高度内），所以纵向行距 VGap 要比方块高度宽出一截文字的空间，否则
+// 上一行的摘要会盖到下一行的方块上。若前端改了节点尺寸，这里必须同步，否则自动布局的
+// 层间距会与真实节点尺寸错开、出现漂移。
 const (
-	loopLayoutNodeW   = 224
-	loopLayoutNodeH   = 88
+	loopLayoutNodeW   = 96
+	loopLayoutNodeH   = 80
 	loopLayoutHGap    = 80
-	loopLayoutVGap    = 60
+	// 行距 = 方块高 80 + 方块下方那两三行文字（名称 + 摘要两行 + 配置读数）的空间。
+	loopLayoutVGap    = 88
 	loopLayoutMarginX = 80
 	loopLayoutMarginY = 60
 	// 同分量内相邻两行的行距（节点高 + 行间距）。

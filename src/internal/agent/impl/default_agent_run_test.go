@@ -16,6 +16,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/buildmessage"
 	clientmodel "github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/client/spi"
+	"github.com/mowen/mowen-go/src/internal/compaction"
 	"github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
@@ -28,13 +29,13 @@ type loopRegistry struct {
 	invoked int
 }
 
-func (r *loopRegistry) Register(tsvc.Tool)   {}
+func (r *loopRegistry) Register(tsvc.Tool) {}
 func (r *loopRegistry) Get(name string) tsvc.Tool {
 	return simpleTool{tsvc.NewBaseTool(name, "", false, "core", nil)}
 }
-func (r *loopRegistry) List() []tsvc.Tool                  { return nil }
+func (r *loopRegistry) List() []tsvc.Tool                    { return nil }
 func (r *loopRegistry) ReplaceGroup(string, []tsvc.Tool) int { return 0 }
-func (r *loopRegistry) Specs(bool) jsonx.Array             { return jsonx.NewArray() }
+func (r *loopRegistry) Specs(bool) jsonx.Array               { return jsonx.NewArray() }
 func (r *loopRegistry) SpecsWithPolicy(tsvc.ToolPolicy) jsonx.Array {
 	return jsonx.NewArray()
 }
@@ -49,10 +50,11 @@ func newTestLoopSession(t *testing.T, cfg config.ConfigService, workerCfg string
 	t.Helper()
 	reg := &loopRegistry{}
 	a := &DefaultAgent{
-		config:  cfg,
-		memory:  noopMemory{},
-		tools:   reg,
-		builder: buildmessage.Default(),
+		config:     cfg,
+		memory:     noopMemory{},
+		tools:      reg,
+		builder:    buildmessage.Default(),
+		compactSvc: compaction.New(),
 	}
 	req := &agentsvc.AgentRequest{
 		UserText: "go",
@@ -134,8 +136,8 @@ type failingMockClient struct {
 	failUntil int
 }
 
-func (c *failingMockClient) Kind() string   { return "mock" }
-func (c *failingMockClient) Model() string  { return "mock" }
+func (c *failingMockClient) Kind() string                      { return "mock" }
+func (c *failingMockClient) Model() string                     { return "mock" }
 func (c *failingMockClient) ListModels() (jsonx.Object, error) { return jsonx.NewObject(), nil }
 func (c *failingMockClient) Chat(req *clientmodel.ChatRequest) (*clientmodel.ChatResponse, error) {
 	return nil, errors.New("non-stream not used")

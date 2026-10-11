@@ -6,7 +6,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/client/model"
 )
 
-// normalize 纯函数归一化（无 I/O、无截断），对应 grok-build build_messages_request 的「延迟聚合」思路：
+// Normalize 纯函数归一化（无 I/O、无截断），对应 grok-build build_messages_request 的「延迟聚合」思路：
 //  1. 过滤空角色与 notice（notice 永不进上下文）。
 //  2. 追加本轮 userText（仅 BuildContext 会带非空 userText）。
 //  3. 修复孤儿工具对：丢弃无主 tool 结果；为缺失结果的 tool_call 补 stub（避免 OpenAI 400）。
@@ -14,7 +14,7 @@ import (
 //  5. 多模态降级：模型不支持视觉时剥离图片并附占位说明。
 //
 // 返回 (归一化后消息, 修复的孤儿工具对数)。
-func normalize(in []model.ChatMessage, userText string, supportsImages bool) ([]model.ChatMessage, int) {
+func Normalize(in []model.ChatMessage, userText string, supportsImages bool) ([]model.ChatMessage, int) {
 	// 1) 过滤
 	src := make([]model.ChatMessage, 0, len(in))
 	for _, m := range in {
@@ -138,9 +138,9 @@ func multimodalDowngrade(in []model.ChatMessage) []model.ChatMessage {
 	return out
 }
 
-// ensureSystemPrefix 保证消息列表以系统提示开头且唯一（去重/替换已有 system）。
+// EnsureSystemPrefix 保证消息列表以系统提示开头且唯一（去重/替换已有 system）。
 // 对应 hermes「系统提示恒定前置以保 prompt-cache 前缀」，以及 grok-build 把 system 抽成独立字段的思想。
-func ensureSystemPrefix(conv []model.ChatMessage, sys model.ChatMessage) []model.ChatMessage {
+func EnsureSystemPrefix(conv []model.ChatMessage, sys model.ChatMessage) []model.ChatMessage {
 	if sys.Role == "" {
 		return conv
 	}

@@ -2,8 +2,9 @@
   //
   // 四样东西，都在输入框上下，不随聊天区滚动而消失：
   //   ① 运行中进度条（#runPill）：转圈 + 「步骤 i / n」 + 「N 个文件已修改 +A −M」，只在忙时挂；
-  //     两段各自可点、各自悬停出摘要，共用下方那一个明细弹层（#runPillPop，按 kind 决定灌哪一段，
-  //     行构造与轮末收据共用一份）。
+  //     两段各自是明细弹层（#runPillPop）的入口，按 kind 决定灌哪一段，行构造与轮末收据共用一份。
+  //     展开方式与 #ctxGaugePop 同一套（2026-10-08 用户裁定）：悬停即出，显示与否归 CSS :hover，
+  //     JS 只管内容 —— 本体每 4s 整段重绘也动不了悬停态，所以开合不记在任何模块变量上。
   //   ② 工作区芯片、③ git 分支芯片（#wsChips）：这一轮在哪个目录、哪个分支上干活，常驻。
   //   ④ 上下文用量进度条（#ctxGauge）：芯片行右端那一格，常驻，悬停出整份用量读数（见本节末段）。
   //
@@ -15,7 +16,9 @@
   //
   // 三条口径全部与后端/收据同源，且一律「问不出来就不显示」——唯一的例外是「问出来了、答案是确实没有」，
   // 那种情况要替用户说清楚（见最后一条的 repo）：
-  //   · 步骤数取模型自报的 todo 清单（liveStepsTodos，todo_write 帧驱动）→ stepStats；
+  //   · 步骤数取模型自报的 todo 清单 → stepStats。清单有两个来源、一个出口（pillStepTodos）：
+  //     实时帧写进 liveStepsTodos，历史重建从消息里的 tool_calls 现推成 historyStepsTodos。
+  //     少了后者，刷新页面看一个在飞的长任务时这一段会整段消失（后端重放只留最近 800 条事件）；
   //   · 文件改动数取 /workspace-diff：后端拿本轮开工快照与此刻现拍的 diff，
   //     与收尾写进 messages.files_json 的是同一对端点 ⇒ 运行中的数字和事后收据不会分叉；
   //     本机无 git / 会话不在飞 ⇒ 后端给空数组，这一段整块缺席（不是显示 0）；
@@ -29,7 +32,6 @@
   var runPillTimer = null;
   var runPillInflight = false;
   var runPillFiles = null;   // 最近一次问到的在飞改动清单；null = 还没问到 / 问不到
-  var runPillPopOpen = false;  // 明细弹层的展开态：进度条每 4s 整段重绘，展开态存在这里才不会被重绘收掉
   var runPillPopKind = 'files';  // 弹层当前装的是哪一段的明细（'files' | 'steps'）：两个入口共用一个弹层
   var runPillPopSig = '';      // 上一次灌进弹层的读数（带 kind 前缀），用来判断「这一轮询到底要不要重建行」
   var wsChipsGen = 0;        // 请求世代号：切员工后旧回包不许画到新员工身上
@@ -69,7 +71,6 @@
       host.innerHTML = '';
       if (wrap) wrap.hidden = true;
       runPillFiles = null;
-      runPillPopOpen = false;
       runPillPopKind = 'files';   // 弹层段落的唯一归零点：轮次结束必经这里，进入忙态时就不用再写一遍
       syncRunPillPop();   // 弹层不是 #runPill 的子节点，收条时得单独把它清掉
       return;
@@ -87,15 +88,16 @@
   function paintRunPill(host) {
     host.innerHTML = '';
     host.appendChild(el('span', 'rp-spin'));
-    var st = stepStats(liveStepsTodos, false);
+    var st = stepStats(pillStepTodos(), false);
     var stepsTrig = null;
     if (st.total) {
       // 步骤段和文件段一样是明细弹层的入口：长任务里「到哪一步了」问得比「改了几个文件」更勤，
-      // 而光一个「1 / 4」答不了这一问。悬停先给整张清单，点开是同一份清单逐行。
+      // 而光一个「1 / 4」答不了这一问。清单只在弹层里说一遍 —— 用户 2026-09-30 裁定：
+      // 悬停那枚白色气泡是系统画的，与下面这张深色弹层是同一份清单说两遍，去掉。
+      // 入口交互是悬停（2026-10-08 裁定，与 ctxGauge 同一套）：移上去即弹出该段明细，不占一次点击。
       stepsTrig = el('span', 'rp-steps-btn');
       stepsTrig.appendChild(el('span', 'rp-steps', '步骤 ' + st.done + ' / ' + st.total));
-      stepsTrig.title = '本轮步骤清单：\n' + stepsTip(liveStepsTodos, false) + '\n\n点击展开/收起明细';
-      stepsTrig.addEventListener('click', function () { toggleRunPillPop('steps'); });
+      stepsTrig.addEventListener('mouseenter', function () { setRunPillPopKind('steps'); });
       host.appendChild(stepsTrig);
     }
     var t = fileTotals(runPillFiles);
@@ -107,31 +109,24 @@
       filesTrig.appendChild(el('span', 'rp-files', t.count + ' 个文件已修改'));
       filesTrig.appendChild(el('span', 'tc-plus', '+' + t.adds));
       filesTrig.appendChild(el('span', 'tc-minus', '-' + t.dels));
-      filesTrig.title = '点击查看本轮到现在改了哪些文件（与轮末那枚收据同一份数据）';
-      filesTrig.addEventListener('click', function () { toggleRunPillPop('files'); });
+      filesTrig.addEventListener('mouseenter', function () { setRunPillPopKind('files'); });
       host.appendChild(filesTrig);
     }
     if (!st.total && !t.count) host.appendChild(el('span', 'rp-idle', '运行中…'));
-    // 一个弹层两个入口：不点亮正展开的那一段，用户看不出下面那一叠是步骤还是文件。
-    var active = runPillPopOpen ? (runPillPopKind === 'steps' ? stepsTrig : filesTrig) : null;
-    if (active) active.classList.add('rp-seg-open');
-    host.title = '本轮进度：步骤取模型自报清单，文件改动取工作区影子快照';
     syncRunPillPop();
   }
 
-  /** toggleRunPillPop 点进度条上的一段 → 展开/收起该段明细；点另一段则把弹层切过去并保持展开。 */
-  function toggleRunPillPop(kind) {
-    if (runPillPopKind === kind) runPillPopOpen = !runPillPopOpen;
-    else {
-      runPillPopKind = kind;
-      runPillPopOpen = true;
-    }
-    // 重绘整条而不是只同步弹层：「哪一段正展开着」要画回本体上（本体每 4s 本来也整段重建）。
-    var host = $('#runPill');
-    if (host && !host.hidden) paintRunPill(host);
+  /** setRunPillPopKind 悬停在某一段上 → 把共用弹层切到该段明细。
+   *  开合本身归 CSS :hover（.run-pill-wrap:hover .rp-pop），这里只管换内容；
+   *  悬停在本体上但没碰到任何一段时保持上一次的 kind，弹层不闪变。 */
+  function setRunPillPopKind(kind) {
+    if (runPillPopKind === kind) return;
+    runPillPopKind = kind;
+    syncRunPillPop();
   }
 
-  /** syncRunPillPop 把当前那一段的明细灌进弹层，并按展开态决定显示。
+  /** syncRunPillPop 把当前那一段的明细灌进弹层。显示与否归 CSS :hover（.run-pill-wrap:hover
+   *  .rp-pop），这里只管内容 —— 与 #ctxGaugePop 同一套机制，所以没有 .open 类可挂。
    *
    *  行构造一律复用收据那一份（文件走 filePopRows，步骤走 stepPopRows）：同一套 title、
    *  同一套「能不能点开逐行改动」/「三态怎么画」的判据。两处各写一遍的话，早晚变成
@@ -145,8 +140,8 @@
     if (!pop) return;
     var rows, sig;
     if (runPillPopKind === 'steps') {
-      rows = stepPopRows(liveStepsTodos, false);
-      var st = stepStats(liveStepsTodos, false);
+      rows = stepPopRows(pillStepTodos(), false);
+      var st = stepStats(pillStepTodos(), false);
       sig = 'steps:' + st.done + '/' + st.total;
     } else {
       // 只带 sid 不带 mid：这一段的基准是「本轮开工 → 此刻」，与芯片上那个 +A −M 同一对端点。
@@ -156,9 +151,7 @@
     }
     if (!rows.length) {
       pop.innerHTML = '';
-      pop.classList.remove('open');
       runPillPopSig = '';
-      runPillPopOpen = false;   // 没有可展的东西时把状态归零，否则下次来数据会自己弹开
       return;
     }
     if (sig !== runPillPopSig) {
@@ -166,8 +159,6 @@
       pop.innerHTML = '';
       rows.forEach(function (r) { pop.appendChild(r); });
     }
-    if (runPillPopOpen) pop.classList.add('open');
-    else pop.classList.remove('open');
   }
 
   function startRunPillPolling() {
@@ -279,10 +270,14 @@
 
   var CTX_GAUGE_PENDING = '正在读取上下文用量：悬停在这一格上就能看到明细。';
   var CTX_GAUGE_NO_READING = '这个会话还没有用量读数：每一格都来自某一次真实提交前量出的整份请求。';
+  var CTX_GAUGE_NO_SENT = '这一轮还没有 provider 回传的发送量：顶部百分比要下一次提交才重新有数，下面的提交前估算已按当前上下文量过。';
 
-  /** ctxEmptyText 空态那一句要说清是哪一种：还没问到 / 问到但后端明说没有 / 这份读数不是当前会话的。 */
+  /** ctxEmptyText 空态那一句要说清是哪一种：还没问到 / 问到但后端明说没有 / 这份读数不是当前会话的 / 有读数但这一轮没有 provider 回传。 */
   function ctxEmptyText(mine, d) {
     if (!mine || !ctxLoaded) return CTX_GAUGE_PENDING;
+    // 有读数行、唯独没有 provider 回传的那一个数（刚手动压缩过，或模型这一轮没上报 usage）：
+    // 这时窗体里估算与分类那些格子都是有数的，再说「还没有用量读数」就是假话。
+    if (d && d.available) return CTX_GAUGE_NO_SENT;
     return ctxLoadErr || ((d && d.detail) || CTX_GAUGE_NO_READING);
   }
 
@@ -310,13 +305,17 @@
     bar.appendChild(fill);
     host.appendChild(bar);
     host.appendChild(el('span', 'ctx-gauge-pct', pct.toFixed(1) + '%'));
-    host.title = '上下文用量：实际发送 ' + fmtChars(sentTok) + '/' + fmtChars(maxTok)
-      + ' tokens（' + (d.sentSource === 'usage' ? 'provider 回传' : '无回传') + '），悬停看明细';
+    // 悬停要把三件读数说全（已用量 / 总容量 / 百分比）：芯片上只有百分比与一根轨道，
+    // 「92% 」这一个数回答不了「还剩多少」。百分比刻意复用上面那个 pct —— 同一个数在两处
+    // 各折一遍，迟早差 0.1 变成「芯片说 91.7%、悬停说 91.8%」。
+    host.title = '上下文用量：已用量 ' + fmtChars(sentTok) + ' / 总容量 ' + fmtChars(maxTok)
+      + ' tokens（' + pct.toFixed(1) + '%，' + (d.sentSource === 'usage' ? 'provider 回传' : '无回传') + '），悬停看明细';
     syncCtxGaugePop(d, true);
   }
 
   /** syncCtxGaugePop 悬停窗体：有读数就复用那一份排版（分类详情那一格可点），没有就一句如实的空态。
-   *  显示与否归 CSS :hover，这里只管内容——所以它没有 .open 类，与 #runPillPop（点击展开）刻意不同。 */
+   *  显示与否归 CSS :hover，这里只管内容——所以它没有 .open 类（#runPillPop 自 2026-10-08
+   *  起也是悬停展开，两处是同一套机制，都不挂 .open）。 */
   function syncCtxGaugePop(d, mine) {
     var pop = $('#ctxGaugePop');
     if (!pop) return;

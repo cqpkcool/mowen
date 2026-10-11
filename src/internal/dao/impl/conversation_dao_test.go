@@ -130,8 +130,8 @@ func TestConversationDao_FilesColumnRoundTrip(t *testing.T) {
 	}
 
 	const files = `[{"path":"a.go","additions":3,"deletions":1,"kind":"modified"}]`
-	if !conv.UpdateLastAssistantFiles(sid, files) {
-		t.Fatal("UpdateLastAssistantFiles 应返回 true（找到 assistant 消息）")
+	if !conv.UpdateLastAssistantRound(sid, files, "tree-from-40", "tree-to-40") {
+		t.Fatal("UpdateLastAssistantRound 应返回 true（找到 assistant 消息）")
 	}
 	rows2, err := conv.ListHistory(sid, 10, 0)
 	if err != nil {
@@ -155,12 +155,28 @@ func TestConversationDao_FilesColumnRoundTrip(t *testing.T) {
 	if o := got.ToJSON(); !o.Has("files") {
 		t.Fatalf("非空清单必须随消息输出 files 字段：%v", o)
 	}
+	// 两张 tree 与清单一次写完、按消息 id 读得回来（逐行 diff 唯一的定位手段）。
+	if s2, from, to, ok := conv.MessageSnap(got.ID); !ok || s2 != sid || from != "tree-from-40" || to != "tree-to-40" {
+		t.Fatalf("MessageSnap 未回读那一轮的两张 tree：sid=%q from=%q to=%q ok=%v", s2, from, to, ok)
+	}
+	// 消息 id 不存在 → ok=false，绝不回一份「空但看起来合法」的端点对。
+	if _, from, to, ok := conv.MessageSnap("no-such-message"); ok || from != "" || to != "" {
+		t.Fatalf("不存在的消息应 ok=false 且不给哈希：from=%q to=%q ok=%v", from, to, ok)
+	}
+	// 清单有、快照没有（本机当时没 git / 开工前就失败）：芯片照样出，但点不开逐行差异。
+	// 这是 v14 之前所有存量轮次的形状，也是老库补列后的默认值，必须能被认出来。
+	if !conv.UpdateLastAssistantRound(sid, files, "", "") {
+		t.Fatal("快照为空时清单仍要写，返回 true")
+	}
+	if _, _, _, ok := conv.MessageSnap(got.ID); ok {
+		t.Fatal("两张 tree 有一张为空就该报「看不了」，不能回 ok=true")
+	}
 	// 无 assistant 消息的会话 → 静默跳过（与 trace 同一条路径）。
-	if conv.UpdateLastAssistantFiles("no-such-session", files) {
+	if conv.UpdateLastAssistantRound("no-such-session", files, "f", "t") {
 		t.Fatal("无 assistant 消息时应返回 false")
 	}
 	// 空值不写：调用方给空串表示「本轮没拍出东西」，不该把已有的清单擦成 '[]'。
-	if conv.UpdateLastAssistantFiles(sid, "") {
+	if conv.UpdateLastAssistantRound(sid, "", "f", "t") {
 		t.Fatal("空值应直接返回 false，不动已有清单")
 	}
 	if r := reloadAssistant(t, conv, sid); r.Files != files {
@@ -195,7 +211,10 @@ func TestConversationDao_TraceRowsRoundTrip(t *testing.T) {
 	const nodeGuid = "run1:model:1"
 
 	// 1) 聊天记录行（不带轨迹字段）
-	conv.AppendChatLog(sid, "t1", "assistant", "你好，我是助手。", "")
+	conv.AppendChatLogRow(&services.MessageRow{
+		SessionID: sid, TaskID: "t1", Role: "assistant",
+		Content: "你好，我是助手。", Status: services.TraceDone,
+	})
 
 	// 2) 节点开始执行：写节点行，status=1（正在执行）
 	nodeID := conv.AppendChatLogRow(&services.MessageRow{
@@ -259,13 +278,6 @@ func TestConversationDao_TraceRowsRoundTrip(t *testing.T) {
 	}
 	if len(logs) != 1 || logs[0].Role != "assistant" {
 		t.Fatalf("ListChatLog 应只返回 1 条聊天记录，实际 %d 条: %+v", len(logs), logs)
-	}
-	byTask, err := conv.ListChatLogByTask(sid, "t1")
-	if err != nil {
-		t.Fatalf("ListChatLogByTask 失败: %v", err)
-	}
-	if len(byTask) != 1 {
-		t.Fatalf("ListChatLogByTask 应只返回 1 条聊天记录，实际 %d", len(byTask))
 	}
 }
 

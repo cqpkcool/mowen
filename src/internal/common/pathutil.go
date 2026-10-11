@@ -9,9 +9,17 @@ import (
 )
 
 // ResolveWorkingDir 解析 worker 工作目录：
+//   - raw 是应用派生的**默认形状**（./.mowen/workspace/<拼音>）→ 按数据根重解：落到 fallbackWorkspace 之下
 //   - raw 空白 → 退回 fallbackWorkspace
 //   - raw 绝对 → 校验通过则使用，否则退回 fallbackWorkspace
-//   - raw 相对 → 按进程工作目录解析
+//   - raw 相对（用户自己填的）→ 按进程工作目录解析
+//
+// 【为什么默认形状不走 cwd】（2026-10-07 #64）那串 `./.mowen/workspace/<拼音>` 是创建 worker 时
+// 写进库的，之后每次读都按**读那一刻的 cwd** 解析：同一个 worker，换个 cwd 就换一套目录，
+// 实测两处目录都被真建出来，而 <rootDir>\workspace 同时存在 = 第二套货币。
+// 桌面版更坏：经登录项（HKCU Run 键）自启时 cwd 由 Explorer 决定，不受我们控制，
+// 默认工作区要么散到安装目录旁，要么命中 IsForbiddenWorkingDir 后整类 worker 静默并回共享工作区。
+// 这里按**形状**认（不迁移存量行），落点选 fallbackWorkspace（= <rootDir>/workspace）之下 —— 与兜底同一套货币。
 //
 // 结果取绝对值并 normalize；创建目录失败时退回 fallbackWorkspace（不做二次创建）。
 //
@@ -20,6 +28,13 @@ import (
 // 全部文件工具读写整个文件系统，绕过 ToolContext.Resolve 的越界防护。
 // 这里对文件系统根与系统敏感目录做拦截，越界一律退回工作区并记录 WARN。
 func ResolveWorkingDir(raw string, fallbackWorkspace string) string {
+	// 默认形状 → 重写成数据根下的绝对路径，后面那条绝对分支照旧做禁用判定。
+	// fallbackWorkspace 空白（装配不全的测试桩）时不重映射，保持老行为，免得把相对路径拼成根下目录。
+	if !IsBlank(fallbackWorkspace) {
+		if tail, ok := WorkerDefaultTail(raw); ok {
+			raw = filepath.Join(fallbackWorkspace, filepath.FromSlash(tail))
+		}
+	}
 	var p string
 	if IsBlank(raw) {
 		p = fallbackWorkspace

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/mowen/mowen-go/src/internal/common"
+	"github.com/mowen/mowen-go/src/internal/dao/impl"
 	"github.com/mowen/mowen-go/src/internal/dao/services"
 )
 
@@ -123,12 +124,24 @@ func TestFactorySmoke(t *testing.T) {
 	t.Logf("model_configs  -> 种子数=%d, 全局默认=%s/%s @ %s", len(mcs), g.Provider, g.Model, g.BaseURL)
 
 	// --- role_presets 内置种子 ---
+	// 断言「恰好等于声明的那几个」而不是「≥N」：对齐式播种之后新库里不该有第 4 行，
+	// 写 ≥N 就等于放过了「播种又漏插了一条」这种最可能的回归。
 	rps, err := f.RolePresets.List()
 	if err != nil {
 		t.Fatalf("list role presets 失败: %v", err)
 	}
-	if len(rps) < 5 {
-		t.Fatalf("内置角色预设数量=%d, 期望≥5", len(rps))
+	declared := impl.BuiltInRolePresets()
+	declaredNames := make(map[string]bool, len(declared))
+	for _, p := range declared {
+		declaredNames[p.Name] = true
+	}
+	if len(rps) != len(declaredNames) {
+		t.Fatalf("内置角色预设数量=%d, 期望=%d", len(rps), len(declaredNames))
+	}
+	for _, p := range rps {
+		if !declaredNames[p.Name] {
+			t.Fatalf("出现未声明的角色预设: %q（内置种子应恰好是声明的那几个）", p.Name)
+		}
 	}
 	t.Logf("role_presets   -> 种子数=%d", len(rps))
 

@@ -46,6 +46,47 @@ func TestApplyPassScore(t *testing.T) {
 	applyPassScore(&loopdao.LoopNode{PassScore: 80}, nil)
 }
 
+// TestJudgeExecutorSkipIsNotFail 判定节点必须把「不适用」归一为「不是失败」——这是 e2e / repl 早就做了、
+// 判定节点单独漏掉的一步（面板文案「skip 表示本次评估不适用，不会触发修复回环」依赖它才成立）。
+//
+// 漏掉时的表现正是 R-16 记录的那个失效形态：verdictHit 的 fail 判据是 `!Pass`，于是
+// {pass:false, skipped:true} 既命中 skip 边也命中 fail 边，画布按连线顺序走 fail → model 回环，
+// 而 Reflect.Record 对 skipped 直接 return（不计次），回环永不收敛、只能撞全局调用上限。
+// 这里走的是执行器整条链（含 passScore 那一步），因为「顺序红线」只有在 runEval 里才成立。
+func TestJudgeExecutorSkipIsNotFail(t *testing.T) {
+	for _, exec := range []struct {
+		name string
+		run  func(*NodeContext) (string, string, error)
+	}{
+		{"judge", func(c *NodeContext) (string, string, error) { return (&JudgeExecutor{}).Execute(c) }},
+		{"validate", func(c *NodeContext) (string, string, error) { return (&ValidateExecutor{}).Execute(c) }},
+	} {
+		ctx, _ := injectCtx(loopdao.LoopNodeJudge, "n-judge", "",
+			[]string{`{"pass":false,"skipped":true,"score":0,"skipReason":"项目不是前端，无可测页面"}`}, true)
+		ctx.Node.Type = exec.name
+		// 阈值 80：skipped 的 score=0 会先被压成 Pass=false，normalize 负责再纠正回来。
+		ctx.Node.PassScore = 80
+		ctx.SetLastOutput("交付物")
+		if _, finish, err := exec.run(ctx); err != nil || finish != "passed" {
+			t.Fatalf("%s 期望 passed/nil，实际 %q/%v", exec.name, finish, err)
+		}
+		j := ctx.LastJudgeVal()
+		if j == nil || !j.Skipped {
+			t.Fatalf("%s 应保留 skipped，实际 %+v", exec.name, j)
+		}
+		if !j.Pass {
+			t.Fatalf("%s：skipped 必须归一为 Pass=true（否则 branch 的 fail 边会吃它，拖出无解回环），实际 %+v", exec.name, j)
+		}
+		if j.SkipReason == "" {
+			t.Fatalf("%s：normalize 不得丢掉不适用原因，实际 %+v", exec.name, j)
+		}
+		// 归因不投递：skipped 既不算失败，就不该把「失败归因」灌进下一轮生成。
+		if *ctx.PendingInject != "" {
+			t.Fatalf("%s：不适用不该投递归因，实际 %q", exec.name, *ctx.PendingInject)
+		}
+	}
+}
+
 // TestNormalizeJudgment 验证三态归一化：skipped（不适用）不是失败，强制 Pass=true。
 // 这是「非前端/JS 项目的 E2E 判定不反复重跑」的兜底落点（R-16）。
 func TestNormalizeJudgment(t *testing.T) {

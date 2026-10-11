@@ -15,7 +15,7 @@ import (
 	toolimpl "github.com/mowen/mowen-go/src/internal/tool/impl"
 )
 
-// TestReview_CapturesURLRequestAndToolCalls 验证评审员逐轮明细「内容不对」的三处缺失已被补齐：
+// TestReview_CapturesURLRequestAndToolCalls 验证评审员节点明细「内容不对」的三处缺失已被补齐：
 //  1. result.RequestURL 必须记录真实请求端点（<baseUrl>/chat/completions）；
 //  2. 每轮必须落一条 role="request" 消息（提交数据来源 = 发给模型的 messages）；
 //  3. 模型返回的工具调用必须写进 assistant 消息的 toolCalls（调用了什么工具），而非被丢弃。

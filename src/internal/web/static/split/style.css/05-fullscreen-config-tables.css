@@ -1,124 +1,10 @@
-/* ========================= 消息构建说明（全屏 fullscreen-modal） ========================= */
-.ctx-build-info-modal {
-  background-color: var(--editor-bg, #1e1e1e);
-}
-.ctx-build-info-modal .fm-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-strong, #ddd);
-  letter-spacing: .3px;
-}
-.cbi-section {
-  margin-bottom: 28px;
-}
-.cbi-section:last-child { margin-bottom: 0; }
-.cbi-section-title {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--accent, #4fc3f7);
-  margin-bottom: 8px;
-  padding-bottom: 6px;
-  border-bottom: 2px solid rgba(79,195,247,.2);
-  letter-spacing: .04em;
-}
-.cbi-desc {
-  font-size: 12px;
-  color: var(--text-dim, #888);
-  line-height: 1.55;
-  margin-bottom: 10px;
-  max-width: 960px;
-}
-.cbi-table-wrap {
-  overflow-x: auto;
-  border: 1px solid var(--border, #3c3c3c);
-  border-radius: 6px;
-  background: rgba(0,0,0,.15);
-}
-.cbi-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11.5px;
-  min-width: 800px;
-}
-.cbi-table th {
-  text-align: left;
-  padding: 7px 10px;
-  color: var(--text-dim, #999);
-  font-weight: 600;
-  background: rgba(255,255,255,.03);
-  border-bottom: 1px solid var(--border-strong, #555);
-  white-space: nowrap;
-  position: sticky;
-  top: 0;
-  z-index: 1;
-}
-.cbi-table td {
-  padding: 7px 10px;
-  vertical-align: top;
-  color: var(--text-secondary, #b0b0b0);
-  border-bottom: 1px solid rgba(128,128,128,.08);
-  line-height: 1.5;
-}
-.cbi-table tr:hover td { background: rgba(255,255,255,.02); }
-.cbi-table code {
-  background: rgba(79,195,247,.12);
-  color: #4fc3f7;
-  padding: 1px 4px;
-  border-radius: 3px;
-  font-size: 10.5px;
-  font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
-  white-space: nowrap;
-}
-.cbi-path {
-  display: block;
-  font-size: 10px;
-  color: var(--text-dim, #666);
-  margin-top: 2px;
-  font-style: italic;
-}
-.cbi-text-block {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  font-size: 12px;
-  line-height: 1.65;
-  color: var(--text-secondary, #b0b0b0);
-}
-.cbi-item {
-  padding: 8px 12px;
-  border-left: 3px solid rgba(79,195,247,.25);
-  background: rgba(0,0,0,.12);
-  border-radius: 0 4px 4px 0;
-}
-.cbi-item b { color: var(--text, #ddd); }
-.cbi-item code {
-  background: rgba(79,195,247,.12);
-  color: #4fc3f7;
-  padding: 1px 4px;
-  border-radius: 3px;
-  font-size: 10.5px;
-  font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
-}
-/* 路径汇总表：路径列更宽 */
-.cbi-path-table td:nth-child(2) {
-  min-width: 280px;
-  font-family: var(--mono, monospace);
-  font-size: 11px;
-}
-
-/* ========================= 消息构建说明（点击行，旧版保留兼容） ========================= */
-.ctx-build-info-row {
-  font-size: 12px; font-weight: 600; cursor: pointer;
-  color: var(--text-secondary, #b0b0b0); padding: 6px 4px;
-  margin-top: 8px; border-radius: 4px;
-  user-select: none; transition: background .12s, color .12s;
-}
-.ctx-build-info-row:hover { background: rgba(79,195,247,0.08); color: var(--accent, #4fc3f7); }
-
 /* ========================= 分类详情弹出窗体 ========================= */
+/* 这层是一片**变暗的整屏遮罩**。让开顶部那条栏之后，栏那 40px 不再被压暗 —— 这不是漏改，
+   而是这一轮的裁定本身：那张栏是窗口的一部分（无边框形状下还是唯一的拖动区与窗口钮），
+   不是被弹窗调暗的那份内容的一部分。 */
 .ctx-popup-overlay {
-  display: none; position: fixed; top: 0; left: 0;
-  width: 100vw; height: 100vh;
+  display: none; position: fixed; top: var(--topbar-h); left: 0;
+  width: 100vw; height: calc(100vh - var(--topbar-h));
   background: rgba(0,0,0,.45); z-index: 9000;
   justify-content: center; align-items: center;
   animation: ctxPopFadeIn .15s ease-out;
@@ -203,7 +89,47 @@
 * { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .12) transparent; }
 
 /* ============================================================ 维护弹窗（角色预设 / 模型配置值表 / 基础信息） */
+
+/* 形状＝下面那片 16 的 Qdrant 面板同一种：覆盖图标条右侧、顶栏以下那一整块。
+   三条几何各管一半，与 16 开头写死的四条是同一套口径：
+     · position:absolute —— 出流。在流时这三张会占下第 1 行第 2 列到末列那整片格子，同容器的左栏
+       与中栏被自动摆放推进隐式行，于是「覆盖」只剩上半屏（16 里 headless 实测过的那一次）；
+     · grid-row: 1 / -1 与 inset: 0 —— 竖着到底的那一半；
+     · grid-column: 2 / -1 —— 从图标条右侧起的那一半，也是 42px 只住在 .layout 一个出处的表达法。
+   这三张仍是 .modal：hidden 开合、Esc 全关、data-close 都走既有那套生命周期，所以这里只换几何
+   与外壳。节点上的 .modal-body / .modal-foot 一个都不改名——这一族全部的表单控件样式与 e2e
+   量取点都挂在它们上面，换个前缀就是同一件事有了第二套货币。 */
+.modal.region {
+  position: absolute;
+  grid-row: 1 / -1;
+  grid-column: 2 / -1;
+  inset: 0;
+  /* 比 .qdrant-panel 的 120 高一档：从「更多」菜单点进来的这张窗必须盖过它，否则按下去没反应。
+     反方向由 app.js/12e 的 qdrantOpenPanel 收口——起那块面板时先把这三张摘掉。 */
+  z-index: 121;
+  align-items: stretch;
+  justify-content: stretch;
+  background: var(--editor-bg, #1e1e1e);
+  border-left: 1px solid var(--border, #3a3c3f);
+}
+/* .modal-box 那 460px / 92vw / min(88vh,100%) 三条连同圆角、描边与投影一起作废：整块都是它的。 */
+.modal.region > .modal-box {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.modal.region .modal-body { padding: 12px; }
+
 .maint-toolbar { display: flex; gap: 8px; align-items: center; }
+/* 工具条上的按钮必须占住自己的自然宽度：搜索框写了 flex:1 1 auto + min-width:0，
+   而按钮默认 flex-shrink:1 且 white-space:normal —— 空间一紧先牺牲按钮，
+   「+ 新建配置」会折成两行（角色预设的「+ AI 新建预设」同一条链，故按整类给）。 */
+.maint-toolbar .btn { flex-shrink: 0; white-space: nowrap; }
 .maint-search {
   flex: 1 1 auto; min-width: 0;
   border: 1px solid var(--border-strong, #4E5254);
@@ -249,6 +175,35 @@
 .maint-form-subtitle { font-size: 11px; color: var(--text-dim, #808080); margin-bottom: 6px; }
 .maint-form-err { color: var(--error, #C75450); font-size: 12px; min-height: 14px; }
 .maint-foot-hint { color: var(--text-dim, #808080); font-size: 11px; }
+
+/* ---- 角色预设维护：三步同弹窗（列表 / AI 新建 / 编辑），编辑步为「左人设 / 右默认工具」两列 ---- */
+/* AI 新建步：整页只有两个输入框，不限宽的话输入框会横撑满整块覆盖区（比原先那定宽窗还大），
+   看着像没填完的表格。窗体换成覆盖区后这条上限更要留。 */
+#rpCreateView { max-width: 560px; }
+#rpCreateView .maint-form-title { margin-bottom: 4px; }
+.rp-create-hint { font-size: 12px; line-height: 1.6; color: var(--text-dim, #808080); margin-bottom: 10px; }
+.rp-create-act { margin-top: 4px; }
+/* id 选择器压过 .maint-form 的 flex，也压过 .maint-form[hidden]：hidden 态必须另钉一条，
+   否则列表步里编辑表单会照样显示在下方。 */
+#rpForm { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 4px 18px; align-items: start; }
+#rpForm[hidden] { display: none; }
+#rpForm .maint-form-title, #rpForm .maint-form-err { grid-column: 1 / -1; }
+#rpFormMain, #rpFormSide { min-width: 0; }
+#rpFPrompt { min-height: 220px; }
+#rpFPromptCount { text-align: right; }
+#rpToolsList { max-height: 420px; }
+
+/* 列宽改为定长分配：原来六列全凭内容自适应，Base URL 那条长 mono 文本吞掉全部剩余空间，
+   把「内置 / 操作」推到最右、中间留一大片空洞。fixed 布局下按语义给比例，长文本走省略号而不是撑列。 */
+#modalModelTable .maint-table { table-layout: fixed; }
+#modalModelTable .maint-table th:nth-child(1) { width: 17%; }
+#modalModelTable .maint-table th:nth-child(2) { width: 11%; }
+#modalModelTable .maint-table th:nth-child(3) { width: 21%; }
+#modalModelTable .maint-table th:nth-child(4) { width: 30%; }
+#modalModelTable .maint-table th:nth-child(5) { width: 8%; }
+#modalModelTable .maint-table th:nth-child(6) { width: 13%; }
+#modalModelTable .maint-table td.cell-name,
+#modalModelTable .maint-table td.cell-mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .info-readonly {
   display: grid; grid-template-columns: auto 1fr; gap: 6px 14px;
@@ -309,11 +264,15 @@
 .cfg-check-label { display: inline; font-size: 12px; color: var(--text, #A9B7C6); cursor: pointer; }
 
 /* ========================= 全屏文件编辑弹窗（fullscreen-modal） ========================= */
+/* 上沿从那条栏以下起算（#80）。这一层是**不透明**的、自己带一条 35px 的工具条，
+   旧形状下它把那条栏整条盖住：无边框壳里按窗口角上那枚 ✕ 实际按到的是这里的 #fmClose
+   （关文件），而拖动区也归了它（这张窗拖不动）。它自己没有遮罩层，所以挪下来只需要动几何，
+   不需要跟着调 z-index。 */
 .fullscreen-modal {
   display: none;
   position: fixed;
-  top: 0; left: 0;
-  width: 100vw; height: 100vh;
+  top: var(--topbar-h); left: 0;
+  width: 100vw; height: calc(100vh - var(--topbar-h));
   background-color: var(--editor-bg, #1e1e1e);
   z-index: 9999;
   flex-direction: column;
@@ -398,7 +357,7 @@
 .fullscreen-modal .md-preview {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Microsoft YaHei", sans-serif;
   color: #c9c9c9; line-height: 1.75; font-size: 15px;
-  max-width: 980px; margin: 0 auto; padding: 28px 36px 60px;
+  margin: 0 auto; padding: 28px 36px 60px;
 }
 .fullscreen-modal .md-preview h1,.fullscreen-modal .md-preview h2,
 .fullscreen-modal .md-preview h3,.fullscreen-modal .md-preview h4 {
@@ -555,6 +514,25 @@
   border-radius: 4px;
   background: repeating-conic-gradient(#3a3c40 0% 25%, #2b2d30 0% 50%) 0 0 / 20px 20px;
 }
+
+/* FileModal 文档预览（PDF.js 渲染）：与图片预览共用 .modal-body.preview，但改为纵向滚动布局。
+   .fm-pdf 撑满容器，工具条固定、页面区可滚；页面区用灰底，canvas 投影像真实 PDF 阅读器。 */
+.fm-pdf { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; }
+.fm-pdf-bar {
+  display: flex; align-items: center; gap: 8px; flex: 0 0 auto;
+  padding: 6px 10px; border-bottom: 1px solid var(--border, rgba(255,255,255,.10));
+  background: rgba(255,255,255,.03);
+}
+.fm-pdf-page { margin-left: auto; color: var(--text-sub, #9aa7b4); font-size: 12px; }
+.fm-pdf-pages {
+  flex: 1 1 auto; min-height: 0; overflow: auto; padding: 14px 0;
+  display: flex; flex-direction: column; align-items: center; gap: 14px; background: #525659;
+}
+.fm-pdf-canvas { box-shadow: 0 2px 10px rgba(0,0,0,.45); max-width: 100%; }
+.fm-pdf-loading, .fm-pdf-err {
+  color: var(--text-sub, #9aa7b4); font-size: 13px; padding: 20px; text-align: center;
+}
+.fm-pdf-err { color: #ff8a8a; }
 
 /* 全屏调用追踪弹窗：标题（复用 dock-tab.active 风格） */
 .fullscreen-modal .fm-title {
@@ -835,86 +813,6 @@
   max-height: 320px; overflow: auto; background: var(--input-bg, #1e1e1e);
 }
 .ct-result-meta { font-size: 11px; color: var(--text-dim, #808080); padding: 6px 12px; background: var(--panel, #2b2b2b); } /* 灰色 = 无变化 */
-
-/* ========================= 消息构建说明表格：压缩列按钮 ========================= */
-.cbi-compress-btn {
-  font-size: 11px; padding: 2px 10px; border: 1px solid rgba(79,195,247,.35);
-  border-radius: 3px; background: rgba(79,195,247,.08); color: var(--accent, #4fc3f7);
-  cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s, opacity .15s;
-}
-.cbi-compress-btn:hover { background: rgba(79,195,247,.18); border-color: rgba(79,195,247,.6); }
-.cbi-compress-btn:disabled { opacity: .4; cursor: not-allowed; }
-.cbi-compress-btn.compressed {
-  background: rgba(76,175,80,.1);
-  border-color: rgba(76,175,80,.45);
-  color: #81c784;
-}
-.cbi-compress-btn.compressed:hover { background: rgba(76,175,80,.18); border-color: rgba(76,175,80,.6); }
-.cbi-na {
-  font-size: 11px; color: var(--text-dim, #666); font-style: italic;
-}
-
-/* ========================= 文本对比弹窗（左右分栏） ========================= */
-.ctx-text-compare-modal { z-index: 10001; }
-.ctc-body { display: flex; flex-direction: column; gap: 12px; }
-.ctc-detail {
-  font-size: 13px; color: var(--text-secondary, #b0b0b0);
-  padding: 10px 14px; background: rgba(79,195,247,.06);
-  border-left: 3px solid var(--accent, #4fc3f7); border-radius: 4px;
-}
-.ctc-summary {
-  display: flex; align-items: center; gap: 12px; font-size: 13px;
-  padding: 8px 14px; background: rgba(255,255,255,.03); border-radius: 4px;
-  color: var(--text-secondary, #b0b0b0);
-}
-.ctc-sum-before { color: var(--text-primary, #ccc); }
-.ctc-sum-after { color: var(--text-primary, #ccc); }
-.ctc-sum-arrow { display: inline-flex; align-items: center; color: var(--text-dim, #666); }
-.ctc-sum-reduced { color: #4caf50; font-weight: 600; margin-left: auto; }
-
-/* 左右分栏面板 */
-.ctc-panels { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 300px; }
-.ctc-panel {
-  display: flex; flex-direction: column; border-radius: 6px;
-  border: 1px solid rgba(255,255,255,.08); overflow: hidden;
-  background: rgba(0,0,0,.15);
-}
-.ctc-panel-head {
-  display: flex; align-items: center; gap: 8px; padding: 8px 12px;
-  font-size: 12.5px; font-weight: 600; color: var(--text-secondary, #b0b0b0);
-  background: rgba(255,255,255,.03); border-bottom: 1px solid rgba(255,255,255,.06);
-}
-.ctc-panel-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.ctc-panel-chars { margin-left: auto; font-size: 11px; font-family: var(--mono, monospace); color: var(--text-dim, #666); font-weight: 400; }
-
-/* 文本内容区（等高滚动） */
-.ctc-panel-content {
-  flex: 1; margin: 0; padding: 10px 12px;
-  background: transparent; color: var(--text-primary, #ccc);
-  font-size: 12px; line-height: 1.55; overflow: auto;
-  white-space: pre-wrap; word-break: break-all; font-family: var(--mono, monospace);
-  max-height: 50vh; min-height: 120px;
-} .ctc-foot {
-  position: sticky; bottom: 0; flex-shrink: 0;
-  background: var(--bg, #1e1e1e);
-  border-top: 1px solid var(--border, rgba(255,255,255,.1));
-}
-.ctx-foot-right { margin-left: auto; display: flex; gap: 8px; }
-.ctx-btn-return, .ctx-btn-cancel, .ctx-btn-save {
-  font-size: 13px; padding: 7px 18px; border-radius: 5px; cursor: pointer;
-  border: 1px solid var(--border, rgba(255,255,255,.15));
-  background: rgba(255,255,255,.05); color: var(--text-primary, #ccc);
-  transition: background .12s, border-color .12s, color .12s;
-}
-.ctx-btn-return:hover, .ctx-btn-cancel:hover { background: rgba(255,255,255,.1); }
-.ctx-btn-save {
-  background: rgba(76,175,80,.18); border-color: rgba(76,175,80,.5);
-  color: #81c784; font-weight: 600;
-}
-.ctx-btn-save:hover { background: rgba(76,175,80,.32); }
-.ctx-btn-save:disabled { opacity: .6; cursor: default; }
-
-.ctc-empty { color: var(--text-dim, #666); font-style: italic; font-family: inherit; }
 
 .committee-view .dock-tabs {
   display: flex; gap: 2px; padding: 4px 8px 0;

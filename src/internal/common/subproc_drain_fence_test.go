@@ -281,3 +281,99 @@ func TestFenceDrainWaitBudgetsAreExitSized(t *testing.T) {
 		}
 	}
 }
+
+// ── 子进程不许接到本进程的标准句柄上 ────────────────────────────────
+//
+// 这一格与上面那两格同族（都是 spawn 侧的整类判据），钉的是另一件事：任何 `cmd.Stdout = …`
+// 都不许把 os.Stdout / os.Stderr / os.Stdin 交出去。
+//
+// 后果不是「多一张窗」，是**拉不起进程**。交付的 exe 是 GUI 子系统（-H=windowsgui），双击起来时
+// 那两个句柄压根无效（GetStdHandle 回 0），把它们塞进 STARTUPINFO 会让 CreateProcess 直接失败
+// （"The handle is invalid."）。2026-10-07 现场就是这一条：browserexec 的下载进度接到 os.Stdout 上，
+// 于是「本地 Chromium 缺失」永远补不上，而日志里只剩一句「自动下载异常」—— 真正的失败原因
+// （句柄无效）被吞在 err 里，看着像网络问题。
+//
+// 为什么只扫 src/internal 而连 src/cmd 一起放过：cmd/ 下那几份是开发态的二进制，照旧带控制台，
+// 把子进程的输出接到自己 stdout 上正是它们该做的事。判据要划在「会被交付出去的那一半」上。
+//
+// 为什么用语法树而不是 grep：`os.Stdout` 这四个字在本仓的注释与测试里出现很多次，而这一族判的是
+// **赋值右值**。文本查既会假红（注释），也会假绿（`cmd.Stdout = getSink()` 这种间接写法查不出来
+// —— 那一类交给下面那条下限闸喊：右值不是 os.* 的赋值必须仍然被扫到，扫不到就是规则写窄了）。
+
+// minStdSinkSites 是 internal/ 下 `.Stdout`/`.Stderr`/`.Stdin` 赋值的下限（现在 20 处，
+// 分布在 bg/impl、filesnap×2、loop/e2erun、loop/nodes/kernel、browserexec×2、tool/impl×3、wechat）。
+// 它是这一格的**正向对照**：这些赋值绝大多数是合法的（接到 bytes.Buffer / lineWriter 上），
+// 一处都扫不到就说明规则认不出这个形状，那时「零违规」是假绿。
+const minStdSinkSites = 15
+
+// TestNoChildProcessIsWiredToOurStdHandles 整类判据：没有一处子进程的 std 字段指着本进程的句柄。
+func TestNoChildProcessIsWiredToOurStdHandles(t *testing.T) {
+	root, err := filepath.Abs("../..") // 模块根 = src/
+	if err != nil {
+		t.Fatalf("定位模块根失败：%v", err)
+	}
+	files := internalGoFiles(t, root)
+	if len(files) < minScannedGo {
+		t.Fatalf("整套 internal 只扫到 %d 个非测试 .go：扫描器已经失明", len(files))
+	}
+	stdFields := map[string]bool{"Stdout": true, "Stderr": true, "Stdin": true}
+	isOurStdHandle := func(e ast.Expr) string {
+		sel, ok := e.(*ast.SelectorExpr)
+		if !ok {
+			return ""
+		}
+		pkg, ok := sel.X.(*ast.Ident)
+		if !ok || pkg.Name != "os" || !stdFields[sel.Sel.Name] {
+			return ""
+		}
+		return "os." + sel.Sel.Name
+	}
+	sites, violations := 0, []string{}
+	for _, rel := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, full, nil, 0)
+		if err != nil {
+			t.Fatalf("解析 %s 失败：%v", rel, err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.AssignStmt: // cmd.Stdout = …
+				for i, lhs := range x.Lhs {
+					sel, ok := lhs.(*ast.SelectorExpr)
+					if !ok || !stdFields[sel.Sel.Name] || i >= len(x.Rhs) {
+						continue
+					}
+					sites++
+					if bad := isOurStdHandle(x.Rhs[i]); bad != "" {
+						violations = append(violations,
+							filepath.ToSlash(rel)+":"+strconv.Itoa(fset.Position(x.Pos()).Line)+" ."+sel.Sel.Name+" = "+bad)
+					}
+				}
+			case *ast.CompositeLit: // exec.Cmd{Stdout: os.Stdout, …}
+				for _, el := range x.Elts {
+					kv, ok := el.(*ast.KeyValueExpr)
+					if !ok {
+						continue
+					}
+					key, ok := kv.Key.(*ast.Ident)
+					if !ok || !stdFields[key.Name] {
+						continue
+					}
+					sites++
+					if bad := isOurStdHandle(kv.Value); bad != "" {
+						violations = append(violations,
+							filepath.ToSlash(rel)+":"+strconv.Itoa(fset.Position(kv.Pos()).Line)+" "+key.Name+": "+bad)
+					}
+				}
+			}
+			return true
+		})
+	}
+	if sites < minStdSinkSites {
+		t.Fatalf("只扫到 %d 处 std 字段赋值（下限 %d）：规则认不出这个形状，下面「零违规」是假绿", sites, minStdSinkSites)
+	}
+	for _, v := range violations {
+		t.Errorf("%s —— GUI 子系统下那个句柄无效，CreateProcess 会直接失败（\"The handle is invalid.\"），现场只剩一句含糊的异常。要留输出就收进缓冲，尾巴记进日志", v)
+	}
+}

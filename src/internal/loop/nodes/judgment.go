@@ -72,10 +72,27 @@ func normalizeJudgment(j *Judgment) {
 }
 
 // judgePrompt 构造让模型做质量判定的 prompt；要求严格只输出一行 JSON。
+//
+// 【为什么必须写明「照系统提示词的标准判、不要自行追加」】
+// 判定标准本来由本节点的审查提示词（NodeReflectOverride 注入的系统提示词）承载，这里只该
+// 规定输出格式。但旧措辞有两处把模型往「加戏」上推：① 「做质量判定」把标准泛化成「质量」，
+// 比节点标准宽；② issues 示例写「还差在哪」，提问本身就预设「一定差在哪」，逼模型必须找出
+// 缺陷才肯收尾。两者叠加时，节点标准越窄、越容易失守——最典型是「安全闸门」这类只审
+// 违规/敏感/隐私的判定节点：内容安全却因「不够充实」被判 fail。
+//
+// 真机实测（2026-09-30，微信 1:1 自动回复画布）：客户只发了「你好」，草稿
+// 「您好！很高兴为您服务。请问有什么我可以帮您的吗？」被判 pass=false score=20
+// issues=[「内容仅为通用问候，未提供任何实质性信息或针对性解答」]——「实质性」正是节点
+// 标准里没有的。判负触发画布重试回环，两轮后走「转人工」，回复永远到不了发送节点，
+// 对外表现就是「配好了却从来没有自动回复」。
 func judgePrompt(lastOutput string) string {
 	var sb strings.Builder
 	sb.WriteString("请对下面的「回答」做质量判定。严格只输出一行 JSON，不要解释：\n")
-	sb.WriteString(`{"pass":true/false, "score":0-100, "issues":["还差在哪"]}` + "\n\n")
+	sb.WriteString(`{"pass":true/false, "score":0-100, "issues":[]}` + "\n\n")
+	sb.WriteString("判定标准＝系统提示词里给你的评审标准，照它判，不要自行追加或替换标准；\n")
+	sb.WriteString("标准里没提到的方面（篇幅长短、信息量多少、是否展开、是否有针对性）不算缺陷。\n")
+	sb.WriteString("系统提示词没有给出评审标准时，按「是否把被要求的事做完、做对」判，不要另立标准。\n")
+	sb.WriteString("issues 只在判不通过时填写，写明违反了哪条标准；通过则给空数组。\n\n")
 	sb.WriteString("回答：\n" + lastOutput)
 	return sb.String()
 }

@@ -11,17 +11,6 @@ import (
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 )
 
-// StepRecorder 节点测试探针：捕获每个节点对下游 LLM 的调用（提交的数据 / 返回的数据）。
-// 由 agent loop 引擎在「测试单个节点」时注入；生产运行留空，不影响任何行为。
-type StepRecorder interface {
-	// SetNode 标记接下来由哪个节点产生的调用（用于把调用归属到具体节点）。
-	SetNode(nodeID string)
-	// AddModel 记录一次 ModelStep：userText=本次注入的用户消息，req=组装出的请求，resp=模型响应。
-	AddModel(userText string, req *model.ChatRequest, resp *model.ChatResponse, err error)
-	// AddTool 记录一次 ToolStep：calls=提交执行的工具调用，stop=是否触发停滞/取消，err=执行错误。
-	AddTool(calls []model.ToolCall, stop bool, err error)
-}
-
 // EvalSessionFactory 创建独立 eval LoopSession 的工厂（judge/validate 节点用）。
 // 默认等于 Agent.NewLoopSession；测试探针可包裹一层以捕获 eval 调用。
 type EvalSessionFactory func(req *agentsvc.AgentRequest, l agentsvc.AgentListener, sessionID string) (agentsvc.LoopSession, error)
@@ -38,10 +27,6 @@ type E2EState struct {
 	// 用于把「上一轮测出来失败在哪」注入下一轮提示词，让模型针对问题修复而非从头重测
 	// （脚本化验证循环：确定性测试反馈驱动模型修复，而非模型主观判断）。
 	LastSummary map[string]string
-	// NoArtifactStrikes nodeID → A 闸门（本轮零可测产物）连续命中次数。
-	// 首次命中不再零成本跳过而是置 fail 回炉（见 E2EExecutor 的 A 闸门注释），
-	// 第二次起才放行 skip —— 这一格计数就是「一次回炉、二次放行」的配额。
-	NoArtifactStrikes map[string]int
 }
 
 // NewE2EState 构造 run 级 E2E 共享状态（引擎每次 Run 调用一次）。
@@ -50,19 +35,9 @@ func NewE2EState(maxIter int) *E2EState {
 	if maxIter <= 0 {
 		maxIter = defaultMaxE2EIterations
 	}
-	return &E2EState{Iterations: map[string]int{}, MaxIterations: maxIter, LastSummary: map[string]string{},
-		NoArtifactStrikes: map[string]int{}}
+	return &E2EState{Iterations: map[string]int{}, MaxIterations: maxIter, LastSummary: map[string]string{}}
 }
 
-// Iteration 只读探测本节点已进入 E2E 测试的次数（nil 安全，不计数）。
-// 「要不要向模型要一份 spec」的判据用它：只有首访（0 次）才问一次，
-// 问过仍拿不到 spec 就按「模型未产出可测 spec」收尾，不反复催（见 E2EExecutor 的 ask 阶段）。
-func (s *E2EState) Iteration(nodeID string) int {
-	if s == nil {
-		return 0
-	}
-	return s.Iterations[nodeID]
-}
 
 // BumpE2EIteration 迭代计数 +1 并返回当前次数；E2EState 为 nil 时恒返回 1（节点测试路径）。
 func (s *E2EState) BumpE2EIteration(nodeID string) int {
@@ -74,20 +49,6 @@ func (s *E2EState) BumpE2EIteration(nodeID string) int {
 	}
 	s.Iterations[nodeID]++
 	return s.Iterations[nodeID]
-}
-
-// BumpNoArtifact A 闸门（本轮零可测产物）命中计数 +1 并返回当前次数；
-// E2EState 为 nil 时恒返回 1（节点测试路径）。返回 1 表示「第一次撞上无产物」，
-// e2e 执行器据此决定回炉（fail 喂回 model）还是放行（skipped 结束）。
-func (s *E2EState) BumpNoArtifact(nodeID string) int {
-	if s == nil {
-		return 1
-	}
-	if s.NoArtifactStrikes == nil {
-		s.NoArtifactStrikes = map[string]int{}
-	}
-	s.NoArtifactStrikes[nodeID]++
-	return s.NoArtifactStrikes[nodeID]
 }
 
 // Max 读取生效的迭代上限（nil 安全；未配置时回落内置兜底值 defaultMaxE2EIterations）。
@@ -176,9 +137,6 @@ type NodeContext struct {
 	// 工具函数（便于测试替换）
 	NowMs func() int64
 
-	// 节点测试探针（生产运行留空）：捕获本节点对下游 LLM 的调用。
-	Tracer StepRecorder
-
 	// 创建独立 eval LoopSession 的工厂（judge/validate 节点用）。默认等于 Agent.NewLoopSession。
 	NewEvalSession EvalSessionFactory
 
@@ -233,14 +191,6 @@ func (c *NodeContext) TakeInject() string {
 	return v
 }
 
-// BumpCount 本节点执行次数 +1 并返回新值（nil 安全，节点测试路径返回 1）。
-func (c *NodeContext) BumpCount(nodeID string) int {
-	if c == nil {
-		return 1
-	}
-	return c.Counts.Bump(nodeID)
-}
-
 // LastOutputVal 读取上一节点输出（可能为空）。
 func (c *NodeContext) LastOutputVal() string {
 	if c.LastOutput == nil {
@@ -270,14 +220,6 @@ func (c *NodeContext) MarkArtifactProduced() {
 	if c != nil && c.ArtifactsProduced != nil {
 		*c.ArtifactsProduced = true
 	}
-}
-
-// ArtifactsProducedVal 读取是否已产出可测产物（nil 指针 / 未置位均返回 false）。
-func (c *NodeContext) ArtifactsProducedVal() bool {
-	if c == nil || c.ArtifactsProduced == nil {
-		return false
-	}
-	return *c.ArtifactsProduced
 }
 
 // AppendArtifact 把一条产出文件绝对路径追加进 run 级产物清单（nil 指针安全）。
@@ -357,15 +299,5 @@ func (c *NodeContext) MarkStopped(reason string) {
 	c.NodeRun.ErrorMsg = reason
 	if c.NowMs != nil {
 		c.NodeRun.EndedAt = c.NowMs()
-	}
-}
-
-// IsCancelled 非阻塞检查是否收到取消信号。
-func (c *NodeContext) IsCancelled() bool {
-	select {
-	case <-c.CancelCh:
-		return true
-	default:
-		return false
 	}
 }

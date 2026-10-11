@@ -42,7 +42,10 @@
         if (MM_SVG[src]) return '<div class="md-mermaid" data-mm="' + mmRemember(src) + '" data-mm-done="1">' + MM_SVG[src] + '</div>';
         return '<div class="md-mermaid" data-mm="' + mmRemember(src) + '">' + (renderMermaidFlowchart(src) || '') + '</div>';
       }
-      return '<pre class="md-pre"' + (b.lang ? ' data-lang="' + esc(b.lang) + '"' : '') + '><code>' + esc(b.body) + '</code></pre>';
+      // 包裹层只为工具条提供定位参照：pre 自己 overflow-x:auto，绝对定位的孩子会跟着
+      // 代码横向滚走。行为（复制/下载）见 app.js「围栏代码块工具条」一节。
+      return '<div class="md-code"><pre class="md-pre"' + (b.lang ? ' data-lang="' + esc(b.lang) + '"' : '') + '><code>' + esc(b.body) + '</code></pre>' +
+        '<div class="md-code-tools">' + codeToolBtn('copy', '复制') + codeToolBtn('download', '下载') + '</div></div>';
     }
 
     // mermaid flowchart 子集渲染（零依赖 SVG）：支持 flowchart LR/TD，

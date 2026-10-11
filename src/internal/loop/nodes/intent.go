@@ -151,7 +151,7 @@ func (e *IntentExecutor) Execute(ctx *NodeContext) (string, string, error) {
 		Mode:    ctx.Req.Mode,
 		Stream:  false,
 	}
-	evalLS, err := ctx.NewEvalSession(evalReq, agentsvc.NOOP, evalID)
+	evalLS, err := ctx.NewEvalSession(evalReq, evalListener(ctx), evalID)
 	if err != nil {
 		ctx.MarkError(err.Error())
 		return "", "error", nil
@@ -163,12 +163,20 @@ func (e *IntentExecutor) Execute(ctx *NodeContext) (string, string, error) {
 		nc.ApplyNodeOverride(NodeModelOverride(ctx.Node, ctx.Req.Model))
 	}
 
+	// 压缩入口（画布上点本节点图标开的那一格）：口径交给真正跑这一次分类的 eval 会话，
+	// 再把「即将拼进分类 prompt 的那份流程数据」按同一阈值压一遍。
+	// 只换送进 prompt 的那一份，lastOutput 仍然原样往下传（下面 MarkDone 用的还是 last）。
+	tr := newNodeCompactionTrace(ctx)
+	defer tr.record(ctx)
+	tr.attach(evalLS)
+	source := tr.flow(ctx, "intent-compact", intentSource(ctx))
+
 	// 分类也是一次模型调用，计入上限。
 	if ctx.Calls != nil {
 		*ctx.Calls++
 	}
 
-	prompt := intentPrompt(labels, intentSource(ctx), ctx.Node.WorkSystemPrompt)
+	prompt := intentPrompt(labels, source, ctx.Node.WorkSystemPrompt)
 	resp, err := evalLS.ModelStep(prompt)
 	logModelReturn("intent", ctx.Node, ctx.Run, resp, err)
 	if err != nil {

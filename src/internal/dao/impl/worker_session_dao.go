@@ -23,8 +23,13 @@ var _ services.IWorkerSessionDao = (*WorkerSessionDao)(nil)
 // NewWorkerSessionDao 构造。
 func NewWorkerSessionDao(ds *DataStore) *WorkerSessionDao { return &WorkerSessionDao{ds: ds} }
 
-// Insert 插入。
-func (d *WorkerSessionDao) Insert(s *services.WorkerSession) *services.WorkerSession {
+// Insert 插入并返回落库结果。
+//
+// 这一步是整条会话链上**唯一**能发现「父 workers 行不存在」的地方，所以它的错误必须上抛：
+// 早期这里写的是 `_ = d.ds.Exec(...)`，于是外键失败被吞成成功，调用方拿到一个库里根本没有的
+// 会话 id，随后每一条消息都在 AppendMessageTx 里命中 errSkipNoParent → 只记一条 Warn 就跳过
+// ——「新建会话失败」一路翻译成「这个会话的消息不用存」。
+func (d *WorkerSessionDao) Insert(s *services.WorkerSession) error {
 	now := time.Now().UnixMilli()
 	if s.ID == "" {
 		s.ID = common.IDSession()
@@ -33,13 +38,22 @@ func (d *WorkerSessionDao) Insert(s *services.WorkerSession) *services.WorkerSes
 		s.CreatedAt = now
 	}
 	s.UpdatedAt = now
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	err := d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
 			"INSERT INTO worker_sessions("+sessionCols+") VALUES(?,?,?,?,?,?,?,?)",
 			s.ID, s.WorkerID, s.Title, s.Mode, s.Status, s.MessageCount, s.CreatedAt, s.UpdatedAt)
 		return e
 	})
-	return s
+	if err == nil {
+		return nil
+	}
+	// worker_sessions 只有一个外键（worker_id → workers，见 schema-unified.sql），所以这里的
+	// 约束失败只有一个含义：父行没了。translateErr 的通用口径是「资源仍被引用，无法删除」(409)，
+	// 那是给 DELETE 用的 —— 拿它报「新建会话」会把病因说反，故在源头按本表的语义重翻。
+	if common.ErrCode(err) == common.CodeWorkerInUse {
+		return common.ErrNotFound("workers 行不存在: " + s.WorkerID)
+	}
+	return err
 }
 
 // FindByID 不存在返回 nil；已软删的会话仍可被查到（供在途落库使用）。
@@ -107,6 +121,9 @@ func (d *WorkerSessionDao) CountByWorker(workerID string) int {
 }
 
 // Ensure 幂等确保会话存在（用于默认会话惰性创建）；已存在则原样返回。
+//
+// 返回的 `*WorkerSession` 只有两种来源：查到的既有行，或确认已插入的新行。插入失败一律上抛错误，
+// 否则调用方无法分辨「没插进去」与「插好了」。
 func (d *WorkerSessionDao) Ensure(sessionID, workerID, title, mode string) (*services.WorkerSession, error) {
 	exist, err := d.FindByID(sessionID)
 	if err != nil {
@@ -134,7 +151,10 @@ func (d *WorkerSessionDao) Ensure(sessionID, workerID, title, mode string) (*ser
 		Mode:     orEmptyDefault(mode, "assistant"),
 		Status:   services.SessionStatusActive,
 	}
-	return d.Insert(s), nil
+	if e := d.Insert(s); e != nil {
+		return nil, e
+	}
+	return s, nil
 }
 
 // Rename 重命名会话。
@@ -176,11 +196,14 @@ func (d *WorkerSessionDao) Delete(sessionID string) error {
 
 // Touch 触碰 updated_at 并同步 message_count。
 func (d *WorkerSessionDao) Touch(sessionID string, messageCount int) error {
-	return d.ds.Exec(func(db *sql.DB) error {
-		_, e := db.Exec("UPDATE worker_sessions SET message_count=?, updated_at=? WHERE id=?",
-			maxInt(0, messageCount), time.Now().UnixMilli(), sessionID)
-		return e
-	})
+	return d.ds.Exec(func(db *sql.DB) error { return touchSessionOn(db, sessionID, messageCount) })
+}
+
+// touchSessionOn 在 x 上触碰会话行。x 可为 *sql.DB 或 *sql.Tx，理由同 appendMessageOn。
+func touchSessionOn(x execer, sessionID string, messageCount int) error {
+	_, e := x.Exec("UPDATE worker_sessions SET message_count=?, updated_at=? WHERE id=?",
+		maxInt(0, messageCount), time.Now().UnixMilli(), sessionID)
+	return e
 }
 
 func orEmpty(s string) string {

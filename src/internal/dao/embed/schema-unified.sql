@@ -90,6 +90,13 @@ CREATE TABLE IF NOT EXISTS messages (
   -- 本轮对该 worker 工作区的净改动清单（filesnap 影子快照 diff 出来的数组）。
   -- 只有非空才写库；'[]'（无改动 / 本机无 git）与缺失一样，前端不显示芯片。
   files_json   TEXT NOT NULL DEFAULT '[]',
+  -- 本轮开工 / 收尾两张影子快照的 tree 哈希（影子 git 对象库里的 tree id，40 位十六进制）。
+  -- 只存指针不存正文：正文本来就在对象库里，这两个哈希就是「本轮改了什么」的坐标。
+  -- 有了它，点开轮末收据里某个文件才能看到**那一轮**的增删行，而不是「该文件相对现在的差异」
+  -- ——后者会被后续轮次的写入混进来。空串 = 那一轮没拍下快照（本机无 git / 快照超时），
+  -- 前端据此说「无法回放」，而不是给一个看起来像答案的空 diff。
+  snap_from    TEXT NOT NULL DEFAULT '',
+  snap_to      TEXT NOT NULL DEFAULT '',
   created_at   INTEGER NOT NULL,
   CONSTRAINT fk_messages_session FOREIGN KEY(session_id) REFERENCES worker_sessions(id) ON DELETE CASCADE
 );
@@ -126,21 +133,9 @@ CREATE INDEX IF NOT EXISTS idx_chat_events_session_id_seq  ON chat_events(sessio
 CREATE INDEX IF NOT EXISTS idx_chat_events_session_id_guid ON chat_events(session_id, guid);
 CREATE INDEX IF NOT EXISTS idx_chat_events_task_id        ON chat_events(task_id);
 
-CREATE TABLE IF NOT EXISTS todos (
-  id          TEXT PRIMARY KEY,
-  session_id  TEXT NOT NULL,
-  title       TEXT NOT NULL,
-  description TEXT NOT NULL DEFAULT '',
-  status      TEXT NOT NULL DEFAULT 'pending',
-  active_form TEXT NOT NULL DEFAULT '',
-  metadata_json TEXT NOT NULL DEFAULT '{}',
-  seq         INTEGER NOT NULL DEFAULT 0,
-  created_at  INTEGER NOT NULL,
-  updated_at  INTEGER NOT NULL,
-  CONSTRAINT fk_todos_session FOREIGN KEY(session_id) REFERENCES worker_sessions(id) ON DELETE CASCADE
-);
--- 只留 (session_id, status)：单列 session_id 是它的前缀，重复建索引纯浪费写放大。
-CREATE INDEX IF NOT EXISTS idx_todos_session_id_status ON todos(session_id, status);
+-- todos 表已于 v12 删除（老库里的残留由 migrateV12 负责 DROP）。
+-- todo_write 工具本身保留：它回给模型的清单有用，只是不再落库，
+-- 待办的真实来源一直是 messages.tool_calls（现算，见 internal/compaction/todo_ledger.go）。
 
 -- 注：旧版一级调用追踪表 call_trace 已在 v56 从代码与建表语句中彻底移除；
 -- 旧库中的残留表无害（无任何代码再引用），不再做 DROP，避免对既有库触发额外写操作。
@@ -171,6 +166,14 @@ CREATE TABLE IF NOT EXISTS round_traces (
   loop_cur_content    TEXT NOT NULL DEFAULT '',
   tools_executed      TEXT NOT NULL DEFAULT '[]',
   duration_ms         INTEGER NOT NULL DEFAULT 0,
+  -- 本轮的压缩读数（不是流水，也不是原文）。形如 {"history":{...},"submit":{...}}，
+  -- 每一段只有那一条路本轮真的跑过才存在；空串 = 本轮压根没有压缩读数。
+  --
+  -- 为什么只有读数、没有 before_json/after_json：前后两份全量住在 context_compactions，
+  -- 在这里抄第二份就是第四个出处（会话级 /context-usage、逐次动作、逐节点各有一份口径），
+  -- 而它换到的只有「两张表会各说一遍话」。本列换到的东西是：逐轮视图不必再靠
+  -- session_id + round 回那张表拼「这一轮动没动手」。
+  compaction_json     TEXT NOT NULL DEFAULT '',
   created_at          INTEGER NOT NULL,
   CONSTRAINT fk_round_trace_session FOREIGN KEY(session_id) REFERENCES worker_sessions(id) ON DELETE CASCADE
 );
@@ -178,20 +181,10 @@ CREATE INDEX IF NOT EXISTS idx_round_traces_session_id ON round_traces(session_i
 CREATE INDEX IF NOT EXISTS idx_round_traces_trace_id   ON round_traces(trace_id);
 CREATE INDEX IF NOT EXISTS idx_round_traces_task_id    ON round_traces(task_id);
 
--- 会话级上下文压缩快照（持久化，进程重启不丢；供 /context-usage 面板回填真实的
--- 「自动压缩 N 次 / 压缩后体量」。每次 BuildContext 截断时由 compression.Record 落库）。
--- session_id 即主键 → 不再重复建单列索引。
-CREATE TABLE IF NOT EXISTS compression_snapshots (
-  session_id           TEXT PRIMARY KEY,
-  compressed           INTEGER NOT NULL DEFAULT 0,
-  count                INTEGER NOT NULL DEFAULT 0,
-  last_dropped         INTEGER NOT NULL DEFAULT 0,
-  last_shrunk          INTEGER NOT NULL DEFAULT 0,
-  last_compacted       INTEGER NOT NULL DEFAULT 0,
-  last_estimated_chars INTEGER NOT NULL DEFAULT 0,
-  last_budget_chars    INTEGER NOT NULL DEFAULT 0,
-  last_compressed_at   INTEGER NOT NULL DEFAULT 0
-);
+-- 【已退场的表，已于 v12 删除】compression_snapshots：会话级上下文压缩快照，
+-- 曾经是 /context-usage 面板的数据源。internal/compression 包与它的读写适配器早已整体删除，
+-- 退场时它无读者也无写者；migrateV9 把历史累计原地接管进 messages_compactions，
+-- 所以面板读数不受影响，老库里的这张表由 migrateV12 DROP 掉。
 
 CREATE TABLE IF NOT EXISTS role_presets (
   id              TEXT PRIMARY KEY,
@@ -199,6 +192,9 @@ CREATE TABLE IF NOT EXISTS role_presets (
   role            TEXT NOT NULL DEFAULT '',
   system_prompt   TEXT NOT NULL DEFAULT '',
   mode            TEXT NOT NULL DEFAULT 'assistant',
+  -- 该角色的默认工具白名单（JSON 字符串数组）。空串 = 不限制；"[]" = 限制但一个都没勾（零工具）。
+  -- 两者必须可区分，否则「不限制」会被读成「什么都不给」。
+  default_tools   TEXT NOT NULL DEFAULT '',
   sort_order      INTEGER NOT NULL DEFAULT 0,
   built_in        INTEGER NOT NULL DEFAULT 0,
   created_at      INTEGER NOT NULL
@@ -354,7 +350,7 @@ CREATE TABLE IF NOT EXISTS reviewer_runs (
   status      TEXT NOT NULL DEFAULT 'pending',
   started_at  INTEGER NOT NULL DEFAULT 0,
   ended_at    INTEGER NOT NULL DEFAULT 0,
-  -- 评审员逐轮明细落库：本跑次实际解析出的模型配置 / 实际下发的工具规格 / 累计 token 用量，
+  -- 评审员节点明细落库：本跑次实际解析出的模型配置 / 实际下发的工具规格 / 累计 token 用量，
   -- 以及每次提交给大模型的端点 URL（同一跑次各轮复用同一端点）。
   model_config_json TEXT NOT NULL DEFAULT '{}',
   tool_specs_json   TEXT NOT NULL DEFAULT '[]',
@@ -528,4 +524,172 @@ CREATE TABLE IF NOT EXISTS context_archives (
   created_at   INTEGER NOT NULL,
   CONSTRAINT fk_ctxarch_session FOREIGN KEY(session_id) REFERENCES worker_sessions(id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_context_archives_session_id_seq ON context_archives(session_id, seq);
+-- (session_id, seq) 是**唯一**索引，不只是加速器：
+--   · seq 由 AppendArchive 在同一次临界区里取 MAX+1，重复 seq 意味着有一行的原文再也读不出来
+--     （ListArchiveAfter 的增量口按 seq 切窗口，两条同号 → 后写的那条永远进不了召回索引）；
+--   · 头部淘汰的判据也靠它：缓存只敢「丢掉 seq < minSeq 的那些」，前提是同号不会有两行。
+-- 名字刻意与历史那个非唯一索引（idx_context_archives_session_id_seq）不同：同名会让
+-- CREATE UNIQUE INDEX IF NOT EXISTS 在存量库上直接命中「名字已存在」而静默跳过，
+-- 约束看似已声明、实则从未生效。存量库靠 migrateV5 的「白名单外即删」换掉旧索引，
+-- 重复 seq 由 v15 迁移（dedupArchiveSeq）先renumber掉，否则唯一索引建不出来。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_context_archives_session_id_seq ON context_archives(session_id, seq);
+
+-- 压缩审计（每一次压缩都留一行，messages 表全量不动）
+-- 目的：回答「这次到底压了什么、压成了什么样、按什么参数压的」。
+--   · context_archives 存的是**未被截断的原文**（防失忆，供召回）；
+--   · compression_snapshots 已退场并在 v12 删除（快照包删除后无读者无写者）；面板那份水位读数
+--     现在住 messages_compactions——一行一个会话，唯一读者是 /context-usage；
+--   · 本表存的是**逐次压缩的前后两份数据 + 当时的生效参数**（供复盘「模型为什么突然不记得了」）。
+--     三者语义不重叠：本表是唯一能回答「压缩前那 200 条到底是什么」的地方，
+--     也是唯一能回答「哪一次压缩移出了哪几行 messages」的地方（folded_ids_json，v16）。
+--
+-- target 区分动的哪份数据：history=会话消息（ModelStep 自动路径与模型节点压缩入口的第一职责），
+--   input=本轮那份要交给模型的上游投递（pendingInject，压完直接进模型；不碰会话历史，也不作为节点产出往下游传）。
+CREATE TABLE IF NOT EXISTS context_compactions (
+  id          TEXT PRIMARY KEY,
+  worker_id   TEXT NOT NULL DEFAULT '',
+  session_id  TEXT NOT NULL,
+  run_id      TEXT NOT NULL DEFAULT '',
+  node_id     TEXT NOT NULL DEFAULT '',
+  round       INTEGER NOT NULL DEFAULT 0,
+  target      TEXT NOT NULL DEFAULT 'history',
+  mode        TEXT NOT NULL DEFAULT 'auto',
+  -- params_json 本次**真正生效**的压缩参数快照（预算/触发比例/头部保护…，含节点级覆盖）。
+  -- 没有它，事后翻到一条压坏了的记录也不知道当时是哪颗旋钮拧到了哪里。
+  params_json TEXT NOT NULL DEFAULT '{}',
+  before_json TEXT NOT NULL DEFAULT '',
+  after_json  TEXT NOT NULL DEFAULT '',
+  -- len_* 是字符数（人看的口径），est_* 是 token 估算（判据用的口径）。两对都存：
+  -- 判据按 token 算，但「压缩百分比」要能对得上用户在那份数据里看到的长度。
+  len_before  INTEGER NOT NULL DEFAULT 0,
+  len_after   INTEGER NOT NULL DEFAULT 0,
+  ratio       REAL    NOT NULL DEFAULT 0,
+  est_before  INTEGER NOT NULL DEFAULT 0,
+  est_after   INTEGER NOT NULL DEFAULT 0,
+  threshold   INTEGER NOT NULL DEFAULT 0,
+  acted       INTEGER NOT NULL DEFAULT 0,
+  blocked     TEXT NOT NULL DEFAULT '',
+  reason      TEXT NOT NULL DEFAULT '',
+  -- folded_ids_json（v16）：这一次**真的**软移出了 messages 的哪几行（id 的 JSON 字符串数组）。
+  -- 只有手动压缩那一路会填：自动链路只在内存里折、不碰 messages，它没有「移出」这个动作可言。
+  -- 没有这一列，本表答得上「这次压掉了多少 token」，答不上「压掉了哪几条」——
+  -- 而后者才是「撤销这一次」的前提：折掉的名单在 CompactSessionNow 里算完就扔，库里查无此据。
+  -- 空串 = 这一次一条都没移出（未动手 / 只改写了工具输出文本 / 名单没通过对账被拒）。
+  -- 刻意不与 before_json 混用：那两份是按内容截断过的快照，看的是现场；这一列是行主键清单，点的是名。
+  folded_ids_json TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL,
+  CONSTRAINT fk_ctxcompact_session FOREIGN KEY(session_id) REFERENCES worker_sessions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_context_compactions_session_id ON context_compactions(session_id);
+
+-- 会话级「上下文用量」汇总：一行一个会话，只存**最新**一次提交的读数与压缩前后两份整份请求。
+-- 唯一读者是 /context-usage 面板（替代 compression_snapshots 那份，见 migrateV9 的原地接管）。
+--
+-- 列的取舍口径只有一条：**面板上看得见什么就存什么，面板没有的一律不落**。
+-- 「哪一轮 / 哪个节点压的、第 3 到第 7 轮一共省了多少」不归它管——那些事实
+-- agentloop_node_runs 与 round_traces 每轮都存了，在这里抄第二份就是冗余的第四个出处。
+--
+-- 六条裁定，写在这里以免后人「顺手补全」把它们当缺列加回来：
+--   1. 覆盖写，不是流水。每次提交都覆盖读数那几列（sent_tokens / window_tokens / est_before /
+--      est_after / threshold / segments_json / truncated），无论有没有压；只有压缩那几列
+--      （compress_count / last_stage 与 before_json + after_json）在真压过时才动。
+--      于是表体积是 O(会话数)，「每会话保留最近 N 行」的裁剪器不再需要。
+--   2. 不落派生值。顶部百分比 = sent_tokens / window_tokens，五段占比 = 各自 tokens / window_tokens，
+--      一律由读的一方现算——落派生值就是给「两个答案不一致」留位置。
+--   3. sent_tokens 一列两用：既是面板顶部那个百分比的分子（provider 真吐回来的 promptTokens），
+--      也是下一次提交的判据锚点。两处同源，锚点不必再扫 round_traces。
+--   4. window_tokens 与 threshold 必须落：两者都是**当时**生效的数。worker 事后换模型或改配置，
+--      拿现读配置去解释历史读数会得出另一个百分比。
+--   5. 不存画布坐标：run_id / node_id / node_run_id / round 四列一律不要（本表一会话一行，
+--      天生答不了「哪一次」，而那些归属在 agentloop_node_runs 里已经是持久化的事实）。
+--      同样不要老快照那六列：compressed / last_dropped / last_shrunk / last_compacted /
+--      last_estimated_chars / last_budget_chars（前四个是「压了什么动作」的流水字段，
+--      后两个单位与 token 口径不同源，接管时原样搬一次即弃）。
+--   6. 没压过时两份 JSON 留 '{}'，compress_count=0 与 last_stage='' 就如实表达「未触发」；
+--      把 after_json 复制成 before_json 会让面板两栏显示同一份内容，读的人以为压缩白做了。
+--      「为什么没压」属于诊断，走事件与日志（context_compact_skipped），不进这张表。
+--
+-- 不建任何二级索引：主键就是全部查询条件（WHERE session_id=?），一次读一行。
+CREATE TABLE IF NOT EXISTS messages_compactions (
+  session_id     TEXT PRIMARY KEY,
+  compress_count INTEGER NOT NULL DEFAULT 0,
+  last_stage     TEXT    NOT NULL DEFAULT '',
+  sent_tokens    INTEGER NOT NULL DEFAULT 0,
+  window_tokens  INTEGER NOT NULL DEFAULT 0,
+  est_before     INTEGER NOT NULL DEFAULT 0,
+  est_after      INTEGER NOT NULL DEFAULT 0,
+  threshold      INTEGER NOT NULL DEFAULT 0,
+  segments_json  TEXT    NOT NULL DEFAULT '[]',
+  before_json    TEXT    NOT NULL DEFAULT '{}',
+  after_json     TEXT    NOT NULL DEFAULT '{}',
+  truncated      INTEGER NOT NULL DEFAULT 0,
+  updated_at     INTEGER NOT NULL DEFAULT 0,
+  CONSTRAINT fk_msgcompact_session FOREIGN KEY(session_id) REFERENCES worker_sessions(id) ON DELETE CASCADE
+);
+
+-- ============================================================================
+-- 知识库（kb 域）：一个 worker 可以挂几台「目录型知识库」，每台指向本机一个目录。
+-- 命名按规范 1 的 <域>_<实体>：knowledge_bases 是容器级实体（一台库一行），
+-- knowledge_docs 是它的从表。见 docs/knowledge-base-embeddinggemma-qdrant.md。
+--
+-- 本域只存**台账**（哪个目录、有哪几篇、内容哈希是多少），不存向量也不存块正文：
+-- 那两样在 Qdrant 里只有一份，抄进 SQLite 就是两处货币——改一边忘一边，且没有第三个出处裁决谁对。
+-- 这里存在的唯一理由：增量入库要问「这个文件的内容哈希和上次一样吗」，
+-- 那是按 kb_id 过滤的关系查询，向量库答不了。
+--
+-- 三条裁定：
+--   1. status / last_error 必须落：一次整目录入库要跑几分钟，「库建好了但一篇都没灌进去」
+--      和「灌好了」在界面上必须分得开，否则用户只能靠猜。
+--   2. ingested_at 与 updated_at 分两列：前者只在**成功入库**时动，后者每次写行都动。
+--      合成一列就答不了「这台库多久没重新灌过了」。
+--   3. doc_count / chunk_count 是入库结束时的一次性快照，不是实时计数。
+--      面板要精确数就现算 COUNT(*)，别让两份口径并存。
+-- 时间戳一律毫秒 epoch（与全仓同一货币，不是秒）。
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS knowledge_bases (
+  id          TEXT PRIMARY KEY,
+  worker_id   TEXT NOT NULL,
+  name        TEXT NOT NULL,
+  source_path TEXT NOT NULL,
+  -- 最近一次入库时向量实际落在哪台 server 上（节点可改，留空＝全机默认 ai.kb.qdrantBaseUrl）。
+  -- 存的是换好的生效值而不是用户填的原文，理由见 internal/kb/meta.go 的 Base.ServerURL。
+  server_url  TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL DEFAULT 'empty',
+  doc_count   INTEGER NOT NULL DEFAULT 0,
+  chunk_count INTEGER NOT NULL DEFAULT 0,
+  last_error  TEXT,
+  ingested_at INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL,
+  CONSTRAINT fk_kbase_worker FOREIGN KEY(worker_id) REFERENCES workers(id) ON DELETE CASCADE
+);
+-- ListBases 的形状是 WHERE worker_id=? ORDER BY name ASC：复合索引一次覆盖过滤与排序，
+-- 不必再为 worker_id 单建一枚（同列两条索引只会让「哪条在用」变成猜谜）。
+CREATE INDEX IF NOT EXISTS idx_knowledge_bases_worker_id_name ON knowledge_bases(worker_id, name);
+
+-- 一台库里的一篇文档。id = DocID(kbID, 绝对路径)，与向量侧的 doc 过滤键同源。
+-- 外键级联是本表**唯一**的删除通道：DeleteBase 只删库行，靠这里把文档行一起带走
+-- （契约测试用 pragma_foreign_key_check 钉它成立）。
+CREATE TABLE IF NOT EXISTS knowledge_docs (
+  id           TEXT PRIMARY KEY,
+  kb_id        TEXT NOT NULL,
+  source_path  TEXT NOT NULL,
+  source_name  TEXT NOT NULL DEFAULT '',
+  content_hash TEXT NOT NULL DEFAULT '',
+  chunk_count  INTEGER NOT NULL DEFAULT 0,
+  bytes        INTEGER NOT NULL DEFAULT 0,
+  status       TEXT NOT NULL DEFAULT 'ok',
+  last_error   TEXT,
+  ingested_at  INTEGER NOT NULL DEFAULT 0,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  -- manual=1 ⇒ 这一篇是面板「新增文档块」直接建出来的，磁盘上没有源文件；整目录扫描的剪枝那一步据此跳过它
+  -- （否则用户刚加的块会被当成「文件已消失」静默删掉）。理由与补法见 internal/kb/meta.go 的 Doc.Manual
+  -- 与 datasource.go 的 ensureColumn("knowledge_docs","manual",…)。存量库靠补列，这里只给新库出厂形状。
+  manual       INTEGER NOT NULL DEFAULT 0,
+  CONSTRAINT fk_kdoc_base FOREIGN KEY(kb_id) REFERENCES knowledge_bases(id) ON DELETE CASCADE
+);
+-- ListDocs 的形状是 WHERE kb_id=? ORDER BY source_path ASC；顺带它是「按库删向量」
+-- 那条增量口径（删库前先列出它名下所有 doc）的取数路径。
+CREATE INDEX IF NOT EXISTS idx_knowledge_docs_kb_id_source_path ON knowledge_docs(kb_id, source_path);

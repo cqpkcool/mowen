@@ -31,7 +31,70 @@ var (
 	reJSFunc   = regexp.MustCompile(`(?m)^  (?:async )?function ([A-Za-z_$][\w$]*)\s*\(`)
 	reJSVar    = regexp.MustCompile(`(?m)^  (?:var|let|const) ([A-Za-z_$][\w$]*)\s*=`)
 	reCSSBlock = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	reTagSpan  = regexp.MustCompile(`(?s)<[A-Za-z/][^>]*>`)
+	reAttrName = regexp.MustCompile(`([A-Za-z][A-Za-z0-9-]*)\s*=\s*["']`)
 )
+
+// attrNameStarts 语料里所有「HTML 属性名」的起始偏移。
+//
+// 为什么要单独剔掉：分词器把 <input placeholder="…"> 里的 placeholder 也当成一个标识符，
+// 于是 style.css 里那条早已没有 DOM 宿主的 .placeholder 规则一直被判成「有生产者」。
+// 同理会漏的是任何与 HTML 属性同名的 class（title / name / value / type / hidden…）。
+// 只认「在某个标签区间内、且紧跟 = 引号」的位置 —— class="placeholder" 这种**属性值**里的
+// 类名仍是真生产者，因为值的起点不等于属性名起点。
+func attrNameStarts(corpus string) map[int]bool {
+	out := map[int]bool{}
+	for _, tag := range reTagSpan.FindAllStringIndex(corpus, -1) {
+		seg := corpus[tag[0]:tag[1]]
+		for _, m := range reAttrName.FindAllStringSubmatchIndex(seg, -1) {
+			// m[2]:m[3] 才是捕获组一（属性名本体）；m[1] 是整个匹配的结尾，会把下一个 token 的起点吃掉。
+			out[tag[0]+m[2]] = true
+		}
+	}
+	return out
+}
+
+// identPositions 每个标识符在语料里的全部命中区间（与 reIdent 同口径，避免另写 \b 造成判定分叉）。
+func identPositions(corpus string) map[string][][2]int {
+	out := map[string][][2]int{}
+	for _, m := range reIdent.FindAllStringIndex(corpus, -1) {
+		w := corpus[m[0]:m[1]]
+		out[w] = append(out[w], [2]int{m[0], m[1]})
+	}
+	return out
+}
+
+// hasClassProducer c 是否至少有一处命中不是 HTML 属性名。
+func hasClassProducer(c string, pos map[string][][2]int, attr map[int]bool) bool {
+	for _, r := range pos[c] {
+		if !attr[r[0]] {
+			return true
+		}
+	}
+	return false
+}
+
+// TestAttributeNameIsNotAClassProducer 阳性对照：属性名不算生产者，属性值/JS 字符串算。
+// 这条不依赖 style.css 的现状，钉的是「那个分词洞真的堵上了」——只改判据不配反例，
+// 下次谁把它改回去也不会有人知道。
+func TestAttributeNameIsNotAClassProducer(t *testing.T) {
+	cases := []struct {
+		name   string
+		corpus string
+		want   bool
+	}{
+		{"属性名占位", `<input placeholder="说点什么">`, false},
+		{"属性值里的同名 class", `<div class="placeholder"></div>`, true},
+		{"JS 里写出同名 class", `el('span','placeholder')`, true},
+		{"既有属性名也有真命中", "<input placeholder=\"x\">\n<div class=\"placeholder\"></div>", true},
+		{"完全没有命中", `<div>hi</div>`, false},
+	}
+	for _, tc := range cases {
+		if got := hasClassProducer("placeholder", identPositions(tc.corpus), attrNameStarts(tc.corpus)); got != tc.want {
+			t.Errorf("%s：生产者判定 got=%v want=%v", tc.name, got, tc.want)
+		}
+	}
+}
 
 // feCorpus 读出判死语料：前端四件套 + e2e 全部脚本 + web 包 Go 源码。
 func feCorpus(t *testing.T) string {
@@ -51,7 +114,7 @@ func feCorpus(t *testing.T) string {
 				return nil
 			}
 			if s, e := os.ReadFile(p); e == nil {
-				b.Write(s)
+				b.WriteString(lf(string(s)))
 				b.WriteByte('\n')
 			}
 			return nil
@@ -71,7 +134,7 @@ func feCorpus(t *testing.T) string {
 				return nil
 			}
 			if s, e := os.ReadFile(p); e == nil {
-				b.Write(s)
+				b.WriteString(lf(string(s)))
 				b.WriteByte('\n')
 			}
 			return nil
@@ -84,7 +147,7 @@ func feCorpus(t *testing.T) string {
 				continue
 			}
 			if s, er := os.ReadFile(filepath.Join(".", e.Name())); er == nil {
-				b.Write(s)
+				b.WriteString(lf(string(s)))
 				b.WriteByte('\n')
 			}
 		}
@@ -158,8 +221,10 @@ func deadCSSClasses(t *testing.T) []string {
 	t.Helper()
 	css := reCSSBlock.ReplaceAllString(readStatic(t, "style.css"), " ")
 	corpus := feCorpus(t)
-	tokens, frags := feTokens(corpus)
+	_, frags := feTokens(corpus)
 	mapVals := mapValsOf(corpus)
+	pos := identPositions(corpus)
+	attr := attrNameStarts(corpus)
 	seen := map[string]bool{}
 	var dead []string
 	for _, m := range reCSSClass.FindAllStringSubmatch(css, -1) {
@@ -168,7 +233,7 @@ func deadCSSClasses(t *testing.T) []string {
 			continue
 		}
 		seen[c] = true
-		if tokens[c] > 0 || dynFamily(c, frags, mapVals) {
+		if hasClassProducer(c, pos, attr) || dynFamily(c, frags, mapVals) {
 			continue
 		}
 		dead = append(dead, c)
@@ -301,9 +366,6 @@ var clsNoStyleExempt = map[string]string{
 	"al-test-result":         "① 容器，内容由 .al-test-path 等着色",
 	"al-tool-checkbox-input": "① 父 .al-tool-items 内 input[type=checkbox] 命中",
 	"al-tool-group-toggle":   "① 同元素有 .al-tool-group-title",
-	"ctc-panel-before":       "① 同元素有 .ctc-panel（点色走内联 style）",
-	"ctc-panel-after":        "① 同元素有 .ctc-panel",
-	"ctx-build-info-close":   "① 同元素有 .close-btn",
 	"ctx-popup-close":        "① 同元素有 .x",
 	"modal-btn-ghost":        "① 同元素有 .modal-btn（ghost = 默认外观）",
 	"file-parent":            "① 同元素有 .file-item",
@@ -315,12 +377,19 @@ var clsNoStyleExempt = map[string]string{
 	"bgt-output":          "② app.js 点击代理 classList.contains",
 	"tdel-btn":            "② app.js 删除按钮点击代理",
 	"ct-btn-text":         "② querySelector 锚点（按钮文案切换）",
-	"qm-open":             "② 记录当前展开行，不上样式",
 	"jv-open":             "② JSON 树展开态，由内联 display 控制",
 	"n8n-debug-sec-child": "② 嵌套层级标记",
 	"has":                 "② 徽章计数态标记",
 	"worker-only-head":    "② 员工视图头部标记（样式走 .wx-avatar 基类）",
 	"has-review-team":     "② workbench 态标记",
+	// 卡片那一行配置读数的类型标记：同元素必带 .rf-cbranch/.rf-cjudge（配色与排版都由它承担），
+	// 六分类配色只有一条出处（.rf-cnode 上的 --nc → 名字行），不再按类型各刷一遍色。
+	"rf-cintent":    "① 同元素有 .rf-cbranch",
+	"rf-cplan":      "① 同元素有 .rf-cbranch",
+	"rf-csummarize": "① 同元素有 .rf-cbranch",
+	"rf-ccompress":  "① 同元素有 .rf-cbranch",
+	"rf-cknowledge": "① 同元素有 .rf-cbranch",
+	"rf-crepl":      "① 同元素有 .rf-cbranch",
 	// ③ 登记欠账（有排版影响，本轮未改）
 	"rt-error-box":   "③ 报错文本框无红底/红字，与 .rt-diff 不一致",
 	"rt-error-group": "③ 包裹层，子元素 .rt-empty/.rt-err 各自成块",

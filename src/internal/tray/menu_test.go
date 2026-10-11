@@ -28,11 +28,11 @@ func TestBuildMenuHasEveryActionRowInOrder(t *testing.T) {
 			ids = append(ids, it.ID)
 		}
 	}
-	want := []string{IDOpenMain, IDPanel, IDAddressLine, IDAutostart, IDQuit}
+	want := []string{IDOpenMain, IDOpenBrowser, IDAutostart, IDQuit}
 	if strings.Join(ids, ",") != strings.Join(want, ",") {
 		t.Fatalf("菜单行的顺序/数量变了：\n got %v\nwant %v", ids, want)
 	}
-	// 分隔线必须真的存在（没有它，五项会挤成一坨，读起来像五个同权动作）。
+	// 分隔线必须真的存在（没有它，几项会挤成一坨，读起来像几个同权动作）。
 	seps := 0
 	for _, it := range got {
 		if it.Separator {
@@ -51,7 +51,7 @@ func TestBuildMenuGreetsNothingWhenNotServing(t *testing.T) {
 	items := BuildMenu(st)
 	for _, it := range items {
 		switch it.ID {
-		case IDOpenMain, IDPanel, IDAddressLine:
+		case IDOpenMain, IDOpenBrowser:
 			if it.Enabled {
 				t.Errorf("%s 在服务没起来时还是可点的：按下去只会得到一个错误气泡", it.ID)
 			}
@@ -60,9 +60,6 @@ func TestBuildMenuGreetsNothingWhenNotServing(t *testing.T) {
 	// 退出必须永远可点 —— 服务卡住时它是用户唯一的出口。
 	if !itemByID(items, IDQuit).Enabled {
 		t.Error("退出被灰掉了：那等于把这个进程锁死")
-	}
-	if !strings.Contains(itemByID(items, IDAddressLine).Label, "未就绪") {
-		t.Errorf("未就绪时那一行该说实话：%s", itemByID(items, IDAddressLine).Label)
 	}
 }
 
@@ -280,8 +277,7 @@ func TestDispatchMissingWiringNamesTheAction(t *testing.T) {
 		what string
 	}{
 		{IDOpenMain, func(a *Actions) { a.OpenMain = nil }, "打开主界面"},
-		{IDPanel, func(a *Actions) { a.ShowPanel = nil }, "状态面板"},
-		{IDAddressLine, func(a *Actions) { a.CopyAddress = nil }, "复制地址"},
+		{IDOpenBrowser, func(a *Actions) { a.OpenInBrowser = nil }, "在浏览器中打开"},
 		{IDAutostart, func(a *Actions) { a.SetAutostart = nil }, "开机自启"},
 		{IDQuit, func(a *Actions) { a.Quit = nil }, "退出"},
 	}
@@ -309,6 +305,29 @@ func TestDispatchOpenMainNeedsAnAddress(t *testing.T) {
 	}
 }
 
+func TestDispatchOpenBrowserNeedsAnAddress(t *testing.T) {
+	// 与上面那条同形，但这一行是新加的：它拿的是 State.BaseURL，而地址只有真的在监听才有。
+	// 少了这一格，「服务没起来」时的菜单上会出现一行点下去静默成功的浏览器入口。
+	st := readyState()
+	st.Serving = false
+	err := Dispatch(IDOpenBrowser, st, fakeActions(map[string]int{}))
+	if err == nil || !strings.Contains(err.Error(), "没起") {
+		t.Fatalf("服务没起来时在浏览器中打开该报错，实际：%v", err)
+	}
+	// 齐了接线时必须把**现值里那份地址**递出去，不是拿一个写死的口：两处地址分叉的表现是
+	// 「浏览器打开的是昨天那个端口」。
+	ran := map[string]int{}
+	var got string
+	acts := fakeActions(ran)
+	acts.OpenInBrowser = func(url string) error { ran[IDOpenBrowser]++; got = url; return nil }
+	if err := Dispatch(IDOpenBrowser, readyState(), acts); err != nil {
+		t.Fatalf("就绪时不该报错：%v", err)
+	}
+	if got != readyState().BaseURL {
+		t.Errorf("递给浏览器的地址是 %q，应为现值 %q", got, readyState().BaseURL)
+	}
+}
+
 func TestDispatchAutostartWritesExactlyWhatToggleTargetSays(t *testing.T) {
 	// 接线处不能自己再判一遍 on/off —— 两处判断迟早分叉，分叉的代价是一条开机起不来的登记。
 	st := readyState()
@@ -324,29 +343,16 @@ func TestDispatchAutostartWritesExactlyWhatToggleTargetSays(t *testing.T) {
 	}
 }
 
-func TestTooltipCarriesTheAddress(t *testing.T) {
+// TestTooltipTellsReadyFromNotReady 悬停文字只报「在不在跑」这一件事：
+// 自 2026-10-08 起托盘不再显示服务地址，未就绪时要说实话，就绪时不许再说「未就绪」。
+func TestTooltipTellsReadyFromNotReady(t *testing.T) {
 	st := readyState()
-	if got := Tooltip(st); !strings.Contains(got, st.BaseURL) {
-		t.Errorf("悬停文字该带地址（两个实例并存时唯一能分辨的东西）：%s", got)
+	if got := Tooltip(st); strings.Contains(got, "未就绪") {
+		t.Errorf("服务在跑时悬停文字不该说未就绪：%s", got)
 	}
 	st.Serving = false
 	if got := Tooltip(st); !strings.Contains(got, "未就绪") {
-		t.Errorf("没在服务时不许继续报地址：%s", got)
-	}
-}
-
-func TestPanelURLShape(t *testing.T) {
-	got, err := PanelURL("http://127.0.0.1:8080/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "http://127.0.0.1:8080/tray.html" {
-		t.Errorf("尾斜杠没归一（双斜杠会得到一个 404 的面板窗口，而 404 页和「面板坏了」长得一样）：%s", got)
-	}
-	for _, bad := range []string{"", "   ", "127.0.0.1:8080", "ftp://x"} {
-		if _, err := PanelURL(bad); err == nil {
-			t.Errorf("%q 不该被当成可用的面板地址", bad)
-		}
+		t.Errorf("没在服务时悬停文字该说实话：%s", got)
 	}
 }
 
@@ -354,58 +360,36 @@ func TestDepsValidateNamesWhatIsMissing(t *testing.T) {
 	if err := (Deps{}).Validate(); err == nil || !strings.Contains(err.Error(), "State") {
 		t.Errorf("空 Deps 该点名缺 State，实际：%v", err)
 	}
-	d := Deps{State: func() (State, error) { return readyState(), nil },
-		Actions: Actions{OpenMain: func(string) error { return nil }, Quit: func() {}}}
+	wired := func() Actions {
+		return Actions{
+			OpenMain:      func(string) error { return nil },
+			OpenInBrowser: func(string) error { return nil },
+			Quit:          func() {},
+		}
+	}
+	d := Deps{State: func() (State, error) { return readyState(), nil }, Actions: wired()}
 	if err := d.Validate(); err != nil {
 		t.Errorf("接齐了还报错：%v", err)
 	}
-	for _, drop := range []func(*Deps){func(d *Deps) { d.Actions.OpenMain = nil }, func(d *Deps) { d.Actions.Quit = nil }} {
-		dd := d
-		dd.Actions = Actions{OpenMain: func(string) error { return nil }, Quit: func() {}}
-		drop(&dd)
+	for _, drop := range []func(*Actions){
+		func(a *Actions) { a.OpenMain = nil },
+		func(a *Actions) { a.OpenInBrowser = nil },
+		func(a *Actions) { a.Quit = nil },
+	} {
+		dd := Deps{State: d.State, Actions: wired()}
+		drop(&dd.Actions)
 		if err := dd.Validate(); err == nil {
 			t.Error("少一件接线却通过了校验")
 		}
 	}
 }
 
-func TestPanelEnabledNeedsAllThreeInputs(t *testing.T) {
-	// PanelExe 故意是一个不存在的文件名：这条测试会真的走到 spawn，
-	// 拿 "msedge.exe" 当参数的话，`go test` 会在开发机上弹出一个真浏览器窗口。
-	full := Deps{Panel: NewPanel(SpawnLauncher, ForegroundByPID),
-		PanelExe: "definitely-not-a-browser.exe", PanelProfile: `D:\mowen\tray-profile`}
-	if !full.panelEnabled() {
-		t.Fatal("三件齐了应该判可用")
-	}
-	for _, brk := range []func(*Deps){
-		func(d *Deps) { d.Panel = nil },
-		func(d *Deps) { d.PanelExe = "" },
-		func(d *Deps) { d.PanelProfile = "   " },
-	} {
-		d := full
-		brk(&d)
-		if d.panelEnabled() {
-			t.Error("少一件还判可用：菜单会给出一个点了必然失败的「状态面板」")
-		}
-	}
-	st := readyState()
-	if err := full.ShowPanel(st); err == nil {
-		t.Error("用一个不存在的 exe 起面板却报成功 —— 失败被吞了，用户只会觉得「点了没反应」")
-	}
-	// 三件不齐时必须报**这一件**，而不是拿去 spawn 再报一个 exec 错误。
-	full.Panel = nil
-	if err := full.ShowPanel(st); err != ErrNoBrowser {
-		t.Errorf("缺面板时应回 ErrNoBrowser（菜单那句「面板起不来」靠它），实际：%v", err)
-	}
-}
-
 func fakeActions(ran map[string]int) Actions {
 	return Actions{
-		OpenMain:     func(string) error { ran[IDOpenMain]++; return nil },
-		ShowPanel:    func() error { ran[IDPanel]++; return nil },
-		CopyAddress:  func(string) error { ran[IDAddressLine]++; return nil },
-		SetAutostart: func(bool) error { ran[IDAutostart]++; return nil },
-		Quit:         func() { ran[IDQuit]++ },
+		OpenMain:      func(string) error { ran[IDOpenMain]++; return nil },
+		OpenInBrowser: func(string) error { ran[IDOpenBrowser]++; return nil },
+		SetAutostart:  func(bool) error { ran[IDAutostart]++; return nil },
+		Quit:          func() { ran[IDQuit]++ },
 	}
 }
 

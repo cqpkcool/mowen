@@ -266,155 +266,6 @@ func (c *aiManagementConfig) Port() int {
 	return c.num("ai.server.port", parseInt(defaultOf("ai.server.port")))
 }
 
-func (c *aiManagementConfig) MaxLoopRounds() int {
-	return c.num("ai.agent.maxLoopRounds", parseInt(defaultOf("ai.agent.maxLoopRounds")))
-}
-
-func (c *aiManagementConfig) ModelRetryCount() int {
-	return c.num("ai.agent.modelRetryCount", parseInt(defaultOf("ai.agent.modelRetryCount")))
-}
-
-// ModelRetryBackoffMs 模型调用失败重试之间的退避间隔（毫秒）。默认 2000ms。
-// 取代原先写死的「每 200ms 探一次取消、连等 10 次 = 固定 2s」，改为可经
-// ai.agent.modelRetryBackoffMs 全局配置、worker 经 modelRetryBackoffMs 局部覆盖。
-func (c *aiManagementConfig) ModelRetryBackoffMs() int {
-	return c.num("ai.agent.modelRetryBackoffMs", 2000)
-}
-
-func (c *aiManagementConfig) LoopThreshold() int {
-	return c.num("ai.agent.loopThreshold", parseInt(defaultOf("ai.agent.loopThreshold")))
-}
-
-func (c *aiManagementConfig) StagnationThreshold() int {
-	return c.num("ai.agent.stagnationThreshold", parseInt(defaultOf("ai.agent.stagnationThreshold")))
-}
-
-// LoopTimeLimitMs agent loop 引擎总时长上限（毫秒）：单任务超过该时长被引擎终止（limit 状态）。
-// 默认 48h（172800000ms），支持超长任务；对应 engine.Params.TimeLimitMs。
-func (c *aiManagementConfig) LoopTimeLimitMs() int64 {
-	return c.numLong("ai.loop.timeLimitMs", parseLong(defaultOf("ai.loop.timeLimitMs")))
-}
-
-// LoopMaxModelCalls agent loop 模型调用次数上限（兜底防死循环）：单任务模型调用累计达到该值即终止。
-// 默认 20000，避免 24h+ 连续任务被调用次数提前卡死；对应 engine.Params.CallLimit。
-func (c *aiManagementConfig) LoopMaxModelCalls() int {
-	return c.num("ai.loop.maxModelCalls", parseInt(defaultOf("ai.loop.maxModelCalls")))
-}
-
-// LoopMaxNodeExecs agent loop 节点执行次数熔断上限（对应 engine.Params.ExecLimit）。
-// 引擎每执行一个节点计数 +1（含 branch/start 这类不消耗模型调用的节点），用于切断
-// 「不含模型调用的画布死循环」——那种循环 calls 永远不增长，只有这道熔断拦得住。
-// 默认 0 = 不显式设限，由 runGraph 按「调用上限 × 每轮节点数」推导 nodeCap；> 0 才生效。
-func (c *aiManagementConfig) LoopMaxNodeExecs() int {
-	return c.num("ai.loop.maxNodeExecs", parseInt(defaultOf("ai.loop.maxNodeExecs")))
-}
-
-// E2EMaxIterations 单个 E2E 测试节点的测试迭代上限（默认 12 轮）。
-// 对应 ai.agent.e2eMaxIterations；worker 级可经 e2eMaxIterations 覆盖（见 mergedConfig）。
-func (c *aiManagementConfig) E2EMaxIterations() int {
-	return c.num("ai.agent.e2eMaxIterations", 12)
-}
-
-func (c *aiManagementConfig) ToolOutputLimit() int {
-	return c.num("ai.agent.toolOutputLimit", parseInt(defaultOf("ai.agent.toolOutputLimit")))
-}
-
-// ToolOutputMiddleRatio P0-1：中段截断时「头部占比」（0–100，默认 60）。
-// 0 = 退回纯头部截断（等价旧的 clip 行为，作为回退开关保留）。
-func (c *aiManagementConfig) ToolOutputMiddleRatio() int {
-	return c.num("ai.agent.toolOutputMiddleRatio", parseInt(defaultOf("ai.agent.toolOutputMiddleRatio")))
-}
-
-// DoomLoopThreshold P0-4：同工具 + 同参数连续调用多少次即判定为打转（默认 3）。
-// 与 stagnationThreshold（含输出、阈值大）职责分离：这条专抓「参数一动没动」的真打转。
-func (c *aiManagementConfig) DoomLoopThreshold() int {
-	return c.num("ai.agent.doomLoopThreshold", parseInt(defaultOf("ai.agent.doomLoopThreshold")))
-}
-
-// DoomLoopAction P0-4：触发后的动作（warn = 仅注入告警；pause = 暂停该工具）。
-func (c *aiManagementConfig) DoomLoopAction() string {
-	return c.str("ai.agent.doomLoopAction", defaultOf("ai.agent.doomLoopAction"))
-}
-
-func (c *aiManagementConfig) EventOutputLimit() int {
-	return c.num("ai.agent.eventOutputLimit", parseInt(defaultOf("ai.agent.eventOutputLimit")))
-}
-
-func (c *aiManagementConfig) AttachTextCap() int {
-	return c.num("ai.agent.attachTextCap", parseInt(defaultOf("ai.agent.attachTextCap")))
-}
-
-// 停滞提前反馈：写死默认开启，不再暴露为用户可配置项
-func (c *aiManagementConfig) StagnationFeedback() bool {
-	return true
-}
-
-// 停滞提前反馈触发点：写死默认 3，不再暴露为用户可配置项
-func (c *aiManagementConfig) StagnationFeedbackAt() int {
-	v := 3
-	// 防御：反馈点必须 < 停滞硬阈值，否则退化为硬阈值前一步，避免永不触发
-	t := c.StagnationThreshold()
-	if v >= t {
-		v = max(1, t-1)
-	}
-	return v
-}
-
-func (c *aiManagementConfig) DefaultMode() string {
-	return c.str("ai.agent.defaultMode", defaultOf("ai.agent.defaultMode"))
-}
-
-// ReviewerTimeoutMs 评审级独立超时（毫秒）：非流式评审调用 client.Chat 的总耗时上限，默认 120s。
-// 与 worker 的 model.timeoutMs 解耦——评审员端点挂起（内网网关偶发 blink）时按此上限放弃评审，
-// 走「评审调用失败」红线分支（Decision=error），绝不给 worker 回灌任何内容（R-6）。
-func (c *aiManagementConfig) ReviewerTimeoutMs() int {
-	return c.num("reviewer.timeoutMs", 120000)
-}
-
-// ReviewerMaxLoopRounds 评审员内部 agent loop 最大轮数，默认 8。
-// 不复用 worker 的 ai.agent.maxLoopRounds（默认 300），否则模型不吐 VERDICT 时会空转到 300 轮（R-5/③）。
-func (c *aiManagementConfig) ReviewerMaxLoopRounds() int {
-	return c.num("reviewer.maxLoopRounds", 8)
-}
-
-// ReviewAsync 评审调度是否异步剥离 drain（P1-4）。默认 false（同步，与历史行为一致）；
-// true 时评审链交给独立评审池、drain 立即释放 worker 调度槽，评审池持有 producing 窗口跑完评审链（渲染等价）。
-func (c *aiManagementConfig) ReviewAsync() bool {
-	return c.boolean("review.async", false)
-}
-
-// ResumeMaxWaitMs 续连的最长等待上限（秒）。
-func (c *aiManagementConfig) ResumeMaxWaitMs() int {
-	return c.num("ai.agent.resumeMaxWaitMs", parseInt(defaultOf("ai.agent.resumeMaxWaitMs")))
-}
-
-// ResumePollMs 续连等待循环的轮询间隔（秒，可小数；消费侧 ×1000 得毫秒）。
-func (c *aiManagementConfig) ResumePollMs() float64 {
-	return c.numFloat("ai.agent.resumePollMs", parseFloat(defaultOf("ai.agent.resumePollMs")))
-}
-
-func (c *aiManagementConfig) QueueMaxPerSession() int {
-	return c.num("ai.queue.maxPerSession", parseInt(defaultOf("ai.queue.maxPerSession")))
-}
-
-// QueueEvictIdleMs 入站队列空闲回收阈值（秒）。
-func (c *aiManagementConfig) QueueEvictIdleMs() int64 {
-	return c.numLong("ai.queue.evictIdleMs", parseLong(defaultOf("ai.queue.evictIdleMs")))
-}
-
-// SseIdleMs 消费端 SSE 在「无任务」时的最大保活时长（秒）。
-func (c *aiManagementConfig) SseIdleMs() int64 {
-	return c.numLong("ai.sse.idleMs", parseLong(defaultOf("ai.sse.idleMs")))
-}
-
-// WireIdleMs 上游 LLM 流式「线路静默」看门狗超时（毫秒）。独立于 SseIdleMs：
-// 只关心「整条连接是否彻底无字节」，用于收尸真正死掉的连接（TCP 半开 / 代理卡死 /
-// 对端崩溃但连接未断）——这类连接不发心跳，内容感知空闲超时也永远不触发。
-// 默认 900000ms（15min），应 >= SseIdleMs 的 3 倍。
-func (c *aiManagementConfig) WireIdleMs() int64 {
-	return c.numLong("ai.sse.wireIdleMs", 900000)
-}
-
 func (c *aiManagementConfig) ContextCharBudget() int {
 	return c.num("ai.context.charBudget", parseInt(defaultOf("ai.context.charBudget")))
 }
@@ -477,6 +328,28 @@ func (c *aiManagementConfig) ContextArchiveEnabled() bool {
 	return c.boolean("ai.context.archiveEnabled", parseBool(defaultOf("ai.context.archiveEnabled")))
 }
 
+// ContextArchiveMaxRows 每会话副仓保留的条数上限（默认 2000，面板区间 50–200000）。
+//
+// 执法点在写入那一侧（agent/impl.archiveToolOutput）：seq 稠密且同号唯一，
+// 「最新号 − 保留数」就是允许存活的跨度，一条走索引的 DELETE 即可，不必为配额多问一次库。
+//
+// 读到 <=0 时**不执法**（不是「清零」）：那种值只可能来自用户把这一栏改坏，
+// 宁可让副仓继续涨，也不能因为一次配置缺失就把无损原文删掉。
+//
+// 默认值取字面量而不是 defaultOf(key)（与 summary* 一族同法）：这两个键一旦读不到默认值，
+// 语义就是「没有上限」，而「没有上限」正是本条要修的缺陷本身——让缺陷成为缺省分支是危险的。
+func (c *aiManagementConfig) ContextArchiveMaxRows() int {
+	return c.num("ai.context.archiveMaxRows", 2000)
+}
+
+// ContextArchiveMaxBytes 每会话副仓保留的字符数上限（size 列之和，默认 2000000）。
+//
+// 执法点在召回缓存那一边（loadArchive 之后）：整档已经在内存里了，这是唯一一处零成本读数；
+// 条数管不住「几条几万行的构建日志」，所以两个读数缺一不可。<=0 同样是不执法，理由同上。
+func (c *aiManagementConfig) ContextArchiveMaxBytes() int {
+	return c.num("ai.context.archiveMaxBytes", 2000000)
+}
+
 // ContextRecallEnabled 是否启用「按用户本轮提问检索历史原文并回填」（默认开）。
 func (c *aiManagementConfig) ContextRecallEnabled() bool {
 	return c.boolean("ai.context.recallEnabled", parseBool(defaultOf("ai.context.recallEnabled")))
@@ -534,6 +407,15 @@ func (c *aiManagementConfig) ContextAnchorEnabled() bool {
 	return c.boolean("ai.context.anchorEnabled", parseBool(defaultOf("ai.context.anchorEnabled")))
 }
 
+// ContextUserMemoryEnabled 是否每次模型调用都注入 [用户记忆] 块（默认开）。
+//
+// 这一开关保护的是一条「有 UI、有列、有 CRUD、但曾经没有读者」的路径：
+// workers.user_memory 只有被注入进请求才算兑现界面上的承诺。关掉它，那一栏就退回
+// 「纯备注」——存着、看得见、模型读不到。
+func (c *aiManagementConfig) ContextUserMemoryEnabled() bool {
+	return c.boolean("ai.context.userMemoryEnabled", parseBool(defaultOf("ai.context.userMemoryEnabled")))
+}
+
 func (c *aiManagementConfig) ContextMaxTokens() int {
 	return c.num("ai.context.maxTokens", parseInt(defaultOf("ai.context.maxTokens")))
 }
@@ -550,32 +432,11 @@ func (c *aiManagementConfig) ContextToolResultMaxChars() int {
 	return c.num("ai.context.toolResultMaxChars", parseInt(defaultOf("ai.context.toolResultMaxChars")))
 }
 
-// ContextCompactEvery agent loop 长任务上下文压缩节奏：每 N 轮模型调用强制重跑一次压缩
-// （0 或负 = 关闭，仅按预算触发）。默认 8。
-func (c *aiManagementConfig) ContextCompactEvery() int {
-	return c.num("ai.context.compactEvery", parseInt(defaultOf("ai.context.compactEvery")))
-}
-
 // ContextCompactTriggerPercent 运行期压缩触发阈值（百分比 0-1）。默认 0.85。
 // 估算 token 超过「预算 × 该阈值」即触发，显式留出 ~15% reserve 余量，避免逼近窗口上限才压。
+// 这是「要不要压」的**唯一**旋钮（2026-09-23 用户裁定：冷却/定期/最小可压/收缩护栏全部退出判据）。
 func (c *aiManagementConfig) ContextCompactTriggerPercent() float64 {
 	return c.numFloat("ai.context.compactTriggerPercent", parseFloat(defaultOf("ai.context.compactTriggerPercent")))
-}
-
-// ContextCompactMinSavedTokens 最小节省阈值（token）。默认 2000。
-// 压缩后节省 token 不足该值视为「压了等于没压」，放弃本次压缩并维持原消息，
-// 防止抖动与无谓扰动（对齐 grok-build min_compactable_tokens 思想）。
-func (c *aiManagementConfig) ContextCompactMinSavedTokens() int {
-	return c.num("ai.context.compactMinSavedTokens", parseInt(defaultOf("ai.context.compactMinSavedTokens")))
-}
-
-// ContextCompactMinNewTokens 周期性压缩的前置门槛（P1-2）：距上次压缩以来新增 token 不足该值时，
-// 即使轮数到了也跳过。默认 4000。
-//
-// 背景：compactEvery=8 是「每 8 轮无条件压一次」。短任务里上下文可能只有 2000 token 也被摘要一遍——
-// 既浪费一次 LLM 调用，又凭空制造一次失忆机会（每次压缩都是「压缩→失忆→重做」死循环的潜在扳机）。
-func (c *aiManagementConfig) ContextCompactMinNewTokens() int {
-	return c.num("ai.context.compactMinNewTokens", parseInt(defaultOf("ai.context.compactMinNewTokens")))
 }
 
 // ContextCompactMode 压缩模式（对齐 grok-build IntraCompactionMode）。默认 "fullreplace"。
@@ -583,14 +444,10 @@ func (c *aiManagementConfig) ContextCompactMode() string {
 	return c.str("ai.context.compactMode", defaultOf("ai.context.compactMode"))
 }
 
-// ContextCompactMaxReductionRatio 收缩护栏（0-1）。默认 0.8（至少缩 20%）。
-func (c *aiManagementConfig) ContextCompactMaxReductionRatio() float64 {
-	return c.numFloat("ai.context.compactMaxReductionRatio", parseFloat(defaultOf("ai.context.compactMaxReductionRatio")))
-}
-
-// ContextCompactMinCompactableTokens token 下限。默认 5000。
-func (c *aiManagementConfig) ContextCompactMinCompactableTokens() int {
-	return c.num("ai.context.compactMinCompactableTokens", parseInt(defaultOf("ai.context.compactMinCompactableTokens")))
+// ContextEnforcement 阶梯压不到位时的保底动作（见 ai-default-specs.properties 那段）。
+// 默认 "clip"；非法值不在此归一（由 compaction.ParamsFromConfig 收敛到 clip），配置层原样回显便于面板指认。
+func (c *aiManagementConfig) ContextEnforcement() string {
+	return c.str("ai.context.enforcement", defaultOf("ai.context.enforcement"))
 }
 
 // ContextCompactSummarizerBudget 摘要器输入预算（token）。0 = 自动。
@@ -712,21 +569,20 @@ var fields = []field{
 	{"ai.context.headProtect", "contextHeadProtect", "int", 0, 50, "上下文与工具", "头部保护条数", "条", nil},
 	{"ai.context.tailRatio", "contextTailRatio", "int", 0, 60, "上下文与工具", "尾部窗口占比", "%", nil},
 	{"ai.context.toolResultMaxChars", "contextToolResultMaxChars", "int", 0, 50000, "上下文与工具", "工具结果折叠阈值", "字符", nil},
-	{"ai.context.compactEvery", "contextCompactEvery", "int", 0, 500, "上下文与工具", "长任务上下文压缩间隔", "轮", nil},
 	{"ai.context.compactTriggerPercent", "contextCompactTriggerPercent", "float", 0.1, 1.0, "上下文与工具", "压缩触发阈值（预算占比）", "", nil},
-	{"ai.context.compactMinSavedTokens", "contextCompactMinSavedTokens", "int", 0, 100000, "上下文与工具", "最小节省阈值", "token", nil},
-	{"ai.context.compactMinNewTokens", "contextCompactMinNewTokens", "int", 0, 100000, "上下文与工具", "周期压缩新增门槛", "token", nil},
+	{"ai.context.enforcement", "contextEnforcement", "enum", 0, 0, "上下文与工具", "压不到位时的保底", "", []string{"observe", "clip"}},
 	{"ai.context.compactMode", "contextCompactMode", "enum", 0, 0, "上下文与工具", "压缩模式", "", []string{"fullreplace", "headtail"}},
-	{"ai.context.compactMaxReductionRatio", "contextCompactMaxReductionRatio", "float", 0.1, 1.0, "上下文与工具", "收缩护栏比例", "", nil},
-	{"ai.context.compactMinCompactableTokens", "contextCompactMinCompactableTokens", "int", 0, 100000, "上下文与工具", "最小可压 token 下限", "token", nil},
 	{"ai.context.compactSummarizerBudget", "contextCompactSummarizerBudget", "int", 0, 200000, "上下文与工具", "摘要器输入预算", "token", nil},
 	// ── 防失忆：无损副仓 / 意图召回 / 长期锚点 ──
 	{"ai.context.archiveEnabled", "contextArchiveEnabled", "bool", 0, 0, "防失忆", "工具原文写入无损副仓", "", nil},
+	{"ai.context.archiveMaxRows", "contextArchiveMaxRows", "int", 50, 200000, "防失忆", "每会话副仓条数上限", "条", nil},
+	{"ai.context.archiveMaxBytes", "contextArchiveMaxBytes", "int", 50000, 50000000, "防失忆", "每会话副仓字符上限", "字符", nil},
 	{"ai.context.recallEnabled", "contextRecallEnabled", "bool", 0, 0, "防失忆", "按意图召回历史原文片段", "", nil},
 	{"ai.context.recallMaxItems", "contextRecallMaxItems", "int", 1, 30, "防失忆", "单次召回最多回填条数", "条", nil},
 	{"ai.context.recallMaxTokens", "contextRecallMaxTokens", "int", 500, 40000, "防失忆", "召回块 token 预算", "token", nil},
 	{"ai.context.recallSnippetChars", "contextRecallSnippetChars", "int", 200, 8000, "防失忆", "单个片段窗口字符数", "字符", nil},
 	{"ai.context.anchorEnabled", "contextAnchorEnabled", "bool", 0, 0, "防失忆", "长期记忆锚点常驻注入", "", nil},
+	{"ai.context.userMemoryEnabled", "contextUserMemoryEnabled", "bool", 0, 0, "防失忆", "用户记忆常驻注入", "", nil},
 	// ── P0-2：旧工具输出 prune（每轮渐进瘦身，先于压缩执行）──
 	{"ai.context.pruneProtectTurns", "pruneProtectTurns", "int", 0, 20, "上下文与工具", "prune 保护最近轮数", "轮", nil},
 	{"ai.context.pruneMinChars", "pruneMinChars", "int", 0, 100000, "上下文与工具", "prune 单条最小字符", "字符", nil},
@@ -746,6 +602,60 @@ var fields = []field{
 	{"reviewer.timeoutMs", "reviewerTimeoutMs", "int", 1000, 600000, "评审", "评审调用超时", "毫秒", nil},
 	{"reviewer.maxLoopRounds", "reviewerMaxLoopRounds", "int", 1, 100, "评审", "评审最大空转轮数", "轮", nil},
 	{"review.async", "reviewAsync", "bool", 0, 0, "评审", "评审异步剥离 drain", "", nil},
+	// ── 微信 1:1 自动回复（companion 进程内 Go 包，仅 Windows 桌面机）──
+	{"ai.wechat.enabled", "weChatEnabled", "bool", 0, 0, "微信自动回复", "启用微信 1:1 自动回复", "", nil},
+	{"ai.wechat.mode", "weChatMode", "enum", 0, 0, "微信自动回复", "接入模式", "", []string{"windows", "mock"}},
+	{"ai.wechat.pollIntervalMs", "weChatPollIntervalMs", "int", 500, 60000, "微信自动回复", "轮询间隔（截屏频率）", "毫秒", nil},
+	{"ai.wechat.dryRun", "weChatDryRun", "bool", 0, 0, "微信自动回复", "灰度：只填框不发送", "", nil},
+	{"ai.wechat.maxHistory", "weChatMaxHistory", "int", 1, 50, "微信自动回复", "单客户上下文条数", "条", nil},
+	{"ai.wechat.autoSend", "weChatAutoSend", "bool", 0, 0, "微信自动回复", "自动发送（否则只生成）", "", nil},
+	{"ai.wechat.targetWorkerId", "weChatTargetWorkerId", "string", 0, 0, "微信自动回复", "承接回复的 worker", "", nil},
+	// ── 开发者环境（全局默认，客户端本机工具链路径；纯存储/编辑，经通用 fields/AllConfig/UpdateConfig 通道）──
+	{"ai.dev.mavenPath", "mavenPath", "string", 0, 0, "开发环境", "Maven 路径", "", nil},
+	{"ai.dev.goPath", "goPath", "string", 0, 0, "开发环境", "Go 路径", "", nil},
+	{"ai.dev.pythonPath", "pythonPath", "string", 0, 0, "开发环境", "Python 路径", "", nil},
+	{"ai.dev.javaPath", "javaPath", "string", 0, 0, "开发环境", "Java 路径", "", nil},
+	{"ai.dev.nodePath", "nodePath", "string", 0, 0, "开发环境", "Node.js 路径", "", nil},
+	{"ai.dev.envDesc", "envDesc", "string", 0, 0, "开发环境", "开发环境说明（按「参数→角色」描述本机：developer 配置本体、agent 系统开发环境、操作系统）", "", nil},
+}
+
+// ResolveDevEnvBinDirs 把开发者环境配置的工具链路径解析为「可直接前置到 PATH 的目录」列表。
+// 仅纳入存在的目录（空串 / 不存在跳过），避免向子进程注入无效路径：
+//   - 路径指向可执行文件（*.exe/*.bat/*.cmd/*.sh）→ 取其所处目录；
+//   - 路径为目录 → 优先取 bin 子目录（存在时），否则取目录本身；
+//   - envDesc（开发环境说明）不参与 PATH（它不是工具链路径）。
+func ResolveDevEnvBinDirs(paths map[string]string) []string {
+	var dirs []string
+	seen := map[string]bool{}
+	for _, k := range []string{"mavenPath", "goPath", "pythonPath", "javaPath", "nodePath"} {
+		if d := devEnvBinDir(strings.TrimSpace(paths[k])); d != "" && !seen[d] {
+			seen[d] = true
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
+}
+
+func devEnvBinDir(p string) string {
+	if p == "" {
+		return ""
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return ""
+	}
+	if !info.IsDir() {
+		return filepath.Dir(p)
+	}
+	if bin := filepath.Join(p, "bin"); devEnvIsDir(bin) {
+		return bin
+	}
+	return p
+}
+
+func devEnvIsDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
 }
 
 // AllConfig 完整配置快照：{ values, schema }。
@@ -901,11 +811,12 @@ var userFileKeys = []string{
 	"ai.queue.maxPerSession", "ai.queue.evictIdleMs",
 	"ai.sse.idleMs", "ai.sse.wireIdleMs", "ai.context.charBudget", "ai.context.maxTokens", "ai.context.tokenBudget",
 	"ai.context.headProtect", "ai.context.tailRatio", "ai.context.toolResultMaxChars",
-	"ai.context.compactEvery", "ai.context.compactTriggerPercent", "ai.context.compactMinSavedTokens", "ai.context.compactMinNewTokens",
-	"ai.context.compactMode", "ai.context.compactMaxReductionRatio", "ai.context.compactMinCompactableTokens", "ai.context.compactSummarizerBudget",
+	"ai.context.compactTriggerPercent", "ai.context.enforcement", "ai.context.compactMode", "ai.context.compactSummarizerBudget",
 	// 防失忆（无损副仓 + 意图召回 + 长期锚点）
 	"ai.context.archiveEnabled", "ai.context.recallEnabled", "ai.context.recallMaxItems",
+	"ai.context.archiveMaxRows", "ai.context.archiveMaxBytes",
 	"ai.context.recallMaxTokens", "ai.context.recallSnippetChars", "ai.context.anchorEnabled",
+	"ai.context.userMemoryEnabled",
 	"ai.context.summaryMaxTokens", "ai.context.summaryMaxAttempts", "ai.context.summaryRetryDelaySecs",
 	"ai.context.summaryMinChars", "ai.context.summaryFailThreshold", "ai.context.summaryCooldownMs",
 	"reviewer.timeoutMs", "reviewer.maxLoopRounds", "review.async",
@@ -913,6 +824,18 @@ var userFileKeys = []string{
 	"ai.skill.maxNameLen", "ai.skill.maxDescLen",
 	"ai.debug.log",
 	"ai.worker.defaults",
+	// ── 微信 1:1 自动回复 ──
+	"ai.wechat.enabled", "ai.wechat.mode", "ai.wechat.pollIntervalMs",
+	"ai.wechat.dryRun", "ai.wechat.maxHistory", "ai.wechat.autoSend", "ai.wechat.targetWorkerId",
+	// ── 开发者环境（全局默认，客户端本机工具链路径）──
+	"ai.dev.mavenPath", "ai.dev.goPath", "ai.dev.pythonPath",
+	"ai.dev.javaPath", "ai.dev.nodePath", "ai.dev.envDesc",
+	// ── 知识库（EmbeddingGemma 2 + Qdrant，机器级参数，界面上无对应分组）──
+	// 不登记会被 renderUserFile 抹掉：症状是「手改的 ai.kb.* 重启就回到默认值」。
+	"ai.kb.qdrantBaseUrl", "ai.kb.qdrantApiKey", "ai.kb.collection",
+	"ai.kb.modelDir", "ai.kb.modelFile", "ai.kb.maxTokens", "ai.kb.embedBatchSize",
+	"ai.kb.chunkChars", "ai.kb.chunkOverlapChars", "ai.kb.defaultTopK", "ai.kb.defaultMinScore",
+	"ai.kb.maxFileBytes", "ai.kb.maxMediaBytes", "ai.kb.includeExts", "ai.kb.ingestTimeoutSec",
 }
 
 // renderUserFile 渲染当前合并后的 props 为 config.properties 文本（调用方须持有锁）。

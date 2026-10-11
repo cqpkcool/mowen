@@ -4,13 +4,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/dao/services"
 )
 
-// AppendMessage 追加一条模型上下文消息。
+// AppendMessage 只追加一条模型上下文消息（不产生展示行、不触碰会话行）。
+// 记忆层的落库路径是 AppendMessageTx；这里留给「只要 messages 行」的场合。
 //
 // 并发契约（重要）：「父行校验 → 取 MAX(seq) → INSERT」必须在**同一次** ds.Exec 内完成。
 // 早期实现是三次独立 ds.Exec，而 ds.mu 只保证单个 Exec 原子、不覆盖「读-算-写」整体，
@@ -22,47 +24,7 @@ func (d *ConversationDao) AppendMessage(m *services.MessageRow) {
 	if m.CreatedAt == 0 {
 		m.CreatedAt = time.Now().UnixMilli()
 	}
-	appendErr := d.ds.Exec(func(db *sql.DB) error {
-		// 1. 父行存在性校验（软删保留父行，写入仍安全）
-		var exists int
-		if err := db.QueryRow(
-			"SELECT 1 FROM worker_sessions WHERE id=? LIMIT 1", m.SessionID).Scan(&exists); err != nil {
-			if err == sql.ErrNoRows {
-				return errSkipNoParent
-			}
-			// 非「不存在」的 DB 故障不得被当成「父行不存在」——否则会静默丢弃消息
-			return fmt.Errorf("校验会话父行失败: %w", err)
-		}
-		// 2. seq 分配（同一临界区内，杜绝并发重复 seq）
-		if m.Seq <= 0 {
-			var mx int
-			if err := db.QueryRow(
-				"SELECT COALESCE(MAX(seq),0) FROM messages WHERE session_id=?", m.SessionID).Scan(&mx); err != nil {
-				return fmt.Errorf("读取最大 seq 失败: %w", err)
-			}
-			m.Seq = mx + 1
-		}
-		// 3. 插入
-		src := m.Source
-		if src == "" {
-			src = "user" // 默认 user；评审反馈子任务的消息由调用方置 'reviewer'
-		}
-		// 角色名兜底（需求 8.2）：user 恒记「我」，reviewer 未给名时记「评审委员会」。
-		name := m.SourceName
-		if name == "" {
-			if src == "reviewer" {
-				name = "评审委员会"
-			} else {
-				name = "我"
-			}
-		}
-		_, e := db.Exec(
-			"INSERT INTO messages("+messageCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-			m.ID, m.SessionID, orEmpty(m.TaskID), m.Role, src, name, m.Content, orEmpty(m.Images), orEmpty(m.Attachments), orEmpty(m.ToolCalls),
-			orEmpty(m.ToolCallID), orEmpty(m.Name), orEmpty(m.Reasoning), orEmpty(m.Trace), orEmptyDefault(m.Files, "[]"), m.Tokens,
-			boolToInt(m.InContext), m.Seq, m.CreatedAt)
-		return e
-	})
+	appendErr := d.ds.Exec(func(db *sql.DB) error { return appendMessageOn(db, m) })
 	switch {
 	case appendErr == nil:
 		return
@@ -73,8 +35,109 @@ func (d *ConversationDao) AppendMessage(m *services.MessageRow) {
 	}
 }
 
+// appendMessageOn 在 x 上执行「父行校验 → 取 MAX(seq) → INSERT」三步，不做默认值填充。
+//
+// x 可以是 *sql.DB（单次 Exec）或 *sql.Tx（事务）——三条写要走同一次事务，
+// 而事务句柄和 DB 句柄不是同一个类型，所以这里只依赖两者共同的最小接口。
+// 三条写必须在同一个 x 内完成（见 AppendMessage / AppendMessageTx 的并发契约）。
+func appendMessageOn(x execer, m *services.MessageRow) error {
+	// 1. 父行存在性校验（软删保留父行，写入仍安全）
+	var exists int
+	if err := x.QueryRow(
+		"SELECT 1 FROM worker_sessions WHERE id=? LIMIT 1", m.SessionID).Scan(&exists); err != nil {
+		if err == sql.ErrNoRows {
+			return errSkipNoParent
+		}
+		// 非「不存在」的 DB 故障不得被当成「父行不存在」——否则会静默丢弃消息
+		return fmt.Errorf("校验会话父行失败: %w", err)
+	}
+	// 2. seq 分配（同一临界区内，杜绝并发重复 seq）
+	if m.Seq <= 0 {
+		var mx int
+		if err := x.QueryRow(
+			"SELECT COALESCE(MAX(seq),0) FROM messages WHERE session_id=?", m.SessionID).Scan(&mx); err != nil {
+			return fmt.Errorf("读取最大 seq 失败: %w", err)
+		}
+		m.Seq = mx + 1
+	}
+	// 3. 插入
+	src := m.Source
+	if src == "" {
+		src = "user" // 默认 user；评审反馈子任务的消息由调用方置 'reviewer'
+	}
+	// 角色名兜底（需求 8.2）：user 恒记「我」，reviewer 未给名时记「评审委员会」。
+	name := m.SourceName
+	if name == "" {
+		if src == "reviewer" {
+			name = "评审委员会"
+		} else {
+			name = "我"
+		}
+	}
+	_, e := x.Exec(
+		"INSERT INTO messages("+messageCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		m.ID, m.SessionID, orEmpty(m.TaskID), m.Role, src, name, m.Content, orEmpty(m.Images), orEmpty(m.Attachments), orEmpty(m.ToolCalls),
+		orEmpty(m.ToolCallID), orEmpty(m.Name), orEmpty(m.Reasoning), orEmpty(m.Trace), orEmptyDefault(m.Files, "[]"), m.Tokens,
+		boolToInt(m.InContext), m.Seq, m.CreatedAt)
+	return e
+}
+
 // errSkipNoParent 内部哨兵：父行不存在，跳过本次写入（不是故障，不记 Error）。
 var errSkipNoParent = errors.New("session parent row not found")
+
+// AppendMessageTx 一次事务落齐「messages 行 + chat_events 展示行 + 触碰会话行」。
+//
+// 为什么必须是同一次事务：三条写原先是三次独立 ds.Exec，而 ds.mu 只锁住**每一次** Exec，
+// 中间任何一条失败都会留下半套数据 —— 最典型的是 messages 落了、chat_events 没落，
+// 于是「模型看到的上下文」和「用户看到的聊天记录」从此分叉，而这两条链路各自查询，没有任何一处能发现。
+//
+// 顺序 messages → chat_events → touch 不可调换：messages 的父行校验是全链的门卫
+// （父行不存在时三条写一条都不做）；touch 必须排在后两条之后，否则会把不含本条的旧值写进 message_count。
+//
+// messageCount 由调用方给出：DAO 不猜计数。事务内再 COUNT 一次等于把记忆层
+// 「用增量计数器替代每条消息一次全表 COUNT」的优化原样退回去。
+//
+// 返回错误即代表三条写已整体回滚。日志分工：故障由本方法记 Error；
+// 「会话父行不存在」翻译成 NOT_FOUND 业务错**静默**返回，由调用方按自己的口径记 Warn
+// —— 记忆层的跳过是业务判断（会话可能刚被用户删掉），DAO 层不该替它定性。
+func (d *ConversationDao) AppendMessageTx(m *services.MessageRow, messageCount int) error {
+	if m == nil || m.SessionID == "" {
+		return common.ErrNotFound("消息缺少会话 id，跳过落库")
+	}
+	if m.ID == "" {
+		m.ID = common.IDMessage()
+	}
+	if m.CreatedAt == 0 {
+		m.CreatedAt = time.Now().UnixMilli()
+	}
+	// 展示行必须**新建**：绝不能把 messages 的 seq 带进 chat_events —— 两套序号空间不同
+	// （chat_events 还承载轨迹行），沿用会让聊天行插到已有轨迹行之前（红线见 AppendChatLogRow）。
+	logRow := &services.MessageRow{
+		ID:        common.IDOf("cl"),
+		SessionID: m.SessionID,
+		TaskID:    m.TaskID,
+		Role:      m.Role,
+		Content:   m.Content,
+		Status:    services.TraceDone,
+		CreatedAt: m.CreatedAt,
+	}
+	err := d.ds.ExecTx(func(tx *sql.Tx) error {
+		if e := appendMessageOn(tx, m); e != nil {
+			return e
+		}
+		if e := appendChatLogRowOn(tx, logRow); e != nil {
+			return e
+		}
+		return touchSessionOn(tx, m.SessionID, messageCount)
+	})
+	if errors.Is(err, errSkipNoParent) {
+		return common.ErrNotFound("会话不存在: " + m.SessionID)
+	}
+	if err != nil {
+		d.log.Error("消息落库失败（三条写已整体回滚）sessionId=" + m.SessionID + " role=" + m.Role + ": " + err.Error())
+	}
+	return err
+}
 
 func (d *ConversationDao) queryMessages(query string, args ...any) ([]*services.MessageRow, error) {
 	var out []*services.MessageRow
@@ -169,6 +232,30 @@ func (d *ConversationDao) ListByWorker(workerID string, limit int) ([]*services.
 			"ORDER BY m.created_at ASC, m.seq ASC LIMIT ?", workerID, lim)
 }
 
+// LastContentByWorker 某 worker 最近一条**非空**正文，只选 content 这一列。
+//
+// 为什么单开一条读数：上下文用量面板按 1.5 秒节流轮询，而它只要「最新那条气泡长什么样」这一句
+// 300 字预览。旧写法是 ListByWorker(id, 500) 把 500 条**整行**读出来（content / tool_calls /
+// reasoning / trace_json / files_json 五坨 JSON 都在列里），而单连接 SQLite 上这次读要排在模型
+// 自己的写后面 —— 等于整个流式期间每 1.5 秒插一次队。
+//
+// 「最后一条非空」这个语义原样保住（直接 LIMIT 1 不判空会拿到工具行那种空气泡）；两点与旧循环
+// 刻意不同：① 不受条数上限影响，② content 为 NULL 的行被 `<> ''` 天然排除（SQL 里 NULL 的比较不为真）。
+func (d *ConversationDao) LastContentByWorker(workerID string) string {
+	if workerID == "" {
+		return ""
+	}
+	var s string
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		return db.QueryRow(
+			"SELECT m.content FROM messages m "+
+				"JOIN worker_sessions s ON s.id=m.session_id "+
+				"WHERE s.worker_id=? AND s.status<>'deleted' AND m.content<>'' "+
+				"ORDER BY m.created_at DESC, m.seq DESC LIMIT 1", workerID).Scan(&s)
+	})
+	return s
+}
+
 // SetMessageSource 更新单条消息的来源与角色名，用于把评审反馈子任务的用户消息标注为 reviewer（需求第八节 / 8.2）。
 // sourceName 可为空（此时只更新 source，保留库中已有角色名）。
 func (d *ConversationDao) SetMessageSource(id, source, sourceName string) {
@@ -192,50 +279,13 @@ func (d *ConversationDao) SetMessageSource(id, source, sourceName string) {
 // 因此改为「逐表删除、记录错误、继续下一张」，单表失败不影响其余表清理。
 func (d *ConversationDao) ClearSession(sessionID string) {
 	_ = d.ds.Exec(func(db *sql.DB) error {
-		for _, t := range []string{"messages", "chat_events", "todos", "round_traces", "context_archives"} {
+		for _, t := range []string{"messages", "chat_events", "round_traces", "context_archives", "context_compactions", "messages_compactions"} {
 			if _, e := db.Exec("DELETE FROM "+t+" WHERE session_id=?", sessionID); e != nil {
 				convLog.Error("ClearSession 清理表失败 table=" + t + " session=" + sessionID + " err=" + e.Error())
 			}
 		}
 		return nil
 	})
-}
-
-// DeleteOldestMessages 删除某会话最旧的 N 条消息（按 seq 升序），返回实际删除条数。
-func (d *ConversationDao) DeleteOldestMessages(sessionID string, count int) int {
-	if count <= 0 {
-		return 0
-	}
-	deleted := 0
-	_ = d.ds.Exec(func(db *sql.DB) error {
-		rows, e := db.Query(
-			"SELECT id FROM messages WHERE session_id=? ORDER BY seq ASC LIMIT ?", sessionID, count)
-		if e != nil {
-			return e
-		}
-		var ids []string
-		for rows.Next() {
-			var id string
-			if e2 := rows.Scan(&id); e2 != nil {
-				_ = rows.Close()
-				return e2
-			}
-			ids = append(ids, id)
-		}
-		_ = rows.Close()
-		if len(ids) == 0 {
-			return nil
-		}
-		for _, id := range ids {
-			if res, e2 := db.Exec("DELETE FROM messages WHERE id=?", id); e2 == nil {
-				if n, _ := res.RowsAffected(); n > 0 {
-					deleted += int(n)
-				}
-			}
-		}
-		return nil
-	})
-	return deleted
 }
 
 // DeleteByTaskID 按 task_id 删除 messages 和 chat_events 中关联记录。
@@ -258,6 +308,156 @@ func (d *ConversationDao) DeleteByTaskID(taskID string) (int, int) {
 		return nil
 	})
 	return mDel, cDel
+}
+
+// foldChunk 一条 IN 子句最多带多少个 id。SQLite 的变量上限按编译配置在 999~32766 之间，
+// 取一个两边都安全的常数，而不是「本机跑得动就算数」。
+const foldChunk = 500
+
+// FoldOutOfContext 把指定消息行**软移出**模型上下文（in_context=1 → 0），返回真正改到的条数。
+//
+// 三个刻意的形状：
+//   - **带 session_id 一起判**：调用方给的是它自己配对出来的 id 清单，配对若出错（拿错会话的
+//     一份清单）时，不加这道约束就会静默改掉别人的上下文。改不到就是 0，不是事故。
+//   - **只改 in_context，不删行**：`ListHistory` 仍返回它，聊天气泡一条不少；被折掉的原文留在
+//     库里，需要时可整批置回 1。这是「手动压缩」与 ClearSession 那条 DELETE 的分界。
+//   - **条件里带 in_context=1**：重复点按钮时第二次改到 0 条，读数如实反映「这次没再移出东西」，
+//     而不是把同一批消息数两遍。
+func (d *ConversationDao) FoldOutOfContext(sessionID string, ids []string) (int, error) {
+	if sessionID == "" || len(ids) == 0 {
+		return 0, nil
+	}
+	folded := 0
+	for start := 0; start < len(ids); start += foldChunk {
+		end := start + foldChunk
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		ph := make([]string, len(chunk))
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, sessionID)
+		for i, id := range chunk {
+			ph[i] = "?"
+			args = append(args, id)
+		}
+		q := "UPDATE messages SET in_context=0 WHERE session_id=? AND in_context=1 AND id IN (" +
+			strings.Join(ph, ",") + ")"
+		if err := d.ds.Exec(func(db *sql.DB) error {
+			res, e := db.Exec(q, args...)
+			if e != nil {
+				return e
+			}
+			n, _ := res.RowsAffected()
+			folded += int(n)
+			return nil
+		}); err != nil {
+			return folded, err
+		}
+	}
+	return folded, nil
+}
+
+// outOfContextCols 「已移出的行」那一读用的列集。
+//
+// 与 messageCols 差在没捞 images_json / attachments_json / tool_calls / reasoning / trace_json /
+// files_json 那六坨：这个列表要的是**原文**（content）加身份与体积，其余列一个格子都不显示。
+// 长会话折掉几百条时，按 messageCols 整行读就是把六份没人看的 JSON 搬进内存 ——
+// 与 LastContentByWorker 那条同一个理由（见它的注释）。
+//
+// 必须是 mapMessage 认得的名字子集：它按列名取值（scanRow），不按位置，所以少 SELECT 的列
+// 落成零值而不是错位。
+const outOfContextCols = "id,session_id,task_id,role,source,source_name,content,name,tool_call_id,tokens,in_context,seq,created_at"
+
+// outOfContextPred 「这一行是被移出去的」那一道判据，读、数、放回三处共用同一个字符串。
+//
+// 为什么不能只写 in_context=0：`notice` / `error` 两类**天生**就是 0 —— 它们只给人看，
+// 组装请求时在 buildmessage.Normalize 第一步就被整条跳过（normalize.go:20「notice 永不进上下文」），
+// 从来没有「进去过」这一步。只按那一列筛，每一次压缩通知都会以「被压缩移走的记录」的身份
+// 出现在弹窗里，于是回包自相矛盾（「共 5 条 · 约 +0 tokens」——那些行一个 token 都不占），
+// 而「恢复所选」会把系统提示塞回模型上下文。
+// 这一族真正在问的从来不是「哪几行 in_context=0」，而是「哪几行**本来会进**上下文、现在不进了」。
+//
+// 三个读者必须共用它：清单、计数、放回。少共用任何一个，就会出现「列得出来却放不回」
+// 或「数得对却列不全」这种两份答案分叉的形态 —— 而它们各自看着都像对的。
+const outOfContextPred = "in_context=0 AND role NOT IN ('notice','error')"
+
+// ListOutOfContext 列出这个会话已被软移出模型上下文的行，按 seq 升序。
+//
+// 它是 FoldOutOfContext 那一侧唯一的读口：手动压缩把「哪几条不进了」写成 in_context=0，
+// 这一支把它们连同**未截断的原文**读回来，供人逐条挑着放回上下文。判据见 outOfContextPred。
+// 刻意不设条数上限：对话框里列不全就等于「全部恢复」只能恢复看得见的那部分，
+// 那是一次静默的漏操作。要一个便宜的计数走 CountOutOfContext，别拿这一支数行数。
+func (d *ConversationDao) ListOutOfContext(sessionID string) ([]*services.MessageRow, error) {
+	if sessionID == "" {
+		return nil, nil
+	}
+	return d.queryMessages(
+		"SELECT "+outOfContextCols+" FROM messages WHERE session_id=? AND "+outOfContextPred+" ORDER BY seq ASC",
+		sessionID)
+}
+
+// CountOutOfContext 某会话已移出上下文的行数（只 COUNT，不读任何原文列）。
+//
+// 用量弹层那一行「已移出 N 条」用的就是它：那一行按 1.5s 轮询，为它搬整段原文
+// 与 LastContentByWorker 点名的是同一个毛病。要逐条原文走 ListOutOfContext，只在弹窗打开时读。
+// 判据与 ListOutOfContext 同一个常量：面板那一行的数字和弹窗里那份清单必须是同一批行。
+func (d *ConversationDao) CountOutOfContext(sessionID string) int {
+	if sessionID == "" {
+		return 0
+	}
+	var n int
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		return db.QueryRow(
+			"SELECT COUNT(*) FROM messages WHERE session_id=? AND "+outOfContextPred, sessionID).Scan(&n)
+	})
+	return n
+}
+
+// RestoreIntoContext 把指定消息行**放回**模型上下文（in_context=0 → 1），返回真正改到的条数。
+//
+// 为什么是独立一个方法，而不是给 FoldOutOfContext 加个方向参数：
+//   - 那条 SQL 被文本级围栏钉死了只许赋值 in_context=0（TestConversationDao_FoldSQLShape），
+//     一个方法两种方向就得靠调用方传对参数，传反了是一次静默的批量失忆/批量塞回；
+//   - 幂等条件正好相反（一个要求 in_context=1，一个要求 =0），合成一个就要拼字符串。
+//
+// 与 FoldOutOfContext 同三条边界：带 session_id 圈定、分片走同一个 foldChunk、只改 in_context 这一列。
+// 另外它读的是**同一道判据** outOfContextPred：点名一条 notice 想把它放回上下文，改不到就是 0，
+// 而不是把一条只给人看的系统提示塞进下一份请求里发给模型。
+// 空 ids 就是 0 条，**不**解释成「全部」——那会把一次配对失败的空调用变成整会话批量置回。
+func (d *ConversationDao) RestoreIntoContext(sessionID string, ids []string) (int, error) {
+	if sessionID == "" || len(ids) == 0 {
+		return 0, nil
+	}
+	restored := 0
+	for start := 0; start < len(ids); start += foldChunk {
+		end := start + foldChunk
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		ph := make([]string, len(chunk))
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, sessionID)
+		for i, id := range chunk {
+			ph[i] = "?"
+			args = append(args, id)
+		}
+		q := "UPDATE messages SET in_context=1 WHERE session_id=? AND " + outOfContextPred +
+			" AND id IN (" + strings.Join(ph, ",") + ")"
+		if err := d.ds.Exec(func(db *sql.DB) error {
+			res, e := db.Exec(q, args...)
+			if e != nil {
+				return e
+			}
+			n, _ := res.RowsAffected()
+			restored += int(n)
+			return nil
+		}); err != nil {
+			return restored, err
+		}
+	}
+	return restored, nil
 }
 
 // UpdateLastAssistantContent 原地替换某会话最后一条 assistant 消息的内容。
@@ -296,28 +496,28 @@ func (d *ConversationDao) UpdateLastAssistantTrace(sessionID, traceJSON string) 
 	return d.setLastAssistantColumn(sessionID, "trace_json", traceJSON)
 }
 
-// UpdateLastAssistantFiles 把本轮工作区改动清单（filesnap 的 JSON 数组）挂到最后一条 assistant 消息。
-func (d *ConversationDao) UpdateLastAssistantFiles(sessionID, filesJSON string) bool {
-	return d.setLastAssistantColumn(sessionID, "files_json", filesJSON)
-}
-
-// setLastAssistantColumn 给会话最后一条 assistant 消息写一列。列名只接受本文件内的常量，
-// 不来自调用方或用户输入（拼进 SQL 的东西不能有第三种来源）。
-func (d *ConversationDao) setLastAssistantColumn(sessionID, column, value string) bool {
-	if sessionID == "" || value == "" {
+// UpdateLastAssistantRound 把本轮的工作区改动清单，连同**那一轮**开工/收尾两张影子快照的
+// tree 哈希，一次挂到会话最后一条 assistant 消息上。
+//
+// 为什么三个值必须同一条 UPDATE（而不是先写清单、事后补哈希）：分开写就存在一个中间态
+// ——「芯片上有 +A −M，点开却说无法回放」，而进程在两条语句之间被终止时必然落在那个中间态里。
+// 两个哈希为空是合法的（本轮快照失败）：那时清单照样要写，芯片照样要出，只是点不开明细。
+func (d *ConversationDao) UpdateLastAssistantRound(sessionID, filesJSON, fromTree, toTree string) bool {
+	if sessionID == "" || filesJSON == "" {
 		return false
 	}
 	var updated bool
 	_ = d.ds.Exec(func(db *sql.DB) error {
+		var id string
 		row := db.QueryRow(
 			"SELECT id FROM messages WHERE session_id=? AND role='assistant' ORDER BY seq DESC LIMIT 1",
 			sessionID,
 		)
-		var id string
 		if err := row.Scan(&id); err != nil {
 			return nil // 无 assistant 消息，静默跳过
 		}
-		res, err := db.Exec("UPDATE messages SET "+column+"=? WHERE id=?", value, id)
+		res, err := db.Exec("UPDATE messages SET files_json=?, snap_from=?, snap_to=? WHERE id=?",
+			filesJSON, fromTree, toTree, id)
 		if err != nil {
 			return err
 		}
@@ -327,8 +527,6 @@ func (d *ConversationDao) setLastAssistantColumn(sessionID, column, value string
 	})
 	return updated
 }
-
-// ------------------------------------------------------------ 上下文无损副仓（context_archives）
 
 // MessageSnap 取某条消息那一轮的两张影子快照 tree 哈希，连同它所属会话（调用方要用会话核对归属，
 // 不能信「消息 id 是客户端给的」）。
@@ -392,3 +590,32 @@ func (d *ConversationDao) ListRoundSnaps(sessionID string) []services.RoundSnap 
 	})
 	return out
 }
+
+// setLastAssistantColumn 给会话最后一条 assistant 消息写一列。列名只接受本文件内的常量，
+// 不来自调用方或用户输入（拼进 SQL 的东西不能有第三种来源）。
+func (d *ConversationDao) setLastAssistantColumn(sessionID, column, value string) bool {
+	if sessionID == "" || value == "" {
+		return false
+	}
+	var updated bool
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		row := db.QueryRow(
+			"SELECT id FROM messages WHERE session_id=? AND role='assistant' ORDER BY seq DESC LIMIT 1",
+			sessionID,
+		)
+		var id string
+		if err := row.Scan(&id); err != nil {
+			return nil // 无 assistant 消息，静默跳过
+		}
+		res, err := db.Exec("UPDATE messages SET "+column+"=? WHERE id=?", value, id)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		updated = n > 0
+		return nil
+	})
+	return updated
+}
+
+// ------------------------------------------------------------ 上下文无损副仓（context_archives）

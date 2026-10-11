@@ -33,7 +33,6 @@ type ArchiveDoc struct {
 	IsError   bool
 	Size      int
 	CreatedAt int64
-	VisibleIn bool // 该文档的全文是否已经在当前上下文窗口中可见（是则不再重复注入）
 }
 
 // IndexedDoc 预分词后的文档。
@@ -241,10 +240,6 @@ func Recall(docs []*IndexedDoc, query, visible string, opt RecallOption) []Recal
 	}
 	var cands []cand
 	for _, d := range docs {
-		if d.Doc.VisibleIn {
-			// 全文已在窗口里 → 没有任何「新信息」可召回
-			continue
-		}
 		hard := false
 		for _, e := range d.Doc.Entities {
 			if qEntities[strings.ToLower(e)] {
@@ -325,7 +320,33 @@ func Recall(docs []*IndexedDoc, query, visible string, opt RecallOption) []Recal
 			break
 		}
 	}
-	return hits
+	return trimRecallToBudget(hits, opt.MaxTokens)
+}
+
+// trimRecallToBudget 从尾部把装不下的那部分吐回去，直到**交付块**落进预算。
+//
+// 预算扣的必须是它交付的那份东西：上面那条循环只按片段正文计价，块头两行说明、块尾那段
+// 「别重跑原命令」的指引、每条命中的标注行与参数预览、片段两侧的分隔符都不花钱，
+// 于是面板上「召回块 token 预算」量的一直是「块里的正文」（实测默认档外框 ~356 token 白送）。
+// 同族口径见 `userMemoryBlock` 给尾部标记预留 `userMemoryMarkerTokens` 那处。
+//
+// 计价以 BuildRecallBlock 为唯一出处：外框由拼块的那一段代码算，估外框的清单和拼块的清单
+// 就不会漂开。吐的粒度是片段（最后一条命中的最后一段），一条命中的片段吐光就连同这条一起删；
+// 连最小一块都装不下时回 nil —— 宁可不注入，也不注入一块标着 500 实付 746 的东西。
+func trimRecallToBudget(hits []RecallHit, budget int) []RecallHit {
+	for len(hits) > 0 {
+		_, tokens := BuildRecallBlock(hits)
+		if tokens <= budget {
+			return hits
+		}
+		last := &hits[len(hits)-1]
+		if len(last.Snippets) > 1 {
+			last.Snippets = last.Snippets[:len(last.Snippets)-1]
+		} else {
+			hits = hits[:len(hits)-1]
+		}
+	}
+	return nil
 }
 
 // computeIDF 在候选集上算逆文档频率。
@@ -412,9 +433,13 @@ func bestSnippets(content, folded string, qTerms []string, winChars, maxN int, v
 	}
 	// 命中位置（rune 下标）→ 命中数
 	// 注意：在 folded 上检索（折叠后便于大小写无关匹配），但**片段始终切自原文**——
-	// 标识符/错误码是大小写敏感的（KEYFACT-8848 ≠ keyfact-8848），若直接把折叠后的文本
+	// 标识符/错误码是大小写敏感的（KEYFACT-8848 ≠ keyfact-8848），若直接把折叠后的版本
 	// 交给模型，模型会照着小写版本回答，等于召回了错误信息。
+	//
+	// termHits 同时留下**每个 term 的位置清单**：下面的窗口排序要用「这一窗覆盖了几种
+	// 提问词」，只看总命中数会被样板文本淹没（见 wins 排序处的说明）。
 	hits := make([]int, len(r)+1)
+	termHits := make(map[string][]int, len(qTerms))
 	for _, t := range qTerms {
 		if len(t) < 2 {
 			continue
@@ -430,6 +455,7 @@ func bestSnippets(content, folded string, qTerms []string, winChars, maxN int, v
 			// 所以用 folded 自身的 rune 计数换算是精确的。
 			if ri := len([]rune(folded[:pos])); ri < len(hits) {
 				hits[ri]++
+				termHits[t] = append(termHits[t], ri)
 			}
 			from = pos + len(t)
 			if from >= len(folded) {
@@ -455,7 +481,8 @@ func bestSnippets(content, folded string, qTerms []string, winChars, maxN int, v
 	}
 	type win struct {
 		start, end int
-		score      int
+		score      int // 窗口内 term 命中总次数（同分时的次判据）
+		cover      int // 窗口覆盖了几种不同的提问词（主判据）
 	}
 	// 候选起点：等步长序列 + 末尾对齐窗口（去重）
 	starts := make([]int, 0, len(r)/stride+2)
@@ -473,20 +500,50 @@ func bestSnippets(content, folded string, qTerms []string, winChars, maxN int, v
 	addStart(max(0, len(r)-winChars))
 
 	var wins []win
+	// coverOf 这一窗覆盖了几种**不同的**提问词。
+	//
+	// 为什么主判据用它而不是命中总次数（实测出来的）：真实终端输出里样板文本会成排复读，
+	// 而其中恰恰带着提问词——40 行 `[stack] at RedisClient.connect(...)` 每行都子串含 "redis"，
+	// 按总次数排就是 40 > 1，于是窗口全部落在堆栈上，把同一篇里那行
+	// `[error] 目标地址 127.0.0.1:6379，端口 6379`（同时命中 报错/地址/端口/redis 四种）挤出去。
+	// 结果文档召回到位、片段里却没有用户问的那个值——「召回了个寂寞」的精确形态。
+	// 种数对复读免疫：同一种词出现一百次仍只算一种。
+	coverOf := func(s, e int) int {
+		n := 0
+		for _, t := range qTerms {
+			ps := termHits[t]
+			if len(ps) == 0 {
+				continue
+			}
+			// 每个 term 的位置清单天然升序：二分找首个 >= s 的，看它是否落在窗内。
+			k := sort.Search(len(ps), func(i int) bool { return ps[i] >= s })
+			if k < len(ps) && ps[k] < e {
+				n++
+			}
+		}
+		return n
+	}
 	for _, s := range starts {
 		e := s + winChars
 		if e > len(r) {
 			e = len(r)
 		}
 		if cnt := ps[e] - ps[s]; cnt > 0 {
-			wins = append(wins, win{s, e, cnt})
+			wins = append(wins, win{s, e, cnt, coverOf(s, e)})
 		}
 	}
 	if len(wins) == 0 {
 		// 没有任何词命中（一般是纯数值查询）：给头部窗口做兜底预览
 		return []string{alignLines(string(r[:winChars]), false)}
 	}
-	sort.SliceStable(wins, func(i, j int) bool { return wins[i].score > wins[j].score })
+	// 先按覆盖词种数、再按命中次数。两条都同分时保留 SliceStable 的原文顺序（靠前的窗先入），
+	// 让「同样好的两个窗口」每次跑选同一个，别让召回块逐轮抖动。
+	sort.SliceStable(wins, func(i, j int) bool {
+		if wins[i].cover != wins[j].cover {
+			return wins[i].cover > wins[j].cover
+		}
+		return wins[i].score > wins[j].score
+	})
 	var picked []win
 	for _, w := range wins {
 		if len(picked) >= maxN {
@@ -602,7 +659,7 @@ func BuildRecallBlock(hits []RecallHit) (string, int) {
 		return "", 0
 	}
 	var b strings.Builder
-	b.WriteString("[召回记忆 · 本会话较早轮次的原文片段]\n")
+	b.WriteString(BlockRecall + " · 本会话较早轮次的原文片段]\n")
 	b.WriteString("以下内容已从历史上下文中裁剪/压缩，**因与你当前的提问相关**而被重新取回。\n")
 	b.WriteString("它们是**历史原文片段**，不是本轮新产生的结果；引用时请注意其所属轮次。\n")
 	for i, h := range hits {

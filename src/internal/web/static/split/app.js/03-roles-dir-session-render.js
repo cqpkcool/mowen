@@ -31,7 +31,7 @@
     });
   }
 
-  /** 将选中的角色预设填入表单（名称、角色、系统提示词、工作模式）。 */
+  /** 将选中的角色预设填入表单（名称、角色、系统提示词、工作模式、默认工具勾选）。 */
   function applyRolePreset(p) {
     if (!p) return;
     $('#fName').value = p.name || '';
@@ -41,6 +41,16 @@
     var mode = p.mode || 'assistant';
     var fModeSel = document.getElementById('fMode');
     if (fModeSel) fModeSel.value = mode;
+    // 默认工具：只有预设真的表态（下发数组）时才改员工弹窗的勾选；
+    // 不限制的预设（defaultTools 为 null）保持用户当前勾选，不能顺手清成零工具。
+    if (Array.isArray(p.defaultTools) && S_capEdit) {
+      S_capEdit.tools.enabled = true;
+      S_capEdit.tools.selected = p.defaultTools.slice();
+      S_capEdit.tools.disabled = {};
+      var master = $('#cap_tools_enabled');
+      if (master) master.checked = true;
+      renderCapLists();
+    }
     // 关闭选择弹窗
     closeRolePickerModal();
     // 聚焦到名称输入框以便用户微调
@@ -106,6 +116,10 @@
     // 运行参数面板（员工配置）：全局默认基座 + 本 worker 覆盖
     renderWorkerConfig(w);
 
+    // 微信监控行（基本信息面板尾部）：仅「启用微信自动回复」对本 worker 生效时显示
+    renderWechatListener(w);
+    bindWechatListenerToggle();
+
     // 能力面板（工具 / 技能 / MCP）：主开关 + 逐项开关，默认开启
     initCapEdit(w);
 
@@ -152,8 +166,7 @@
     }).catch(function () {});
   }
 
-  /** 读取 worker 弹窗中的模型配置：返回完整独立配置对象（无 inherit）。apiKey 留空不修改时不发送。 */
-  function workerModelConfig() {
+  /** 读取 worker 弹窗中的模型配置：返回完整独立配置对象（无 inherit）。apiKey 留空不修改时不发送。 */  function workerModelConfig() {
     var temp = parseFloat($('#fTemp').value);
     var maxT = parseInt($('#fMaxTokens').value, 10);
     var o = {
@@ -219,7 +232,7 @@
     var p = id ? api('PUT', API + '/' + id, payload) : api('POST', API, payload);
     p.then(function (w) {
       $('#modalWorker').setAttribute('hidden', '');
-      toast(id ? '\u5df2\u4fdd\u5b58' : '\u5df2\u521befa ' + w.name, 'ok');
+      toast(id ? '\u5df2\u4fdd\u5b58' : '\u5df2\u521b\u5efa ' + w.name, 'ok');
       return loadWorkers(w.id).then(function () { return loadFiles('.'); });
     }).catch(fail);
   }
@@ -231,7 +244,7 @@
     var input = $('#fWorkingDir'), display = $('#fWorkingDirDisplay'), clearBtn = $('#btnClearWorkingDir');
     if (input) input.value = path || '';
     if (display) {
-      display.textContent = path || '留空使用默认 .mowen/workspace/<worker名称拼音大写>';
+      display.textContent = path || '留空使用默认 <应用数据目录>/workspace/<worker名称拼音大写>';
       display.classList.toggle('empty', !path);
       display.title = path || '';
     }
@@ -462,6 +475,8 @@
     // 本地待发队列随上下文一起刷新：切员工/会话后显示的是「这个会话」自己的待发列表
     // （loadSessions 与会话点击都在 S.sessionId 落定后才调本函数，这里是唯一的收口点）。
     renderChatQueue();
+    // 输入框下方的工作区/分支芯片同样以这里为收口点：S.worker 一变就复核（含切到「未选择 worker」）。
+    loadWorkspaceChips();
     // col-mid（主对话区）显隐：按当前员工维度判定
     //   合并后只有「员工」模块：选中 worker 才显示主对话区
     var mid = document.querySelector('.col.col-mid');
@@ -531,10 +546,8 @@
     $('#btnNewFile').disabled = !on;
     $('#btnNewDir').disabled = !on;
     $('#btnOpenDir').disabled = !on;
-    // 调用追踪面板已删除
-    $('#btnReloadTodos').disabled = !on;
+    // 调用追踪面板、dock 的「上下文用量」面板都已删除，它们专用的那两枚刷新按钮不再存在
     $('#btnReloadPending').disabled = !on;
-    $('#btnReloadCtxUsage').disabled = !on;
     $('#btnEditEmployee').disabled = !on;
     // chatStatus 细粒度：空闲 / 生成中…（worker 自身产出） / 审核中…（存在进行中的评审跑次）。
     // S.reviewing 仅 busy 时生效。
@@ -572,6 +585,12 @@
     setChatEnabled(true);
     // 队列行的「插话」按钮可用性随 busy 变（空闲时无处可插），这里统一刷一次视图
     renderChatQueue();
+    renderRunPill();   // 输入框上方的进度条随忙态出现/消失（退出忙态同时停掉它的轮询）
+    // 退出忙态 = 没有任何运行还在飞：DOM 里所有呼吸节点当场熄灭（点「停止」后不必等重渲染，
+    // 也不依赖库里 status 是否已被收尾写清 —— 展示层与业务态在这里对齐）。
+    if (!on) dedupeRunningTraceHighlights();
+    // 一轮跑完复核分支：agent 自己切过分支的话芯片得跟上
+    if (!on) loadWorkspaceChips();
     if (!on) scheduleQueueFlush();  // 本轮收尾：把本地待发队列按序推给服务端
   }
 
@@ -674,7 +693,7 @@
       });
       // 事件驱动：服务端仅在相关数据变化时经 SSE 推送同名事件，前端据此刷新对应面板，
       // 替代原先对 reviewers / reviewer-runs / session-tasks / background-tasks 的前端定时轮询。
-      ['reviewers', 'reviewer_runs', 'session_tasks', 'background_tasks', 'agent_loops', 'role_presets'].forEach(function (name) {
+      ['reviewers', 'reviewer_runs', 'session_tasks', 'background_tasks', 'agent_loops', 'role_presets', 'session_messages'].forEach(function (name) {
         es.addEventListener(name, onStatusDataEvent);
       });
       // EventSource 内置指数退避重连，无需手动重建；错误仅静默记录。
@@ -707,6 +726,16 @@
         }
       } else if (type === 'agent_loops') {
         if (typeof window.onAgentLoopsEvent === 'function') window.onAgentLoopsEvent(wid);
+      } else if (type === 'session_messages') {
+        // 服务端侧的运行（微信自动回复、异步画布运行）产生的会话消息：它们没有客户端 SSE
+        // 生产者，内容流那条连接在空闲时已由服务端收尾，所以没人会主动把新消息画出来 ——
+        // 用户只能手动点 worker 刷新（重新拉历史）才看得到。这里收到通知就把该会话历史重拉一次。
+        //
+        // 只在「不是本端正在流式输出的这一轮」时重拉：S.busy 为真说明内容流正在画，
+        // 此时用历史整帧覆盖 DOM 会打断流式气泡（onHistory 的覆盖守卫也是为这件事设的）。
+        if (!d.sessionId || d.sessionId !== S.sessionId) return;
+        if (S.busy) return;
+        safeLoadHistory('live');
       } else if (type === 'session_tasks') {
         if (d.sessionId && d.sessionId !== S.sessionId) return;
         if (payload && payload.tasks) {
@@ -911,8 +940,9 @@
     S.live = null;
     pendingToolCards = {};
     pendingToolFrames = [];  // 切换会话/员工：缓冲的工具帧一并作废
-    liveStepsEl = null;      // 实时步骤芯片属于「这一轮这个会话」，切走即作废
-    liveStepsTodos = null;
+    liveStepsTodos = null;   // 本轮清单属于「这一轮这个会话」，切走即作废
+    setHistorySteps(null);   // 兜底那一份同一生命周期：新会话的历史还没渲染，不能拿旧会话的清单画进度
+    renderRunPill();         // 上面直接改了 S.busy（没走 setBusy），进度条得自己收掉
     S._pendingSubmit = null;  // 切换会话/手动清空时丢弃暂存
     setChatEnabled(true);
   }

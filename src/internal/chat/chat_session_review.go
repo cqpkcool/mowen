@@ -182,10 +182,9 @@ func (m *ChatSessionManager) runReviewChain(key, workerID, sid string) {
 			}
 		}
 
-		ib := m.getInbox(key)
-		ib.mu.Lock()
+		// 这里**不**取 ib.mu：临界区里没有任何 ib 字段，多出来的这把锁只会把
+		// 「chat 侧锁 → DB 侧锁（单连接 + ds.mu）」这条跨层等待链搭起来。
 		empty := m.owner.Tasks().PendingCount(workerID, sid) == 0
-		ib.mu.Unlock()
 		if empty {
 			return // 收口（flush DONE + 关窗 + 交还令牌）统一在 runReviewChainGuarded 的 defer 里
 		}

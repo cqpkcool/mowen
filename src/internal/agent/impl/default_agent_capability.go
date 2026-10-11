@@ -39,6 +39,7 @@ import (
 //   - tools / skills：条目是工具名 / 技能名，精确匹配；
 //   - mcp：条目是「服务器 id」（前端 MCP 面板按服务器勾选），匹配该服务器下的全部工具名
 //     mcp__<serverId>__<toolName>；同时兼容直接写工具全名。
+//
 // mergeCapabilityConfig 把 worker.config 与「画布节点覆盖」里能力相关的三个键
 // (tools/skills/mcp) 合成一份 override，供 effectiveWorkerCapabilityConfig 计算拒绝清单。
 //
@@ -266,15 +267,6 @@ func toolBelongsToCategory(t tsvc.Tool, cat string) bool {
 		return t.Group() == "skill"
 	case "mcp":
 		return t.Group() == "mcp"
-	}
-	return false
-}
-
-func arrayContainsStr(arr jsonx.Array, s string) bool {
-	for i := 0; i < arr.Size(); i++ {
-		if arr.Str(i) == s {
-			return true
-		}
 	}
 	return false
 }

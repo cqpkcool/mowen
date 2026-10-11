@@ -99,7 +99,7 @@
 
     // 提交消息（来源标注）
     var srcCount = {};
-    rtMsgs.forEach(function (m) { var s = m && m.source ? m.source : 'other'; srcCount[s] = (srcCount[s] || 0) + 1; });
+    rtMsgs.forEach(function (m) { var s = m && m.source ? m.source : 'unannotated'; srcCount[s] = (srcCount[s] || 0) + 1; });
     var msgsFrag = document.createDocumentFragment();
     if (Object.keys(srcCount).length) {
       var statWrap = el('div', 'rt-src-stat');
@@ -112,7 +112,7 @@
     rtMsgs.forEach(function (m, mi) {
       var row = el('div', 'rt-msg');
       row.appendChild(el('span', 'rt-msg-idx', '#' + (mi + 1)));
-      row.appendChild(el('span', 'rt-src rt-src-' + srcClass(m && m.source), (m && m.source) || 'other'));
+      row.appendChild(el('span', 'rt-src rt-src-' + srcClass(m && m.source), (m && m.source) || 'unannotated'));
       row.appendChild(el('span', 'rt-msg-role', (m && m.role) || '?'));
       var c = el('div', 'rt-msg-content');
       c.textContent = (!m || m.content == null ? '' : String(m.content));
@@ -350,12 +350,14 @@
   }
 
   function srcClass(src) {
-    if (!src) return 'other';
+    if (!src) return 'unannotated';
     if (src.indexOf('config') === 0) return 'config';
     if (src.indexOf('input') === 0) return 'input';
     if (src.indexOf('session') === 0) return 'session';
     if (src.indexOf('loop') === 0) return 'loop';
-    return 'other';
+    if (src.indexOf('memory') === 0) return 'memory';
+    if (src.indexOf('compact') === 0) return 'compact';
+    return 'unannotated';
   }
   // 暴露给调试/测试（不依赖闭包）
   window.renderRoundTraces = renderRoundTraces;
@@ -578,7 +580,9 @@
     $$('.modal, .worker-config-modal').forEach(function (m) {
       m.addEventListener('click', function (e) {
         if (e.target === m) m.hidden = true;
-        if (e.target.hasAttribute && e.target.hasAttribute('data-close')) m.hidden = true;
+        // closest 而非 hasAttribute：qp-close 里装的是 <svg><line/></svg>，命中的是那根线，
+        // data-close 在钮上——只问最内层那个节点就永远关不掉。
+        if (e.target.closest && e.target.closest('[data-close]')) m.hidden = true;
       });
     });
     document.addEventListener('keydown', function (e) {
@@ -607,9 +611,7 @@
           section.classList.remove('collapsed');
           // 延迟加载数据
           if (key === 'directory') loadFiles(S.fileDir).catch(fail);
-          if (key === 'todos') loadTodos().catch(fail);
           if (key === 'pending') { loadSessionTasks().catch(fail); }
-          if (key === 'context') loadCtxUsage().catch(fail);
           localStorage.setItem(LS_DOCK, key);
         } else {
           // 已展开 → 收起（允许全部收起）

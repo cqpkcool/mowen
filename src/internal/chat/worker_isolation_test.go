@@ -70,12 +70,8 @@ func TestWorkerIsolation_NoCrosstalk(t *testing.T) {
 	owner.agent = taggedStubAgent{} // 用带标记的 agent 覆盖默认 stubAgent
 	defer closeFn()
 
-	if _, err := f.Sessions.Ensure("s1", "w1", "t1", "assistant"); err != nil {
-		t.Fatalf("Ensure s1: %v", err)
-	}
-	if _, err := f.Sessions.Ensure("s2", "w2", "t2", "assistant"); err != nil {
-		t.Fatalf("Ensure s2: %v", err)
-	}
+	mustEnsureW(t, f, "s1", "w1")
+	mustEnsureW(t, f, "s2", "w2")
 
 	bus := &SessionOutputBus{}
 	mgr := NewChatSessionManager(owner, bus, 2)
@@ -160,12 +156,8 @@ func TestWorkerIsolation_StopIsScoped(t *testing.T) {
 	owner, f, closeFn := newTestOwner(t)
 	owner.agent = taggedStubAgent{}
 	defer closeFn()
-	if _, err := f.Sessions.Ensure("s1", "w1", "t1", "assistant"); err != nil {
-		t.Fatalf("Ensure s1: %v", err)
-	}
-	if _, err := f.Sessions.Ensure("s2", "w2", "t2", "assistant"); err != nil {
-		t.Fatalf("Ensure s2: %v", err)
-	}
+	mustEnsureW(t, f, "s1", "w1")
+	mustEnsureW(t, f, "s2", "w2")
 	bus := &SessionOutputBus{}
 	mgr := NewChatSessionManager(owner, bus, 2)
 	mgr.ResumeAll()

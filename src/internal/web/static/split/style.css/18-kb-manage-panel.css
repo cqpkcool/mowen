@@ -1,0 +1,768 @@
+/* ============================================================ 知识库管理面板 · 三 Tab 与内容格（2026-10-10）
+   面板覆盖几何与出流那两条住在 17（.kbup-panel/.rf-cv-body 那两条），这一片只补：
+     - 顶部 Tab 条（.kbmp-tabs/.kbmp-tab）
+     - 三格内容面板的显形判据（.kbmp-pane.active）
+     - 正文总壳（.kbmp-shell：左栏「文档」常驻 + 右边三格 .kbmp-main）与左栏（.kbmp-doc-rail）
+     - 滑块行（.kbmp-sliders/.kbmp-slider/.kbmp-range）
+     - 块与命中行（.kbmp-preview-row/.kbmp-hit）
+   色板（2026-10-10 用户裁定「样式采用主风格样式」）：整体按 01 全局 Darcula 那一份读——
+   背景/文字/描边/强调全用全局令牌，不再读画布那组 --cv-*；--accent 由 17 在 .kbup-panel
+   作用域里改回主蓝。形状仍与 Qdrant 面板同一族（style.css/16 的 .qp-*），一族类名一处一套。 */
+
+/* Tab 条（2026-10-10 按主框架顶栏那排 dock-tab 重排）：不再走「下划线」那一条——
+   主框架的形状是「页签从正文里长出来」：透明底悬停一层浅白，active 用正文那档深底
+   （--editor-bg）填充 + 描边 + 上圆角，与下面的内容区连成一块（05 的 .dock-tab 同款）。 */
+.kbmp-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 12px 0;
+  background: var(--bg, #2B2B2B);
+  border-bottom: 1px solid var(--border, #313335);
+  flex: 0 0 auto;
+}
+.kbmp-tab {
+  padding: 6px 14px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--text-dim, #808080);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+.kbmp-tab:hover { color: var(--text, #A9B7C6); background: rgba(255, 255, 255, .05); }
+.kbmp-tab.active {
+  background: var(--editor-bg, #1E1E1E);
+  border-color: var(--border, #313335);
+  color: var(--text-strong, #FFFFFF);
+  font-weight: 600;
+}
+
+/* 内容三格：默认全隐藏，只有 .active 那格显形。用 visibility 会留一块空白；用 display:none 让
+   「当前那一格」的 flex 列从头重排（.qp-body 是滚动容器，隐藏那一格若还占空间就会滚到一片空）。 */
+.kbmp-pane { display: none; }
+.kbmp-pane.active { display: block; }
+/* 三格内容的内距统一 8px 16px（2026-10-11 用户指定）：文档块格那条是用户先在 103 那条规则里
+   加的，两格竖排表单随后补齐——原本直接贴着 Tab 条与右缘。规则挂在 .active 上，
+   display:none 的格子级联里没有这条，量它必须切过去显形再量（e2e 里就是这么钉的）。 */
+.kbmp-pane[data-kbup-pane="upload"].active,
+.kbmp-pane[data-kbup-pane="search"].active,
+.kbmp-pane[data-kbup-pane="info"].active { padding: 8px 16px; }
+/* 「库信息」格（2026-10-11 新增，只读展示向量库地址与数据目录）：两行键值 + 一句说明，
+   沿用主风格令牌——键用 dim、值用 strong + 等宽（地址/路径都是机读串，等宽更好读）。 */
+.kbmp-info { display: flex; flex-direction: column; gap: 12px; }
+.kbmp-info-row { display: flex; gap: 12px; align-items: baseline; font-size: 12.5px; }
+.kbmp-info-k { flex: 0 0 148px; color: var(--text-dim, #808080); }
+.kbmp-info-v {
+  flex: 1 1 auto; color: var(--text-strong, #FFFFFF);
+  font-family: var(--mono); word-break: break-all; min-width: 0;
+}
+.kbmp-info-note { margin-top: 4px; color: var(--text-dim, #808080); font-size: 11px; line-height: 1.6; }
+/* 空说明不占位：note 只在节点覆盖了默认值时才有话，svc-note 无话时也不留一行空隙。 */
+.kbmp-info-note:empty { display: none; }
+
+/* 向量服务行 + 集合表（2026-10-11，用户红框：库信息格里缺了主框架 Qdrant 面板那份信息）。
+   状态行的值与两枚钮同排：值仍然等宽（「运行中 v1.19.2，本程序拉起（PID …）」是机读串），
+   钮挤在右端不随值换行；集合表照 16 的 .qp-table 那一族形状，但类名另起——那一族住在
+   Qdrant 面板自己的作用域里，这里跨面板借类名就是第二份隐式契约。 */
+.kbmp-svc-row { align-items: center; }
+.kbmp-info-actions { display: flex; gap: 8px; flex: 0 0 auto; }
+.kbmp-qtable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.kbmp-qtable th,
+.kbmp-qtable td {
+  text-align: left;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border, #313335);
+  overflow-wrap: anywhere;
+}
+.kbmp-qtable th {
+  color: var(--text-dim, #808080);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.kbmp-qtable td { font-family: var(--mono); color: var(--text, #A9B7C6); }
+/* 「知识库节点用的就是这一个」——旗子由后端按 ai.kb.collection 现值标好递过来，这里只画 */
+.kbmp-qflag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--bg-2, rgba(255, 255, 255, .08));
+  color: var(--text-dim, #808080);
+  font-family: inherit;
+  font-size: 11px;
+}
+.kbmp-qempty { color: var(--text-dim, #808080); font-size: 12px; }
+
+/* 集合名可点（2026-10-11 用户裁定：点集合名看前几条向量点样例）：链接感来自主蓝，
+   下划线只在悬停时出现——整表全是下划线会把「可点」的信号稀释成噪音。 */
+.kbmp-qname { color: var(--accent, #6C9EF8); cursor: pointer; }
+.kbmp-qname:hover { text-decoration: underline; }
+/* hidden 换面（库信息格 ↔ 样例面板）：.kbmp-info 自己有 display:flex，会顶掉 UA 的
+   [hidden]{display:none}——不补这两条，hidden 属性就只写进 DOM 不上屏幕。
+   这两枚必须是**兄弟**：换面靠给 .kbmp-info 挂 hidden，样例面板若嵌在它里面，父节点一藏
+   连「← 返回」一起没影，点集合名就成了整格全黑（2026-10-11 用户截图；嵌套方向由
+   static_kb_upload_fence_test.go 那条按 div 深度判的围栏钉住）。 */
+.kbmp-info[hidden] { display: none; }
+.kbmp-colpanel[hidden] { display: none; }
+
+/* 样例面板：头部一行（返回 / 标题 / 过滤框 / 搜索）+ 一句读数 + 样例卡列表。
+   卡形状沿用本面板「块/预览/命中」三处统一那套（1px 描边 + radius 8 + 淡头行 + 整段正文）。 */
+.kbmp-colpanel { display: flex; flex-direction: column; gap: 10px; }
+.kbmp-col-head { display: flex; gap: 8px; align-items: center; }
+.kbmp-col-title { font-size: 12.5px; color: var(--text-strong, #FFFFFF); font-weight: 600; white-space: nowrap; }
+.kbmp-col-q { flex: 1 1 auto; min-width: 0; }
+.kbmp-col-note { color: var(--text-dim, #808080); font-size: 11.5px; line-height: 1.6; }
+.kbmp-col-note:empty { display: none; }
+.kbmp-col-list { display: grid; gap: 8px; }
+.kbmp-scard {
+  background: var(--bg-1, rgba(255, 255, 255, .03));
+  border: 1px solid var(--border, #313335);
+  border-radius: 8px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+.kbmp-scard-head { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.kbmp-scard-src {
+  flex: 1 1 auto; min-width: 0;
+  font-size: 12px; color: var(--text, #A9B7C6);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.kbmp-scard-meta { flex: 0 0 auto; font-size: 11px; color: var(--text-dim, #808080); font-family: var(--mono); }
+.kbmp-scard-text {
+  margin-top: 4px;
+  font-size: 12px; color: var(--text, #A9B7C6); line-height: 1.6;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 160px; overflow-y: auto;
+}
+
+/* 面板底栏（2026-10-11 晚间用户裁定「框架布局照全局默认配置弹窗」）：那张弹窗的
+   .modal-foot 同款形状——通栏、上缘一条描边、左提示/右动作。面板没有全局动作钮，
+   右侧就不摆假按钮；提示只说一句实话（去哪看状态），旧尾注那三行承诺仍然禁。 */
+.kbmp-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border, #313335);
+}
+.kbmp-foot-hint { color: var(--text-dim, #808080); font-size: 11px; line-height: 1.6; }
+/* 表单限读宽度由 .form 自己那一条 760px 说了算（01）：这一格原本覆成 520px，
+   2026-10-10 末轮按用户给的 .form 形状统一回去——面板里的表单与别处的表单一个宽度。 */
+
+/* 检索语句行（2026-10-11 用户指定）：输入框吃满、检索按钮贴它右端同一行，
+   不再独占一行挂在滑块下面。 */
+.kbmp-qrow {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.kbmp-qrow .input { flex: 1 1 auto; min-width: 0; }
+.kbmp-qrow .qp-btn { flex: 0 0 auto; }
+
+/* 「知识库管理」正文总壳（2026-10-10 用户裁定「其它两个 page 的布局也应该是这样」）：
+   index.html 那种结构——左栏「文档」是三个 Tab 共用的常驻侧栏，右边才是随 Tab 切换的内容。
+   17 的 `.qp-body > * { max-width:760px }` 是给竖排表单限读宽度的，壳被它一起限住就是
+   「卡片挤成一条」的乱；壳豁免限宽，并撑满 .qp-body 剩余全部高度：左栏与右栏各自内部滚动，
+   栏头（文档标题/筛框/工具栏）钉在顶部不随列表滚。 */
+.kbup-panel .qp-body > .kbmp-shell { max-width: none; }
+/* 三列（2026-10-11 加拖动条）：左栏宽由 --kbmp-rail-w 一个变量说了算（拖动条只改它，
+   前端不养第二份宽度账）+ 6px 拖动条（主框架 .col-resizer 同宽）+ 右栏吃剩下全部。
+   横向间距收到 8px：拖动条自己就是那条分隔，再留 18px 就成两条缝。
+   2026-10-11 用户裁定删除 17 那条 qp-body 12px 内缩，壳通栏贴边；
+   左栏/拖动条/右栏彼此的几何关系不变。 */
+.kbmp-shell {
+  display: grid;
+  grid-template-columns: var(--kbmp-rail-w, 256px) 6px minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+/* 左栏拖动条：复用主框架那一枚 .col-resizer（01：cursor:col-resize + --titlebar 底 +
+   hover/dragging 到 opacity .7 那条都在），只在面板作用域里抵消它的 absolute 几何——
+   它是 grid 里的一列，不是压在 .layout 上的浮条（那套 left:calc(42px+--left-w) 在这里是错的）。
+   通条、方角（2026-10-11 二次裁定，用户对照主框架截图）：与左栏同顶同底即为主框架观感；
+   qp-body 内缩已删除，壳通栏贴边，条仍与两侧栏目通高。 */
+.kbmp-shell .col-resizer {
+  position: static;
+  left: auto; top: auto; bottom: auto;
+  width: 6px;
+  margin: 0;
+  align-self: stretch;
+}
+/* 右栏容器：一根 flex 列——Tab 条钉在顶（flex:0 0 auto），下面随 Tab 显形的内容格吃剩余高度。
+   导入/检索两格内容比视口长时在这里滚（文档块格走 flex:1，自己管自己的滚动）。
+   底色压到正文那一档（--editor-bg，2026-10-10 按主框架分层： chrome 在上 --bg、内容在下
+   --editor-bg），active 那枚 Tab 用同一档底色填充，页签与正文连成一块。 */
+.kbmp-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--editor-bg, #1E1E1E);
+}
+/* 「文档块」格：右栏里 Tab 条以下的全部高度都归它——抬头+工具栏钉住，块行列表滚动。
+   父栏已是 flex 列，用 flex:1 占位（height:100% 会把 Tab 条那截也算进去、顶出一条滚动）。
+   max-width:860px 是 2026-10-10 末轮的实测收口（用户选「收口约 860px」）：右栏实测 1066px
+   铺满时正文行宽 884px≈70+ 汉字/行，一屏只能扫两三块；参考 HTML 整页也收在 .wrap 860。
+   收口只给这一格——导入/检索两格是表单，通栏更顺手。 */
+.kbmp-pane[data-kbup-pane="docs"].active {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 8px 16px;
+}
+
+/* 左栏「文档」（常驻侧栏）：整栏按主框架 .tw-content 那一条（2026-10-11 用户裁定改）——
+   自己滚、细滚动条、滚到底不外溢到面板。栏高来自 .kbmp-shell 的整格撑满——
+   不再写死 max-height（短带子+大片空白就是它的出处）。
+   栏头改 sticky：整栏一滚就把「文档」标题与筛框带走，是一条整栏滚动必然的副作用，
+   钉住它才不用滚回顶上去改筛选词。
+   2026-10-11 晚间用户裁定「框架布局照全局默认配置弹窗」：左栏照那张弹窗的 .wm-cats
+   上皮——1px 描边 + --titlebar 底的独立卡片。
+   旧裁定「左栏不许画边线（拖动条是唯一分隔）」随之作废：卡片四边都是边界，
+   拖动条仍管宽度，两者不再争这一条线。
+   2026-10-11 再裁定底色：左栏改与主框架 worker 列表同档（--bg #2B2B2B），不再是
+   --titlebar 那档亮底——描边卡片那层皮保留，只换底色。 */
+.kbmp-doc-rail {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, .12) transparent;
+  padding: 10px;
+  border: 1px solid var(--border, #313335);
+  background: var(--bg, #2B2B2B);
+}
+.kbmp-rail-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  /* 底色同左栏（--bg 卡片底）：不铺底的话列表滚上来会从 sticky 那一块里透出来。 */
+  background: var(--bg, #2B2B2B);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border, #313335);
+  flex: 0 0 auto;
+}
+.kbmp-rail-title {
+  color: var(--text-strong, #FFFFFF);
+  font-size: 13px;
+}
+.kbmp-doc-filter { width: 100%; }
+.kbmp-rail-sum {
+  color: var(--text-dim, #808080);
+  font-size: 11px;
+  font-family: var(--mono);
+}
+/* 列表不再自己滚：滚动那一层已经交给左栏（tw-content），两层都滚会出现两条滚动条、
+   且内层滚到底才轮到外层的夹生手感。 */
+.kbmp-doc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+}
+/* 文档行改成主框架 worker 列表那一条（01 的 .wx-item/.wx-avatar 同款，2026-10-10）：
+   横排＝彩色首字方块（30px 圆角 6px，色相由篇名 hash 出，同一篇永远同色）+ 两行文字。
+   选中态与 .wx-item.active 同款：淡蓝底 + 左缘 3px 主蓝描边（不再是纯铺色那版）。 */
+.kbmp-doc {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 6px 5px 5px;
+  border: none;
+  border-left: 3px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+.kbmp-doc:hover { background: var(--hover-bg, #323232); }
+/* 选中那一篇走主风格列表项那一条（01 的 .wx-item.active 同款：淡蓝底 + 左缘主蓝）。 */
+.kbmp-doc.active { background: var(--accent-light, #2D4F6E); border-left-color: var(--accent, #4A86E8); }
+.kbmp-doc-avatar {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 600;
+  user-select: none;
+}
+.kbmp-doc-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.kbmp-doc-name {
+  color: var(--text, #A9B7C6);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kbmp-doc-meta {
+  color: var(--text-dim, #808080);
+  font-size: 11px;
+  /* meta 那一行既是「N 块, 日期」那句读数、又是「删除」那颗的家：flex 两端对齐让它们同高，
+     不写死行高，字体改了也不会截字。 */
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+/* 删除/预览那一组动作：缩在 meta 行右端，平时半透明不抢视线，悬停整行才浮到全亮（.wx-delete 那个份量）。 */
+.kbmp-doc-actions { display: flex; align-items: center; gap: 4px; }
+.kbmp-doc [data-kbup-del],
+.kbmp-doc [data-kbup-preview] {
+  padding: 2px 8px;
+  font-size: 11px;
+  border-color: var(--border-strong, #4E5254);
+  opacity: .45;
+}
+.kbmp-doc:hover [data-kbup-del], .kbmp-doc [data-kbup-del]:hover,
+.kbmp-doc:hover [data-kbup-preview], .kbmp-doc [data-kbup-preview]:hover { opacity: 1; }
+/* 左侧文档列表分页条（2026-10-11 用户裁定加分页）：吸在列表底部、居中、信息夹在两侧按钮之间。 */
+.kbmp-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 10px 4px 4px;
+  border-top: 1px solid var(--border, #313335);
+  margin-top: 6px;
+}
+.kbmp-pager-info {
+  color: var(--text-dim, #808080);
+  font-size: 11px;
+  font-family: var(--mono);
+}
+.kbmp-pager .qp-btn { padding: 3px 10px; font-size: 11px; }
+.kbmp-pager .qp-btn:disabled { opacity: .35; cursor: not-allowed; }
+.kbmp-doc-detail {
+  /* 「文档块」格是 height:100% 的 flex 列：这一段吃掉挑库行/提示条以下的全部高度，
+     抬头+工具栏钉在它顶部、块行列表在它内部滚。 */
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.kbmp-detail-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border, #313335);
+  flex: 0 0 auto;
+}
+.kbmp-detail-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.kbmp-doc-title {
+  color: var(--text-strong, #FFFFFF);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.kbmp-doc-count {
+  color: var(--text-dim, #808080);
+  font-size: 11px;
+  font-family: var(--mono);
+  flex: 0 0 auto;
+}
+.kbmp-chunk-query { width: 100%; }
+.kbmp-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow: auto;
+}
+/* 逐块行（2026-10-10 按用户给的 知识库管理.html 参考重排）：一枚一块＝卡片、1px 描边、
+   8px 圆角、12/14 内距——不再是「无壳行 + 底部分隔线」那副密排表格相。
+   抬头一行走参考的形状：淡色小字、两端对齐（篇名居左、读数居右）。
+   卡底/描边这两档随内容区分层走（2026-10-10 主框架化）：内容区压深到 --editor-bg(#1E1E1E) 后，
+   卡底用 --panel-2(#323232)、描边 --border-strong(#4E5254)——卡比底亮两档、描边比卡再亮一档，
+   三层各差一档，卡片有边界也不发白。 */
+.kbmp-chunk {
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong, #4E5254);
+  border-radius: 8px;
+  background: var(--panel-2, #323232);
+}
+/* 编号走参考那种「#N」淡色小字（::before 供 # 号，textContent 仍是纯数字，e2e 钉得住）。 */
+.kbmp-chunk-badge {
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-dim, #808080);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.kbmp-chunk-badge::before { content: "#"; }
+.kbmp-chunk-main { flex: 1 1 auto; min-width: 0; }
+.kbmp-chunk-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 4px;
+}
+.kbmp-chunk-name {
+  color: var(--text-dim, #808080);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.kbmp-chunk-meta {
+  color: var(--text-dim, #808080);
+  font-family: var(--mono);
+  font-size: 11px;
+  flex: 0 0 auto;
+}
+/* 图片类型块在文档块格右侧出 inline 缩略图（2026-10-11 用户裁定：图片要有预览）。
+   与检索命中卡的 .kbmp-hit-thumb 同尺寸同形状，点击进 lightbox。 */
+.kbmp-chunk-media .kbmp-ops {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.kbmp-chunk-preview { flex: 0 0 auto; }
+.kbmp-chunk-thumb {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border: 1px solid var(--border-strong, #4E5254);
+  border-radius: 6px;
+  background: var(--panel-2, #323232);
+  cursor: zoom-in;
+  color: transparent;
+}
+
+/* 滑块行：一枚一格，横排铺开；窄起来自然换行。 */
+.kbmp-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+/* 检索测试格包进主风格 .form 后（2026-10-10），行距统一由 grid gap 供：散放时代自带的
+   margin-top 会跟 gap 叠成双倍空隙，只在 .form 作用域内归零，别处（面板外若复用）不受影响。 */
+.form .kbmp-row { margin-top: 0; }
+.kbmp-k { color: var(--text-secondary, #b0b0b0); font-size: 12px; }
+/* 节点绑定（2026-10-10 用户裁定「节点有的就用节点配置的数据不用再在这里显示，切换」）：
+   两格「知识库」下拉各包一层 .kbmp-kbwrap——后端按节点配置推出那条台账就把整包 display:none
+   （下拉收起、值仍由 alKbUploadPaintBases 绑死在节点那一条上），没推出来才露出下拉当回落档。
+   .kbmp-row 是 flex，包裹层自己得占满剩余宽度，select 才能像原来一样撑开。 */
+.kbmp-kbwrap { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
+.kbmp-kbwrap select { flex: 1 1 auto; min-width: 0; }
+.kbmp-sliders {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px 18px;
+  margin-top: 12px;
+}
+/* 滑块一格（参考图那种）：标签在上，下面滑块居中撑开、当前读数贴右一枚定宽不跳字。 */
+.kbmp-slider { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.kbmp-slider > label { color: var(--text-secondary, #b0b0b0); font-size: 12px; }
+.kbmp-srow { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.kbmp-srow .kbmp-range { flex: 1 1 auto; min-width: 0; }
+.kbmp-sval {
+  flex: 0 0 auto;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text, #A9B7C6);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: right;
+}
+/* 原生 range 在深色底上默认轨道是浅色的，压不住就"看不见滑块拖到哪"。给上主蓝那一条填色。 */
+.kbmp-range {
+  width: 100%;
+  accent-color: var(--accent, #4A86E8);
+  background: transparent;
+}
+
+/* 预览与块正文：块序号 / 字数 / 正文 三段。卡片形状与文档块那一格同一枚（参考 HTML
+   里三处列表共用 .chunk，这里也对齐：1px 描边 + 8px 圆角 + 12/14 内距）。 */
+.kbmp-preview { margin-top: 6px; display: flex; flex-direction: column; gap: 10px; }
+.kbmp-preview-row {
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong, #4E5254);
+  border-radius: 8px;
+  background: var(--panel-2, #323232);
+}
+.kbmp-preview-idx {
+  display: inline-block;
+  min-width: 34px;
+  color: var(--accent, #4A86E8);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.kbmp-preview-chars {
+  margin-left: 6px;
+  color: var(--text-dim, #808080);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.kbmp-preview-text {
+  margin-top: 4px;
+  color: var(--text, #A9B7C6);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 检索命中：一块一片，头部一行读数、正文一段。卡片形状同上（参考 .chunk 那一族）。
+   媒体命中（.kbmp-hit-media，2026-10-11）改两栏：正文吃左边全部，缩略图钉在右端 72px；
+   音频/视频命中在正文底部通栏放播放器（不走右栏，控件太窄没法用）。 */
+.kbmp-hit {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong, #4E5254);
+  border-radius: 8px;
+  background: var(--panel-2, #323232);
+}
+.kbmp-hit-media {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.kbmp-hit-body { flex: 1 1 auto; min-width: 0; }
+.kbmp-hit-thumb {
+  flex: 0 0 auto;
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border: 1px solid var(--border-strong, #4E5254);
+  border-radius: 6px;
+  background: var(--panel-2, #323232);
+  cursor: zoom-in;
+  /* 加载中/加载失败不给破图图标占半栏：先透明，onload 没必要——懒加载占位就是它自己 */
+  color: transparent;
+}
+.kbmp-hit-playerwrap {
+  margin-top: 10px;
+  width: 100%;
+}
+.kbmp-hit-player {
+  display: block;
+  width: 100%;
+  border-radius: 6px;
+  background: #000;
+}
+.kbmp-hit-player[controls] {
+  /* audio 用默认高度 */
+  height: auto;
+}
+video.kbmp-hit-player {
+  /* video 给一条固定高度，避免首帧出来前撑得太大 */
+  height: 160px;
+}
+.kbmp-hit-head {
+  color: var(--text-dim, #808080);
+  font-size: 12px;
+  font-family: var(--mono);
+  padding-bottom: 6px;
+}
+
+/* 大图查看器：点缩略图弹出的那层。盖在面板根上（面板已是 absolute inset:0 的宿主），
+   深色底 + 图居中、四边留 4vh/4vw；点任意处收（JS 那头绑的），Esc 也收（alKbUploadOnKey 最上面那层先收）。 */
+.kbmp-lightbox {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, .78);
+  cursor: zoom-out;
+  padding: 4vh 4vw;
+}
+.kbmp-lightbox img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 6px;
+  box-shadow: 0 8px 40px rgba(0, 0, 0, .5);
+  background: var(--panel-2, #323232);
+}
+
+/* ── 面板内 .input 基础形状（主风格 01 的表单控件那一条：36px 高、深底、聚焦一道主蓝环）。
+   以前散着靠 .form-group input 兜，三格里有几枚 .input 不在 .form-group 里（两格挑库下拉、
+   抽屉的所属文档/标签）就裸成原生控件。收拢成一条，面板内所有 .input 同形。 */
+.kbup-panel .input {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--input-border, #3a3c3f);
+  border-radius: var(--radius, 6px);
+  background: var(--input-bg, #3C3F41);
+  color: var(--text, #A9B7C6);
+  font: inherit;
+  font-size: 13px;
+  box-sizing: border-box;
+  outline: none;
+  transition: border-color .15s, box-shadow .15s;
+}
+.kbup-panel .input:focus {
+  border-color: var(--accent, #4A86E8);
+  box-shadow: 0 0 0 2px rgba(74, 134, 232, .22);
+}
+.kbup-panel .input::placeholder { color: var(--text-dim, #808080); }
+.kbup-panel textarea.input {
+  height: auto;
+  min-height: 100px;
+  padding: 10px 12px;
+  line-height: 1.55;
+  resize: vertical;
+}
+.kbup-panel input[type="file"].input { height: auto; padding: 4px 6px; }
+.kbup-panel select.input { cursor: pointer; }
+
+/* ───────────── 文档块栏头 + 块行（2026-10-10 按用户三张参考图整版对齐） ─────────────
+   栏头两段：上行 = 篇名·共N块 居左、新增/删除所选/全选 居右（flex 两端对齐，窄了换行）；
+   下行 = 关键词筛框通栏。四枚写侧控件都对着真端点，没有一枚是摆设（见 02c 顶部那段）。 */
+.kbmp-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.kbmp-bar-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; flex-wrap: wrap; }
+.kbmp-check { display: inline-flex; align-items: center; gap: 6px; color: var(--text-dim, #808080); font-size: 12px; }
+.kbmp-check input { accent-color: var(--accent, #4A86E8); }
+/* 危险那一枚：只改文字与描边，底色仍走 .qp-btn 那一条，免得同一个面板里「删除」比「新增」
+   亮一档看着像主行动。红读 01 的 --error，不再写死 n8n 那颗。 */
+.qp-btn-danger { color: var(--error, #C75450); border-color: var(--border-strong, #4E5254); }
+.qp-btn-danger:hover { border-color: var(--error, #C75450); }
+
+/* 卡片内部仍是四列网格（勾选 / #编号 / 正文 / 操作）。minmax(0,1fr) 是关键：
+   不锁 min-width:0 时正文那一列会被长英文单词撑破整栏。 */
+.kbmp-chunk {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+}
+.kbmp-pick { padding-top: 3px; }
+.kbmp-pick input { accent-color: var(--accent, #4A86E8); width: 15px; height: 15px; cursor: pointer; }
+/* 标签 chip 走主风格徽章那一条（01 的 .badge 同族：淡蓝底、蓝白字）。 */
+.kbmp-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--accent-light, #2D4F6E);
+  color: #CFE0F5;
+  font-family: inherit;
+  font-size: 11px;
+}
+/* 参考那份块卡正文整段铺开（.chunk p 的 pre-wrap），但 2026-10-10 末轮实测：46 块整段铺开时
+   一屏只有两三块，找块全靠滚。用户选「两行摘要 + 点开展开」——默认压到两行，长的那几块
+   给一枚「展开/收起」。 */
+.kbmp-clamp2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+/* 「展开/收起」：与 .kbmp-ops 那两颗同族的裸文字钮，但自成一档——它是块正文那一行的尾巴，
+   跟着正文左端起排，不挤到右端那两颗操作里（46 块 × 3 颗钮太吵）。 */
+.kbmp-more {
+  margin-top: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent, #4A86E8);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.kbmp-more:hover { text-decoration: underline; }
+/* 编辑/删除走 index.html 那种文字钮：不带壳，hover 才描一圈——块行右端两颗描边钮
+   在窄栏里挤到换行，是截图里「乱」的另一处。 */
+.kbmp-ops { display: flex; gap: 2px; flex: 0 0 auto; padding-top: 2px; }
+.kbmp-ops .qp-btn {
+  padding: 2px 8px;
+  font-size: 11.5px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary, #b0b0b0);
+}
+.kbmp-ops .qp-btn:hover { border-color: var(--border-strong, #4E5254); background: transparent; }
+.kbmp-ops .qp-btn.qp-btn-danger { color: var(--error, #C75450); }
+.kbmp-ops .qp-btn.qp-btn-danger:hover { border-color: var(--error, #C75450); }
+
+/* ───────────── 编辑抽屉（右滑）+ 遮罩：都 absolute 在 .kbup-panel 内（面板本身 absolute+inset:0 相对 .modal-box），
+   于是抽屉天然落在弹窗里、不会跨出宿主盖到别的窗口。默认 transform 移出右边界，.open 时归位。 ───────────── */
+.kbmp-scrim {
+  position: absolute; inset: 0; z-index: 18;
+  background: rgba(0, 0, 0, .45);
+  opacity: 0; pointer-events: none; transition: opacity .2s ease;
+}
+.kbmp-scrim.on { opacity: 1; pointer-events: auto; }
+.kbmp-drawer {
+  position: absolute; top: 0; right: 0; bottom: 0; z-index: 19;
+  width: min(480px, 100%);
+  display: flex; flex-direction: column;
+  background: var(--bg, #2B2B2B);
+  border-left: 1px solid var(--border, #313335);
+  transform: translate(100%, 0);
+  transition: transform .22s ease;
+}
+.kbmp-drawer.open { transform: none; }
+.kbmp-dhead, .kbmp-dfoot {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 12px 16px; flex: 0 0 auto;
+}
+.kbmp-dhead { border-bottom: 1px solid var(--border, #313335); }
+.kbmp-dfoot { border-top: 1px solid var(--border, #313335); justify-content: flex-end; }
+.kbmp-dtitle { color: var(--text-strong, #FFFFFF); font-size: 14px; }
+.kbmp-dbody { flex: 1 1 auto; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.kbmp-df { display: flex; flex-direction: column; gap: 5px; color: var(--text-dim, #808080); font-size: 12px; }
+.kbmp-df input[disabled] { color: var(--text-faint, #666666); background: var(--panel-2, #323232); cursor: not-allowed; }
+.kbmp-dhint { color: var(--text-dim, #808080); font-size: 11px; font-family: var(--mono); }
+.kbmp-dhint.warn { color: var(--accent, #4A86E8); }
+
+/* ───────────── IDEA 风（2026-10-10 用户裁定「采用 idea 风格优化这个界面」） ─────────────
+   主底本来就是 Darcula，这一段只补 IDEA 里看得见的那几样，全部收在 .kbup-panel 作用域内：
+     1. 细滚动条：IDEA 那种圆头细轨，透明轨道 + #515457 圆头滑块，悬停加深一档；
+     2. 控件圆角统一压到 IDEA 新 UI 的 4px（全局 .qp-btn 是 6px，面板内不算数）；
+     3. 卡片悬停：描边提亮一档（IDEA 列表 hover 的份量，不铺底色不抢正文）；
+     4. 正文 12.5px/1.6：编辑器正文那档行距，长块读起来不挤。
+   （原第 5 条「Tab 悬停浅底」已被上面 dock-tab 形状那条自己的 hover 覆盖，摘掉免得两处打架。） */
+.kbup-panel .qp-btn, .kbup-panel .qp-close { border-radius: 4px; }
+/* 卡片悬停只给带描边的那三枚（侧栏文档行是无描边条目，hover 走自己的淡底，不掺和）。 */
+.kbmp-chunk:hover, .kbmp-hit:hover, .kbmp-preview-row:hover { border-color: #5C6166; }
+.kbmp-preview-text { font-size: 12.5px; line-height: 1.6; }
+.kbup-panel ::-webkit-scrollbar { width: 10px; height: 10px; }
+.kbup-panel ::-webkit-scrollbar-track { background: transparent; }
+.kbup-panel ::-webkit-scrollbar-thumb {
+  background: var(--border-strong, #515457);
+  border-radius: 5px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.kbup-panel ::-webkit-scrollbar-thumb:hover { background-color: #5B5F63; background-clip: padding-box; }
+.kbup-panel ::-webkit-scrollbar-corner { background: transparent; }

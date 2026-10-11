@@ -32,6 +32,30 @@
   // 队列行的编辑/删除图标：不带 class（靠 .lq-icon svg 选择器上色 sizing），避免多造一次性的类名
   var LQ_EDIT_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
   var LQ_DEL_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg>';
+  // 折回的箭头（↩ 的字形）：插话要和「编辑/删除」在视觉分量上分开，所以图标 + 文字并用。
+  var LQ_INTERJECT_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14l-4-4 4-4"/><path d="M5 10h11a4 4 0 0 1 4 4v5"/></svg>';
+  // 行首的「排队中」记号（↳ 的字形）：按 2026-09-25 参照图一的单行布局补的前缀图标。
+  var LQ_MARK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4v5a4 4 0 0 0 4 4h11"/><path d="M17 10l4 3-4 3"/></svg>';
+
+  // 任务行四枚操作图标：与 dock 节头 .dah-ico / 左缘 .i-svg 同一套线性规格
+  // （16 网格、stroke=currentColor、圆头），尺寸交给 .task-row .pdel-btn svg 统一给，
+  // 所以这里不带 class —— 多造一次性类名只会被死码围栏判死。
+  var TK_TRACE_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 13.5h11"/><path d="M5 13.5V8.5M8 13.5V4M11 13.5V6.8"/></svg>';
+  var TK_ART_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5l2-2h8l2 2v8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5z"/><path d="M2 5h12"/></svg>';
+  var TK_DEBUG_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5.6" width="6" height="8.6" rx="3"/><path d="M8 6.6v7"/><path d="M6.6 5.2L5.6 3.4M9.4 5.2l1-1.8"/><path d="M5 8H2.8M11 8h2.2M5 11.4H2.8M11 11.4h2.2"/></svg>';
+  var TK_DEL_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 4.4h9.6"/><path d="M6.1 4.4V3.3a1 1 0 0 1 1-1h1.8a1 1 0 0 1 1 1v1.1"/><path d="M4.5 4.4l.6 8.1a1 1 0 0 0 1 .95h3.8a1 1 0 0 0 1-.95l.6-8.1"/><path d="M6.6 7v3.6M9.4 7v3.6"/></svg>';
+
+  // 界面通用线性图标族：2026-09-26 裁定「emoji 当标签」整族退役，这一族是它的替代品。
+  // 规格同 dock 节头 / .i-svg（fill=none + stroke=currentColor + 圆头），尺寸统一交给 .ui-ico
+  // —— class 是承重的：SVG 不带 width/height 时浏览器会退回 300×150，所以每条都必须带它。
+  var ICO_COPY_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+  var ICO_SEARCH_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.3-4.3"/></svg>';
+  var ICO_FILE_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M13 2v7h7"/></svg>';
+  var ICO_BOT_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4"/><circle cx="12" cy="2.6" r="1.4"/><path d="M9 13v1.6M15 13v1.6"/></svg>';
+  var ICO_HISTORY_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><path d="M12 7.5v5l3.5 2"/></svg>';
+  var ICO_CHAT_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+  var ICO_TOOL_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>';
+  var ICO_GLOBE_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
 
   /** 全局流式默认：默认开启。 */
   function getGlobalStreamPref() {
@@ -120,7 +144,7 @@
     var formatted = parsed === null ? (text || '') : JSON.stringify(parsed, null, 2);
     function attrEsc(s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;'); }
     var btn = '<button type="button" class="jv-copy" data-act="jv-copy" data-text="'
-      + attrEsc(formatted) + '" title="复制到剪贴板（pretty JSON）">📋 复制</button>';
+      + attrEsc(formatted) + '" title="复制到剪贴板（pretty JSON）">' + ICO_COPY_SVG + ' 复制</button>';
     var body = parsed === null ? jvScalar(text) : jvNode(parsed, 0);
     return btn + '<div class="jv">' + body + '</div>';
   }
@@ -206,23 +230,6 @@
     'cap_tools_enabled':   'workers.config_json.tools.enabled (BOOLEAN)',
     'cap_skills_enabled':  'workers.config_json.skills.enabled (BOOLEAN)',
     'cap_mcp_enabled':     'workers.config_json.mcp.enabled (BOOLEAN)'
-  };
-
-  var CFG_KEY_HINTS_MODEL_TABLE = {
-    // 模型配置值表（model_configs 表，每行一条预设）
-    'mtFName':             'model_configs.name',
-    'mtFProvider':         'model_configs.provider',
-    'mtFModel':            'model_configs.model',
-    'mtFBaseUrl':          'model_configs.base_url',
-    'mtFApiKey':           'model_configs.api_key',
-    'mtFTemp':             'model_configs.temperature',
-    'mtFMaxTokens':        'model_configs.max_tokens',
-    'mtFTimeoutMs':        'model_configs.timeout_ms',
-    'mtFConnMs':           'model_configs.connect_timeout_ms',
-    'mtFRetries':          'model_configs.max_retries',
-    'mtFThinking':         'model_configs.thinking',
-    'mtFVision':           'model_configs.image_url_enabled',
-    'mtFReasoning':        'model_configs.reasoning_effort'
   };
 
   // 古董兼容：#modalModel（早期全局默认模型小弹窗，已被 #modalBasicInfo 模型 tab 替代但保留入口）
@@ -478,7 +485,6 @@
         if (input) input.value = newText;
 
         // 清理全局状态
-        clearPlaceholder();
         if (input) { input.value = ''; S._fitInput && S._fitInput(); }
         refreshComposerButtons();
         S.attachments = [];

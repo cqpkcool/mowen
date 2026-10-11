@@ -70,7 +70,9 @@ type autoSeedHarness struct {
 	loops loopdao.AgentLoopDao
 	nodes loopdao.LoopNodeDao
 	edges loopdao.LoopEdgeDao
-	stop  func()
+	// sessions 在 setup 里可换：引擎装配发生在 setup 之后，所以换下的替身会被真用上。
+	sessions daosvc.IWorkerSessionDao
+	stop     func()
 }
 
 func (h *autoSeedHarness) close() { h.stop() }
@@ -100,7 +102,8 @@ func newAutoSeedHarness(t *testing.T, setup func(h *autoSeedHarness)) *autoSeedH
 	loops, nodes, edges, runs, nodeRuns := loopdao.NewSqliteLoopDaos(db)
 	h := &autoSeedHarness{
 		wid: wid, db: db, loops: loops, nodes: nodes, edges: edges,
-		stop: func() { ds.Close() },
+		sessions: &fakeSessions{},
+		stop:     func() { ds.Close() },
 	}
 	if setup != nil {
 		setup(h)
@@ -109,7 +112,7 @@ func newAutoSeedHarness(t *testing.T, setup func(h *autoSeedHarness)) *autoSeedH
 	agent := &fakeAgentLoop{ls: &scriptedLS{}}
 	w := &daosvc.Worker{ID: wid, Name: "t", Mode: "assistant", ModelConfig: "{}"}
 	h.eng = services.NewEngine(services.Deps{
-		Agent: agent, Workers: &fakeWorkers{w: w}, Sessions: &fakeSessions{},
+		Agent: agent, Workers: &fakeWorkers{w: w}, Sessions: h.sessions,
 		Loops: loops, Nodes: nodes, Edges: edges, Runs: runs, NodeRuns: nodeRuns,
 	}, services.DefaultParams())
 	return h

@@ -16,7 +16,25 @@ import (
 )
 
 // schemaPath 标记当前 schema 版本（落到 schema_meta 的 version 行，并打印在启动日志）。
-const schemaVersion = "7"
+// v9：新增会话级用量表 messages_compactions（见 migrate_v9.go 的原地接管）。
+// v10：不改表，只改数据——摘掉存量画布上的独立压缩节点（见 migrate_v10.go）。
+// v11：round_traces 加 compaction_json 一列（逐轮的压缩读数，见 migrate 的补列与评审 D-6）。
+// v12：删两张无人读写的表 todos / compression_snapshots（见 migrate_v12.go 的顺序约束）。
+// v13：role_presets 加 default_tools 一列（角色预设的默认工具白名单，空串 = 不限制）。
+// v14：messages 加 snap_from / snap_to 两列（本轮开工与收尾两张影子快照的 tree 哈希），
+// 供「点开本轮改过的某个文件看它改了哪几行」定位到那一轮那一对 tree。
+// v15：context_archives 的 (session_id, seq) 从「加速器」升格为「唯一约束」（见 migrate_v15.go：
+// 先零删除地重编号存量重复，schema 才建得出那个唯一索引）。
+// v16：context_compactions 加 folded_ids_json 一列（手动压缩这一次软移出了哪些 messages 行），
+// 走 .sql 声明 + 下面 ensureColumn 补列，没有独立迁移文件——只加列，不改名也不搬数据。
+// v17：新增知识库台账两表 knowledge_bases / knowledge_docs（见 schema-unified.sql 的 kb 域段）。
+// 同样没有独立迁移文件：两张全新表由 ensureSchema 的 CREATE TABLE IF NOT EXISTS 在存量库上直接建出，
+// 无旧名可改、无数据可搬。存量库升级后这两张表是空的（用户还没建过库），这是事实而非缺陷。
+const schemaVersion = "17"
+
+// metaLegacyPassScoreZeroed 是「死字段时代留下的 pass_score 已经回填过一次」的记号，
+// 落在 schema_meta 里（见 backfillAgentLoopPassScore 为什么必须只跑一次）。
+const metaLegacyPassScoreZeroed = "legacy_pass_score_zeroed"
 
 // DataStore 持久化层：SQLite 连接与 schema 管理。
 //
@@ -52,10 +70,22 @@ func NewDataStore(dbPath string) (*DataStore, error) {
 	ds.migrateV5()
 	// v6 只删表（无改名），放在 ensureSchema 之前同样安全：.sql 已不再声明这两张表。
 	ds.migrateV6()
+	// v15 清 context_archives 的重复 seq，必须排在 ensureSchema **之前**：schema 那一步要建
+	// (session_id, seq) 的唯一索引，存量重复没清就直接建不出来，而 ensureSchema 的失败是
+	// 「整个库打不开」这种量级——比慢一点严重得多。
+	ds.migrateV15()
 	if err = ds.ensureSchema(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
+	// v9 只新增表 + 搬数据（无改名、无删表），所以它必须排在 ensureSchema **之后**：
+	// 接管的目标表由 .sql 声明来建，排在前面会先撞上「no such table」。
+	ds.migrateV9()
+	// v10 同样排在 ensureSchema 之后：它一行 DDL 都不做，只改存量画布的数据，
+	// 而读写的 agentloop_nodes / agentloop_edges 由 .sql 建出。
+	ds.migrateV10()
+	// v12 删表，必须排在 v9 之后：v9 是 compression_snapshots 最后一个读者，先删就跑不掉历史。
+	ds.migrateV12()
 	if err = ds.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -82,6 +112,40 @@ func (ds *DataStore) Exec(fn func(*sql.DB) error) error {
 	ds.mu.Lock()
 	defer ds.mu.Unlock()
 	if err := fn(ds.db); err != nil {
+		return translateErr(err)
+	}
+	return nil
+}
+
+// execer 收口 *sql.DB 与 *sql.Tx 的公共方法面：写体只依赖这两个方法，
+// 于是同一份「读 MAX(seq) → INSERT」能原样跑在一次 Exec 里，也能跑在一次事务里 ——
+// 不必维护两份 SQL（两份必分叉）。
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// ExecTx 在一把 ds.mu 之内开一个事务：fn 返回错误就整体回滚，成功才提交。
+//
+// 两条自锁红线（与 task_store.go 里点过名的是同一件事）：
+//   - fn 里绝不能再进 ds.Exec / ds.ExecTx —— 单连接 + 同一把 mutex，重入即死锁；
+//   - fn 里不许开着 rows 再执行下一条。
+//
+// fn 的错误**不做翻译**原样返回：调用方要靠 errors.Is 认自己的哨兵错误
+// （比如「会话父行不存在，跳过」这种不是故障的情况），translateErr 会把它糊成内部错误。
+func (ds *DataStore) ExecTx(fn func(*sql.Tx) error) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	tx, err := ds.db.Begin()
+	if err != nil {
+		return translateErr(err)
+	}
+	if err := fn(tx); err != nil {
+		_ = tx.Rollback() // 回滚失败不改写返回值：病因在 fn 里那条，这里只是收尾噪声
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		_ = tx.Rollback()
 		return translateErr(err)
 	}
 	return nil
@@ -144,6 +208,11 @@ func (ds *DataStore) migrate() error {
 	ds.ensureColumn("messages", "trace_json", "TEXT NOT NULL DEFAULT ''")
 	// v7：本轮工作区净改动清单（影子快照 diff 的结果），供聊天里的「N 个文件已修改」芯片回看。
 	ds.ensureColumn("messages", "files_json", "TEXT NOT NULL DEFAULT '[]'")
+	// v14：那一轮的两张影子快照（tree 哈希）。芯片上的 +A −M 只说「改了多少」，要点开看
+	// 「改了哪几行」必须能定位回**那一轮**那一对 tree —— 只存 files_json 的话，事后重算出来的是
+	// 「相对现在」，会被后续轮次的写入混进来。
+	ds.ensureColumn("messages", "snap_from", "TEXT NOT NULL DEFAULT ''")
+	ds.ensureColumn("messages", "snap_to", "TEXT NOT NULL DEFAULT ''")
 	// model_configs：推理强度分级，空串表示不指定（v8）；v9 的 is_default 下线见下
 	ds.ensureColumn("model_configs", "reasoning_effort", "TEXT NOT NULL DEFAULT ''")
 	ds.migrateModelConfigDefault()
@@ -152,11 +221,20 @@ func (ds *DataStore) migrate() error {
 	ds.ensureColumn("chat_events", "task_id", "TEXT NOT NULL DEFAULT ''")
 	ds.ensureColumn("round_traces", "task_id", "TEXT NOT NULL DEFAULT ''")
 	ds.ensureColumn("round_traces", "submitted_tools", "TEXT NOT NULL DEFAULT '[]'")
+	// 逐轮的压缩读数（v11）：本轮动没动手、停在哪一级、省了多少。只存读数，前后两份全量
+	// 仍只在 context_compactions 一处（方案 §1.4 / 评审 D-6）。
+	ds.ensureColumn("round_traces", "compaction_json", "TEXT NOT NULL DEFAULT ''")
+	// 手动压缩这一次移出了哪几行（v16）：CompactSessionNow 配对出来的 id 名单。
+	// 没有它，「撤销这一次压缩」无从谈起——名单算完就扔，库里只剩一份按内容截断的前后快照。
+	ds.ensureColumn("context_compactions", "folded_ids_json", "TEXT NOT NULL DEFAULT ''")
 	// 裁决所属轮次（v13）：委员会面板按轮次独立展示
 	ds.ensureColumn("task_review_verdicts", "round", "INTEGER NOT NULL DEFAULT 0")
+	// 角色预设的默认工具白名单（v13）：JSON 字符串数组；空串 = 该预设不表态，
+	// worker 保持原有勾选。注意与 "[]"（限制但零工具）不同，两者不能合并。
+	ds.ensureColumn("role_presets", "default_tools", "TEXT NOT NULL DEFAULT ''")
 	// 画布「默认类型」（v-agentloop-type）：切换类型即重 seeds 对应流程，引擎只读图、不读类型
 	ds.ensureColumn("agentloop_graphs", "loop_type", "TEXT NOT NULL DEFAULT 'standard'")
-	// 评审员逐轮明细（v16 / v22）：模型配置 / 工具规格 / token 用量 / 请求端点 URL
+	// 评审员节点明细（v16 / v22）：模型配置 / 工具规格 / token 用量 / 请求端点 URL
 	ds.ensureColumn("reviewer_runs", "model_config_json", "TEXT NOT NULL DEFAULT '{}'")
 	ds.ensureColumn("reviewer_runs", "tool_specs_json", "TEXT NOT NULL DEFAULT '[]'")
 	ds.ensureColumn("reviewer_runs", "token_usage_json", "TEXT NOT NULL DEFAULT '{}'")
@@ -188,6 +266,7 @@ func (ds *DataStore) migrate() error {
 	// agentloop 判定节点的 pass_score 语义落地（v23）、请求/响应留档（v26 / v28）
 	ds.ensureColumn("agentloop_node_runs", "request_json", "TEXT NOT NULL DEFAULT '{}'")
 	ds.ensureColumn("agentloop_node_runs", "response_json", "TEXT NOT NULL DEFAULT '{}'")
+	// 一次性回填：把死字段时代留下的 pass_score 清成 0（schema_meta 记号封口，重启不再重跑）。
 	ds.backfillAgentLoopPassScore()
 	// chat_events 承载「执行轨迹」行（v27）—— 每次节点执行一行（role=trace_node），
 	// 其输出内容作为子行（role=trace_output，parent_id=执行节点 guid）落库。
@@ -206,6 +285,22 @@ func (ds *DataStore) migrate() error {
 	// ORDER BY seq 即真实先后（不再依赖 rowid 这一实现细节，也不再与 messages.seq 混用）。
 	// 幂等：仅当仍存在 seq<=0 的旧行时才执行；重编号后每行 seq>0，后续启动直接跳过。
 	ds.backfillChatEventSeq()
+	// 进程被杀留下的「正在执行」轨迹行收尾（前端据此画呼吸态；旧运行早已不存在，呼吸是撒谎）。
+	ds.settleStaleTraceRunning()
+
+	// 知识域（v17）：库行记下「这台库的向量此刻落在哪台 server 上」。画布节点上那一格地址可以留空
+	// （＝用全机默认 ai.kb.qdrantBaseUrl），也可以指向另一台实例，而「上次入库在 A、这次生效的是 B」
+	// 这件事只有这一列说得出——向量在 A、这次打到 B 的结果是 0 条命中，与「资料库里确实没有」在输出上
+	// 一模一样，不记就没人分辨得出。它的读取者是懒索引那条判据（`nodes.knowledgeEnsureIndexed`：台账 ready
+	// 且地址对得上才跳过入库），不是检索完之后另发一句告警。存量库里这两张表已经建好（v17 已经跑过），
+	// 所以靠补列而不是只改声明。
+	ds.ensureColumn("knowledge_bases", "server_url", "TEXT NOT NULL DEFAULT ''")
+
+	// 知识域（v17 续）：文档行记「这一篇是不是面板直接建出来的（磁盘上没有对应源文件）」。
+	// 唯一的读者是整目录扫描的剪枝那一步（kb.ingest.go 的 prune）——扫描把「台账有、这轮没扫到文件」的篇目
+	// 当成已消失而删；面板「新增文档块」建出来的那些篇天生就没有文件，不豁免的话下一次扫描会静默抹掉。
+	// 与 server_url 同一补法：存量库里这张表已建好（v17 已跑过），靠补列而不是只改声明。
+	ds.ensureColumn("knowledge_docs", "manual", "INTEGER NOT NULL DEFAULT 0")
 
 	if _, err := ds.db.Exec(
 		"INSERT INTO schema_meta(key,value) VALUES('version',?) "+
@@ -260,17 +355,35 @@ func (ds *DataStore) backfillTaskRootID() {
 // backfillAgentLoopPassScore 把存量 agentloop_nodes 的 pass_score 回填为 0（禁用阈值）。
 //
 // 该列历史默认 80，但引擎此前从不读取（死字段），真实行为即「无阈值判定」。
-// 如今 pass_score 已接入引擎（judge/validate 节点按分数是否达标判定通过），
-// 且语义约定 pass_score<=0 = 不启用阈值，故把存量值统一回退为 0，保留原行为。
-// 幂等：第二次执行影响 0 行。
+// 如今 pass_score 已接入引擎（judge/validate 按分数是否达标判通过，e2e 的分数线同一列），
+// 且语义约定 pass_score<=0 = 不启用阈值，故把存量值统一回退为 0，保留升级前的行为。
+//
+// 一次性守卫（缺了它就是删用户数据）：`pass_score<>0` 这个条件区分不出「死字段时代留下的 80」和
+// 「用户在面板上刚填的 90」——两者都是非零。没有守卫时每次启动都会把用户设的分数线清零，
+// 表现是「填了、存了、重启回到 0」，同时回环重生成行为静默改变。回填只需要在「本改动上线那一刻」
+// 的老库上跑一次，所以用 schema_meta 记号封口；新库第一次启动即写入记号，此后零操作。
+// 更新失败时不写记号（下次启动重试），成功才写，记号值记下当时清掉了几行。
 func (ds *DataStore) backfillAgentLoopPassScore() {
+	if ds.hasMeta(metaLegacyPassScoreZeroed) {
+		return
+	}
 	res, err := ds.db.Exec("UPDATE agentloop_nodes SET pass_score=0 WHERE pass_score<>0")
 	if err != nil {
 		common.LogOf("SqliteDataSource").Errorf("回填 agentloop_nodes.pass_score 失败: %v", err)
 		return
 	}
-	if n, e := res.RowsAffected(); e == nil && n > 0 {
+	n, e := res.RowsAffected()
+	if e != nil {
+		common.LogOf("SqliteDataSource").Errorf("回填 agentloop_nodes.pass_score 计数失败: %v", e)
+		n = -1
+	} else if n > 0 {
 		common.LogOf("SqliteDataSource").Infof("迁移：回填 %d 个 agentloop 节点的 pass_score 为 0（禁用阈值）", n)
+	}
+	if _, err := ds.db.Exec(
+		"INSERT INTO schema_meta(key,value) VALUES(?,?) "+
+			"ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+		metaLegacyPassScoreZeroed, fmt.Sprintf("%d", n)); err != nil {
+		common.LogOf("SqliteDataSource").Errorf("写入 %s 记号失败: %v", metaLegacyPassScoreZeroed, err)
 	}
 }
 
@@ -282,7 +395,7 @@ func (ds *DataStore) backfillAgentLoopPassScore() {
 // 幂等 + 廉价：仅当存在 seq<=0 的旧行时执行全表重编号；重编号后所有行 seq>0，后续启动直接跳过，
 // 不对已正确的新数据做任何写操作。
 //
-// 关联性说明：遗留数据兼容清理（task_store.DeleteByID 第 5 步，按 session_id+seq 删 task_id='' 的旧行）
+// 关联性说明：遗留数据兼容清理（task_store.DeleteByID 第 5 步，按 session_id+seq 删 task_id=” 的旧行）
 // 依赖 chat_events.seq==messages.seq。对于「无 task_id 的遗留会话」，其 chat_events 只有聊天行、与 messages
 // 一一对应且同序插入，重编号后 chat_events 的 1..N 恰等于该会话 messages.seq 的 1..N，故关联仍然成立，
 // 无需改动 task_store。
@@ -308,6 +421,25 @@ func (ds *DataStore) backfillChatEventSeq() {
 	}
 	if n, e := res.RowsAffected(); e == nil && n > 0 {
 		common.LogOf("SqliteDataSource").Infof("迁移：重编号 %d 条 chat_events 行为会话内连续序", n)
+	}
+}
+
+// settleStaleTraceRunning 启动时把库里残留的 status=1（正在执行）轨迹行统一置为完成。
+//
+// 正常收尾由 traceRecorder.Finish 负责（RunChat 的 defer + 队列排空屏障）；唯一漏下
+// status=1 的途径是进程被杀/崩溃 —— defer 根本没机会跑。前端刷新重建（trace.js buildFromRows）
+// 会让最后一条 status=1 节点画呼吸动效，于是「任务早停了节点还在呼吸」。
+// 启动临界点没有任何在飞的运行（HTTP 服务尚未开始接请求），整批置完成绝对安全。
+// 幂等：扫过一次后不再有 status=1 的旧行；新写入由录制器自己的状态机管理。
+func (ds *DataStore) settleStaleTraceRunning() {
+	res, err := ds.db.Exec(
+		"UPDATE chat_events SET status=0 WHERE role IN ('trace_node','trace_output') AND status=1")
+	if err != nil {
+		common.LogOf("SqliteDataSource").Errorf("迁移：清扫残留 running 轨迹行失败: %v", err)
+		return
+	}
+	if n, e := res.RowsAffected(); e == nil && n > 0 {
+		common.LogOf("SqliteDataSource").Infof("迁移：清扫 %d 条残留「正在执行」轨迹行为完成态", n)
 	}
 }
 
@@ -387,6 +519,15 @@ func (ds *DataStore) insertGlobalDefaultFrom(provider, model, baseURL, apiKey st
 	if err != nil {
 		common.LogOf("SqliteDataSource").Errorf("迁移写入 model_defaults 失败: %v", err)
 	}
+}
+
+// hasMeta 查 schema_meta 里是否存在某个键（一次性数据迁移的守卫；表还不存在时按「没有」处理）。
+func (ds *DataStore) hasMeta(key string) bool {
+	var v string
+	if err := ds.db.QueryRow("SELECT value FROM schema_meta WHERE key=?", key).Scan(&v); err != nil {
+		return false
+	}
+	return true
 }
 
 func (ds *DataStore) countRows(sql string) int64 {

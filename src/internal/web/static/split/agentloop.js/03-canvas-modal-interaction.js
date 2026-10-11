@@ -1,15 +1,27 @@
     // ---- 交互 ----
     function onDown(e) {
       if (e.button !== 0) return;
+      // 每次按下重新起算：click 在 mouseup 之后才派发，靠这个标记把「拖完松手」和「单击」分开。
+      cv.dragMoved = false;
       var t = e.target;
+      // 小地图浮在视口之上：落在它身上的按下不能冒泡成「平移／清空选中」，地图一按画布就跑。
+      // （节点面板以前也走这条豁免——它当时是盖在画布上的抽屉；现在它在侧栏里、压根不在
+      //  viewport 内，按下事件到不了这里，不需要再排除。）
+      if (t.closest && t.closest('.rf-cv-mini')) return;
       var portOut = t.closest ? t.closest('.rf-cport.rf-out') : null;
       var node = t.closest ? t.closest('.rf-cnode') : null;
       if (!isRunning() && portOut) { startEdge(portOut.getAttribute('data-nid'), e); return; }
+      // ＋ 号挂在卡片里（closest('.rf-cnode') 同样命中），所以必须排在卡片分支之前。
+      var plus = t.closest ? t.closest('.rf-cplus') : null;
+      if (plus && !isRunning()) { alOpenPalette(plus.getAttribute('data-nid')); return; }
       if (node) {
         if (isRunning()) { selectNode(node.getAttribute('data-nid'), e.ctrlKey || e.metaKey); return; }
         startNodeDrag(node.getAttribute('data-nid'), e); return;
       }
       // 连线命中层：点选连线（Ctrl 多选）；非编辑态下再按 Delete / 「删除选中」删除。
+      // 悬停浮出的 ✕ 排在它之前：那枚透明圆也压在命中线上，先判它才删得掉。
+      var edgeX = t.closest ? t.closest('.rf-cv-edge-x-hit') : null;
+      if (edgeX && !isRunning()) { delEdgeLocal(edgeX.getAttribute('data-eid')); return; }
       var edgeHit = t.closest ? t.closest('.rf-cv-edge-hit') : null;
       if (edgeHit) {
         selectEdge(edgeHit.getAttribute('data-eid'), e.ctrlKey || e.metaKey);
@@ -85,6 +97,8 @@
         cv.tx = cv.pan.tx + (e.clientX - cv.pan.sx); cv.ty = cv.pan.ty + (e.clientY - cv.pan.sy); applyTransform();
       } else if (cv.edge) {
         cv.edge.x2 = screenToWorldX(e.clientX); cv.edge.y2 = screenToWorldY(e.clientY);
+        // 拖出过一段距离才算「要接下一步」，原地按下松手不算（否则点一下端口就切到节点面板）。
+        if (Math.abs(cv.edge.x2 - cv.edge.x1) + Math.abs(cv.edge.y2 - cv.edge.y1) > 8) cv.edge.moved = true;
         cv.edge.el.setAttribute('d', edgePath(cv.edge.x1, cv.edge.y1, cv.edge.x2, cv.edge.y2));
         var el = document.elementFromPoint(e.clientX, e.clientY);
         var pin = el && el.closest ? el.closest('.rf-cport.rf-in') : null;
@@ -140,6 +154,8 @@
           //（拖拽过程中只重画连线，不重建侧栏，避免每帧 innerHTML 抖动）。
           updateSide();
         }
+        // cv.drag 马上要清空，而 click 在此之后才派发：把「这一击到底挪过没有」留给 click 分派判断。
+        cv.dragMoved = cv.drag.moved;
         cv.drag = null;
       } else       if (cv.edge) {
         var tgt = cv.edge.target;
@@ -150,6 +166,9 @@
           createEdgeLocal(cv.edge.from, tgt);
         } else if (cv.edge.reason) {
           toast(cv.edge.reason, 'warn');
+        } else if (cv.edge.moved) {
+          // 松手在空白处（既没落到输入端口、也没被规则拒绝）＝「这一步之后要接什么」→ 开节点面板。
+          alOpenPalette(cv.edge.from);
         }
         cv.edge = null;
       } else if (cv.marquee) {
@@ -168,13 +187,30 @@
 
     // ---- DOM 事件绑定 ----
     viewport.addEventListener('mousedown', onDown);
+    // 单击节点左侧图标 = 打开本节点弹窗的「配置」Tab（压缩段就在这里，7 类调模型的节点共用同一入口）。
+    // 卡片本体仍是「双击开弹窗」，图标是「单击开弹窗」：两者不冲突，图标的双击会在第一次按下时
+    // 已经把弹窗叠到光标上，第二次点击落到弹窗里，不会再开一层。
+    viewport.addEventListener('click', function (e) {
+      if (isRunning()) return;
+      if (cv.dragMoved) return;
+      var icon = e.target.closest ? e.target.closest('.rf-cicon-cfg') : null;
+      if (!icon) return;
+      var node = icon.closest('.rf-cnode');
+      if (!node) return;
+      var n = findNodeIn(node.getAttribute('data-nid'));
+      if (!n) return;
+      e.preventDefault();
+      alOpenNodeModal(n, null, { tab: 'config' });
+    });
     // 双击节点：直接弹出属性编辑（等价侧栏「编辑」按钮）。
     viewport.addEventListener('dblclick', function (e) {
       if (isRunning()) return;
       var node = e.target.closest ? e.target.closest('.rf-cnode') : null;
       if (!node) return;
       var n = findNodeIn(node.getAttribute('data-nid'));
-      if (n) { e.preventDefault(); alOpenNodeModal(n); }
+      if (!n) return;
+      e.preventDefault();
+      alOpenNodeModal(n);
     });
     // Delete / Backspace：删除选中节点与连线（输入控件内不劫持；弹窗关闭后自动解绑）。
     function onKeydown(e) {
@@ -220,13 +256,42 @@
       else if (act === 'undo') undo();
       else if (act === 'redo') redo();
       else if (act === 'load-default') loadDefaultCanvas();
+      else if (act === 'add-node') { alOpenPalette(null); }
       else if (act === 'run') alOpenRunModal();
     });
-    m.body.querySelectorAll('.rf-cv-pal-item').forEach(function (item) {
-      item.addEventListener('dragstart', function (e) {
-        e.dataTransfer.setData('text/plain', item.getAttribute('data-nodetype'));
-        e.dataTransfer.effectAllowed = 'copy';
-      });
+    // 侧栏两枚 Tab：「节点」= 添加节点面板，「信息」= 画布统计/选中/校验结果。
+    // 面板条目是搜索后重画的，所以事件走委托而不是逐个绑定。拖动仍保留（drop 建节点这条
+    // 路径与 e2e 的 dragNewNode 都靠它），点击＝在当前上下文里落点并打开新建弹窗。
+    side.addEventListener('click', function (e) {
+      var tab = e.target.closest ? e.target.closest('[data-cv="side-tab"]') : null;
+      if (tab) { setSideTab(tab.getAttribute('data-stab')); return; }
+      var it = e.target.closest ? e.target.closest('.rf-cpal-item') : null;
+      if (it) { alAddFromPalette(it.getAttribute('data-nodetype')); return; }
+      var t = e.target.closest('[data-cv]'); if (!t) return;
+      var act = t.getAttribute('data-cv');
+      if (act === 'edit-node') alOpenNodeModal(findNodeIn(t.getAttribute('data-nid')));
+      else if (act === 'kb-upload') alKbUploadOpen(findNodeIn(t.getAttribute('data-nid')));
+      else if (act === 'del-edge') delEdgeLocal(t.getAttribute('data-eid'));
+    });
+    palList.addEventListener('dragstart', function (e) {
+      var it = e.target.closest ? e.target.closest('.rf-cpal-item') : null;
+      if (!it || !e.dataTransfer) return;
+      e.dataTransfer.setData('text/plain', it.getAttribute('data-nodetype'));
+      e.dataTransfer.effectAllowed = 'copy';
+    });
+    palQ.addEventListener('input', function () { renderPalList(palQ.value); });
+    palQ.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        var first = palList.querySelector('.rf-cpal-item');
+        if (first) alAddFromPalette(first.getAttribute('data-nodetype'));
+        return;
+      }
+      // 没有浮层可关了：Esc 先清筛选词，词本来就空才挪回「信息」那一栏。
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        if (palQ.value) { palQ.value = ''; renderPalList(''); return; }
+        alClosePalette();
+      }
     });
     viewport.addEventListener('dragover', function (e) { if (isRunning()) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; viewport.classList.add('rf-dropping'); });
     viewport.addEventListener('dragleave', function () { viewport.classList.remove('rf-dropping'); });
@@ -238,15 +303,13 @@
       if (!type || AL_PALETTE.indexOf(type) < 0) return;
       var wx = screenToWorldX(e.clientX), wy = screenToWorldY(e.clientY);
       var posX = snap(wx - RF_CV_W / 2), posY = snap(wy - RF_CV_H / 2);
+      // 落点即选定：与点击那条出口同样收掉面板（切回「信息」），否则建完节点侧栏还占着一栏名单。
+      alClosePalette();
       alOpenNodeModal({ type: type }, { posX: posX, posY: posY });
     });
-    side.addEventListener('click', function (e) {
-      var t = e.target.closest('[data-cv]'); if (!t) return;
-      var act = t.getAttribute('data-cv');
-      if (act === 'edit-node') alOpenNodeModal(findNodeIn(t.getAttribute('data-nid')));
-      else if (act === 'del-edge') delEdgeLocal(t.getAttribute('data-eid'));
-    });
-
+    // 面板默认就停在「节点」这一栏，所以名单必须在开窗时铺一次——
+    // 以前是打开抽屉才现画，现在没有「打开」这个动作了。
+    renderPalList('');
     renderAll();
     fitView();
     _alCanvasReload = reloadCanvas;

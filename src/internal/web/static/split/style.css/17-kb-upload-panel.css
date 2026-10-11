@@ -1,0 +1,237 @@
+/* ============================================================ 知识库入库面板（画布弹窗内）
+   覆盖的是整张画布弹窗——标题栏「Worker Agent Loop 画布」、那一排工具条、视口、常驻侧栏、
+   小地图全在它下面（2026-10-10 用户裁定：面板要盖在 rf-modal rf-canvas-modal 上面）。
+   形状复用 Qdrant 管理面板那一套（.qp-head/.qp-body/.qp-foot/.qp-btn/.qp-close 都住在 16），
+   这里只补「宿主换了」那一条几何与表单排版。
+
+   承重那一条与 16 同源：position:absolute 是结构而不是风格。宿主是那张弹窗的对话框壳子
+   .modal-box（画布弹窗里它是 100%×100% 满屏的一根 flex 列：head + body + foot）。面板给它上
+   position:relative 之后 inset:0 正好等于整张弹窗——标题栏与工具条一起被盖住，而不是只盖住画布那一格。
+   面板若在流里就是这根 flex 列里多出来的一项，会把 body 挤掉一截。 */
+.rf-canvas-modal .modal-box { position: relative; }
+
+.kbup-panel {
+  display: none;
+  position: absolute;
+  inset: 0;
+  /* 要压过弹窗里最高的一层：小地图（06 的 z-index:8）在 body 子树里，面板是 .modal-box 的直接后位
+     兄弟，z-index 只要盖过整根 body 链就够；再往上就是另一张 modal 的事了。 */
+  z-index: 20;
+  flex-direction: column;
+  min-height: 0;
+  /* 主风格换皮（2026-10-10 用户裁定「样式采用主风格样式」）：面板宿主在画布弹窗里，--accent 被
+     06 那份覆成 n8n 橙、--cv-* 那一组也是画布专用；面板整个子树按 01 全局 Darcula 那一份改回来。
+     只在 .kbup-panel 作用域里覆 --accent，不碰全局——画布自己那片还读橙色。 */
+  --accent: #4A86E8;
+  --accent-hover: #589DF6;
+  background: var(--bg, #2B2B2B);
+  color: var(--text, #A9B7C6);
+}
+.kbup-panel.active { display: flex; }
+
+/* 头部＝主框架 .chat-head 形状（2026-10-11 用户裁定「qp-head 样式采用 chat-head」；
+   同日再把 16 的全局 .qp-head 也统一成这一条，维护面板那些 .modal-head.qp-head 一并变 chat-head）。
+   这里的作用域覆写保留，只为钉死 KB 面板头部的那枚 --titlebar 底——e2e verify_knowledge_node
+   量 backgroundColor==rgb(60,63,65) 钉着，不能交回全局 var(--titlebar) 去吃主题分支
+   （深色主题 --titlebar 是 #262626，会变）。 */
+.kbup-panel .qp-head {
+  padding: 6px;
+  border-bottom: 1px solid var(--border, #313335);
+  background: var(--titlebar, #3C3F41);
+  border-radius: 0;
+}
+
+/* 正文限宽居中：画布弹窗是满屏的，输入格拉到 1600px 就没法读了。表格同宽，读起来是一栏。 */
+.kbup-panel .qp-body > * { max-width: 760px; }
+/* 错误横幅（.qp-notice）挂在 .kbmp-pane 里、不是 .qp-body 直接子元素，罩不到上面那条限宽——
+   它会通栏拉满整格，比 .form 内容区（自带 max-width:760px）宽出一截。这里对齐到同一限宽，
+   2026-10-11 用户裁定「错误信息显示宽度应该与前面的宽度对齐」。 */
+.kbup-panel .kbmp-pane .qp-notice { max-width: 760px; }
+/* 正文不再内缩（2026-10-11 用户裁定删除 12px padding）：左侧文档列表需要一屏显示更多，
+   通栏贴边让 .kbmp-shell 吃满 .qp-body 全部高度与宽度。 */
+/* 文件选择的本体（hidden 的 file input）不出场：账本在 02b 注释里说清了。
+   display 写死而不靠 hidden 属性——.input 一族有自带盒模型的规则，别赌 UA 默认那条的优先级。 */
+.kbup-panel input[type="file"] { display: none; }
+
+/* 「选择文档」dropzone（2026-10-11 用户指定 n8n 深色款）：虚线框 + 居中上传图标 +
+   「把文件拖到这里 / 或点击选择，可多选」两行。强调色随面板那枚 --accent（17 已改回主蓝），
+   底色用主蓝的淡透明而不是实色，压在 --editor-bg 上仍是「内容那一档」。 */
+.kbup-panel .kbup-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px 16px;
+  text-align: center;
+  border: 1.5px dashed rgba(74, 134, 232, .55);
+  border-radius: 8px;
+  background: rgba(74, 134, 232, .05);
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  transition: border-color .15s, background .15s;
+}
+.kbup-panel .kbup-dropzone:hover,
+.kbup-panel .kbup-dropzone:focus-visible,
+.kbup-panel .kbup-dropzone.dragover {
+  border-color: var(--accent, #4A86E8);
+  background: rgba(74, 134, 232, .12);
+}
+.kbup-panel .kbup-dropzone .kbup-dz-icon { color: var(--accent, #4A86E8); }
+.kbup-panel .kbup-dz-title { font-size: 13px; font-weight: 600; color: var(--text-strong, #FFFFFF); }
+.kbup-panel .kbup-dz-sub { font-size: 12px; color: var(--text-dim, #808080); }
+
+/* 表单网格不再在这一片私有：容器用主风格那一枚 .form（01-base-theme-forms.css，
+   grid + gap:14px + max-width:760px），面板只补自己那一处「两列一行」的 .kbmp-frow。 */
+.kbmp-frow {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  min-width: 0;
+}
+@media (max-width: 860px) {
+  .kbmp-frow { grid-template-columns: 1fr; }
+}
+
+/* 来源二选一（2026-10-11）：「上传文件 / 粘贴正文」两档互斥。原来摊平成一排字段时，
+   「文档标题只给粘贴那篇命名」「预览只切正文」「正文与文件其实会变成两篇」这三件事
+   只能靠读代码才知道——现在由这一条分段控件本身说出来，不必再写一段说明。
+   形状与 18 的 .kbmp-tab 同一档（主风格描边方块），但**不复用**它的类名：Tab 条是导航
+   （切的是内容格），这一条是单选（切的是提交内容），两种语义各一份，混用会让 aria 说谎。 */
+.kbmp-srcnote {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-dim, #808080);
+}
+.kbmp-srcseg {
+  display: flex;
+  border: 1px solid var(--border, #313335);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.kbmp-srcbtn {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim, #808080);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  outline: none;
+}
+.kbmp-srcbtn + .kbmp-srcbtn { border-left: 1px solid var(--border, #313335); }
+.kbmp-srcbtn:hover { color: var(--text, #A9B7C6); background: rgba(255, 255, 255, .04); }
+.kbmp-srcbtn.active {
+  background: var(--accent-light, #2D4F6E);
+  color: var(--text-strong, #FFFFFF);
+}
+/* 「那一档里还有东西没提交」的圆点：只在**非当前档**那一枚钮上出现（由 JS 的 hidden 说了算）。
+   形状刻意做得比警告弱——它是提示不是报错，亮成红色会让人以为出事了。 */
+.kbmp-src-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent, #4A86E8);
+}
+.kbmp-src-dot[hidden] { display: none; }
+
+/* 说明行（2026-10-11）：替掉那枚 checked+disabled 的「同名先删再写」假开关——
+   一句陈述既定行为的话不该长成控件的形状（用户第一反应是开关坏了，而它没有第二个口径）。 */
+.kbmp-note {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-dim, #808080);
+}
+.kbmp-row-inline { margin-top: 2px; }
+.kbmp-submit-row { justify-content: space-between; align-items: center; }
+
+/* 已选文档列表（2026-10-11 用户裁定：住进 dropzone 里面）：原生 file input 隐了，选了哪几枚、
+   能不能逐枚移除/一键清空都靠这一层说出来。选中后 dropzone 挂 has-files 旗收起大图标与两行
+   大字，容器占满框宽、左对齐（dropzone 本身是居中列排，须显式拉回）。 */
+.kbup-panel .kbup-dropzone.has-files { padding: 14px 16px; }
+.kbup-panel .kbup-dropzone.has-files .kbup-dz-icon,
+.kbup-panel .kbup-dropzone.has-files .kbup-dz-title,
+.kbup-panel .kbup-dropzone.has-files .kbup-dz-sub { display: none; }
+.kbup-picked { margin-top: 12px; width: 100%; text-align: left; }
+.kbup-picked:empty { display: none; }
+.kbup-picked-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.kbup-picked-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-dim, #808080);
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: left;
+}
+/* 「清空」与逐枚「移除」同款裸文字钮：它们不是主行动，压成 homo 的弱链接，hover 才描一圈（与 .kbmp-ops 同份量）。 */
+.kbup-picked-clear,
+.kbup-file-rm {
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary, #b0b0b0);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  outline: none;
+  white-space: nowrap;
+}
+.kbup-picked-clear:hover,
+.kbup-file-rm:hover {
+  border-color: var(--error, #C75450);
+  color: var(--error, #C75450);
+}
+.kbup-filelist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  /* 列表住在 dropzone 里面：选多了不能把框撑到没边，超高一格内滚。 */
+  max-height: 240px;
+  overflow-y: auto;
+}
+/* 单枚已选文件：左端文件名（可截断）、中间体积、右端「移除」。整行淡描边卡片，hover 提亮一档
+   （与 .kbmp-chunk 那种 IDEA 卡片悬停同一份量）。 */
+.kbup-fileitem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--border, #313335);
+  border-radius: 6px;
+  background: var(--panel-2, #323232);
+}
+.kbup-fileitem:hover { border-color: #5C6166; }
+.kbup-file-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text, #A9B7C6);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kbup-file-size {
+  flex: 0 0 auto;
+  color: var(--text-dim, #808080);
+  font-family: var(--mono);
+  font-size: 11px;
+}

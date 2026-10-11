@@ -297,8 +297,9 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 	m.acquireWorkerGate(workerID)
 	defer m.releaseWorkerGate(workerID)
 	m.owner.Cancels().MarkRunning(workerID, sid)
-	// 设置当前任务 id，后续所有落库（user/assistant/tool/notice）自动关联到该任务
-	m.owner.Memory().SetTaskID(task.ID)
+	// 设置本会话当前任务 id，后续该会话所有落库（user/assistant/tool/notice）自动关联到该任务。
+	// 按会话登记：闸门只串行化同一 worker，跨 worker 的并发 run 共用这一个记忆层实例。
+	m.owner.Memory().SetTaskID(sid, task.ID)
 	key := keyOf(workerID, sid)
 	ib := m.getInbox(key)
 	done := false
@@ -338,6 +339,11 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 				m.bus.Publish(workerID, sid, agentsvc.NewAgentEvent(agentsvc.DONE, fallback))
 			}
 		}
+		// 撤销本会话的任务登记：登记的有效期就是「这一轮 run 活着」这段时间。
+		// 不撤销会有两个后果：登记表只增不减（每个会话一条常驻记录），
+		// 以及下一轮 run 之前若有任何落库（如异步收尾的写入）会挂到这个已终结的任务上。
+		// 放在 MarkDone 之前：收尾状态判定的整段都还在本轮范围内。
+		m.owner.Memory().SetTaskID(sid, "")
 		m.owner.Cancels().MarkDone(workerID, sid)
 	}()
 
@@ -353,7 +359,14 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 		persisted := m.owner.Tasks().UserMsgID(task.ID)
 		if persisted == "" {
 			func() {
-				defer func() { _ = recover() }()
+				// 兜住 panic 但必须留痕：这里 recovered 掉就意味着这条用户消息没落库，
+				// 而 user_msg 帧照发 —— 用户此刻看得见、刷新后那句话凭空消失（历史里没有它）。
+				defer func() {
+					if r := recover(); r != nil {
+						log.Error("用户消息落库异常，本轮历史可能缺这条消息 worker=" + workerID +
+							" session=" + sid + " task=" + task.ID + ": " + fmt.Sprintf("%v", r))
+					}
+				}()
 				persisted = m.owner.AppendUserMessage(req.SessionID(), req.UserText, req.Images, req.Attachments)
 				if persisted != "" {
 					m.owner.Tasks().MarkUserPersisted(task.ID, persisted)
@@ -365,7 +378,10 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 				}
 			}()
 		}
-		// 仅当确已落库时告知 agent 不必重复落库；否则保持 false，由 agent 自行落库，避免上下文缺失用户消息。
+		// 仅当确已落库时才告知 agent 不必再注入本轮文本；空串＝这句没写进去，此时两个读者一起兜：
+		// model 节点按 !UserPersisted 注入任务文本，会话侧按 historyCarriesUserTurn 把它补回上下文。
+		// （刷新后仍然缺是另一回事：agent/节点只写内存上下文，不写消息表。）
+		// 这条判据能成立的前提在记忆层 —— AppendUser 写失败返回空串，而不是回一个自己生成的行 id。
 		req.UserPersisted = persisted != ""
 	}
 	// 服务端决定用户消息渲染时机：开始处理本任务时先下发 user_msg 帧。
@@ -478,11 +494,6 @@ func (m *ChatSessionManager) busListener(workerID, sid string, done *bool, isRev
 	}
 }
 
-// IsProcessing 该 (worker,session) 是否正在处理（producing 窗口内）。
-func (m *ChatSessionManager) IsProcessing(workerID, sessionID string) bool {
-	return m.bus.IsProducing(workerID, sessionID)
-}
-
 // PendingCount 该 (worker,session) 待处理任务数（已在跑的不计）。
 func (m *ChatSessionManager) PendingCount(workerID, sessionID string) int {
 	return m.owner.Tasks().PendingCount(workerID, sessionID)
@@ -570,7 +581,14 @@ func (m *ChatSessionManager) NotifyTask(workerID, sessionID, taskID, text, sourc
 	}
 	// 1) 落库用户消息（source=reviewer，刷新后可重建）
 	func() {
-		defer func() { _ = recover() }()
+		// 同上：这条是评审终审意见，落库失败只下发帧的话，刷新后那句话就没了，
+		// 而员工下一轮看不到「还差在哪」——不留痕无从判断是没发还是没存。
+		defer func() {
+			if r := recover(); r != nil {
+				log.Error("评审终态通知落库异常 worker=" + workerID + " session=" + sessionID +
+					" task=" + taskID + ": " + fmt.Sprintf("%v", r))
+			}
+		}()
 		persisted := m.owner.AppendUserMessage(sessionID, text, nil, nil)
 		if persisted != "" {
 			m.owner.SetMessageSource(persisted, "reviewer", sourceName)
@@ -599,12 +617,6 @@ func (m *ChatSessionManager) NotifyTask(workerID, sessionID, taskID, text, sourc
 // 钩子返回 *ReviewOutcome（阶段级评审结论摘要），nil 表示本轮未发起评审。
 func (m *ChatSessionManager) SetTaskDoneCallback(fn func(workerID, sessionID, taskID string) *ReviewOutcome) {
 	m.taskDoneCb = fn
-}
-
-// ClearQueue 停止并清空某会话的全部排队任务（「停止」时丢弃后续排队消息，但当前任务由 cancel 信号终止）。
-func (m *ChatSessionManager) ClearQueue(workerID, sessionID string) {
-	m.owner.Tasks().CancelPending(workerID, sessionID)
-	m.owner.Cancels().Clear(workerID, sessionID)
 }
 
 // StopSession 用户点「停止」：把该会话未完成任务置为 stopped，并登记会话级取消信号，

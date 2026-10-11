@@ -31,14 +31,14 @@ func TestLoopDefaultPositionsLayered(t *testing.T) {
 	}
 	pos := LoopDefaultPositions(nodes, edges)
 
-	// 单节点层贴分量主轴（center=60+236/2=178 ⇒ y=178-44=134）；
-	// 第 3 列两个节点（tools / end）分居上下两行。
+	// 单节点层贴分量主轴（center=60+248/2=184 ⇒ y=184-40=144）；
+	// 第 3 列两个节点（tools / end）分居上下两行（行距 = 80+88 = 168）。
 	want := map[string][2]int{
-		"start":  {layoutColX(0), 134},
-		"model":  {layoutColX(1), 134},
-		"branch": {layoutColX(2), 134},
+		"start":  {layoutColX(0), 144},
+		"model":  {layoutColX(1), 144},
+		"branch": {layoutColX(2), 144},
 		"tools":  {layoutColX(3), 60},
-		"end":    {layoutColX(3), 208},
+		"end":    {layoutColX(3), 228},
 	}
 	for id, w := range want {
 		if got := pos[id]; got != w {
@@ -46,8 +46,8 @@ func TestLoopDefaultPositionsLayered(t *testing.T) {
 		}
 	}
 
-	// 端口几何必须与前端渲染尺寸一致（RF_CV_W=224 / RF_CV_H=88 / 端口在垂直中点）。
-	const rfW, rfH, rfPortY = 224, 88, 44
+	// 端口几何必须与前端渲染尺寸一致（RF_CV_W=96 / RF_CV_H=80 / 端口在方块垂直中点）。
+	const rfW, rfH, rfPortY = 96, 80, 40
 	if rfPortY != rfH/2 {
 		t.Fatalf("前端端口中心 %d 必须等于节点高度一半 %d", rfPortY, rfH/2)
 	}
@@ -184,7 +184,7 @@ func TestLoopDefaultPositionsIntentRoutingShape(t *testing.T) {
 	}
 }
 
-// assertNoOverlap 检查任意两个节点的 224×88 盒子不相交。
+// assertNoOverlap 检查任意两个节点的 96×80 方块盒子不相交。
 func assertNoOverlap(t *testing.T, pos map[string][2]int) {
 	t.Helper()
 	type box struct {

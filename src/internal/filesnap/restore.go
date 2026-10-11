@@ -36,6 +36,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mowen/mowen-go/src/internal/subproc"
 )
 
 // ErrTreeGone 基准那张 tree 在影子库里读不出来了（影子库被手工清过 / 工作目录换过 ——
@@ -89,7 +91,8 @@ const (
 	// 它的水位线之下），而 restoreTotalMaxBytes 允许几百 MB。给它 diff 那档 20s 的表现是
 	// 「大文件回退必超时」，且超时之后文件已经写了一半。
 	//
-	// 读侧另有一段没有上限的等待，见 finishBatch 顶上那条登记（#93）—— 别把这一格当成它的闸门。
+	// 读侧另有一段自己的静默上限（batchReadIdleMax，见 batchread.go 顶注）—— 这一格管不到它，
+	// 因为 StdoutPipe 那条路读到 EOF 之前根本走不到 cmd.Wait()。
 	restoreBatchTimeoutSec = 300
 	// lsTreeFieldSep ls-tree -l -z 里 size 与路径之间那个制表符。
 	lsTreeFieldSep = "\t"
@@ -233,12 +236,13 @@ func deleteOne(rel string, resolve func(string) (string, error), rep *RestoreRep
 
 // writeBlobs 一条 cat-file --batch 进程取回全部正文，逐文件临时文件 + rename 落盘。
 //
-// 只有「进程本身起不来 / 读到一半断流」才返回 error（整批作废，调用方如实报失败）；
+// 只有「进程本身起不来 / 读到一半断流 / 读侧到点没回话」才返回 error（整批作废，调用方如实报失败）；
 // 单个文件写坏（被锁 / 磁盘满 / 那一条 missing）记进 report，其余文件照写完。
 func (s *Snapshooter) writeBlobs(gitDir string, plans []RestorePlan, resolve func(string) (string, error), rep *RestoreReport) error {
 	ctx, cancel := newGitCtx(restoreBatchTimeoutSec)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.gitBin, "--git-dir", gitDir, "cat-file", "--batch")
+	subproc.NoConsole(cmd)
 	cmd.WaitDelay = gitDrainWait
 	cmd.Dir = gitDir
 	cmd.Env = gitEnv(gitDir)
@@ -250,8 +254,9 @@ func (s *Snapshooter) writeBlobs(gitDir string, plans []RestorePlan, resolve fun
 	if err != nil {
 		return fmt.Errorf("%w: cat-file 输出管道接不上: %v", ErrUnavailable, err)
 	}
-	// 读侧的上限不在这里，也**不**在 cmd.WaitDelay：见 finishBatch 顶上那条登记（#93）。
-	// 一句话版本 —— WaitDelay 只兜住「等进程退出」那一段，而这段读取拿到 EOF 之前根本走不到 Wait。
+	// 读侧的上限**不**在 cmd.WaitDelay，也不在 ctx：那两段都够不着「读到 EOF 之前」那一段。
+	// 这一条 guard 才是 #93 的闸门，理由与「为什么搬进协程的只有取字节」都在 batchread.go 顶上。
+	guard := newReadGuard(stdout)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
@@ -265,7 +270,20 @@ func (s *Snapshooter) writeBlobs(gitDir string, plans []RestorePlan, resolve fun
 		_ = stdin.Close()
 	}()
 
-	br := bufio.NewReader(stdout)
+	br := bufio.NewReader(guard)
+	abortErr := consumeBatch(br, plans, resolve, rep)
+	return finishBatch(br, cmd, &stderr, ctx.Err() != nil, abortErr)
+}
+
+// consumeBatch 按 plans 的顺序逐条读响应、落盘，并把账记进 rep。
+//
+// 返回非 nil 表示整批作废（断流、或读侧被 #93 那道闸门判死）；单条失败只记 rep.Failed，
+// 其余文件照写完 —— 这两种出口一直在同一处判，别在这里各写一遍。
+//
+// 单独成一段不只是为了好看：那条静默的流（回了一个头、之后一个字节都不吐）真 git 给不出形状，
+// 用例只能拿一份**脚本好的** reader 来喂。把消费循环留在函数里，「判死之后不许再 rename 用户文件」
+// 这一格就只能靠读代码信它。
+func consumeBatch(br *bufio.Reader, plans []RestorePlan, resolve func(string) (string, error), rep *RestoreReport) error {
 	for _, p := range plans {
 		abs, why := resolveFor(p.Path, resolve)
 		if why != "" {
@@ -273,7 +291,7 @@ func (s *Snapshooter) writeBlobs(gitDir string, plans []RestorePlan, resolve fun
 			// 即使不写这个文件，也必须把它那一段响应读干净 —— 否则下一条响应的正文
 			// 会被当成这一条的头来解析，整批从这一格往后全部错位。
 			if err := drainObject(br); err != nil {
-				return finishBatch(br, cmd, &stderr, ctx.Err() != nil, err)
+				return err
 			}
 			continue
 		}
@@ -284,15 +302,20 @@ func (s *Snapshooter) writeBlobs(gitDir string, plans []RestorePlan, resolve fun
 				rep.Skipped = append(rep.Skipped, Skip{Path: p.Path, Why: "基准里那份正文已经读不出来了（影子库被清理过）"})
 				continue
 			}
+			// 读侧判死之后**立刻**返回：剩下的每一条都会撞上同一堵墙，
+			// 把它们统统记成 Failed 只会让用户以为回退坏了 300 个文件。
+			if errors.Is(err, errReadStalled) {
+				return err
+			}
 			rep.Failed[p.Path] = err.Error()
 			continue
 		}
 		rep.Restored = append(rep.Restored, p.Path)
 	}
-	return finishBatch(br, cmd, &stderr, ctx.Err() != nil, nil)
+	return nil
 }
 
-// finishBatch 收口：残余响应读干净、等进程退出、超时单独成错。
+// finishBatch 收口：残余响应读干净、等进程退出、超时与读侧判死各成一句人话。
 //
 // 等进程退出而不是直接返回：cat-file 还在往管道里写的话，进程会被 SIGKILL 在半路，
 // 而我们刚 rename 完的那些文件已经是新内容了 —— 那种「一部分成功 + 退出码未知」的账
@@ -300,22 +323,26 @@ func (s *Snapshooter) writeBlobs(gitDir string, plans []RestorePlan, resolve fun
 //
 // 超时单独成错（与 exec 同一纪律）： DeadlineExceeded 与「git 觉得没问题」不是一类事。
 //
-// #93（登记在册，未修）：cmd.WaitDelay 只兜住「等进程退出」那一段，兜不到上面那三句读取。
-// cat-file 走的是 StdoutPipe，读端拿到 EOF 之前根本走不到 Wait —— 若 git 拉起的东西继承了
-// 同一根 stdout 写端又没跟着死，io.Copy 就是那一句没上限的等待，握着的是同步 revert 请求 +
-// 该工作区的影子库锁。本机实测两条出路都不成立：Windows 匿名管道的读端拒绝 SetReadDeadline
-// （Go 的 os.Pipe 拿不到 IOCP），把读取搬进协程再超时返回则会让它在锁外继续 rename 用户文件。
-// 真要收口得动用进程树（Windows job object / POSIX 进程组 + SIGKILL），那是另一批的活。
-func finishBatch(br *bufio.Reader, cmd *exec.Cmd, stderr *strings.Builder, timedOut bool, err error) error {
-	_, _ = io.Copy(io.Discard, br)
+// 读侧被判死时先把进程带走：那条被放弃的读取还挂在管道上，让 git 继续握着它没有意义。
+// Kill 之后 cmd.Wait() 会关掉管道读端 —— 那个协程一定会醒，不会越睡越多。
+// 「判死之后 Copy 立刻返回」不需要额外闸门：guard 判死后每一次读取都当场回同一个错，
+// 所以这一句 io.Copy 本身就受 #93 那道静默上限管（这正是它必须经过 guard 的原因，见 writeBlobs）。
+func finishBatch(br *bufio.Reader, cmd *exec.Cmd, stderr *strings.Builder, ctxTimedOut bool, err error) error {
+	_, drainErr := io.Copy(io.Discard, br)
+	stalled := errors.Is(err, errReadStalled) || errors.Is(drainErr, errReadStalled)
+	if stalled && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
 	waitErr := cmd.Wait()
-	if timedOut {
+	switch {
+	case stalled:
+		return fmt.Errorf("%w: 读回快照正文到点没回话（%s 内管道一个字节都没动），已把 git 进程带走",
+			ErrUnavailable, batchReadIdleMax)
+	case ctxTimedOut:
 		return fmt.Errorf("%w: 读回快照正文超时（%ds）", ErrUnavailable, restoreBatchTimeoutSec)
-	}
-	if err != nil {
+	case err != nil:
 		return fmt.Errorf("%w: 读取快照正文中断: %v", ErrUnavailable, err)
-	}
-	if waitErr != nil {
+	case waitErr != nil:
 		return fmt.Errorf("%w: git cat-file 失败: %v%s", ErrUnavailable, waitErr, briefOut(stderr.String()))
 	}
 	return nil

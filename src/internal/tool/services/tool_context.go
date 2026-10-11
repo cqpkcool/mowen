@@ -10,6 +10,7 @@ import (
 
 	bgsvc "github.com/mowen/mowen-go/src/internal/bg/services"
 	"github.com/mowen/mowen-go/src/internal/common"
+	config "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 )
 
@@ -24,6 +25,7 @@ type ToolContext struct {
 	convDao    daosvc.IConversationDao
 	bg         bgsvc.IBackgroundStore
 	cancel     func() bool
+	config     config.ConfigService // 全局配置（开发者环境等），可能为 nil，工具需做防御
 }
 
 // New 完整构造。
@@ -65,6 +67,16 @@ func resolveWorkingDir(workingDir string) string {
 func Of(workingDir string) *ToolContext {
 	return New(workingDir, "", "", nil, nil, nil)
 }
+
+// OfConfig 带全局配置的构造（工具执行路径用，便于读取开发者环境等配置）。
+func OfConfig(workingDir string, cfg config.ConfigService) *ToolContext {
+	c := New(workingDir, "", "", nil, nil, nil)
+	c.config = cfg
+	return c
+}
+
+// Config 全局配置（可能为 nil，工具需做防御）。
+func (c *ToolContext) Config() config.ConfigService { return c.config }
 
 // WorkingDir 绝对工作目录。
 func (c *ToolContext) WorkingDir() string { return c.workingDir }

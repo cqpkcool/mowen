@@ -1,11 +1,10 @@
 package common
 
 import (
-	"regexp"
 	"strings"
 )
 
-// 字符串小工具：把散落各处的 nz / isBlank / firstNonBlank / clip / snippet / brief 收口到单一真源。
+// 字符串小工具：把散落各处的 isBlank / firstNonBlank / clip / brief 收口到单一真源。
 
 // Nz null/空白安全取值。Go 无 null string，保留同名以对齐 Java 调用点语义。
 func Nz(s string) string { return s }
@@ -36,18 +35,6 @@ func ClipN(s string, max int) string {
 		return s
 	}
 	return string(r[:max]) + "…"
-}
-
-var wsRe = regexp.MustCompile(`\s+`)
-
-// Snippet 压缩空白并截断，用于日志打印 HTTP 响应体片段。
-func Snippet(s string) string {
-	t := strings.TrimSpace(wsRe.ReplaceAllString(s, " "))
-	r := []rune(t)
-	if len(r) <= 300 {
-		return t
-	}
-	return string(r[:300]) + "..."
 }
 
 // Brief 错误精简描述，便于日志。

@@ -153,7 +153,10 @@ func TestTeardownGap_SubmitIsNotSwallowed(t *testing.T) {
 	mustEnsure(t, f, "s3")
 	key := keyOf("w1", "s3")
 
+	// 回调在 drain 协程里跑，写 gapTaskID 与主协程的读不在同一条 happens-before 上：
+	// 裸变量在 -race 下必报竞争（实测踩过），所以这里显式加锁，而不是靠「release 之后应该写完了」。
 	var once sync.Once
+	var gapMu sync.Mutex
 	var gapTaskID string
 	unsub := mgr.bus.Subscribe("w1", "s3", func(e agentsvc.AgentEvent) {
 		if e.Name != agentsvc.DONE {
@@ -164,7 +167,9 @@ func TestTeardownGap_SubmitIsNotSwallowed(t *testing.T) {
 			if code != SubmitOK {
 				t.Errorf("收口途中的提交应被接纳：code=%d", code)
 			}
+			gapMu.Lock()
 			gapTaskID = id
+			gapMu.Unlock()
 		})
 	})
 	defer unsub()
@@ -175,7 +180,10 @@ func TestTeardownGap_SubmitIsNotSwallowed(t *testing.T) {
 	agent.runUntil("A", 3*time.Second)
 	agent.release()
 
-	if gapTaskID == "" {
+	gapMu.Lock()
+	gotGapID := gapTaskID
+	gapMu.Unlock()
+	if gotGapID == "" {
 		t.Fatalf("DONE 回调没有触发，本用例的前置（收口途中提交）没建立起来")
 	}
 	waitConsumed(t, mgr, agent, "w1", "s3", 8*time.Second)
@@ -386,7 +394,13 @@ func TestBus_ClearAllClosesWindows(t *testing.T) {
 // fenceSource 读本包某个非测试文件的源码（静态围栏用）。
 func fenceSource(t *testing.T, name string) string {
 	t.Helper()
-	src, err := os.ReadFile(filepath.Join(fenceDir(t), name))
+	// 绝对路径直接放行：行尾阳性对照要喂「同一份正文的 LF 与 CRLF 两份」（fence_line_ending_test.go），
+	// 那两份只能落在 t.TempDir() 里；相对路径的既有调用方行为不变。
+	p := name
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(fenceDir(t), name)
+	}
+	src, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatalf("Read %s: %v", name, err)
 	}

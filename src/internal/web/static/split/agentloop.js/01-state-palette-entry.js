@@ -25,10 +25,18 @@
   var _alToolsCache = null;
   var _alToolsPromise = null;
 
-  // 画布尺寸常量（与反思图一致）。
-  var RF_CV_W = 224, RF_CV_H = 88, RF_CV_PORT_Y = 44, RF_CV_MIN = 0.2, RF_CV_MAX = 2.0, RF_CV_GRID = 20;
+  // 画布尺寸常量：卡片 = 96×80 的图标方块（wxbot 形状），节点名与摘要画在方块**下方**、
+  // 不占卡片高度（overflow:visible）。端口仍落在方块垂直中点（RF_CV_H/2 = 40），
+  // 所以连线几何不用特判；压线告警只判方块那 96×80，下方文字区不算卡片。
+  // 后端 dao/layout.go 的 loopLayoutNodeW/H 必须与这里同值（改一处就要改另一处）。
+  var RF_CV_W = 96, RF_CV_H = 80, RF_CV_PORT_Y = 40, RF_CV_MIN = 0.2, RF_CV_MAX = 2.0, RF_CV_GRID = 8;
   // 压线判定：沿每条连线采样多少个点、卡片四边各内缩多少像素（内缩是为了不让「擦到边角」也告警）。
   var RF_CV_EDGE_SAMPLES = 24, RF_CV_ONEDGE_INSET = 8;
+  // 点阵背景的格距（px，未缩放态）。applyTransform 把它按 scale 放大，网格才跟着视图一起缩放。
+  var RF_CV_DOT = 24;
+  // 列间距（卡片右缘→下一列卡片左缘）。与后端 dao/layout.go 的 loopLayoutHGap 同值：
+  // 端口 ＋ 号补出来的下一步要落在自动布局的同一列网格上，否则「自动布局」会把刚补的节点拽回去。
+  var RF_CV_HGAP = 80;
 
   // ---------- 小工具 ----------
   function alWid() { return (typeof S !== 'undefined' && S && S.worker) ? S.worker.id : _alWorkerId; }
@@ -44,23 +52,25 @@
     return t === 'start' ? '开始' : t === 'model' ? '模型' : t === 'tools' ? '工具' :
       t === 'judge' ? '判定' : t === 'branch' ? '分支' : t === 'validate' ? '闸门' :
       t === 'intent' ? '意图' :
-      t === 'plan' ? '规划' : t === 'summarize' ? '观察摘要' : t === 'compact' ? '上下文压缩' : t === 'repl' ? '代码执行' :
+      t === 'plan' ? '规划' : t === 'summarize' ? '观察摘要' : t === 'compress' ? '分层压缩' : t === 'repl' ? '代码执行' :
+      t === 'knowledge' ? '知识库检索' :
       t === 'e2e' ? 'E2E测试' : t === 'end' ? '结束' : t;
   }
   // 各节点类型的详细功能描述（渲染进节点编辑弹窗，帮助用户理解每个节点在 loop 中的职责）。
   var NODE_DESCRIPTIONS = {
-    start: '循环入口。负责建立会话、注入用户消息，不调用任何模型。每个画布必须有且仅有一个 start 节点，作为 agent loop 的执行起点。',
-    model: '模型节点。调用 LLM 生成回复，复用 worker 的 agent loop 配置（模型 / 角色 / 系统提示词 / 工具）。只负责生成，不执行工具（工具交给 tools 节点）。除首轮任务外，上游节点「投递」过来的话（规划步骤、失败归因、观察摘要、角色轮次）会在本节点进入模型上下文——若配了「讨论角色」，还会附上「上一位是谁、现在轮到你」。',
+    start: '循环入口。它只做「准备 + 可视化」：把会话建立/复用、任务是否已落库、生效的模型与工具清单、初始上下文预览四类读数写进本节点产出，供节点执行明细面板查看；本身不调用任何模型，也不把任务写进会话——真正的任务注入发生在首个「模型」节点。每个画布必须有且仅有一个 start 节点，作为 agent loop 的执行起点。',
+    model: '模型节点。调用 LLM 生成回复，复用 worker 的 agent loop 配置（模型 / 角色 / 系统提示词 / 工具）。只负责生成，不执行工具（工具交给 tools 节点）。除首轮任务外，上游节点「投递」过来的话（规划步骤、失败归因、观察摘要、角色轮次）会在本节点进入模型上下文——若配了「讨论角色」，还会附上「上一位是谁、现在轮到你」。单击卡片左侧的节点图标即进入本节点的「配置」Tab，那里是上下文压缩入口（e2e / 意图 / 判定 / 闸门 / 规划 / 观察摘要 六类共用同一个入口与同一份判据）：本节点交进会话的口径同时管着两条腿——下一次调用真正带上的会话历史，以及本轮那份上游投递（压完模型读的就是压缩后的文本），参数留空即继承 worker 全局配置。',
     tools: '工具节点。执行模型上一步请求的工具调用，复用 worker 的 agent loop 配置，把执行结果回传给模型节点继续推理，从而形成 model→tools→model 的回环，直到模型不再请求工具。',
     plan: '规划节点（Plan-and-Execute 架构的队列驱动器）。每次被走到时做三件事：① 结账——把上游产出记为「上一步」的结果并推进游标；② 取步——按 mode 决定是否调一次 LLM 产出/修订步骤清单；③ 投递——把「现在该做第几步 + 完整清单」交给下游模型。进度是引擎里的事实（步骤队列 + 游标），不靠模型自己数；下游分支用「步骤(steps)」规则按「还有没有待办」选边。',
     summarize: '观察摘要节点。把上游那份又长又杂的产出（工具大段返回、讨论历史）压成短结论再交给下游模型，防止单次返回撑爆上下文窗口。mode=once 只压本份产出；mode=rolling 把本份产出并入整轮累计摘要（跨轮回环越滚越精炼）。产出本来就不长时零成本透传，不浪费一次调用。',
-    compact: '上下文压缩节点。压的是「会话历史」本身而不是节点之间传的那份输出：把已有对话折叠成摘要，让下游模型节点带着更短的上下文继续跑，长任务不会再逐轮膨胀到网关报错。mode=auto 与模型节点每轮前的自动护栏同一判据（超阈值或到间隔才压）；mode=force 无条件压一次；mode=detect 只报当前水位、判据成立也不动手，等于在画布上装个仪表盘。参数留空即继承 worker 全局配置。与观察摘要的分工：summarize 压「一份产出」，compact 压「整段对话」。',
-    repl: '代码执行节点（CodeAct 架构）。把上游模型写出的代码投进「同一个常驻内核进程」执行（Node.js / Python，只认 ```js 与 ```python 围栏，HTML/SQL/JSON 等一律按跳过处理），stdout、返回值、异常栈作为观察回喂下游模型；跨轮存活，中间变量与已加载数据留在进程里，只有摘要进上下文。本节点自身不调模型（0 次调用），并把执行成败登记为判定结果，供分支按「judge / 失败次数(count)」回环修复。注意：内核不是安全边界，只用于可信代码。',
+    compress: '分层压缩节点。专治「长到一次调用压不动」的那份上游产出：先按条目边界（空行分段，段内再逐行装箱，只有单行本身超预算才按字符硬切）把它切成若干段，逐段抽出要点，最后只归并一次。归并时的取舍口径是照搬第三方记忆库 hindsight 的分层蒸馏管线——同一件事的多个说法合并成一条、互相冲突以段序靠后的那条为准（后面的段落更新）、已被后文推翻的前文结论直接删掉，一字不差的重复要点在归并前就收掉。代价必须算清楚：本节点发「段数 + 1」次模型调用，所以整份产出一段就装得下时直接透传、一次都不调。产出会替换内容通道并投递给下游模型，原文不再往下传；归并失败或压完反而变大就退回原文，原因写在节点执行明细里。与「观察摘要」的分工看输入规模：摘要是一次调用压一份产出，本节点是为那份产出长过单次窗口时准备的。它压的是**画布上流动的这份数据**，与「模型」节点卡片上的「上下文压缩」不是一件事——那一格压的是下一次调用真正带上的会话历史。',
+    knowledge: '知识库检索节点。把「任务原话或上游产出」（由本节点「配置」Tab 那一格选）编码成向量，去本机向量库里按库召回若干资料块，拼成带 [#编号] 的上下文块投递给下游模型——本节点自己一个字都不生成，也**不调用任何模型**。前置只有两件是环境：本机 Qdrant 在跑、EmbeddingGemma 2 的模型文件在盘；数据目录与库名两格都有缺省——留空即这个员工的工作目录，库名即那份目录本身，所以刚拖出来的画布不必先填它们。环境缺任何一件本节点都**报错**收尾而不是静默召回零条。首次被走到时会对整个目录建索引（扫描 → 切块 → 逐条嵌入 → 写向量库），之后每次执行先按文件内容哈希增量补灌，磁盘上已消失的文档会被剪掉；建索引的篇数 / 块数 / 用时写在节点产出里，慢要看得见。召回为空不算错误：那一句「本轮未召回到任何知识库片段」同样会投递给下游模型，让下一个 model 节点知道自己手上没有资料可依据，而不是看到一份空白上游。',
+    repl: '代码执行节点（CodeAct 架构）。把上游模型写出的代码投进「同一个常驻内核进程」执行——只跑 JavaScript 与 Python：围栏标注认 js / javascript / node / nodejs / mjs / 无标注（→ Node 内核）与 python / py / python3（→ Python 内核），其余标注（ts / html / sql / json…）一律按「不是可执行代码」跳过，因为内核是裸 vm.Script / exec、没有转译步骤，硬投进去只会以语法错误收场并被记成「代码跑挂了」而拖出一轮无意义的修复。stdout、返回值、异常栈作为观察回喂下游模型；跨轮存活，中间变量与已加载数据留在进程里，只有摘要进上下文。本节点自身不调模型（0 次调用），并把执行成败登记为判定结果，供分支按「judge / 失败次数(count)」回环修复。注意：内核不是安全边界，只用于可信代码。',
     judge: '判定节点。对上一步产出做质量评判，产出 pass/fail、分数 score 与问题清单 issues；本身不调用主模型、只做评估。其结论供 branch 节点按 judge 结果路由（如通过→end，不通过→model 回环）。',
-    branch: '分支节点。自身不执行计算，仅按 branch_cond_json 的规则选择一条出边：支持 judge(pass/fail/skip)、score(分数线)、output(包含某串)、intent(意图标签)、toolcalls(有无工具调用)、steps(计划队列还有没有待办)、count(执行/失败/连过/讨论轮次阈值)、always；按出边顺序取首个命中，否则走 default 或首条边。',
-    intent: '意图分流节点（Router 架构）。先用一次轻量 LLM 调用把上游产出归类到有限个意图标签之一，再按 branch_cond_json 的 intent 规则把不同意图路由到不同下游流程。标签集就来自本节点「意图分流」Tab 里配置的 intent 规则（分类域即路由域，不出现两处配置漂移）。挂在开始节点后面时只分类用户任务原文（自动剥掉 start 的 [system]/[user] 调试预览，免得长系统提示词把分类带偏）。未识别到标签时走 default 或首条边兜底。',
+    branch: '分支节点。自身不执行计算，仅按 branch_cond_json 的规则选择一条出边：支持 judge(pass/fail/skip)、score(分数线)、output(包含某串)、intent(意图标签)、toolcalls(有无工具调用)、e2e(E2E 测试节点的 pass/fail/skip，与 judge 同一份判定通道)、steps(计划队列还有没有待办)、count(执行/失败/连过/讨论轮次阈值)、always；按出边顺序取首个命中，否则走 default 或首条边。',
+    intent: '意图分流节点（Router 架构）。先用一次轻量 LLM 调用把上游产出归类到有限个意图标签之一，再按 branch_cond_json 的 intent 规则把不同意图路由到不同下游流程。标签集就来自本节点「意图分流」Tab 里配置的 intent 规则（分类域即路由域，不出现两处配置漂移）。挂在开始节点后面时分类读的是任务原文而非 start 的产出：start 只把调试预览写进自己的节点记录、不写内容通道，所以内容通道此时是空的，本节点按「空则回落任务原文」取输入（长系统提示词因此不会把分类带偏）。未识别到标签时走 default 或首条边兜底。',
     validate: '校验闸门。等价于 judge + 通过/不通过语义，供 branch 路由；用于「通过则继续、不通过则拦截回环重做」的场景，比 judge 更强调二值判定。',
-    e2e: 'E2E 浏览器自动化测试节点。对上一步产出（代码/页面）进行端到端测试评估，产出 pass/fail 判定与问题清单。其结论供 branch 节点按 e2e 结果路由（如通过→end，失败→model 回环修复）。支持在「能力」Tab 单独配置本节点可见的工具 / 技能 / MCP；默认已勾选浏览器自动化、文件读写、终端命令等 E2E 必备工具。',
+    e2e: 'E2E 浏览器自动化测试节点。对上一步产出（代码/页面）进行端到端测试评估，产出 pass/fail 判定与问题清单。其结论供 branch 节点按 e2e 结果路由（如通过→end，失败→model 回环修复）。支持在「能力」Tab 单独配置本节点可见的工具 / 技能 / MCP；默认白名单只有 read_file / write_file / list_dir / create_files / search_replace / run_terminal_cmd 这六项——**不含任何 browser_* 工具**：浏览器由节点外部的 runner 统一驱动，模型在这里只写确定性 spec 脚本和就地修复产出文件。',
     end: '循环出口。把上一节点（通常是模型或工具）的输出作为最终答案并停止 loop 执行。每个画布至少需要一个 end 节点作为终止点。'
   };
   function nodeDesc(t) { return NODE_DESCRIPTIONS[t] || ''; }
@@ -76,11 +86,11 @@
       request: '不组织、也不发起任何下游 LLM 请求。'
     },
     model: {
-      func: 'ModelExecutor.Execute(ctx)：调一次 LLM 生成回复。先按本节点配置覆盖会话（ApplyNodeOverride），再调用 LS.ModelStep(userText)。',
-      code: 'src/internal/loop/nodes/model.go → ModelExecutor.Execute；底层 src/internal/agent/impl/loop_session.go → ModelStep',
-      inject: '回灌三处上游数据：① 首节点时把用户任务 task 作为 userText 注入（taskInjected 标记避免重复注入）；② 取走共享状态里的「待投递文本」pendingInject（plan 的当前步骤、judge 的失败归因、repl 的执行观察、summarize 的压缩要点）并拼进 userText——上游只写 lastOutput 的话本节点一个字都看不到；③ 配了讨论角色则再附上 DialogState 的轮次说明。',
-      produce: '产出：把模型返回文本写入 lastOutput，把模型请求的工具调用写入 lastToolCalls（供下一节点 tools 使用），并把文本写入 NodeRun.Output。',
-      request: '组织请求：模型 / 工具 / 技能 / MCP / 运行参数统一继承 worker 配置（worker.modelConfig / worker.config）；仅当本节点在「角色」Tab 覆写了系统提示词/工作模式时才会注入覆盖。ModelStep 内部调用 buildChatRequest 组装 messages（系统提示 + 会话历史 + userText）、tools、temperature 等，发给下游 LLM。'
+      func: 'ModelExecutor.Execute(ctx)：先跑本节点的压缩入口（newNodeCompactionTrace：compressCfgOf 读 compressMode + 白名单参数 → attach 把口径交给本节点真正用来调模型的那条会话 → injectAtOnce 压一次本轮投递），再调一次 LLM 生成回复 LS.ModelStep(userText)。',
+      code: 'src/internal/loop/nodes/model.go → ModelExecutor.Execute；压缩入口 src/internal/loop/nodes/compress_config.go → compressCfgOf / nodeCompactionTrace（flow 压进 prompt 的那份流程数据、injectAtOnce 压本轮投递、record 把读数并进 NodeRun.ResponseJSON 的 compaction 键）；底层 src/internal/agent/impl/loop_session.go → ModelStep；判据 src/internal/compaction/judge.go → decide（未导出的那条纯阈值判据）；历史编排 src/internal/compaction/pass.go；输入通道 src/internal/compaction/text.go → CompactText',
+      inject: '回灌三处上游数据：① 首节点时把用户任务 task 作为 userText 注入（taskInjected 标记避免重复注入）；② 取走共享状态里的「待投递文本」pendingInject（plan 的当前步骤、judge 的失败归因、repl 的执行观察、summarize 的压缩要点）并拼进 userText——上游只写 lastOutput 的话本节点一个字都看不到；③ 配了讨论角色则再附上 DialogState 的轮次说明。压缩入口动的正是这两份：会话历史（下一次调用真正带上的那批消息）与 ② 那份「本轮要交给模型的投递」，同一个阈值判断，压过时模型读到的就是压缩后的文本。投递本来为空（首节点直提任务）或本节点是 off 时，入口一问都不问。',
+      produce: '产出：把模型返回文本写入 lastOutput，把模型请求的工具调用写入 lastToolCalls（供下一节点 tools 使用），并把文本写入 NodeRun.Output。压缩那一份的读数（水位、判据结论、有没有动手）落进 context_compactions 与用量面板，不占 lastOutput。',
+      request: '组织请求：模型 / 工具 / 技能 / MCP / 运行参数统一继承 worker 配置（worker.modelConfig / worker.config）；仅当本节点在「角色」Tab 覆写了系统提示词/工作模式时才会注入覆盖。ModelStep 内部调用 buildChatRequest 组装 messages（系统提示 + 会话历史 + userText）、tools、temperature 等，发给下游 LLM。压缩参数（compressMode 与那七个白名单键）是本节点唯一独立于 worker 的一份口径，填了的每一项都会原样回显在报告的 effective 里；compressMode=off 时连水位都不问。摘要本身是一次模型调用，挂在节点的评估会话上，真实次数由报告 summaryCallCount 带回并计入本节点调用数。'
     },
     plan: {
       func: 'PlanExecutor.Execute(ctx)：结账 → 取步 → 投递。队列与游标存在 run 级 PlanState 里（跨节点、跨回环存活）。',
@@ -96,17 +106,24 @@
       produce: '产出：摘要文本替换内容通道（SetLastOutput）并 Inject 给下游模型——原文不再往下传；rolling 模式把新摘要写回 DialogState.Digest 供下一轮回环。摘要失败时回退为「硬截断的原文」，不把整轮判死。',
       request: '组织请求：新建 eval LoopSession（sum-{runId}-{nodeId}，非流式），注入本节点角色/模型覆写，ModelStep(summarizePrompt) 发一次调用；prompt 带长度上限与摘要口径 focus，要求保留事实、数字、路径与失败原因。'
     },
-    compact: {
-      func: 'CompactExecutor.Execute(ctx)：把本节点 workConfig 里的 mode 与压缩参数交给 LS.CompactContext(mode, overrides)，跑一次「检测 +（可能）压缩」，报告落进 NodeRun.ResponseJSON。',
-      code: 'src/internal/loop/nodes/compact.go → CompactExecutor.Execute / compactOverrides；判据与执行 src/internal/agent/impl/context_compact.go → detectCompact / compactPass；会话入口 src/internal/agent/impl/loop_session.go → CompactContext',
-      inject: '回灌上游数据：不读 lastOutput（内容通道与它无关）。它读的是会话内存里的消息历史——即下游模型节点下一次调用真正会带上的那批消息，水位按估算 token 计（含推理链）。',
-      produce: '产出：压缩成功时整段替换会话历史（只改内存，不动已落库行），并写 NodeRun.Output（一行水位）与 ResponseJSON.report；不改 lastOutput，上游那份输出继续原样往下传，结束节点不会把交付物换成压缩说明。detect 模式零副作用：连「上次压缩轮次」这类记账都不写，自动压缩的节奏与没挂这个节点时一模一样。',
-      request: '组织请求：压缩本身要走一次摘要（fullreplace 口径下把中段历史交给 Summarize 生成 [历史摘要]），真实次数由报告 summaryCallCount 带回并计入本节点调用数——没压 0 次，压了 1~2 次（P0-3 摘要验收失败重试一次）。轨迹里的「调LLM」标记据此判定。'
+    compress: {
+      func: 'CompressExecutor.Execute(ctx)：切段 → 逐段抽要点（map）→ 一次归并（reduce）。整份产出一段就装得下时直接透传，一次模型调用都不发。',
+      code: 'src/internal/loop/nodes/compress.go → CompressExecutor.Execute / splitDistillChunks / splitWithinCap / claimsPrompt / reducePrompt / dedupeClaims；配置读取 src/internal/loop/nodes/compress.go → compressCfg；调用与计数 src/internal/loop/nodes/text_compress.go → promptOnce',
+      inject: '回灌上游数据：读取 lastOutput 作为待压缩的那份流程数据（本节点不读会话历史，也不读 pendingInject）。切段三级退让：先按空行分条目、贪心装箱到段预算内，条目本身超预算再逐行装箱，单行还超才按字符硬切——越预算的那一条继续切而不是丢掉。段数超过上限时放大预算重切，同样不丢尾巴。',
+      produce: '产出：归并后的蒸馏记录替换内容通道（SetLastOutput）并 Inject 给下游模型，原文不再往下传。两种退回原形的情况都如实登记在 NodeRun.ResponseJSON 里而不判死整轮：归并那次调用失败或没吐正文（blocked=reduce_failed）、压完字数不比原文少（blocked=not_shorter）。某一段抽取失败时把该段开头带进归并，段数记在 degraded 里。',
+      request: '组织请求：新建 eval LoopSession（cmp-{runId}-{nodeId}，非流式），逐段 ModelStep(claimsPrompt) 各发一次、最后一次 ModelStep(reducePrompt) 归并，共「段数 + 1」次调用，每一次都如实计入本节点调用数。只有归并那一次占 node_run.request_json（它才是产出交付物的那一次），逐段抽取不占——否则面板上看到的是某一段的提示词、落库的是另一份。提示词里「冲突以段序靠后的那条为准」读的段序由本节点自己标在每一小节前，不靠模型抄。'
+    },
+    knowledge: {
+      func: 'KnowledgeExecutor.Execute(ctx)：定库（两格留空即按缺省取名）→ 懒建索引 → 取查询 → 编码 → 召回 → 装箱注入。本节点自身不调模型（0 次调用），也不执行工具。',
+      code: 'src/internal/loop/nodes/knowledge.go → KnowledgeExecutor.Execute / knowledgeGate / knowledgeEnsureIndexed / knowledgeQuery / knowledgeBlock / knowledgeHeadline；配置读取 src/internal/loop/nodes/knowledge_config.go → knowledgeCfgOf；检索与状态 src/internal/kb/service.go → Service.Search / Service.Ready / Service.DefaultCorpusDir；缺省库名 src/internal/kb/ids.go → DefaultBaseName；入库流水线 src/internal/kb/ingest.go → Service.Ingest；嵌入引擎 src/internal/kb/gemma；向量库 src/internal/kb/qdrant',
+      inject: '回灌上游数据：查询取哪一份由本节点「配置」Tab 的 queryFrom 决定——task 读本轮任务原文（出厂默认），last 读上一节点写到 lastOutput 的产出；它**从不读 pendingInject**，所以上游往投递通道里写的话不会变成检索词。数据目录留空即取这个员工的工作目录（与文件工具同一处），库名留空即取那份目录本身，所以这两格不再是致命项。真正在执行前判死的只剩三条：进程没装配知识库服务、拿不到当前 worker、嵌入引擎或向量库不可用——三条都把原因原样写进节点错误文案（那三种下「召回 0 条」是假象，不是没查到）。',
+      produce: '产出：带 [#编号] 的资料块既是 lastOutput，也通过 Inject 写入 pendingInject——只有后者才真进下游模型的上下文；条目按「注入字数上限」逐条装箱，装不下的那条按剩余额度截断并打省略标记，没进去的条数如实写在产出的「未注入 N 条」里。召回为空时注入的是那句「本轮未召回到任何片段」，本轮照常继续。该库从没成功入库过时，本节点先整目录建索引再检索，库的状态与最近一次入库读数一并落进 NodeRun.ResponseJSON。',
+      request: '不组织、也不发起任何 LLM 调用。它做的是一次本地推理加一次向量库查询：任务文本经嵌入引擎（查询侧指令前缀，与入库那侧的段落前缀分属两个通道）编成 768 维向量，再按 kb_id 过滤去向量库召回 topK 条、丢弃低于 minScore 的。topK / minScore / 注入字数上限三格留空都是「继承全局配置」，全局值在 ai.kb.* 那一份配置里。'
     },
     repl: {
       func: 'ReplExecutor.Execute(ctx)：从上游产出里取代码块 → 常驻内核执行 → 观察回喂。本节点不调模型（0 次调用）。',
       code: 'src/internal/loop/nodes/repl.go → ReplExecutor.Execute / extractCode；内核 src/internal/loop/nodes/kernel.go + kernel_harness.mjs / kernel_harness.py',
-      inject: '回灌上游数据：读取 lastOutput，按 ```lang 围栏挑语言（只认 js/python，python 块 → Python 内核）；配 wholeOutputAsCode 时把整段输出当代码。挑不出内核则跳过：上游交付物原样留在 lastOutput（否则结束节点会把交付物换成跳过说明），跳过说明只走 Inject 与判定 SkipReason。',
+      inject: '回灌上游数据：读取 lastOutput，按 ```lang 围栏挑内核——语言标注经 kernelForLang 归一：js / javascript / node / nodejs / mjs / 无标注 → Node 内核，python / py / python3 → Python 内核，其余标注（ts / html / sql / json…）一律视为不可执行；有多个可执行块时优先与「内核」设置匹配的那一个，否则取第一个。配 wholeOutputAsCode 时把整段输出当代码，语言取「整段代码的语言」，没填则按「内核」设置。挑不出可执行代码则跳过：上游交付物原样留在 lastOutput（否则结束节点会把交付物换成跳过说明），跳过说明只走 Inject 与判定 SkipReason，并把实际收到的围栏语言清单列在里面（模型下一轮才知道该改什么，而不是原样再犯）。',
       produce: '产出：Render 后的观察文本（stdout / 返回值 / 异常栈）写入 lastOutput 并 Inject；同时登记 Judgment{pass=执行是否成功, issues=首行报错}，供分支按 judge / count(attempts) 路由，并写入 ReflectState 供下一轮失败归因。',
       request: '不发起 LLM 调用。内核是「每节点每轮」一个常驻子进程（JSON-line 协议），跨轮回环共享命名空间；单次执行超时即强杀并重启（命名空间丢失）。注意：内核不是安全边界，只用于可信代码。'
     },
@@ -114,27 +131,27 @@
       func: 'ToolsExecutor.Execute(ctx)：执行上一 model 节点产出的工具调用。先 ApplyNodeOverride 使工具阶段沿用 worker 配置，再调用 LS.ToolStep(calls)。',
       code: 'src/internal/loop/nodes/tools.go → ToolsExecutor.Execute；底层 src/internal/agent/impl/loop_session.go → ToolStep',
       inject: '回灌上游数据：直接读取上一 model 节点写入的 lastToolCalls（即模型请求的工具调用列表）；若为空则透传上一节点输出、不调用工具。',
-      produce: '产出：工具执行结果被落库进会话历史（作为 tool 消息），随后由下一个 model 节点读取并继续推理；本节点把最新 lastOutput 透传下去。',
-      request: '组织请求：把 lastToolCalls 作为入参交给 LS.ToolStep，由底层 ToolContext 逐个执行工具并回写结果到 messages。不单独再调一次 LLM——LLM 调用发生在下一个 model 节点。工具 / 技能 / MCP / 运行参数统一继承 worker 配置，节点不再单独配置。'
+      produce: '产出：工具执行结果作为 role=tool 消息落进会话历史，下一个 model 节点靠那份历史继续推理；同时本节点会用「工具观察原文」（stdout / 返回值，截 8000 字）覆盖 lastOutput——所以下游分支的 output 规则、结束节点的最终答案读到的都是这份观察，不再是上游模型自述。注意它**不走** pendingInject：进模型上下文的那一份只存在于会话历史里。',
+      request: '组织请求：把 lastToolCalls 作为入参交给 LS.ToolStep，由底层 ToolContext 逐个执行工具并回写结果到 messages。不单独再调一次 LLM——LLM 调用发生在下一个 model 节点。工具 / 技能 / MCP / 运行参数统一继承 worker 配置，节点不再单独配置；也正因本节点不调模型，「角色」Tab 对它是隐藏的——给一个执行工具、一个字都不送给模型的节点配系统提示词，没有任何读取者。'
     },
     judge: {
       func: 'JudgeExecutor.Execute(ctx) → runEval(ctx)：在「独立临时会话」上跑单次模型评估，产出 pass/score/issues。自己不污染主会话上下文。',
       code: 'src/internal/loop/nodes/judge.go → JudgeExecutor.Execute / runEval；判定词构造 judgePrompt(last)',
       inject: '回灌上游数据：读取上一节点写到 lastOutput 的产出文本，作为被评审对象。',
-      produce: '产出：解析模型返回的判定词得到 Judgment{pass,score,issues}，应用节点通过阈值 passScore（>0 时分数不达标强行判不通过），写入 lastJudge 与 NodeRun.JudgeJSON；并把 lastOutput 透传。',
+      produce: '产出：解析模型返回的判定词得到 Judgment{pass,score,issues}，应用节点通过阈值 passScore（>0 时分数不达标强行判不通过），写入 lastJudge 与 NodeRun.JudgeJSON；并把 lastOutput 透传。注意本节点的评估提示词只索取 pass/score/issues 三个字段，**没有向模型索取 skipped**，所以分支规则里的 `judge=skip` 对本节点几乎命中不到（除非模型自己多交一个 skipped）。真要用「不适用」这一态：E2E 与代码执行两类节点会自己产出它（四道零成本闸门 / 挑不出可执行代码），本节点只会给 pass 或 fail。',
       request: '组织请求：新建 eval LoopSession（eval-{runId}-{nodeId}）向该会话 ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用。模型一律用 worker 现行配置（eval 会话本就带着它构建，节点不再按快照覆盖模型）；系统提示词经 NodeReflectOverride 注入本节点审查提示词（enableReflect 开启时取反思配置，否则取干活提示词）。'
     },
     branch: {
       func: 'BranchExecutor.Execute(ctx)：控制流路由节点，自身不执行计算。把上一节点输出原样透传，真正的选边逻辑由引擎 runGraph 依据 branchCondJSON 完成。',
-      code: 'src/internal/loop/nodes/branch.go → BranchExecutor.Execute；路由 src/internal/loop/services/engine.go → filterBranchEdges / matchRule',
+      code: 'src/internal/loop/nodes/branch.go → BranchExecutor.Execute；路由 src/internal/loop/services/engine_branch.go → filterBranchEdges / matchRule',
       inject: '回灌上游数据：读取 lastOutput、lastJudge、lastToolCalls，以及 run 级状态 PlanState（steps 规则）、ReflectState（count 的失败次数 / 连续通过）、DialogState（讨论轮次）、CountState（节点执行次数）。',
       produce: '产出：不产出新数据，仅把 lastOutput 透传；由引擎据规则从多条出边中选一条作为 nextNode。',
       request: '不组织、也不发起任何下游 LLM 请求（纯控制流）。'
     },
     intent: {
       func: 'IntentExecutor.Execute(ctx)：先在「独立临时会话」上跑一次分类 LLM 调用（不污染主会话上下文），再把命中的意图标签写入 lastJudge.Intent；选边逻辑复用引擎的 filterBranchEdges/matchRule，与 branch 同一套规则引擎。',
-      code: 'src/internal/loop/nodes/intent.go → IntentExecutor.Execute / intentPrompt / parseIntent；路由 src/internal/loop/services/engine.go → filterBranchEdges / matchRule(case "intent")',
-      inject: '回灌上游数据：读取上一节点写到 lastOutput 的文本作为待分类输入。候选标签集来自本节点 branch_cond_json 里 type=="intent" 规则的 is 值（去重）。',
+      code: 'src/internal/loop/nodes/intent.go → IntentExecutor.Execute / intentPrompt / parseIntent；路由 src/internal/loop/services/engine_branch.go → filterBranchEdges / matchRule(case "intent")',
+      inject: '回灌上游数据：读取上一节点写到 lastOutput 的文本作为待分类输入；内容通道为空时（例如本节点直接挂在 start 后面——start 不写内容通道，只写自己的节点记录）回落到本次任务原文。候选标签集来自本节点 branch_cond_json 里 type=="intent" 规则的 is 值（去重）。',
       produce: '产出：Judgment{intent,pass:true,score:100} 写入 lastJudge 与 NodeRun.JudgeJSON（同时保留模型原始返回 raw）；lastOutput 原样透传给下游各流程——分类结果只用于路由，绝不改写内容通道。',
       request: '组织请求：新建 eval LoopSession（intent-{runId}-{nodeId}，非流式），注入本节点「角色」Tab 的系统提示词作为自定义分类口径，向该会话 ModelStep(intentPrompt) 发起一次调用；prompt 明确列出候选标签并要求严格只输出一行 JSON {"intent":"标签"}。解析容错：精确匹配 → 大小写/空白归一 → 子串兜底；都不中记为未识别（走 default）。未配置任何 intent 规则时不调用 LLM、直接透传（零成本等价直连）。'
     },
@@ -146,9 +163,9 @@
       request: '组织请求：与 judge 完全一致——独立 eval 会话 + ModelStep(judgePrompt(lastOutput)) 发起一次评估 LLM 调用。模型一律用 worker 现行配置，节点不再单独配置审查模型；审查提示词取本节点反思/干活配置（见 judge）。'
     },
     e2e: {
-      func: 'E2EExecutor.Execute(ctx)：两阶段、无节点内循环。spec 未落盘 → ask 阶段在主会话上发本节点唯一一次模型调用，把写 spec 的工具调用原样交给画布 [执行工具] 节点；spec 已在盘上 → run 阶段零模型调用，驱动 runner 真跑浏览器并按执行结果判定。另有三道零成本闸门：本轮无产物 / 浏览器运行时不可用 / 迭代达上限，均记 skipped 收尾。',
+      func: 'E2EExecutor.Execute(ctx)：两阶段、无节点内循环。spec 未落盘 → ask 阶段在主会话上发本节点唯一一次模型调用，把写 spec 的工具调用原样交给画布 [执行工具] 节点；spec 已在盘上 → run 阶段零模型调用，驱动 runner 真跑浏览器并按执行结果判定。另有四道零成本闸门：本轮无产物 / 浏览器运行时不可用 / 迭代达上限（前三道不消耗迭代计数，第四道在 ask 阶段内），均记 skipped 收尾。',
       code: 'src/internal/loop/nodes/e2e.go → E2EExecutor.Execute / phaseAskSpec / phaseRunSpec / buildE2EJudgment；runner src/internal/loop/e2erun → RunSpec / ProbeEnv',
-      inject: '回灌上游数据：读取上一节点写到 lastOutput 的产出文本作为被测对象，本节点全程不回写 lastOutput（测试对象必须恒指上游原文）；上一轮失败归因经 ReflectState / PendingInject 拼进下一轮 ask 提示词（PrevSummary）。',
+      inject: '回灌上游数据：读取上一节点写到 lastOutput 的产出文本作为被测对象，本节点从不写内容通道（全文件没有一处 SetLastOutput；各闸门与两阶段只改 NodeRun.Output），所以测试对象恒指上游原文。下一轮 ask 的「上一轮结果」取的是本节点自己记在 run 级 E2E 状态里的 LastSummary[nodeId]（真跑完那一次由 recordE2EResponse 写），不是反射记忆；另一条腿是 run 阶段判定不通过时把 ReflectState.Render() 的失败归因 Inject 出去——那份是给**修复回环里的模型**看的，不会回到本节点自己的提示词。',
       produce: '产出：Judgment{pass,skipped,issues} 过 applyPassScore 阈值后写 lastJudge 与 NodeRun.JudgeJSON，并把结论摘要 Inject 给修复回环里的 model；ask 阶段还把写 spec 的工具调用写 lastToolCalls 交给 [执行工具] 节点。',
       request: '组织请求：ask 阶段走主会话 ctx.LS.ModelStep(e2ePrompt)（流式帧归位本节点），注入「角色」Tab 的系统提示词/工作模式与「能力」Tab 勾选的工具 / 技能 / MCP 白名单——模型一律用 worker 现行配置，节点不按快照覆盖；run 阶段不调模型。迭代上限 maxIterations、单条 spec 执行上限 timeoutMs 在「配置」Tab 填。'
     },
@@ -217,8 +234,100 @@
       '<pre class="al-test-pre">' + esc(alPrettyJSON(res.flowing)) + '</pre></div>';
     return html;
   }
-  // 调色板节点顺序（多出 judge/branch/validate/intent/plan/summarize/compact/repl）。
-  var AL_PALETTE = ['start', 'model', 'tools', 'plan', 'summarize', 'compact', 'repl', 'judge', 'branch', 'intent', 'validate', 'e2e', 'end'];
+  // ── 知识库面板的「主动入库」那一块（按钮 + 结果行 + 点击接线）──────────────────
+  //
+  // 三件都住在 01 而不是 04 的 knowledge 分支里，两个原因都是硬的：
+  //  1. 那颗按钮没有任何对应的 workConfig 键，而 static_knowledge_config_contract_test.js 那一族的
+  //     配对判据是按「一行一格：一个元素 id ⇔ 标签括号里的一个后端键名」取的。把无键控件混进
+  //     那个分支，围栏要么把它的 id 当一钮一键的声明，要么把它当漏标注的那一格判红——两头都是假案。
+  //     所以这里用 data-kb 选择器，一行都不带 id= 与括号里的拉丁文。
+  //  2. 04 那份分片已经 993 行，仓库有 1000 行体量闸（repo_size_fence_test.go）。
+  function alKbIngestControlsHTML() {
+    return '<div class="form-group"><label>主动入库（不必等画布跑到这一颗节点）</label>' +
+      '<button type="button" class="btn tiny ghost" data-kb="reindex">扫描这个目录并入库</button>' +
+      '<div class="al-hint" data-kb="out"></div></div>';
+  }
+
+  // alKbIngestSummary 把后端那十个计数念成人话。口径与节点输出一致：计数用 ingest 侧，
+  // 总块数用台账侧的 chunkCount（一次增量之后 res.chunks 只是本轮新写的那部分）。
+  function alKbIngestSummary(d) {
+    var i = (d && d.ingest) || {}, b = (d && d.base) || {};
+    var parts = ['新增 ' + (i.added || 0), '重灌 ' + (i.updated || 0), '未变 ' + (i.unchanged || 0)];
+    if (i.pruned) parts.push('剪掉 ' + i.pruned);
+    if (i.skipped) parts.push('跳过（超出单篇上限） ' + i.skipped);
+    if (i.failed) parts.push('失败 ' + i.failed);
+    var line = parts.join(' / ') + '，本轮写入 ' + (i.chunks || 0) + ' 块，全库现 ' + (b.chunkCount || 0) +
+      ' 块，用时 ' + ((i.durationMs || 0) / 1000).toFixed(1) + ' 秒';
+    // 第一行念的是后端**真正用到**的那份账（库名 ← 目录）：两格留空时它才是推出来的缺省，
+    // 用户必须看得见灌进了哪儿，否则按钮与画布上那颗节点各认一份账也没人发现。
+    var html = '<div class="al-hint">这份账：' + esc(b.name || '—') + ' ← ' + esc(b.sourcePath || '—') + '</div>';
+    html += '<div class="al-hint">' + esc(line) + '</div>';
+    if (i.errors && i.errors.length) {
+      html += '<div class="al-test-err">' + esc(i.errors.join('；')) + '</div>';
+    }
+    return html;
+  }
+
+  function alBindKbIngest(m) {
+    var btn = m.body.querySelector('[data-kb="reindex"]');
+    if (!btn) return;
+    var out = m.body.querySelector('[data-kb="out"]');
+    btn.addEventListener('click', function () {
+      // 取的是两格的**现值**而不是已落库的 cfg：用户改了目录没点保存，也应该灌他刚填的那一份，
+      // 否则按钮与旁边那颗「保存」各认一份货币，症状是「按了按钮、进库的是上一个目录」。
+      // 两格都允许留空，缺省由后端那一条链推（目录＝这个员工的工作目录，库名＝那份目录本身）：
+      // 前端不再自己拦一遍，否则「面板说能留空、按钮却拦着不让按」就是两套口径，
+      // 而推不出缺省时后端返回的那句 400 会点名到底缺哪一格、该去哪儿填。
+      var name = val(m, 'alCfgKbName').trim();
+      var root = val(m, 'alCfgKbRoot').trim();
+      out.innerHTML = '<div class="al-test-loading">扫描中：逐篇切块再逐条嵌入，目录大要几分钟。</div>';
+      btn.disabled = true;
+      api('POST', API_WORKER + '/' + encodeURIComponent(alWid()) + '/knowledge/bases',
+        { name: name, sourcePath: root })
+        .then(function (d) { out.innerHTML = alKbIngestSummary(d); })
+        .catch(function (e) {
+          out.innerHTML = '<div class="al-test-err">' + esc((e && e.message) || '入库失败') + '</div>';
+        })
+        .finally(function () { btn.disabled = false; });
+    });
+  }
+
+  // 调色板节点顺序（多出 judge/branch/validate/intent/plan/summarize/compress/knowledge/repl）。
+  // 刻意没有 compact：那是 v10 迁移摘掉的独立「上下文压缩」节点，那种压缩现在是长在会调模型的那
+  // 七类节点图标上的入口（单击图标进「配置」Tab，见 AL_COMPACT_FIELDS），画布上不再单独拖得出它。
+  // compress 与它不是一回事：那一格压会话历史与本轮投递，本节点压的是画布上流动的那份产出。
+  var AL_PALETTE = ['start', 'model', 'tools', 'plan', 'summarize', 'compress', 'knowledge', 'repl', 'judge', 'branch', 'intent', 'validate', 'e2e', 'end'];
+
+  // 节点分类（wxbot 六分色）：侧栏分组标题 + 卡片配色 + 小地图色块三处共用同一份表，
+  // 一处改值三处同步，不允许「侧栏里叫控制、卡片上是另一个色」。
+  var AL_NODE_CATS = { trigger: '触发器', env: '环境', chat: '会话', action: '动作', control: '控制', ext: '扩展' };
+  var AL_NODE_CAT = {
+    start: 'trigger', end: 'trigger',
+    tools: 'env', repl: 'env',
+    model: 'chat', summarize: 'chat', compress: 'chat', knowledge: 'chat',
+    e2e: 'action', validate: 'action',
+    judge: 'control', branch: 'control', intent: 'control',
+    plan: 'ext'
+  };
+  // 侧栏名单那一行的短说明（NODE_DESCRIPTIONS 是弹窗里的整段说明书，塞不进列表）。
+  var AL_NODE_BRIEF = {
+    start: '循环入口：建会话、落读数',
+    end: '循环出口：交最终答案并停止',
+    model: '调 LLM 生成回复',
+    tools: '执行模型请求的工具调用',
+    repl: '把模型写的代码投进常驻内核',
+    plan: '驱动步骤队列（规划与取步）',
+    summarize: '一次调用把长产出压短',
+    compress: '长产出切段蒸馏再归并',
+    knowledge: '向量召回资料块并注入',
+    judge: '评判上一步产出 pass/fail',
+    branch: '按规则选一条出边',
+    intent: '先分类再分流',
+    validate: '校验闸门：通过则继续',
+    e2e: '端到端测试评估产出'
+  };
+  function alNodeCat(t) { return AL_NODE_CAT[t] || 'ext'; }
+  function alNodeBrief(t) { return AL_NODE_BRIEF[t] || ''; }
 
   // E2E 测试节点默认启用的工具白名单（与后端 loop/dao/templates.go E2EDefaultToolNames 保持一致）。
   // 不在名单中的内置工具默认对 E2E 节点不可见；技能 / MCP 默认继承 worker 勾选，节点级可再调整。

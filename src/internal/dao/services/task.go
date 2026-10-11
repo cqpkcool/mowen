@@ -10,8 +10,6 @@ const (
 	TaskRunning   = "running"
 	TaskDone      = "done"
 	TaskCancelled = "cancelled"
-	// TaskStopped 用户主动「停止」中断（未完成、非异常结束）。
-	TaskStopped = "stopped"
 	// TaskFailed 异常结束（模型调用失败 / 节点错误等非用户停止、非正常完成）。
 	// 与 done 严格区分：失败任务不进评审流水线、不被 stopped 覆写。
 	TaskFailed = "failed"
@@ -118,14 +116,14 @@ type ITaskDao interface {
 	// TaskIDsWithOutput 返回某会话中「已产生实际产出」的任务 id 集合
 	// （有 assistant 回复消息，或有任意 chat_events 行）。
 	// 用途：发送前的清理只允许删「空壳任务」，避免把真实对话连同会话上下文一起删掉。
+	// 返回 nil 表示「这次读不出来」（区别于真·无产出的空 map）：调用方必须据此不下发判据，
+	// 不能把读失败读成「所有任务都没有产出」。
 	TaskIDsWithOutput(sessionID string) map[string]bool
 	// DeleteByID 物理删除单条任务及其关联数据（messages + chat_events）。
 	// 返回 (taskDeleted, messagesDeleted, chatLogDeleted)。
 	DeleteByID(id string) (int, int, int)
 	// PendingCount 该会话当前 pending 数（排队上限判断）。
 	PendingCount(workerID, sessionID string) int
-	// FindDuplicatePending 查找同会话下相同 userText 的 pending 任务 id（去重用）；无重复返回空串。
-	FindDuplicatePending(workerID, sessionID, userText string) string
 	// ListPending 该 worker 下所有 pending 任务（前端待处理队列展示），按序。
 	ListPending(workerID string) []*TaskRow
 	// ListRunning 该 worker 下所有正在运行（status='running'）的任务，按序。

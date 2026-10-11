@@ -54,8 +54,7 @@
       mtPickTarget = 'worker';
       closeTsMenu();
       mtEditingId = null;
-      $('#mtForm').hidden = true;
-      $('#mtSave').hidden = true;
+      mtFormOpen(false);
       $('#mtNew').style.display = 'none';
       $('#modalModelTable .modal-head span').textContent = '选择模型预设';
       $('#mtSearch').value = '';
@@ -68,8 +67,7 @@
       mtPickTarget = 'global';
       closeTsMenu();
       mtEditingId = null;
-      $('#mtForm').hidden = true;
-      $('#mtSave').hidden = true;
+      mtFormOpen(false);
       $('#mtNew').style.display = 'none';
       $('#modalModelTable .modal-head span').textContent = '选择模型预设';
       $('#mtSearch').value = '';
@@ -100,14 +98,15 @@
       p.style.bottom = 'auto';
       p.style.transform = 'none';
       p.style.display = 'block';
-      // 先显示再测量高度：按钮贴底时向上展开，避免弹出菜单溢出视口
+      // 从按钮下方展开（2026-10-10 用户裁定「下移」），但顶边要按整张菜单的高度往回夹，
+      // 保证下沿不越出视口。旧版那条「下方空间不够就抬到按钮头顶」会把菜单整个掀到
+      // 视口顶上（按钮贴底时和按钮空出一大截）；而只写 r.bottom+6 不加夹取的话，
+      // 按钮贴底的窗口里菜单会整张掉到视口外——「点了没反应」（同日现场复现）。
       var ph = p.offsetHeight;
-      var belowSpace = window.innerHeight - r.bottom;
-      if (ph + 8 <= belowSpace) {
-        p.style.top = (r.bottom + 6) + 'px';
-      } else {
-        p.style.top = Math.max(8, r.top - ph - 6) + 'px';
-      }
+      var top = r.bottom + 6;
+      var maxTop = window.innerHeight - ph - 8;
+      if (top > maxTop) top = Math.max(8, maxTop);
+      p.style.top = top + 'px';
       this.classList.add('active');
     });
     document.addEventListener('click', function (e) {
@@ -128,11 +127,23 @@
     document.querySelectorAll('#biSidebar .wm-cat-item').forEach(function (it) {
       it.addEventListener('click', function () { switchGlobalCat(it.getAttribute('data-cat')); });
     });
-    // 角色预设维护表单
+    // 角色预设维护（三步：#rpListView 列表 ↔ #rpCreateView AI 新建 ↔ #rpForm 编辑，同弹窗互斥显示）
     $('#rpSearch').addEventListener('input', function () { renderRolePresetsTable(this.value); });
-    $('#rpNew').addEventListener('click', newRolePreset);
+    $('#rpNew').addEventListener('click', openRolePresetCreate);
+    $('#rpCGo').addEventListener('click', rpAutoGenerate);
+    // 角色名录入完直接回车生成：这一步只有一个必填项，不该还逼用户去够按钮。
+    ['#rpCName', '#rpCHint'].forEach(function (sel) {
+      $(sel).addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); rpAutoGenerate(); }
+      });
+    });
     $('#rpSave').addEventListener('click', saveRolePreset);
+    $('#rpBack').addEventListener('click', showRolePresetList);
     $('#rpCancel').addEventListener('click', function () { $('#modalRolePresets').hidden = true; });
+    $('#rpFCapOn').addEventListener('change', function () { rpSetCapOn(this.checked); });
+    $('#rpFPrompt').addEventListener('input', rpSyncPrompt);
+    // 逐项勾选工具后刷新底部计数：change 会从 input 冒泡到容器，不必改 buildCapItem
+    $('#rpToolsList').addEventListener('change', rpUpdateFootHint);
     document.querySelectorAll('#rpFModeRow .mode-pick').forEach(function (btn) {
       btn.addEventListener('click', function () {
         $$('#rpFModeRow .mode-pick').forEach(function (b) { b.classList.remove('active'); });
@@ -143,9 +154,17 @@
     $('#mtSearch').addEventListener('input', function () { renderModelTable(this.value); });
     $('#mtNew').addEventListener('click', newModelRow);
     $('#mtSave').addEventListener('click', saveModelRow);
+    $('#mtBack').addEventListener('click', function () {
+      mtEditingId = null;
+      $('#mtFormErr').textContent = '';
+      mtFormOpen(false);
+    });
     $('#mtCancel').addEventListener('click', function () { $('#modalModelTable').hidden = true; });
     // 基础信息维护表单
     $('#biSave').addEventListener('click', saveGlobalConfig);
+    // 开发环境：一键探测本机工具链并填充（保存才落库）
+    var dd = $('#devEnvDetect');
+    if (dd) dd.addEventListener('click', detectDevEnv);
     $('#workerSearch').addEventListener('input', function () { filterWorkers(this.value); });
 
     // 压制 Chrome 自动补全下拉框：先设 readonly（Chrome 不对 readonly 弹历史列表），
@@ -161,9 +180,6 @@
     var ef = $('#workerForm');
     if (ef) ef.addEventListener('submit', function (e) { e.preventDefault(); saveWorker(); });
 
-    // 顶部「全局配置」按钮已移除（worker 模型配置改为独立副本，入口在 worker 弹窗 / 快捷模型）
-    var bm = $('#btnModel');
-    if (bm) bm.addEventListener('click', openGlobalConfigModal);
     $('#btnSaveModel').addEventListener('click', saveModel);
     $('#btnProbe').addEventListener('click', probeModel);
     var btnProbeGlobal = $('#btnProbeGlobal');
@@ -243,10 +259,9 @@
     //   读写端点：始终写入当前 worker 自身的 modelConfig（详见 persistQuickModel）。
     initQuickModelSettings();
     function initQuickModelSettings() {
-      var btn = $('#btnQuickModel');
       var pop = $('#quickModelPopover');
       var sub = $('#qmSubmenu');
-      if (!btn || !pop || !sub) return;
+      if (!pop || !sub) return;
       // 推理强度 enum（与全局默认配置 → 模型配置 → 推理强度下拉完全对齐：
       //   (不指定)/最小/低/中/高/最高；最高档 v='maximum' 在 DeepSeek 端归一化为 'max'）
       var QM_REASONING_OPTS = [
@@ -468,68 +483,95 @@
         }
         sub.innerHTML = html;
         sub.hidden = false;
-        // 「都向上弹」+ 子菜单 fixed 自适应：
-        //   left = popover.right + 4（超视口右则贴右；超左则贴左）
-        //   bottom = vh - row.top + 4 → sub 底边贴在 row 上方 4px（向上展开）
-        //   max-height = row 上方可用空间（避免越出视口顶）
-        //   必要时把 popover 下移（同步 rowR0）使 sub 完全在视口内
+        // 子菜单定位（2026-10-08 第二次修：**下移 + 贴边**，几何上取消「死缝」）
+        //   ① left = popover.right - 2 → **贴着** popover 右缘（重叠 2px 吃掉亚像素缝）：
+        //      指针从行里平着往右走，每一步都落在 popover ∪ 子菜单里，中间不留死像素。
+        //   ② bottom = vh - row.bottom → 子菜单**底边**与被点那一行的**底边**齐平（相对旧法
+        //      「底边浮在行上方 4px」整张往下挪了一行高）——于是子菜单的竖直区间盖住这一行，
+        //      指针在**同一高度**上直接横move 过去就落到子菜单里，不必再往右上找。
+        //   ③ max-height = 子菜单底边到视口顶的可用高（仍是向上展开，越顶才钳）。
+        //   旧法（left = popover.right + 4、bottom = row.top - 4）要求指针往**右上方**走，
+        //   必然穿过一段既不在 popover、也不在子菜单里的空隙；人还没碰到子菜单 :hover 先掉，
+        //   popover 一藏（子菜单是它的子节点）整张菜单连子菜单一起没 —— 用户两次报障的根因。
         var MENU_PAD = 6;
-        var ROW_GAP = 4;
         var vh = window.innerHeight || document.documentElement.clientHeight;
         var vw = window.innerWidth || document.documentElement.clientWidth;
         var popR = pop.getBoundingClientRect();
         var rowR0 = rowEl.getBoundingClientRect();
-        // 第一次布局：贴 rowEl 上方（向上弹）
-        sub.style.left = Math.min(popR.right + 4, Math.max(MENU_PAD, vw - 144 - MENU_PAD)) + 'px';
         sub.style.top = 'auto';
-        sub.style.bottom = (vh - rowR0.top + ROW_GAP) + 'px';
-        // 上方可用高度 = row.top - GAP - PAD（向下展开时 = vh - bottom）
-        var availH = Math.max(60, rowR0.top - ROW_GAP - MENU_PAD);
-        sub.style.maxHeight = availH + 'px';
+        sub.style.left = (popR.right - 2) + 'px';
+        sub.style.bottom = (vh - rowR0.bottom) + 'px';
+        sub.style.maxHeight = Math.max(60, rowR0.bottom - MENU_PAD) + 'px';
         var subR = sub.getBoundingClientRect();
-        // 顶部越界（row 接近视口顶）：把 popover 下移 → rowR0 下移 → 上方空间变大
-        if (subR.top < MENU_PAD) {
-          var diffTop = MENU_PAD - subR.top;
-          var curTop1 = parseFloat(pop.style.top) || popR.top;
-          pop.style.top = (curTop1 + diffTop) + 'px';
-          var newRowTop = rowR0.top + diffTop;
-          sub.style.bottom = (vh - newRowTop + ROW_GAP) + 'px';
-          sub.style.maxHeight = Math.max(60, newRowTop - ROW_GAP - MENU_PAD) + 'px';
-          subR = sub.getBoundingClientRect();
-        }
-        // 底部越界（向上弹理论上 subR.bottom ≤ row.top - 4，但 row 接近视口底要兜底）
-        if (subR.bottom > vh - MENU_PAD) {
-          var diffBot = subR.bottom - (vh - MENU_PAD) + MENU_PAD;
-          var curTop2 = parseFloat(pop.style.top) || popR.top;
-          pop.style.top = (curTop2 + diffBot) + 'px';
-          var newRowTop2 = rowR0.top + diffBot;
-          sub.style.bottom = (vh - newRowTop2 + ROW_GAP) + 'px';
-          sub.style.maxHeight = Math.max(60, newRowTop2 - ROW_GAP - MENU_PAD) + 'px';
-          subR = sub.getBoundingClientRect();
-        }
-        // 左/右越界
+        // 左/右越界（只钳子菜单自己，不碰 popover 的 CSS 锚定）
         if (subR.left < MENU_PAD) sub.style.left = MENU_PAD + 'px';
         if (subR.right > vw - MENU_PAD) sub.style.left = Math.max(MENU_PAD, vw - subR.width - MENU_PAD) + 'px';
       }
-      function closeSubmenu() { sub.hidden = true; }
-      function closePopover() { pop.hidden = true; closeSubmenu(); }
-      // 按钮 click：切换主 popover（向上弹：避免视口底部空间不足被裁）
-      btn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        if (pop.hidden) {
-          var rect = btn.getBoundingClientRect();
-          // 先临时显示以测量高度，再定位到按钮上方
-          pop.hidden = false;
-          pop.style.left = rect.left + 'px';
-          pop.style.visibility = 'hidden';
-          var h = pop.offsetHeight || 200;
-          pop.style.visibility = '';
-          pop.style.top = Math.max(6, rect.top - h - 6) + 'px';
-          loadCurrentModelConfig().then(renderRowTexts);
-        } else {
-          closePopover();
+      // closeSubmenu 要把「哪一行展开了子菜单」这个状态一起清掉 —— 只藏 sub 而留着 .qm-open，
+      // 那一行会顶着高亮 + 转了 90° 的箭头，可右边的列表已经没了（选完模型、或赶路时间到了
+      // 都会走这里）。.qm-open 的样式见 style.css/03-dock-files-lists.css。
+      function closeSubmenu() {
+        sub.hidden = true;
+        pop.querySelectorAll('.qm-row.qm-open').forEach(function (r) { r.classList.remove('qm-open'); });
+      }
+      // 悬停展开（2026-10-08 用户裁定，与 #ctxGaugeWrap 同一套机制）：显示与否归
+      // CSS :hover（.qm-wrap:hover .quick-popover），JS 只管内容与状态复位 ——
+      // 移入时拉一次当前生效配置（与原点击打开同一份动作），离开时把子菜单归零，
+      // 下一次进来回到主两行，不会残留上次展开的选项列表。
+      //
+      // 【几何已修 + 时间兜底】2026-10-08 用户两次报「鼠标还没移上去子菜单就消失了」。
+      // 根因是几何（子菜单浮在行**上方** 4px、右边又留 4px 缝，指针要往**右上方**走，必穿一段
+      // 死区，:hover 一掉整张菜单连子菜单一起没）→ 已按用户要求把子菜单**下移**并**贴住**
+      // popover 右缘（见 openSubmenu 里的定位注释① ②），从行到子菜单平着走一步就到，几何上
+      // 已无死缝。这里再留一段「赶路时间」兜住斜着甩出去 / 手抖走过头的那一下：
+      // 离开 wrap 不立刻收，挂 .qm-linger 留 QM_LINGER_MS；指针只要还在「popover ∪ 子菜单」
+      // 附近（外扩 QM_NEAR_PAD）动，就把收起重新起算；真的走远或停住才收、才把子菜单归零。
+      //
+      // 为什么不照页面另外两处（#ctxGaugePop / .run-pill-pop）的老办法「拿伪元素把缝隙铺掉」：
+      // 那两处的弹层与触发器同宽同向、缝只有十几像素高；这里子菜单能高到半屏、还整张偏出
+      // popover 右缘，铺出来的命中区是一块看不见的墙 —— 鼠标从输入框上方路过也要被它留着菜单。
+      // 按时间留、按「指针还在不在附近」续，才是这一格的正确形状。
+      var QM_LINGER_MS = 500;
+      var QM_NEAR_PAD = 24;
+      var qmLinger = 0; // setTimeout 的号；0 = 没有待收的延时
+      // 指针此刻还在不在菜单附近（弹层本身 + 已展开的子菜单，各外扩 QM_NEAR_PAD）。
+      function nearMenu(x, y) {
+        var boxes = [pop.getBoundingClientRect()];
+        if (!sub.hidden) boxes.push(sub.getBoundingClientRect());
+        for (var i = 0; i < boxes.length; i++) {
+          var b = boxes[i];
+          if (x >= b.left - QM_NEAR_PAD && x <= b.right + QM_NEAR_PAD &&
+              y >= b.top - QM_NEAR_PAD && y <= b.bottom + QM_NEAR_PAD) return true;
         }
+        return false;
+      }
+      // holdPopover 撤回待收的延时（指针又回到菜单上/还在附近）。
+      function holdPopover() {
+        if (qmLinger) { clearTimeout(qmLinger); qmLinger = 0; }
+        pop.classList.add('qm-linger');
+      }
+      // releasePopoverAfterLinger 起一格新的收起延时；已在计时里就重新起算（这就是「续上」）。
+      function releasePopoverAfterLinger() {
+        if (qmLinger) clearTimeout(qmLinger);
+        qmLinger = setTimeout(function () {
+          qmLinger = 0;
+          pop.classList.remove('qm-linger');
+          closeSubmenu();
+        }, QM_LINGER_MS);
+      }
+      // 赶路途中指针一直在动：只在「待收且还在菜单附近」时把收起再推后一格。
+      // 不判 nearMenu 的话，鼠标往聊天区一挪菜单就永远不收了。
+      document.addEventListener('mousemove', function (e) {
+        if (qmLinger && nearMenu(e.clientX, e.clientY)) releasePopoverAfterLinger();
       });
+      var wrap = $('#qmWrap');
+      if (wrap) {
+        wrap.addEventListener('mouseenter', function () {
+          holdPopover();
+          loadCurrentModelConfig().then(renderRowTexts);
+        });
+        wrap.addEventListener('mouseleave', releasePopoverAfterLinger);
+      }
       // 行 click：打开子菜单
       pop.querySelectorAll('.qm-row[data-qm-row]').forEach(function (row) {
         row.addEventListener('click', function (e) {
@@ -677,15 +719,8 @@
           });
         });
       }
-      // 全局点击 / ESC：关闭主 popover + 子菜单
-      document.addEventListener('click', function (e) {
-        if (pop.hidden && sub.hidden) return;
-        if (e.target.closest('#quickModelPopover') || e.target.closest('#btnQuickModel')) return;
-        closePopover();
-      });
-      document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape') closePopover();
-      });
+      // 收尾：显示归 :hover 之后，原来的「全局点击 / ESC 关闭」不再需要 ——
+      // 指针离开 wrap 就是关闭，子菜单由 mouseleave 统一归零。
     }
     $('#btnToggleDock').addEventListener('click', function () {
       var right = $('#colRight');
@@ -696,18 +731,21 @@
       this.title = hidden ? '显示右侧面板' : '隐藏右侧面板';
     });
     $('#btnCloseChat').addEventListener('click', closeCurrentChat);
-    // 上下文用量：dock 面板刷新按钮 + 展开时自动加载
-    var reloadCtxBtn = $('#btnReloadCtxUsage');
-    if (reloadCtxBtn) reloadCtxBtn.addEventListener('click', function () { if (S.worker) loadCtxUsage(); });
-    // 监听 context 面板展开 → 首次展开时自动加载
-    document.querySelectorAll('.dock-acc-header[data-toggle="context"]').forEach(function (h) {
-      h.addEventListener('click', function () {
-        var sec = this.closest('.dock-acc-section');
-        if (sec && !sec.classList.contains('collapsed') && S.worker && !ctxLoaded) {
-          loadCtxUsage();
-        }
-      });
-    });
+    // 上下文用量：进度条这一格是唯一的读面（dock 那份面板已删，「刷新」按钮随之消失）。
+    // · 悬停第一次进来才拉数据 —— 常驻在输入框上方的东西不该在每次进会话时就先发一次请求；
+    //   此后每轮收尾与流式期 1.5s 节流照旧推给它（见 07/06 那两个触发点，面板早就有）。
+    // · 点击进度条本体 = 立刻重拉一次，原 dock 面板上那枚「刷新」的语义搬到这里。
+    //   绑在 #ctxGauge 而不是外层 wrap：窗体里那一格分类详情的点击也在 wrap 内冒泡，
+    //   挂外层会变成「点一下分类详情，顺带把整份读数重画一遍」。
+    //   监听只绑一次就够：paintCtxGauge 每次重建的是它里面的内容，本体元素从头到尾是那一个。
+    var ctxGaugeWrap = $('#ctxGaugeWrap');
+    var ctxGauge = $('#ctxGauge');
+    if (ctxGaugeWrap) {
+      ctxGaugeWrap.addEventListener('mouseenter', function () { if (S.worker && !ctxLoaded) loadCtxUsage(); });
+    }
+    if (ctxGauge) {
+      ctxGauge.addEventListener('click', function () { if (S.worker) loadCtxUsage(); });
+    }
     $('#chatInput').addEventListener('keydown', function (e) {
       if (S_slash.open) {
         if (e.key === 'ArrowDown') { e.preventDefault(); slashMove(1); return; }
@@ -836,7 +874,6 @@
         api('PUT', API + '/' + S.worker.id, { workingDir: wd }).then(function (w) {
           S.worker = w;
           S.fileDir = '.';
-          $('#filePath').textContent = (w.workingDir || wd);
           toast('已切换工作目录', 'ok');
           return loadFiles('.');
         }).catch(function (e) { fail(e); loadFiles('.').catch(function(){}); });
@@ -859,7 +896,6 @@
 
     bindModals();
     bindDock();
-    $('#btnReloadTodos').addEventListener('click', function () { loadTodos().catch(fail); });
     // 刷新按钮：排队消息已并入 sessionTaskList，统一刷新该列表
     $('#btnReloadPending').addEventListener('click', function () { loadSessionTasks().catch(fail); });
     // 后台任务面板：刷新按钮 + 列表事件委托（输出 / 停止）

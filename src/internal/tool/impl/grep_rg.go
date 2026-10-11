@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mowen/mowen-go/src/internal/subproc"
 	"github.com/mowen/mowen-go/src/internal/tool/services"
 )
 
@@ -341,6 +342,7 @@ func (t *grepTool) runRG(rg string, o rgOptions, ctx *services.ToolContext) (str
 	defer func() { close(done); <-pollStopped }()
 
 	cmd := exec.CommandContext(cctx, rg, args...)
+	subproc.NoConsole(cmd)
 	cmd.WaitDelay = subprocDrainWait
 	cmd.Dir = o.root
 	stdout, err := cmd.StdoutPipe()
@@ -520,6 +522,7 @@ func countRGMatches(rg string, o rgOptions, extraFlags []string, ctx *services.T
 	cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, rg, args...)
+	subproc.NoConsole(cmd)
 	cmd.WaitDelay = subprocDrainWait
 	cmd.Dir = o.root
 	out, err := cmd.Output()

@@ -320,10 +320,12 @@ func TestAllowForegroundActuallyHandsOverThePrivilege(t *testing.T) {
 // 而它本来只该写日志。
 //
 // 判据的形状跟着 #82 改了一次：那个合取式（`windowOn || (trayOn && bare)`）不再写在调用点上，
-// 而是收成 desktop_flags.go 里的 faceWanted 一处，两条下游（这一支与启动失败留黑窗那一支）都读
-// 它的结果。收成一处的理由不是整齐，是 #68 那次改判只搬动了这两条里的**一条** —— 另一条（黑窗
-// 保险）从此在出厂默认形状下一次都没触发过，而全仓没有一格变红（真机读数见 drive82.py 的 A 格）。
-// 所以这里钉三件：闸门读的是那份现值、现值在分支之前算好、现值来自 faceWanted 那一个出处。
+// 而是收成 desktop_flags.go 里的 faceWanted 一处。当年它有两条下游（这一支与「启动失败时把黑窗
+// 留住」那一支），#68 那次改判只搬动了其中**一条** —— 另一条（黑窗保险）从此在出厂默认形状下
+// 一次都没触发过，而全仓没有一格变红（真机读数见 drive82.py 的 A 格）。第二条下游已在
+// 2026-10-07 随「藏控制台」整族退场（GUI 子系统下名下没有黑窗可留），而「判据只许有一份写法」
+// 这条规矩留着。所以这里钉三件：闸门读的是那份现值、现值在分支之前算好、现值来自 faceWanted
+// 那一个出处。
 func TestWakeIsWiredOnlyBehindTheWindowFlag(t *testing.T) {
 	src := readImplGo(t)
 	i := strings.Index(src, "instancelock.IsBusy(err)")
@@ -341,7 +343,7 @@ func TestWakeIsWiredOnlyBehindTheWindowFlag(t *testing.T) {
 	if !strings.Contains(collapseWS(seg), gate) {
 		t.Fatalf("被拒分支的唤醒闸门不再读那份合起来的现值（wantsFace）：\n%s", seg)
 	}
-	// 现值必须在**这条分支之前**算出来，而且只有一个出处。写在分支里面就是两条下游各算一遍，
+	// 现值必须在**这条分支之前**算出来，而且只有一个出处。写在分支里面就是下游各算一遍，
 	// 也就是本轮那个缺陷的原样形状。
 	head := collapseWS(src[:i])
 	if !strings.Contains(head, collapseWS("wantsFace := faceWanted(windowOn, trayOn, bare)")) {

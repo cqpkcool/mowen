@@ -88,10 +88,14 @@ func snapshotDB(t *testing.T, db *sql.DB) schemaSnap {
 }
 
 // declaredNames 从 .sql 声明里抽出表名与索引名（与 ensureSchema 走同一个 splitStatements，口径一致）。
+//
+// 索引那条正则必须同时吃 CREATE INDEX 和 CREATE UNIQUE INDEX：漏掉 UNIQUE 会让镜像核对
+// 以为「.sql 没声明这个索引」，而 migrateV5 是按 v5IndexSet 白名单外即删的——
+// 那个唯一索引会在每次启动时被自己人删掉，永不生效。
 func declaredNames(t *testing.T) (tables, indexes []string) {
 	t.Helper()
 	reTable := regexp.MustCompile(`^CREATE TABLE IF NOT EXISTS (\w+)`)
-	reIndex := regexp.MustCompile(`^CREATE INDEX IF NOT EXISTS (\w+)`)
+	reIndex := regexp.MustCompile(`^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)`)
 	for _, stmt := range splitStatements(embed.SchemaSQL) {
 		if m := reTable.FindStringSubmatch(stmt); m != nil {
 			tables = append(tables, m[1])
@@ -166,6 +170,12 @@ func TestSchemaV5_DeclarationMatchesFreshDB(t *testing.T) {
 		{"chat_events", "round"}, {"tasks", "root_task_id"}, {"tasks", "source_name"},
 		{"reviewers", "max_revisions"}, {"agentloop_node_runs", "response_json"},
 		{"agentloop_runs", "task_id"}, {"round_traces", "submitted_tools"},
+		// v11：逐轮的压缩读数。它同时靠 migrate 补列（老库升级），所以「声明能建出来」这一条
+		// 必须钉住——否则老库有新列而新库没有，逐轮追踪会在两种库上给出两种形状。
+		{"round_traces", "compaction_json"},
+		// v13 同理：角色预设的默认工具白名单。声明漏了就只会靠补列迁移拿到，
+		// 新库里那一列不存在，Create 的 9 个占位符直接报「no such column」。
+		{"role_presets", "default_tools"},
 	} {
 		if !ds.hasColumn(tc.table, tc.col) {
 			t.Errorf("声明缺列 %s.%s（新库建不出来，只能靠迁移补 = 声明与实态不一致）", tc.table, tc.col)
@@ -175,6 +185,8 @@ func TestSchemaV5_DeclarationMatchesFreshDB(t *testing.T) {
 	// 冗余表必须彻底不存在（零消费方，见 DB 规范 v5 / 团队模块 v6 删除）。
 	for _, gone := range []string{"sampling", "team_runs", "team_run_items", "studio_review_artifacts",
 		"teams", "team_members",
+		// v12 删的两张无人读写表：todos 从来没有读者，compression_snapshots 在 v9 接管后退役。
+		"todos", "compression_snapshots",
 		"chat_log", "round_trace", "context_compression", "global_default_model",
 		"studio_review_cycles", "studio_review_verdicts", "worker_agentloop"} {
 		if ds.hasTable(gone) {
@@ -228,9 +240,11 @@ var preV5Seed = []string{
 // preV5Renamed 旧表 → 新表：迁移后每张留存表必须仍有 1 行。
 var preV5Renamed = map[string]string{
 	"chat_log": "chat_events", "round_trace": "round_traces",
-	"context_archive": "context_archives", "context_compression": "compression_snapshots",
-	"global_default_model": "model_defaults", "studio_review_cycles": "task_review_cycles",
-	"studio_review_verdicts": "task_review_verdicts", "worker_agentloop": "agentloop_graphs",
+	"context_archive":        "context_archives",
+	"global_default_model":   "model_defaults",
+	"studio_review_cycles":   "task_review_cycles",
+	"studio_review_verdicts": "task_review_verdicts",
+	"worker_agentloop":       "agentloop_graphs",
 }
 
 // buildPreV5DB 造出一个「v5 之前的真实库」：先按线上导出的 DDL 建表建索引，再播种数据。
@@ -301,7 +315,7 @@ func TestSchemaV5_MigratedDBMatchesFreshDB(t *testing.T) {
 			t.Errorf("迁移 %s→%s 后行数 = %d，期望 1（数据丢失或表未改名）", old, newT, n)
 		}
 	}
-	for _, kept := range []string{"workers", "worker_sessions", "messages", "todos", "tasks",
+	for _, kept := range []string{"workers", "worker_sessions", "messages", "tasks",
 		"reviewers", "reviewer_runs", "reviewer_messages", "reviewer_decisions", "role_presets",
 		"model_configs", "agentloop_nodes", "agentloop_edges", "agentloop_runs", "agentloop_node_runs"} {
 		if n := ds.countRows("SELECT COUNT(*) FROM " + kept); n != 1 {
@@ -310,6 +324,8 @@ func TestSchemaV5_MigratedDBMatchesFreshDB(t *testing.T) {
 	}
 	for _, gone := range []string{"sampling", "team_runs", "team_run_items", "studio_review_artifacts",
 		"teams", "team_members",
+		// v12 删的两张无人读写表：todos 从来没有读者，compression_snapshots 在 v9 接管后退役。
+		"todos", "compression_snapshots",
 		"chat_log", "round_trace", "context_compression", "global_default_model",
 		"studio_review_cycles", "studio_review_verdicts", "worker_agentloop"} {
 		if ds.hasTable(gone) {

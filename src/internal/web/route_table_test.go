@@ -28,7 +28,7 @@ func TestRouteTableSync(t *testing.T) {
 	handler.NewDesktopAutostartHandler(nil, 0).Register(router)
 	handler.NewDesktopOpenHandler("", false).Register(router)
 	handler.NewUploadHandler(nil).Register(router)
-	handler.NewRolePresetHandler(nil, wh).Register(router)
+	handler.NewRolePresetHandler(nil, wh, nil).Register(router)
 	handler.NewReviewHandler(nil, wh, nil, nil, nil, nil).Register(router)
 	handler.NewMcpHandler(nil, nil, nil).Register(router)
 	handler.NewSkillHandler(nil, nil, nil).Register(router)
@@ -37,8 +37,13 @@ func TestRouteTableSync(t *testing.T) {
 	handler.NewTestRequestHandler().Register(router)
 	// loop handler 在生产里条件注册；这里全 nil 装配纳入审计。
 	handler.NewAgentLoopHandler(nil, wh, nil, nil, nil, nil, nil, nil).Register(router)
+	// knowledge handler 在生产里无条件注册（服务延迟取用），这里同样只传 nil 依赖纳入审计。
+	handler.NewKnowledgeHandler(wh).Register(router)
+	// qdrant handler 与 knowledge 同一条理由：进程级单例延迟取用，nil 依赖同样要纳入这条审计。
+	handler.NewQdrantHandler().Register(router)
 	// factory 内联注册的两个系统路由。
 	router.Get("/api/tools", func(c *services.Ctx) error { return nil })
+	router.Post("/api/tools/execute", func(c *services.Ctx) error { return nil })
 	router.Get("/api/health", func(c *services.Ctx) error { return nil })
 
 	real := router.Routes()

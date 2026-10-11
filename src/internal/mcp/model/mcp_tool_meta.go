@@ -68,21 +68,7 @@ func ToolMetaFromJson(serverID string, o jsonx.Object) (*McpToolMeta, error) {
 	return NewMcpToolMeta(serverID, n, o.Str("title"), o.Str("description"), schema), nil
 }
 
-// ToFunction 转 OpenAI tools[].function 描述。
-func (m *McpToolMeta) ToFunction() jsonx.Object {
-	fn := jsonx.NewObject().Put("name", m.name)
-	if strings.TrimSpace(m.title) != "" {
-		fn.Put("title", m.title)
-	}
-	fn.Put("description", m.description)
-	fn.Put("parameters", m.inputSchema)
-	return fn
-}
 
-// ToSpec 转 OpenAI tools 数组中的一项（type=function）。
-func (m *McpToolMeta) ToSpec() jsonx.Object {
-	return jsonx.NewObject().Put("type", "function").Put("function", m.ToFunction())
-}
 
 // ToJson 序列化。
 func (m *McpToolMeta) ToJson() jsonx.Object {

@@ -8,6 +8,7 @@ import (
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	impldao "github.com/mowen/mowen-go/src/internal/dao/impl"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
 )
 
 // newRecorderTestConv 建一个带 schema 的临时库并播种 worker + 会话父行，返回会话 DAO 与会话 id。
@@ -52,6 +53,7 @@ func TestTraceRecorder_NodeRowsAndOutputs(t *testing.T) {
 	rec.OnEvent(agentsvc.Of(agentsvc.NODE_RUN,
 		"runId", "run-1", "nodeId", "n-model", "nodeType", "model", "taskDesc", "模型思考",
 		"status", "running", "step", 1))
+	rec.awaitWrites() // 写库是异步的：读之前先过一道屏障
 	rows, err := conv.ListTraceRows(sid)
 	if err != nil {
 		t.Fatalf("ListTraceRows 失败: %v", err)
@@ -67,6 +69,7 @@ func TestTraceRecorder_NodeRowsAndOutputs(t *testing.T) {
 	// 2) 模型流式产出两帧
 	rec.OnEvent(agentsvc.Of(agentsvc.DELTA, "text", "我先创建", "nodeType", "model", "nodeId", "n-model", "step", 1))
 	rec.OnEvent(agentsvc.Of(agentsvc.DELTA, "text", "文件。", "nodeType", "model", "nodeId", "n-model", "step", 1))
+	rec.awaitWrites()
 	rows, _ = conv.ListTraceRows(sid)
 	if len(rows) != 2 {
 		t.Fatalf("流式产出应生成输出子行，实际轨迹行数 %d", len(rows))
@@ -82,6 +85,7 @@ func TestTraceRecorder_NodeRowsAndOutputs(t *testing.T) {
 	rec.OnEvent(agentsvc.Of(agentsvc.NODE_RUN,
 		"runId", "run-1", "nodeId", "n-model", "nodeType", "model", "taskDesc", "模型思考",
 		"status", "done", "step", 1, "hasToolCalls", true, "output", ""))
+	rec.awaitWrites()
 	rows, _ = conv.ListTraceRows(sid)
 	if len(rows) != 2 {
 		t.Fatalf("完成事件不应新增行（输出子行复用），实际 %d", len(rows))
@@ -103,6 +107,7 @@ func TestTraceRecorder_NodeRowsAndOutputs(t *testing.T) {
 	rec.OnEvent(agentsvc.Of(agentsvc.EDGE_TAKEN,
 		"runId", "run-1", "fromNodeId", "n-branch", "fromNodeType", "branch", "fromDesc", "是否调用工具",
 		"toNodeId", "n-e2e", "label", "无工具", "reason", "tool_calls===0"))
+	rec.awaitWrites()
 	rows, _ = conv.ListTraceRows(sid)
 	var edge *daosvc.MessageRow
 	for _, r := range rows {
@@ -144,6 +149,7 @@ func TestTraceRecorder_FinishMarksRunning(t *testing.T) {
 
 	rec.Finish()
 
+	rec.awaitWrites()
 	rows, err := conv.ListTraceRows(sid)
 	if err != nil {
 		t.Fatalf("ListTraceRows 失败: %v", err)
@@ -181,6 +187,7 @@ func TestTraceRecorder_ReasoningPersisted(t *testing.T) {
 	rec.OnEvent(agentsvc.Of(agentsvc.DELTA, "text", "已创建。", "nodeType", "model", "nodeId", "n-model", "step", 1))
 
 	// 推理应在节点完成时才回写节点行 reasoning 列（done / Finish 兜底）
+	rec.awaitWrites()
 	rows, _ := conv.ListTraceRows(sid)
 	if rows[0].Reasoning != "" {
 		t.Fatalf("节点完成前 reasoning 不应提前落库，实际 %q", rows[0].Reasoning)
@@ -189,6 +196,7 @@ func TestTraceRecorder_ReasoningPersisted(t *testing.T) {
 	rec.OnEvent(agentsvc.Of(agentsvc.NODE_RUN,
 		"runId", "run-3", "nodeId", "n-model", "nodeType", "model", "taskDesc", "模型思考",
 		"status", "done", "step", 1, "hasToolCalls", true, "output", ""))
+	rec.awaitWrites()
 	rows, _ = conv.ListTraceRows(sid)
 	var nodeRow *daosvc.MessageRow
 	for _, r := range rows {
@@ -219,9 +227,10 @@ func TestTraceRecorder_ReasoningPersisted(t *testing.T) {
 	}
 }
 
-// TestTraceRecorder_ToolEndOutput 覆盖工具节点产出的持久化：TOOL_END 事件到达时，
-// 工具结果应作为 trace_output 挂到当前 tools 节点下；tools 节点 done 时追加的节点产出
-// 不应覆盖已累积的工具结果。刷新/切会话后前端据此重建与实时渲染一致的工具节点内容。
+// TestTraceRecorder_ToolEndOutput 覆盖工具节点产出的持久化形态（_tv 信封，渲染一致性 P0）：
+// TOOL_START 的参数原文与 TOOL_END 的成败/耗时/结果必须一起落到当前 tools 节点的
+// trace_output 行，刷新侧据此用与实时同一个构建函数重建折叠卡；tools 节点 done 时
+// 追加的节点产出作为 text 段排在工具段之后，不覆盖已累积内容。
 func TestTraceRecorder_ToolEndOutput(t *testing.T) {
 	conv, sid := newRecorderTestConv(t)
 	rec := newTraceRecorder(conv, sid, "t1")
@@ -233,9 +242,13 @@ func TestTraceRecorder_ToolEndOutput(t *testing.T) {
 		"runId", "run-1", "nodeId", "n-tool", "nodeType", "tools", "taskDesc", "执行工具",
 		"status", "running", "step", 1))
 
+	// 工具调用开始：参数原文只有这一帧携带（TOOL_END 不带 args）
+	rec.OnEvent(agentsvc.Of(agentsvc.TOOL_START,
+		"id", "call-1", "name", "create_files", "args", `{"files":[{"path":"a.txt"}]}`))
+
 	// 单个工具调用结束：结果应挂到 tools 节点名下
 	rec.OnEvent(agentsvc.Of(agentsvc.TOOL_END,
-		"id", "call-1", "name", "create_files",
+		"id", "call-1", "name", "create_files", "ok", true, "durationMs", 42,
 		"output", "create_files 批量创建完成：新建 1"))
 
 	// tools 节点完成：节点自身产出追加到工具结果之后，不被覆盖
@@ -243,6 +256,7 @@ func TestTraceRecorder_ToolEndOutput(t *testing.T) {
 		"runId", "run-1", "nodeId", "n-tool", "nodeType", "tools", "taskDesc", "执行工具",
 		"status", "done", "step", 1, "output", "节点兜底说明"))
 
+	rec.awaitWrites()
 	rows, err := conv.ListTraceRows(sid)
 	if err != nil {
 		t.Fatalf("ListTraceRows 失败: %v", err)
@@ -256,9 +270,61 @@ func TestTraceRecorder_ToolEndOutput(t *testing.T) {
 	if rows[1].Role != daosvc.RoleTraceOutput || rows[1].ParentID != toolGuid {
 		t.Fatalf("工具输出行未挂到 tools 节点下: %+v", rows[1])
 	}
-	want := "create_files 批量创建完成：新建 1\n\n节点兜底说明"
-	if rows[1].Content != want {
-		t.Fatalf("工具输出行内容不正确:\n期望 %q\n实际 %q", want, rows[1].Content)
+	env := jsonx.ParseObject(rows[1].Content)
+	if env == nil || env.Int("_tv") != 1 {
+		t.Fatalf("工具输出行应为 _tv 信封，实际 %q", rows[1].Content)
+	}
+	items := env.Arr("items")
+	if items.Size() != 2 {
+		t.Fatalf("信封应含 2 段（tool+text），实际 %d", items.Size())
+	}
+	tool := items.Obj(0)
+	if tool.Str("kind") != "tool" || tool.Str("name") != "create_files" ||
+		tool.Str("args") != `{"files":[{"path":"a.txt"}]}` ||
+		!tool.Bool("ok") || tool.Long("ms") != 42 ||
+		tool.Str("output") != "create_files 批量创建完成：新建 1" {
+		t.Fatalf("tool 段字段不完整/不正确: %s", tool.JSON())
+	}
+	txt := items.Obj(1)
+	if txt.Str("kind") != "text" || txt.Str("text") != "节点兜底说明" {
+		t.Fatalf("done 追加的节点产出应为 text 段，实际 %s", txt.JSON())
+	}
+}
+
+// TestTraceRecorder_ToolEndTriState 钉 ok 三态：帧缺 ok 字段 ⇒ 段里不写 ok（缺=成功口径，
+// 与实时 toolEnd 的 `d.ok === false` 判据一致）；帧显式 ok=false ⇒ 段写 false（刷新后仍是红卡）。
+func TestTraceRecorder_ToolEndTriState(t *testing.T) {
+	conv, sid := newRecorderTestConv(t)
+	rec := newTraceRecorder(conv, sid, "t1")
+
+	rec.OnEvent(agentsvc.Of(agentsvc.NODE_RUN,
+		"runId", "run-1", "nodeId", "n-tool", "nodeType", "tools", "taskDesc", "执行工具",
+		"status", "running", "step", 1))
+	rec.OnEvent(agentsvc.Of(agentsvc.TOOL_END, "id", "c-a", "name", "t", "output", "无 ok 帧"))
+	rec.OnEvent(agentsvc.Of(agentsvc.TOOL_END, "id", "c-b", "name", "t", "ok", false, "output", "失败帧"))
+	rec.awaitWrites()
+	rows, err := conv.ListTraceRows(sid)
+	if err != nil {
+		t.Fatalf("ListTraceRows 失败: %v", err)
+	}
+	var out *daosvc.MessageRow
+	for _, r := range rows {
+		if r.Role == daosvc.RoleTraceOutput {
+			out = r
+		}
+	}
+	if out == nil {
+		t.Fatal("缺 trace_output 行")
+	}
+	items := jsonx.ParseObject(out.Content).Arr("items")
+	if items.Size() != 2 {
+		t.Fatalf("应落 2 个 tool 段，实际 %d", items.Size())
+	}
+	if items.Obj(0).Has("ok") {
+		t.Fatalf("帧缺 ok ⇒ 段不得伪造 false: %s", items.Obj(0).JSON())
+	}
+	if items.Obj(1).Has("ok") != true || items.Obj(1).Bool("ok") != false {
+		t.Fatalf("帧显式 ok=false ⇒ 段必须带 false: %s", items.Obj(1).JSON())
 	}
 }
 
@@ -284,6 +350,7 @@ func TestTraceRecorder_PreviousRoundModelDone(t *testing.T) {
 		"runId", "run-1", "nodeId", "n-model", "nodeType", "model", "taskDesc", "模型思考",
 		"status", "running", "step", 2))
 
+	rec.awaitWrites()
 	rows, err := conv.ListTraceRows(sid)
 	if err != nil {
 		t.Fatalf("ListTraceRows 失败: %v", err)
@@ -337,6 +404,7 @@ func TestTraceRecorder_OnlyLatestToolsNodeRunning(t *testing.T) {
 		"runId", "run-1", "nodeId", "n-tool", "nodeType", "tools", "taskDesc", "执行工具",
 		"status", "running", "step", 3))
 
+	rec.awaitWrites()
 	rows, err := conv.ListTraceRows(sid)
 	if err != nil {
 		t.Fatalf("ListTraceRows 失败: %v", err)
@@ -401,6 +469,7 @@ func TestTraceRecorder_RoundStamping(t *testing.T) {
 		"runId", "run-1", "nodeId", "n-model", "nodeType", "model", "taskDesc", "模型思考",
 		"status", "done", "step", 2, "hasToolCalls", false, "output", "最终答复"))
 
+	rec.awaitWrites()
 	rows, err := conv.ListTraceRows(sid)
 	if err != nil {
 		t.Fatalf("ListTraceRows 失败: %v", err)
@@ -449,6 +518,7 @@ func TestTraceRecorder_RoundFromNodeRunFrame(t *testing.T) {
 	node("n-model", "model", "任务处理", "running", 3, 2)
 	node("n-model", "model", "任务处理", "done", 3, 2)
 
+	rec.awaitWrites()
 	rows, err := conv.ListTraceRows(sid)
 	if err != nil {
 		t.Fatalf("ListTraceRows 失败: %v", err)

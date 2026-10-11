@@ -7,6 +7,7 @@ import (
 
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopnodes "github.com/mowen/mowen-go/src/internal/loop/nodes"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
 )
 
 // branchRule 单条分支路由规则（解析自 node.BranchCondJSON.rules）。
@@ -276,12 +277,126 @@ func loopNodeTypeLabel(t string) string {
 		return "规划"
 	case loopdao.LoopNodeSummarize:
 		return "观察摘要"
-	case loopdao.LoopNodeCompact:
-		return "上下文压缩"
+	case loopdao.LoopNodeCompress:
+		return "分层压缩"
 	case loopdao.LoopNodeRepl:
 		return "代码执行"
+	case loopdao.LoopNodeKnowledge:
+		return "知识库检索"
 	}
 	return t
+}
+
+// verdictLabel 判定三态的中文文案（与前端节点执行明细的徽章口径一致：通过 / 不通过 / 不适用）。
+//
+// 注意 skipped 必须排在 Pass 之前判：normalizeJudgment 会把 skipped 归一成 Pass=true。
+func verdictLabel(j *loopnodes.Judgment) string {
+	switch {
+	case j == nil:
+		return "无判定"
+	case j.Skipped:
+		return "不适用"
+	case j.Pass:
+		return "通过"
+	default:
+		return "不通过"
+	}
+}
+
+// branchDecisionTrace 把一次选边的**全部**依据整理成可展示 JSON，写进分支节点的 responseJson。
+//
+// 为什么需要它（2026-09-23）：分支节点自身不调用模型，面板此前只透出「命中那一条」的标签与理由，
+// 于是两件事在 UI 上回答不了——① 「分支是不是也偷偷调了模型，怎么没有提交信息与模型参数」；
+// ② 排在命中项之后的规则（例如零产物轮次的 e2e:skip）到底有没有被求值过。
+// 这里按**真实求值顺序**逐条记录：出边 seq 升序 → 该出边在规则数组里的顺序，首条命中即停
+// （与 filterBranchEdges 一字不差）。state 取 hit / miss / unreached（同目标已被前面的规则命中，本条没轮到）。
+func branchDecisionTrace(node *loopdao.LoopNode, outs []*loopdao.LoopEdge,
+	nodeByID map[string]*loopdao.LoopNode, env *ruleEnv, next string) jsonx.Object {
+	rules := parseBranchCond(node.BranchCondJSON).Rules
+	list := jsonx.NewArray()
+	anyHit := false
+	for _, ed := range outs {
+		hitIdx := -1
+		for i := range rules {
+			if rules[i].To != ed.ToNode {
+				continue
+			}
+			if matchRule(&rules[i], env) {
+				hitIdx = i
+				break
+			}
+		}
+		if hitIdx >= 0 {
+			anyHit = true
+		}
+		for i := range rules {
+			if rules[i].To != ed.ToNode {
+				continue
+			}
+			state := "miss"
+			switch {
+			case hitIdx == i:
+				state = "hit"
+			case hitIdx >= 0:
+				state = "unreached"
+			}
+			list.Add(branchRuleTraceRow(&rules[i], ed.ToNode, nodeByID, state))
+		}
+	}
+	// default 兜底：routeNextNode 只有在**没有任何规则命中**时才会走它，所以有规则命中时它标未命中
+	// （哪怕 default 恰好指向同一个目标，也不该被读成「走了兜底」——那是另一套因果）。
+	if def := parseBranchCond(node.BranchCondJSON).Default; def != "" {
+		state := "miss"
+		if !anyHit && next == def {
+			state = "hit"
+		}
+		row := branchRuleTraceRow(&branchRule{Type: "always"}, def, nodeByID, state)
+		row.Put("label", "默认")
+		list.Add(row)
+	}
+	o := jsonx.NewObject()
+	o.Put("rules", list)
+	o.Put("signals", ruleEnvSignals(env))
+	return o
+}
+
+// branchRuleTraceRow 单条规则的展示行：标签 + 目标（名字与类型，供前端不再显示裸节点 ID）。
+func branchRuleTraceRow(r *branchRule, to string, nodeByID map[string]*loopdao.LoopNode, state string) jsonx.Object {
+	row := jsonx.NewObject()
+	row.Put("label", branchRuleLabel(r))
+	row.Put("to", to)
+	tgt := nodeByID[to]
+	if tgt != nil {
+		row.Put("toName", nodeDisplayName(tgt))
+		row.Put("toType", tgt.Type)
+	}
+	row.Put("state", state)
+	return row
+}
+
+// ruleEnvSignals 规则求值时实际读到的输入快照（用户据此能自己复算一遍为什么命中这条）。
+func ruleEnvSignals(env *ruleEnv) jsonx.Object {
+	s := jsonx.NewObject()
+	if env == nil {
+		env = newRuleEnv(nil, "", 0)
+	}
+	s.Put("toolCalls", env.toolCalls)
+	s.Put("outputChars", len([]rune(env.output)))
+	s.Put("planRemaining", env.plan.Remaining())
+	j := jsonx.NewObject()
+	j.Put("verdict", verdictLabel(env.judge))
+	if q := env.judge; q != nil {
+		j.Put("score", q.Score)
+		j.Put("issues", len(q.Issues))
+		if q.SkipReason != "" {
+			j.Put("skipReason", q.SkipReason)
+		}
+		if q.Intent != "" {
+			j.Put("intent", q.Intent)
+		}
+	}
+	s.Put("judge", j)
+	return s
 }
 
 // branchDecisionInfo 计算分支命中边的展示标签与判定理由。
@@ -367,7 +482,7 @@ func branchRuleReason(r *branchRule, env *ruleEnv) string {
 		if j == nil {
 			return "judge 结果缺失"
 		}
-		return "judge.pass=" + strconv.FormatBool(j.Pass) + "（score=" + strconv.Itoa(j.Score) + "）"
+		return "判定：" + verdictLabel(j) + "（score=" + strconv.Itoa(j.Score) + "）"
 	case "score":
 		if j == nil {
 			return "judge 结果缺失"
@@ -379,7 +494,19 @@ func branchRuleReason(r *branchRule, env *ruleEnv) string {
 		if j == nil {
 			return "e2e 结果缺失"
 		}
-		return "e2e.pass=" + strconv.FormatBool(j.Pass)
+		// 三态必须原样透出：skipped 经 normalizeJudgment 后 Pass=true，只写 pass=<bool>
+		// 会把「不适用」渲染成「测试通过」（2026-09-23 用户看截图质疑路由依据时抓到）。
+		if j.Skipped {
+			if strings.TrimSpace(j.SkipReason) == "" {
+				return "E2E 判定：不适用（未给出原因）"
+			}
+			return "E2E 判定：不适用（" + j.SkipReason + "）"
+		}
+		if j.Pass {
+			return "E2E 判定：测试通过（score=" + strconv.Itoa(j.Score) + "）"
+		}
+		return "E2E 判定：测试不通过（score=" + strconv.Itoa(j.Score) +
+			"，问题 " + strconv.Itoa(len(j.Issues)) + " 条）"
 	case "intent":
 		if j == nil || j.Intent == "" {
 			return "意图未识别（分类结果为空，走 default 兜底）"

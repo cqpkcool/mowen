@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mowen/mowen-go/src/internal/jsonx"
+	"github.com/mowen/mowen-go/src/internal/subproc"
 	"github.com/mowen/mowen-go/src/internal/tool/services"
 )
 
@@ -68,6 +69,7 @@ func findFFmpeg() (ffmpeg, ffprobe string, err error) {
 // 仅在进程返回非 0 时才视为错误（stderr 尾部截取便于定位）。
 func runCmd(name string, args ...string) (stdout, stderr string, err error) {
 	cmd := exec.Command(name, args...)
+	subproc.NoConsole(cmd)
 	var so, se bytes.Buffer
 	cmd.Stdout = &so
 	cmd.Stderr = &se
@@ -103,6 +105,7 @@ func runCmdCtx(tc *services.ToolContext, name string, args ...string) (stdout, s
 		}()
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
+	subproc.NoConsole(cmd)
 	cmd.WaitDelay = subprocDrainWait
 	var so, se bytes.Buffer
 	cmd.Stdout = &so
@@ -246,13 +249,3 @@ func jsonResult(v any) string {
 	return string(b)
 }
 
-// mb 把字节数格式化为易读字符串（供文本说明，结果仍以字节返回 JSON）。
-func mb(n int64) string {
-	if n < 1024 {
-		return fmt.Sprintf("%d B", n)
-	}
-	if n < 1024*1024 {
-		return fmt.Sprintf("%.1f KB", float64(n)/1024)
-	}
-	return fmt.Sprintf("%.2f MB", float64(n)/(1024*1024))
-}

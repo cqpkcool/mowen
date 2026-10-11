@@ -96,8 +96,10 @@
     _renderedReviewerTasks = {};  // 历史重建：评审反馈去重状态一并重置（历史里已含这些消息）
     _renderedReviewerContent = {}; // 同源+同内容去重表同样随历史重建清空
     _msgDomIdx = 0;  // 历史重建：重置索引，确保 data-mid 从 1 递增
-    // 每轮最后一条助手消息盖上本轮的 todo 清单，芯片才有归属；无清单的轮次不盖（也就不显示）
-    stampTurnSteps(list);
+    // 每轮最后一条助手消息盖上本轮的 todo 清单，芯片才有归属；无清单的轮次不盖（也就不显示）。
+    // 顺带把尾组那一张存进 historyStepsTodos：运行中进度条的步骤段在重连重放不到 todo_write
+    // 帧时靠它兜底（见 pillStepTodos 上面那条注释）。
+    setHistorySteps(stampTurnSteps(list));   // 每次整体重算：尾组没有清单就交回 null，不增量合并
     // 离屏构建所有消息节点后一次性替换，避免 innerHTML='' + 逐条 appendChild 导致的闪烁
     var fragment = document.createDocumentFragment();
     // 刷新渲染口径：同任务内的中间轮消息（assistant 工具调用 / tool 结果）已收进执行轨迹节点，
@@ -180,24 +182,34 @@
     // 评审员反馈消息（source=reviewer）：与「我发的」在视觉上必须一眼可分辨，
     // 且绝不能看起来像「我发的那句话被改掉了」（需求 8.2 / 8.6）。
     var isReviewerMsg = (role === 'user' && m.source === 'reviewer');
-    var wrap = el('div', 'tmsg ' + role + (isReviewerMsg ? ' reviewer-msg' : ''));
-    // 用户消息分配唯一 DOM 索引（供 editUserMessage 精确定位）；评审员反馈不可编辑，不分配
+    // 微信客户消息（微信自动回复，source=wechat）：客户发来的话作为用户消息落库渲染，
+    // 同样不能被误读成「我自己发的」——绿色系气泡 + 「微信客户」标签 + 客户昵称。
+    var isWxMsg = (role === 'user' && m.source === 'wechat');
+    var wrap = el('div', 'tmsg ' + role + (isReviewerMsg ? ' reviewer-msg' : '') + (isWxMsg ? ' wx-msg' : ''));
+    // 用户消息分配唯一 DOM 索引（供 editUserMessage 精确定位）；评审员/微信消息非本人所发，不可编辑，不分配
     var mid = 0;
-    if (role === 'user' && !isReviewerMsg) { mid = ++_msgDomIdx; wrap.setAttribute('data-mid', mid); }
+    if (role === 'user' && !isReviewerMsg && !isWxMsg) { mid = ++_msgDomIdx; wrap.setAttribute('data-mid', mid); }
     // 用户气泡按任务幂等去重：history 重建（m.taskId 来自 messages.task_id）与 SSE user_msg 帧（m.taskId 来自 tasks.id）
     // 共用同一 taskId，前端据此去重，覆盖纯文本 / 图片 / 附件等所有内容形态（区别于脆弱的 textContent 子串匹配）。
-    if (role === 'user' && !isReviewerMsg && m.taskId) { wrap.setAttribute('data-task-id', m.taskId); }
+    if (role === 'user' && !isReviewerMsg && !isWxMsg && m.taskId) { wrap.setAttribute('data-task-id', m.taskId); }
     // 发送方头像：助手/系统显示在左侧（头像+名称），用户显示在右侧（仅头像，用强调色区分）
-    var name = isReviewerMsg ? ('评审员 ' + (m.sourceName || '评审委员会')) : roleLabel(role);
+    var wxName = m.sourceName || '微信客户'; // 头像首字母与标签后的名字取客户昵称，tag 本身已表明来源
+    var name = isReviewerMsg ? ('评审员 ' + (m.sourceName || '评审委员会'))
+      : isWxMsg ? wxName
+      : roleLabel(role);
     var who = el('div', 'who');
-    // 头像：首字母圆角方块；用户用强调色，评审员用琥珀色，助手/其它保持绿色
+    // 头像：首字母圆角方块；用户用强调色，评审员/微信客户用来源色，助手/其它保持绿色
     var avatarClass = 'who-avatar wx-avatar wx-avatar-sm' +
-      (isReviewerMsg ? ' reviewer-avatar' : (role === 'user' ? ' user-avatar' : ''));
+      (isReviewerMsg ? ' reviewer-avatar' : isWxMsg ? ' wx-cust-avatar' : (role === 'user' ? ' user-avatar' : ''));
     var avatar = el('span', avatarClass, name.charAt(0).toUpperCase());
     if (isReviewerMsg) {
       who.appendChild(avatar);
       who.appendChild(el('span', 'msg-src-tag', '评审反馈'));
       who.appendChild(document.createTextNode(' ' + name));
+    } else if (isWxMsg) {
+      who.appendChild(avatar);
+      who.appendChild(el('span', 'msg-src-tag wx-src-tag', '微信客户'));
+      who.appendChild(document.createTextNode(' ' + wxName));
     } else if (role === 'user') {
       who.appendChild(avatar);
     } else {
@@ -358,275 +370,6 @@
     } catch (e) {}
     return 0;
   }
-
-  // ============================================================ 轮次脚部芯片
-  //
-  // 两个芯片的口径都刻意与后端同源，绝不各算一套：
-  //   · 「步骤 i / n」取模型自报的 todo 清单 —— 最后一次 todo_write 即全量状态
-  //     （todo_write 语义是整表提交，与 compaction/todo_ledger.go 同一条判据）；
-  //   · 「N 个文件已修改」取 messages.files_json —— 影子 git 仓库两次快照的净 diff，
-  //     所以 run_terminal_cmd 直接写盘也算得进来。
-  // 轮次收尾时把残留的 in_progress 画成已完成：被「停止」打断的运行不该永远挂着转圈。
-  // 两者都只在真的有数据时出现（无字段 = 无芯片），本机没有 git 就静默缺席而不是显示 0。
-
-  /** todosFromToolArgs 解析 todo_write 参数里的完整清单（兼容形态同 countTodos；解析不出返回 null）。 */
-  function todosFromToolArgs(argsStr) {
-    if (!argsStr) return null;
-    try {
-      var o = JSON.parse(argsStr);
-      if (o && Array.isArray(o.todos)) return o.todos;
-      if (o && Array.isArray(o.arguments) && o.arguments[0] && Array.isArray(o.arguments[0].todos)) {
-        return o.arguments[0].todos;
-      }
-    } catch (e) {}
-    return null;
-  }
-
-  /** lastTurnTodos 取一组消息里最后一次 todo_write 的清单；一次都没有返回 null。 */
-  function lastTurnTodos(msgs) {
-    var found = null;
-    (msgs || []).forEach(function (m) {
-      if (!m || !m.tool_calls) return;
-      m.tool_calls.forEach(function (tc) {
-        var fn = tc['function'] || {};
-        if ((fn.name || tc.name) !== 'todo_write') return;
-        var list = todosFromToolArgs(fn.arguments || tc.arguments);
-        if (list && list.length) found = list;   // 往后扫到底：后写的清单覆盖先写的
-      });
-    });
-    return found;
-  }
-
-  /** stepState 三态判据的唯一定义处：收尾态把残留的 in_progress 收敛成已完成
-   *  （被「停止」打断的运行不该永远挂着转圈）。点数、明细行、hover 摘要三处都走这里，
-   *  否则「芯片写着 3 / 3，展开却有一行还在转圈」这种自相矛盾迟早会出现。 */
-  function stepState(t, isFinal) {
-    var s = (t && t.status) || 'pending';
-    if (s === 'in_progress') return isFinal ? 'completed' : 'in_progress';
-    return s === 'completed' ? 'completed' : 'pending';
-  }
-
-  /** stepText 一行的标题文案：缺失时退到进行中文案，再退到占位符 —— 宁可显示得糙，也不让一行凭空消失。 */
-  function stepText(t) {
-    return (t && (t.title || t.activeForm)) || '（无标题）';
-  }
-
-  /** stepStats 算芯片文案里的完成数。 */
-  function stepStats(todos, isFinal) {
-    var list = todos || [];
-    var done = 0;
-    list.forEach(function (t) {
-      if (stepState(t, isFinal) === 'completed') done++;
-    });
-    return { done: done, total: list.length };
-  }
-
-  /** stampTurnSteps 给每一轮（以用户消息切分）最后一条可见助手消息盖上 _steps，供脚部芯片渲染。 */
-  function stampTurnSteps(list) {
-    var msgs = [];
-    var close = function () {
-      if (!msgs.length) return;
-      var todos = lastTurnTodos(msgs);
-      if (todos) msgs[msgs.length - 1]._steps = todos;
-      msgs = [];
-    };
-    (list || []).forEach(function (m) {
-      if (!m || m.bundled) return;
-      if (m.role === 'user') { close(); return; }
-      if (m.role === 'assistant') msgs.push(m);
-    });
-    close();
-  }
-
-  /** buildChip 造一个「摘要行 + 点击展开明细」的脚部芯片。 */
-  function buildChip(labelText, sumNode, popRows) {
-    var chip = el('div', 'turn-chip');
-    chip.appendChild(el('span', 'tc-label', labelText));
-    if (sumNode) chip.appendChild(sumNode);
-    var caret = el('span', 'tc-caret');
-    caret.innerHTML = CARET_SVG;
-    chip.appendChild(caret);
-    var pop = el('div', 'chip-pop');
-    popRows.forEach(function (r) { pop.appendChild(r); });
-    chip.appendChild(pop);
-    chip.addEventListener('click', function () { chip.classList.toggle('open'); });
-    return chip;
-  }
-
-  /** stepPopRow 一行步骤明细：✓ 已完成 / 转圈 进行中 / ○ 待办。 */
-  function stepPopRow(t, isFinal) {
-    var s = stepState(t, isFinal);
-    var row = el('div', 'pop-row');
-    if (s === 'completed') row.appendChild(el('span', 'chip-mark mk-done', '✓'));
-    else if (s === 'in_progress') row.appendChild(el('span', 'chip-mark mk-run'));
-    else row.appendChild(el('span', 'chip-mark mk-wait', '○'));
-    row.appendChild(el('span', 'pop-text', stepText(t)));
-    return row;
-  }
-
-  /** stepPopRows 一张清单 → 明细行数组。
-   *  轮末收据芯片与输入框上方的运行中进度条共用这一份行构造（理由同 filePopRows：两处各写一遍，早晚一处能点开一处不能）。 */
-  function stepPopRows(todos, isFinal) {
-    return (todos || []).map(function (t) { return stepPopRow(t, isFinal); });
-  }
-
-  /** stepsTip 整张清单的纯文本摘要，给悬停 title 用：鼠标一停就知道「下一步是什么」，不必先点展开。
-   *
-   *  三态的字符与 stepPopRow 同源（stepState），只是进行中的那一枚在 DOM 里是个转圈的 span、
-   *  在 title 里只能给一个字形（▶）。isFinal 那一头也跟着走，所以「3 / 3」的收据悬停过去
-   *  是三行 ✓，不会露出一个还转着的 ▶。
-   *  逐行拼的是 textContent 级的字符串，不是 HTML —— title 属性不解析标签，写进去就是字面量。 */
-  function stepsTip(todos, isFinal) {
-    return (todos || []).map(function (t) {
-      var s = stepState(t, isFinal);
-      return (s === 'completed' ? '✓ ' : s === 'in_progress' ? '▶ ' : '○ ') + stepText(t);
-    }).join('\n');
-  }
-
-  /** buildStepsChip 步骤芯片：标签给 done/total，点开是整张清单，悬停先读到同一份清单。 */
-  function buildStepsChip(todos, isFinal) {
-    var st = stepStats(todos, isFinal);
-    var chip = buildChip('步骤 ' + st.done + ' / ' + st.total, null, stepPopRows(todos, isFinal));
-    chip.title = '本轮步骤清单：\n' + stepsTip(todos, isFinal);
-    return chip;
-  }
-
-  /** fileKindText 一个文件在本轮的改动类型文案，与 .pop-kind 那个字母一一对应（两边不许各说一套）。 */
-  function fileKindText(f) {
-    if (f.binary) return '二进制';
-    if (f.kind === 'added') return '新增';
-    if (f.kind === 'deleted') return '删除';
-    return '修改';
-  }
-
-  /** fileDiffable 这一行能不能点开逐行改动。
-   *  只有二进制不能：影子库里存的是内容，git 对二进制给不出逐行，芯片上那两列本来就是「-」。
-   *  本轮删除的文件现在是**能**点开的 —— 工作区里已经没有它了，全文预览永远打不开，
-   *  这一轮被删掉的内容只剩 diff 这一个出口（2026-09-26 裁定：明细行开 diff，撤掉预览）。 */
-  function fileDiffable(f) {
-    if (!f || !f.path) return false;
-    if (f.binary) return false;
-    // 本机没有 git 二进制：逐行 diff 是 spawn 出来的，整类入口一律不给（判据只此一处，别在渲染处再写一遍）。
-    if (!gitUiOn()) return false;
-    return true;
-  }
-
-  /** filePopRow 一个文件的明细行：改动类型字母 + 路径 + 净增删行数。二进制没有行数可算，只标 B。
-   *
-   *  title 与点击不是装饰，是这一行的两个缺口：路径列被 .pop-path 的 ellipsis 截断（长路径在界面上
-   *  永远读不完整），而整颗芯片的 click 只负责展开/收起——点到行上什么也不发生。所以
-   *  ① title 给完整路径 + 类型 + 行数；② 能点的行挂 openFileDiff（看的是**这一轮**的逐行改动，
-   *  不是文件当前内容），不能点的要把「为什么不能」写进 title，而不是留一个点了报错的行。
-   *  ref 是这一行的归属：{sid, mid}。收据带 mid（点开就是那一轮），运行中只带 sid（对此刻现拍）。 */
-  function filePopRow(f, ref) {
-    var row = el('div', 'pop-row');
-    if (f.binary) row.appendChild(el('span', 'pop-kind pk-bin', 'B'));
-    else if (f.kind === 'added') row.appendChild(el('span', 'pop-kind pk-add', 'A'));
-    else if (f.kind === 'deleted') row.appendChild(el('span', 'pop-kind pk-del', 'D'));
-    else row.appendChild(el('span', 'pop-kind pk-mod', 'M'));
-    row.appendChild(el('span', 'pop-path', f.path || ''));
-    if (!f.binary) {
-      row.appendChild(el('span', 'tc-plus', '+' + (Number(f.additions) || 0)));
-      row.appendChild(el('span', 'tc-minus', '-' + (Number(f.deletions) || 0)));
-    }
-    var tip = (f.path || '（路径未知）') + '\n' + fileKindText(f) +
-      (f.binary ? '' : ' · +' + (Number(f.additions) || 0) + ' −' + (Number(f.deletions) || 0));
-    if (fileDiffable(f)) {
-      row.classList.add('clickable');
-      tip += '\n点击查看本轮逐行改动';
-      (function (path) {
-        row.addEventListener('click', function (e) {
-          e.stopPropagation();   // 不冒到芯片上：否则开完弹窗顺手把那枚芯片收起
-          openFileDiff(path, ref, row);
-        });
-      })(f.path);
-    } else if (f.binary) {
-      tip += '\n二进制文件，没有逐行改动可看';
-    } else if (f.path && !gitUiOn()) {
-      // 不能落到最后那句「后端没给出路径」：路径明明给了，不能点的是另一件事。
-      tip += '\n本机没有可用的 git，看不到逐行改动';
-    } else {
-      tip += '\n后端没给出路径，无法定位改动';
-    }
-    row.title = tip;
-    return row;
-  }
-
-  /** filePopRows 一组改动 → 明细行数组，二进制排最后。
-   *  轮末收据芯片与输入框上方的运行中进度条共用这一份行构造：两处各写一遍，早晚一处有 title 一处没有、
-   *  一处能点开 diff 一处不能。ref 一并透传，两处点的才分别是「那一轮」和「到现在」。 */
-  function filePopRows(files, ref) {
-    var rows = [];
-    (files || []).forEach(function (f) { if (!f.binary) rows.push(filePopRow(f, ref)); });
-    (files || []).forEach(function (f) { if (f.binary) rows.push(filePopRow(f, ref)); });
-    return rows;
-  }
-
-  /** fileTotals 一组改动的汇总口径：文件数按全部算，行数只算非二进制（二进制那两列本来就是假的）。
-   *  轮末收据芯片与输入框上方的运行中进度条共用这一个算法，两处数字不许分叉。 */
-  function fileTotals(files) {
-    var adds = 0, dels = 0;
-    (files || []).forEach(function (f) {
-      if (f.binary) return;
-      adds += Number(f.additions) || 0;
-      dels += Number(f.deletions) || 0;
-    });
-    return { count: (files || []).length, adds: adds, dels: dels };
-  }
-
-  /** buildFilesChip 本轮工作区净改动芯片：摘要给「N 个文件已修改 +A −M」，点开逐文件列明细。
-   *  ref 透传给每一行：收据那一份带 mid，点开的才是**那一轮**的逐行改动。 */
-  function buildFilesChip(files, ref) {
-    var t = fileTotals(files);
-    var sum = el('span', 'tc-sum');
-    sum.appendChild(el('span', 'tc-plus', '+' + t.adds));
-    sum.appendChild(el('span', 'tc-minus', '-' + t.dels));
-    return buildChip(t.count + ' 个文件已修改', sum, filePopRows(files, ref));
-  }
-
-  /** buildTurnFoot 助手气泡下方的芯片行；两个芯片都没有时返回 null，不占位。 */
-  function buildTurnFoot(m) {
-    var foot = null;
-    var add = function (node) {
-      if (!foot) foot = el('div', 'msg-foot');
-      foot.appendChild(node);
-    };
-    if (m._steps && m._steps.length) add(buildStepsChip(m._steps, true));
-    // 每一枚收据带自己的归属：messageId 定基准那一轮的两张快照，sessionId 给后端比对归属。
-    if (m.files && m.files.length) add(buildFilesChip(m.files, { sid: m.sessionId, mid: m.id }));
-    return foot;
-  }
-
-  // 本轮实时状态：todo_write 帧写进来的整张清单。它是输入框上方那条运行中进度条（见
-  // 「16-run-pill-workspace.js」）的步骤口径来源，聊天区不再另挂一枚实时芯片 ——
-  // 同一个「步骤 1 / 4」在屏上转两次，只会让人怀疑两个数字是不是在说两件事。
-  var liveStepsTodos = null;
-
-  /** refreshLiveSteps todo_write 帧到达：更新本轮清单并重画输入框上方的进度条。 */
-  function refreshLiveSteps(todos) {
-    if (!todos || !todos.length) return;   // 解析不出清单就不动：宁缺不假
-    liveStepsTodos = todos;
-    renderRunPill();
-  }
-
-  // e2e 测试 seam：芯片口径的四个纯函数（不碰 DOM）+ 文件行渲染器（往 detached 节点里画，不进聊天区）。
-  // filePopRow 之所以要单独能调：二进制文件那一行在真实套件里造不出来（要让 git 判成二进制
-  // 得往工作区塞一个 PE 文件），但「B 标记 + 不显示行数」这条口径不能没人看管。
-  // paintWorkspaceChips 同理：分支芯片有三态，本机工作区永远是「不是仓库」那一态，
-  // 「是仓库但 HEAD 读不出 ⇒ 不许画成『没有分支』」这一格在真页面上造不出来，只能直接喂 payload。
-  // stepsTip / stepPopRow 同理再加一格：模型自报的清单里「一项都没有标题」在真剧本里造不出来
-  // （假模型的 todo_write 一直带 title），可「退到 activeForm、再退到占位符」这条兜底恰恰是
-  // title 与明细行会不会少一行的分水岭 —— 而它必须两处同时兜，否则悬停看到三行、点开只剩两行。
-  window.__chipFnsForTest = {
-    todosFromToolArgs: todosFromToolArgs,
-    lastTurnTodos: lastTurnTodos,
-    stepStats: stepStats,
-    stepsTip: stepsTip,
-    stepPopRow: stepPopRow,
-    fileTotals: fileTotals,
-    filePopRow: filePopRow,
-    paintWorkspaceChips: paintWorkspaceChips
-  };
 
   /**
    * todo_write 是「任务清单」工具：完整清单已由步骤芯片（本轮脚部）与输入框上方的步骤段承载，

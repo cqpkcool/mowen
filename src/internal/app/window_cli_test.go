@@ -30,11 +30,9 @@ type fakeShell struct {
 	mu    sync.Mutex
 	specs []desktop.Spec
 	quitN int
-	hideN int
 	errOf func(desktop.Spec) error
-	hideE error
 	// openUrls 记的是「降级时把哪个地址交给了默认浏览器」。真实现会**真的起一个浏览器进程**，
-	// 所以这一族与 hide 一样只能跑在计数器上（口径同上一族的硬规矩：测试不许弹真浏览器）。
+	// 所以这一格只能跑在计数器上（口径同上一族的硬规矩：测试不许弹真浏览器）。
 	openUrls []string
 	openE    error
 }
@@ -54,21 +52,6 @@ func (f *fakeShell) quit() {
 	f.mu.Lock()
 	f.quitN++
 	f.mu.Unlock()
-}
-
-// hide 冒充「把控制台那张黑窗收掉」。它计的是次数，而次数只在回执那一刻才该增加 ——
-// 真调 tray.HideConsole 会把跑测试的人的终端窗口弄没（口径同 tray 包那两条静态围栏）。
-func (f *fakeShell) hide() error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.hideN++
-	return f.hideE
-}
-
-func (f *fakeShell) hidden() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.hideN
 }
 
 func (f *fakeShell) snapshot() (specs []desktop.Spec, quitN int) {
@@ -93,7 +76,7 @@ func (f *fakeShell) browserCalls() []string {
 
 func windowFixture() (windowEnv, *fakeShell) {
 	sh := &fakeShell{}
-	return windowEnv{run: sh.run, quit: sh.quit, hide: sh.hide, open: sh.open}, sh
+	return windowEnv{run: sh.run, quit: sh.quit, open: sh.open}, sh
 }
 
 func readyAuto() *fakeAuto {
@@ -364,7 +347,7 @@ func TestWindowDegradationBranchesStayDistinct(t *testing.T) {
 // ── 开不出窗口时屏幕上要说得清 ─────────────────────────────────────
 //
 // #48 的缺陷形状不是「没写解释」，而是「解释只进了日志文件」：那三句降级话各走 log.Info/Warn/
-// Error，屏幕上看见的是一张控制台黑窗在滚动没人读的中文。写在这里的用例判的都是
+// Error，而屏幕上什么都没有（交付的 exe 是 GUI 子系统，名下没有一张能印字的窗）。写在这里的用例判的都是
 // 「屏幕上现在到底有没有东西」，而它必须由**宿主事实**（有没有托盘、有没有地址）决定 ——
 // 这两条决定错一次的后果分别是「凭空弹出一扇浏览器」和「弹出一张连不上的页面」。
 
@@ -401,7 +384,7 @@ func TestDegradationFallsBackToTheBrowser(t *testing.T) {
 //     「打开主界面」本来就会先问窗口、再叫浏览器 —— 同一件事做了两遍；
 //   - 窗口其实开出来了还叫：正常用户每次开机都多一扇浏览器；
 //   - 地址为空时叫：那是随机端口那一格，编一个 http://127.0.0.1:0/ 出去给用户的是
-//     一张「连不上此网站」的页面，比黑窗更误导。
+//     一张「连不上此网站」的页面，比什么都不显示更误导。
 //
 // env.open 为 nil（漏接线）那一格判的是「不许炸」：这一句跑在退出路径上，
 // panic 的代价是整个服务，而漏接线的代价只是屏幕上照旧没东西。
@@ -422,7 +405,7 @@ func TestBrowserFallbackStaysSilentWhenAnotherHandleExists(t *testing.T) {
 		if !tc.windowOK {
 			sh.errOf = func(desktop.Spec) error { return desktop.ErrUnsupported }
 		}
-		env := windowEnv{run: sh.run, quit: sh.quit, hide: sh.hide}
+		env := windowEnv{run: sh.run, quit: sh.quit}
 		if !tc.noOpen {
 			env.open = sh.open
 		}
@@ -459,7 +442,9 @@ func TestBrowserFailureKeepsServing(t *testing.T) {
 	}
 }
 
-// TestBrowserFallbackExplainsOnConsole 叫浏览器成与不成，黑窗上都要留下一句人读得懂的话。
+// TestBrowserFallbackExplainsInTheLog 叫浏览器成与不成，日志里都要留下一句人读得懂的话。
+// （2026-10-07 之前那句话是印在双击出来的那张黑窗上的，名字也因此叫 OnConsole；GUI 子系统
+// 之后它唯一的去处是 <rootDir>/log/server.log，而它作为「唯一的交代」这件事一点没变。）
 //
 // 这一格只能静态钉，理由是这一族自己写下的那条：日志异步落笔，单测里抓它要么靠 sleep、
 // 要么靠全进程那一份 FlushLog（见 TestWindowDegradationBranchesStayDistinct 的说明：#86 起
@@ -467,7 +452,7 @@ func TestBrowserFailureKeepsServing(t *testing.T) {
 // 而这两句话恰恰是本族存在的理由（浏览器起不来时屏幕上仍然什么都没有，日志是唯一的交代），
 // 只能钉代码。两条各钉一层：整条 if 语句原文（吞掉的写法 `_ = env.open(...)` 编译得过、
 // 行为用例也全绿 —— 它照样叫了一次浏览器，只是不说为什么没叫成），以及成功那句播报在场。
-func TestBrowserFallbackExplainsOnConsole(t *testing.T) {
+func TestBrowserFallbackExplainsInTheLog(t *testing.T) {
 	body := funcBody(t, codeOf(t, "window_cli.go"), "degradeToBrowser")
 	for _, want := range []string{
 		`if err := env.open(o.URL); err != nil { log.Warnf("[desktop] 也没能在默认浏览器里打开主界面（服务照常运行）：%v", err) return }`,
@@ -508,70 +493,6 @@ func TestDegradationBranchesAllReachTheBrowser(t *testing.T) {
 	}
 	if last < at {
 		t.Errorf("叫浏览器排在 return true 之后（%d/%d）：那条分支根本走不到", at, last)
-	}
-}
-
-// ── 控制台那张黑窗 ─────────────────────────────────────────────────
-
-// TestConsoleHiddenOnlyWhenTheShellSaysTheWindowIsUp 藏控制台必须等壳给的回执，而且一次就够。
-//
-// 缺陷形状是「在 openWindow 里进函数就先藏一下」：编译得过、包测试也照样绿（假口从来不会
-// 走到真藏窗口那一步），只有真机能看见后果 —— 一台没有 WebView2 Runtime 的机器上，
-// 窗口压根开不出来，而那句「窗口开不了，服务照常运行」正印在被藏掉的黑窗上。
-// 于是用户得到的是「双击了没反应」，与这一族当初要消灭的那个症状一模一样。
-//
-// 通知由假壳在 run 里当场发出（那就是 OnStartup 的时刻），所以判据是「发通知之前次数为 0、
-// 之后为 1」，而不是「那个字段在场」—— 字段在场而没人调，正是 #37 那一格留下的教训。
-func TestConsoleHiddenOnlyWhenTheShellSaysTheWindowIsUp(t *testing.T) {
-	sh := &fakeShell{}
-	env := windowEnv{run: sh.run, quit: sh.quit, hide: sh.hide}
-	sh.errOf = func(spec desktop.Spec) error {
-		if spec.OnReady == nil {
-			t.Fatal("宿主没给回执：黑窗会一直留在主界面后面")
-		}
-		if n := sh.hidden(); n != 0 {
-			t.Errorf("窗口还没建起来就已经藏过 %d 次：开不出窗口时连那句降级日志都看不见", n)
-		}
-		spec.OnReady()
-		if n := sh.hidden(); n != 1 {
-			t.Errorf("回执之后藏了 %d 次，应为 1", n)
-		}
-		return nil
-	}
-	if openWindow(env, windowOpts(readyAuto()), make(chan os.Signal, 1)) {
-		t.Error("窗口正常收掉却被判成开不出窗口")
-	}
-}
-
-// TestHideConsoleFailureKeepsTheWindow 藏失败只是窗口还留着，不该连累已经开好的窗口。
-//
-// 这条路径的另一种写法是 `panic` 或者 return true（退回无窗口的驻留）：后者会把一张
-// 好好显示着的窗口当成故障，用户下一秒看见的是「窗口没了、服务还在」，比黑窗难查得多。
-func TestHideConsoleFailureKeepsTheWindow(t *testing.T) {
-	sh := &fakeShell{hideE: errors.New("SW_HIDE 之后仍然可见")}
-	env := windowEnv{run: sh.run, quit: sh.quit, hide: sh.hide}
-	sh.errOf = func(spec desktop.Spec) error {
-		spec.OnReady() // 藏失败：这一句不该炸、也不该改变开窗口的结果
-		return nil
-	}
-	if openWindow(env, windowOpts(readyAuto()), make(chan os.Signal, 1)) {
-		t.Error("藏控制台失败被当成「开不出窗口」：服务会退回无窗口驻留")
-	}
-	if n := sh.hidden(); n != 1 {
-		t.Errorf("藏窗口次数=%d", n)
-	}
-}
-
-// TestNoHideWiringNeverPanics 漏接 hide 的代价只能是一张留下的黑窗，不能是整个服务。
-//
-// OnReady 跑在 Wails 的启动回调里：那一句 panic 会把宿主进程一起带下去，而这一族的口径
-// 是「壳是一层壳，服务才是被装起来的那个东西」。
-func TestNoHideWiringNeverPanics(t *testing.T) {
-	sh := &fakeShell{}
-	env := windowEnv{run: sh.run, quit: sh.quit} // 故意不给 hide
-	sh.errOf = func(spec desktop.Spec) error { spec.OnReady(); return nil }
-	if openWindow(env, windowOpts(readyAuto()), make(chan os.Signal, 1)) {
-		t.Error("没接 hide 被当成了窗口故障")
 	}
 }
 
@@ -645,16 +566,20 @@ func waitUntil(t *testing.T, msg string, ok func() bool) {
 
 // ── impl.go 里的四处顺序（静态围栏）───────────────────────────────
 
-// TestWindowOpensOnlyAfterTheListenerIsUp 钉住「先监听、后开窗」与「两种驻留只等一种」。
+// TestWindowOpensOnlyAfterTheListenerIsUp 钉住「先监听、后开窗」与「三种窗口取值只走一条驻留路」。
 //
 // 顺序倒了的话窗口停在「连不上」那一页上，而服务其实几百毫秒后就起来了 —— 用户看到的是
 // 一个白窗口。驻留写成两段（窗口路径之外还留一条无条件 `<-sig`）更坏：主线程已经被
 // 消息循环占住，那一句永远等不到，于是关窗之后服务不收尾，进程留在那儿什么都不做。
+//
+// 守卫现在读的是 buildsWindow()：windowShown 与 windowHidden 都要泵 Wails 消息循环，
+// 只有 windowNone 才走纯信号驻留。StartHidden 必须从 plan.window == windowHidden 递进去，
+// 这样托盘态下那张窗默认藏起来，点「打开主界面」时才露面。
 func TestWindowOpensOnlyAfterTheListenerIsUp(t *testing.T) {
 	src := codeOf(t, "impl.go")
 	start := strings.Index(src, "a.Server.Start()")
 	call := strings.Index(src, "openWindow(defaultWindowEnv(), windowOptions{")
-	gate := strings.Index(src, "if !windowOn || openWindow(")
+	gate := strings.Index(src, "if !windowBuilds || openWindow(")
 	if start < 0 || call < 0 || gate < 0 {
 		t.Fatalf("开窗接线认不出：Start=%d call=%d 守卫=%d", start, call, gate)
 	}
@@ -662,11 +587,20 @@ func TestWindowOpensOnlyAfterTheListenerIsUp(t *testing.T) {
 		t.Errorf("窗口开在监听之前（%d/%d）：那一刻还没有地址可去", start, call)
 	}
 	// 守卫与调用要**相邻成对**地钉：单钉调用，守卫被人挪到另一条 if 里也不会响。
-	if gate > call || call-gate > len("if !windowOn || ") {
+	const guard = "if !windowBuilds || "
+	if gate > call || call-gate > len(guard) {
 		t.Errorf("守卫与调用不相邻（%d/%d）：驻留二选一那条判断可能已经不管这一处", gate, call)
 	}
 	if n := strings.Count(src, "<-sig"); n != 1 {
 		t.Errorf("等信号的地方不止一处（%d）：窗口路径会多等一次不会再来的信号", n)
+	}
+	// 守卫必须吃 plan.window.buildsWindow()，而不是写死的 true/false 或旧的 startsVisible。
+	if !strings.Contains(src, "windowBuilds := plan.window.buildsWindow()") {
+		t.Error("守卫没从 plan.window.buildsWindow() 取：隐藏窗那一路不会泵消息循环")
+	}
+	// StartHidden 必须按「当前计划是不是隐藏窗」来递。
+	if !regexp.MustCompile(`StartHidden:\s*plan\.window\s*==\s*windowHidden`).MatchString(src) {
+		t.Error("StartHidden 没按 plan.window == windowHidden 递：托盘态要么不藏、要么永远藏")
 	}
 }
 
@@ -779,11 +713,12 @@ func TestDefaultEnvsPointAtTheRealShell(t *testing.T) {
 			regexp.MustCompile(`run:\s*desktop\.Run\b`),
 			regexp.MustCompile(`quit:\s*desktop\.RequestQuit\b`),
 			regexp.MustCompile(`reveal:\s*desktop\.Reveal\b`),
-			// 藏控制台那一句与托盘共用同一个实现：两张脸写两遍的话，以后加「谁的终端不藏」
-			// 那道闸门只会修好一边。
-			regexp.MustCompile(`hide:\s*tray\.HideConsole\b`),
 			// 交给默认浏览器那一句同样只能有一个具名实现（见 openInDefaultBrowser 的说明）。
 			regexp.MustCompile(`open:\s*openInDefaultBrowser\b`),
+			// 左键那一下的两格：问「窗在不在屏幕上」与「把它收掉」。填成 `func() bool { return false }`
+			// 的话表现是「左键永远只是在带回窗口」，永远收不掉 —— 与 quit 填成空函数同一族错法。
+			regexp.MustCompile(`onScreen:\s*desktop\.Visible\b`),
+			regexp.MustCompile(`hideWindow:\s*desktop\.Hide\b`),
 		}},
 		{"window_cli.go", "openInDefaultBrowser", []*regexp.Regexp{
 			// 指向具名函数还不够：那函数本身若被改成什么都不做，上一条正则照样绿。
@@ -793,7 +728,6 @@ func TestDefaultEnvsPointAtTheRealShell(t *testing.T) {
 		}},
 		{"tray_cli.go", "defaultTrayEnv", []*regexp.Regexp{
 			regexp.MustCompile(`run:\s*tray\.Run\b`),
-			regexp.MustCompile(`hide:\s*tray\.HideConsole\b`),
 		}},
 	}
 	for _, c := range cases {

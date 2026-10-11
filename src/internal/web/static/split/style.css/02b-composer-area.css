@@ -1,0 +1,233 @@
+/* ------------------------------------------------------------ 输入区 */
+/* ========================= 输入区（对齐 mowen-core composer-box） ========================= */
+.chat-input {
+  flex: 0 0 auto;
+  padding: 8px 16px 50px;
+  background: var(--editor-bg);
+}
+
+/* 带边框圆角容器：textarea + bar 在内部 */
+.composer-box {
+  position: relative;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--input-bg, #2d2d2d);
+  border: 1px solid var(--border-strong, #555);
+  border-radius: var(--radius, 8px);
+  padding: 12px 8px;
+}
+.composer-box:focus-within { border-color: var(--accent); }
+
+.composer-box textarea {
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  resize: none;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  min-height: 24px;
+  max-height: 200px;
+  padding: 2px 0;
+  overflow-y: hidden;
+  box-sizing: border-box;
+}
+.composer-box textarea::placeholder { color: var(--text-faint, #666); }
+.composer-box textarea:disabled { color: var(--text-dim); }
+
+/* 运行中进度条：钉在输入框上方，聊天区滚到哪儿都看得到本轮进度。
+   转圈复用收据芯片那一条 chipSpin（同一节奏，两处转圈不该像两个产品）。 */
+.run-pill-wrap {
+  position: relative;
+  margin: 0 auto 6px;
+  width: fit-content;
+  max-width: 100%;
+}
+.run-pill-wrap[hidden] { display: none; }
+.run-pill {
+  margin: 0;
+  width: fit-content;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--border-strong, #4E5254);
+  border-radius: 999px;
+  background: var(--input-bg, #2d2d2d);
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.run-pill[hidden] { display: none; }
+.rp-spin {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border: 1.6px solid var(--border-strong, #4E5254);
+  border-top-color: var(--accent, #4A86E8);
+  border-radius: 50%;
+  animation: chipSpin .8s linear infinite;
+}
+.rp-steps, .rp-idle { color: var(--text); }
+.rp-sep { color: var(--text-faint, #666); }
+/* 进度条上的「N 个文件已修改」这一段是明细弹层的触发器：整段可悬停，悬停提亮。
+   刻意不沿用 .rp-files 的默认色 —— 不可点的文本和可点的入口长得一样，没人会去点它。 */
+.rp-files-btn { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: var(--text); }
+.rp-files-btn:hover { color: var(--text-strong); }
+/* 步骤段与文件段各是一个入口（两段共用下方那一个弹层），外观必须同为可点态，
+   否则只有右边那段看着能点，「到哪一步了」反而没人去点。
+   正看着哪一段不再由 JS 挂类点亮（2026-10-08 起开合归 :hover，悬停本身即高亮）。 */
+.rp-steps-btn { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: var(--text); }
+.rp-steps-btn:hover { color: var(--text-strong); }
+/* 悬停即展开（与 #ctxGaugePop 同一套机制，2026-10-08 用户裁定）：显示与否归 CSS :hover，
+   JS 只管内容，本体每 4s 整段重绘动不了悬停态。 */
+.run-pill-wrap:hover .rp-pop { display: block; }
+/* 本体与弹层之间那 6px 缝隙（.chip-pop 的 bottom: calc(100% + 6px)）不属于任何一个元素：
+   指针从本体往上走，穿过缝隙的那一刻就离开 wrap，:hover 立刻掉，弹层在人还没碰到它之前就收了。
+   这层 ::after 把缝隙盖成 wrap 的命中区。务必挂在 wrap 而不是弹层上：弹层是 overflow:auto 的
+   滚动容器，挂在它身上的 top:100% 伪元素落在内容盒之外，会被自己裁掉（.ctx-gauge-pop 实测过）。
+   宽度盖住弹层的最大宽（.chip-pop 的 max-width: min(460px, 78vw)）并居中，斜着走也断不了。 */
+.run-pill-wrap::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 100%;
+  width: min(460px, 78vw);
+  height: 10px;
+}
+
+/* 芯片行的容器：左端工作区/分支芯片，右端上下文用量进度条（2026-09-24 用户按参照产品提）。
+   「居中 + max-width:860」那一套从 .ws-chips 挪到这里，进度条才有地方贴右端；
+   芯片整行缺席时（没有工作区名）容器照样占位，右端那一格不能跟着消失。 */
+.ws-row {
+  margin: 6px auto 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* 工作区 / git 分支芯片：常驻在输入框下方左侧。没有芯片时整行不占位。 */
+.ws-chips {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+.ws-chips:empty { display: none; }
+.ws-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  min-width: 0;
+  border: 1px solid var(--border, #313335);
+  border-radius: 999px;
+  color: var(--text-dim);
+}
+.ws-chip svg { flex: 0 0 auto; }
+.ws-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-branch { color: var(--accent, #4A86E8); border-color: var(--border-strong, #4E5254); }
+/* 空态说明芯片：工作区确定不是 git 仓库。刻意比 .ws-branch 淡一档——它是「这里没有」，
+   不能长得像一枚真分支名；虚线边框是「缺席」的通用记号。 */
+.ws-branch-none { color: var(--text-faint, #666); border-style: dashed; }
+
+/* 本地待发队列：任务在跑时的输入先留在本机，本轮结束后按序推送 */
+.local-queue {
+  margin: 0 auto 6px;
+  max-width: 860px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--input-bg, #2d2d2d);
+  border: 1px dashed var(--border-strong, #555);
+  border-radius: var(--radius, 8px);
+  padding: 6px 8px;
+}
+.local-queue[hidden] { display: none; }
+/* 只有「点了停止、自动推送被掐断」这一种异常态才有一行说明；常态列表上方不留文案 */
+.lq-stopped {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--warning);
+}
+.lq-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .03);
+}
+.lq-row:hover { background: rgba(255, 255, 255, .06); }
+/* 行首排队记号（图形前缀、无交互）；下方 .lq-text 单行省略是 2026-09-25 按参照图一的裁定，全文看悬停 title */
+.lq-mark { flex: 0 0 auto; display: inline-flex; color: var(--text-dim); }
+.lq-mark svg { width: 13px; height: 13px; }
+.lq-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lq-att { font-size: 11px; color: var(--text-dim); flex: 0 0 auto; }
+.lq-btns { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+/* 插话：图标 + 文字、无边框。它是这一行唯一的「会影响正在跑的这轮」的动作，
+   用accent 文字而非边框去区分，边框留给输入框那类真的需要「可填写」提示的控件。 */
+.lq-interject {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1;
+  padding: 5px 6px;
+  cursor: pointer;
+}
+.lq-interject:hover { background: rgba(255, 255, 255, .08); }
+.lq-interject:disabled { opacity: .45; cursor: default; }
+.lq-interject svg { width: 13px; height: 13px; }
+.lq-icon {
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  border-radius: 6px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.lq-icon:hover { background: rgba(255, 255, 255, .08); color: var(--text); }
+.lq-icon svg { width: 14px; height: 14px; }
+.lq-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--editor-bg, #1e1e1e);
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  padding: 5px 6px;
+  resize: none;
+  max-height: 120px;
+  box-sizing: border-box;
+}
+

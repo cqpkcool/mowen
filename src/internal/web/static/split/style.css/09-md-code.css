@@ -1,0 +1,42 @@
+/* 围栏代码块的工具条（复制 / 下载）：整块悬停才显形，平时不占注意力。
+   定位参照必须是 .md-code 而不是 pre —— pre 自己 overflow-x:auto，绝对定位的孩子会跟着
+   长代码行一起横向滚走。 */
+.md-code { position: relative; }
+
+.md-code-tools {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .15s;
+}
+
+/* focus-within：键盘 Tab 进按钮时也要看得见，不能只靠鼠标。 */
+.md-code:hover .md-code-tools,
+.md-code:focus-within .md-code-tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.md-code-btn {
+  position: relative;
+  border: 1px solid var(--code-border);
+  border-radius: 4px;
+  background: var(--panel-2, #323232);
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 1px 7px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color .15s, border-color .15s;
+}
+
+.md-code-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}

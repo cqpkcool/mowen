@@ -43,12 +43,6 @@ func invoke(id string, d Deps) (refresh bool, err error) {
 		return false, &actionError{title: "读不到服务状态", err: err}
 	}
 	actions := d.Actions
-	if id == IDPanel {
-		if !d.panelEnabled() {
-			return false, &actionError{title: "面板起不来", err: ErrNoBrowser}
-		}
-		actions.ShowPanel = func() error { return d.ShowPanel(st) }
-	}
 	if err := Dispatch(id, st, actions); err != nil {
 		return false, err
 	}

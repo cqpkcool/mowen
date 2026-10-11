@@ -29,7 +29,7 @@
   var NODE_TYPE_LABEL = {
     start: '开始', end: '结束', model: '模型思考', tools: '执行工具',
     judge: '判定', branch: '条件分支', validate: '校验', e2e: 'E2E 测试', intent: '意图分流',
-    plan: '规划', summarize: '观察摘要', compact: '上下文压缩', repl: '代码执行'
+    plan: '规划', summarize: '观察摘要', compress: '分层压缩', knowledge: '知识库检索', compact: '上下文压缩', repl: '代码执行'
   };
   function typeLabel(t) { return NODE_TYPE_LABEL[t] || t || '节点'; }
 
@@ -48,6 +48,29 @@
     'stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
     '<path d="M9 18l6-6-6-6"/></svg>';
 
+  // ── tools 节点 trace_output 的 _tv 信封（渲染一致性 P0，见 docs/render-stream-consistency.md）──
+  // 后端 trace_recorder 把每次工具调用落为 {kind:'tool',name,args,ok,ms,output} 段、
+  // 节点自身产出落为 {kind:'text'} 段。刷新侧重建折叠卡必须与实时用同一个构建函数：
+  // 卡构建器长在 app.js 闭包里，经 window.__buildToolCallInline 接缝注入（app.js 先于本文件
+  // 执行，函数声明在加载期即挂出，无时序问题）。接缝缺席（分片被裁/测试单载 trace.js）时
+  // 退回纯文本行——信息不丢，形态退化。
+  function parseToolEnvelope(content) {
+    if (!content || content.indexOf('"_tv"') < 0) return null;
+    var o = null;
+    try { o = JSON.parse(content); } catch (e) { return null; }
+    if (o && o._tv === 1 && Object.prototype.toString.call(o.items) === '[object Array]') return o.items;
+    return null;
+  }
+  function toolSegText(it) {
+    var head = (it.name || 'tool') + (it.ok === false ? '（失败）' : '（成功）');
+    return it.output ? head + '\n' + it.output : head;
+  }
+  function appendBodyText(b, ct) {
+    if (!b || !ct) return;
+    if (!b.textContent) b.textContent = ct;
+    else b.textContent = b.textContent + '\n\n' + ct;
+  }
+
   // 不渲染的节点类型：开始（R1）与结束（R1 扩展）。二者仅承载流程起止语义，
   // 没有用户可看的产出（结束节点的「已生成最终回复」提示无信息量），故一律不建行。
   function skipNode(nodeType) { return nodeType === 'start' || nodeType === 'end'; }
@@ -58,8 +81,13 @@
   // 本轮「推理」（思维链）折叠行：与 app.js buildCollapsibleInline 同构的 .tool-inline
   //（📄 推理 摘要 + 点击展开全文），使历史回看下节点内的推理行与运行期/正文行格式一致。
   function buildReasoningInline(text) {
-    var preview = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
-    if (preview.length > 120) preview = preview.slice(0, 117) + '...';
+    // 摘要口径单一出处：app.js 的 reasonPreview（λ脚本序 app.js 先加载，窗口钩子此时已在）。
+    var preview = typeof window.__reasonPreview === 'function'
+      ? window.__reasonPreview(text)
+      : (function () {
+        var p = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+        return p.length > 120 ? p.slice(0, 117) + '...' : p;
+      })();
     var wrap = document.createElement('div');
     wrap.className = 'tool-inline';
     var row = document.createElement('div');
@@ -437,8 +465,8 @@
       else if (d.nodeType === 'branch') { /* 分支节点正文留空：命中详情单独一行展示 */ }
       else parts.push('（无文本产出）');
     }
-    // 引擎标记本节点 node_run 落库失败：逐轮明细里该行可能缺失或停留在旧状态，需在此可见。
-    if (d.persistError) parts.push('⚠ 节点明细落库失败，逐轮明细中本行可能缺失或过期');
+    // 引擎标记本节点 node_run 落库失败：节点执行明细里该行可能缺失或停留在旧状态，需在此可见。
+    if (d.persistError) parts.push('⚠ 节点明细落库失败，节点执行明细中本行可能缺失或过期');
     b.textContent = parts.join('\n\n');
   }
 
@@ -690,12 +718,29 @@
       var parentRow = byGuid[r2.parentId];
       if (!parentRow) continue;
       if (r2.role === 'trace_output') {
-        var b = parentRow.querySelector('.trace-body');
-        if (b) {
-          var ct = r2.content || '';
-          if (!b.textContent) b.textContent = ct;
-          else b.textContent = (b.textContent + '\n\n' + ct);
+        var items = parseToolEnvelope(r2.content);
+        if (items) {
+          // tools 节点的结构化产出：tool 段重建为与实时同构的折叠卡（挂 .trace-nest，
+          // 实时 toolStart 的落点），text 段并入节点正文。旧纯文本口径见 else 分支。
+          var nest2 = parentRow.querySelector('.trace-nest');
+          var body2 = parentRow.querySelector('.trace-body');
+          for (var ii = 0; ii < items.length; ii++) {
+            var it = items[ii] || {};
+            if (it.kind === 'tool') {
+              var node = null;
+              if (typeof window.__buildToolCallInline === 'function') {
+                try { node = window.__buildToolCallInline(it); } catch (e) { node = null; }
+              }
+              if (node && nest2) nest2.appendChild(node);
+              else appendBodyText(body2, toolSegText(it));
+            } else {
+              appendBodyText(body2, it.text);
+            }
+          }
+          continue;
         }
+        var b = parentRow.querySelector('.trace-body');
+        if (b) appendBodyText(b, r2.content || '');
       } else if (r2.role === 'trace_edge') {
         var det = parentRow.querySelector('.trace-branch-detail');
         if (det) {

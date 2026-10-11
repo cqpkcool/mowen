@@ -144,23 +144,6 @@ func (c *Ctx) Require(field string, keys ...string) string {
 	return v
 }
 
-// StrOrNull 取字符串参数，非字符串值返回 nil（区别于 Str 的强制转换）。
-func (c *Ctx) StrOrNull(keys ...string) *string {
-	b := c.Body()
-	for _, k := range keys {
-		v := b.Get(k)
-		if s, ok := v.(string); ok && s != "" {
-			return &s
-		}
-	}
-	for _, k := range keys {
-		v := c.Q(k)
-		if v != "" {
-			return &v
-		}
-	}
-	return nil
-}
 
 // Num 整型参数，缺省或无法解析时返回 fallback。
 func (c *Ctx) Num(key string, fallback int) int {

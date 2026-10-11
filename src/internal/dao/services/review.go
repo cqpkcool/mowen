@@ -115,6 +115,4 @@ type IReviewVerdictDao interface {
 	ListByCycle(cycleID string) ([]*ReviewVerdict, error)
 	// ListByCycles 批量列出多个周期的裁决（一次性取数，避免面板逐周期查的 N+1）。
 	ListByCycles(cycleIDs []string) ([]*ReviewVerdict, error)
-	// DeleteByCycleAndRound 精准删除某 cycle 下一 round 的全部裁决（不影响其他 round）。
-	DeleteByCycleAndRound(cycleID string, round int) error
 }

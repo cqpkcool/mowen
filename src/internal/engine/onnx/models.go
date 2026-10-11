@@ -15,6 +15,10 @@ import (
 //  3. 项目本地目录 .mowen/models：从 exe 目录向上回溯查找
 //  4. 用户数据目录 data_dir/Nuphus/models（降级兜底）
 //  5. exe/cwd 相对 desktop/models（兼容 nuphus 旧布局）
+//
+// 目录内需自备模型文件（不再内置下载器）：OCR 三件套 ch_PP-OCRv4_det/rec.onnx +
+// ch_PP-OCR_keys_v1.txt 取自 ModelScope RapidAI/RapidOCR v2.0.7；bge-small-zh.onnx
+// 与 vocab.txt 需自行导出。文件齐备后工厂才会选中本地引擎，否则回落桩。
 func resolveModelsDir() (string, error) {
 	if dir := os.Getenv("NUPHUS_MODELS_DIR"); dir != "" {
 		if _, err := os.Stat(dir); err == nil {
@@ -80,14 +84,6 @@ func findModelsDirUpward(start string) string {
 	return ""
 }
 
-// LocalModelsDir 返回项目本地模型目录（./.mowen/models）。
-// 作为下载/CLI 的默认落盘位置，与 resolveModelsDir 第 2 优先级保持一致。
-func LocalModelsDir() string {
-	if cwd, err := os.Getwd(); err == nil {
-		return filepath.Join(cwd, ".mowen", "models")
-	}
-	return filepath.Join(".mowen", "models")
-}
 
 func userDataModelsDir() string {
 	// 跨平台用户数据目录：先试 HOME/AppData，再试常见路径

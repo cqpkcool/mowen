@@ -45,12 +45,11 @@ func TestResolveToolExecuteWorkdir(t *testing.T) {
 		t.Fatalf("worker 有自定义工作目录时应使用它，got=%s want=%s", got, filepath.Clean(custom))
 	}
 
-	// 2) worker 未配置 workingDir → 按 worker 名分配默认目录 ./.mowen/workspace/<拼音大写>
+	// 2) worker 未配置 workingDir → 按 worker 名派生默认目录，落**数据根工作区**之下（不是进程 cwd，见 #64）
 	defWorkers := &fakeToolWorkers{w: &daosvc.Worker{ID: "w2", Name: "ShuJu"}}
 	got2 := resolveToolExecuteWorkdir(cfg, defWorkers, "w2")
-	wantSuffix := filepath.Join(".mowen", "workspace", "SHUJU")
-	if filepath.Base(got2) != "SHUJU" || !filepath.IsAbs(got2) {
-		t.Fatalf("缺省工作目录应解析为 .mowen/workspace/<拼音大写> 绝对路径，got=%s (期望后缀 %s)", got2, wantSuffix)
+	if want := filepath.Join(ws, "SHUJU"); got2 != want {
+		t.Fatalf("缺省工作目录应落在 cfg.Workspace() 之下，got=%s want=%s", got2, want)
 	}
 
 	// 3) workerId 为空 → 全局工作区

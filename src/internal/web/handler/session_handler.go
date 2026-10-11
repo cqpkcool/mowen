@@ -49,7 +49,10 @@ func (h *SessionHandler) createSession(c *services.Ctx) error {
 		CreatedAt: nowMs(),
 		UpdatedAt: nowMs(),
 	}
-	h.owner.sessions.Insert(s)
+	// 落库失败必须回错误：吞掉它会给前端一个库里根本不存在的会话 id，之后每条消息静默不存
+	if err := h.owner.sessions.Insert(s); err != nil {
+		rethrow(err, "创建会话失败")
+	}
 	c.Ok(s.ToJSON())
 	return nil
 }
@@ -81,9 +84,25 @@ func (h *SessionHandler) deleteSession(c *services.Ctx) error {
 	// 先强制停止该会话正在执行的任务，再删 tasks 行
 	h.owner.cancels.Cancel(sid)
 	h.owner.tasks.DeleteBySession(w.ID, sid)
+	// 副仓（context_archives）必须跟着走。会话是**软删**、默认会话 id 又是确定性的
+	// （common.DefaultSession = "default-"+workerID），而 WorkerSessionDao.Ensure 会把软删的行复活，
+	// 所以留着副仓等于：用户删掉那个会话之后，下一次聊天的 [召回记忆] 里还能读到它里面的工具输出原文。
+	// 全程没有日志、也没有任何读数会说「这里还有已删会话的内容」——形状上就是「删了但没真删」。
+	//
+	// 清失败只记 Error 不回 500：会话行此刻已经软删成功了，报「删除失败」是另一种说谎。
+	// messages 行这一侧没跟着清是刻意的（那属于「删除到底删多深」的裁定，见
+	// docs/memory-system-analysis.md 第十四节 D-9），本条只负责记忆侧。
+	if _, err := h.owner.conversations.DropArchiveSession(sid); err != nil {
+		log.Error("删除会话时清副仓失败 sid=" + sid + ": " + err.Error())
+	}
 	if sid == w.DefaultSessionID {
 		if err := h.owner.workers.UpdateDefaultSession(w.ID, ""); err != nil {
 			log.Warn("清空默认会话失败 " + w.ID + ": " + err.Error())
+		} else {
+			// 指针已经提交到库里，而 `w` 只是那份读穿缓存的副本：不失效的话，缓存会继续说
+			// 「默认会话还是这张」，而下一次「保存员工设置」正是拿这份副本当整行写回的基座
+			// ——刚删掉的会话会被静默写回默认指针。改库与改缓存必须同批发生。
+			h.owner.InvalidateWorkerCache(w.ID)
 		}
 	}
 	log.Info("软删会话 " + sid)

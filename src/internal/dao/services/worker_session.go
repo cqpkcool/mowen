@@ -50,7 +50,8 @@ func (s *WorkerSession) ToJSON() jsonx.Object {
 // 删除语义为软删（status='deleted'），保留父行以避免「删会话」与「对话在途落库」并发触发
 // SQLITE_CONSTRAINT_FOREIGNKEY。因此所有「有效会话」查询都必须过滤 status <> 'deleted'。
 type IWorkerSessionDao interface {
-	Insert(s *WorkerSession) *WorkerSession
+	// Insert 落库并返回真正的写结果：约束冲突（唯一可能的父行缺失）翻成 NOT_FOUND，一律上抛。
+	Insert(s *WorkerSession) error
 	// FindByID 不存在返回 nil；已软删的会话仍可被查到（供在途落库使用）。
 	FindByID(id string) (*WorkerSession, error)
 	// ListByWorker 有效会话列表（已过滤软删），按 updated_at 倒序。

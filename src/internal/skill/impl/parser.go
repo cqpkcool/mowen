@@ -9,15 +9,6 @@ import (
 	"github.com/mowen/mowen-go/src/internal/skill/model"
 )
 
-// DefaultSkillParser 极简 YAML frontmatter 解析器（零依赖），对应 Java
-// com.mowen.chatroom.skill.internal.DefaultSkillParser。
-//
-// 仅实现 Skill 所需的子集，刻意保持轻量，不引入完整 YAML 库。支持：
-//   - 标量：key: value（值可加引号）；
-//   - 块标量：key: | 或 key: > 后接缩进的多行正文；
-//   - 嵌套映射：metadata: 下缩进的 author / short-description；
-//   - 容错：frontmatter 缺失时回退用目录名作为 name，并从 body 首段推导描述。
-type DefaultSkillParser struct{}
 
 // 上限与 Java 对齐（DefaultSkillParser.MAX_NAME_LEN / MAX_DESC_LEN）。
 const (

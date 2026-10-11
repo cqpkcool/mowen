@@ -32,7 +32,6 @@ func (h *McpHandler) Register(r *services.Router) {
 	r.Get("/api/mcp/tools", h.mcpTools)
 	r.Get("/api/mcp/config", h.getConfig)
 	r.Put("/api/mcp/config", h.putConfig)
-	r.Post("/api/mcp/config", h.putConfig)
 	r.Post("/api/mcp/reload", h.reload)
 }
 

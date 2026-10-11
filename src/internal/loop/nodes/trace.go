@@ -32,7 +32,6 @@ type modelSubmitHookable interface {
 const (
 	previewSys  = 1500 // 系统提示截断阈值（节点覆盖的 worker 配置，对排查 override 最有价值）
 	previewText = 1000 // 用户文本 / 模型回复截断阈值
-	previewArgs = 400  // 单个工具调用参数截断阈值
 )
 
 // preview 截断超长文本，避免日志膨胀（同时保留前 n 个 rune 供排查）。

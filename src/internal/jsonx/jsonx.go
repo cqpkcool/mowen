@@ -183,34 +183,10 @@ func (o Object) IntOr(k string, def int) int {
 // Long 取 int64。
 func (o Object) Long(k string) int64 { return ToLong(o.Get(k)) }
 
-// LongOr 取 int64；缺键或不可解析返回 def。
-func (o Object) LongOr(k string, def int64) int64 {
-	v := o.Get(k)
-	if v == nil {
-		return def
-	}
-	n, ok := TryLong(v)
-	if !ok {
-		return def
-	}
-	return n
-}
 
 // Float 取 float64。
 func (o Object) Float(k string) float64 { return ToFloat(o.Get(k)) }
 
-// FloatOr 取 float64；缺键或不可解析返回 def。
-func (o Object) FloatOr(k string, def float64) float64 {
-	v := o.Get(k)
-	if v == nil {
-		return def
-	}
-	f, ok := TryFloat(v)
-	if !ok {
-		return def
-	}
-	return f
-}
 
 // Bool 取布尔；支持 true/1/yes/on。
 func (o Object) Bool(k string) bool { return ToBool(o.Get(k)) }
@@ -231,13 +207,6 @@ func (o Object) BoolOr(k string, def bool) bool {
 // Obj 取子对象；不存在或类型不符返回 nil（对齐 getJSONObject）。
 func (o Object) Obj(k string) Object { return ToObject(o.Get(k)) }
 
-// ObjOrNew 取子对象；不存在则返回新空对象（不写回）。
-func (o Object) ObjOrNew(k string) Object {
-	if s := o.Obj(k); s != nil {
-		return s
-	}
-	return NewObject()
-}
 
 // Arr 取子数组；不存在或类型不符返回 nil。
 func (o Object) Arr(k string) Array { return ToArray(o.Get(k)) }

@@ -20,7 +20,6 @@ import (
 )
 
 var (
-	imageInExts  = []string{"png", "jpg", "jpeg", "gif", "bmp", "webp", "tiff"}
 	imageOutExts = []string{"png", "jpg", "jpeg", "gif", "bmp", "tiff"} // webp 仅能解码，暂不支持编码
 )
 

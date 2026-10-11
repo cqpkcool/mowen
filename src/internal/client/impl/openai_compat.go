@@ -719,8 +719,6 @@ func firstNonBlank(vals ...string) string {
 	return ""
 }
 
-func nz(s string) string { return s }
-
 func maxInt(a, b int) int {
 	if a > b {
 		return a

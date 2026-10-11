@@ -13,7 +13,6 @@ import (
 )
 
 var (
-	videoInExts  = []string{"mp4", "mkv", "webm", "avi", "mov", "flv", "wmv", "m4v"}
 	videoOutExts = []string{"mp4", "mkv", "webm", "avi", "mov", "m4v"}
 	audioOutExts = []string{"mp3", "wav", "m4a", "flac"}
 )

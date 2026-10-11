@@ -54,6 +54,9 @@ func (h *WorkerQueryHandler) roundTraces(c *services.Ctx) error {
 
 	// 同时返回 node_runs（按会话 ID 查询），前端直接用于按节点分组渲染
 	var nrs []*loopdao.LoopNodeRun
+	// taskByRun：run → 所属任务。agentloop_node_runs 不存 task_id，任务链视角下前端要靠它
+	// 把「本任务的最新请求」从整条链里择出来（调试弹窗），否则评审/修订任务的请求会串台。
+	taskByRun := map[string]string{}
 	if h.owner.loopEngine != nil {
 		if len(chain) > 0 {
 			// 任务链视角：经 runs.task_id 定位本链各任务的运行，再取其节点运行（按开始时间排序）。
@@ -68,6 +71,7 @@ func (h *WorkerQueryHandler) roundTraces(c *services.Ctx) error {
 						continue
 					}
 					seenRun[r.ID] = true
+					taskByRun[r.ID] = tid
 					rs, rerr2 := h.owner.loopEngine.NodeRuns().ListByRun(r.ID)
 					if rerr2 != nil {
 						continue
@@ -94,7 +98,7 @@ func (h *WorkerQueryHandler) roundTraces(c *services.Ctx) error {
 	if len(nrs) > 0 {
 		// agent loop 画布引擎已产出结构化 node_runs（含 judge / requestJson / responseJson / 计时等），优先使用
 		// 节点名称回填：agentloop_node_runs 只存 nodeId，画布节点名（taskDesc）存在 agentloop_nodes；
-		// 逐轮明细标题要求显示节点名而非「xx节点」类型标签，此处按当前画布 join 回填
+		// 节点执行明细标题要求显示节点名而非「xx节点」类型标签，此处按当前画布 join 回填
 		// （历史已改名/删除的节点查不到，回退前端类型标签）。
 		nameByNode := map[string]string{}
 		if h.owner.loopEngine != nil {
@@ -108,16 +112,19 @@ func (h *WorkerQueryHandler) roundTraces(c *services.Ctx) error {
 		}
 		nodeRunsArr = jsonx.NewArray()
 		for _, nr := range nrs {
-			o := nr.ToJSON()
+			o := nodeRunObject(nr)
 			if nm, ok := nameByNode[nr.NodeID]; ok {
 				o.Put("name", nm)
+			}
+			if tid, ok := taskByRun[nr.RunID]; ok {
+				o.Put("taskId", tid)
 			}
 			nodeRunsArr.Add(o)
 		}
 	} else if traceRows, e := h.traceRowsForChain(sid, chain); e == nil && len(traceRows) > 0 {
 		// 内置 loop（画布未启用）不写 agentloop_node_runs，但两类 loop 都会写 chat_events 执行轨迹行
 		// （trace_node / trace_output / trace_edge）。据此重建与 renderNodeTree 兼容的 nodeRuns，
-		// 使「逐轮明细」对任意会话都统一渲染为节点实例树，而不是退化为旧平铺卡片。
+		// 使「节点执行明细」对任意会话都统一渲染为节点实例树，而不是退化为旧平铺卡片。
 		nodeRunsArr = buildNodeRunsFromTraceRows(traceRows)
 		// 轨迹重建的节点树不依赖 round_traces 的「按 model 节点序」映射（两类 loop 的 round_traces 条数与
 		// trace_node 条数并不一致），置空避免 model 节点错配提交消息/工具，造成展示错乱。
@@ -139,6 +146,46 @@ func (h *WorkerQueryHandler) traceRowsForChain(sid string, chain []string) ([]*d
 	return h.owner.conversations.ListTraceRows(sid)
 }
 
+// flattenTraceOutput 把 tools 节点 _tv 信封的 trace_output content 展开为 modal 可读文本：
+// tool 段 → 「工具名（成功/失败）\n结果」，text 段 → 原样；非信封（纯文本/旧数据）原样返回。
+// modal 是纯文本视图，不该看到为聊天区折叠卡设计的 JSON。
+func flattenTraceOutput(content string) string {
+	if content == "" {
+		return ""
+	}
+	env := jsonx.ParseObject(content)
+	if env == nil || env.Int("_tv") != 1 {
+		return content
+	}
+	items := env.Arr("items")
+	parts := make([]string, 0, items.Size())
+	for i := 0; i < items.Size(); i++ {
+		it := items.Obj(i)
+		switch it.Str("kind") {
+		case "tool":
+			head := it.Str("name")
+			if head == "" {
+				head = "tool"
+			}
+			if it.Has("ok") && !it.Bool("ok") {
+				head += "（失败）"
+			} else {
+				head += "（成功）"
+			}
+			if out := it.Str("output"); out != "" {
+				parts = append(parts, head+"\n"+out)
+			} else {
+				parts = append(parts, head)
+			}
+		default:
+			if t := it.Str("text"); t != "" {
+				parts = append(parts, t)
+			}
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
 // buildNodeRunsFromTraceRows 从 chat_events 执行轨迹行重建与前端 renderNodeTree 兼容的 nodeRuns 数组。
 // 节点类型无法从 guid 解析（内置 loop 的 guid 中段 nodeId 为不透明 id），故按 Name 推断；
 // 分支节点以「是否存在 trace_edge 子行」为权威判定。
@@ -153,7 +200,9 @@ func buildNodeRunsFromTraceRows(rows []*daosvc.MessageRow) jsonx.Array {
 		switch r.Role {
 		case daosvc.RoleTraceOutput:
 			if r.ParentID != "" {
-				outputs[r.ParentID] = append(outputs[r.ParentID], r.Content)
+				if flat := flattenTraceOutput(r.Content); flat != "" {
+					outputs[r.ParentID] = append(outputs[r.ParentID], flat)
+				}
 			}
 		case daosvc.RoleTraceEdge:
 			if r.ParentID != "" {

@@ -86,7 +86,7 @@ type ReviewerResult struct {
 	Comments string          // 简明结论（给 executor 的修订反馈）
 	Evidence jsonx.Array     // 证据：[{file,line,issue}]
 	Messages []*model.ReviewerMessage // 跑次内对话（供 RunService 落库 reviewer_messages）
-	// 逐轮明细（v-latest）：本跑次实际解析出的模型配置 / 实际下发的工具规格 / 累计 token 用量（JSON 字符串）。
+	// 节点执行明细（v-latest）：本跑次实际解析出的模型配置 / 实际下发的工具规格 / 累计 token 用量（JSON 字符串）。
 	ModelConfigJSON string
 	ToolSpecsJSON   string
 	TokenUsageJSON  string

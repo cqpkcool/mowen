@@ -118,20 +118,12 @@ func (d *TaskStore) insertTask(workerID, sessionID, userText, imagesJSON, mode, 
 	return id
 }
 
-func (d *TaskStore) queryMaxSeq(workerID, sessionID string) int {
-	var n int
-	_ = d.ds.Exec(func(db *sql.DB) error {
-		return db.QueryRow(
-			"SELECT COALESCE(MAX(seq),0) FROM tasks WHERE worker_id=? AND session_id=?",
-			workerID, sessionID).Scan(&n)
-	})
-	return n
-}
-
 // ClaimOldest 原子取出某会话最早一条 pending 任务并置为 running；无则返回 nil。
 func (d *TaskStore) ClaimOldest(workerID, sessionID string) *services.TaskRow {
 	var result *services.TaskRow
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	// claim 失败（含 running 翻转那一步写不进去）必须出声：静默 nil 与「无 pending」不可分，
+	// drain 会判定本批结束、交还归属，任务却永远停在 pending/running 的半途状态。
+	if err := d.ds.Exec(func(db *sql.DB) error {
 		var id string
 		row := db.QueryRow(
 			"SELECT id FROM tasks WHERE worker_id=? AND session_id=? AND status='pending' "+
@@ -153,7 +145,9 @@ func (d *TaskStore) ClaimOldest(workerID, sessionID string) *services.TaskRow {
 		}
 		result = t
 		return nil
-	})
+	}); err != nil {
+		taskLog.Error("任务 claim 失败 worker=" + workerID + " session=" + sessionID + ": " + err.Error())
+	}
 	return result
 }
 
@@ -166,8 +160,18 @@ func (d *TaskStore) MarkCancelled(id string) { d.setStatus(id, services.TaskCanc
 // Reopen 已被移除：工作室评审闭环不再「覆写原任务行续跑」，改为 InsertChild 新建修订子任务（parent_task_id + source='reviewer'），
 // 保证用户原始任务（根任务）永不被评审反馈覆盖（需求第八节）。
 
+// write 写路径统一收口：Exec 的错误必须当场进日志。
+// 任务状态写失败是**有后续后果**的静默 —— 终态没落库的任务会以 running 留在表里，
+// 下次启动被 ResumeAll 当「被打断的任务」重放，用户看到同一句话又跑一遍。
+// （旧实现一律「下划线丢弃 Exec 返回值」，与 DeleteByID 整改前同一个毛病：失败与无操作不可分。）
+func (d *TaskStore) write(op string, fn func(*sql.DB) error) {
+	if err := d.ds.Exec(fn); err != nil {
+		taskLog.Error("任务写库失败 op=" + op + ": " + err.Error())
+	}
+}
+
 func (d *TaskStore) setStatus(id, status string) {
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	d.write("setStatus:"+status, func(db *sql.DB) error {
 		_, e := db.Exec("UPDATE tasks SET status=?, ended_at=? WHERE id=?",
 			status, time.Now().UnixMilli(), id)
 		return e
@@ -176,12 +180,8 @@ func (d *TaskStore) setStatus(id, status string) {
 
 // MarkUserPersisted 记录本任务已落库的用户消息 id（runOne 落库后置位）。
 func (d *TaskStore) MarkUserPersisted(id, msgID string) {
-	v := msgID
-	if v == "" {
-		v = ""
-	}
-	_ = d.ds.Exec(func(db *sql.DB) error {
-		_, e := db.Exec("UPDATE tasks SET user_msg_id=? WHERE id=?", v, id)
+	d.write("MarkUserPersisted", func(db *sql.DB) error {
+		_, e := db.Exec("UPDATE tasks SET user_msg_id=? WHERE id=?", msgID, id)
 		return e
 	})
 }
@@ -189,18 +189,19 @@ func (d *TaskStore) MarkUserPersisted(id, msgID string) {
 // UserMsgID 读取本任务已落库的用户消息 id（空串=尚未落库）。
 func (d *TaskStore) UserMsgID(id string) string {
 	var v string
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	// 读失败也要出声：这个值是「用户消息是否已落库」的幂等判据，
+	// 静默返回空串会让 runOne 对同一任务重插一条用户消息（历史里出现两句同样的话）。
+	if err := d.ds.Exec(func(db *sql.DB) error {
 		return db.QueryRow("SELECT user_msg_id FROM tasks WHERE id=?", id).Scan(&v)
-	})
-	if v == "" {
-		return ""
+	}); err != nil {
+		taskLog.Error("UserMsgID 查询失败 task=" + id + ": " + err.Error())
 	}
 	return v
 }
 
 // CancelPending 取消某会话所有 pending（停止按钮清队列）。
 func (d *TaskStore) CancelPending(workerID, sessionID string) {
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	d.write("CancelPending", func(db *sql.DB) error {
 		_, e := db.Exec(
 			"UPDATE tasks SET status='cancelled', ended_at=? "+
 				"WHERE worker_id=? AND session_id=? AND status='pending'",
@@ -212,7 +213,7 @@ func (d *TaskStore) CancelPending(workerID, sessionID string) {
 // MarkStoppedBySession 把该会话「未完成且非异常结束」的任务置为 stopped。
 // failed（异常结束）保持原状，不被 stopped 覆写。
 func (d *TaskStore) MarkStoppedBySession(workerID, sessionID string) {
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	d.write("MarkStoppedBySession", func(db *sql.DB) error {
 		_, e := db.Exec(
 			"UPDATE tasks SET status='stopped', ended_at=? "+
 				"WHERE worker_id=? AND session_id=? AND status NOT IN ('done','cancelled','failed')",
@@ -223,7 +224,7 @@ func (d *TaskStore) MarkStoppedBySession(workerID, sessionID string) {
 
 // MarkStoppedByID 单条任务置为 stopped（运行循环取消时精确置位）。
 func (d *TaskStore) MarkStoppedByID(id string) {
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	d.write("MarkStoppedByID", func(db *sql.DB) error {
 		_, e := db.Exec(
 			"UPDATE tasks SET status='stopped', ended_at=? "+
 				"WHERE id=? AND status NOT IN ('done','cancelled','failed')",
@@ -235,7 +236,7 @@ func (d *TaskStore) MarkStoppedByID(id string) {
 // MarkFailed 单条任务置为 failed（异常结束：模型调用失败 / 节点错误等非用户停止、非正常完成）。
 // 不覆写已终态（done/cancelled/failed/stopped）的任务。
 func (d *TaskStore) MarkFailed(id string) {
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	d.write("MarkFailed", func(db *sql.DB) error {
 		_, e := db.Exec(
 			"UPDATE tasks SET status='failed', ended_at=? "+
 				"WHERE id=? AND status NOT IN ('done','cancelled','failed','stopped')",
@@ -246,7 +247,7 @@ func (d *TaskStore) MarkFailed(id string) {
 
 // DeleteBySession 物理删除某会话的全部任务记录（不论状态）。
 func (d *TaskStore) DeleteBySession(workerID, sessionID string) {
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	d.write("DeleteBySession", func(db *sql.DB) error {
 		_, e := db.Exec("DELETE FROM tasks WHERE worker_id=? AND session_id=?", workerID, sessionID)
 		return e
 	})
@@ -254,7 +255,7 @@ func (d *TaskStore) DeleteBySession(workerID, sessionID string) {
 
 // DeleteByWorker 物理删除某 worker 的全部任务记录（不论状态）。
 func (d *TaskStore) DeleteByWorker(workerID string) {
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	d.write("DeleteByWorker", func(db *sql.DB) error {
 		_, e := db.Exec("DELETE FROM tasks WHERE worker_id=?", workerID)
 		return e
 	})
@@ -265,27 +266,41 @@ func (d *TaskStore) DeleteByWorker(workerID string) {
 // 判定口径：存在 role='assistant' 的 messages，或存在任意 chat_events 行（均按 task_id 归属）。
 // 用途：发送前的清理只允许删「空壳任务」（无任何产出），
 // 否则每发一条新消息就会把上一轮的 messages（会话上下文）与 chat_events（气泡）一并删掉。
+//
+// 返回 nil（不是空 map）= 「这次读不出来」。两者必须可分：调用方拿到空 map 会把每条任务都标成
+// 无产出，前端据此在发送前删任务并级联删掉 messages/chat_events —— 一次 DB 抖动因此会变成
+// 「删掉整个会话的历史」。nil 则让 hasOutput 这个键整个不下发，前端的口径是字段缺失保守视为
+// 有产出、宁可不删（见 static/split/app.js/08-files-trace.js 的 deleteNonRunningSessionTasks）。
 func (d *TaskStore) TaskIDsWithOutput(sessionID string) map[string]bool {
-	out := map[string]bool{}
 	if sessionID == "" {
-		return out
+		return map[string]bool{}
 	}
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	out := map[string]bool{}
+	anyFailure := false
+	if err := d.ds.Exec(func(db *sql.DB) error {
 		collect := func(q string) {
 			rows, e := db.Query(q, sessionID)
 			if e != nil {
 				taskLog.Error("TaskIDsWithOutput 查询失败 sql=" + q + " err=" + e.Error())
+				anyFailure = true
 				return
 			}
 			defer rows.Close()
 			for rows.Next() {
 				var tid string
 				if err := rows.Scan(&tid); err != nil {
+					// 单行读不动同样算「读不出来」：少一个 task_id 就等于把它判成空壳。
+					taskLog.Error("TaskIDsWithOutput 扫描失败 err=" + err.Error())
+					anyFailure = true
 					continue
 				}
 				if tid != "" {
 					out[tid] = true
 				}
+			}
+			if e := rows.Err(); e != nil {
+				taskLog.Error("TaskIDsWithOutput 迭代失败 err=" + e.Error())
+				anyFailure = true
 			}
 		}
 		// 1) 有过模型回复（assistant 消息）
@@ -293,7 +308,13 @@ func (d *TaskStore) TaskIDsWithOutput(sessionID string) map[string]bool {
 		// 2) 渲染过气泡（chat_events）
 		collect("SELECT DISTINCT task_id FROM chat_events WHERE session_id=? AND COALESCE(task_id,'')<>''")
 		return nil
-	})
+	}); err != nil {
+		taskLog.Error("TaskIDsWithOutput 执行失败 session=" + sessionID + ": " + err.Error())
+		anyFailure = true
+	}
+	if anyFailure {
+		return nil
+	}
 	return out
 }
 
@@ -311,7 +332,7 @@ func (d *TaskStore) DeleteByID(id string) (int, int, int) {
 		n, _ := res.RowsAffected()
 		return int(n)
 	}
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	if err := d.ds.Exec(func(db *sql.DB) error {
 		// 1. 查出任务的 status、user_msg_id 和 session_id
 		var status, userMsgID, sessionID string
 		row := db.QueryRow("SELECT status, user_msg_id, session_id FROM tasks WHERE id=?", id)
@@ -368,7 +389,7 @@ func (d *TaskStore) DeleteByID(id string) (int, int, int) {
 					if end > len(replyIDs) {
 						end = len(replyIDs)
 					}
-					if n, e2 := deleteIDsIn(db, "messages", replyIDs[i:end]); e2 != nil {
+					if n, e2 := deleteMessagesByIDs(db, replyIDs[i:end]); e2 != nil {
 						taskLog.Error("DeleteByID 删除旧回复消息失败: " + e2.Error())
 					} else {
 						mDel += n
@@ -387,37 +408,32 @@ func (d *TaskStore) DeleteByID(id string) (int, int, int) {
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		taskLog.Error("DeleteByID 整笔删除失败 task=" + id + ": " + err.Error())
+	}
 	return tDel, mDel, cDel
 }
 
 // PendingCount 该会话当前 pending 数（排队上限判断）。
 func (d *TaskStore) PendingCount(workerID, sessionID string) int {
 	var n int
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	// 查询失败必须出声：它顶着 Submit 的 QueueMaxPerSession 闸门，
+	// 静默返回 0 等于当场关掉排队上限（后续每条提交都直接落库排队）。
+	if err := d.ds.Exec(func(db *sql.DB) error {
 		return db.QueryRow(
 			"SELECT COUNT(*) FROM tasks WHERE worker_id=? AND session_id=? AND status='pending'",
 			workerID, sessionID).Scan(&n)
-	})
+	}); err != nil {
+		taskLog.Error("PendingCount 查询失败 worker=" + workerID + " session=" + sessionID + ": " + err.Error())
+	}
 	return n
-}
-
-// FindDuplicatePending 查找同会话下相同 userText 的 pending 任务 id（去重用）；无重复返回空串。
-func (d *TaskStore) FindDuplicatePending(workerID, sessionID, userText string) string {
-	text := userText
-	var id string
-	_ = d.ds.Exec(func(db *sql.DB) error {
-		row := db.QueryRow(
-			"SELECT id FROM tasks WHERE worker_id=? AND session_id=? AND status='pending' AND user_text=? "+
-				"ORDER BY created_at DESC LIMIT 1", workerID, sessionID, text)
-		return row.Scan(&id)
-	})
-	return id
 }
 
 func (d *TaskStore) queryTasks(query string, args ...any) []*services.TaskRow {
 	var out []*services.TaskRow
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	// 查询失败要出声：静默返回空表会把「库坏了」粉饰成「队列为空」——前端的待处理列表
+	// 与「停止」弹窗的数据源都是这里。
+	if err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(query, args...)
 		if e != nil {
 			return e
@@ -431,7 +447,9 @@ func (d *TaskStore) queryTasks(query string, args ...any) []*services.TaskRow {
 			out = append(out, t)
 		}
 		return rows.Err()
-	})
+	}); err != nil {
+		taskLog.Error("任务查询失败 sql=" + query + ": " + err.Error())
+	}
 	return out
 }
 
@@ -453,10 +471,15 @@ func (d *TaskStore) ListRunning(workerID string) []*services.TaskRow {
 func (d *TaskStore) FindByID(id string) (*services.TaskRow, error) {
 	var result *services.TaskRow
 	var err error
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	// 外层 Exec 的 error 也要并入返回：注释承诺「数据库异常返回 error」，
+	// 旧实现却 `_ =` 丢掉它 —— 连接层出错时只会得到 (nil, nil)，与「任务不存在」不可分
+	// （评审链据此判断 lastTask 状态，读到「不存在」就直接跳过，整条链静默失忆）。
+	if execErr := d.ds.Exec(func(db *sql.DB) error {
 		result, err = selectTaskByID(db, id)
 		return nil
-	})
+	}); execErr != nil && err == nil {
+		return nil, execErr
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -479,7 +502,7 @@ func (d *TaskStore) ListInterrupted() []*services.TaskRow {
 
 // ResetRunningToPending 重启恢复：把残留 running 重置为 pending。
 func (d *TaskStore) ResetRunningToPending() {
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	d.write("ResetRunningToPending", func(db *sql.DB) error {
 		_, e := db.Exec("UPDATE tasks SET status='pending', started_at=0 WHERE status='running'")
 		return e
 	})
@@ -535,16 +558,13 @@ func collectLegacyReplies(db *sql.DB, sessionID string, msgSeq int) (int, []stri
 	return maxSeq, ids, nil
 }
 
-// deleteIDsIn 按主键批量删除，返回影响行数。table 仅限内部常量传入。
-func deleteIDsIn(db *sql.DB, table string, ids []string) (int, error) {
+// deleteMessagesByIDs 按主键批量删除 messages，返回影响行数。
+//
+// 表名写死在语句里、不收参数：调用方只有「删 messages」这一种。一旦开一个 table 参数，
+// 拼进 SQL 的就得靠白名单兜，而白名单里其余那几项从来没人传过。
+func deleteMessagesByIDs(db *sql.DB, ids []string) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
-	}
-	// 表名走白名单，杜绝任何外部输入拼接进 SQL
-	switch table {
-	case "messages", "chat_events", "todos":
-	default:
-		return 0, common.ErrBadRequest("非法表名: " + table)
 	}
 	ph := make([]string, len(ids))
 	args := make([]any, len(ids))
@@ -552,7 +572,7 @@ func deleteIDsIn(db *sql.DB, table string, ids []string) (int, error) {
 		ph[i] = "?"
 		args[i] = id
 	}
-	res, err := db.Exec("DELETE FROM "+table+" WHERE id IN ("+strings.Join(ph, ",")+")", args...)
+	res, err := db.Exec("DELETE FROM messages WHERE id IN ("+strings.Join(ph, ",")+")", args...)
 	if err != nil {
 		return 0, err
 	}
@@ -594,9 +614,13 @@ func mapTask(rows *sql.Rows) (*services.TaskRow, error) {
 // ParentTaskID 读取某任务的父任务 id（空串=根任务）。
 func (d *TaskStore) ParentTaskID(id string) string {
 	var v string
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	// 空串同时是「根任务」和「查不到」的返回值，所以读失败必须出声，
+	// 否则一次 DB 抖动会把子任务当根任务展示（评审链的层级就此消失）。
+	if err := d.ds.Exec(func(db *sql.DB) error {
 		return db.QueryRow("SELECT parent_task_id FROM tasks WHERE id=?", id).Scan(&v)
-	})
+	}); err != nil && err != sql.ErrNoRows {
+		taskLog.Error("ParentTaskID 查询失败 task=" + id + ": " + err.Error())
+	}
 	return v
 }
 
@@ -604,9 +628,13 @@ func (d *TaskStore) ParentTaskID(id string) string {
 // 空值兜底为 taskID 自身，与 mapTask 的行为保持一致。
 func (d *TaskStore) RootTaskID(id string) string {
 	var v string
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	// 兜底成 id 意味着「把这条链当成只有一节」——读失败时必须留下证据，
+	// 否则 ListChain 只会取到自身一节，链上其余任务的产出在界面上凭空消失。
+	if err := d.ds.Exec(func(db *sql.DB) error {
 		return db.QueryRow("SELECT root_task_id FROM tasks WHERE id=?", id).Scan(&v)
-	})
+	}); err != nil && err != sql.ErrNoRows {
+		taskLog.Error("RootTaskID 查询失败 task=" + id + ": " + err.Error())
+	}
 	if v == "" {
 		return id
 	}
@@ -622,7 +650,9 @@ func (d *TaskStore) ListChain(rootTaskID string) []string {
 		return nil
 	}
 	out := make([]string, 0, 8)
-	_ = d.ds.Exec(func(db *sql.DB) error {
+	// 返回空切片是调用方「回退到 ChainFromRoot」的信号，因此查询失败也要出声：
+	// 否则回退链与真·无子任务不可分，链视图可能静默缺一节。
+	if err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(
 			"SELECT id FROM tasks WHERE root_task_id=? ORDER BY seq ASC, created_at ASC, id ASC",
 			rootTaskID)
@@ -638,7 +668,9 @@ func (d *TaskStore) ListChain(rootTaskID string) []string {
 			out = append(out, id)
 		}
 		return rows.Err()
-	})
+	}); err != nil {
+		taskLog.Error("ListChain 查询失败 root=" + rootTaskID + ": " + err.Error())
+	}
 	return out
 }
 

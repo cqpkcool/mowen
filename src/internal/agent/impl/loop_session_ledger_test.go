@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mowen/mowen-go/src/internal/buildmessage"
 	"github.com/mowen/mowen-go/src/internal/client/model"
+	"github.com/mowen/mowen-go/src/internal/compaction"
 	"github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 )
@@ -37,7 +37,7 @@ func bigWriteDialogue(n, size int, path string) []model.ChatMessage {
 func ledgerMessages(msgs []model.ChatMessage) []model.ChatMessage {
 	var out []model.ChatMessage
 	for _, m := range msgs {
-		if m.Role == model.RoleSystem && strings.HasPrefix(m.Content, buildmessage.LedgerPrefix()) {
+		if m.Role == model.RoleSystem && strings.HasPrefix(m.Content, "[工作台账]") {
 			out = append(out, m)
 		}
 	}
@@ -50,17 +50,16 @@ func TestMaybeCompactContext_KeepsWorkLedger(t *testing.T) {
 	base := config.NewAiManagementConfig(t.TempDir())
 	ov := jsonx.NewObject()
 	ov.Put("contextTokenBudget", 400) // 极小预算，强制超预算压缩
-	ov.Put("contextCompactEvery", 0)  // 关闭定期，单独验证超预算分支
 	cfgSvc := config.NewMergedConfig(base, ov)
 
 	// 对话需超过 minCompactableTokens(5000) 下限，否则也会因「无需压缩」而跳过。
 	msgs := bigWriteDialogue(12, 800, "solar-system.html")
-	s := newCompactSession(cfgSvc, buildmessage.Default(), msgs)
+	s := newCompactSession(cfgSvc, compaction.New(), msgs)
 	s.round = 1
 	s.maybeCompactContext()
 
-	if s.cs.compactCount != 1 {
-		t.Fatalf("超预算应触发 1 次压缩，actual cs.compactCount=%d", s.cs.compactCount)
+	if s.cs.CompactCount != 1 {
+		t.Fatalf("超预算应触发 1 次压缩，actual cs.compactCount=%d", s.cs.CompactCount)
 	}
 	leds := ledgerMessages(s.messages)
 	if len(leds) != 1 {

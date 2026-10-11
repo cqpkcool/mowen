@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 )
 
@@ -83,11 +84,20 @@ func (e *PlanExecutor) Execute(ctx *NodeContext) (string, string, error) {
 
 	// 3) 投递当前进度。
 	out := renderPlan(p)
-	ctx.SetLastOutput(out)
-	ctx.Inject(out)
+	if out == "" {
+		// 队列还没建立（mode=queue 而从未规划出步骤）时没有进度可投递。此时**必须原样透传**：
+		// 把空串写进内容通道，end 节点就会拿空串当最终答案，上游产出被这个节点静默吞掉。
+		// 与 repl / summarize 的跳过同一口径——没做事的节点不动 lastOutput。
+		out = last
+	} else {
+		ctx.SetLastOutput(out)
+		ctx.Inject(out)
+	}
 	if ctx.NodeRun != nil {
-		b, _ := json.Marshal(map[string]any{"steps": p.Steps, "cursor": p.Cursor, "replans": p.Replans})
-		ctx.NodeRun.ResponseJSON = string(b)
+		// 合并而不是整格覆盖：buildSteps 那一侧已经把「本轮压没压这份流程数据」的读数写进来了，
+		// 直接赋值会把压缩小节抹掉（steps/cursor/replans 三个键本来也没人和别人抢）。
+		mergeNodeRunResponse(ctx, jsonx.NewObject().
+			Put("steps", p.Steps).Put("cursor", p.Cursor).Put("replans", p.Replans))
 		ctx.NodeRun.Output = out
 	}
 	ctx.MarkDone(out)
@@ -104,8 +114,6 @@ func planModeAuto(p *PlanState) string {
 
 // buildSteps 用一次 LLM 调用产出（或修订）步骤队列。返回 (输出, finish, 是否成功)。
 func (e *PlanExecutor) buildSteps(ctx *NodeContext, p *PlanState, mode, last string) (string, string, bool) {
-	prompt := planPrompt(mode, ctx.Task, last, p, planCfg(ctx.Node).MaxSteps)
-
 	evalID := "plan-" + ctx.Run.ID + "-" + ctx.Node.ID
 	evalReq := &agentsvc.AgentRequest{
 		Worker:  ctx.Host,
@@ -114,7 +122,7 @@ func (e *PlanExecutor) buildSteps(ctx *NodeContext, p *PlanState, mode, last str
 		Mode:    ctx.Req.Mode,
 		Stream:  false,
 	}
-	ls, err := ctx.NewEvalSession(evalReq, agentsvc.NOOP, evalID)
+	ls, err := ctx.NewEvalSession(evalReq, evalListener(ctx), evalID)
 	if err != nil {
 		ctx.MarkError(err.Error())
 		return "", "error", false
@@ -123,6 +131,17 @@ func (e *PlanExecutor) buildSteps(ctx *NodeContext, p *PlanState, mode, last str
 	if nc, ok := ls.(nodeConfigurable); ok {
 		nc.ApplyNodeOverride(NodeModelOverride(ctx.Node, ctx.Req.Model))
 	}
+
+	// 压缩入口（画布上点本节点图标开的那一格）。
+	//
+	// 会话必须先建、提示词后拼：口径要交给**真正跑这一次调用**的那条会话，而「要不要压、压到多少」
+	// 的生效参数只有它回显得出来（见 compress_config.go 那句「第二份判据」）。
+	// 压的是「已经做完的那段现场」（last）——计划节点要看的正是它，而队列越往后那份现场越大。
+	tr := newNodeCompactionTrace(ctx)
+	defer tr.record(ctx)
+	tr.attach(ls)
+	prompt := planPrompt(mode, ctx.Task, tr.flow(ctx, "plan-compact", last), p, planCfg(ctx.Node).MaxSteps)
+
 	if ctx.Calls != nil {
 		*ctx.Calls++
 	}

@@ -29,16 +29,51 @@ func menuShape(items []Item) string {
 	return sb.String()
 }
 
-// TestBuildMenuShapeIsFixed 钉住 BuildMenu 的输出形状：八行、下标与 id 一一对应，
+// rowAt 按 id 找行号，不数下标。
+//
+// 为什么这份文件里的用例都要经它：下面每一条都靠「第 N 行」来指定被改的那一格，而菜单
+// 加一行就会让它们集体指错地方 —— 指错了未必红（比如把一个可点行当成另一个可点行改），
+// 于是「形状恒定」这一族自己的用例反倒成了最先失效的那一块。id 才是这一族真正的锚。
+func rowAt(t *testing.T, items []Item, id string) int {
+	t.Helper()
+	for i, it := range items {
+		if !it.Separator && it.ID == id {
+			return i
+		}
+	}
+	t.Fatalf("菜单里没有 id=%q 的那一行：形状已经变了，下面的判据无从下手", id)
+	return -1
+}
+
+func sepAt(t *testing.T, items []Item, n int) int {
+	t.Helper()
+	seen := 0
+	for i, it := range items {
+		if it.Separator {
+			if seen == n {
+				return i
+			}
+			seen++
+		}
+	}
+	t.Fatalf("菜单里没有第 %d 条分隔线：形状已经变了", n+1)
+	return -1
+}
+
+// TestBuildMenuShapeIsFixed 钉住 BuildMenu 的输出形状：九行、下标与 id 一一对应，
 // 而且**与现值无关**（不管服务起没起来、登录项四种态哪一种）。
 //
 // 为什么形状要单独钉、而不满足于上面那条「行序」测试：那一条只看 ready 态，
 // 而真正会出事的是「换个现值就少一行」—— 服务停掉时如果地址那一行整行消失，
 // 壳那一侧收到的是 Rebuild，而屏幕上已经有一张菜单，它只能拒绝重建并报一行日志，
 // 于是用户看到的是「菜单永远停在服务还活着时的样子」。行少一行在界面上毫无痕迹。
+//
+// 第二行（在浏览器中打开）是 2026-09-29 补的那一张脸：窗口现在启动就建（托盘态先藏着），
+// 但「开不出来」那几种（没带壳的构建、本机没有 WebView2 Runtime）仍然要有一条能走的退路，
+// 而这一族的形状判据要求它**恒在** —— 只在没窗时才画那一行，等于每次换现值都要重建菜单。
 func TestBuildMenuShapeIsFixed(t *testing.T) {
 	want := strings.Join([]string{
-		IDOpenMain, IDPanel, "-", IDAddressLine, "-", IDAutostart, "-", IDQuit,
+		IDOpenMain, IDOpenBrowser, "-", "-", IDAutostart, "-", IDQuit,
 	}, "|")
 	states := []State{}
 	base := readyState()
@@ -104,20 +139,23 @@ func TestPlanMenuShapeChangesAreRebuild(t *testing.T) {
 		mut  func([]Item) []Item
 	}{
 		{"少一行", func(it []Item) []Item { return it[:len(it)-1] }},
-		{"多一行", func(it []Item) []Item { return append(append([]Item(nil), it...), Item{ID: "extra", Label: "新行", Enabled: true}) }},
+		{"多一行", func(it []Item) []Item {
+			return append(append([]Item(nil), it...), Item{ID: "extra", Label: "新行", Enabled: true})
+		}},
 		{"分隔线换成可点行", func(it []Item) []Item {
 			out := append([]Item(nil), it...)
-			out[2] = Item{ID: "extra", Label: "这里本来是一条分隔线", Enabled: true}
+			out[sepAt(t, out, 0)] = Item{ID: "extra", Label: "这里本来是一条分隔线", Enabled: true}
 			return out
 		}},
 		{"两行的 id 对调", func(it []Item) []Item {
 			out := append([]Item(nil), it...)
-			out[0].ID, out[1].ID = out[1].ID, out[0].ID
+			i, j := rowAt(t, out, IDOpenMain), rowAt(t, out, IDOpenBrowser)
+			out[i].ID, out[j].ID = out[j].ID, out[i].ID
 			return out
 		}},
 		{"一行变成空 id", func(it []Item) []Item {
 			out := append([]Item(nil), it...)
-			out[5] = Item{Label: "没有 id 的行", Enabled: true}
+			out[rowAt(t, out, IDAutostart)] = Item{Label: "没有 id 的行", Enabled: true}
 			return out
 		}},
 	}
@@ -132,17 +170,18 @@ func TestPlanMenuShapeChangesAreRebuild(t *testing.T) {
 func TestPlanMenuContentChangesAreEdits(t *testing.T) {
 	prev := BuildMenu(readyState())
 	cases := []struct {
-		name  string
-		index int
-		mut   func(*Item)
+		name string
+		id   string
+		mut  func(*Item)
 	}{
-		{"只改标签", 0, func(it *Item) { it.Label = "打开主界面（换个说法）" }},
-		{"只改灰亮", 1, func(it *Item) { it.Enabled = false }},
-		{"只改勾", 5, func(it *Item) { it.Checked = true }},
+		{"只改标签", IDOpenMain, func(it *Item) { it.Label = "打开主界面（换个说法）" }},
+		{"只改灰亮", IDOpenBrowser, func(it *Item) { it.Enabled = false }},
+		{"只改勾", IDAutostart, func(it *Item) { it.Checked = true }},
 	}
 	for _, tc := range cases {
+		index := rowAt(t, prev, tc.id)
 		next := append([]Item(nil), prev...)
-		next[tc.index] = func() Item { it := prev[tc.index]; tc.mut(&it); return it }()
+		next[index] = func() Item { it := prev[index]; tc.mut(&it); return it }()
 		got := PlanMenu(prev, next)
 		if got.Rebuild {
 			t.Errorf("%s：内容变化被判成重建（%+v）——那等于每次改个标签就摘一次图标", tc.name, got)
@@ -152,10 +191,10 @@ func TestPlanMenuContentChangesAreEdits(t *testing.T) {
 			t.Errorf("%s：应只报 1 行改动，实际 %d 行（%+v）——全量重写会让正开着的菜单闪，还会让 shell 重排通知区域", tc.name, len(got.Edits), got.Edits)
 			continue
 		}
-		if got.Edits[0].Index != tc.index {
-			t.Errorf("%s：改动落在第 %d 行，应为第 %d 行", tc.name, got.Edits[0].Index, tc.index)
+		if got.Edits[0].Index != index {
+			t.Errorf("%s：改动落在第 %d 行，应为第 %d 行", tc.name, got.Edits[0].Index, index)
 		}
-		if got.Edits[0].Item != next[tc.index] {
+		if got.Edits[0].Item != next[index] {
 			t.Errorf("%s：edits 给出的是旧样子，写回屏幕等于什么都没改", tc.name)
 		}
 	}
@@ -167,7 +206,8 @@ func TestPlanMenuContentChangesAreEdits(t *testing.T) {
 func TestPlanMenuSeparatorRowsNeverProduceEdits(t *testing.T) {
 	prev := BuildMenu(readyState())
 	next := append([]Item(nil), prev...)
-	next[2] = Item{Separator: true, Label: "分隔线上写了字", Enabled: true, Checked: true, ID: next[2].ID}
+	sep := sepAt(t, prev, 0)
+	next[sep] = Item{Separator: true, Label: "分隔线上写了字", Enabled: true, Checked: true, ID: next[sep].ID}
 	got := PlanMenu(prev, next)
 	if got.Rebuild || len(got.Edits) != 0 {
 		t.Errorf("分隔线的 label/enabled/checked 变了不该有任何动作：%+v", got)

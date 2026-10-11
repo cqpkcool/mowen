@@ -1,27 +1,12 @@
 package services
 
 import (
+	"encoding/json"
+
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 )
 
 // MessageRow 持久化层实体：一条对话消息，对应 messages 表。
-// RoundSnap 一轮的「回退原料」：那一轮开工时的影子快照 tree，加它声称动过哪些文件。
-//
-// 只有四个字段是回退用得上的，刻意不去复用 MessageRow：那一族列把 content/reasoning 也读出来，
-// 而一个长会话可能有上百轮 —— 为了拿两列短哈希把每轮正文全捞进内存，是一次纯粹浪费的
-// 几千倍放大（列表接口在关键路径上，见 handler.sessionTasks）。
-//
-// FilesJSON 是那一轮 diff 出来的清单原文（`[{path,kind,additions,deletions}]`）。它是**候选集**
-// 不是**处置单**：真正 restore 还是 delete 由 filesnap.PlanRestore 拿基准 tree 裁决，这里不解析。
-// SnapFrom 为空 = 那一轮快照没拍成，这一轮对回退不存在（不是「回退到空目录」）。
-type RoundSnap struct {
-	MessageID string `json:"messageId"`
-	TaskID    string `json:"taskId"`
-	Seq       int    `json:"seq"`
-	SnapFrom  string `json:"snapFrom"`
-	FilesJSON string `json:"filesJson"`
-}
-
 type MessageRow struct {
 	ID        string `json:"id"`
 	SessionID string `json:"sessionId"`
@@ -188,55 +173,31 @@ func (m *MessageRow) ToJSON() jsonx.Object {
 	return o
 }
 
-// TodoRow 持久化层实体：todos 一行（会话级任务清单）。
-type TodoRow struct {
-	ID          string `json:"id"`
-	SessionID   string `json:"sessionId"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Status      string `json:"status"`
-	ActiveForm  string `json:"activeForm"`
-	Metadata    string `json:"metadata"`
-	Seq         int    `json:"seq"`
-	CreatedAt   int64  `json:"createdAt"`
-	UpdatedAt   int64  `json:"updatedAt"`
-}
-
-// Todo 状态常量。
-const (
-	TodoPending    = "pending"
-	TodoInProgress = "in_progress"
-	TodoCompleted  = "completed"
-)
-
-// ToJSON 对外 JSON。
-func (t *TodoRow) ToJSON() jsonx.Object {
-	o := jsonx.NewObject()
-	o.Put("id", t.ID)
-	o.Put("sessionId", t.SessionID)
-	o.Put("title", t.Title)
-	o.Put("description", t.Description)
-	o.Put("status", t.Status)
-	o.Put("activeForm", t.ActiveForm)
-	o.Put("seq", t.Seq)
-	o.Put("createdAt", t.CreatedAt)
-	o.Put("updatedAt", t.UpdatedAt)
-	return o
-}
-
 // RoundTrace 持久化层实体：一次 Run（call_trace）内单轮模型调用的细粒度追踪。
 //
-// submitted_messages 是 JSON 数组，每条元素形如 {role, content, source}，source 标注该消息的构建来源：
-//   - "config:system_prompt"  worker 系统提示（来自配置）
-//   - "input:user_text"       本轮用户输入（来自请求体）
-//   - "session:history"       会话历史（来自 DB，Run 开始前已存在）
-//   - "loop:generated"        本次 Run 循环内新生成的 assistant / tool 消息
+// submitted_messages 是 JSON 数组，每条元素形如 {role, content, source}，source 标注该消息的构建来源。
+// 判据的出处是 buildmessage.MessageSource（按角色 + 块头部）与 annotateSource（按位置），两侧合起来：
+//   - "config:system_prompt"   worker 系统提示（来自配置）
+//   - "memory:user_setting"    [用户记忆] 注入块（长期记忆层）
+//   - "memory:anchor"          [长期记忆] 锚点块
+//   - "memory:recall"          [召回记忆] 原文片段块
+//   - "compact:summary"        [历史摘要]，"compact:ledger" [工作台账]，"compact:reads" [已读文件]，
+//     "compact:queries" [原始需求]，"compact:todo" [任务进度]，"compact:constraints" [关键约束]，
+//     "compact:reminder" [上下文已压缩] —— 压缩自己造的确定性块
+//   - "loop:tool_result"       工具结果回喂
+//   - "input:user_text"        本轮用户输入（来自请求体）
+//   - "session:history"        会话历史（来自 DB，Run 开始前已存在）
+//   - "loop:generated"         本次 Run 循环内新生成的 assistant / tool 消息
+//
+// 前三族不许合并成一句「system 角色的都算配置」：记忆块与压缩块也是 system，
+// 贴成 config:system_prompt 后面板上就看不出「哪一轮又造了哪块」。
+//
 // loop_prev_content / loop_cur_content 在检测到文本空转（content 连续重复）时填入，供前端逐字对比。
 type RoundTrace struct {
 	ID                   string `json:"id"`
 	SessionID            string `json:"sessionId"`
 	TraceID              string `json:"traceId"`
-	TaskID               string `json:"taskId"` // 关联的任务 id（tasks.id），按任务查看逐轮明细用
+	TaskID               string `json:"taskId"` // 关联的任务 id（tasks.id），按任务查看节点执行明细用
 	Round                int    `json:"round"`
 	Seq                  int    `json:"seq"`
 	SubmittedMessages    string `json:"submittedMessages"` // JSON 数组，每条带 role+content+source
@@ -253,7 +214,10 @@ type RoundTrace struct {
 	LoopCurContent       string `json:"loopCurContent"`  // 本轮 content
 	ToolsExecuted        string `json:"toolsExecuted"`   // JSON 数组（本轮执行的工具名）
 	DurationMs           int64  `json:"durationMs"`
-	CreatedAt            int64  `json:"createdAt"`
+	// CompactionJSON 本轮两条压缩路径的**读数**（不是前后两份全量，那份只在 context_compactions 一处）。
+	// 形如 {"history":{...},"submit":{...}}：键缺席 = 那一条路本轮没跑；空串/空对象 = 本轮没有任何压缩判定。
+	CompactionJSON string `json:"compactionJson"`
+	CreatedAt      int64  `json:"createdAt"`
 }
 
 // ToJSON 对外 JSON。
@@ -304,29 +268,49 @@ func (t *RoundTrace) ToJSON() jsonx.Object {
 		executed = a
 	}
 	o.Put("toolsExecuted", executed)
+	// compaction 与上面几列同一口径：库里存 JSON 文本，对外给结构。
+	// 旧行（那列还没建时的记录）与「本轮没跑压缩」在这一格里都是空对象，前端不必区分。
+	reading := jsonx.NewObject()
+	if c := jsonx.ParseObject(t.CompactionJSON); c != nil {
+		reading = c
+	}
+	o.Put("compaction", reading)
 	o.Put("durationMs", t.DurationMs)
 	o.Put("createdAt", t.CreatedAt)
 	return o
 }
 
-// ContextCompression 会话级上下文压缩快照（持久化，进程重启不丢）。
-// 每次 BuildContext 截断时由 compression.Record 落库，供 /context-usage 面板展示
-// 「自动压缩 N 次 / 压缩后体量」。LastEstimatedChars 为该次压缩后上下文尺寸
-// （token 模式为 token 数、字符模式为字符数），即「实际发送体量」的可靠来源。
-type ContextCompression struct {
-	SessionID          string `json:"sessionId"`
-	Compressed         bool   `json:"compressed"`
-	Count              int    `json:"count"`
-	LastDropped        int    `json:"lastDropped"`
-	LastShrunk         int    `json:"lastShrunk"`
-	LastCompacted      int    `json:"lastCompacted"`
-	LastEstimatedChars int    `json:"lastEstimatedChars"`
-	LastBudgetChars    int    `json:"lastBudgetChars"`
-	LastAt             int64  `json:"lastAt"`
+// ContextUsageRow 持久化层实体：messages_compactions 一行（会话级「上下文用量」，一行一个会话）。
+//
+// 它就是「上下文用量」面板的那几格读数，不是压缩流水：每次提交覆盖写读数，只有真压过时才动
+// 压缩那五列（见 IConversationDao.UpsertContextUsage 的两组列）。字段与列一一对应，
+// 面板没有的一律不加——多一个列就多一处与 agentloop_node_runs / round_traces 漂移的可能。
+//
+// 两份整份请求 JSON 是**内存里的瞬时数据**（run 一结束就永久消失），只有这里是它们的落点；
+// 「哪一轮、哪个节点」不归它管（那些事实在 agentloop_node_runs 里已经是持久的）。
+type ContextUsageRow struct {
+	SessionID string `json:"sessionId"`
+	// CompressCount 该会话累计压过几次；0 就是面板上「自动压缩未触发」那一格。
+	CompressCount int `json:"compressCount"`
+	// LastStage 最近一次压到哪一级：clip_tool / prune_tool / drop_mid / summarize_all。
+	LastStage string `json:"lastStage"`
+	// SentTokens 上一次**真实提交**的 promptTokens（provider 回传）：面板顶部的分子，
+	// 也是下一次 CompressForSubmit 的判据锚点。两处同源，所以两格读数永远不可能各说各话。
+	SentTokens int `json:"sentTokens"`
+	// WindowTokens 当次生效的窗口分母（ai.context.maxTokens）。必须落库：事后换模型或改配置，
+	// 拿现读配置去解释历史读数会得出另一个百分比。
+	WindowTokens int    `json:"windowTokens"`
+	EstBefore    int    `json:"estBefore"`
+	EstAfter     int    `json:"estAfter"`
+	Threshold    int    `json:"threshold"`
+	SegmentsJSON string `json:"segmentsJson"`
+	BeforeJSON   string `json:"beforeJson"`
+	AfterJSON    string `json:"afterJson"`
+	// Truncated 1 = 触发过体积闸，两份 JSON 里的消息条目已被摘要化（不是原文）。
+	Truncated bool  `json:"truncated"`
+	UpdatedAt int64 `json:"updatedAt"`
 }
 
-// ArchiveKind 上下文副仓的内容类别（当前仅 tool；预留 user/assistant 以备后续扩展）。
-type ArchiveKind = string
 
 // 上下文副仓类别常量。
 const (
@@ -377,23 +361,104 @@ func (a *ContextArchiveRow) ToJSON() jsonx.Object {
 	return o
 }
 
-// IConversationDao 持久化层契约：会话子表 messages / chat_events / call_trace / todos。
+// CompactTarget 一次压缩动的到底是哪份数据（context_compactions.target）。
+const (
+	// CompactTargetHistory 会话消息（s.messages）：ModelStep 自动路径与模型节点压缩入口的第一职责。
+	CompactTargetHistory = "history"
+	// CompactTargetInput 本轮那份要交给模型的上游投递（pendingInject）：压完模型读的就是压缩后的文本，
+	// 不碰会话历史。v10 之前这一格记的是独立压缩节点压的那份产出。
+	CompactTargetInput = "input"
+)
+
+// ContextCompactionRow 持久化层实体：context_compactions 一行（压缩审计）。
+//
+// 与相邻两张表的分工：context_archives 存**未截断的工具原文**（供召回），messages_compactions 存
+// **会话级最后一眼的水位**（供面板），本表存**逐次压缩的前后两份数据 + 当时的生效参数**。
+// 只有本表能回答「模型这一轮突然不记得的东西，压缩前到底是什么样」。
+//
+// ⚠️ messages 表全量不动是本表存在的前提：压缩只改内存里的会话消息，落库历史一条不删，
+// 因此「压掉的内容」永远能从 messages 找回；本表额外记录的是**压缩这个动作本身**的现场。
+//
+// 两套长度口径都要：len_* 是字符数（用户在那份数据里数得出来的），est_* 是 token 估算（判据用的）。
+type ContextCompactionRow struct {
+	ID        string `json:"id"`
+	WorkerID  string `json:"workerId"`
+	SessionID string `json:"sessionId"`
+	// RunID / NodeID 画布来源时填写；ModelStep 自动路径为空（它不属于任何节点执行）。
+	RunID      string `json:"runId"`
+	NodeID     string `json:"nodeId"`
+	Round      int    `json:"round"`
+	Target     string `json:"target"`
+	Mode       string `json:"mode"`
+	ParamsJSON string `json:"paramsJson"` // 本次真正生效的参数快照（含节点级覆盖）
+	BeforeJSON string `json:"beforeJson"`
+	AfterJSON  string `json:"afterJson"` // 未动手时为空
+	LenBefore  int    `json:"lenBefore"`
+	LenAfter   int    `json:"lenAfter"`
+	// Ratio 压缩后/压缩前（0.35 = 压到原来的 35%）。before 为 0 时记 0。
+	Ratio     float64 `json:"ratio"`
+	EstBefore int     `json:"estBefore"`
+	EstAfter  int     `json:"estAfter"`
+	Threshold int     `json:"threshold"`
+	Acted     bool    `json:"acted"`
+	Blocked   string  `json:"blocked"`
+	Reason    string  `json:"reason"`
+	// FoldedIDsJSON 这一次真的软移出了 messages 的哪几行（JSON 字符串数组，v16）。
+	// 只有手动压缩那一路填：自动链路不碰 messages，没有「移出」这个动作。空串 = 一条都没移出。
+	// 与 BeforeJSON/AfterJSON 的分工：那两份是**按内容**截过断的现场快照（看用了），
+	// 这一列是**行主键**清单（点名撤销），两者不可互相推出。
+	FoldedIDsJSON string `json:"foldedIdsJson"`
+	CreatedAt     int64  `json:"createdAt"`
+}
+
+// FoldedIDs 这一次压缩移出了哪几行 messages（解析 FoldedIDsJSON）。
+//
+// 读的全部错误都归成 nil：这一列是审计的附属信息，解析不出来就是「名单不可用」，
+// 界面上显示「这次没记名单」，而不是让整份压缩列表读失败。
+// 空串（含 v16 之前的全部存量行）与 "[]" 都落在这里，两者本来就说同一件事。
+func (r *ContextCompactionRow) FoldedIDs() []string {
+	if r == nil || r.FoldedIDsJSON == "" {
+		return nil
+	}
+	var ids []string
+	if json.Unmarshal([]byte(r.FoldedIDsJSON), &ids) != nil {
+		return nil
+	}
+	return ids
+}
+
+// RoundSnap 一轮的「回退原料」：那一轮开工时的影子快照 tree，加它声称动过哪些文件。
+//
+// 只有四个字段是回退用得上的，刻意不去复用 MessageRow：那一族列把 content/reasoning 也读出来，
+// 而一个长会话可能有上百轮 —— 为了拿两列短哈希把每轮正文全捞进内存，是一次纯粹浪费的
+// 几千倍放大（列表接口在关键路径上，见 handler.sessionTasks）。
+//
+// FilesJSON 是那一轮 diff 出来的清单原文（`[{path,kind,additions,deletions}]`）。它是**候选集**
+// 不是**处置单**：真正 restore 还是 delete 由 filesnap.PlanRestore 拿基准 tree 裁决，这里不解析。
+// SnapFrom 为空 = 那一轮快照没拍成，这一轮对回退不存在（不是「回退到空目录」）。
+type RoundSnap struct {
+	MessageID string `json:"messageId"`
+	TaskID    string `json:"taskId"`
+	Seq       int    `json:"seq"`
+	SnapFrom  string `json:"snapFrom"`
+	FilesJSON string `json:"filesJson"`
+}
+
+// IConversationDao 持久化层契约：会话子表 messages / chat_events / round_traces / 用量与审计表。
 //
 // 所有写入都做「父行存在性」前置校验：会话可能在对话进行中被删除，此时静默跳过而不是抛外键异常
 // ——对话主链路的健壮性优先于这条落库记录。查询方法在数据库异常时返回 error。
 type IConversationDao interface {
-
-	// MessageSnap 按消息 id 取那一轮的两张影子快照，并回报它属于哪个会话；没记下来就 ok=false。
-	MessageSnap(messageID string) (sessionID, fromTree, toTree string, ok bool)
-	// ListRoundSnaps 一次取某会话全部「有回退原料」的轮次（messages 里 snap_from 非空的行），
-	// 按 seq 升序。供任务级回退用：一个任务链的净变化 = 各轮清单的并集，基准 = 链里 seq 最小那轮的 snap_from。
-	//
-	// 为什么给整会话而不是按任务链过滤：任务列表要为**每一行**判「能不能回退」，按链查就是每行一次
-	// 查询（N+1）；一次读全会话、在内存里按链分桶，列表和详情共用同一份读法。
-	// 只返回 snap_from 非空的行 = 「这个会话一次快照都没成」时返回空切片，调用方据此什么都不显示。
-	ListRoundSnaps(sessionID string) []RoundSnap
-	// AppendMessage 追加一条模型上下文消息。会话父行不存在时静默跳过。
+	// AppendMessage 只落一条 messages 行：不产生 chat_events 展示行、不触碰会话行。
+	// 记忆层的正常落库路径是 AppendMessageTx；本方法留给「只要 messages 行」的场合（测试夹具）。
 	AppendMessage(m *MessageRow)
+	// AppendMessageTx 在**一次事务**里落齐 messages 行 + chat_events 展示行 + 触碰会话行，
+	// 三条写要么全成要么全无；messageCount 写进 worker_sessions.message_count（调用方给，DAO 不猜）。
+	// 返回错误时已整体回滚：会话父行不存在返回 NOT_FOUND 业务错（属跳过，不是故障），其余为原样故障。
+	// 记忆层追加消息必须走这条，而不是自己在外面排三条
+	// （AppendMessage + AppendChatLogRow + Touch）—— 三条独立写中途失败会留下
+	// 「消息进了上下文、聊天记录里没有」的分叉数据，且无人能发现。
+	AppendMessageTx(m *MessageRow, messageCount int) error
 	// ListContext 模型上下文消息（in_context=1），按 seq 升序。
 	// limit<=0 表示不限（返回全部，供上下文注入时保留 head-protect 截断所需的最旧消息）；
 	// offset>=0 表示从第 offset 条起取（展示分页用）。
@@ -406,15 +471,41 @@ type IConversationDao interface {
 	// CountContext 某会话「进入模型上下文」的消息条数（in_context=1）。
 	// 仅 COUNT 不加载整表，供 ContextSize 拿条数时使用，避免为计数反序列化全部消息。
 	CountContext(sessionID string) int
+	// FoldOutOfContext 把这些消息行**软移出**模型上下文（in_context 1→0），返回真正改到的条数。
+	//
+	// 它是「手动压缩」唯一的落库动作，也是全仓第一条会改 messages 行的压缩写口 —— 边界很窄：
+	// 只动 in_context 这一列、只按 session_id 圈定的行动，**绝不删行**（原文留在库里，
+	// ListHistory 与聊天气泡照旧全量可见，需要时可整批置回 1）。自动压缩链路仍然不碰 messages，
+	// 那条口径（每轮从原始行重组、只在内存里折一次）没有变。
+	FoldOutOfContext(sessionID string, ids []string) (int, error)
+	// ListOutOfContext 列出这个会话已被软移出上下文的行（in_context=0），按 seq 升序，带未截断原文。
+	// 不设条数上限（理由见实现）；只要个数的场合走 CountOutOfContext。
+	ListOutOfContext(sessionID string) ([]*MessageRow, error)
+	// CountOutOfContext 某会话已移出上下文的行数（只 COUNT，供用量弹层那一行轮询）。
+	CountOutOfContext(sessionID string) int
+	// RestoreIntoContext 把这些行放回模型上下文（in_context 0→1），返回真正改到的条数。
+	//
+	// 它是 FoldOutOfContext 的**逆操作**，刻意不合成一个方法：那条 SQL 被围栏钉死只许赋值
+	// in_context=0，而两者的幂等条件正好相反（=1 / =0）。空 ids 返回 0，不解释成「全部」。
+	// 调用方改完必须同批重算读数——这一列变了，面板那个数就变了（见 agent 层 RestoreContextRows）。
+	RestoreIntoContext(sessionID string, ids []string) (int, error)
+	// ListInContextRows 列出这个会话当前在上下文里的行（in_context=1），轻列集，带未截断原文，
+	// 按 seq 升序。服务「上下文消息管理」弹窗的清单与逐条编辑，不服务组装请求（那走 ListContext 整行）。
+	ListInContextRows(sessionID string) ([]*MessageRow, error)
+	// UpdateMessageContent 编辑某条**在上下文里**的消息原文并重算该行 tokens（调用方按统一口径算好传入）。
+	// 范围按 (session_id, id, in_context=1) 三重圈定，改不到返回 0；同一次 Exec 内 best-effort
+	// 同步 chat_events 展示副本。返回真正改到的行数。
+	UpdateMessageContent(sessionID, id, content string, tokens int) (int64, error)
+	// DeleteMessagesHard 彻底删除点名的那些**在上下文里**的消息行（真 DELETE，界面侧二次确认），
+	// 同一次 Exec 内 best-effort 清掉各自的 chat_events 展示副本。返回真正删到的行数。
+	// 单条走 []string{id}，不另开单条口子（多选删除只是把同一件事做 N 次）。
+	DeleteMessagesHard(sessionID string, ids []string) (int, error)
 	// ListByWorker 某 worker 全部会话的消息（跨会话历史）。
 	ListByWorker(workerID string, limit int) ([]*MessageRow, error)
-	// AppendChatLog 展示用聊天记录（含 notice 等不入上下文的消息）。会话父行不存在时静默跳过。
-	// seq 由实现层在插入同一临界区内统一分配（会话内连续序），调用方不传 seq，
-	// 以免聊天行与轨迹行共用序号空间时出现串号（详见 conversation_dao.go AppendChatLogRow）。
-	AppendChatLog(sessionID, taskID, role, content, rendered string)
+	// LastContentByWorker 某 worker 最近一条非空正文（只读 content 一列，供用量面板的预览格）。
+	// 需要「一条预览」时不要退回去用 ListByWorker 拉整行。
+	LastContentByWorker(workerID string) string
 	ListChatLog(sessionID string) ([]*MessageRow, error)
-	// ListChatLogByTask 按 session + task 过滤的聊天记录（评审员严格读 worker 当前 task 的 messages）。
-	ListChatLogByTask(sessionID, taskID string) ([]*MessageRow, error)
 	// ListChatLogByTasks 按 session + 多个 task 过滤的聊天记录，按 seq 升序。
 	// 用于评审上下文按任务链聚合（根任务原始请求 + 各轮修订反馈与产出，需求第八节）。
 	ListChatLogByTasks(sessionID string, taskIDs []string) ([]*MessageRow, error)
@@ -423,13 +514,8 @@ type IConversationDao interface {
 	SetMessageSource(id, source, sourceName string)
 	// ClearSession 清空某会话全部子数据，保留会话行本身。
 	ClearSession(sessionID string)
-	// DeleteOldestMessages 删除某会话最旧的 N 条消息（按 seq 升序），返回实际删除条数。
-	DeleteOldestMessages(sessionID string, count int) int
 	// DeleteByTaskID 按 task_id 删除 messages 和 chat_events 中关联记录，返回 (messagesDeleted, chatLogDeleted)。
 	DeleteByTaskID(taskID string) (int, int)
-	// ReplaceTodos 整表替换某会话的任务清单（todo_write 语义是「提交完整清单」）。
-	ReplaceTodos(sessionID string, todos []*TodoRow)
-	ListTodos(sessionID string) ([]*TodoRow, error)
 	// AppendRoundTrace 追加一条逐轮调用追踪记录（细粒度，始终记录）。
 	AppendRoundTrace(t *RoundTrace)
 	ListRoundTraces(sessionID, traceID, taskID string, limit int) ([]*RoundTrace, error)
@@ -437,19 +523,49 @@ type IConversationDao interface {
 	// 用于任务行「明细」按 root_task_id 展开整链查看（根任务 + 评审修订子任务，需求 8.7）。
 	ListRoundTracesByTasks(sessionID, traceID string, taskIDs []string, limit int) ([]*RoundTrace, error)
 	MaxRoundTraceSeq(sessionID string) int
-	// LatestRoundTokens 会话最近一次模型调用的 token 用量 JSON（round_traces.returned_tokens），无记录返回空串。
-	LatestRoundTokens(sessionID string) string
-	// UpsertCompression 写入/更新会话级上下文压缩快照（会话父行不存在时静默跳过）。
-	UpsertCompression(c *ContextCompression)
-	// GetCompression 读取会话级上下文压缩快照，无记录时返回 nil。
-	GetCompression(sessionID string) *ContextCompression
+	// ── 会话级「上下文用量」（messages_compactions，一行一个会话，供 /context-usage 面板）──
+	//
+	// UpsertContextUsage 覆盖写这一行的**读数**（window_tokens / est_before / threshold /
+	// segments_json / truncated / updated_at）：
+	// 无论有没有压，每次提交都写，所以面板打开时一次主键查询就拿到当前水位。
+	// sent_tokens 不在这一组里：它是 provider 响应回来才知道的数，走 SetContextUsageSentTokens。
+	// acted=false 时压缩那五列（compress_count / last_stage / est_after / before_json / after_json）
+	// **一个都不动** —— 未动手的那次没有「压前 / 压后」可言，把这一格写坏就等于把
+	// 「这个会话压过没有」这句实话覆盖掉。acted=true 时 compress_count 由 SQL 自增，
+	// 不在读改写里算（否则并发提交会互相吞计数）。
+	// 会话父行不存在时静默跳过（与其它子表同一 fail-open 口径）。
+	UpsertContextUsage(u *ContextUsageRow, acted bool)
+	// SetContextUsageSentTokens 回写真实 promptTokens（provider 响应回来后才知道的数）。
+	// 它与 threshold 一起构成判据锚点，因此必须在**响应**侧单列一个写口，不能塞进提交时那次 upsert。
+	SetContextUsageSentTokens(sessionID string, tokens int)
+	// ClearContextUsageSentTokens 把 sent_tokens 归零：那一条读数已经不再描述当前上下文了。
+	//
+	// 只有一个调用方 —— 手动压缩。它把若干条消息移出上下文之后，上一轮那次真实发送量量的是
+	// **压之前**的那份请求，继续挂在面板顶部就是把旧读数当新的卖（顶部百分比会停在 98.6% 不动）。
+	// 归零之后面板如实显示「— · 尚无回传」，等下一次真提交由 provider 重新填回真数。
+	//
+	// 刻意不并进 SetContextUsageSentTokens：那个写口的 `tokens<=0 直接返回` 是有语义的
+	// （provider 没报 usage 时不要拿 0 去覆盖上一轮的真数），把「归零」塞进同一个条件就互相抵消了。
+	ClearContextUsageSentTokens(sessionID string)
+	// GetContextUsage 读取会话级用量行，无记录时返回 nil（首轮还没提交过就是 nil）。
+	GetContextUsage(sessionID string) *ContextUsageRow
 	// UpdateLastAssistantContent 原地替换某会话最后一条 assistant 消息的内容（不新增行）。
 	// 返回 true 表示找到并更新了；false 表示该会话无 assistant 消息，静默跳过。
 	UpdateLastAssistantContent(sessionID, content string) bool
 	// UpdateLastAssistantTrace 把本轮 agent loop 执行轨迹（JSON）挂到某会话最后一条 assistant 消息上。
 	UpdateLastAssistantTrace(sessionID, traceJSON string) bool
-	// UpdateLastAssistantFiles 把本轮工作区净改动清单（filesnap JSON 数组）挂到最后一条 assistant 消息。
-	UpdateLastAssistantFiles(sessionID, filesJSON string) bool
+	// UpdateLastAssistantRound 把本轮净改动清单 + 那一轮开工/收尾两张影子快照的 tree 哈希
+	// 一次挂到最后一条 assistant 消息（三个值同一条 UPDATE，理由见实现）。
+	UpdateLastAssistantRound(sessionID, filesJSON, fromTree, toTree string) bool
+	// MessageSnap 按消息 id 取那一轮的两张影子快照，并回报它属于哪个会话；没记下来就 ok=false。
+	MessageSnap(messageID string) (sessionID, fromTree, toTree string, ok bool)
+	// ListRoundSnaps 一次取某会话全部「有回退原料」的轮次（messages 里 snap_from 非空的行），
+	// 按 seq 升序。供任务级回退用：一个任务链的净变化 = 各轮清单的并集，基准 = 链里 seq 最小那轮的 snap_from。
+	//
+	// 为什么给整会话而不是按任务链过滤：任务列表要为**每一行**判「能不能回退」，按链查就是每行一次
+	// 查询（N+1）；一次读全会话、在内存里按链分桶，列表和详情共用同一份读法。
+	// 只返回 snap_from 非空的行 = 「这个会话一次快照都没成」时返回空切片，调用方据此什么都不显示。
+	ListRoundSnaps(sessionID string) []RoundSnap
 
 	// ── 执行轨迹行（chat_events 的 trace_node / trace_output / trace_edge）──
 	//
@@ -469,11 +585,46 @@ type IConversationDao interface {
 	// ── 上下文无损副仓（context_archives，防失忆 C1）──
 	//
 	// AppendArchive 落一份工具输出**原文**（未经截断）到副仓。会话父行不存在时静默跳过。
-	// seq 由实现层在插入同一临界区内分配（MAX+1），调用方不传，避免并发重复 seq。
+	// seq 由实现层在插入同一临界区内分配（MAX+1），调用方不传，避免并发重复 seq；
+	// (session_id, seq) 已有唯一索引，撞号时实现层会重新取号重试，绝不静默丢行。
+	// 返回后 r.Seq 是实际占用的号（没写成则为 0），调用方据此判断配额，不必再问一次库。
 	AppendArchive(r *ContextArchiveRow)
 	// ListArchive 读取某会话的副仓条目，按 seq 升序。limit<=0 表示不限。
-	// 由意向召回在每轮按需调用（规模受 ai.context.recallMaxTokens 间接约束）。
+	// 由「按需回捞整段历史」的工具调用；每轮注入那条路请用 ListArchiveAfter，别为增量读把整档搬出来。
 	ListArchive(sessionID string, limit int) ([]*ContextArchiveRow, error)
-	// MaxArchiveSeq 某会话副仓最大 seq，空会话返回 0。
-	MaxArchiveSeq(sessionID string) int
+	// ListArchiveAfter 只取 seq > sinceSeq 的条目（召回缓存的增量口；sinceSeq<=0 = 全档重建）。
+	ListArchiveAfter(sessionID string, sinceSeq int) ([]*ContextArchiveRow, error)
+	// ArchiveStat 副仓的 (最小 seq, 最大 seq, 行数) 三个读数；取不到时回错误、三个数全 0。分工：
+	// (最大 seq, 行数) 判断「副仓动没动」——只看 seq 的话中间删掉的行会永远留在调用方缓存里；
+	// minSeq 判断「动的是哪种形状」——掉的是头（配额淘汰，可以增量）还是中间（必须重建）。
+	// 空会话返回 (0,0,0,nil)。三个数都只走 (session_id, seq) 索引，不碰 content。
+	//
+	// 为什么非回错误不可：(0,0,0) 是库里的一个合法状态（这个会话一条归档都没有），
+	// 「读不出来」若也返回它，调用方那句「副仓一个字没动」的短路就会把故障当成没变化——
+	// 那一轮整块 [召回记忆] 静默缺席。调用方拿到错误时有第三条路可走：缓存原样留着、本轮不动。
+	ArchiveStat(sessionID string) (minSeq, maxSeq, count int, err error)
+	// PruneArchiveBefore 淘汰该会话副仓 seq < cutSeq 的**连续头部**，返回删掉的行数（cutSeq<=1 不动手）。
+	// 只能删连续头部：增量加载的判据靠 minSeq 认「头被清掉了」，跳过中间行会让它退化成每轮整档重读。
+	PruneArchiveBefore(sessionID string, cutSeq int) (int, error)
+	// DropArchiveSession 清掉该会话的**全部**副仓行，返回删掉的行数（空 sessionID 不动手）。
+	// 这是「删除会话」那一侧唯一的副仓出口：会话是软删（父行留着）、默认会话 id 又是确定性的且会被
+	// Ensure 复活，不清的话下一次聊天能召回「已删会话」的工具输出原文。
+	// 它**不**等于 ClearSession——那支连 messages / 用量行一起清，是「原地清空会话」的口径。
+	DropArchiveSession(sessionID string) (int, error)
+
+	// ── 压缩审计（context_compactions）──
+	//
+	// AppendCompaction 落一次压缩的前后现场（target=history 压会话 / target=input 压节点数据）。
+	// 会话父行不存在时静默跳过；任何 DB 故障都不得打断压缩主流程（与 AppendArchive 同 fail-open 口径）。
+	AppendCompaction(r *ContextCompactionRow)
+	// ListCompactions 列出一个会话压过哪几次（新→旧，上限 100 次），带每一次的前后读数、
+	// 走到的阶梯层级与**这一次移出了哪几行**（FoldedIDsJSON）。
+	//
+	// 返回的行刻意不填 BeforeJSON/AfterJSON：那两列单行可达 2 MiB，列表界面一格都不显示它们，
+	// 体积读 len_before/len_after。要读那两份现场，另开一条按 id 取单行的路，别把列表改成全量。
+	ListCompactions(sessionID string, limit int) ([]*ContextCompactionRow, error)
+	// CountCompactions 某会话落过几条压缩审计（只 COUNT）。
+	// 用量弹层判断「要不要露出压缩记录这个入口」用它：压过很多次而当前一条都没移出的会话，
+	// 只看已移出的条数会摸不到入口。
+	CountCompactions(sessionID string) int
 }

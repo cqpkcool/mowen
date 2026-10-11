@@ -174,39 +174,71 @@
 .al-cap-subtitle { font-size: 13px; font-weight: 600; color: var(--text-strong); margin-bottom: 8px; }
 
 /* ---------- 画布视图（R-75~R-78）---------- */
-/* 画布=全屏窗体：铺满视口，去边框/圆角/阴影，画布区吃掉除头尾工具条外的全部高度 */
+/* 画布=满屏窗体：铺满**那条栏以下那一块**（#80：栏是那一张窗唯一的拖动区与三枚窗口钮的宿主，
+   画布开着也不能把它拿走），去边框/圆角/阴影，画布区吃掉除头尾工具条外的全部高度。
+   尺寸取 100%（父容器 .modal 已经是「屏高 − 栏高」），别再写 100vh —— 那会多出一截、
+   从容器上沿溢回去压住栏。 */
 .rf-canvas-modal .modal-box {
-  width: 100vw; max-width: 100vw; height: 100vh; max-height: 100vh;
+  width: 100%; max-width: 100%; height: 100%; max-height: 100%;
   border: 0; border-radius: 0; box-shadow: none;
 }
 .rf-canvas-modal .modal-body { padding: 0; gap: 0; max-height: none; overflow: hidden; }
 /* 底部 modal-foot 已移除（操作收进标题栏），隐藏兜底 */
 .rf-canvas-modal .modal-foot { display: none; }
-/* 标题栏信息栏开关（× 左侧图标按钮）：默认点亮，side-hidden 时隐藏右侧信息栏 */
-.rf-canvas-modal.side-hidden .rf-cv-side { display: none; }
-/* n8n 强调色：画布与节点弹窗统一用 n8n 橙，区别于主程序 Darcula 蓝 */
-.rf-canvas-modal, .rf-node-modal { --accent: #ff6d5a; --accent-2: #ff8a7a; }
-.rf-cv-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,.10); flex-wrap: wrap; background: #222427; }
+/* wxbot 视觉语（2026-10-05 裁定：画布换成那一套形状与配色）。色 token 一律带 --cv- 前缀，
+   别去覆写全局 --text / --border —— 弹窗里既有的控件都在读那两个，动一次就是整片串色。
+   六分类色（--c-*）是节点配色的唯一出处：卡片图标、侧栏条目图标、小地图色块三处读同一份表。 */
+.rf-canvas-modal, .rf-node-modal {
+  --accent: #ff7a45; --accent-2: #ff9466;
+  --cv-bg-0: #161719; --cv-bg-1: #1e1f22; --cv-bg-2: #27282c; --cv-bg-3: #303136;
+  --cv-canvas: #1a1b1e; --cv-dot: #35363b; --cv-line: #34353b; --cv-line-2: #44454c;
+  --cv-text: #e8e8ea; --cv-muted: #9a9ba3; --cv-faint: #6d6e76;
+  --cv-ok: #2fb585; --cv-err: #f0524f; --cv-warn: #e9a23b; --cv-info: #5b8def;
+  --c-trigger: #ff7a45; --c-env: #5b8def; --c-chat: #2fb9a5;
+  --c-action: #a078f0; --c-control: #e9a23b; --c-ext: #e56aa5;
+}
+.rf-cv-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,.10); flex-wrap: wrap; background: var(--cv-bg-1); }
 .rf-cv-toolbar .spacer { flex: 1; }
 .rf-cv-toolbar .rf-cv-zoom { color: var(--text-dim); font-size: 12px; min-width: 46px; text-align: center; }
 .rf-cv-toolbar .rf-sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; display: inline-block; }
 /* 侧栏显示/隐藏开关：推到 toolbar 最右端 */
 .rf-cv-toolbar .rf-side-toggle { margin-left: auto; }
 .rf-cv-body { display: flex; flex: 1; min-height: 0; }
-/* 节点工具栏=两列分组面板：方形按钮带 2 字标签，按流程/执行/规划/判定分组 */
-.rf-cv-palette { width: 132px; flex: none; border-right: 1px solid rgba(255,255,255,.10); background: #222427; padding: 10px 8px; overflow: auto; user-select: none; display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; align-content: start; }
-.rf-cv-pal-group { grid-column: 1 / -1; margin-top: 6px; color: var(--text-dim); font-size: 11px; letter-spacing: .2em; }
-.rf-cv-pal-item { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 0; height: 54px; border-radius: 10px; border: 1px solid rgba(255,255,255,.10); background: #2b2b2b; cursor: grab; transition: border-color .12s, background .12s, transform .12s; }
-.rf-cv-pal-item:hover { border-color: rgba(255,255,255,.35); background: #34373b; }
-.rf-cv-pal-item:active { cursor: grabbing; transform: scale(.97); }
-.rf-cv-pal-item .rf-pal-ico { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; }
-.rf-cv-pal-item .rf-pal-txt { font-size: 11px; line-height: 1; color: #d6d9dd; }
-.rf-cv-pal-item.rf-start { color: #E7C479; }
-.rf-cv-pal-item.rf-middle { color: #E7C479; }
-.rf-cv-pal-item.rf-end { color: #8FBDEF; }
+/* 侧栏两枚 Tab（2026-10-05 二次裁定：节点面板从盖在画布上的 340px 抽屉搬进常驻侧栏）。
+   Tab 头不参与滚动，滚动交给面板自己——不然搜索框会跟着名单划走。
+   隐藏那块用 display:none：留在 DOM 里（e2e 要能查到节点），但读不到 innerText，
+   所以「选中/校验结果」这些必须看得见的东西一律归「信息」栏，选中时 JS 会切过去。 */
+.rf-side-tabs { display: flex; gap: 4px; padding: 8px 8px 0; flex: none; }
+.rf-side-tab { flex: 1; padding: 6px 8px; font-size: 12px; color: var(--cv-muted);
+  background: transparent; border: 1px solid transparent; border-radius: 8px 8px 0 0; cursor: pointer; }
+.rf-side-tab.rf-on { color: var(--cv-text); background: var(--cv-bg-2); border-color: var(--cv-line); }
+.rf-side-pane { display: none; flex: 1; min-height: 0; padding: 10px; }
+.rf-side-pane.rf-on { display: block; overflow: auto; }
+/* 「节点」栏要自己分成「标题+搜索框（钉住）/ 名单（滚）」两段，所以是 flex 列而不是块流。 */
+.rf-cpal-pane.rf-on { display: flex; flex-direction: column; overflow: hidden; }
+/* 运行中只读：加不了节点。整栏置灰但不隐藏——隐藏会让人以为面板坏了。 */
+.rf-side-locked .rf-cpal-list, .rf-side-locked .rf-cpal-q { opacity: .45; pointer-events: none; }
+.rf-cpal-ctx { font-size: 12.5px; font-weight: 600; color: var(--cv-text); padding: 0 2px 8px; flex: none; }
+.rf-cpal-ctx.rf-ctx { color: var(--accent); }
+.rf-cpal-q { margin-bottom: 6px; flex: none; }
+.rf-cpal-list { flex: 1; min-height: 0; overflow: auto; padding: 4px 2px 8px; user-select: none; }
+.rf-cpal-cat { font-size: 11px; color: var(--cv-faint); letter-spacing: .06em; padding: 12px 6px 4px; }
+.rf-cpal-item { display: flex; align-items: center; gap: 10px; padding: 6px; border-radius: 10px;
+  border: 1px solid transparent; cursor: grab; transition: border-color .12s, background .12s, transform .12s; }
+.rf-cpal-item:hover { border-color: var(--cv-line-2); background: var(--cv-bg-2); }
+.rf-cpal-item:active { cursor: grabbing; transform: scale(.98); }
+.rf-cpal-ic { flex: none; width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center;
+  justify-content: center; background: var(--cv-bg-0); color: var(--nc); }
+.rf-cpal-ic .rf-pal-ico { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.rf-cpal-txt { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.rf-cpal-txt b { font-size: 12.5px; font-weight: 600; color: var(--cv-text); }
+.rf-cpal-txt small { font-size: 11px; line-height: 1.35; color: var(--cv-faint); }
+.rf-cpal-empty { padding: 18px 10px; font-size: 12px; color: var(--cv-faint); text-align: center; }
 .rf-cv-viewport.rf-dropping { outline: 2px dashed var(--accent); outline-offset: -4px; }
-/* 画布无网格（用户要求去掉大网格）：n8n 暗色纯背景，由 applyTransform 不再同步 backgroundPosition/Size */
-.rf-cv-viewport { position: relative; flex: 1; overflow: hidden; background: #1b1b1b; cursor: grab; }
+/* 点阵背景（wxbot 形状）：24px 一粒的径向点。格距与偏移由 applyTransform 按 scale/tx/ty 换算，
+   所以缩放平移时点和节点一起动——少那两行赋值就是「节点动、点不动」。 */
+.rf-cv-viewport { position: relative; flex: 1; overflow: hidden; background-color: var(--cv-canvas);
+  background-image: radial-gradient(var(--cv-dot) 1.2px, transparent 1.2px); background-size: 24px 24px; cursor: grab; }
 .rf-cv-viewport.rf-panning { cursor: grabbing; }
 .rf-cv-viewport.rf-edging { cursor: crosshair; }
 .rf-cv-viewport.rf-edging.rf-edge-ok { cursor: copy; }
@@ -214,36 +246,47 @@
 .rf-cv-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
 .rf-cv-edges-hit { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; z-index: 1; }
 .rf-cv-edges { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; z-index: 5; }
-/* n8n 风格连线：细灰（暗）贝塞尔，hover 提亮，选中 n8n 橙；分支边虚线 */
-.rf-cv-edge { fill: none; stroke: #8a8f98; stroke-width: 2; stroke-linecap: round; pointer-events: none; transition: stroke .15s ease; }
-.rf-cv-edge-group:hover .rf-cv-edge { stroke: #b9bec4; }
-.rf-cv-edge-group.rf-sel .rf-cv-edge { stroke: #ff6d5a; }
+/* 连线（wxbot 线形）：2.2px 细灰贝塞尔，悬停提亮成强调色、选中同色；分支/意图出边虚线。
+   显式三角箭头、出边条件标签与压线告警是本仓独有的三件，按裁定原样保留。
+   悬停态用 .rf-hover 而不是 :hover：可见连线与命中线分属两棵 SVG 树（见 02 的 setEdgeHover），
+   :hover 只会落在命中层那一份 group 上，跨树选不到画得着的那一份。 */
+.rf-cv-edge { fill: none; stroke: var(--cv-line-2); stroke-width: 2.2; stroke-linecap: round; pointer-events: none; transition: stroke .15s ease; }
+.rf-cv-edge-group.rf-hover .rf-cv-edge { stroke: var(--accent); }
+.rf-cv-edge-group.rf-sel .rf-cv-edge { stroke: var(--accent); }
 .rf-cv-edge-group.rf-branch .rf-cv-edge { stroke-dasharray: 6 5; }
 /* 连线命中层：透明加粗路径，单独开启 stroke 命中，使连线可点选（容器仍 pointer-events:none） */
-.rf-cv-edge-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+.rf-cv-edge-hit { fill: none; stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: pointer; }
 /* 显式三角箭头（agentloop 画布，随连线一起由 JS 画 polygon）：
-   不用 SVG marker——marker 定位在路径终点=端口圆点圆心，会被 14px 端口圆点完全遮挡 */
-.rf-cv-arrow { fill: #8a8f98; stroke: none; pointer-events: none; transition: fill .15s ease; }
-.rf-cv-edge-group:hover .rf-cv-arrow { fill: #b9bec4; }
-.rf-cv-edge-group.rf-sel .rf-cv-arrow { fill: #ff6d5a; }
+   不用 SVG marker——marker 定位在路径终点=端口圆点圆心，会被端口圆点完全遮挡 */
+.rf-cv-arrow { fill: var(--cv-line-2); stroke: none; pointer-events: none; transition: fill .15s ease; }
+.rf-cv-edge-group.rf-hover .rf-cv-arrow { fill: var(--accent); }
+.rf-cv-edge-group.rf-sel .rf-cv-arrow { fill: var(--accent); }
+/* 悬停浮出的删除钮（wxbot 手法）：可见层那枚只画不吃事件（整块 pointer-events:none），
+   点击由命中层同位置的透明圆负责 ⇒ 钮压在卡片上方也点得到，卡片挡住的位置才点不到。 */
+.rf-cv-edge-x { opacity: 0; pointer-events: none; transition: opacity .12s ease; }
+.rf-cv-edge-group.rf-hover .rf-cv-edge-x { opacity: 1; }
+.rf-cv-edge-x-hit { fill: transparent; pointer-events: all; cursor: pointer; }
 /* 分支节点出边标签：把规则/默认走向直接显示在连线上 */
 .rf-cv-edge-label { pointer-events: none; }
-.rf-cv-edge-label-bg { fill: #2b2b2b; stroke: #4a4d52; stroke-width: 1; }
-.rf-cv-edge-label-text { fill: #c8c8c8; font-size: 11px; font-weight: 500; font-family: inherit; }
-.rf-cv-edge-group:hover .rf-cv-edge-label-bg,
-.rf-cv-edge-group.rf-sel .rf-cv-edge-label-bg { stroke: #ff6d5a; }
-.rf-cv-tmpedge { fill: none; stroke: #ff6d5a; stroke-width: 2; stroke-dasharray: 5 4; }
-.rf-cv-tmpedge.rf-ok { stroke: #7dd186; }
-.rf-cv-tmpedge.rf-err { stroke: #d66868; }
+/* 底盘只描边、不填色：标签和删除钮画在同一个中点上，实心底板会把连线和那枚 ✕ 一起盖掉
+   （2026-10-05 裁定，与 .rf-cv-edge-x 那枚 circle 同一条口径）。 */
+.rf-cv-edge-label-bg { fill: transparent; stroke: var(--cv-line-2); stroke-width: 1; }
+.rf-cv-edge-label-text { fill: var(--cv-muted); font-size: 11px; font-weight: 500; font-family: inherit; }
+.rf-cv-edge-group.rf-hover .rf-cv-edge-label-bg,
+.rf-cv-edge-group.rf-sel .rf-cv-edge-label-bg { stroke: var(--accent); }
+.rf-cv-tmpedge { fill: none; stroke: var(--accent); stroke-width: 2.2; stroke-dasharray: 5 4; }
+.rf-cv-tmpedge.rf-ok { stroke: var(--cv-ok); }
+.rf-cv-tmpedge.rf-err { stroke: var(--cv-err); }
 
-/* 运行实时高亮：节点按最近一次 nodeRun 状态描边（n8n 风格色） */
-.rf-cnode.rf-run-running { border-color: #ff6d5a !important; box-shadow: 0 0 0 3px rgba(255,109,90,.25); }
-.rf-cnode.rf-run-done { border-color: #7dd186 !important; box-shadow: 0 0 0 3px rgba(125,209,134,.25); }
-.rf-cnode.rf-run-error { border-color: #d66868 !important; box-shadow: 0 0 0 3px rgba(214,104,104,.25); }
+/* 运行实时高亮：节点按最近一次 nodeRun 状态描边（wxbot 状态色） */
+.rf-cnode.rf-run-running { border-color: var(--cv-info) !important; box-shadow: 0 0 0 3px rgba(91,141,239,.22); animation: rf-cnode-pulse 1.8s ease-in-out infinite; }
+.rf-cnode.rf-run-done { border-color: var(--cv-ok) !important; box-shadow: 0 0 0 3px rgba(47,181,133,.22); }
+.rf-cnode.rf-run-error { border-color: var(--cv-err) !important; box-shadow: 0 0 0 3px rgba(240,82,79,.25); }
+@keyframes rf-cnode-pulse { 50% { box-shadow: 0 0 0 6px rgba(91,141,239,.18); } }
 /* 执行轨迹（聊天实时下发）：命中的分支出边主色高亮，未命中置灰（需求 §3 / §5） */
-.rf-cv-edge-group.rf-run-taken .rf-cv-edge { stroke: #7dd186 !important; }
-.rf-cv-edge-group.rf-run-taken .rf-cv-arrow { fill: #7dd186 !important; }
-.rf-cv-edge-group.rf-run-taken .rf-cv-edge-label-bg { stroke: #7dd186; }
+.rf-cv-edge-group.rf-run-taken .rf-cv-edge { stroke: var(--cv-ok) !important; }
+.rf-cv-edge-group.rf-run-taken .rf-cv-arrow { fill: var(--cv-ok) !important; }
+.rf-cv-edge-group.rf-run-taken .rf-cv-edge-label-bg { stroke: var(--cv-ok); }
 .rf-cv-edge-group.rf-run-skip .rf-cv-edge { stroke: #5a5f66 !important; opacity: .5; }
 .rf-cv-edge-group.rf-run-skip .rf-cv-arrow { fill: #5a5f66 !important; opacity: .5; }
 .rf-cv-edge-group.rf-run-skip .rf-cv-edge-label-text { opacity: .5; }
@@ -315,104 +358,118 @@
 .trace-row.collapsed .trace-branch-detail { display: none; }
 
 /* 运行前校验：不合法节点标红 */
-.rf-cnode.rf-invalid { border-color: #d66868 !important; box-shadow: 0 0 0 3px rgba(214,104,104,.25); }
+.rf-cnode.rf-invalid { border-color: var(--cv-err) !important; box-shadow: 0 0 0 3px rgba(240,82,79,.25); }
 
 /* 运行态工具栏指示（异步运行期间显示 + 停止按钮） */
 .rf-run-status { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; padding: 2px 8px;
-  background: rgba(255,109,90,.12); border: 1px solid #4a4d52; border-radius: 6px; color: var(--text); font-size: 12px; }
-.rf-spin { width: 12px; height: 12px; border: 2px solid #ff6d5a; border-top-color: transparent; border-radius: 50%; animation: rf-spin .7s linear infinite; }
+  background: rgba(255,122,69,.12); border: 1px solid var(--cv-line-2); border-radius: 6px; color: var(--cv-text); font-size: 12px; }
+.rf-spin { width: 12px; height: 12px; border: 2px solid var(--accent); border-top-color: transparent; border-radius: 50%; animation: rf-spin .7s linear infinite; }
 @keyframes rf-spin { to { transform: rotate(360deg); } }
 
-/* 校验结果面板：n8n 风格深色 */
-.rf-validate-result { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: #2b2b2b; }
-.rf-ok-text { color: #7dd186; }
-.rf-err-text { color: #f0a8a5; }
+/* 校验结果面板 */
+.rf-validate-result { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--cv-line); border-radius: 8px; background: var(--cv-bg-2); }
+.rf-ok-text { color: var(--cv-ok); }
+.rf-err-text { color: var(--cv-err); }
 
-/* 节点容器：n8n 风格圆角卡片（深色填充 + 细描边 + 阴影），端口/图标/文本叠加其上。
+/* 节点容器（wxbot 形状）：96×80 的圆角图标块，名字/摘要/配置读数三行**悬在块下方**。
+   文字画在盒子外面（overflow:visible + .rf-ctext top:88px）是这一版的承重决定：.rf-cnode 的
+   盒子尺寸因此仍等于 JS 的 RF_CV_W/RF_CV_H、也等于后端 dao/layout.go 的 loopLayoutNodeW/H，
+   端口中点 RF_CV_PORT_Y=H/2、压线告警的碰撞盒、小地图色块、布局防撞全部不用跟着文字变尺寸；
+   换来的代价只是文字可以盖到下方 88px 的空白（loopLayoutVGap 已按这一条从 60 加到 88）。
    z-index:3 使其位于 hit SVG(1) 之上、visible SVG(5) 之下，确保节点可交互、箭头不被遮挡。 */
-.rf-cnode { position: absolute; width: 224px; height: 88px; box-sizing: border-box;
-  background: #2b2b2b; border: 1.5px solid rgba(255,255,255,.15); border-radius: 12px;
-  box-shadow: 0 2px 6px rgba(0,0,0,.30); padding: 0; cursor: move; user-select: none; overflow: visible;
-  z-index: 3; }
-.rf-cnode.rf-sel { border-color: rgba(255,255,255,.55); box-shadow: 0 0 0 4px rgba(255,255,255,.18), 0 2px 8px rgba(0,0,0,.4); }
-.rf-cnode.rf-sel .rf-cicon { box-shadow: 0 0 0 2px rgba(255,255,255,.18); }
+.rf-cnode { position: absolute; width: 96px; height: 80px; box-sizing: border-box;
+  background: var(--cv-bg-2); border: 2px solid var(--cv-line-2); border-radius: 14px;
+  box-shadow: 0 2px 8px rgba(0,0,0,.35); padding: 0; cursor: move; user-select: none; overflow: visible;
+  z-index: 3; color: var(--nc); }
+/* 六分类色是节点配色的唯一出处（与 01 的 AL_NODE_CAT 逐类同值）：卡片图标、卡片文字、
+   侧栏条目（--nc 由 JS 内联给）、小地图色块四处读这一张表。
+   14 类必须全部落进某一格，漏一类那一格的 --nc 就是无效值 ⇒ 图标变透明，由围栏盯住。 */
+.rf-cnode.rf-start, .rf-cnode.rf-end { --nc: var(--c-trigger); }
+.rf-cnode.rf-tools, .rf-cnode.rf-repl { --nc: var(--c-env); }
+.rf-cnode.rf-model, .rf-cnode.rf-summarize, .rf-cnode.rf-compress, .rf-cnode.rf-knowledge { --nc: var(--c-chat); }
+.rf-cnode.rf-e2e, .rf-cnode.rf-validate { --nc: var(--c-action); }
+.rf-cnode.rf-judge, .rf-cnode.rf-branch, .rf-cnode.rf-intent { --nc: var(--c-control); }
+.rf-cnode.rf-plan { --nc: var(--c-ext); }
+/* 起止是流程的两个端口，外侧圆到底做成胶囊边，不看图也分得清方向。 */
+.rf-cnode.rf-start, .rf-cnode.rf-end { border-radius: 40px 14px 14px 40px; }
+.rf-cnode.rf-sel { border-color: var(--accent); box-shadow: 0 0 0 4px rgba(255,122,69,.20), 0 2px 8px rgba(0,0,0,.4); }
 /* 卡片压在「与它无关」的连线上：连线画在节点上方（.rf-cv-edges z-index 5 > .rf-cnode 3），
    所以不是被遮住，而是那条线正好从卡片的左右端口之间穿过 ⇒ 看着像该节点串进了这条流程。
    用 outline 描边：不占用 box-shadow，与选中态 .rf-sel 的光环能同时看见。 */
-.rf-cnode.rf-onedge { outline: 2px dashed rgba(255,176,32,.95); outline-offset: 3px; }
-.rf-onedge-text { color: #FFB020; }
-/* n8n 卡片正文：左图标 + 右文字 */
-.rf-cbody { position: absolute; inset: 0; display: flex; flex-direction: row; align-items: center; gap: 10px;
-  padding: 0 14px 0 12px; pointer-events: none; z-index: 1; }
-.rf-cicon { flex: none; width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center; justify-content: center; color: #fff; }
-.rf-cicon .rf-pal-ico { width: 20px; height: 20px; }
-.rf-cnode.rf-start   .rf-cicon { background: rgba(255,109,90,.18); color: #ff8a7a; }
-.rf-cnode.rf-end     .rf-cicon { background: rgba(143,189,239,.18); color: #8fbdef; }
-.rf-cnode.rf-model   .rf-cicon { background: rgba(154,209,127,.18); color: #9ad17f; }
-.rf-cnode.rf-tools   .rf-cicon { background: rgba(194,168,240,.18); color: #c2a8f0; }
-.rf-cnode.rf-judge   .rf-cicon { background: rgba(240,168,165,.18); color: #f0a8a5; }
-.rf-cnode.rf-branch  .rf-cicon { background: rgba(231,196,121,.18); color: #e7c479; }
-.rf-cnode.rf-intent  .rf-cicon { background: rgba(110,208,192,.18); color: #6ed0c0; }
-.rf-cnode.rf-validate .rf-cicon { background: rgba(143,189,239,.18); color: #8fbdef; }
-.rf-cnode.rf-plan    .rf-cicon { background: rgba(126,166,255,.18); color: #7ea6ff; }
-.rf-cnode.rf-summarize .rf-cicon { background: rgba(125,209,134,.18); color: #7dd186; }
-.rf-cnode.rf-repl    .rf-cicon { background: rgba(255,193,107,.18); color: #ffc16b; }
-.rf-ctext { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.rf-ctitle { display: flex; align-items: center; }
-.rf-cdesc { font-size: 11px; color: var(--text-dim); line-height: 1.35; max-height: 2.6em; overflow: hidden;
+.rf-cnode.rf-onedge { outline: 2px dashed var(--cv-warn); outline-offset: 3px; }
+.rf-onedge-text { color: var(--cv-warn); }
+/* 卡片正文：整块居中竖排，只有图标住在盒子里（文字绝对定位在盒子下方）。
+   pointer-events:none 让事件落到卡片上做选中/拖拽，图标单独把事件开回来（见文件末尾配置入口那三行）。 */
+.rf-cbody { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; pointer-events: none; z-index: 1; }
+.rf-cicon { flex: none; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center;
+  color: var(--nc); }
+/* 描边画法与 wxbot 同源（34 见方、1.6 描边、不填充）。SVG 表现属性优先级低于 CSS，
+   所以这里改 stroke-width 能盖掉 02 里 alNodeIcon 自带的那份写法。 */
+.rf-cicon .rf-pal-ico { width: 34px; height: 34px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+/* 悬在卡片下方的两行区：宽 150 与卡片 96 同心（左右各伸出 27），居中排。 */
+.rf-ctext { position: absolute; top: 88px; left: -27px; width: 150px; display: flex; flex-direction: column;
+  align-items: center; gap: 2px; text-align: center; }
+.rf-ctitle { display: flex; align-items: center; justify-content: center; }
+/* 卡片内的名字用「扁平」态：.rf-badge 那套药丸底色是给右侧信息栏的列表用的，
+   在卡片上会盖掉 wxbot 的图标块外观，所以就地压平（名字颜色继承 .rf-cnode 的 --nc）。 */
+.rf-cnode .rf-badge { display: block; padding: 0; margin: 0; border-radius: 0; background: none;
+  color: inherit; font-size: 12.5px; font-weight: 600; line-height: 1.3; }
+/* 摘要按裁定放宽到两行（wxbot 是一行省略号）：卡片下面留了 88px，够放。 */
+.rf-cdesc { font-size: 11px; color: var(--cv-faint); line-height: 1.35; max-height: 2.7em; overflow: hidden;
   -webkit-line-clamp: 2; -webkit-box-orient: vertical; display: -webkit-box; }
-.rf-cjudge { font-size: 11px; color: #e7c479; }
-.rf-cbranch { font-size: 11px; color: #8fbdef; }
-/* 端口：n8n 风小圆点（左输入 / 右输出），默认中性灰、hover/激活用 n8n 橙 */
-.rf-cport { position: absolute; width: 11px; height: 11px; border-radius: 50%; background: #2b2b2b; border: 2px solid rgba(255,255,255,.45); top: 50%; transform: translateY(-50%); box-sizing: border-box; z-index: 2; }
-.rf-cport.rf-in { left: -6px; cursor: crosshair; }
-.rf-cport.rf-out { right: -6px; cursor: crosshair; }
-.rf-cport:hover, .rf-cport.rf-hot { background: #ff6d5a; border-color: #ff6d5a; }
-.rf-cport.rf-hot-ok { background: #7dd186; border-color: #7dd186; }
-.rf-cport.rf-hot-err { background: #d66868; border-color: #d66868; }
-.rf-cv-marquee { position: absolute; border: 1px solid var(--accent); background: rgba(127,127,200,.12); pointer-events: none; }
-.rf-cv-grid { position: absolute; left: 8px; bottom: 8px; font-size: 11px; color: var(--text-dim); background: #2b2b2b; padding: 2px 6px; border-radius: 6px; pointer-events: none; }
-.rf-cv-side { width: 250px; border-left: 1px solid rgba(255,255,255,.10); padding: 10px; overflow: auto; background: #222427; font-size: 12px; }
-.rf-cv-side h4 { margin: 0 0 6px; font-size: 12px; color: var(--text-dim); }
+/* 配置读数（每类节点那一行「通过分≥… · 按 x/y 分流」）不许被截：整行自动折行，
+   与摘要的两行省略号是两种处理——那一行是本节点实际生效的参数，截了就等于骗人。 */
+.rf-cnode .rf-cjudge, .rf-cnode .rf-cbranch { font-size: 11px; line-height: 1.35; color: var(--cv-muted);
+  margin-top: 0; word-break: break-word; }
+/* 端口：wxbot 风空心圆点（左输入 / 右输出），跨在卡片描边上，hover/激活用强调色 */
+.rf-cport { position: absolute; width: 12px; height: 12px; border-radius: 50%; background: var(--cv-bg-0); border: 2px solid var(--cv-muted); top: 50%; transform: translateY(-50%); box-sizing: border-box; z-index: 2; }
+.rf-cport.rf-in { left: -8px; cursor: crosshair; }
+.rf-cport.rf-out { right: -8px; cursor: crosshair; }
+.rf-cport:hover, .rf-cport.rf-hot { background: var(--accent); border-color: var(--accent); }
+.rf-cport.rf-hot-ok { background: var(--cv-ok); border-color: var(--cv-ok); }
+.rf-cport.rf-hot-err { background: var(--cv-err); border-color: var(--cv-err); }
+/* 还没有出边的节点右侧那枚 ＋（悬停卡片才显形）：切到侧栏「节点」栏「接在它后面」。
+   放在输出端口之外（112~134），距下一列起点 176 还留 42px，不会压到右邻居的文字。 */
+.rf-cplus { position: absolute; right: -38px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px;
+  display: flex; align-items: center; justify-content: center; border-radius: 6px; opacity: 0;
+  background: var(--cv-bg-3); border: 1px solid var(--cv-line-2); color: var(--cv-muted);
+  cursor: pointer; pointer-events: auto; transition: opacity .12s ease, color .12s ease; }
+.rf-cnode:hover .rf-cplus { opacity: 1; }
+.rf-cplus:hover { color: var(--accent); border-color: var(--accent); }
+.rf-cplus .rf-pal-ico { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; }
+/* 小地图：右下角 170×110 的缩位图，画整张画布的节点色块 + 当前视野框（02 的 drawMini）。 */
+.rf-cv-mini { position: absolute; right: 12px; bottom: 12px; width: 170px; height: 110px; z-index: 8;
+  background: rgba(22,23,25,.82); border: 1px solid var(--cv-line-2); border-radius: 10px; overflow: hidden; }
+.rf-cv-mini-svg { display: block; width: 100%; height: 100%; }
+.rf-cv-marquee { position: absolute; border: 1px solid var(--accent); background: rgba(255,122,69,.10); pointer-events: none; }
+.rf-cv-grid { position: absolute; left: 8px; bottom: 8px; font-size: 11px; color: var(--cv-muted); background: var(--cv-bg-1); padding: 2px 6px; border-radius: 6px; pointer-events: none; }
+/* 常驻右栏：两枚 Tab 共用这一栏（宽 300px 是按「图标 34 + 一行短说明不折行」量的，
+   围栏 static_node_side_palette_test.go 里那条占宽上限就是照这一列算的）。 */
+.rf-cv-side { width: 300px; flex: none; display: flex; flex-direction: column;
+  border-left: 1px solid var(--cv-line); background: var(--cv-bg-1); font-size: 12px; }
+/* 标题栏那枚开关（× 左侧图标按钮）：默认点亮，side-hidden 时整栏收起。
+   这条按特异度赢过上面那条，所以位置随意；放一起是为了「收起的是哪一栏」一眼看得见。 */
+.rf-canvas-modal.side-hidden .rf-cv-side { display: none; }
+.rf-cv-side h4 { margin: 0 0 6px; font-size: 12px; color: var(--cv-muted); }
 .rf-cv-side .rf-ndesc { display: block; }
-.rf-cv-readonly { padding: 6px 10px; font-size: 12px; color: #E7C479; background: rgba(220,170,60,.12); }
+.rf-cv-readonly { padding: 6px 10px; font-size: 12px; color: var(--cv-warn); background: rgba(233,162,59,.12); }
 
 /* ───────────────────────── Agent Loop 画布（扩展控制流节点类型） ───────────────────────── */
-.rf-badge.rf-b-start { background: rgba(255,109,90,.18); color: #ff6d5a; }
-.rf-badge.rf-b-end { background: rgba(143,189,239,.18); color: #8fbdef; }
-.rf-badge.rf-b-model { background: rgba(80,135,60,.22); color: #9AD17F; }
-.rf-badge.rf-b-tools { background: rgba(120,90,200,.22); color: #C2A8F0; }
-.rf-badge.rf-b-judge { background: rgba(214,120,120,.22); color: #F0A8A5; }
-.rf-badge.rf-b-branch { background: rgba(220,170,60,.22); color: #E7C479; }
-.rf-badge.rf-b-intent { background: rgba(60,170,155,.22); color: #6ED0C0; }
-.rf-badge.rf-b-validate { background: rgba(74,134,232,.22); color: #8FBDEF; }
-.rf-badge.rf-b-plan { background: rgba(126,166,255,.22); color: #7EA6FF; }
-.rf-badge.rf-b-summarize { background: rgba(125,209,134,.22); color: #7DD186; }
-.rf-badge.rf-b-repl { background: rgba(255,193,107,.22); color: #FFC16B; }
-.rf-cv-pal-item.rf-plan { color: #7EA6FF; }
-.rf-cv-pal-item.rf-summarize { color: #7DD186; }
-.rf-cv-pal-item.rf-repl { color: #FFC16B; }
-.rf-cv-pal-item.rf-start { color: #ff6d5a; }
-.rf-cv-pal-item.rf-end { color: #8fbdef; }
-.rf-cv-pal-item.rf-model { color: #9AD17F; }
-.rf-cv-pal-item.rf-tools { color: #C2A8F0; }
-.rf-cv-pal-item.rf-judge { color: #F0A8A5; }
-.rf-cv-pal-item.rf-branch { color: #E7C479; }
-.rf-cv-pal-item.rf-intent { color: #6ED0C0; }
-.rf-cv-pal-item.rf-validate { color: #8FBDEF; }
-/* 判断/分支节点的条件摘要徽标 */
-.rf-cnode .rf-cjudge { font-size: 11px; color: #E7C479; margin-top: 3px; }
-.rf-cnode .rf-cbranch { font-size: 11px; color: #8FBDEF; margin-top: 3px; }
-.rf-cnode .rf-cintent { color: #6ED0C0; }
-.rf-cnode .rf-cplan { color: #7EA6FF; }
-.rf-cnode .rf-csummarize { color: #7DD186; }
+/* 信息栏列表里的类型徽标（卡片里那一枚已被上面的 .rf-cnode .rf-badge 压平）。
+   配色与 --nc 同一张表：13 类归到六分类，逐类对应关系由 01 的 AL_NODE_CAT 给。 */
+.rf-badge.rf-b-start, .rf-badge.rf-b-end { background: rgba(255,122,69,.16); color: var(--c-trigger); }
+.rf-badge.rf-b-tools, .rf-badge.rf-b-repl { background: rgba(91,141,239,.16); color: var(--c-env); }
+.rf-badge.rf-b-model, .rf-badge.rf-b-summarize, .rf-badge.rf-b-compress, .rf-badge.rf-b-knowledge { background: rgba(47,185,165,.16); color: var(--c-chat); }
+.rf-badge.rf-b-e2e, .rf-badge.rf-b-validate { background: rgba(160,120,240,.16); color: var(--c-action); }
+.rf-badge.rf-b-judge, .rf-badge.rf-b-branch, .rf-badge.rf-b-intent { background: rgba(233,162,59,.16); color: var(--c-control); }
+.rf-badge.rf-b-plan { background: rgba(229,106,165,.16); color: var(--c-ext); }
 /* 配置入口 = 节点左侧图标本身（2026-09-24 裁定：删掉卡片左下角那枚压缩芯片，改成单击图标开「配置」Tab，
    7 类调模型的节点共用同一个入口）。.rf-cbody 整块 pointer-events:none（让事件落到卡片上做选中/拖拽），
    所以图标必须单独把事件开回来；.rf-cicon-cfg 只挂给有配置页的类型，没配置页的图标不该假装能点。 */
 .rf-cnode .rf-cicon { pointer-events: auto; }
 .rf-cnode .rf-cicon-cfg { cursor: pointer; }
-.rf-cnode .rf-cicon-cfg:hover { box-shadow: 0 0 0 2px rgba(224,163,216,.55); }
-.rf-cnode .rf-crepl { color: #FFC16B; }
+.rf-cnode .rf-cicon-cfg:hover { box-shadow: 0 0 0 3px rgba(255,122,69,.45); border-radius: 10px; }
 
 /* 加载默认画布弹窗：模板卡片网格 */
 .rf-looptype-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 4px; }

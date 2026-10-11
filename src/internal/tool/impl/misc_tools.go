@@ -1,7 +1,6 @@
 package impl
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -15,6 +14,21 @@ import (
 // ------------------------------------------------------------ todo_write
 
 type todoWriteTool struct{ *services.BaseTool }
+
+// todoEntry 一条待办。它只是这条工具的临时形状 —— 清单的持久形态是那条 tool_call 消息本身。
+type todoEntry struct {
+	Title  string
+	Status string
+	Seq    int
+}
+
+// 待办状态。字符串值与 internal/compaction/todo_ledger.go 解析 tool_calls 时认的那三个一致，
+// 改了这边就等于改了那边的判据。
+const (
+	todoPending    = "pending"
+	todoInProgress = "in_progress"
+	todoCompleted  = "completed"
+)
 
 // NewTodoWriteTool 任务清单工具（整表提交语义）。
 func NewTodoWriteTool() *todoWriteTool {
@@ -40,15 +54,14 @@ func NewTodoWriteTool() *todoWriteTool {
 }
 
 func (t *todoWriteTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
-	dao := ctx.ConversationDao()
-	if dao == nil || strings.TrimSpace(ctx.SessionID()) == "" {
+	if strings.TrimSpace(ctx.SessionID()) == "" {
 		return "", fmt.Errorf("当前上下文不支持任务清单（无会话）")
 	}
 	arr := args.Arr("todos")
 	if arr == nil {
 		return "todos 不能为空", nil
 	}
-	rows := make([]*daosvc.TodoRow, 0)
+	rows := make([]todoEntry, 0)
 	seq, done, doing := 0, 0, 0
 	for _, o := range arr.Objects() {
 		if o == nil {
@@ -58,24 +71,22 @@ func (t *todoWriteTool) Execute(args jsonx.Object, ctx *services.ToolContext) (s
 		if strings.TrimSpace(title) == "" {
 			continue
 		}
-		tr := &daosvc.TodoRow{
-			SessionID:   ctx.SessionID(),
-			Title:       strings.TrimSpace(title),
-			Description: nz(o.Str("description")),
-			Status:      normalizeStatus(o.Str("status")),
-			ActiveForm:  nz(o.Str("activeForm")),
+		tr := todoEntry{
+			Title:  strings.TrimSpace(title),
+			Status: normalizeStatus(o.Str("status")),
 		}
 		seq++
 		tr.Seq = seq
 		rows = append(rows, tr)
 		switch tr.Status {
-		case daosvc.TodoCompleted:
+		case todoCompleted:
 			done++
-		case daosvc.TodoInProgress:
+		case todoInProgress:
 			doing++
 		}
 	}
-	dao.ReplaceTodos(ctx.SessionID(), rows)
+	// 清单不落库：唯一的存储就是这条工具返回值本身（回喂给模型），
+	// 而待办的显示面由 internal/compaction/todo_ledger.go 从 messages.tool_calls 现算。
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("任务清单已更新：共 %d 项，已完成 %d，进行中 %d\n", len(rows), done, doing))
 	for _, tr := range rows {
@@ -89,9 +100,9 @@ func (t *todoWriteTool) Execute(args jsonx.Object, ctx *services.ToolContext) (s
 
 func markTodo(status string) string {
 	switch status {
-	case daosvc.TodoCompleted:
+	case todoCompleted:
 		return "[x]"
-	case daosvc.TodoInProgress:
+	case todoInProgress:
 		return "[>]"
 	default:
 		return "[ ]"
@@ -100,19 +111,17 @@ func markTodo(status string) string {
 
 func normalizeStatus(s string) string {
 	if s == "" {
-		return daosvc.TodoPending
+		return todoPending
 	}
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "completed", "done", "finished":
-		return daosvc.TodoCompleted
+		return todoCompleted
 	case "in_progress", "doing", "active":
-		return daosvc.TodoInProgress
+		return todoInProgress
 	default:
-		return daosvc.TodoPending
+		return todoPending
 	}
 }
-
-func nz(s string) string { return s }
 
 // ------------------------------------------------------------ create_worker
 
@@ -193,7 +202,10 @@ func (t *createWorkerTool) Execute(args jsonx.Object, ctx *services.ToolContext)
 		modelIn = jsonx.NewObject()
 	}
 	w.ModelConfig = mergeWorkerModelConfig(modelBase, modelIn).JSON()
-	w.MemoryConfig = jsonField(args.Get("memoryConfig"))
+	// 不写 MemoryConfig：workers.memory_config_json 全仓没有读者（见 docs/memory-system-analysis.md P0-2）。
+	// 曾经这里读一个 schema 根本没声明的 memoryConfig 参数并落库、返回成功，
+	// 于是「模型写了、存下了、永远不生效」——比直接报错更糟，因为它撒谎。
+	// worker 级记忆开关请走 config_json（ai.context.* 的 worker 覆盖），那是 resolveContextConfig 真正读的那一列。
 	// 默认工具白名单：与系统内置管理 worker 的默认工具一致（用户指定），
 	// 与前端新建 worker 的 DEFAULT_TOOL_SELECTION（app.js）保持一致。
 	// 使模型经 create_worker 创建的角色与前端新建 worker 行为一致：
@@ -237,24 +249,6 @@ func (t *createWorkerTool) Execute(args jsonx.Object, ctx *services.ToolContext)
 		"）。可用 chat 接口 POST /api/ai/workers/" + created.ID + "/sessions 新建会话后让它接管任务。", nil
 }
 
-// jsonField modelConfig / memoryConfig：字符串原样存，对象序列化存，其它 / 空 → "{}"。
-func jsonField(v any) string {
-	if v == nil {
-		return "{}"
-	}
-	if s, ok := v.(string); ok {
-		if strings.TrimSpace(s) == "" {
-			return "{}"
-		}
-		return s
-	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return "{}"
-	}
-	return string(b)
-}
-
 // resolveModelConfigBase 计算新建 worker 的模型配置基座：优先取 model_defaults 全量快照，
 // 未配置时回退到 DefaultModelConfig() 的内置默认值。
 func (t *createWorkerTool) resolveModelConfigBase() jsonx.Object {
@@ -267,7 +261,7 @@ func (t *createWorkerTool) resolveModelConfigBase() jsonx.Object {
 }
 
 // mergeWorkerModelConfig 将 override 叠加到 base 上；apiKey 在 override 未显式提供有效值时保留 base
-//（前端/工具调用无法回传明文 key 时，「留空不修改」即应保留原值，避免独立化后密钥丢失）。
+// （前端/工具调用无法回传明文 key 时，「留空不修改」即应保留原值，避免独立化后密钥丢失）。
 func mergeWorkerModelConfig(base, override jsonx.Object) jsonx.Object {
 	if override == nil || len(override) == 0 {
 		if base == nil {

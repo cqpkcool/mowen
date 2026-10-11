@@ -91,7 +91,7 @@ func (a *DefaultReviewerAgent) Review(ctx *services.ReviewerContext) (*services.
 		maxRounds = 8
 	}
 	result := &services.ReviewerResult{}
-	// 逐轮明细：实际解析出的模型配置 + 实际下发的工具规格 + 实际请求端点（JSON 字符串，便于落库 reviewer_runs）。
+	// 节点执行明细：实际解析出的模型配置 + 实际下发的工具规格 + 实际请求端点（JSON 字符串，便于落库 reviewer_runs）。
 	result.ModelConfigJSON = mc.ToJSON().String()
 	result.ToolSpecsJSON = toolSpecs.String()
 	// 请求端点 = <baseUrl>/chat/completions（同一跑次各轮复用同一端点，client 仅创建一次）。
@@ -120,7 +120,7 @@ func (a *DefaultReviewerAgent) Review(ctx *services.ReviewerContext) (*services.
 		}
 		// 落库「本轮提交给大模型的数据来源」：发送前的请求体 messages（system 人设 + 任务链 + 评审 prompt + 历史轮 assistant/tool）。
 		// 角色 request 在明细时间线中单独渲染为「提交数据来源」，与模型返回（assistant）/ 工具结果（tool）区分，
-		// 解决「评审员逐轮明细看不到提交了什么数据」的问题。
+		// 解决「评审员节点明细看不到提交了什么数据」的问题。
 		seq++
 		reqMsg := &model.ReviewerMessage{
 			RunID: ctx.RunID, ReviewerID: a.reviewer.ID, Role: "request",

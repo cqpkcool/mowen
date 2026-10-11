@@ -50,17 +50,8 @@ func (a *DefaultAgent) buildChatRequest(req *agentsvc.AgentRequest, systemPrompt
 	// systemPrompt 由调用方确定（worker 默认提示词，或画布节点逐节点覆盖后的提示词）。
 	cr, err := a.builder.BuildRequest(messages, buildmessage.Request{
 		SystemPrompt: systemPrompt,
-		Model: buildmessage.ModelSpec{
-			Model:           req.Model.Model,
-			Temperature:     req.Model.Temperature,
-			MaxTokens:       req.Model.MaxTokens,
-			Thinking:        req.Model.Thinking,
-			ReasoningEffort: req.Model.ReasoningEffort,
-			ImageURLEnabled: req.Model.ImageURLEnabled,
-			SupportsImages:  req.Model.ImageURLEnabled,
-			Stream:          req.Stream,
-		},
-		ToolSpecs: toolSpecs,
+		Model:        modelSpecOf(req.Model, req.Stream),
+		ToolSpecs:    toolSpecs,
 	})
 	if err != nil || cr == nil {
 		return cr, err
@@ -77,9 +68,14 @@ func (a *DefaultAgent) buildChatRequest(req *agentsvc.AgentRequest, systemPrompt
 
 // injectAntiAmnesia 把记忆块插入模型请求（紧跟系统提示之后）。
 //
-// 位置选择：索引 1（系统提示之后、历史之前）。
+// 位置选择：有系统提示时插在索引 1，本轮没有系统提示时插在索引 0 —— 两档都说的是「历史之前」。
 //   - 不挤掉 conv[0]：ensureSystemPrefix 依赖 conv[0] 可能是 [历史摘要] 的语义；
 //   - 紧跟系统提示：使「长期事实」处在模型阅读路径的最前段，不会被长历史淹没。
+//
+// 为什么第二档不能沿用「索引 1」：worker 没填 systemPrompt 时，SystemPromptCache.Get("") 返回零值
+// 消息、EnsureSystemPrefix 直接原样返回，于是 cr.Messages[0] 就是本轮的用户消息。写死 1 会把
+// 常驻约定插到提问**之后**——模型先读到问题、再读到「必须遵守的设定」，与本函数的注释正好相反。
+// 这个形状是 e2e 套件 user_memory 实测出来的（当时请求是 [user, 用户记忆, 长期记忆]），不是推想。
 //
 // 失败语义：任何情况下都不改变原有请求（nil 守卫 + 无块则直接返回）。
 func (a *DefaultAgent) injectAntiAmnesia(req *agentsvc.AgentRequest, cr *model.ChatRequest, messages []model.ChatMessage) {
@@ -87,18 +83,18 @@ func (a *DefaultAgent) injectAntiAmnesia(req *agentsvc.AgentRequest, cr *model.C
 		return
 	}
 	c := resolveContextConfig(a.config, req.Worker)
-	blocks := a.buildMemoryMessages(req.Session.ID, messages, c)
+	blocks := a.buildMemoryMessages(req.Session.ID, messages, c, req.Worker)
 	if len(blocks) == 0 {
 		return
 	}
-	out := make([]model.ChatMessage, 0, len(cr.Messages)+len(blocks))
-	at := 1
-	if len(cr.Messages) == 0 {
-		at = 0
+	at := 0
+	if len(cr.Messages) > 0 && cr.Messages[0].Role == model.RoleSystem {
+		at = 1
 	}
-	out = append(out, cr.Messages[:min(at, len(cr.Messages))]...)
+	out := make([]model.ChatMessage, 0, len(cr.Messages)+len(blocks))
+	out = append(out, cr.Messages[:at]...)
 	out = append(out, blocks...)
-	out = append(out, cr.Messages[min(at, len(cr.Messages)):]...)
+	out = append(out, cr.Messages[at:]...)
 	cr.Messages = out
 }
 
@@ -202,6 +198,9 @@ func probeMime(file string) string {
 }
 
 // injectAttachments 把通用文件附件折叠进用户正文（参照 grok-build <file_contents> 模式）。
+//
+// 当前零调用点但保留：docs/agentloop-context-storage-and-dataflow.md 把「附件折叠进用户正文」
+// 记为现行数据流；调用点缺失是待查的行为缺口，不是死码 —— 别在死码清理里顺手删掉。
 func (a *DefaultAgent) injectAttachments(text string, atts []jsonx.Object, attachTextCap int) string {
 	if len(atts) == 0 {
 		return ""

@@ -11,8 +11,8 @@ func WorkerDefaultWorkingDir(name string) string {
 	return common.WorkerDefaultWorkingDir(name)
 }
 
-// ensureWorkerWorkingDir 若 worker 工作目录（可能相对）尚不存在则自动创建，
-// 复用 common.ResolveWorkingDir 的解析与 MkdirAll 逻辑（相对路径按进程 cwd 解析）。
+// ensureWorkerWorkingDir 若 worker 工作目录尚不存在则自动创建，复用 common.ResolveWorkingDir
+// 的解析与 MkdirAll 逻辑（应用派生的默认形状按数据根重解，用户填的相对路径仍按进程 cwd 解析）。
 // 创建失败不阻断主流程，仅记录日志——真正落地时的兜底由 Agent 运行时再次解析创建。
 func ensureWorkerWorkingDir(h *WorkerHandler, raw string) {
 	if strings.TrimSpace(raw) == "" {

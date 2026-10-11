@@ -2,8 +2,6 @@
 // Skill 的元数据值类型（SkillInfo）、渲染上下文（SkillContext）与作用域（SkillScope）。
 package model
 
-import "strings"
-
 // SkillScope 作用域（发现来源优先级）。对应 Java com.mowen.chatroom.skill.model.SkillScope。
 //
 // 数值越小优先级越高：Local（工作区就近）覆盖 Repo 覆盖 User，依次类推；
@@ -56,16 +54,3 @@ func (s SkillScope) HigherThan(other SkillScope) bool {
 	return s.Priority() < other.Priority()
 }
 
-// ScopeOf 由字符串解析（兼容小写/kebab）。未知值回退 Local。
-// 对应 Java SkillScope.of(String)。
-func ScopeOf(s string) SkillScope {
-	if strings.TrimSpace(s) == "" {
-		return ScopeLocal
-	}
-	t := strings.ToLower(strings.TrimSpace(s))
-	switch SkillScope(t) {
-	case ScopeLocal, ScopeRepo, ScopeUser, ScopeServer, ScopeBundled, ScopePlugin:
-		return SkillScope(t)
-	}
-	return ScopeLocal
-}

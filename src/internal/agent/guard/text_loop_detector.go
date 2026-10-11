@@ -3,8 +3,6 @@ package guard
 import (
 	"fmt"
 	"strings"
-
-	"github.com/mowen/mowen-go/src/internal/jsonx"
 )
 
 // TextLoopDetector 纯文本空转检测（复盘 8.5）。
@@ -61,11 +59,11 @@ type TextLoopVerdict struct {
 func (d *TextLoopDetector) Observe(content, reasoning string) *TextLoopVerdict {
 	var diag string
 
-	if nz(content) == d.lastContent {
+	if content == d.lastContent {
 		// content 重复 → 累加 streak
 		d.streak++
 		// 检测 reasoning 在 content 重复期间是否变化（诊断用）
-		if nz(reasoning) != d.lastReasoning && !d.reasoningVarying {
+		if reasoning != d.lastReasoning && !d.reasoningVarying {
 			d.reasoningVarying = true
 		}
 		// streak 刚达到 2（首次检测到重复）：生成诊断信息
@@ -108,13 +106,6 @@ func truncateForDiag(s string) string {
 	return string(runes[:150]) + " … [省略 " + itoa(len(runes)-300) + " 字符] … " + string(runes[len(runes)-150:])
 }
 
-// FeedbackMessage 生成可操作告警文本：提示模型停止重复、直接给结论或改用工具。
-func FeedbackMessageText(streak int) string {
-	return "[系统提示] 你已连续 " + itoa(streak) +
-		" 轮输出了完全相同的内容（含推理/思考），却没有任何工具调用或实质进展。" +
-		"请停止重复：要么直接给出最终结论回复用户，要么改用工具获取新信息后再继续。"
-}
-
 // Reset 重置内部状态（新会话/新轮次时调用）。
 func (d *TextLoopDetector) Reset() {
 	d.lastContent = ""
@@ -125,9 +116,6 @@ func (d *TextLoopDetector) Reset() {
 
 // CurrentStreak 当前连续相同计数（用于日志/调试）。
 func (d *TextLoopDetector) CurrentStreak() int { return d.streak }
-
-// PeekLast 上一次观察到的内容预览（用于外部日志补充 request 参数）。
-func (d *TextLoopDetector) PeekLast() (content, reasoning string) { return d.lastContent, d.lastReasoning }
 
 func itoa(n int) string {
 	if n == 0 {
@@ -153,40 +141,4 @@ func itoa(n int) string {
 
 // ---- 以下辅助函数复用自 stagnation_detector.go，避免包内重复定义 ----
 
-// peekArgsFromMap 从参数 map 中取前两个键值做简短预览（每值截断 40 字符），用于诊断日志。
-func peekArgsFromMap(args map[string]interface{}) string {
-	if args == nil || len(args) == 0 {
-		return ""
-	}
-	var sb strings.Builder
-	n := 0
-	for k, v := range args {
-		if n >= 2 {
-			break
-		}
-		vs := fmt.Sprint(v)
-		if len([]rune(vs)) > 40 {
-			vs = string([]rune(vs)[:40]) + "…"
-		}
-		if sb.Len() > 0 {
-			sb.WriteString(", ")
-		}
-		sb.WriteString(k)
-		sb.WriteString("=")
-		sb.WriteString(vs)
-		n++
-	}
-	return sb.String()
-}
 
-// ArgsToMap 将 jsonx.Object 转为 map[string]interface{}（兼容 peekArgsFromMap）。
-func ArgsToMap(o jsonx.Object) map[string]interface{} {
-	if o == nil || o.IsEmpty() {
-		return nil
-	}
-	m := make(map[string]interface{})
-	for _, k := range o.Keys() {
-		m[k] = o[k]
-	}
-	return m
-}

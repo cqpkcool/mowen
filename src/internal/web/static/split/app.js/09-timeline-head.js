@@ -51,8 +51,8 @@
   function loadRoundTraces(sessionId, traceId, taskId) {
     var panel = $('#roundTraceList');
     if (!panel) return;
-    panel.innerHTML = '<div class="rt-loading">加载逐轮明细…</div>';
-    if (!S.worker || !sessionId) { panel.innerHTML = '<div class="rt-empty">无会话，无法加载逐轮明细</div>'; return; }
+    panel.innerHTML = '<div class="rt-loading">加载节点执行明细…</div>';
+    if (!S.worker || !sessionId) { panel.innerHTML = '<div class="rt-empty">无会话，无法加载节点执行明细</div>'; return; }
     var url = API + '/' + S.worker.id + '/round-traces?limit=200' +
       '&sessionId=' + encodeURIComponent(sessionId) +
       (traceId ? '&traceId=' + encodeURIComponent(traceId) : '') +
@@ -63,7 +63,7 @@
       var nodeRuns = (data && data.nodeRuns) || [];
       renderRoundTraces(roundTraces, nodeRuns);
     }).catch(function (e) {
-      panel.innerHTML = '<div class="rt-empty">逐轮明细加载失败：' + (e && e.message ? e.message : e) + '</div>';
+      panel.innerHTML = '<div class="rt-empty">节点执行明细加载失败：' + (e && e.message ? e.message : e) + '</div>';
     });
   }
 
@@ -103,12 +103,36 @@
       'validate': '验证节点',
       'plan': '规划节点',
       'summarize': '观察摘要节点',
+      'compress': '分层压缩节点',
+      'knowledge': '知识库检索节点',
       'compact': '上下文压缩节点',
       'repl': '代码执行节点',
       'e2e': '端到端节点',
       'end': '结束节点'
     };
     return map[type] || (type ? type + '节点' : '未知节点');
+  }
+
+  // 路由目标怎么读：优先引擎落库的节点名（如「模型思考」），其次类型标签，最后才是裸 ID。
+  // 直接把节点 ID 喂给 nodeTypeLabel 会落进「未知类型 → 原样拼『节点』」的兜底，渲染成
+  // 「ln-xxxx节点（ln-xxxx）」——同一串 ID 写两遍，既读不出目标是谁，又像是数据坏了（2026-09-23 截图）。
+  function routeTargetText(o) {
+    if (!o) return '—';
+    var id = o.nextNode || o.to || '';
+    var name = o.nextName || o.toName || '';
+    var type = o.nextType || o.toType || '';
+    if (name) return name + '（' + (type ? nodeTypeLabel(type) + ' · ' : '') + id + '）';
+    if (type) return nodeTypeLabel(type) + '（' + id + '）';
+    return id ? '节点 ' + id : '—';
+  }
+
+  // 单条分支规则的求值结果：hit 命中 / miss 未命中 / unreached 同目标已被前面的规则命中、本条没轮到。
+  function routeRuleStateText(r) {
+    var s = r && r.state;
+    if (s === 'hit') return '✓ 命中';
+    if (s === 'unreached') return '· 未轮到';
+    if (s === 'miss') return '— 未命中';
+    return '?';
   }
 
   // 节点状态 → 徽章样式
@@ -163,6 +187,10 @@
       // repl 自身不调模型，只把代码投进常驻内核执行。
       case 'repl':
         return { cls: 'logic', tag: '纯逻辑·内核执行' };
+      // knowledge 一次 LLM 调用都不发：它跑的是本地 ONNX 嵌入（查询编码）加一次向量库查询，
+      // 两者都不进模型调用计数，也不进会话历史。
+      case 'knowledge':
+        return { cls: 'logic', tag: '纯逻辑·本地嵌入检索' };
       default: return { cls: 'logic', tag: '纯逻辑' };
     }
   }

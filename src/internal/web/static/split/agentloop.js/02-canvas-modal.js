@@ -16,16 +16,31 @@
     // 松手时拿这份几何补算一次，省掉「每次 mousemove × 每个节点」的 DOM 查找。
     var _cvGeo = [];
 
-    // 调色板图标（PowerDesigner 风格：形状即语义）。两列分组排布，每格带 2 字标签。
-    // 标签是调色板专用的精简叫法；节点卡片徽章仍用 alNodeLabel 全名。
-    var PAL_SHORT = { summarize: '摘要', repl: '代码', e2e: '测试' };
-    function palShort(type) { return PAL_SHORT[type] || alNodeLabel(type); }
-    function palItem(type, svg) {
-      return '<div class="rf-cv-pal-item rf-' + type + '" draggable="true" data-nodetype="' + type + '" title="' + alNodeLabel(type) + '（拖到画布建节点）">' + svg + '<span class="rf-pal-txt">' + palShort(type) + '</span></div>';
+    // 侧栏「节点」Tab 的条目（2026-10-05 二次裁定：节点面板从浮层抽屉搬进常驻侧栏，做成
+    // 「节点 / 信息」两枚 Tab；抽屉那层整块退役）。
+    // 分组就按 AL_NODE_CAT 现算，不另立一张分组表——两张表迟早分叉，色卡、分组、小地图
+    // 必须读同一个来源。仍可拖动建节点（drop 走原来那条 alOpenNodeModal 路径）。
+    function sidePalItem(type) {
+      return '<div class="rf-cpal-item rf-' + type + '" draggable="true" data-nodetype="' + type + '"'
+        + ' style="--nc:var(--c-' + alNodeCat(type) + ')"'
+        + ' title="' + esc(alNodeLabel(type)) + '（拖动到画布、或点击建节点）">'
+        + '<span class="rf-cpal-ic">' + alNodeIcon(type) + '</span>'
+        + '<span class="rf-cpal-txt"><b>' + esc(alNodeLabel(type)) + '</b><small>' + esc(alNodeBrief(type)) + '</small></span>'
+        + '</div>';
     }
-    function palGroup(title) {
-      return '<div class="rf-cv-pal-group">' + title + '</div>';
+    function sidePalCat(cat) {
+      return '<div class="rf-cpal-cat">' + esc(AL_NODE_CATS[cat] || cat) + '</div>';
     }
+    // 六分类分组后的 [cat, types] 清单（只列有成员的分类，空组不占一格）。
+    function sidePalGroups() {
+      var out = [];
+      Object.keys(AL_NODE_CATS).forEach(function (c) {
+        var items = AL_PALETTE.filter(function (t) { return alNodeCat(t) === c; });
+        if (items.length) out.push([c, items]);
+      });
+      return out;
+    }
+    var icoPlus = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
     var icoCapsule = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 12h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
     var icoEllipse = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="10" ry="7" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
     var icoRRect = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="4" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
@@ -40,8 +55,13 @@
     var icoChecklist = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l1.6 1.8L8 4.4M3 12l1.6 1.8L8 10.4M3 18l1.6 1.8L8 16.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 6h10M11 12h10M11 18h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
     // 观察摘要：整页长文压成几行要点。
     var icoCompress = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h5M4 6V11M20 6h-5M20 6V11M12 2v4M9.5 4.5 12 2l2.5 2.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 16h12M8 20h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+    // 分层压缩：一只漏斗——上面散着多条来料，中间收成一段，下面出要点（切段→抽取→归并）。
+    var icoFunnel = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18M6 4v3.5l6 6.5 6-6.5V4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 14v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M8.5 21h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
     // 代码执行：终端提示符 + 光标块（CodeAct 常驻内核）。
     var icoTerminal = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 10l3 2.4L7 15M12.5 15.5h4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+    // 知识库检索：一页资料 + 一枚放大镜（「有一摞文档」和「去里面捞」是同一格的两件事，图标要一次讲完）。
+    var icoKb = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h7l4 4v5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 3v13h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 8h4M8 12h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="16.5" cy="16.5" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19.4 19.4 22 22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 
     // 规划节点 mode 的中文说明（与后端 nodes/plan.go planWorkConfig.Mode 取值一致）。
     function alPlanModeLabel(mode) {
@@ -104,6 +124,7 @@
       + '<button class="btn tiny" data-cv="zoom-in">＋</button>'
       + '<button class="btn tiny ghost" data-cv="reset">重置视图</button>'
       + '<button class="btn tiny ghost" data-cv="auto-layout" title="自动布局（拓扑分层）">自动布局</button>'
+      + '<button class="btn tiny ghost" data-lockhide data-cv="add-node" title="添加节点（右侧栏「节点」页，可搜索）">添加节点</button>'
       + '<button class="btn tiny ghost" data-cv="validate" title="校验画布结构是否可运行">校验</button>'
       // 操作按钮：按用户要求放到「重置视图」后面；运行在最后。
       // 运行中要隐藏的那几个用 data-lockhide 标记，由 applyRunLock 切换（不能在此处求值一次）。
@@ -119,21 +140,10 @@
       + '<span class="rf-sep"></span>'
       + '<button class="btn tiny ' + (cv.mode === 'pan' ? 'primary' : 'ghost') + '" data-cv="mode-pan">平移</button>'
       + '<button class="btn tiny ' + (cv.mode === 'select' ? 'primary' : 'ghost') + '" data-cv="mode-select">框选</button>'
-      + '<button class="btn tiny ghost rf-side-toggle" data-cv="side-toggle" title="显示/隐藏信息栏" aria-label="显示/隐藏信息栏">' + sideToggleIco + '</button>'
+      + '<button class="btn tiny ghost rf-side-toggle" data-cv="side-toggle" title="显示/隐藏右侧栏（节点面板 / 画布信息）" aria-label="显示/隐藏右侧栏">' + sideToggleIco + '</button>'
       + '</div>'
       + '<div class="rf-cv-readonly" data-cv="readonly">⚠ 运行中：只读，结构不可编辑（可平移 / 缩放 / 查看）</div>'
       + '<div class="rf-cv-body" data-cv="pane-canvas">'
-      + '  <div class="rf-cv-palette">'
-      + palGroup('流程')
-      + palItem('start', icoCapsule) + palItem('end', icoEllipse)
-      + palGroup('执行')
-      + palItem('model', icoRRect) + palItem('tools', icoRect) + palItem('repl', icoTerminal)
-      + palGroup('规划')
-      + palItem('plan', icoChecklist) + palItem('summarize', icoCompress)
-      + palGroup('判定')
-      + palItem('judge', icoHex) + palItem('branch', icoDiamond) + palItem('intent', icoRouter)
-      + palItem('validate', icoParallelogram) + palItem('e2e', icoBrowser)
-      + '  </div>'
       + '  <div class="rf-cv-viewport" data-cv="viewport">'
       + '    <div class="rf-cv-world" data-cv="world">'
       + '      <svg class="rf-cv-edges-hit" data-cv="edges-hit" width="8000" height="8000"></svg>'
@@ -141,8 +151,22 @@
       + '    </div>'
       + '    <div class="rf-cv-marquee" data-cv="marquee" style="display:none"></div>'
       + '    <div class="rf-cv-grid" data-cv="grid">缩放 100%</div>'
+      + '    <div class="rf-cv-mini" data-cv="mini" title="小地图：整张画布的缩位与当前视野"><svg class="rf-cv-mini-svg"></svg></div>'
       + '  </div>'
-      + '  <div class="rf-cv-side" data-cv="side"></div>'
+      // 侧栏=常驻右栏（2026-10-05 二次裁定：不再用盖在画布上的浮层抽屉）。两枚 Tab：
+      // 「节点」放添加节点面板（搜索 + 六分类列表，可拖可点），「信息」放画布统计/选中/校验结果。
+      + '  <div class="rf-cv-side" data-cv="side">'
+      + '    <div class="rf-side-tabs">'
+      + '      <button class="rf-side-tab rf-on" data-cv="side-tab" data-stab="pal">节点</button>'
+      + '      <button class="rf-side-tab" data-cv="side-tab" data-stab="info">信息</button>'
+      + '    </div>'
+      + '    <div class="rf-side-pane rf-cpal-pane rf-on" data-cv="side-pane" data-stab="pal">'
+      + '      <div class="rf-cpal-ctx" data-cv="pal-title">添加节点</div>'
+      + '      <input type="text" class="input rf-cpal-q" data-cv="pal-q" placeholder="搜索节点…（回车加首个）" />'
+      + '      <div class="rf-cpal-list" data-cv="pal-list"></div>'
+      + '    </div>'
+      + '    <div class="rf-side-pane" data-cv="side-pane" data-stab="info"></div>'
+      + '  </div>'
       + '</div>';
 
     var viewport = m.body.querySelector('[data-cv="viewport"]');
@@ -151,6 +175,25 @@
     var svg = m.body.querySelector('[data-cv="edges"]');
     var marqueeEl = m.body.querySelector('[data-cv="marquee"]');
     var side = m.body.querySelector('[data-cv="side"]');
+    var infoEl = side.querySelector('[data-cv="side-pane"][data-stab="info"]');
+    var palList = side.querySelector('[data-cv="pal-list"]');
+    var palQ = side.querySelector('[data-cv="pal-q"]');
+    var palTitle = side.querySelector('[data-cv="pal-title"]');
+    var miniSvg = m.body.querySelector('.rf-cv-mini-svg');
+    // 「加在谁后面」的上下文：由端口上的 ＋ 或拖出连线松手在空白处写入，普通添加工具栏置空。
+    var _cvPalParent = null;
+    // 当前停在哪枚 Tab。默认「节点」——面板的主要用途是加节点，选中节点时会自动切到「信息」。
+    var _cvSideTab = 'pal';
+
+    // 切 Tab：两枚按钮与两块面板各按 data-stab 对上，只有一枚 rf-on、一块 rf-on。
+    // 隐藏那块用 display:none（见 style.css 的 .rf-side-pane），所以「读得到」的东西不许留在隐藏侧——
+    // 校验结果与选中态都归「信息」，而选中一定会把 Tab 切过去。
+    function setSideTab(name) {
+      _cvSideTab = name;
+      side.querySelectorAll('[data-cv="side-tab"],[data-cv="side-pane"]').forEach(function (el) {
+        el.classList.toggle('rf-on', el.getAttribute('data-stab') === name);
+      });
+    }
 
     // 运行态必须实时读，不能在渲染时求值一次：run 由聊天在后台起停，弹窗可能开着不动，
     // 快照会让「只读锁」永远停在开窗那一刻（停完仍锁 / 跑着却能改结构）。
@@ -160,6 +203,10 @@
       m.body.querySelectorAll('[data-lockhide]').forEach(function (el) { el.style.display = r ? 'none' : ''; });
       var ro = m.body.querySelector('[data-cv="readonly"]');
       if (ro) ro.style.display = r ? '' : 'none';
+      // 运行中只读：加不了节点，所以「节点」Tab 整块置灰（不隐藏——隐藏会让人以为面板坏了），
+      // 并且把停在那一栏的人挪回「信息」，让运行态真正看得见的东西（选中、进度）在眼前。
+      side.classList.toggle('rf-side-locked', r);
+      if (r && _cvSideTab === 'pal') setSideTab('info');
     }
     applyRunLock();
 
@@ -234,13 +281,117 @@
 
     function applyTransform() {
       world.style.transform = 'translate(' + cv.tx + 'px,' + cv.ty + 'px) scale(' + cv.scale + ')';
+      // 点阵背景画在 viewport 上（它不随 world 缩放），所以格距与偏移都要手动按 scale 换算：
+      // 少这一对赋值，缩放后「节点动、点不动」，网格密度就和节点脱节。
+      viewport.style.backgroundPosition = cv.tx + 'px ' + cv.ty + 'px';
+      viewport.style.backgroundSize = (RF_CV_DOT * cv.scale) + 'px ' + (RF_CV_DOT * cv.scale) + 'px';
       var pct = Math.round(cv.scale * 100);
       var z = m.body.querySelector('[data-cv="zoomlabel"]'); if (z) z.textContent = pct + '%';
       var grid = m.body.querySelector('[data-cv="grid"]'); if (grid) grid.textContent = '缩放 ' + pct + '%';
+      drawMini();
     }
     function screenToWorldX(cx) { var r = viewport.getBoundingClientRect(); return (cx - r.left - cv.tx) / cv.scale; }
     function screenToWorldY(cy) { var r = viewport.getBoundingClientRect(); return (cy - r.top - cv.ty) / cv.scale; }
 
+    function svgNode(tag, attrs) {
+      var e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      Object.keys(attrs).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+      return e;
+    }
+    // 小地图：整张画布的缩位（每个节点一枚分类色块）＋ 当前视野框。两者都写世界坐标，
+    // 靠 viewBox 等比落进 170×110 的格子里，所以缩放/平移怎么变都不必在这里重算比例。
+    function drawMini() {
+      if (!miniSvg) return;
+      while (miniSvg.firstChild) miniSvg.removeChild(miniSvg.firstChild);
+      var ns = cv.g.nodes || [];
+      if (!ns.length) { miniSvg.removeAttribute('viewBox'); return; }
+      var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      ns.forEach(function (n) {
+        minX = Math.min(minX, n.posX); minY = Math.min(minY, n.posY);
+        maxX = Math.max(maxX, n.posX + RF_CV_W); maxY = Math.max(maxY, n.posY + RF_CV_H);
+      });
+      var x0 = minX - 40, y0 = minY - 40;
+      var w = Math.max(1, maxX + 40 - x0), h = Math.max(1, maxY + 40 - y0);
+      miniSvg.setAttribute('viewBox', x0 + ' ' + y0 + ' ' + w + ' ' + h);
+      miniSvg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+      ns.forEach(function (n) {
+        miniSvg.appendChild(svgNode('rect', {
+          x: n.posX, y: n.posY, width: RF_CV_W, height: RF_CV_H, rx: 14,
+          fill: 'var(--c-' + alNodeCat(n.type) + ')', opacity: '0.8'
+        }));
+      });
+      var r = viewport.getBoundingClientRect();
+      var vw = r.width / cv.scale, vh = r.height / cv.scale;
+      if (vw > 0 && vh > 0) {
+        miniSvg.appendChild(svgNode('rect', {
+          x: -cv.tx / cv.scale, y: -cv.ty / cv.scale, width: vw, height: vh,
+          fill: 'none', stroke: 'var(--accent)', 'stroke-width': Math.max(w, h) / 90
+        }));
+      }
+    }
+
+    // ---- 「节点」Tab：搜索 + 六分类分组 ----
+    function renderPalList(filter) {
+      var q = (filter || '').trim().toLowerCase();
+      var out = [];
+      sidePalGroups().forEach(function (grp) {
+        var items = grp[1].filter(function (t) {
+          if (!q) return true;
+          return (alNodeLabel(t) + ' ' + alNodeBrief(t) + ' ' + t).toLowerCase().indexOf(q) >= 0;
+        });
+        if (!items.length) return;
+        out.push(sidePalCat(grp[0]));
+        items.forEach(function (t) { out.push(sidePalItem(t)); });
+      });
+      palList.innerHTML = out.length ? out.join('') : '<div class="rf-cpal-empty">没有匹配的节点</div>';
+    }
+    // 打开「节点」Tab。parentNid 非空＝「加在这一节点之后」（端口上的 ＋、或把连线拖到空白处松手）。
+    function alOpenPalette(parentNid) {
+      _cvPalParent = parentNid || null;
+      var p = parentNid ? findNodeIn(parentNid) : null;
+      if (palTitle) {
+        palTitle.textContent = p ? '接在「' + alNodeLabel(p.type) + '」之后' : '添加节点';
+        palTitle.classList.toggle('rf-ctx', !!p);
+      }
+      // 侧栏被标题栏那枚开关收起来时，光切 Tab 是看不见的——点 ＋ 必须把栏子一起放出来。
+      m.overlay.classList.remove('side-hidden');
+      renderPalList(palQ ? palQ.value : '');
+      setSideTab('pal');
+      if (palQ) setTimeout(function () { palQ.focus(); }, 60);
+    }
+    function alClosePalette() {
+      _cvPalParent = null;
+      if (palTitle) { palTitle.textContent = '添加节点'; palTitle.classList.remove('rf-ctx'); }
+      if (palQ) { palQ.value = ''; }
+      renderPalList('');
+      setSideTab('info');
+    }
+    // 选定一个类型：落点沿用后端自动布局的列间距（有上游就排在它右邻一列），
+    // 然后走与「拖动建节点」同一个新建弹窗——不另开一条落库路径。
+    function alAddFromPalette(type) {
+      var p = _cvPalParent ? findNodeIn(_cvPalParent) : null;
+      var r = viewport.getBoundingClientRect();
+      var posX, posY;
+      if (p) { posX = snap(p.posX + RF_CV_W + RF_CV_HGAP); posY = snap(p.posY); }
+      else { posX = snap(screenToWorldX(r.left + r.width / 2) - RF_CV_W / 2); posY = snap(screenToWorldY(r.top + r.height / 2) - RF_CV_H / 2); }
+      alClosePalette();
+      if (p) {
+        alOpenNodeModal({ type: type }, { posX: posX, posY: posY }, {
+          onCreated: function (nid) { createEdgeLocal(p.id, nid); }
+        });
+        return;
+      }
+      alOpenNodeModal({ type: type }, { posX: posX, posY: posY });
+    }
+
+    // 命中层与可见层是两棵独立 DOM 树（可见连线画在节点**上方**、命中线在节点下方），
+    // CSS 的 :hover 只会落在命中层那一份 group 上，跨树选不到可见层的那一份 ⇒ 提亮与 ✕ 显形
+    // 必须由 JS 把同一个 rf-hover 类同时盖到两层（同 data-eid）。
+    function setEdgeHover(eid, on) {
+      world.querySelectorAll('.rf-cv-edge-group[data-eid="' + eid + '"]').forEach(function (g) {
+        if (g.classList) g.classList.toggle('rf-hover', !!on);
+      });
+    }
     function renderEdges() {
       // 双 SVG 分层：hit SVG（z-index:1）在节点下方，负责连线命中；
       // visible SVG（z-index:5）在节点上方，负责可见连线/箭头/标签。
@@ -308,20 +459,36 @@
           arrow.setAttribute('data-eid', e.id);
           group.appendChild(arrow);
         }
+        // 悬停即在连线中点浮出一枚 ✕：可见层（z-index 5，压在卡片上方）只画不负责点，
+        // 真正的命中交给命中层那枚同位置的透明圆——两层同 data-eid，hover 态由 setEdgeHover 同步。
+        var midX = (p1.x + ex) / 2, midY = (p1.y + ey) / 2;
+        // 分支标签与 ✕ 本来住在同一个中点，芯片画在徽章之后（同一层里后写在上）⇒ 悬停时那枚 ✕
+        // 整个被标签盖住。先量出芯片宽度，把徽章沿连线方向退到芯片之外；退让量按 len 夹住，
+        // 短边不至于让徽章骑到源卡片上。lbl/lblW 只在这里算一次：避让宽度与画出来的芯片必须同源。
+        var lbl = (a.type === 'branch' || a.type === 'intent') ? alBranchEdgeLabel(e, a, b) : '';
+        var lblW = lbl ? Math.max(28, lbl.length * 7 + 10) : 0;
+        var back = lblW ? Math.min(lblW / 2 + 14, len * 0.28) : 0;
+        var xgX = midX - ux * back, xgY = midY - uy * back;
+        var xg = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        xg.setAttribute('class', 'rf-cv-edge-x');
+        xg.setAttribute('transform', 'translate(' + xgX + ',' + xgY + ')');
+        // 底盘必须透明：这枚徽章画在连线之上，实心圆盘会把连线拦腰截断（2026-10-05 裁定）。
+        xg.appendChild(svgNode('circle', { r: 10, fill: 'none', stroke: 'var(--cv-err)', 'stroke-width': 1.5 }));
+        xg.appendChild(svgNode('path', { d: 'M-3.5,-3.5 L3.5,3.5 M3.5,-3.5 L-3.5,3.5', stroke: 'var(--cv-err)', 'stroke-width': 2, fill: 'none' }));
+        group.appendChild(xg);
+        groupHit.appendChild(svgNode('circle', { r: 11, cx: xgX, cy: xgY, 'class': 'rf-cv-edge-x-hit', 'data-eid': e.id }));
+        groupHit.addEventListener('mouseenter', function () { setEdgeHover(e.id, true); });
+        groupHit.addEventListener('mouseleave', function () { setEdgeHover(e.id, false); });
         // 分支/意图分流节点出边标签
-        if (a.type === 'branch' || a.type === 'intent') {
-          var lbl = alBranchEdgeLabel(e, a, b);
-          if (lbl) {
-            var midX = (p1.x + ex) / 2, midY = (p1.y + ey) / 2;
+        if (lbl) {
             var lg = document.createElementNS('http://www.w3.org/2000/svg', 'g');
             lg.setAttribute('class', 'rf-cv-edge-label');
             lg.setAttribute('transform', 'translate(' + midX + ',' + midY + ')');
-            var bw = Math.max(28, lbl.length * 7 + 10);
             var rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
             rect.setAttribute('class', 'rf-cv-edge-label-bg');
-            rect.setAttribute('x', -bw / 2);
+            rect.setAttribute('x', -lblW / 2);
             rect.setAttribute('y', -9);
-            rect.setAttribute('width', bw);
+            rect.setAttribute('width', lblW);
             rect.setAttribute('height', 18);
             rect.setAttribute('rx', 4);
             lg.appendChild(rect);
@@ -332,7 +499,6 @@
             text.textContent = lbl;
             lg.appendChild(text);
             group.appendChild(lg);
-          }
         }
       });
       // 几何留着，松手时拿它补算一次压线（见 onUp 的 drag 分支）。
@@ -365,6 +531,20 @@
           var sc = alSafeObj(n.workConfig);
           extra = '<div class="rf-cbranch rf-csummarize">' + (sc.mode === 'rolling' ? '滚动摘要' : '单次压缩') +
             ' · ≤' + (sc.maxChars > 0 ? sc.maxChars : 800) + ' 字</div>';
+        } else if (n.type === 'compress') {
+          // 卡片上把「代价」报出来：调用数 = 段数 + 1，而段数由这两格共同决定，不看配置根本猜不到。
+          var cc2 = alSafeObj(n.workConfig);
+          extra = '<div class="rf-cbranch rf-ccompress">每段 ' + (cc2.chunkChars >= 200 ? cc2.chunkChars : 3000) +
+            ' 字 · ≤' + (cc2.maxChunks > 0 ? cc2.maxChunks : 8) + ' 段 · 归并 ≤' +
+            (cc2.maxChars > 0 ? cc2.maxChars : 1200) + ' 字</div>';
+        } else if (n.type === 'knowledge') {
+          // 卡片这一行先报「会不会报错」那两格：目录与库名缺任何一个，本节点都以 error 收尾，
+          // 而 topK / minScore 只是效果旋钮（留空＝继承全局，报在卡片上反而是假读数）。
+          var kc = alSafeObj(n.workConfig);
+          var kbHead = (kc.kbRootPath && kc.kbName) ? '库「' + kc.kbName + '」' : '缺目录或库名（会报错）';
+          extra = '<div class="rf-cbranch rf-cknowledge">' + esc(kbHead) +
+            ' · 查' + (kc.queryFrom === 'last' ? '上游产出' : '任务原话') +
+            (kc.topK > 0 ? ' · 取 ' + kc.topK + ' 条' : '') + '</div>';
         } else if (n.type === 'repl') {
           var rc = alSafeObj(n.workConfig);
           extra = '<div class="rf-cbranch rf-crepl">' + esc(rc.kernel === 'python' ? 'Python 内核' : 'Node 内核') +
@@ -393,6 +573,13 @@
         var pin = document.createElement('div'); pin.className = 'rf-cport rf-in'; pin.setAttribute('data-nid', n.id);
         var pout = document.createElement('div'); pout.className = 'rf-cport rf-out'; pout.setAttribute('data-nid', n.id);
         el.appendChild(pin); el.appendChild(pout);
+        // 还没有出边的节点：输出端口右侧挂一枚 ＋（悬停卡片才显形），点开侧栏「接在它后面」。
+        var outCnt = 0; (cv.g.edges || []).forEach(function (x) { if (x.fromNode === n.id) outCnt++; });
+        if (!isRunning() && !outCnt) {
+          var pl = document.createElement('div'); pl.className = 'rf-cplus'; pl.setAttribute('data-nid', n.id);
+          pl.setAttribute('title', '添加下一步（本节点还没有出边）'); pl.innerHTML = icoPlus;
+          el.appendChild(pl);
+        }
         world.appendChild(el);
       });
     }
@@ -410,7 +597,13 @@
         h += '<div class="rf-node" data-nid="' + esc(id) + '">'
           + '<span class="rf-badge rf-b-' + esc(n.type) + '">' + alNodeLabel(n.type) + '</span> '
           + '<span class="rf-ndesc">' + esc(n.taskDesc || '(无任务说明)') + '</span>'
-          + (isRunning() ? '' : ' <button class="btn tiny ghost" data-cv="edit-node" data-nid="' + esc(id) + '">编辑</button>') + '</div>';
+          + (isRunning() ? '' : ' <button class="btn tiny ghost" data-cv="edit-node" data-nid="' + esc(id) + '">编辑</button>')
+          // 「管理」只挂在知识域卡片那一行：整块画布上能手动灌文档 / 逐块读回 / 试召回的去处
+          // 只有这一颗节点的账本（库按 员工+库名 寻址，目录/地址三格都从它身上取初值），挂到别的卡片上
+          // 就是一枚按下去不知该灌进哪儿的按钮。三 Tab 都在这颗节点的行里开：面板只决定「这一次读写哪儿」，
+          // 不回写节点配置（那句承诺写在 02b 面板尾注）。
+          + (isRunning() || n.type !== 'knowledge' ? '' : ' <button class="btn tiny ghost" data-cv="kb-upload" data-nid="' + esc(id) + '" title="打开知识库管理面板：文档块 / 导入文档 / 检索测试">管理</button>')
+          + '</div>';
         // 选中态才点名：卡片描边只说「有问题」，这一行说「压住了哪条线」。
         if (_cvOnEdge[id]) {
           h += '<div class="rf-meta rf-onedge-text">⚠ 压在连线 ' + esc(_cvOnEdge[id].join(' / '))
@@ -423,7 +616,7 @@
         h += '<div class="rf-edge"><span class="rf-badge">' + esc(nodeNameIn(e.fromNode)) + ' → ' + esc(nodeNameIn(e.toNode)) + '</span>'
           + (isRunning() ? '' : ' <button class="btn tiny danger ghost" data-cv="del-edge" data-eid="' + esc(id) + '">删除</button>') + '</div>';
       });
-      side.innerHTML = h;
+      infoEl.innerHTML = h;
       // 校验结果在 updateSide 重建 innerHTML 后重新挂回（持久显示直到下次校验）。
       if (_alLastValidation !== null) renderValidationResult();
     }
@@ -440,14 +633,16 @@
         case 'validate': return icoParallelogram;
         case 'plan': return icoChecklist;
         case 'summarize': return icoCompress;
+        case 'compress': return icoFunnel;
+        case 'knowledge': return icoKb;
         case 'repl': return icoTerminal;
         case 'e2e': return icoBrowser;
         default: return icoRRect;
       }
     }
     function renderValidationResult() {
-      var el = side.querySelector('[data-cv="validate-result"]');
-      if (!el) { el = document.createElement('div'); el.setAttribute('data-cv', 'validate-result'); el.className = 'rf-validate-result'; side.appendChild(el); }
+      var el = infoEl.querySelector('[data-cv="validate-result"]');
+      if (!el) { el = document.createElement('div'); el.setAttribute('data-cv', 'validate-result'); el.className = 'rf-validate-result'; infoEl.appendChild(el); }
       var v = _alLastValidation || [];
       if (!v.length) { el.innerHTML = '<div class="rf-meta rf-ok-text">✓ 画布结构校验通过</div>'; return; }
       el.innerHTML = '<div class="rf-meta rf-err-text">✗ ' + v.length + ' 处问题：</div>'
@@ -455,6 +650,10 @@
     }
 
     function updateSelVisual() {
+      // 一有选中就切到「信息」：选中态那一段（类型/任务说明/编辑按钮/压线告警）只住在那一栏，
+      // 留在「节点」栏的话点了卡片等于什么都没看见——和校验那个坑同一个形状。
+      // 清空选中不切：在「节点」栏里点空白只是想把视野挪一下，别把人拽走。
+      if (Object.keys(cv.selNodes).length || Object.keys(cv.selEdges).length) setSideTab('info');
       world.querySelectorAll('.rf-cnode').forEach(function (el) {
         var id = el.getAttribute('data-nid');
         if (cv.selNodes[id]) el.classList.add('rf-sel'); else el.classList.remove('rf-sel');
@@ -622,6 +821,8 @@
     }
     function updateSideValidation(v) {
       _alLastValidation = v || [];
+      // 校验结果只挂在「信息」那一栏：不切过去就等于按了校验却什么都没发生（静默）。
+      setSideTab('info');
       renderValidationResult();
     }
 

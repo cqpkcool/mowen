@@ -16,12 +16,4 @@ func (e *SkillError) Error() string { return e.Msg }
 
 func (e *SkillError) Unwrap() error { return e.Cause }
 
-// NewSkillError 构造错误（message）。
-func NewSkillError(msg string) *SkillError {
-	return &SkillError{Msg: msg}
-}
 
-// WrapSkillError 构造带 cause 的错误。
-func WrapSkillError(msg string, cause error) *SkillError {
-	return &SkillError{Msg: msg, Cause: cause}
-}

@@ -23,8 +23,6 @@ type McpError struct {
 // NewMcpError 构造（仅消息）。
 func NewMcpError(msg string) *McpError { return &McpError{msg: msg} }
 
-// NewMcpErrorCause 构造（带 cause）。
-func NewMcpErrorCause(msg string, cause error) *McpError { return &McpError{msg: msg, cause: cause} }
 
 // Error 实现 error 接口。
 func (e *McpError) Error() string {

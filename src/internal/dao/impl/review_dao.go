@@ -350,17 +350,5 @@ func (d *ReviewVerdictDao) ListByCycles(cycleIDs []string) ([]*services.ReviewVe
 	return out, nil
 }
 
-// DeleteByCycleAndRound 精准删除某 cycle 下一 round 的全部裁决（不影响其他 round 与 cycle 自身）。
-// 用于与 IReviewCycleDao.DeleteRound 协同：先精准删 verdicts，再由 cycle 层判定是否回退 round 或级联删 cycle。
-func (d *ReviewVerdictDao) DeleteByCycleAndRound(cycleID string, round int) error {
-	if round <= 0 {
-		return common.ErrBadRequest("round 必须 >= 1")
-	}
-	return d.ds.Exec(func(db *sql.DB) error {
-		_, e := db.Exec("DELETE FROM task_review_verdicts WHERE cycle_id=? AND round=?", cycleID, round)
-		return e
-	})
-}
-
 // 产物快照表 studio_review_artifacts 已删除（DB 规范 v5）：Create / ListByCycle 从无调用点，
 // 产物清单由 chat_events 的 tool 结果实时解析（handler.parseTaskArtifactsFromLog），不需要独立落表。

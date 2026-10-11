@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"net/http"
+	"os"
 	"runtime"
 	"sync"
 
@@ -72,6 +73,7 @@ func Run(spec Spec) error {
 		Height:            height,
 		HideWindowOnClose: spec.HideOnClose,
 		Frameless:         spec.Frameless,
+		StartHidden:       spec.StartHidden,
 		MinWidth:          minW,
 		MinHeight:         minH,
 		// 换源之后驱动这张窗的唯一凭据：不写它，页面投进来的 drag / resize / Wm / Wt / Q
@@ -184,8 +186,13 @@ func RequestQuit() {
 // 托盘里的「打开主界面」。那一行原本只做一件事：叫默认浏览器开 http://127.0.0.1:…/。
 // 于是屏幕上多出一张浏览器的脸，而它本该带回来的那张脸仍在原地藏着，并且再也回不来。
 //
-// Shown 为假让调用方去走它自己的退路：没带壳的构建、只 `--tray` 不 `--window` 的组合、
-// 以及窗口已经关掉的时刻 —— 三种情况都该开浏览器，因为没有窗口可带回前台。
+// Shown 为假让调用方去走它自己的退路，而**这一族今天为假的情形**：这次的构建没带壳、
+// 用户明写了 `--window=false`（那一张窗压根没建），以及**挂着托盘而没明写 --window 的那一次**
+// —— 2026-10-06 起托盘态一张窗都不建（形状照 wxbot），所以双击图标默认开起来的那个进程，
+// 这一行问不到窗，永远把地址交给系统默认浏览器。曾经为了给它一张窗可指而建的「隐藏窗」
+// 真机量到 ≈308MB 常驻，用户看了数字之后把它撤了。
+// 第三种曾经为假的时刻（窗口已经被收掉）在挂托盘的形状下也不成立：
+// HideOnClose 把它藏起来而不是销毁，没挂托盘时进程本来就跟着窗口一起退了。
 // Foreground 为假则是另一回事：窗口在屏幕上，只是没抢到前台，调用方该说的是实话而不是退路。
 func Reveal() RevealResult {
 	activeShellMu.Lock()
@@ -197,17 +204,47 @@ func Reveal() RevealResult {
 	return s.show()
 }
 
+// Visible 回答「此刻那张窗在屏幕上看得见吗」。没有壳、没有 ctx（窗口还没建起来）、
+// 或者找不到那张窗时一律回假 —— 回假的口径是「看不见」，不是「没有窗」。
+//
+// 为什么这一格必须现量而不是记一个布尔：托盘左键那一下要判的是「该带回来还是该收掉」，
+// 而这两件事的现场证据只有系统手里的 WS_VISIBLE 与 IsIconic。自己记一份「我上次是 Show 还是
+// Hide」的账，第一次让用户用标题栏那枚 X、或者最小化、或者被系统强制隐藏之后就永久说假话，
+// 表现是「图标越按越不对」，而且没有任何一处报错。
+func Visible() bool {
+	activeShellMu.Lock()
+	s := activeShell
+	activeShellMu.Unlock()
+	if s == nil {
+		return false
+	}
+	return s.visible()
+}
+
+// Hide 把那张窗从屏幕上收掉（是**藏**，不是销毁 —— 与标题栏那枚 X 在托盘态下的行为同一个口径）。
+// 回假 = 这一刻没有窗可藏（没带壳 / 窗口还没建起来），调用方据此说话，不许静默。
+func Hide() bool {
+	activeShellMu.Lock()
+	s := activeShell
+	activeShellMu.Unlock()
+	if s == nil {
+		return false
+	}
+	return s.hide()
+}
+
 // ShellBuilt 在这个文件里恒真 —— 它能被编译进来本身就是答案：`windows && desktop` 两个标签
 // 都齐了，窗口这一族在二进制里。
 //
 // 与桩那份同源的一个导出口，给的是「这次的构建带不带壳」这一份事实。调用方拿它定「裸启动
 // （在资源管理器里双击图标）要不要默认开一个窗口」：没有壳的时候那条默认必须不成立，
-// 否则 desktopFlagsOf 会把一张从来没开起来的窗口登记进登录项，开机后落的仍是无头那一支。
+// 否则 desktopFlagsOf 会把一张从来没开起来的窗口登记进登录项，开机后那张窗口照样开不出来
+// （该出现的仍只是一枚默认挂着的图标，见 app 包的 resolveTrayFlag）。
 // 它**不**回答「本机有没有 WebView2 Runtime」—— 那是 Run 里探测注册表之后才知道的事，
 // 而那一刻已经开了窗口或已经报了降级，不在这一格的管辖内（见 openWindow 的降级路径）。
 func ShellBuilt() bool { return true }
 
-// adoptContext 收下 wails 在启动那一刻给的业务上下文，并顺手通知宿主「窗口已经在了」。
+// adoptContext 收下 wails 在启动那一刻给的业务上下文。
 //
 // 菜单回调拿不到自己的 context（menu.CallbackData 里只有 MenuItem），所以运行期要用的一切
 // ——显示窗口、弹错误框、退出—— 都得从这里转交一次。
@@ -215,9 +252,6 @@ func ShellBuilt() bool { return true }
 // 顺带补上「信号落在建窗口之前」那一刀：Ctrl+C 按在 WebView2 初始化的几百毫秒里时，
 // runtime.Quit 还无从下手，只记下意愿；上下文一建立就立刻执行。不补这一句的后果是
 // 进程对着一个再没人读的通道一直活着，用户只能去任务管理器里杀 —— 而杀掉就没有 flush。
-//
-// 补那一刀时**不**通知 OnReady：那一刻窗口马上就要收掉，而宿主用这个回执去做的事是
-// 藏控制台窗口 —— 把用户唯一的线索（那句「收到停止信号」）也一起藏了。
 //
 // 同一刀也不起那条抄形状的协程：窗口连一帧都还没画过，没有一次挪动值得抄。geomTracking 因此
 // 因此留在 false，而 Run 末尾据此就不等那份永远不会来的回执（#83）。
@@ -236,17 +270,13 @@ func (s *shell) adoptContext(ctx context.Context) {
 	// 「起了协程」这件事必须在**起之前**、在锁里说一次：Run 末尾问的就是它，先 go 后记的话那一刻
 	// 可能读到「没起」，于是「等最后一次写盘」这条保险又被悄悄拆回去 —— 而拆掉它不留任何报错。
 	//
-	// 这两句排在 OnReady **之前**：那个回执去做的事是藏掉控制台黑窗，排在它之后的话用户会先
-	// 看见一张居中窗、再看见它跳走 —— 而「记住位置」这件事的全部价值就是「它在我放下的地方」，
-	// 那一下跳动正好把这件事说破。
+	// 搬窗口必须排在起抄录协程之前：反过来的话，「回到上次放下的地方」那一次挪动自己会被抄回盘上，
+	// 而「记住位置」这件事的全部价值就是「它在我放下的地方」。
 	s.applyGeometry(ctx)
 	s.mu.Lock()
 	s.geomTracking = true
 	s.mu.Unlock()
 	go s.trackGeometry(ctx)
-	if s.spec.OnReady != nil {
-		s.spec.OnReady()
-	}
 }
 
 // stopGeometryTracking 收掉抄录协程的开关，并只在它真的起过时等那份回执。
@@ -394,6 +424,38 @@ func (s *shell) show() RevealResult {
 	wailsruntime.WindowShow(ctx)
 	wailsruntime.WindowUnminimise(ctx)
 	return RevealResult{Shown: true, Foreground: raiseToForeground()}
+}
+
+// visible 现量那张窗的两条系统读数，再交给 onScreen 折成一句人话（判据本体在无标签那一侧，
+// 所以它有行为用例）。
+//
+// 句柄找不到时回假，并**喊一句**：ctx 已经建立就意味着窗建过，那一刻按类名 + 本进程 pid
+// 找不着，是我们自己的读数出了问题，不是「窗真的不见了」—— 静默回假会被调用方读成后者，
+// 于是左键那一下变成「再 Show 一次」，而屏幕上什么都不动（与 raiseToForeground 同一族的处理）。
+func (s *shell) visible() bool {
+	if _, ok := s.context(); !ok {
+		return false
+	}
+	hwnd := selfWindow()
+	if hwnd == 0 {
+		common.LogOf("Desktop").Warnf("[desktop] 找不到本进程的主窗口（pid %d），只能按「看不见」处理", os.Getpid())
+		return false
+	}
+	return onScreen(windowVisible(hwnd), isIconic(hwnd))
+}
+
+// hide 收掉那张窗。先确认句柄找得着再动手：找不着时回假，让调用方说一句「没做成」，
+// 而不是对着一个已经不在的窗口调一次 WindowHide 然后回报成功。
+func (s *shell) hide() bool {
+	ctx, ok := s.context()
+	if !ok {
+		return false
+	}
+	if selfWindow() == 0 {
+		return false
+	}
+	wailsruntime.WindowHide(ctx)
+	return true
 }
 
 // degrade 把一件「用户点了、但没做成」的事显示出来。

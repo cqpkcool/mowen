@@ -43,7 +43,12 @@ func (h *WorkerHandler) sessionTaskRows(workerID, sid string) jsonx.Array {
 	revertible := h.revertibleRoots(sid, tasks)
 	for _, t := range tasks {
 		obj := t.ToJSON()
-		obj.Put("hasOutput", withOutput[t.ID])
+		// nil map = 这次读不出来（DAO 用「返回 nil」与「返回空集」区分，见 TaskIDsWithOutput）。
+		// 此时**不下发这个键**：下发 false 会被前端当成「空壳任务」并在下次发送时删除，
+		// 连带级联删掉它的 messages 与 chat_events；缺键才是前端约定的保守口径（视为有产出、不删）。
+		if withOutput != nil {
+			obj.Put("hasOutput", withOutput[t.ID])
+		}
 		// 回退按钮只在「这条链真有基准快照可回」时出现。判据是数据侧的（快照在不在），
 		// 与本机有没有 git 无关 —— 后者由 /workspace 的 git 字段整类决定按钮画不画。
 		// 键取链根：评审修订子任务与根任务回退的是同一份基准，两行的取值必须一致。
@@ -123,8 +128,18 @@ func (h *WorkerQueryHandler) deleteSessionTask(c *services.Ctx) error {
 	// 评审历史保护：已关联评审跑次（reviewer_runs）的任务属于审计/评审历史，
 	// 其根任务的 user_text 是 review-history 时间线「我发的消息」的来源，不可被发送时的清空逻辑误删。
 	// 故带评审跑次的任务拒绝删除，保留评审历史完整性（clear 会话走 DeleteBySession，不经此路径）。
+	//
+	// 这次读**判不掉就不删**（fail closed）：原先写成 `rerr == nil && len(runs) > 0`，读库失败会被
+	// 当成「没有评审跑次」直接往下走删除 —— 于是「保护历史」这条规则在 DB 抖动的瞬间正好失效，
+	// 而用户看到的是一次普通删除。
 	if h.owner.reviewerRuns != nil {
-		if runs, rerr := h.owner.reviewerRuns.ListByTask(taskId); rerr == nil && len(runs) > 0 {
+		runs, rerr := h.owner.reviewerRuns.ListByTask(taskId)
+		if rerr != nil {
+			log.Error("删除任务前读取评审跑次失败 task=" + taskId + ": " + rerr.Error())
+			c.Fail(500, common.CodeInternal, "无法确认该任务的评审历史，已放弃删除以避免误删历史")
+			return nil
+		}
+		if len(runs) > 0 {
 			sidv := c.Str("sessionId", "session_id")
 			h.owner.PublishEvent(common.WebEvent{Type: common.EventSessionTasks, WorkerID: w.ID, SessionID: sidv})
 			log.Info("跳过删除带评审跑次的任务（保留评审历史） id=" + taskId + " worker=" + w.ID + " runs=" + itoa(len(runs)))
@@ -142,8 +157,12 @@ func (h *WorkerQueryHandler) deleteSessionTask(c *services.Ctx) error {
 	tDel, mDel, cDel := h.owner.tasks.DeleteByID(taskId)
 	sid := c.Str("sessionId", "session_id")
 	// 级联清理：删除任务时一并删除其关联的 agentloop 运行记录（节点运行随外键级联）。
+	// derr 要分叉：`derr == nil && n > 0` 那个写法把「删失败」与「本来就没得删」画等号，
+	// 于是任务行已消失、run 却留在库里，而这些 run 的 task_id 从此指向一条不存在的任务。
 	if h.owner.loopEngine != nil {
-		if n, derr := h.owner.loopEngine.DeleteRunsByTaskID(taskId); derr == nil && n > 0 {
+		if n, derr := h.owner.loopEngine.DeleteRunsByTaskID(taskId); derr != nil {
+			log.Error("级联删除 agentloop 运行记录失败 task=" + taskId + ": " + derr.Error())
+		} else if n > 0 {
 			log.Info("级联删除 agentloop 运行记录 task=" + taskId + " runs=" + itoa(n))
 		}
 	}
@@ -187,7 +206,7 @@ func (h *WorkerQueryHandler) taskArtifacts(c *services.Ctx) error {
 		return nil
 	}
 	// 产物按任务链聚合：子任务（评审修订）产出的文件同样归属本次任务视图，
-	// 与逐轮明细的 root_task_id 链过滤口径一致。
+	// 与节点执行明细的 root_task_id 链过滤口径一致。
 	chain := []string{taskId}
 	if root := h.owner.tasks.RootTaskID(taskId); root != "" {
 		if c := h.owner.tasks.ListChain(root); len(c) > 0 {

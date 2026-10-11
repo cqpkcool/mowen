@@ -1,0 +1,162 @@
+/* ============================================================ Qdrant 管理面板
+   覆盖的是「左缘图标条右侧、topbar 以下、一直到窗口右缘（含右侧 dock）」那一整块。
+
+   覆盖范围用网格定位表达（grid-column: 2 / -1），刻意不照抄首列的宽度：那一列的宽度只住在
+   .layout 的 grid-template-columns 里（style.css/01），这里再写一遍就成了第二份，两处一起改才
+   对得齐 —— 分叉的表现是面板左缘压住图标条半截，或右侧露出一条旧界面。
+   面板挂在 section.layout 下（不是 body 下），所以顶栏天然在它上面，不需要算 --topbar-h。
+
+   承重那一条：position:absolute 是结构，不是风格。这一块曾经是「在流」网格项，于是它把第 1 行第 2 列到末列
+   那整片格子占下，同容器的 #colLeft 与 .col-mid 被自动摆放逐个推进隐式行 —— headless 实测：图标条从
+   860 高被压成 583，左栏缩成图标条那一列那么宽，而面板自己只盖到 623（窗口底是 900）。出流之后它不参与
+   摆放，兄弟节点长什么样与它显不显形无关。出流的网格项按 definite placement 解析，包含块就是它那块
+   网格区域（同一次实测：left=42 / top=40 / right=1400 / bottom=900），所以 inset:0 正好等于
+   「第 2 列起、竖着到底」，仍然没把 42 抄第二遍。 */
+.qdrant-panel {
+  display: none;
+  position: absolute;
+  grid-row: 1 / -1;
+  grid-column: 2 / -1;
+  inset: 0;
+  z-index: 120;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--editor-bg, #1e1e1e);
+  color: var(--text, #cccccc);
+  border-left: 1px solid var(--border, #3a3c3f);
+}
+.qdrant-panel.active { display: flex; }
+
+/* 头部统一成主框架 .chat-head 那一条形状（2026-10-11 用户裁定「modal-head / qp-head 等头部统一成 chat-head」）：
+   6px 内距 + --titlebar 那档底 + 方角。维护面板那些 .modal-head.qp-head 一并变 chat-head（verify_maint_tables 只钉类名+方角无投影，不钉底）。 */
+.qp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--titlebar);
+  border-radius: 0;
+}
+.qp-title { font-weight: 600; font-size: 13px; }
+/* 一句话状态：读数只照抄回包的三个旗子，不在前端再拼一遍判据 */
+.qp-state {
+  font-size: 12px;
+  color: var(--text-secondary, #b0b0b0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 46%;
+}
+.qp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* 读数两列铺开：窄起来自然换行，不给它写死列数 */
+.qp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 6px 18px;
+}
+.qp-cell { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.qp-k { flex: 0 0 72px; color: var(--text-secondary, #b0b0b0); font-size: 12px; }
+.qp-v {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* 一句人话（为什么连不上 / 刚退出是为什么）。:empty 直接消失，省掉一套 hidden 属性判据：
+   display 类规则永远赢过 UA 的 [hidden]，那种「藏不住」是安静的。 */
+.qp-notice {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--warning, #CC7832);
+  border-radius: var(--radius, 6px);
+  background: rgba(204, 120, 50, .08);
+  color: var(--text, #cccccc);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.qp-notice:empty { display: none; }
+
+.qp-table {
+  width: 100%;
+  margin-top: 12px;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.qp-table th,
+.qp-table td {
+  text-align: left;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border, #3a3c3f);
+  overflow-wrap: anywhere;
+}
+.qp-table th {
+  color: var(--text-secondary, #b0b0b0);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.qp-table td { font-family: var(--mono); }
+/* 「知识库节点用的就是这一个」——后端把 ai.kb.collection 的现值算好递过来，前端只标旗 */
+.qp-flag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--bg-2, rgba(255, 255, 255, .08));
+  color: var(--text-secondary, #b0b0b0);
+  font-family: inherit;
+  font-size: 11px;
+}
+.qp-empty { margin-top: 12px; color: var(--text-secondary, #b0b0b0); font-size: 12px; }
+
+.qp-foot {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border, #3a3c3f);
+  color: var(--text-faint, #666666);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.qp-btn {
+  flex: 0 0 auto;
+  padding: 4px 12px;
+  border: 1px solid var(--input-border, #3a3c3f);
+  border-radius: var(--radius, 6px);
+  background: var(--bg-2, rgba(255, 255, 255, .08));
+  color: var(--text, #cccccc);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.qp-btn:hover { background: var(--bg-3, rgba(255, 255, 255, .14)); }
+.qp-btn-primary { border-color: var(--accent, #0078D4); }
+/* 关闭那枚是图标按钮：尺寸交给 1em（图标随字号），别在这里再写一套宽高 */
+.qp-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius, 6px);
+  background: transparent;
+  color: var(--text-secondary, #b0b0b0);
+  cursor: pointer;
+}
+.qp-close:hover { background: var(--bg-3, rgba(255, 255, 255, .14)); color: var(--text, #cccccc); }
+/* 上面那条注释说「尺寸交给 1em」，可 .i-svg 本体没有宽高规则（这个仓库的规矩是由容器给，
+   见 14 里 .sb-btn .i-svg 那条同病同治的注释）——不给就退回 SVG 的默认盒 300×150：按钮 24×24，
+   图标盒却 150 高，看不见的溢出还会吃掉点击。这里按注释的原意补 1em，不写第二套像素。 */
+.qp-close .i-svg { width: 1em; height: 1em; }

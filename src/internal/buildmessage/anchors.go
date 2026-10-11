@@ -172,7 +172,7 @@ func ExtractConstraints(texts []string, limit int) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, t := range texts {
-		for _, sent := range splitSentences(t) {
+		for _, sent := range SplitSentences(t) {
 			s := strings.TrimSpace(sent)
 			if len([]rune(s)) < 4 {
 				continue
@@ -208,8 +208,8 @@ func ExtractConstraints(texts []string, limit int) []string {
 
 var sentenceSplitRe = regexp.MustCompile(`(?s)([^。！？!?\n;；]{4,})([。！？!?\n;；]?)`)
 
-// splitSentences 按中英文句读切句（保留标点，便于原样回贴）。
-func splitSentences(s string) []string {
+// SplitSentences 按中英文句读切句（保留标点，便于原样回贴）。
+func SplitSentences(s string) []string {
 	var out []string
 	for _, m := range sentenceSplitRe.FindAllStringSubmatch(s, -1) {
 		sent := strings.TrimSpace(m[1])
@@ -288,7 +288,7 @@ func AnchorBlock(in AnchorInput) (string, int) {
 	return b.String(), EstimateTokens(b.String())
 }
 
-const anchorHeader = "[长期记忆 · 本会话固定锚点]"
+const anchorHeader = BlockAnchor + " · 本会话固定锚点]"
 
 func itoaAnchor(n int) string {
 	if n < 10 {

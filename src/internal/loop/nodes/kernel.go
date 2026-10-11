@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"embed"
+
+	"github.com/mowen/mowen-go/src/internal/subproc"
 )
 
 //go:embed kernel_harness.mjs kernel_harness.py
@@ -199,6 +201,7 @@ func startKernel(dir, kind string, env []string) (*Kernel, error) {
 	}
 
 	cmd := exec.Command(exe, path)
+	subproc.NoConsole(cmd)
 	if len(env) > 0 {
 		cmd.Env = env
 	}
@@ -307,6 +310,7 @@ func probeInterpreters(names []string) string {
 // probeInterpreter 跑一次 `<exe> --version`，超时/起不来/非零退出都算不可用。
 func probeInterpreter(ctx context.Context, exe string) bool {
 	cmd := exec.CommandContext(ctx, exe, "--version")
+	subproc.NoConsole(cmd)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	// 光有 CommandContext 不够：Kill 之后 Wait 还要等描述符关闭，而孙进程（别名 shim 起的真解释器、

@@ -108,6 +108,15 @@ type Engine struct {
 	factory *loopnodes.Factory
 }
 
+// EnsureRunSession 导出 ensureSession：供「先落库再运行」的外部链路（微信自动回复）在触发
+// run **之前**把会话行建好。记忆层对「会话行不存在」的消息是记 Warn 就跳过（不落库），
+// 若不在落库用户消息前建会话，首条微信消息的用户气泡会静默丢失（第二消息起会话已被
+// startRun 建出，反而看不出来 —— 恰是「第一条总是不渲染」这类间歇性问题的根）。
+func (e *Engine) EnsureRunSession(sessionID, workerID string) error {
+	_, err := e.ensureSession(sessionID, workerID)
+	return err
+}
+
 // NodeRuns 返回节点运行 DAO（供外部查询用）。
 func (e *Engine) NodeRuns() loopdao.LoopNodeRunDao {
 	return e.deps.NodeRuns
@@ -167,16 +176,24 @@ func (e *Engine) workerConfigOf(workerID string) loopdao.WorkerConfig {
 	}
 }
 
-func (e *Engine) newSession(workerID string) string {
+func (e *Engine) newSession(workerID string) (string, error) {
 	id := common.IDOf("ls")
-	e.ensureSession(id, workerID)
-	return id
+	if _, err := e.ensureSession(id, workerID); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
-func (e *Engine) ensureSession(sessionID, workerID string) *daosvc.WorkerSession {
-	e.deps.Sessions.Ensure(sessionID, workerID, "agent loop 运行会话", "loop_scratch")
-	s, _ := e.deps.Sessions.FindByID(sessionID)
-	return s
+// ensureSession 确保运行会话存在，并返回那一行（Ensure 本来就带着它，不必再查一遍）。
+//
+// 会话行插不进去时必须把错误交回调用方：没有会话行的"运行"不会留下任何消息记录
+// （记忆层对「父会话行不存在」是记一条 Warn 就跳过），而成功看起来和真成功一模一样。
+func (e *Engine) ensureSession(sessionID, workerID string) (*daosvc.WorkerSession, error) {
+	s, err := e.deps.Sessions.Ensure(sessionID, workerID, "agent loop 运行会话", "loop_scratch")
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func nowMs() int64 { return time.Now().UnixMilli() }

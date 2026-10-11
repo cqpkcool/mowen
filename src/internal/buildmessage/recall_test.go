@@ -94,9 +94,10 @@ func TestRecall_HardEntityAlwaysWins(t *testing.T) {
 // TestRecall_PrunedContentIsRetrievable 被 clip 砍掉的中后段必须能召回。
 //
 // ★ 回归锁：本用例在首次实跑时**失败过**，暴露了 bestSnippets 的「尾对齐窗口缺失」缺陷——
-//   等步长滑动只生成到最后一个整窗，文档末尾不足一窗的那一截永远进不了候选，
-//   而工具输出的错误堆栈 / 断言汇总 / exit code 恰恰都在最尾部。
-//   这与 clip() 「保头丢尾」是同款错误在召回侧的翻版，故本用例刻意把事实埋在**最后一屏之内**。
+//
+//	等步长滑动只生成到最后一个整窗，文档末尾不足一窗的那一截永远进不了候选，
+//	而工具输出的错误堆栈 / 断言汇总 / exit code 恰恰都在最尾部。
+//	这与 clip() 「保头丢尾」是同款错误在召回侧的翻版，故本用例刻意把事实埋在**最后一屏之内**。
 func TestRecall_PrunedContentIsRetrievable(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("> vitest run\n")

@@ -25,12 +25,19 @@ type recallContextTool struct {
 	*services.BaseTool
 	maxTokens    int
 	snippetChars int
+	maxItems     int
 }
 
-// 兜底口径与 ai.context.recallMaxTokens / recallSnippetChars 的默认值保持一致。
+// 兜底口径与 ai.context.recallMaxTokens / recallSnippetChars / recallMaxItems 的默认值保持一致。
+// ⚠️ 这三枚常量只是「拿不到配置时」的退路，**不是**召回引擎的那三颗默认值：
+// 引擎侧（buildmessage.withDefaults）也有一套 6/4000/900，两处同形意味着
+// 「本工具把某个字段写成字面量」在默认态与「读了配置」完全一样，编译期与测试期都不出声。
+// 第 8 轮实测的就是这个形状：maxItems 曾经写死在 search() 里，面板把它调到 2，
+// 被动注入照减、模型主动 query 仍一次拿回 6 条。执法点见 recall_knob_wiring_test.go。
 const (
 	defaultRecallMaxTokens    = 4000
 	defaultRecallSnippetChars = 900
+	defaultRecallMaxItems     = 6
 	// recallDefaultLines / recallMaxLinesCap 单次默认与最多返回的行数。
 	// 封顶是必需的：模型传 max_lines=10^9 配一条 30 万字符的存档，等于把刚省下的窗口再吃回去。
 	recallDefaultLines = 400
@@ -39,13 +46,16 @@ const (
 
 // NewRecallContextTool 构造召回工具。cfg 为空（无配置冒烟）时退回与默认配置一致的口径。
 func NewRecallContextTool(cfg config.ConfigService) *recallContextTool {
-	maxTokens, snippetChars := defaultRecallMaxTokens, defaultRecallSnippetChars
+	maxTokens, snippetChars, maxItems := defaultRecallMaxTokens, defaultRecallSnippetChars, defaultRecallMaxItems
 	if cfg != nil {
 		if v := cfg.ContextRecallMaxTokens(); v > 0 {
 			maxTokens = v
 		}
 		if v := cfg.ContextRecallSnippetChars(); v > 0 {
 			snippetChars = v
+		}
+		if v := cfg.ContextRecallMaxItems(); v > 0 {
+			maxItems = v
 		}
 	}
 	return &recallContextTool{
@@ -64,7 +74,7 @@ func NewRecallContextTool(cfg config.ConfigService) *recallContextTool {
 				"offset_line", services.Num("从第几行开始返回原文，1 开始，默认 1"),
 				"max_lines", services.Num("最多返回多少行，默认 400、上限 2000"),
 			))),
-		maxTokens: maxTokens, snippetChars: snippetChars,
+		maxTokens: maxTokens, snippetChars: snippetChars, maxItems: maxItems,
 	}
 }
 
@@ -181,8 +191,10 @@ func (t *recallContextTool) search(rows []*daosvc.ContextArchiveRow, query, tool
 		return "工具 " + toolName + " 在本会话没有历史存档。"
 	}
 	// visible 传空：模型此刻是**主动**要这段内容，不做「窗口里已有就不再注入」的去重。
+	// 三颗旋钮必须**整族**都从构造期读到的配置来（包括条数）：漏掉任意一颗，面板那句
+	// 「单次召回……」就只覆盖被动注入那一条出口，而界面上没有任何一处说明这个差别。
 	hits := buildmessage.Recall(buildmessage.IndexArchive(docs), query, "", buildmessage.RecallOption{
-		MaxItems:     6,
+		MaxItems:     t.maxItems,
 		MaxTokens:    t.maxTokens,
 		SnippetChars: t.snippetChars,
 	})

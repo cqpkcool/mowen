@@ -87,6 +87,11 @@ func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfig
 	reg.Register(impl.NewVideoCutTool())
 	reg.Register(impl.NewAudioConvertTool())
 	reg.Register(impl.NewDocExtractTextTool())
+	// ── 文档读写族（docproc 的对外出口：结构化读取 / 锚点定点改写 / Markdown 新建）──
+	// doc_extract_text 保留：聊天附件那条链要的是无锚点纯文本，两者共用同一个注册表。
+	reg.Register(impl.NewDocReadTool())
+	reg.Register(impl.NewDocPatchTool())
+	reg.Register(impl.NewDocWriteTool())
 	// ── nuphus 桌面/浏览器工具（16 桌面 + 23 浏览器，共 39）──
 	// 纯 Go 实现：桌面走 lxn/win + kbinani/screenshot，浏览器走 chromedp，
 	// 视觉/perceive 走本地 AI 引擎（engine 包：BYOK 视觉兜底 / 本地 PP-OCRv4）。不再依赖外部执行文件，始终注册。

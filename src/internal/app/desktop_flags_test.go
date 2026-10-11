@@ -32,13 +32,13 @@ func TestDesktopFlagsFromArgsAreCanonical(t *testing.T) {
 	}{
 		// 默认形状（Windows + 带壳 + 驻留）= 托盘开、窗口关，所以它一个字也不进登记项。
 		{"裸启动 = 默认形状，不登记开关", deskFacts, nil, ""},
-		{"带参数也无头部署同形", deskFacts, []string{"--port=8080"}, ""},
+		{"带参数也与开机默认同形 → 不登记开关", deskFacts, []string{"--port=8080"}, ""},
 		{"写了 --tray 但与默认同形 → 不重复钉", deskFacts, []string{"--tray"}, ""},
 		{"--no-tray 是要登记的那一面", deskFacts, []string{"--no-tray"}, "--no-tray"},
 		{"--tray=false 与 --no-tray 同义", deskFacts, []string{"--tray=false"}, "--no-tray"},
 		{"只带窗口", deskFacts, []string{"--window"}, "--window"},
 		{"窗口关掉与默认同形 → 不留痕", deskFacts, []string{"--window=false"}, ""},
-		{"两张脸都关掉 = 旧那条无头形状", deskFacts, []string{"--no-tray", "--window=false"}, "--no-tray"},
+		{"两张脸都关掉 = 真·无头形状（要这一种得明写 --no-tray）", deskFacts, []string{"--no-tray", "--window=false"}, "--no-tray"},
 		{"两张脸都开", deskFacts, []string{"--no-tray", "--window"}, "--no-tray --window"},
 		{"顺序固定：托盘在前", deskFacts, []string{"--window", "--no-tray"}, "--no-tray --window"},
 		{"重复出现只算一次", deskFacts, []string{"--no-tray", "--no-tray"}, "--no-tray"},
@@ -259,13 +259,14 @@ func TestBothAutostartEntriesShareOneCanonicaliser(t *testing.T) {
 // TestFaceWantedCoversBothFaces 钉住「这一趟是来要界面的」那一条判据本身。
 //
 // 第一条就是 #82 复现出来的那一格：出厂默认（裸启动 ⇒ 起托盘、不开窗）下面，双击图标的人
-// 要的正是界面，而当时唯一的读数 windowOn 是假 —— 于是那一条命令行既叫不醒对面那一个的
-// 黑窗保险，也在被锁拒掉之外的一切失败路径上把一个一闪就没的终端留给了用户。
-// 真机读数在 scratch/wailsdep/drive82.py（A 格 0.13 秒退出、日志里没有那两句话）。
+// 要的正是界面，而当时唯一的读数 windowOn 是假 —— 于是那一条命令行既叫不醒对面那一个，
+// 也接不上「启动失败时把那张终端留住给人读」那一族保险（后者已随藏控制台整族在 2026-10-07
+// 退场，判据本身留着）。真机读数在 scratch/wailsdep/drive82.py（A 格 0.13 秒退出、日志里没有
+// 那两句话）。
 //
-// 为什么这条纯函数判据不多余：两条下游各自吃它的结果，而它错的那一种方向（把带参数的脚本
-// 也算成「要界面」）会让 e2e 与登录项卡在等一次没人按的回车上 —— 那一格在真机探针之外，
-// 只有这张表能提前一天说破。
+// 为什么这条纯函数判据不多余：下游吃的是它的结果，而它错的那一种方向（把带参数的脚本也算成
+// 「要界面」）会让 e2e 与登录项那两次拉起凭空多出一扇窗、或去叫醒一个没人要见的界面 ——
+// 那一格在真机探针之外，只有这张表能提前一天说破。
 func TestFaceWantedCoversBothFaces(t *testing.T) {
 	for _, c := range []struct {
 		name                         string
@@ -284,12 +285,15 @@ func TestFaceWantedCoversBothFaces(t *testing.T) {
 	}
 }
 
-// TestFaceWantedIsReadFromOnePlace 静态围栏：这一条判据只许有**一处**写法，两个下游都吃它。
+// TestFaceWantedIsReadFromOnePlace 静态围栏：这一条判据只许有**一处**写法，下游只许读那一份现值。
 //
 // 这不是风格问题，是本轮那个缺陷的根因形状：同一个人被两条路径用两种表达式回答，#68 改判
 // 那天只搬动了其中一条，另一条（黑窗保险）就在出厂形状下整条不可达了，而全仓没有一格会红 ——
 // 包测试吃的是递进去的四个真值，它判不出「上游递的那个真值在默认形状下永远不真」。
-// 于是这里钉三件事：算一次、两个下游各读一次、以及那条原始表达式不许再出现在 impl.go 里。
+//
+// 下游曾经是两个（唤醒那一支 + 启动失败时留住黑窗那一句），2026-10-07 藏控制台整族退场后
+// 只剩唤醒那一支。判据因此收成「算一次 + 读一次 = 名字在 impl.go 里正好出现两次」：
+// 再多一次就是有人就地又算了一遍，或者第二个下游悄悄回来了却没重新裁定过它。
 func TestFaceWantedIsReadFromOnePlace(t *testing.T) {
 	// 每一枚钉都先过 collapseWS —— 两份文本比较的是**同一种形状**（全部空白被洗掉）。
 	// 直接把带空格的源码原文当判据串写在这里会永远读不到，而那种红看起来像「接线没改」。
@@ -298,11 +302,11 @@ func TestFaceWantedIsReadFromOnePlace(t *testing.T) {
 	if n := strings.Count(serve, pin("wantsFace := faceWanted(windowOn, trayOn, bare)")); n != 1 {
 		t.Errorf("runServe 里那份现值算了 %d 次（应为正好一次），两处各算就是两条判据", n)
 	}
-	if n := strings.Count(serve, pin("s.failStartup(err, wantsFace, bare)")); n != 3 {
-		t.Errorf("三条启动失败路径里只有 %d 条吃了这份现值", n)
+	if n := strings.Count(serve, "wantsFace"); n != 2 {
+		t.Errorf("wantsFace 在 impl.go 里出现 %d 次（应为「算一次 + 读一次」共两次）", n)
 	}
 	if !strings.Contains(serve, pin("if wantsFace {")) {
-		t.Error("被锁拒掉那一条不再读 wantsFace：两条下游会从中间分叉（本轮缺陷的原样）")
+		t.Error("被锁拒掉那一条不再读 wantsFace：判据与下游会从中间分叉（本轮缺陷的原样）")
 	}
 	// 反向：那条展开式不许留在调用点。留着它就是「改一处漏一处」的下一次。
 	if strings.Contains(serve, pin("windowOn || (trayOn && bare)")) {
@@ -310,7 +314,7 @@ func TestFaceWantedIsReadFromOnePlace(t *testing.T) {
 	}
 	def := pin(codeOf(t, "desktop_flags.go"))
 	if !strings.Contains(def, pin("func faceWanted(windowOn, trayOn, bare bool) bool {")) {
-		t.Fatal("faceWanted 的函数头认不出（改名要连同两条下游一起改）")
+		t.Fatal("faceWanted 的函数头认不出（改名要连同下游与这份围栏一起改）")
 	}
 	if n := strings.Count(def, pin("return windowOn || (trayOn && bare)")); n != 1 {
 		t.Errorf("判据本体出现 %d 次（应为 1）", n)

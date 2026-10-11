@@ -28,12 +28,20 @@ func RequestQuit() {}
 // 它自己的退路（去叫浏览器）。签名与真实现同源，理由同 RequestQuit。
 func Reveal() RevealResult { return RevealResult{} }
 
+// Visible 在无壳构建里恒假：没有窗，就谈不上「它在屏幕上」。
+// 恒假给的是正确的一句话 —— 托盘左键那一下会退回「叫浏览器开主界面」，而不是报「藏不起来」。
+func Visible() bool { return false }
+
+// Hide 在无壳构建里恒回假（没有窗可藏），与真实现同源一个签名。
+func Hide() bool { return false }
+
+
 // ShellBuilt 在无壳构建里恒假：这次的可执行文件里没有窗口这件事，是一个**事实**而不是配置，
 // 而调用方需要它来把「裸启动就开窗口」那条默认挡在外面。
 //
 // 少了这个出口，调用方只能无条件按默认开，然后靠 Run 回 ErrUnsupported 收场 —— 屏幕上
 // 什么都不会多出来，但登录项那一条会跟着一起骗人：desktopFlagsOf 记的是「这一进程与开机
 // 默认不同的那一面」，一个从来没开起来的窗口正好是这么一条差异，于是它被登记成开机要开的
-// 窗口，下次开机起来还是无头。
+// 窗口，下次开机起来那张窗口照样开不出来（屏幕上多出来的仍只是一枚默认挂着的图标）。
 // 两份文件导出同一组签名由 isolation_fence_test 钉着（一次构建只编到一份）。
 func ShellBuilt() bool { return false }

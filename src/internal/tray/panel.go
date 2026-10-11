@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+
+	"github.com/mowen/mowen-go/src/internal/subproc"
 )
 
 // Proc 是被起起来的那个面板窗口（一个真实的浏览器进程）。
@@ -16,41 +18,57 @@ type Proc interface {
 	Close() error
 }
 
+// ErrNoVisibleWindow 表示这个进程还活着，但它名下已经没有可见窗口。
+//
+// 调用方（Panel.Show）据此**忘掉这个进程并重起一张窗**，而不是把错误原样报给用户：
+// 留着这个 pid，此后每一次点击都会落到同一次失败上 —— 菜单上明明写着「打开主界面」
+// （或「状态面板」），按下去却永远什么都不出现，而日志里只有第一次那一行。
+// 真机 2026-10-08：Edge 关窗后主进程 lingering，连续三次带回前台失败，此后主界面再也召不回来。
+//
+// 与「前台锁拒绝」严格区分：后者窗口还在（任务栏在闪），重起只会多出一扇窗，所以照旧报错。
+var ErrNoVisibleWindow = errors.New("进程还活着，但它名下没有可见窗口")
+
 // ProcessLauncher 起一个进程。默认实现用 os/exec；测试装一个记账的假实现。
 type ProcessLauncher func(exe string, args []string) (Proc, error)
 
-// PanelSpec 是「这一次要把面板起在哪」的全部输入。
+// PanelSpec 是「这一次要把窗口起在哪」的全部输入。面板与主界面窗共用这一份形状。
 type PanelSpec struct {
 	Exe        string
 	URL        string
 	ProfileDir string
 }
 
-// Panel 管面板窗口的生命周期：**最多只有一个**。
+// Panel 管一张 app 模式窗口的生命周期：**这个管理器手里最多只有一个**。
 //
-// 为什么必须自己管：面板是一个独立配置目录的浏览器进程，托盘被连点五下就会得到五个窗口
+// 为什么必须自己管：那是一张独立配置目录的浏览器进程，托盘被连点五下就会得到五个窗口
 // （每个都是一整个浏览器进程，几百 MB）。桌面应用的常识是「再点一次 = 把那个窗口带到前面」，
 // 而这条常识需要一个地方记住「现在有没有、是哪个 pid」。
+//
+// 只配一个 Panel 实例：这张表的承诺是「一个管理器一个窗口」，主界面窗始终只有一张，
+// 连点「打开主界面」只会把那一扇带到前台而不是再起一个进程。
 type Panel struct {
 	launch     ProcessLauncher
 	foreground func(pid int) error
+	// command 是「这一张窗该带哪些参数」那一份决定（主界面走 MainCommand）。
+	// 挂在字段上而不是写死在 Show 里：构造器决定命令行，于是「主界面用了面板的尺寸」这种错在形状上就无处可犯。
+	command func(exe, url, profileDir string) ([]string, error)
 
 	mu  sync.Mutex
 	cur Proc
 }
 
-// NewPanel 装配面板管理器。foreground 可以为 nil（本平台没有把窗口带到前台的手段），
+// NewMainWindow 装配主界面窗的管理器。foreground 可以为 nil（本平台没有把窗口带到前台的手段），
 // 此时对活着的进程**不做任何事**—— 不重开第二个，也不报错。
-func NewPanel(launch ProcessLauncher, foreground func(pid int) error) *Panel {
-	return &Panel{launch: launch, foreground: foreground}
+func NewMainWindow(launch ProcessLauncher, foreground func(pid int) error) *Panel {
+	return &Panel{launch: launch, foreground: foreground, command: MainCommand}
 }
 
-// Show 显示面板：活着就带到前台，死了或没有才重起一个。
+// Show 显示窗口：活着就带到前台，死了或没有才重起一个。
 func (p *Panel) Show(spec PanelSpec) error {
 	if p.launch == nil {
 		return errors.New("没有接线进程启动器，面板起不来")
 	}
-	args, err := PanelCommand(spec.Exe, spec.URL, spec.ProfileDir)
+	args, err := p.command(spec.Exe, spec.URL, spec.ProfileDir)
 	if err != nil {
 		return err
 	}
@@ -58,10 +76,20 @@ func (p *Panel) Show(spec PanelSpec) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.cur != nil && p.cur.Alive() {
-		if p.foreground != nil {
-			return p.foreground(p.cur.Pid())
+		if p.foreground == nil {
+			return nil
 		}
-		return nil
+		if err := p.foreground(p.cur.Pid()); err == nil {
+			return nil
+		} else if !errors.Is(err, ErrNoVisibleWindow) {
+			return err
+		}
+		// 带回前台失败，且对方名下已经没有可见窗口：窗口是真的没了（浏览器进程 lingering
+		// 是已验证的形状，见 ErrNoVisibleWindow）。留着这个 pid，此后每一次点击都落空，
+		// 所以忘掉它并重起一张；旧进程一并收掉 —— 无窗僵尸没有任何读者
+		// （Shutdown 只收记账里的那一个，不收它就是每次点一次漏一个进程）。
+		_ = p.cur.Close()
+		p.cur = nil
 	}
 	// 走到这里说明上一个进程已经没了（用户自己关掉窗口 —— app 模式下关窗即退进程）。
 	// 先把它忘掉再起新的：留着死 pid 会让下一次 Show 以为「还在」而什么都不做，
@@ -98,9 +126,11 @@ func (p *Panel) Visible() bool {
 // SpawnLauncher 是生产用的 ProcessLauncher。
 //
 // 刻意不在调用处 Wait：面板进程由 p.cur 记账，托盘退出时统一 Close。
-// 也不隐藏窗口 —— 它本来就是要给人看的。
+// 也不隐藏窗口 —— 它本来就是要给人看的：subproc.NoConsole 只关掉「给子进程配一张控制台」，
+// 对浏览器这种 GUI 子进程是空操作，藏不了它（会藏窗口的是 SysProcAttr.HideWindow，那份刻意没用）。
 func SpawnLauncher(exe string, args []string) (Proc, error) {
 	cmd := exec.Command(exe, args...)
+	subproc.NoConsole(cmd)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

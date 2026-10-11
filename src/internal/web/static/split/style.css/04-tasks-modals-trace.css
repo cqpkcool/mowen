@@ -1,12 +1,14 @@
 /* ---------- 满屏窗体（复用画布弹窗的 rf-modal / rf-canvas-modal 规范，见 R-14）----------
    旧实现：modal-box 固定 720px + max-height 86vh —— 而配置 pill / 工具清单 / 完整消息体
    的内容量级远超普通弹窗，窄窗体把正文挤成细长条、反复内部滚动。
-   现统一采用画布弹窗的满屏规范：铺满视口、去边框/圆角/阴影，标题栏固定、正文区吃满余高。
-   ⚠️ 必须用 3 类选择器覆盖：画布规范里的 `.rf-canvas-modal .modal-body`
+   现统一采用画布弹窗的满屏规范：铺满**那条栏以下那一块**、去边框/圆角/阴影，标题栏固定、正文区吃满余高。
+   ⚠ 必须用 3 类选择器覆盖：画布规范里的 `.rf-canvas-modal .modal-body`
    （padding:0 / gap:0 / max-height:none / overflow:hidden）优先级为 2 类，
-   否则会把调试弹窗自身的排版与滚动一起清零。 */
+   否则会把调试弹窗自身的排版与滚动一起清零。
+   ⚠ 尺寸写 100% 而不是 100vh：父容器（.modal）已经只有「屏高 − 那条栏」，100vh 会多出那一截、
+   从容器上沿溢回去压住栏 —— 那正是这一族要避免的后果（#80）。 */
 .n8n-debug-modal.rf-canvas-modal .n8n-debug-box {
-  width: 100vw; max-width: 100vw; height: 100vh; max-height: 100vh;
+  width: 100%; max-width: 100%; height: 100%; max-height: 100%;
   border: 0; border-radius: 0; box-shadow: none;
 }
 .n8n-debug-modal.rf-canvas-modal .n8n-debug-head {
@@ -95,73 +97,6 @@
 .task-artifacts-panel .art-file-icon { flex: 0 0 auto; font-size: 12px; }
 .task-artifacts-panel .art-file-name { color: var(--text-primary, #ccc); }
 
-/* 任务运行统计弹窗内容：统计面板早先是任务行内的展开面板（.task-stats-panel），
-   迁进 #taskStatsModal 后包装层 class 被去掉，这批后代选择器就此全部失效（面板无样式）。
-   改挂到真实容器 #taskStatsBody 上；左边距与顶分隔线属于旧的内联展开形态，已删。 */
-#taskStatsBody { font-size: 12px; }
-#taskStatsBody .ts-loading,
-#taskStatsBody .ts-err,
-#taskStatsBody .ts-empty { color: var(--text-dim, #888); font-style: italic; }
-#taskStatsBody .ts-err { color: #e88; }
-#taskStatsBody .ts-grid {
-  display: grid;
-  grid-template-columns: repeat(4, auto);
-  gap: 4px 14px;
-  margin-bottom: 6px;
-}
-#taskStatsBody .ts-cell {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  min-width: 0;
-}
-#taskStatsBody .ts-k { color: var(--text-dim, #888); flex: 0 0 auto; }
-#taskStatsBody .ts-v {
-  color: var(--text-primary, #ccc);
-  font-family: var(--mono-font, 'Cascadia Code', 'Fira Code', Consolas, monospace);
-  font-size: 11.5px;
-  word-break: break-all;
-}
-#taskStatsBody .ts-cell.ts-err-cell .ts-v { color: #e88; }
-#taskStatsBody .ts-cap {
-  color: var(--text-dim, #888);
-  font-size: 11px;
-  margin: 4px 0 3px;
-}
-#taskStatsBody .ts-traj {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11.5px;
-}
-#taskStatsBody .ts-traj th,
-#taskStatsBody .ts-traj td {
-  text-align: left;
-  padding: 3px 6px;
-  border-bottom: 1px solid var(--border, rgba(255,255,255,.05));
-  vertical-align: top;
-}
-#taskStatsBody .ts-traj th { color: var(--text-dim, #888); font-weight: 600; }
-#taskStatsBody .ts-traj td.ts-out {
-  color: var(--text-primary, #ccc);
-  max-width: 360px;
-  white-space: pre-wrap;
-  word-break: break-all;
-  font-family: var(--mono-font, 'Cascadia Code', 'Fira Code', Consolas, monospace);
-  font-size: 11px;
-}
-#taskStatsBody .ts-traj tr:hover { background: var(--panel-2, rgba(255,255,255,.04)); }
-.task-row .stats-btn:hover { background: rgba(108,196,138,.22); color: #7CD69A; }
-.task-row .stats-btn.active { background: rgba(108,196,138,.28); color: #8FE0AC; }
-
-/* 任务统计弹窗底部提示 */
-.ts-modal-hint {
-  display: flex;
-  align-items: center;
-  padding-left: 0;
-  font-size: 11px;
-  color: var(--text-dim);
-}
-
 /* 会话任务行（全部状态） */
 .task-row {
   padding: 6px 8px;
@@ -244,9 +179,13 @@
 .mrole.queue { background: rgba(186,117,23,.22); color: #E7B877; }
 
 /* ------------------------------------------------------------ 弹窗 */
+/* 这一层是**所有**弹窗的容器（透明、吃点击），它的上沿就是「弹窗与那条栏的分界线」。
+   为什么动容器而不是只动里面的 .modal-box：容器还留着 inset:0 时，盒子画得再低也没用 ——
+   栏上那一片仍然被这一层吃掉，无边框形状里就是「弹窗一开，窗口拖不动也关不掉」。
+   （2026-09-28 实测：拖动区与三枚窗口钮那四个点的 hit-test 全部落到 #modalBasicInfo 上。） */
 .modal {
   position: fixed;
-  inset: 0;
+  inset: var(--topbar-h) 0 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -257,10 +196,10 @@
    这里强制让 [hidden] 真正生效——否则未打开的 modal 会以透明全屏覆盖层拦截所有点击。*/
 .modal[hidden] { display: none; }
 
-/* 模型配置值表弹窗：叠在全局配置/worker编辑之上 */
-#modalModelTable { z-index: 60; }
-
-.modal[hidden] { display: none; }
+/* 模型配置值表：叠在「全局默认配置里点『从模型配置值表中选择』」那张窗之上。
+   三张维护窗体现在都是 .modal.region（121，见 style.css/05），这一枚要再高一档才盖得住；
+   它同时也是「叠在 worker 编辑窗之上」——那张仍是 .modal 的 50。 */
+#modalModelTable { z-index: 122; }
 
 .modal-box {
   background: var(--panel);
@@ -269,7 +208,10 @@
   box-shadow: var(--shadow);
   width: 460px;
   max-width: 92vw;
-  max-height: 88vh;
+  /* 88vh 是「按整屏算」的上限，而容器现在只有那条栏以下那么高：窗口很矮时盒子会从容器上沿
+     溢回去压住栏（ vh 与容器高在 333px 那一带交叉）。min(...,100%) 把上限收在容器里，
+     正常高度下两者取同一个数，外观一字不变。 */
+  max-height: min(88vh, 100%);
   display: flex;
   flex-direction: column;
   /* 裁剪所有子内容到圆角框内：body 内部滚动、foot 固定底部，
@@ -279,14 +221,9 @@
 
 .modal-box.wide { width: 820px; }
 
-/* 全局配置弹窗：与 modalWorker（worker-config-modal）保持同尺寸 */
-#modalBasicInfo .modal-box {
-  width: 50%;
-  height: 80%;
-  max-width: 96vw;
-  max-height: 90vh;
-}
-.modal-head { display: flex; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--border); font-weight: 600; color: var(--text-strong); }
+/* 头部统一成主框架 .chat-head 那一条形状（2026-10-11 用户裁定「modal-head / qp-head 等头部统一成 chat-head」）：
+   6px 内距 + --titlebar 那档底 + 方角 + flex 不收缩；标题/副标题靠内容自己吃宽，关闭钮 .x 仍 margin-left:auto。 */
+.modal-head { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; padding: 6px; border-bottom: 1px solid var(--border); background: var(--titlebar); border-radius: 0; font-weight: 600; color: var(--text-strong); }
 .modal-head .x { margin-left: auto; border: none; background: none; font-size: 20px; cursor: pointer; color: var(--text-dim); line-height: 1; }
 .modal-head .x:hover { color: var(--text-strong); }
 .modal-body { padding: 3px; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
@@ -401,6 +338,24 @@
   margin-bottom: 4px;
   letter-spacing: .3px;
 }
+
+/* ---- 全局默认配置弹窗整体对齐「知识库管理」面板观感（2026-10-11 用户裁定「整体全部对齐」）----
+   基准是 .kbup-panel 那套（全部实测取自真机量尺，见 tmp/audit_style.*）：
+   正文零内缩通栏贴边、左栏 256px 卡片通高（KB 的 .wm-cats 皮本就同款，只是被
+   max-height:calc(90vh-120px) 钳得不通高）、右栏铺内容档底色 --editor-bg、
+   内容格 8/16 内缩、栏间一条 6px 缝（对位 KB 那根 6px 拖动条）。
+   全部规则 scope 在 #modalBasicInfo——modalWorker / reviewer 等同款两栏弹窗不连坐。 */
+#modalBasicInfo .modal-body.wm-two-col {
+  grid-template-columns: 256px minmax(0, 1fr);
+  gap: 0 6px;
+  padding: 0;
+}
+#modalBasicInfo .wm-cats { max-height: none; }
+#modalBasicInfo .wm-form {
+  background: var(--editor-bg, #1E1E1E);
+  overflow-y: auto;
+}
+#modalBasicInfo .wm-pane.active { padding: 8px 16px; }
 
 /* ---- 能力面板：内部子分类两栏 ---- */
 .cap-two-col {
@@ -525,11 +480,15 @@
 .rt-msgs { display: flex; flex-direction: column; gap: 4px; }
 .rt-msg { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; line-height: 1.5; }
 .rt-src { flex-shrink: 0; font-size: 10px; padding: 1px 6px; border-radius: 4px; font-family: var(--mono, monospace); white-space: nowrap; margin-top: 1px; min-width: 92px; text-align: center; }
-.rt-src-config  { background: rgba(212,148,26,.18); color: #f0c05a; }
-.rt-src-input   { background: rgba(26,144,144,.18); color: #4ddada; }
-.rt-src-session { background: rgba(58,120,192,.16); color: #8fc0f0; }
-.rt-src-loop    { background: rgba(160,104,72,.18); color: #d49970; }
-.rt-src-other   { background: rgba(255,255,255,.1); color: #bbb; }
+/* 来源标签配色：一族一色。文本出处是 buildmessage.MessageSource（config/loop/memory/compact 四族），
+   兜底那格叫 unannotated —— 它是「这一条没给出来源」，不是第五种来源。 */
+.rt-src-config      { background: rgba(212,148,26,.18); color: #f0c05a; }
+.rt-src-input       { background: rgba(26,144,144,.18); color: #4ddada; }
+.rt-src-session     { background: rgba(58,120,192,.16); color: #8fc0f0; }
+.rt-src-loop        { background: rgba(160,104,72,.18); color: #d49970; }
+.rt-src-memory      { background: rgba(72,160,104,.18); color: #7dd08a; }
+.rt-src-compact     { background: rgba(128,96,192,.18); color: #c09ae0; }
+.rt-src-unannotated { background: rgba(255,255,255,.1); color: #bbb; }
 .rt-msg-content { color: var(--text-primary, #cfcfcf); white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow-y: auto; flex: 1; background: rgba(0,0,0,.2); padding: 4px 8px; border-radius: 4px; }
 
 .rt-returned { font-size: 12.5px; line-height: 1.6; color: var(--text-primary, #dcdcdc); white-space: pre-wrap; word-break: break-word; background: rgba(10,32,64,.25); border: 1px solid rgba(58,120,192,.25); padding: 8px 10px; border-radius: 5px; max-height: 260px; overflow-y: auto; }
@@ -763,7 +722,7 @@
 .mrole.user { background: rgba(74,134,232,.85); }
 .mrole.queue { background: rgba(212,140,40,.85); }
 
-/* 逐轮明细：每轮内部分区可折叠 */
+/* 节点执行明细：每个节点实例内部分区可折叠 */
 .rt-section { border: 1px solid rgba(255,255,255,.06); border-radius: 6px; margin-bottom: 6px; overflow: hidden; }
 .rt-section-head { display: flex; align-items: center; gap: 6px; padding: 5px 8px; background: rgba(255,255,255,.04); cursor: pointer; user-select: none; }
 .rt-section-head:hover { background: rgba(255,255,255,.08); }
@@ -818,10 +777,9 @@
 
 .rt-loading, .rt-empty { font-size: 12px; color: var(--text-dim, #9aa0a6); padding: 10px 2px; }
 
-/* ------------------------------------------------------------ 上下文用量（dock-accordion 内嵌面板） */
-
-/* dock body 内的上下文用量内容 */
-.ctx-dock-body { padding: 10px 12px; overflow-y: auto; }
+/* ------------------------------------------------------------ 上下文用量读数排版
+   这套类名由 renderCtxUsage 产出，唯一的宿主是输入框行那枚进度条的悬停窗体
+   （dock 的「上下文用量」面板已删，它专用的那一层容器与「加载中」样式随之退场）。 */
 
 /* 用量总览 */
 .ctx-total { text-align: center; margin-bottom: 14px; }
@@ -830,9 +788,11 @@
 .ctx-bar-wrap { height: 6px; background: rgba(255,255,255,0.08); border-radius: 3px; margin-top: 8px; overflow: hidden; }
 .ctx-bar-fill { height: 100%; border-radius: 3px; transition: width 0.4s ease; }
 .ctx-sub-detail { font-size: 10.5px; color: var(--text-dim, #7a8088); margin-top: 6px; }
-.ctx-bar-fill.low { background: #8FCB7A; }
-.ctx-bar-fill.mid { background: #E5C07B; }
-.ctx-bar-fill.high { background: #F0A8A5; }
+/* 水位配色只有一份真值：面板那根长条和输入框行那根短条共用同一组类名（.low/.mid/.high），
+   分档判据在前端 ctxLevel() 里，CSS 侧只认这三个类。 */
+.ctx-bar-fill.low, .ctx-gauge-fill.low { background: #8FCB7A; }
+.ctx-bar-fill.mid, .ctx-gauge-fill.mid { background: #E5C07B; }
+.ctx-bar-fill.high, .ctx-gauge-fill.high { background: #F0A8A5; }
 
 /* 分类明细 */
 .ctx-cat-section-label { font-size: 11px; color: var(--text-dim, #808080); margin: 10px 0 4px; letter-spacing: .03em; }
@@ -844,6 +804,16 @@
 .ctx-cat-name { flex: 1; color: var(--text-primary, #cccccc); }
 .ctx-cat-preq { color: var(--text-dim, #808890); min-width: 64px; text-align: right; font-family: var(--mono, monospace); font-size: 10.5px; white-space: nowrap; }
 .ctx-cat-pct { color: var(--text-dim, #9aa0a6); min-width: 46px; text-align: right; font-family: var(--mono, monospace); font-size: 11.5px; }
+
+/* 手动压缩那一行（分类列表下方）。窗体宽 300px 是定死的（用户裁定），所以按钮占一行、
+   说明文案跟在它右边换行排，不做左右两栏 —— 两栏会把那句「压掉的行不删」挤到看不见。 */
+.ctx-compact-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border, rgba(255,255,255,.08)); }
+.ctx-compact-btn { flex-shrink: 0; font-size: 11.5px; padding: 3px 10px; border-radius: 4px; border: 1px solid var(--border, rgba(255,255,255,.14)); background: transparent; color: var(--text-primary, #cccccc); cursor: pointer; font-family: inherit; }
+.ctx-compact-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.ctx-compact-btn:disabled { opacity: .45; cursor: not-allowed; }
+/* 「上下文消息」按钮排在「立即压缩」右边，靠这一枚把整行剩余空间吃进去，让两个按钮左右分置。 */
+.ctx-msgs-btn { margin-left: auto; }
+.ctx-compact-hint { font-size: 10.5px; color: var(--text-dim, #808080); line-height: 1.4; }
 .ctx-detail-row {
   display: flex; justify-content: space-between; align-items: center;
   font-size: 11.5px; line-height: 1.8; margin-bottom: 2px;
@@ -876,11 +846,50 @@
   font-size: 10.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-all;
   color: var(--editor-text, #b4b4b4); max-height: 160px; overflow-y: auto;
 }
-.ctx-sub-list { list-style: none; margin: 4px 0 0 18px; padding: 0; }
-.ctx-sub-item { display: flex; align-items: center; padding: 3px 0; font-size: 11.5px; color: var(--text-dim, #9aa0a6); }
-.ctx-sub-name { flex: 1; }
-.ctx-sub-pct { font-family: var(--mono, monospace); min-width: 40px; text-align: right; }
-.ctx-sub-chars { font-size: 10px; color: var(--text-dim, #777); min-width: 56px; text-align: right; }
-.ctx-loading { text-align: center; color: var(--text-dim, #9aa0a6); padding: 20px 0; font-size: 12px; }
 .ctx-empty { text-align: center; color: var(--text-dim, #9aa0a6); padding: 20px 0; font-size: 12.5px; }
+
+/* ------------------------------------------------------------ ④ 输入框行右端的上下文用量进度条
+   窗体是上下文用量的唯一读面（dock 那份面板已删），所以它吃 renderCtxUsage 的同一套类名，
+   这里只加"贴着输入框那一行"所需的外壳：一小段 56px 的条 + 百分比数字，悬停向上展开读数窗体。
+   窗体是 .chip-pop 的变体：继承它的浮起外观，只改锚定方向（右对齐）、宽度和高度上限。 */
+.ctx-gauge-wrap { position: relative; flex: 0 0 auto; margin-left: auto; }
+.ctx-gauge {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 20px; padding: 0 8px;
+  border: 1px solid var(--border, rgba(140,140,140,.35));
+  border-radius: 10px;
+  background: rgba(255,255,255,.04);
+  cursor: pointer;
+  font-size: 11px;
+}
+.ctx-gauge:hover { border-color: var(--accent, #4A86E8); }
+/* 轨道固定 56px：读数从 0% 走到 100% 时这一行的宽度不能跳动，否则整条 chip 行跟着抖。 */
+.ctx-gauge-bar { width: 56px; height: 5px; border-radius: 3px; background: rgba(255,255,255,.08); overflow: hidden; }
+.ctx-gauge-fill { display: block; height: 100%; border-radius: 3px; }
+.ctx-gauge-pct { font-family: var(--mono, monospace); font-variant-numeric: tabular-nums; color: var(--text-primary, #cccccc); }
+/* 数字位占固定宽度（40px ≥ 最宽的 "100.0%"）：空态那枚「—」与读数态的百分比同宽，
+   于是「第一次读到数」那一瞬间整枚芯片不改变宽度——同一个理由，同一条不变量。 */
+.ctx-gauge-pct, .ctx-gauge-none { min-width: 40px; text-align: right; }
+/* 没有读数：轨道照画（空着）+ 数字位一枚灰「—」，不画填充、不画 0%。0 是量出来就是 0，null 是没量到，两者不能同形。 */
+.ctx-gauge-none { color: var(--text-dim, #9aa0a6); font-family: var(--mono, monospace); }
+/* 宽度定死 300px（2026-09-24 用户裁定）：这一格常驻在输入框上方，窗体宽到 420px 会横着盖住
+   大半条对话，读一次数像推开了一扇门。窄下来分类明细换行，但窗体本来就能滚。 */
+.ctx-gauge-pop {
+  right: 0;
+  left: auto;
+  width: 300px;
+  max-width: none;
+  max-height: min(420px, 60vh);
+  padding: 2px 10px 10px;
+}
+/* 芯片与窗体之间那 6px 缝隙（.chip-pop 的 bottom: calc(100% + 6px)）不属于任何一个元素：
+   指针从芯片往上走，穿过缝隙的那一刻就离开了 .ctx-gauge-wrap，:hover 立刻掉，窗体在人还没
+   碰到它之前就收了。这一层 ::after 把缝隙盖成外层 wrap 的命中区，鼠标才走得进来点得着分类。
+   务必挂在 wrap 而不是窗体上：窗体是 overflow:auto 的滚动容器，挂在它身上的 top:100% 伪元素
+   落在内容盒之外，会被自己裁掉（实测缝隙 8.5px 无人接管，就是原来 .ctx-gauge-pop::before 失效的原因）。
+   宽度与窗体同为 300px、同右对齐，于是缝隙整段（含窗体左侧悬空那半截）都被接住，斜着走也断不了。 */
+.ctx-gauge-wrap::after { content: ''; position: absolute; right: 0; bottom: 100%; width: 300px; height: 10px; }
+/* 悬停即展开：这一格是仪表盘，读一次不该改任何状态，所以它没有 .open 类
+   （#runPillPop 自 2026-10-08 起也是悬停展开，两处同一套机制，都不挂 .open）。 */
+.ctx-gauge-wrap:hover .ctx-gauge-pop { display: block; }
 

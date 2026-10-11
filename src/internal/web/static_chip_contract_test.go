@@ -175,3 +175,53 @@ func TestChipReadsMessageFilesKey(t *testing.T) {
 		t.Fatalf("前端未按后端键读取改动清单（后端下发键=%q）", key[1])
 	}
 }
+
+// TestStaticTodoPlanHasOneSurface 清单的唯一显示面是芯片/步骤段，dock 那一节不得复活。
+//
+// 为什么钉这条（2026-09-24 删 dock「AI自主规划列表」面板）：同一份 todos 此前有**三个**显示面
+// （dock 面板读 todos 表、步骤芯片与进度条步骤段从消息里的 tool_calls 现推），而 dock 那一份
+// 需要一整条只有它一个读者的链：HTTP 端点 + DAO 读路径 + 一份实体 ToJSON + 六条 CSS。
+// 三个面各自刷新时机不同，表现就是「面板里还是旧的、芯片已经是新的」。
+//
+// 反向词表收的是**退场实现自己的标识符**（不是「待办」「步骤」这类通用文案），否则会误伤活代码；
+// 正向那半同样重要：提示语指向的名字必须真有生产者，否则「见步骤芯片」会变成第二句假话。
+func TestStaticTodoPlanHasOneSurface(t *testing.T) {
+	html := readStatic(t, "index.html")
+	app := readStatic(t, "app.js")
+	css := readStatic(t, "style.css")
+
+	for _, gone := range []string{`data-acc="todos"`, "AI自主规划列表", "todoList", "todoEmpty", "btnReloadTodos"} {
+		if strings.Contains(html, gone) {
+			t.Fatalf("index.html 里又出现了 %q：dock 的清单面板已删除，清单的唯一显示面是步骤芯片", gone)
+		}
+	}
+	for _, gone := range []string{"loadTodos", "renderTodos", "todoStatusInfo", "todo-list"} {
+		if strings.Contains(app, gone) {
+			t.Fatalf("app.js 里又出现了 %q：它的后端端点与 DAO 读路径已一起退场，接回去就是第二个出处", gone)
+		}
+	}
+	// 死 CSS：这四条只服务那个面板（.toolcard .tstatus 是消息卡片那一套，不在此列）。
+	for _, gone := range []string{".msg-item .tstatus", ".msg-item .ttitle", ".msg-item .tactive", ".msg-item .mseq"} {
+		if strings.Contains(css, gone) {
+			t.Fatalf("style.css 里残留 %q：它已无生产者（死 CSS 不得复活）", gone)
+		}
+	}
+	// Go 侧：端点与 DAO 读路径不得只接回一半（那会变成「有接口没界面」的第二份真相）。
+	if strings.Contains(readGo(t, "routes.go"), "todo-list") {
+		t.Fatal("routes.go 里又登记了 /todo-list：它已无调用方")
+	}
+	if strings.Contains(readGo(t, "handler/worker_query_handler.go"), "ListTodos") {
+		t.Fatal("面板端点里又出现 ListTodos：清单应从消息里的 tool_calls 现推，不第二次读库")
+	}
+
+	// 正向：提示语点名的那个面必须真的存在，且刷新后仍在（stampTurnSteps 从历史消息重推）。
+	card := jsTopFunc(t, app, "function appendTodoWriteCard(wrap, argsStr) {")
+	if !strings.Contains(card, "「步骤」芯片") {
+		t.Fatal("todo_write 的提示语没有指向现存显示面（删掉面板后这句必须说到「步骤」芯片）")
+	}
+	for _, fn := range []string{"function buildStepsChip(", "function stampTurnSteps("} {
+		if !strings.Contains(app, fn) {
+			t.Fatalf("提示语指向的 %q 不在了：芯片才是清单的唯一显示面", fn)
+		}
+	}
+}

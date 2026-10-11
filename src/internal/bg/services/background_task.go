@@ -43,6 +43,9 @@ func (t *BackgroundTask) IsRunning() bool { return t.Status == StatusRunning }
 type IBackgroundStore interface {
 	// Start 启动一个后台命令，返回任务 id。
 	Start(sessionID, command, cwd string) *BackgroundTask
+	// StartWithEnv 同 Start，但 extraEnv（"K=V" 形式）会覆盖进子进程环境（仅覆盖同名键，
+	// 其余环境变量保留）。终端工具用以把开发者环境的工具链路径前置注入 PATH。
+	StartWithEnv(sessionID, command, cwd string, extraEnv []string) *BackgroundTask
 	// Get 取任务快照（已结束且被 Forget 后返回 nil）。
 	Get(id string) *BackgroundTask
 	// Output 取截至当前的累积输出（已 Forget 后返回 ""）。

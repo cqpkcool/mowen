@@ -116,10 +116,11 @@ func TestFenceCleanupChainReapsBrowser(t *testing.T) {
 
 // TestFenceSignalNotifyOnlyInTheOneExitPath 整类判据：`signal.Notify` 只许出现在 internal/app。
 //
-// 判的是「谁拥有本进程那一条唯一的退出路径」，不是「一共注册了几次」—— app 里那两处各有分工
-// （impl.go 那条是进程级，startup_console.go 那条是 waitForEnter 的局部且配了 signal.Stop），
-// 而**别的包**再挂一条，就是第二条会分叉的退出路径。nuphus 那一条正是这么来的：
-// 它自己注册、自己等，桌面两条出口都不产生真信号，于是那条注册从来没起过作用。
+// 判的是「谁拥有本进程那一条唯一的退出路径」，不是「一共注册了几次」—— app 里现在只有一处
+// （impl.go 那条进程级的），而**别的包**再挂一条，就是第二条会分叉的退出路径。nuphus 那一条
+// 正是这么来的：它自己注册、自己等，桌面两条出口都不产生真信号，于是那条注册从来没起过作用。
+// （第二处曾是 startup_console.go 里 waitForEnter 的局部注册、配了 signal.Stop，随「藏控制台」
+// 整族在 2026-10-07 退场；判据不数条数，所以那一次退场没有动这一格。）
 //
 // 用 AST 而不是 grep：本文件与 window_cli.go 的注释里就写着「signal.Notify」这个词，
 // 拿文本判会被注释喂出假绿（同族教训见 mcp/impl 的 stdio_close_fence_test.go 开头）。

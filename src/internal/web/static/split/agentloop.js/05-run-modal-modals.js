@@ -219,7 +219,7 @@
     document.addEventListener('keydown', onKey);
     overlay.addEventListener('click', function (e) { if (e.target === overlay && isTopModal(overlay)) close(); });
     overlay.querySelectorAll('[data-al-close]').forEach(function (b) { b.addEventListener('click', close); });
-    return { overlay: overlay, body: overlay.querySelector('.modal-body'), close: close, saveBtn: overlay.querySelector('[data-al-save]') };
+    return { overlay: overlay, body: overlay.querySelector('.modal-body'), close: close, saveBtn: overlay.querySelector('[data-al-save]'), isTop: isTopModal };
   }
 
   function val(m, id) { var el = m.body.querySelector('#' + id); return el ? el.value : ''; }

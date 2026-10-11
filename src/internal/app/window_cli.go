@@ -46,77 +46,137 @@ func windowRequest(args []string) (flagValue, []string, error) {
 	return readFlag(args, windowFlag, "")
 }
 
-// launchFacts 是「这条命令行上没写 --window」时定默认所需的三份宿主事实。
+// launchFacts 是「这条命令行上没写 --window」时定默认所需的四份宿主事实。
 //
-// 刻意收在结构体里而不是函数参数上：两个裸 bool 的调用点写出来是
-// `resolveWindowFlag(false, true, true, false)`，没有人能在读的时候知道哪个是哪个，
-// 而这一族的默认恰恰是「哪一种形状该开窗口」这种一旦记反就没人发现的事。
+// 刻意收在结构体里而不是函数参数上：三个裸 bool 的调用点写出来是
+// `resolveWindowFace(false, true, true, false, …)`，没有人能在读的时候知道哪个是哪个，
+// 而这一族的默认恰恰是「哪一种形状该开哪种窗」这种一旦记反就没人发现的事。
 type launchFacts struct {
 	// shellBuilt 是这次的构建真的带桌面壳（两个标签都齐）。没有壳时默认开窗只会留下一句
 	// 「本次构建没有桌面外壳」，而更要紧的是它会跟着进登录项（见 desktop_flags.go 那一段：
 	// 登记的是「这一进程与开机默认不同的那一面」，开不起来的窗口正是这么一条差异 —— 一条开机后必然落空的登记。
 	shellBuilt bool
+	// resides 是这一次真的会驻留。冒烟跑完就退，给它建一张窗等于为一扇永远不会被看见的窗
+	// 付一整个 WebView2 进程组。
+	resides bool
 	// bare 是除了桌面开关以外一个参数都没带。在资源管理器里双击图标就是这一种。
 	bare bool
 	// trayOn 是**已经定下来的**那张托盘脸。窗口默认排在其后不是省事，是改判的内容：
-	// 2026-09-28 起裸启动默认只起托盘、不开窗，于是「裸启动就开窗」这条旧默认只在
-	// 托盘真的没开的时候才成立（`--no-tray`、或本平台挂不上图标）。
+	// 2026-10-06 起托盘挂着的那一种一张窗都不建（界面交给系统默认浏览器，形状照 wxbot），
+	// 只有托盘真的没开时，「裸启动就开一张看得见的窗」这条旧默认才成立。
 	// 它必须是解析完托盘之后再递进来的**结果**，不能是「命令行上写没写过 --tray」——
-	// 拿写法当事实的话，默认起托盘的那一次会被判成「没有托盘」，窗口就跟着旧默认开出来了。
+	// 拿写法当事实的话，默认起托盘的那一次会被判成「没有托盘」，窗口就跟着旧默认露面了。
 	trayOn bool
 }
 
-// resolveWindowFlag 定「这一次到底开不开窗口」。
+// windowFace 是「这一次屏幕上要不要有一张原生窗」。
 //
-// 三条口径按优先级：命令行上显式写过（`--window=false` 也算写过）永远由它说了算；
-// 没写过时，托盘开着就不开窗（新默认，2026-09-28 的改判）；托盘没开才回到旧那条
-// ——「带壳构建 + 裸启动」才开。
+// 为什么不写成裸 bool：这张表往下游有两个读者（驻留等谁、登录项里写不写 `--window`），
+// 而宿主那一排事实（trayOn、bare、resides、shellBuilt）已经全是裸 bool —— 再添一个
+// `window bool` 进去，读的人就分不出哪一个 bool 说的是窗（口径同 launchFacts 那条：
+// 一排裸 bool 谁也读不出哪个是哪个）。
+type windowFace int
+
+const (
+	// windowNone 不建窗：没有壳、不驻留、用户在命令行上明说了不要，或托盘态被配置成不要。
+	windowNone windowFace = iota
+	// windowShown 建窗并且立刻露面（显式 `--window`，以及没起托盘的裸启动那一种旧默认）。
+	windowShown
+	// windowHidden 建窗但默认不露面：托盘态下那张脸等用户点「打开主界面」时才带回来。
+	// 这是「自定义无边框窗体」与「托盘驻留」共存的唯一形状 —— 不建窗就只能在浏览器里开主界面。
+	windowHidden
+)
+
+// startsVisible 答「屏幕上要不要一开始就有这张窗」。登录项的偏离清单读的是这一格。
+func (f windowFace) startsVisible() bool { return f == windowShown }
+
+// buildsWindow 答「这一趟到底建不建那张原生窗」。托盘态的隐藏窗也要泵 Wails 消息循环，
+// 所以它与「露面的窗」共享同一条 openWindow 路径，只在 Spec.StartHidden 上分岔。
+func (f windowFace) buildsWindow() bool { return f == windowShown || f == windowHidden }
+
+// resolveWindowFace 定「这一次屏幕上要不要有一张原生窗」。
 //
-// 为什么信号不是「控制台是不是我们自己的」（那一族判据就在 tray 包里，看着正好）：登录项
-// 拉起的那一次同样是**自己一张控制台**，而它带的正是要无头的那一份形状 —— 拿控制台当信号
-// 会在别人的开机桌面上凭空放出一个窗口，而这件事只在别人开机那天看得见。裸启动这条判据认
-// 的是意图：什么都没带 = 要的就是这个应用本身，与「从哪儿被拉起来」无关。
-// 反过来，`server.exe --rootDir d:/x` 带着参数，于是仍是无头 —— 那是有人在配置自己起进程，
-// 不是双击图标要看界面的人。
-func resolveWindowFlag(written, explicit bool, f launchFacts) bool {
+// 四条口径按优先级：
+//   - 命令行上显式写过（`--window=false` 也算写过）永远由它说了算：写了就建且露面，
+//     写了 false 就一张都不建 —— `--window=false` 今天是登录项推翻旧登记用的那一种写法。
+//   - 没有壳（`go build` 默认就没有）、或不驻留（冒烟跑完就退）：一张都建不出来 ——
+//     建窗的默认必须与「这份构建里有没有 desktop.Run」同源，否则 desktopFlagsOf 会把一张
+//     从来没开起来的窗口登记进登录项（见 desktop_flags.go 顶注）。
+//   - 没写过而托盘挂着 + 裸启动：建一张**隐藏**的窗。这是「点击托盘打开主界面 = 自定义
+//     无边框窗体」的唯一实现方式；默认藏起来是为了不违背「不许凭空放窗」那条裁定。
+//     不带参数启动（脚本 / 登录项）时不建，避免为一张没人会点的窗付常驻 WebView2 开销。
+//     `--window --tray` 一起要仍然建那张可见窗，这时 X 掉是藏起来、由 Reveal 带回来。
+//   - 没写过、托盘也没挂（`--no-tray` 双击那一类）：回到旧那条「裸启动就开窗、且看得见」，
+//     因为那时屏幕上是空的，而空屏幕对双击的人就是说谎。
+//
+// 为什么信号不是「名下有没有一张控制台窗」（2026-10-07 之前真有过那样一族判据，就住在 tray
+// 包里，看着正好）：登录项拉起的那一次在旧形状下同样是**自己一张控制台**，而它带的正是要无头
+// 的那一份形状 —— 拿控制台当信号会在别人的开机桌面上凭空放出一个窗口，而这件事只在别人开机
+// 那天看得见。裸启动这条判据认的是意图：什么都没带 = 要的就是这个应用本身，与「从哪儿被拉
+// 起来」无关。那一族判据本身已随「藏控制台」整族退场（GUI 子系统下名下压根没有控制台），
+// 这条理由留着：换成别的「从哪儿被拉起来」的信号会栽在同一个坑里。
+func resolveWindowFace(written, explicit bool, f launchFacts) windowFace {
 	if written {
-		return explicit
+		if explicit {
+			return windowShown
+		}
+		return windowNone
+	}
+	if !f.shellBuilt || !f.resides {
+		return windowNone
 	}
 	if f.trayOn {
-		return false
+		// 这一格排在 f.bare **之前**是这条默认的全部：裸启动今天默认就挂着托盘，先判 bare
+		// 的话双击图标的人照样会凭空多出一扇窗。
+		if f.bare {
+			return windowHidden
+		}
+		return windowNone
 	}
-	return f.shellBuilt && f.bare
+	if f.bare {
+		return windowShown
+	}
+	return windowNone
 }
 
-// windowEnv 是这一族对壳的五个入口，默认全指向真系统（run/quit/reveal 在 desktop 包，
-// hide 与 open 在 tray 包 —— 藏控制台与「把地址交给默认浏览器」那两句本来就是托盘那一族先写的）。
+// windowEnv 是这一族对壳的四个入口，默认全指向真系统（run/quit/reveal 在 desktop 包，
+// open 在 tray 包 —— 「把地址交给默认浏览器」那一句本来就是托盘那一族先写的）。
+// 下面另有两个是给托盘左键那一下用的（onScreen / hideWindow）。
 //
-// 用五个函数而不是接口：这五件事没有「一组实现」，只有「真的」与「测试里那几个计数器」。
+// 用函数表而不是接口：这几件事没有「一组实现」，只有「真的」与「测试里那几个计数器」。
 // run 在未带 desktop 标签的构建里就是那个直接返回 ErrUnsupported 的桩，所以默认构建的
 // 测试连「窗口」二字都碰不到 —— 真开窗口的那一段代码在测试二进制里根本不存在。
 //
-// open 单独提出来挂在表上（而不是在降级分支里直接调 tray.SpawnLauncher）的理由与 hide 同一条：
+// open 单独提出来挂在表上（而不是在降级分支里直接调 tray.SpawnLauncher）的理由：
 // 默认实现会**真的在本机上起一个浏览器进程**，包测试里跑一次就是给开发机弹一扇窗。
 type windowEnv struct {
 	run    func(desktop.Spec) error
 	quit   func()
 	reveal func() desktop.RevealResult
-	hide   func() error
 	open   func(url string) error
+	// onScreen / hideWindow：「此刻那张窗看得见吗」与「把它从屏幕上收掉」。
+	// 收窗是**藏**不是销毁（下一次左键还要它），判据住在 desktop.Visible / desktop.Hide。
+	onScreen   func() bool
+	hideWindow func() bool
 }
 
 func defaultWindowEnv() windowEnv {
 	return windowEnv{
-		run:    desktop.Run,
-		quit:   desktop.RequestQuit,
-		reveal: desktop.Reveal,
-		hide:   tray.HideConsole,
-		open:   openInDefaultBrowser,
+		run:        desktop.Run,
+		quit:       desktop.RequestQuit,
+		reveal:     desktop.Reveal,
+		open:       openInDefaultBrowser,
+		onScreen:   desktop.Visible,
+		hideWindow: desktop.Hide,
 	}
 }
 
-// openInDefaultBrowser 把地址交给系统默认浏览器：命令行由 tray.DefaultBrowserCommand 构造
-// （与托盘那一行「打开主界面」同一份），起进程由 tray.SpawnLauncher 做。
+// openInDefaultBrowser 把地址交给系统默认浏览器：命令行由 tray.DefaultBrowserCommand 构造，
+// 起进程由 tray.SpawnLauncher 做。
+//
+// 两个调用点：窗口开不出来时的降级（windowEnv.open），以及托盘菜单上「在浏览器中打开」那一行
+// （tray_cli.go 里 OpenInBrowser）。托盘那行「打开主界面」的退路**不**走这里，它自己拼一条
+// 并交给 env.spawn —— 那一条要能被本包的夹具记到账上，理由写在 tray_cli.go 那一段里。
 //
 // 写成具名函数而不是 defaultWindowEnv 里的一个字面闭包，为的是让「默认口指向真实现」这一条
 // 能被静态钉住 —— 那个形状与 `open: func(string) error { return nil }` 在字面闭包下长得一样，
@@ -145,6 +205,9 @@ type windowOptions struct {
 	// 降级时要不要交给默认浏览器，问的是「用户手里还有没有把手」，不是「关窗该不该藏」。
 	// 把两者合成一个字段，以后 HideOnClose 因为别的理由改动一下就顺带改了这条，且无人察觉。
 	HasTray bool
+	// StartHidden 让窗口建出来时不放上屏幕。托盘态下的那张窗默认藏起来，等用户点
+	// 「打开主界面」或图标左键时再带回来。
+	StartHidden bool
 	// RootDir 是数据根：窗口「上次被放在哪儿」那份 JSON 就落在它下面。路径由
 	// desktop.GeometryFileOf 拼，宿主只给根 —— 两边各拼一遍文件名的话，写的一方和
 	// 读的一方迟早分成两个文件，而表现是「记住了但下次开机没回来」（静默）。
@@ -170,6 +233,7 @@ func windowSpec(o windowOptions) desktop.Spec {
 		Height:      windowHeight,
 		HideOnClose: o.HideOnClose,
 		Frameless:   true,
+		StartHidden: o.StartHidden,
 		// 形状记在数据根里而不是进程内存：这一格要跨过的正是「进程没了」那一刻。
 		// 空 RootDir 会让文件落到 `<sep>desktop-window.json`（也就是当前工作目录的根），
 		// 所以这一句只在这里拼，不给默认值。
@@ -194,22 +258,6 @@ func windowSpec(o windowOptions) desktop.Spec {
 func openWindow(env windowEnv, o windowOptions, sig chan os.Signal) (keepServing bool) {
 	log := common.LogOf("Desktop")
 	spec := windowSpec(o)
-	// 控制台那张黑窗要等**窗口起来了**再收：开不出来时它是用户唯一还看得见的线索
-	// （「本机没有 WebView2 Runtime，服务照常运行」那句就印在上面）。回执由壳给出，
-	// 与 --tray 那一族「图标挂上了才 hide」是同一条先后。
-	//
-	// 藏的过程本身不致命：没能藏只是屏幕上还留着一张丑窗口，不值得把已经起来的窗口关掉。
-	//
-	// hide 为空时也是「什么都不做」而不是炸在壳的回调里：那一句跑在 Wails 的启动路径上，
-	// panic 的代价是整个服务，而漏接线的代价只是一张黑窗还留着 —— 后者可读，也不该让用户付。
-	spec.OnReady = func() {
-		if env.hide == nil {
-			return
-		}
-		if err := env.hide(); err != nil {
-			log.Warnf("[desktop] 控制台没能藏起来：%v（服务照常跑，只是窗口还留着）", err)
-		}
-	}
 
 	stop := forwardStopSignal(sig, env.quit)
 	defer stop()
@@ -236,17 +284,17 @@ func openWindow(env windowEnv, o windowOptions, sig chan os.Signal) (keepServing
 // degradeToBrowser 在窗口开不出来的那一刻，把已经在监听的那个地址交给系统默认浏览器。
 //
 // 这一格补的是「解释只写在日志里」这个缺陷。三种降级的说法各不同（构建没带壳 / 缺 WebView2
-// Runtime / 壳半路坏了），但它们的共同点是屏幕上**什么都没有**：双击图标的人得到的是一张
-// 控制台黑窗（没有 --tray 时它还在），上面印着几行中文日志，而他要的是那个界面。
+// Runtime / 壳半路坏了），但它们的共同点是屏幕上**什么都没有**：交付的 exe 是 GUI 子系统，
+// 那几行中文解释只落 <rootDir>/log/server.log，双击图标的人手里一个字都没有，而他要的是那个界面。
 // 交给默认浏览器是这一族唯一已有的退路 —— 服务本来就是一页 Web 应用，PWA 那条路线留着
 // 正是为了这一刻：换一扇窗看到同一个界面，比看到一句解释好。
 //
 // 三条不做的事各有理由，而且都是「做了会更糟」那种：
 //   - 挂着托盘时不开（HasTray）：那时用户手里已经有一个屏幕上的把手，托盘那一行「打开主界面」
-//     自己就会先问窗口、再叫浏览器（见 startTray 里 OpenMain 那段）。宿主替它弹一次，
-//     撞的是「不要弹额外窗体」那条裁定 —— 用户没点任何东西，屏幕上就多出一扇浏览器。
+//     自己就会把界面带出来（先问原生窗、再起应用那张 app 窗，三档写在 startTray 里 OpenMain 那段）。
+//     宿主替它弹一次，撞的是「不要弹额外窗体」那条裁定 —— 用户没点任何东西，屏幕上就多出一扇浏览器。
 //   - 没地址时不开（URL 为空 = 随机端口那一格，见 DesktopHomeURL 同一口径）：编一个
-//     http://127.0.0.1:0/ 出去，用户得到的是一张「连不上此网站」的浏览器页，比黑窗更误导。
+//     http://127.0.0.1:0/ 出去，用户得到的是一张「连不上此网站」的浏览器页，比什么都不显示更误导。
 //   - 没接线时不开（env.open 为 nil）：漏接线只是一句日志，当场炸在关闭路径上则是整个服务。
 //
 // 叫浏览器本身失败也不改结果：这一句的失败形态是「屏幕上还是什么都没有」，日志要说清是

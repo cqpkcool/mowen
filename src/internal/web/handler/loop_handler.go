@@ -70,8 +70,6 @@ func (h *AgentLoopHandler) Register(r *services.Router) {
 	r.Get(p+"/runs", h.listRuns)
 	r.Get(p+"/runs/:rid", h.runDetail)
 	r.Delete(p+"/runs/:rid", h.deleteRun)
-	// 任务运行统计：通过 agentloop_runs / agentloop_node_runs / chat_events 三表聚合某任务的运行摘要与步骤轨迹。
-	r.Get(WORKER_LOOP_PREFIX+"/:workerId/tasks/:taskId/run-stats", h.getTaskRunStats)
 	// 撤销 / 重做（服务端快照，保护真实模型配置不被脱敏回传覆盖）。
 	r.Post(p+"/undo", h.undoLoop)
 	r.Post(p+"/redo", h.redoLoop)

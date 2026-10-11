@@ -34,7 +34,6 @@ var (
 	procOpenClipboard        = user32.NewProc("OpenClipboard")
 	procEmptyClipboard       = user32.NewProc("EmptyClipboard")
 	procSetClipboardData     = user32.NewProc("SetClipboardData")
-	procGetClipboardData     = user32.NewProc("GetClipboardData")
 	procCloseClipboard       = user32.NewProc("CloseClipboard")
 	procIsWindow             = user32.NewProc("IsWindow")
 
@@ -49,8 +48,6 @@ var (
 const (
 	swRestore    = 9
 	swShow       = 5
-	swMaximize   = 3
-	swMinimize   = 6
 	swpNoSize    = 0x0001
 	swpNoZOrder  = 0x0004
 	swpShowWindow = 0x0040
@@ -64,13 +61,10 @@ const (
 	mouseEventFRightUp   = 0x0010
 	mouseEventFMiddleDown = 0x0020
 	mouseEventFMiddleUp  = 0x0040
-	mouseEventFMove      = 0x0001
 	mouseEventFWheel     = 0x0800
 
 	keyEventFKeyUp     = 0x0002
 	keyEventFUnicode   = 0x0004
-	keyEventFScancode  = 0x0008
-	keyEventFExtended  = 0x0001
 
 	cfUnicodeText = 13
 	gmemMoveable  = 0x0002
@@ -193,10 +187,6 @@ func setForegroundWindow(hwnd windows.HWND) bool {
 	return r != 0
 }
 
-func getForegroundWindow() windows.HWND {
-	r, _, _ := procGetForegroundWindow.Call()
-	return windows.HWND(r)
-}
 
 func getWindowThreadProcessId(hwnd windows.HWND) uint32 {
 	var pid uint32
@@ -275,10 +265,6 @@ func setClipboardUnicode(hMem uintptr) bool {
 	return r != 0
 }
 
-func getClipboardData(format uint32) uintptr {
-	r, _, _ := procGetClipboardData.Call(uintptr(format))
-	return r
-}
 
 func closeClipboard() bool {
 	r, _, _ := procCloseClipboard.Call()

@@ -33,43 +33,75 @@ func DefaultBrowserCommand(goos, url string) (string, []string, error) {
 	}
 }
 
-// PanelFlags 是 app 模式小窗的固定参数。顺序有意义：--app 在前，
-// 后面的开关都是「别让第一次弹出变成浏览器引导页」的杂音消除。
-var PanelFlags = []string{
+// MainFlags 是主界面那一张 app 模式窗的固定参数。
+//
+// 尺寸与原生壳那张窗同源（app 包里的 windowWidth/windowHeight），这一条由 app 包那条围栏钉着：
+// 原生窗与浏览器窗两种尺寸的后果不是难看，是用户在原生窗与浏览器窗之间来回切时，同一个两栏界面
+// 一次挤成一列一次摊开成两列 —— 而他不知道屏幕上有两种窗。
+var MainFlags = []string{
 	"--no-first-run",
 	"--no-default-browser-check",
 	"--disable-sync",
-	"--window-size=392x560",
+	"--window-size=1280x860",
 }
 
-// PanelCommand 构造「起一个状态面板窗口」的命令行。
+// AppWindowCommand 构造「用浏览器起一张 app 模式窗」的命令行；主界面窗走这一段。
 //
 // 为什么给一个**独立的 user-data-dir**（放在数据根下）而不是复用用户的浏览器配置：
-// 一个独立配置目录意味着这一个进程就是我们自己的子进程，面板因此有了确定的 pid ——
+// 一个独立配置目录意味着这一个进程就是我们自己的子进程，窗口因此有了确定的 pid ——
 // 「再点一次托盘就复用同一个窗口、并把它带到前台」这件事才有依据。
 // 复用默认配置的话，spawn 出去的命令会被已存在的浏览器进程接管并立刻退出，
 // 我们手里的 pid 当场失效，第二次点击就会再开一个窗口，第三次又一个。
 //
 // 代价如实写在这里：独立目录是全新配置，首次弹出会慢一拍；它也不会带用户的书签和登录态。
-// 面板本来就只需要读我们自己的 127.0.0.1 接口，这个代价换「不重复开窗」是值的。
-func PanelCommand(exe, url, profileDir string) ([]string, error) {
+// 换到的是「不重复开窗」—— 桌面应用里这一条比书签值钱。
+//
+// ⚠️ 独立配置目录是「窗口属于本进程、于是 pid 当数」的前提；写成 rootDir 本身（复用用户配置）
+// 会让 spawn 出去的命令被已有浏览器进程接管并立刻退出，第二次点击就再开一扇窗。
+func AppWindowCommand(exe, url, profileDir string, flags []string) ([]string, error) {
 	if strings.TrimSpace(exe) == "" {
 		return nil, errors.New("没有可用的浏览器可执行文件")
 	}
 	if strings.TrimSpace(url) == "" {
-		return nil, errors.New("面板需要一个完整地址（含端口）才能起，否则弹出的是空白页")
+		return nil, errors.New("app 模式窗需要一个完整地址（含端口）才能起，否则弹出的是空白页")
 	}
 	if strings.TrimSpace(profileDir) == "" {
-		return nil, errors.New("面板需要独立的配置目录，否则窗口不属于本进程")
+		return nil, errors.New("app 模式窗需要独立的配置目录，否则窗口不属于本进程")
 	}
 	args := []string{"--app=" + url, "--user-data-dir=" + profileDir}
-	args = append(args, PanelFlags...)
-	return args, nil
+	return append(args, flags...), nil
 }
 
-// PanelProfileDir 面板配置目录落在数据根内 —— 与库、日志同生命周期，卸载/搬走时一起走。
-func PanelProfileDir(rootDir string) string {
-	return filepath.Join(rootDir, "tray-profile")
+// MainCommand 构造「起一个主界面 app 模式窗」的命令行（形状见 AppWindowCommand）。
+//
+// 这一张窗就是「打开主界面」那一行的新形状：没有标签页、没有地址栏、没有扩展，
+// 屏幕上是一张只装着本应用的浏览器窗 —— 与「在浏览器中打开」那一行给的**一个普通标签页**
+// 是两件事，而这两行此前给的是同一个东西（这正是用户报的缺陷）。
+func MainCommand(exe, url, profileDir string) ([]string, error) {
+	return AppWindowCommand(exe, url, profileDir, MainFlags)
+}
+
+// MainProfileDir 主界面窗的配置目录落在数据根内 —— 与库、日志同生命周期，卸载/搬走时一起走。
+func MainProfileDir(rootDir string) string {
+	return filepath.Join(rootDir, "tray-profile-main")
+}
+
+// MainWindowURL 拼出主界面那一张窗要加载的地址：校验 http(s)，并**保证一个尾斜杠**。
+//
+// 补斜杠不是格式洁癖：`--app=http://127.0.0.1:8446`（只有源、没有路径）在 Chrome/Edge 里
+// 会走搜索词那条分类，用户得到的是一扇搜索引擎结果的 app 窗。而 app 模式没有地址栏，
+// 他看不出自己已经被带去别处 —— 这一格错了，症状是「点了主界面，出来一个陌生页面」。
+//
+// 校验与起窗那条同一条：拿不到 http(s) 就别起窗。
+func MainWindowURL(baseURL string) (string, error) {
+	base := strings.TrimSpace(baseURL)
+	if base == "" {
+		return "", errors.New("还没有服务地址，主界面没有可加载的页面")
+	}
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		return "", errors.New("服务地址不是一个 http(s) 地址：" + base)
+	}
+	return strings.TrimRight(base, "/") + "/", nil
 }
 
 // BrowserFinder 是「本机到底有没有一个能用的浏览器」这件事的全部外部依赖。
@@ -114,7 +146,7 @@ func (f BrowserFinder) Find() (string, error) {
 			}
 		}
 	}
-	return "", fmt.Errorf("本机找不到 Edge 或 Chrome，托盘的状态面板起不来（主界面仍可用默认浏览器打开）")
+	return "", fmt.Errorf("本机找不到 Edge 或 Chrome，托盘「打开主界面」窗起不来（仍可用系统默认浏览器打开）")
 }
 
 func (f BrowserFinder) resolveAppPath(name string) (string, error) {

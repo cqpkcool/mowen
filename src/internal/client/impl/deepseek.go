@@ -23,14 +23,6 @@ func NewDeepSeekClient(cfg config.ModelConfig) *OpenAiCompatClient {
 	return c
 }
 
-// DeepSeek 官方默认端点（仅作兜底展示，真实调用始终以配置 baseUrl 为准）。
-const DeepSeekDefaultBaseURL = "https://api.deepseek.com"
-
-// validEffort DeepSeek 的 reasoning_effort 合法取值集合。
-var validEffort = map[string]bool{
-	"none": true, "minimal": true, "low": true, "medium": true,
-	"high": true, "xhigh": true, "max": true,
-}
 
 // normalizeReasoningEffort DeepSeek 对 reasoning_effort 取值校验比 OpenAI 严格：
 // 它不接受 maximum（OpenAI o-series 的命名），只接受 max。

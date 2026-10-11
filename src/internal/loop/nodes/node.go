@@ -31,9 +31,10 @@ func NewFactory() *Factory {
 	f.register(&IntentExecutor{})
 	f.register(&PlanExecutor{})
 	f.register(&SummarizeExecutor{})
-	f.register(&CompactExecutor{})
+	f.register(&CompressExecutor{})
 	f.register(&ReplExecutor{})
 	f.register(&E2EExecutor{})
+	f.register(&KnowledgeExecutor{})
 	f.register(&EndExecutor{})
 	return f
 }
@@ -57,10 +58,4 @@ func (f *Factory) Types() []string {
 		out = append(out, k)
 	}
 	return out
-}
-
-// IsValidType 判断 type 是否合法。
-func (f *Factory) IsValidType(nodeType string) bool {
-	_, ok := f.registry[nodeType]
-	return ok
 }

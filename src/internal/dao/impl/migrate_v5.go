@@ -52,14 +52,14 @@ func (ds *DataStore) migrateV5() {
 
 	// ---- 2. 表改名（先父后子；SQLite 会自动改写子表 REFERENCES 里的表名）----
 	renames := []struct{ old, new string }{
-		{"chat_log", "chat_events"},                       // 既装聊天行也装轨迹行：log 名不副实
-		{"round_trace", "round_traces"},                   // 复数
-		{"context_archive", "context_archives"},           // 复数
-		{"context_compression", "compression_snapshots"},  // 它存的是快照，不是压缩流
-		{"global_default_model", "model_defaults"},        // 去 global_ 前缀，与 model_configs 成对
-		{"studio_review_cycles", "task_review_cycles"},    // 去 studio 品牌：v21 起评审按 task/worker 归属
+		{"chat_log", "chat_events"},                        // 既装聊天行也装轨迹行：log 名不副实
+		{"round_trace", "round_traces"},                    // 复数
+		{"context_archive", "context_archives"},            // 复数
+		{"context_compression", "compression_snapshots"},   // 它存的是快照，不是压缩流
+		{"global_default_model", "model_defaults"},         // 去 global_ 前缀，与 model_configs 成对
+		{"studio_review_cycles", "task_review_cycles"},     // 去 studio 品牌：v21 起评审按 task/worker 归属
 		{"studio_review_verdicts", "task_review_verdicts"}, // 同上
-		{"worker_agentloop", "agentloop_graphs"},          // 它是「一张图」实体，不是 workers 的属性附表
+		{"worker_agentloop", "agentloop_graphs"},           // 它是「一张图」实体，不是 workers 的属性附表
 	}
 	for _, r := range renames {
 		if !ds.hasTable(r.old) || ds.hasTable(r.new) {
@@ -154,7 +154,6 @@ var v5IndexSet = func() map[string]struct{} {
 		"idx_chat_events_session_id_seq",
 		"idx_chat_events_session_id_guid",
 		"idx_chat_events_task_id",
-		"idx_todos_session_id_status",
 		"idx_round_traces_session_id",
 		"idx_round_traces_trace_id",
 		"idx_round_traces_task_id",
@@ -177,7 +176,10 @@ var v5IndexSet = func() map[string]struct{} {
 		"idx_agentloop_edges_from_node",
 		"idx_agentloop_runs_worker_id",
 		"idx_agentloop_node_runs_run_id",
-		"idx_context_archives_session_id_seq",
+		"uq_context_archives_session_id_seq",
+		"idx_context_compactions_session_id",
+		"idx_knowledge_bases_worker_id_name",
+		"idx_knowledge_docs_kb_id_source_path",
 	}
 	m := make(map[string]struct{}, len(names))
 	for _, n := range names {

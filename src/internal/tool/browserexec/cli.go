@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mowen/mowen-go/src/internal/common"
+	"github.com/mowen/mowen-go/src/internal/subproc"
 )
 
 // Find 定位可执行的 browser_exec 运行时。
@@ -76,6 +77,7 @@ func Exec(cmd []string, code string, timeoutS int, cfg *BrowserExecConfig, env m
 
 	full := append([]string{}, cmd...)
 	ecmd := exec.CommandContext(ctx, full[0], full[1:]...)
+	subproc.NoConsole(ecmd)
 	ecmd.WaitDelay = procDrainWait
 
 	// 合并环境（继承系统 + 自定义）。
@@ -169,6 +171,7 @@ func ProvisionChromium(cfg *BrowserExecConfig) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
 	defer cancel()
 	ecmd := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
+	subproc.NoConsole(ecmd)
 	ecmd.WaitDelay = procDrainWait
 	merged := environMap()
 	merged["PLAYWRIGHT_BROWSERS_PATH"] = pw
@@ -176,11 +179,16 @@ func ProvisionChromium(cfg *BrowserExecConfig) bool {
 		merged["ANONYMIZED_TELEMETRY"] = "false"
 	}
 	ecmd.Env = osEnviron(merged)
-	ecmd.Stdout = os.Stdout
-	ecmd.Stderr = os.Stderr
+	// 下载进度**不许**接到本进程的 stdout/stderr 上：交付的 exe 是 GUI 子系统，双击起来时
+	// 那两个句柄压根无效，把它们塞进 STARTUPINFO 会让 CreateProcess 直接失败
+	// （"The handle is invalid."）—— 现场是「本地 Chromium 缺失」永远补不上，而日志里只剩
+	// 一句「自动下载异常」。收进缓冲、失败时把尾巴记进日志：那里是这一族唯一的交代。
+	var out strings.Builder
+	ecmd.Stdout = &out
+	ecmd.Stderr = &out
 	common.LogOf("BrowserExec").Infof("[browser_exec] 本地 Chromium 缺失，开始自动下载到 %s ...", pw)
 	if err := ecmd.Run(); err != nil {
-		common.LogOf("BrowserExec").Errorf("[browser_exec] 自动下载异常: %v", err)
+		common.LogOf("BrowserExec").Errorf("[browser_exec] 自动下载异常: %v（下载器最后几行：%s）", err, tailLines(out.String(), 8))
 		return false
 	}
 	return cfg.HasLocalChromium()
@@ -238,4 +246,14 @@ func osEnviron(m map[string]string) []string {
 		out = append(out, k+"="+v)
 	}
 	return out
+}
+
+// tailLines 取 s 的最后 n 行（首尾空白先抹掉），供「子进程失败时把它自己说的话带进日志」用：
+// 下载器那种输出前面几十行全是进度条，有用的只有末尾那一句。
+func tailLines(s string, n int) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, " | ")
 }

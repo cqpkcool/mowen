@@ -9,8 +9,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// 这一层是本包唯一直接碰 Win32 的地方。绑定方式沿用仓库既有惯例
-// （见 tool/nuphus/winapi_windows.go）：x/sys/windows 的 LazySystemDLL + NewProc 自己点名要哪些函数。
+// 这一层是本包**声明** Win32 入口点的地方（唯一的一处，判据见下面那段）。
+// 绑定方式沿用仓库既有惯例（见 tool/nuphus/winapi_windows.go）：
+// x/sys/windows 的 LazySystemDLL + NewProc 自己点名要哪些函数。
 //
 // 【这一层曾经有什么，以及为什么现在没有】
 // 曾经这里是托盘本身：RegisterClassEx + CreateWindowEx 造一张隐藏消息窗口、
@@ -25,13 +26,29 @@ import (
 //     旧实现缺这一条的现场是「任务栏进程重启一次，图标就地消失」——服务还在跑，
 //     用户手里那个唯一的常驻把手没了，而他什么也看不见。
 //
-// 留下来的这些函数与托盘无关，服务的是另外三件事：控制台那张黑窗归谁、
-// 把已有窗口带回前台（面板与第二个实例的唤醒）、剪贴板（菜单里「点击复制」那行）。
+// 留下来的这些函数服务两件事：一是与窗口/剪贴板有关的两处接线（把已有窗口带回前台、
+// 菜单里「点击复制」那一项），二是 #99 的自绘弹层 —— 后者重新要了一整套
+// 窗口与 GDI 入口点（造窗、消息循环、字体、量字、圆角矩形），因为右键那张菜单现在由我们自己画。
+//
+// 【控制台那一族也已经退场】GetConsoleWindow 与 GetConsoleProcessList 曾在这里，用来判
+// 「双击起来的那张黑窗归谁」，再 ShowWindow(SW_HIDE) 把它收掉。2026-10-07 之后交付的 exe
+// 是 GUI 子系统（两份构建都带 -ldflags "-H=windowsgui"）、且每一处子进程都挂了
+// CREATE_NO_WINDOW（internal/subproc），名下压根不会有控制台 —— 那套判据与动作一次都走不到，
+// 留着它只会让「还有黑窗要藏」这个前提继续在代码里活着。
+//
+// 【为什么 proc 全数声明在这一份、逻辑却长在 popup_windows.go】本包那道 DLL 归属围栏
+// （procs_windows_test.go 的 TestAllWin32ProcsAreListed）按**文件名**扫声明：它只读 winapi_windows.go。
+// 把弹层的 proc 声明挪去 popup_windows.go，那一格不会报错，只会**少扫一半** ——
+// 正好是这道围栏唯一真正的失效方式。所以这里守的是形状，那段逻辑守的是行为，两边都有用例。
+//
 // 把它们一起留着是因为它们本来就是同一个包里的桌面接线，而不是因为它们连着托盘。
 
 var (
 	user32   = windows.NewLazySystemDLL("user32.dll")
 	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
+	// gdi32 只服务自绘弹层那一条路（画刷、画笔、字体、量字、圆角矩形）。
+	// 它是本包**第二次**要 GDI：上一次要它是为了现画 HICON，那一批随 2026-09-28 换层退场了。
+	gdi32 = windows.NewLazySystemDLL("gdi32.dll")
 
 	procShowWindow               = user32.NewProc("ShowWindow")
 	procSetForegroundWindow      = user32.NewProc("SetForegroundWindow")
@@ -45,20 +62,65 @@ var (
 	procSetClipboardData         = user32.NewProc("SetClipboardData")
 	procCloseClipboard           = user32.NewProc("CloseClipboard")
 
-	procGetConsoleWindow = kernel32.NewProc("GetConsoleWindow")
-	// GetConsoleProcessList 交出挂在这个控制台上的进程 PID 名单 —— 「那张黑窗是不是我们自己的」
-	// 只有这一句答得了，而它答错的代价是把开发者的终端藏掉。
-	procGetConsolePIDList = kernel32.NewProc("GetConsoleProcessList")
-	procGlobalAlloc       = kernel32.NewProc("GlobalAlloc")
-	procMoveMemory        = kernel32.NewProc("RtlMoveMemory")
-	procGlobalLock        = kernel32.NewProc("GlobalLock")
-	procGlobalFree        = kernel32.NewProc("GlobalFree")
+	// ── 自绘弹层（popup_windows.go）用到的那一截 ──
+	// GetDC / ReleaseDC 在 **user32**，虽然它们声明在 wingdi.h —— 本包台账里记着的那条老坑，
+	// 这一族又把它捡回来了（挂错 DLL 的表现不是编译错，是第一次 Call 时 panic）。
+	procGetDC        = user32.NewProc("GetDC")
+	procReleaseDC    = user32.NewProc("ReleaseDC")
+	procGetCursorPos = user32.NewProc("GetCursorPos")
+	// GetDeviceCaps 在 gdi32：弹层要用它读**本进程实际生效**的 DPI（不是那块屏的物理 DPI，
+	// 差别与为什么用它，写在 popup_windows.go 的 popupDPI 那一段）。
+	procGetDeviceCaps    = gdi32.NewProc("GetDeviceCaps")
+	procMonitorFromPoint = user32.NewProc("MonitorFromPoint")
+	procGetMonitorInfo   = user32.NewProc("GetMonitorInfoW")
+	procRegisterClassEx  = user32.NewProc("RegisterClassExW")
+	procCreateWindowEx   = user32.NewProc("CreateWindowExW")
+	procDefWindowProc    = user32.NewProc("DefWindowProcW")
+	procDestroyWindow    = user32.NewProc("DestroyWindow")
+	procSetWindowPos     = user32.NewProc("SetWindowPos")
+	procSetWindowRgn     = user32.NewProc("SetWindowRgn")
+	procInvalidateRect   = user32.NewProc("InvalidateRect")
+	procGetMessage       = user32.NewProc("GetMessageW")
+	procTranslateMessage = user32.NewProc("TranslateMessage")
+	procDispatchMessage  = user32.NewProc("DispatchMessageW")
+	procPostQuitMessage  = user32.NewProc("PostQuitMessage")
+	// PostMessageW：「菜单已经开着时又点了一次右键」那一句要跨线程递给弹层自己的消息循环，
+	// 这是唯一合法的递法（直接读弹层的结构体就是两条线程抢同一份状态）。
+	procPostMessage    = user32.NewProc("PostMessageW")
+	procSetCapture     = user32.NewProc("SetCapture")
+	procReleaseCapture = user32.NewProc("ReleaseCapture")
+	// 光标那两条只服务 WM_SETCURSOR 那一格：递出「箭头」与「手型」两枚句柄。
+	procLoadCursor         = user32.NewProc("LoadCursorW")
+	procSetCursor          = user32.NewProc("SetCursor")
+	procBeginPaint         = user32.NewProc("BeginPaint")
+	procEndPaint           = user32.NewProc("EndPaint")
+	procDrawText           = user32.NewProc("DrawTextW")
+	procGetModuleHandle    = kernel32.NewProc("GetModuleHandleW")
+	procCreateSolidBrush   = gdi32.NewProc("CreateSolidBrush")
+	procCreatePen          = gdi32.NewProc("CreatePen")
+	procSelectObject       = gdi32.NewProc("SelectObject")
+	procDeleteObject       = gdi32.NewProc("DeleteObject")
+	procGetStockObject     = gdi32.NewProc("GetStockObject")
+	procRoundRect          = gdi32.NewProc("RoundRect")
+	procCreateRoundRectRgn = gdi32.NewProc("CreateRoundRectRgn")
+	procRectangle          = gdi32.NewProc("Rectangle")
+	procMoveToEx           = gdi32.NewProc("MoveToEx")
+	procLineTo             = gdi32.NewProc("LineTo")
+	procSetTextColor       = gdi32.NewProc("SetTextColor")
+	procSetBkMode          = gdi32.NewProc("SetBkMode")
+	procCreateFont         = gdi32.NewProc("CreateFontW")
+	procGetTextExtentPoint = gdi32.NewProc("GetTextExtentPoint32W")
+	procGetSystemMetrics   = user32.NewProc("GetSystemMetrics")
+
+	procGlobalAlloc = kernel32.NewProc("GlobalAlloc")
+	procMoveMemory  = kernel32.NewProc("RtlMoveMemory")
+	procGlobalLock  = kernel32.NewProc("GlobalLock")
+	procGlobalFree  = kernel32.NewProc("GlobalFree")
 )
 
 // ───────────────────────── Win32 常量 ─────────────────────────
 
 const (
-	swHide    int32 = 0
 	swRestore int32 = 9
 
 	cfUnicodeText uint32 = 13
@@ -81,31 +143,6 @@ func getWindowThreadProcessID(h windows.Handle) (uint32, uint32) {
 	var pid uint32
 	r1, _, _ := procGetWindowThreadProcID.Call(uintptr(h), uintptr(unsafe.Pointer(&pid)))
 	return uint32(r1), pid
-}
-
-func getConsoleWindow() windows.Handle {
-	r1, _, _ := procGetConsoleWindow.Call()
-	return windows.Handle(r1)
-}
-
-// consoleProcessIDs 交出挂在前台控制台上的进程 PID。回假 = 一次都没读到。
-//
-// 不能用「先传 (nil, 0) 探长度、再传数组」那条惯例：这个 API 对空数组直接失败并返回 0，
-// 于是判据永远读到「一个人也没有」，把「这是用户的终端」精确地读成「这是我们的黑窗」。
-// 所以一次给足一个固定缓冲（一个控制台挂几十个子进程的系统不在本产品的交付面上），
-// 且读回 0 个时按**失败**算 —— 失败时不藏。
-func consoleProcessIDs() ([]uint32, bool) {
-	const room = 64
-	var buf [room]uint32
-	r, _, _ := procGetConsolePIDList.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(room))
-	n := int(r)
-	if n <= 0 {
-		return nil, false
-	}
-	if n > room {
-		n = room
-	}
-	return append([]uint32(nil), buf[:n]...), true
 }
 
 // ───────────────────────── 前台窗口 / 剪贴板 / 枚举 ─────────────────────────

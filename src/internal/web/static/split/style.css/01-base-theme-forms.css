@@ -5,7 +5,6 @@
   --titlebar: #3C3F41;
   --titlebar-text: #BBBBBB;
   --bg: #2B2B2B;
-  --bg-elevated: #3C3F41;
   --panel: #2B2B2B;
   --panel-1: #2B2B2B;          /* Agent Loop 画布/工具条用（曾未定义导致 background 整条失效） */
   --panel-2: #323232;          /* 略亮面板（surface-2 等价物） */
@@ -28,7 +27,6 @@
   --stroke: #313335;
 
   /* 侧边栏 / 工具条专用（对齐 webapp 设计系统） */
-  --tool-strip-bg: #313335;
   --contrast-border: #313335;
   --elevated: #3C3F41;
   --tab-active: #3A3D40;
@@ -37,10 +35,19 @@
   --input-bg: #3C3F41;
   --hover-bg: #323232;
 
-  /* 消息气泡 */
-  --message-user: #2D4F6E;
-  --message-user-text: #D6E4F0;
-  --message-assistant: #252525;
+  /* 托盘 / 页面弹出菜单的独立色板（深色弹层，2026-10-10 用户裁定）：
+     页面「更多」菜单与托盘自绘弹层同源改成 #ctxGaugePop（.chip-pop/.ctx-gauge-pop）
+     那一套深色卡片形状。八枚值逐一对到 tray 包 popup_style.go 的 rgb 常量，
+     等值由 popup_palette_fence_test.go 钉着，改一侧必须同批改另一侧。
+     半透明的对应值按压在 #2B2B2B 上取实心：border/text-dim/hover 三枚是压平值，不是原 rgba。 */
+  --popup-panel: #2B2B2B;      /* = --panel-1，.chip-pop 的底色 */
+  --popup-border: #5A5A5A;     /* ≈ .chip-pop 的 rgba(140,140,140,.35) 压在 #2B2B2B 上 */
+  --popup-text: #CCCCCC;       /* ≈ .pop-row 继承的 --text */
+  --popup-text-strong: #FFFFFF; /* 悬停行的字色（对齐 --text-strong 口径） */
+  --popup-text-dim: #9AA0A6;   /* ≈ .ctx-gauge-none 的 --text-dim */
+  --popup-hover-bg: #354050;   /* = .pop-row.clickable:hover 的 rgba(74,134,232,.14) 压在 #2B2B2B 上 */
+  --popup-accent: #4A86E8;     /* = --accent，.ctx-gauge:hover 那圈描边用的同一枚 */
+  --popup-stroke: #3D3D3D;     /* 托盘分隔线：深底上比 panel 亮一档的描线 */
 
   /* 代码块 */
   --code-bg: #1B1B1B;
@@ -54,11 +61,16 @@
   /* 布局尺寸 */
   --left-w: 240px;
   --right-w: 280px;
+  /* 顶部那条栏的高度。**整屏层从它下面起算**（见 04 的 .modal / 05 的 .fullscreen-modal），
+     所以这一格是两件事共用的一个数：栏自己多高、以及「不属于弹窗的那一块」多大。
+     只留一份：写第二份的地方（各层的 calc）与栏本身会从中间分叉 —— 分叉的表现是
+     弹窗压住半条栏，而两边各自看着都对。 */
+  --topbar-h: 40px;
 
   /* 背景层级 */
   --bg-2: rgba(255,255,255,.08);
   --bg-3: rgba(255,255,255,.14);
-  --panel-bg: #252526;
+  --panel-bg: #2a2b30;
 
   /* 文字层级扩展 */
   --text-faint: #666666;
@@ -100,8 +112,8 @@ body {
 
 /* ------------------------------------------------------------ 标题栏（对齐 webapp） */
 .topbar {
-  height: 40px;
-  flex: 0 0 40px;
+  height: var(--topbar-h);
+  flex: 0 0 var(--topbar-h);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -335,22 +347,25 @@ body {
 .tool-strip .ts-menu-btn { margin-top: auto; margin-bottom: 4px; }
 
 /* Tool Strip 底部弹出菜单（对齐 webapp） */
+/* 容器本体声明 cursor: pointer：整张菜单一律手型（用户裁定 2026-10-08），留白与分隔线那一圈
+   在页面侧没有行的概念，不声明这里托盘整层手型就没有对应 —— 等值由 popup_palette_fence 钉着。 */
 .tool-menu-popup {
   position: fixed; z-index: 10001;
   min-width: 150px;
-  background: var(--panel);
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  background: var(--popup-panel);
+  border: 1px solid var(--popup-border);
+  border-radius: 8px; /* .chip-pop 的圆角（2026-10-10 裁定换形）；tray 侧 radius 同源 */
   box-shadow: var(--shadow);
   padding: 4px;
+  cursor: pointer;
 }
 .tool-menu-popup .ctx-item {
   display: flex; align-items: center; gap: 8px;
-  padding: 7px 10px; border-radius: 4px; cursor: pointer;
-  color: var(--text); font-size: 12px;
+  padding: 7px 10px; border-radius: 0px; cursor: pointer;
+  color: var(--popup-text); font-size: 12px;
 }
-.tool-menu-popup .ctx-item:hover { background: var(--hover-bg); color: var(--text-strong); }
-.tool-menu-popup .ctx-item .i-svg { width: 14px; height: 14px; color: var(--text-dim); }
+.tool-menu-popup .ctx-item:hover { background: var(--popup-hover-bg); color: var(--popup-text-strong); }
+.tool-menu-popup .ctx-item .i-svg { width: 14px; height: 14px; color: var(--popup-text-dim); }
 
 /* ------------------------------------------------------------ 分组侧边栏（对齐 webapp .tool-window / .session-header / .tw-content） */
 .tool-window { display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
@@ -534,14 +549,18 @@ body {
   width: min(920px, 94vw);
   height: min(82vh, 800px);
   max-width: 96vw;
-  max-height: 90vh;
+  /* 上限是「那条栏以下那一块」而不是整屏：inset 已经让开顶部，只把 max-height 留在 90vh 的话，
+     窗口一矮这张窗体就会从区域上沿溢出去压住栏（82vh 定高再居中时也是同一回事）。 */
+  max-height: calc(100vh - var(--topbar-h));
   background: var(--panel, #262626);
   border: 1px solid var(--contrast-border, rgba(255,255,255,.1));
   border-radius: 8px;
   box-shadow: 0 16px 48px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.04) inset;
   display: flex; flex-direction: column;
   overflow: hidden;
-  position: fixed; inset: 0; margin: auto;
+  /* margin:auto + 三条 inset 是「在这块区域里居中」的写法；inset 的第一位让开那条栏，
+     居中区就跟其余各层是同一块（不然这张窗体与它左边那枚 ✕ 会各按一套算法摆）。 */
+  position: fixed; inset: var(--topbar-h) 0 0; margin: auto;
   z-index: 50;
 }
 .worker-config-modal[hidden] { display: none !important; }
@@ -640,6 +659,15 @@ body {
 
 /* 表单 — n8n 风格：紧凑间距 + 统一控件尺寸 */
 .worker-form { display: flex; flex-direction: column; gap: 12px; padding: 2px 0; }
+/* 表单容器（主风格）：一栏网格统一行距 + 760px 限读宽度。
+   2026-10-10 末轮起知识库管理面板那几格表单也改用这一枚（原先是面板私有的 .kbmp-form，
+   且被 .kbmp-pane 覆成 520px）—— 同一个「表单该多宽」写两处，迟早出现「这里 520、
+   那里 760」那种谁也说不清理由的宽度。gap 与 max-width 只住在这里一处。 */
+.form {
+  display: grid;
+  gap: 14px;
+  max-width: 760px;
+}
 .form-group { position: relative; }
 .form-group label,
 .form-group .form-group-label {
@@ -787,7 +815,10 @@ body {
 .cap-tools-expand-all:hover { color: var(--text, #d7d9db); border-color: var(--text-dim, #777); }
 
 /* ── 按组折叠 ── */
-.cap-group { border: 1px solid var(--input-border, #3a3c3f); border-radius: 8px; margin-bottom: 6px; background: var(--input-bg, #1d1f21); overflow: hidden; min-height: 0; width: 100%; box-sizing: border-box; }
+/* flex-shrink:0 是必需的：.cap-list 是 max-height 的纵向 flex 容器，而下面这条 min-height:0
+   取消了 flex 子项「不得缩到内容以下」的自动下限 —— 于是分组被按比例压扁（实测 1644px 的内容
+   压成 63px 的盒子），再被 overflow:hidden 裁掉，且容器 scrollHeight==clientHeight 连滚动条都不出。 */
+.cap-group { flex-shrink: 0; border: 1px solid var(--input-border, #3a3c3f); border-radius: 8px; margin-bottom: 6px; background: var(--input-bg, #1d1f21); overflow: hidden; min-height: 0; width: 100%; box-sizing: border-box; }
 .cap-group-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; cursor: pointer; user-select: none; }
 .cap-group-head:hover { background: var(--hover-bg, #2a2c2f); }
 .cap-group-arrow { display: inline-flex; align-items: center; width: 12px; color: var(--text-dim, #9aa0a6); transition: transform .15s ease, color .12s; }
@@ -897,7 +928,18 @@ body {
   overflow-wrap: anywhere;      /* 兜底：无空格长串也能断行 */
   line-height: 1.4;
 }
-.cfg-key::before { content: '🔑 '; opacity: 0.7; font-family: inherit; }
+/* 存储键前缀的「钥匙」：彩色 emoji 退役后换成线性图标，用 mask 让它跟随文字颜色。
+   形状与 app.js 里 ICO_*_SVG 同族（24 网格、描边 2、圆头）；-webkit- 前缀给老 Chromium 内核。 */
+.cfg-key::before {
+  content: '';
+  display: inline-block;
+  width: 10px; height: 10px;
+  margin-right: 4px;
+  opacity: 0.7;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.778-7.778zm0 0L15.5 7.5m0 0l3 3L22 4l-3-3l-3.5 3.5'/%3E%3C/svg%3E") no-repeat center / contain;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.778-7.778zm0 0L15.5 7.5m0 0l3 3L22 4l-3-3l-3.5 3.5'/%3E%3C/svg%3E") no-repeat center / contain;
+}
 .mf-row { display: flex; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; align-items: center; }
 .mf-cell { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .mf-cell-sm { flex: 0 0 38%; }

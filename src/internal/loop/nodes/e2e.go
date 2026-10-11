@@ -31,9 +31,7 @@ import (
 // 什么都没干」就是这么来的。摊成画布上的 [执行工具] 节点后，每一步都有 node_run、耗时与逐条结果。
 //
 // 三层护栏（防空转 / 防假通过）：
-//  1. 零成本闸门（A 闸门）：本轮未产出任何可测产物 → 第一次置 **fail** 回炉（把「先去实现、
-//     把文件写下来」喂回 model），第二次起才零成本 skipped——既不放过「什么都没实现却报完成」，
-//     也不把 hello 这类纯问答任务拖进实现回环；
+//  1. 零成本闸门（A 闸门）：本轮未产出任何可测产物 → 零成本置 **skipped（不适用）**，直接结束；
 //  2. 环境闸门（P0）：本机无浏览器运行时（node/Chrome/playwright-core）→ 显式 skipped，
 //     不伪装通过、不发起 LLM；
 //  3. 迭代上限：按节点累计「进入本节点的次数」，达限强制收敛（skipped + 清空工具调用信号）；
@@ -52,13 +50,8 @@ type E2EExecutor struct {
 // 默认 12，见 config/resources/ai-default-specs.properties）。
 const defaultMaxE2EIterations = 12
 
-// noArtifactReason A 闸门的根因原文：首轮 fail 与二轮 skip 共用同一句，避免两处文案漂移。
+// noArtifactReason A 闸门的根因原文（不适用跳过的说明）。
 const noArtifactReason = "本轮未产出任何可测产物（无 write_file/create_files/search_replace/browser_* 调用），浏览器 E2E 无对象"
-
-// noArtifactRetryAllowance A 闸门允许「回炉补实现」的次数：第 1 次置 fail、把「先去写文件」喂回
-// model，超过后放行 skip。上限=1 的含义是「最多为『什么都没实现』买单一轮」——纯问答任务
-// （hello）最多多走一次模型生成就结束，不会滚进实现回环；这正是当初加 A 闸门（R-18）要防的情形。
-const noArtifactRetryAllowance = 1
 
 // specAskAllowance 允许「向模型要一份 spec」的次数。要过一次仍没有 spec（工具被裁掉 / 模型不写文件）
 // 就不再催第二遍，直接按未覆盖 skipped 收尾：内循环拆掉后，催 spec 是要花真金白银的模型调用的，
@@ -85,28 +78,30 @@ func (e *E2EExecutor) Execute(ctx *NodeContext) (string, string, error) {
 	last := ctx.LastOutputVal()
 
 	// R-18·A 闸门（零成本）：本轮从未产出任何可测产物（无 write_file/create_files/
-	// search_replace/browser_* 调用），浏览器 E2E 无对象可测——两条路径都不建 eval 会话、不发 LLM：
-	//   第 1 次命中 → 置 **fail** 并把「先去实现、把文件写下来」喂回 model（fail 边驱动重测）。
-	//     旧行为是直接 skip，于是「model 一次没写文件 → 测试被零成本跳过 → 画布报完成」，
-	//     用户看到的正是「没有工具执行、也没写 e2e 代码」的空画布。
-	//   第 2 次起 → 保留 skip：这就是纯问答 / 纯分析任务的白名单，hello 不会被拖进实现回环。
+	// search_replace/browser_* 调用），浏览器 E2E 无对象可测 → 直接按「不适用」skipped 结束：
+	// 不建 eval 会话、不发 LLM、不计入测试迭代上限（什么都没测，不该占额度）。
+	//
+	// 这里一度是「首次命中置 fail 回炉 model、第二次起才 skip」（2026-09-22），被真实运行证伪：
+	// 用户只发了一句 hello，回炉文案「请先用工具把要交付的文件真实写入工作区」被模型当成任务
+	// 指令，它凭空造出一整套数据分析项目并反复起 HTTP 服务，一次 chat 烧掉 14 次模型调用 / 175 秒
+	// （run lr-mucu0cfendaf7ec）。而且产物一旦出现，本闸门就永久不再命中，「第二次放行 skip」
+	// 的白名单根本轮不到生效——护栏自己成了点火器。
+	//
+	// 「该交付却零交付」是**报告**问题，不是**路由**问题：它由下面这行如实写进本节点产出、
+	// 并在节点执行明细以「⚠ 不适用」三态呈现，不再靠逼模型补造交付物来表达。
 	if ctx.ArtifactsProduced != nil && !*ctx.ArtifactsProduced {
-		if strike := ctx.E2EState.BumpNoArtifact(ctx.Node.ID); strike <= noArtifactRetryAllowance {
-			return e.gateNoArtifactBackToModel(ctx, last, strike)
-		}
-		j := &Judgment{
-			Skipped:    true,
-			SkipReason: noArtifactReason + "，已回炉要求实现过一次仍未产出，按纯问答/纯分析任务零成本跳过",
-		}
+		j := &Judgment{Skipped: true, SkipReason: noArtifactReason + "，按纯问答 / 纯分析任务处理"}
 		normalizeJudgment(j)
 		ctx.SetLastJudge(j)
 		ctx.SetLastToolCalls(nil)
 		b, _ := json.Marshal(j)
 		ctx.NodeRun.JudgeJSON = string(b)
 		recordE2EGate(ctx, j.SkipReason)
-		ctx.NodeRun.Output = last
-		ctx.MarkDone(last)
-		return last, "passed", nil
+		out := last + "\n\n[E2E] 不适用：" + j.SkipReason
+		ctx.NodeRun.Output = out
+		ctx.MarkDone(out)
+		common.LogOf("E2E").Infof("[e2e:noartifact] run=%s node=%s 零产物，按不适用跳过", ctx.Run.ID, ctx.Node.ID)
+		return out, "passed", nil
 	}
 
 	// 环境闸门（P0）：浏览器运行时不可用 → 显式 skipped，不伪装通过、不发起 LLM（属永久条件，不消耗迭代）。
@@ -229,8 +224,17 @@ func (e *E2EExecutor) phaseAskSpec(ctx *NodeContext, last, specPath, manifest, b
 	if ctx.E2EState != nil {
 		prevSummary = ctx.E2EState.LastSummary[ctx.Node.ID]
 	}
+	// 压缩入口（画布上点本节点图标开的那一格）：口径交给真正跑这一次调用的主会话，
+	// 再把「即将拼进 ask 提示词的那份上游产出」按同一阈值压一遍。
+	//
+	// 只换送进 prompt 的那一份：本节点全程不回写 LastOutput（测试对象必须恒指上游原文），
+	// 所以下面 out 用的仍是 last 原文，不是压完的那份。
+	tr := newNodeCompactionTrace(ctx)
+	defer tr.record(ctx)
+	tr.attach(ctx.LS)
+	defer tr.takeHistory(ctx, ctx.LS)
 	prompt := e2ePrompt(e2ePromptArgs{
-		LastOutput: last, Task: ctx.Task, Iter: iter, MaxIter: maxIter,
+		LastOutput: tr.flow(ctx, "e2e-compact", last), Task: ctx.Task, Iter: iter, MaxIter: maxIter,
 		Manifest: manifest, SpecPath: specPath, BaseURL: baseURL, PrevSummary: prevSummary,
 	})
 	resp, err := ctx.LS.ModelStep(prompt)
@@ -325,40 +329,6 @@ func (e *E2EExecutor) phaseRunSpec(ctx *NodeContext, last, specPath, manifest, b
 	return out, "passed", nil
 }
 
-// gateNoArtifactBackToModel A 闸门首次命中：置 fail（不是 skip），并把「先去实现、用工具把文件写下来」
-// 走已有的 Reflexion 通道喂回 model 节点，由「测试收敛」branch 的 fail 边驱动重测。
-//
-// 三条约束：
-//   - 零成本照旧：不建 eval 会话、不发 LLM、不计入测试迭代上限（这次什么都没测，不该占测试额度）；
-//   - 不污染 LastOutput：与其余路径同范式，自身结论只写 NodeRun.Output 供详情面板展示；
-//   - 节点状态仍是 passed：判定结果走 judgeJson/verdict，节点本身执行成功，失败由 branch 表达。
-func (e *E2EExecutor) gateNoArtifactBackToModel(ctx *NodeContext, last string, strike int) (string, string, error) {
-	ask := noArtifactReason + "。请先用工具（write_file / create_files / search_replace）把要交付的文件真实写入工作区，再回来跑 E2E 测试。"
-	j := &Judgment{Pass: false, Issues: []string{ask}}
-	ctx.SetLastJudge(j)
-	ctx.SetLastToolCalls(nil)
-	b, _ := json.Marshal(j)
-	ctx.NodeRun.JudgeJSON = string(b)
-	recordE2EGate(ctx, ask)
-
-	inject := ""
-	if ctx.Reflect != nil {
-		ctx.Reflect.Record(ctx.Node.ID, judgeSource(ctx.Node, "e2e"), j, ctx.Step)
-		inject = ctx.Reflect.Render()
-	}
-	if inject == "" {
-		inject = ask
-	}
-	ctx.Inject(inject)
-
-	out := last + "\n\n[E2E] 不通过：本轮无任何可测产物，已把「先实现并写出文件」回喂上游模型（再空转一次将按纯问答任务跳过）。"
-	ctx.NodeRun.Output = out
-	ctx.MarkDone(out)
-	common.LogOf("E2E").Warnf("[e2e:noartifact] run=%s node=%s strike=%d 无产物，置 fail 回炉 model",
-		ctx.Run.ID, ctx.Node.ID, strike)
-	return out, "passed", nil
-}
-
 // recordE2ERequest 把 eval 会话最近一次组装出的请求落到 NodeRun.RequestJSON。
 // 会话不支持探测（测试桩）时静默跳过——落库纯属可观测性，不得影响执行。
 func recordE2ERequest(ctx *NodeContext, ls agentsvc.LoopSession) {
@@ -423,7 +393,7 @@ func recordE2EResponse(ctx *NodeContext, resp *model.ChatResponse, specPath stri
 	ctx.NodeRun.ResponseJSON = o.JSON()
 }
 
-// recordE2EGate 早退闸门（零产物回炉 fail / 零产物 skip / 浏览器环境不可用 / 迭代达限）下也落一份
+// recordE2EGate 早退闸门（零产物不适用 skip / 浏览器环境不可用 / 迭代达限）下也落一份
 // responseJson。不落的话详情面板的「待测产物清单」会显示成「本轮无待测产物」——把「有产物但没开测」
 // 误报成「没有产物」，正是这次要修的可见性缺口。
 func recordE2EGate(ctx *NodeContext, reason string) {

@@ -31,10 +31,6 @@ func McpCallResultOk(text string) *McpCallResult {
 	return newMcpCallResult(text, false, nil)
 }
 
-// McpCallResultFail 失败结果（对齐 Java McpCallResult.fail）。
-func McpCallResultFail(text string) *McpCallResult {
-	return newMcpCallResult(text, true, nil)
-}
 
 // Text 规约后的可读文本。
 func (r *McpCallResult) Text() string { return r.text }

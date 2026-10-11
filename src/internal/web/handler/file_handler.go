@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mowen/mowen-go/src/internal/common"
+	"github.com/mowen/mowen-go/src/internal/subproc"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
@@ -31,16 +32,17 @@ func (h *FileHandler) register(r *services.Router) {
 		r.Post(p+"/:id/files", h.filesCreate)
 		r.Get(p+"/:id/files/read", h.filesRead)
 		r.Get(p+"/:id/files/raw", h.filesRaw)
+		r.Get(p+"/:id/files/pdf", h.filesPdf)
 		r.Post(p+"/:id/files/write", h.filesWrite)
 		r.Post(p+"/:id/files/delete", h.filesDelete)
 		r.Post(p+"/:id/files/open", h.filesOpen)
 	}
+	h.registerWorkspace(r)
 }
 
 // fileCtxFor 构造 worker 工作目录沙箱（workingDir 空时按 worker 名分配默认目录）。
 func (h *FileHandler) fileCtxFor(w *daosvc.Worker) *tsvc.ToolContext {
-	base := common.ResolveWorkerWorkingDir(w.WorkingDir, w.Name, h.owner.config.Workspace())
-	return tsvc.Of(base)
+	return tsvc.OfConfig(h.dirFor(w), h.owner.config)
 }
 
 // filesList 列目录。
@@ -297,5 +299,7 @@ func openInExplorer(dir string) error {
 		cmd = "xdg-open"
 		args = []string{dir}
 	}
-	return exec.Command(cmd, args...).Start()
+	oc := exec.Command(cmd, args...)
+	subproc.NoConsole(oc)
+	return oc.Start()
 }

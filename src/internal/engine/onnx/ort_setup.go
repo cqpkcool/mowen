@@ -22,11 +22,20 @@ var (
 // 库路径可用 ONNXRUNTIME_LIB_PATH（dll 全路径）或 ONNXRUNTIME_LIB_DIR（所在目录）指定；
 // 否则尝试若干候选位置；都找不到时交由 yalue 按默认规则（onnxruntime.dll 须在 PATH / exe 旁）加载。
 //
-// 注意：yalue/onnxruntime_go 与 onnxruntime 1.29.0 配套，本机已安装
-// F:\Program\onnxruntime-win-x64-1.29.0（lib/onnxruntime.dll）。可设置
-// ONNXRUNTIME_LIB_PATH=F:\Program\onnxruntime-win-x64-1.29.0\lib\onnxruntime.dll 显式指定。
+// 候选位置（按序）：环境变量 > 当前目录/lib、/bin > F:/Program 硬编码兜底 >
+// 「与模型目录同级的 .mowen/onnxruntime/lib/」（自包含部署，推荐）。
+// 把 onnxruntime.dll 与 onnxruntime_providers_shared.dll 一并放入该子目录即可，
+// 项目不再依赖开发机上的 F:/Program/onnxruntime-... 路径。
 func setupOrt() error {
 	ortOnce.Do(func() {
+		// ORT 的环境是**进程全局**的：同一份二进制里 kb/gemma（EmbeddingGemma 2 嵌入引擎）
+		// 也会初始化它，而那家封装对重复初始化返回错误而不是幂等成功。
+		// 少了下面这句，症状是「先跑过一次知识库检索，之后 OCR/BGE 全部报
+		// 『The onnxruntime has already been initialized』」——两个都对的模块互相指责，
+		// 且只在两个域都用过的会话里出现。
+		if ort.IsInitialized() {
+			return
+		}
 		if p := dllPath(); p != "" {
 			ort.SetSharedLibraryPath(p)
 		}
@@ -64,6 +73,12 @@ func dllPath() string {
 	// 与模型同目录
 	if dir, err := resolveModelsDir(); err == nil {
 		if p := filepath.Join(dir, "onnxruntime.dll"); statOK(p) {
+			return p
+		}
+		// 模型目录的同级 .mowen/onnxruntime/lib 子目录（自包含部署：
+		// 把 onnxruntime.dll + onnxruntime_providers_shared.dll 一并放入，
+		// 不再依赖开发机上的 F:/Program/onnxruntime-... 硬编码路径）。
+		if p := filepath.Join(filepath.Dir(dir), "onnxruntime", "lib", "onnxruntime.dll"); statOK(p) {
 			return p
 		}
 	}

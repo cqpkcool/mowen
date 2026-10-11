@@ -5,7 +5,7 @@
         <button class="worker-config-close" id="workerClose" type="button" aria-label="关闭">×</button>
     </div>
     <div class="worker-config-body">
-        <div class="wm-form" id="workerConfigMain">
+        <div class="wm-form">
             <form class="worker-form" id="workerForm" autocomplete="off">
                 <div class="worker-tab-bar">
                     <div class="worker-tab active" data-wtab="basic" onclick="switchWorkerTab('basic')">基本信息</div>
@@ -15,6 +15,7 @@
                     <div class="worker-tab" data-wtab="tools" onclick="switchWorkerTab('tools')">工具</div>
                     <div class="worker-tab" data-wtab="skills" onclick="switchWorkerTab('skills')">技能</div>
                     <div class="worker-tab" data-wtab="mcp" onclick="switchWorkerTab('mcp')">MCP</div>
+                    <div class="worker-tab" data-wtab="wechat" onclick="switchWorkerTab('wechat')">微信</div>
                 </div>
                 <div class="worker-tab-panels">
 
@@ -24,7 +25,7 @@
                         <div class="form-group">
                             <label for="fName">名称 *</label>
                             <div class="worker-input-row">
-                                <input id="fName" type="text" placeholder="例如：代码审查员" maxlength="40" />
+                                <input id="fName" type="text" placeholder="例如：开发员" maxlength="40" />
                                 <button class="role-preset-btn" id="btnRolePreset" type="button" title="选择预设角色">+</button>
                             </div>
                             <!-- 角色预设选择弹窗（点击 + 按钮弹出） -->
@@ -73,12 +74,12 @@
                     <div class="form-group">
                         <label for="fWorkingDir">工作目录</label>
                         <div class="wdir-wrap">
-                            <div id="fWorkingDirDisplay" class="wdir-display empty" title="">留空使用默认 .mowen/workspace/&lt;worker名称拼音大写&gt;</div>
+                            <div id="fWorkingDirDisplay" class="wdir-display empty" title="">留空使用默认 &lt;应用数据目录&gt;/workspace/&lt;worker名称拼音大写&gt;</div>
                             <button type="button" class="btn" id="btnPickWorkingDir">选择目录</button>
                             <button type="button" class="btn ghost" id="btnClearWorkingDir" title="清除" disabled>清除</button>
                         </div>
                         <input id="fWorkingDir" type="hidden" />
-                        <div class="worker-form-hint">worker 执行文件操作、读写工作区时的默认路径。留空时系统自动分配 .mowen/workspace/&lt;worker名称拼音大写&gt;。</div>
+                        <div class="worker-form-hint">worker 执行文件操作、读写工作区时的默认路径。留空时系统自动分配 &lt;应用数据目录&gt;/workspace/&lt;worker名称拼音大写&gt;，位置不随启动方式（含开机自启）改变。</div>
                     </div>
                 </div>
 
@@ -132,7 +133,7 @@
                         <div class="form-group-label">模型配置</div>
                         <div class="worker-form-hint">新建 worker 时以「默认配置」全量填充，每个 worker 独立保存、互不干扰。</div>
                     </div>
-                    <div id="modelFields">
+                    <div>
                         <div class="form-group" id="modelPresetRow" style="display:none">
                         <div class="form-group-label">预设选择</div>
                             <button type="button" id="btnPickModelPreset" class="btn small">从模型配置值表中选择</button>
@@ -271,6 +272,19 @@
                         <div class="form-group-label">已注册 MCP 服务器（取消勾选可单独停用）</div>
                         <div id="mcpList" class="cap-list"></div>
                     </div>
+                </div>
+
+                <!-- ═══ 面板：微信（独立页签：监听启停 + 微信自动回复配置） ═══ -->
+                <div class="worker-tab-content" data-wtab-panel="wechat">
+                    <div class="form-group" id="wechatListenerRow">
+                        <div class="form-group-label">监听状态</div>
+                        <div class="wdir-wrap">
+                            <span class="worker-form-hint" id="wechatListenerStatus">查询监听状态…</span>
+                            <button type="button" class="btn" id="btnWechatToggle">启动监听</button>
+                        </div>
+                        <div class="worker-form-hint">点「启动监听」以本页配置轮询微信 1:1 消息并驱动画布自动回复（「承接回复的 worker」默认即当前 worker）；再点一次停止。在其它 worker 上启动会自动接管监听（单微信窗口，同时只有一个监听）。改动本页配置后需先点「保存」，再启动才生效。</div>
+                    </div>
+                    <div id="workerCfgFieldsWechat"></div>
                 </div>
 
                 </div>

@@ -108,9 +108,7 @@ func TestSingleFlight_SameWorkerNeverOverlaps(t *testing.T) {
 
 	sids := []string{"s1", "s2", "s3"}
 	for _, sid := range sids {
-		if _, err := f.Sessions.Ensure(sid, "w1", "t-"+sid, "assistant"); err != nil {
-			t.Fatalf("Ensure %s: %v", sid, err)
-		}
+		mustEnsureW(t, f, sid, "w1")
 	}
 
 	bus := &SessionOutputBus{}
@@ -156,12 +154,8 @@ func TestSingleFlight_DifferentWorkersStillParallel(t *testing.T) {
 	owner.agent = agent
 	defer closeFn()
 
-	if _, err := f.Sessions.Ensure("s1", "w1", "t1", "assistant"); err != nil {
-		t.Fatalf("Ensure s1: %v", err)
-	}
-	if _, err := f.Sessions.Ensure("s2", "w2", "t2", "assistant"); err != nil {
-		t.Fatalf("Ensure s2: %v", err)
-	}
+	mustEnsureW(t, f, "s1", "w1")
+	mustEnsureW(t, f, "s2", "w2")
 
 	bus := &SessionOutputBus{}
 	mgr := NewChatSessionManager(owner, bus, 4)

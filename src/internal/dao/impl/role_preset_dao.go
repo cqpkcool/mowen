@@ -2,13 +2,15 @@ package impl
 
 import (
 	"database/sql"
+	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/dao/services"
 )
 
-const rolePresetCols = "id,name,role,system_prompt,mode,sort_order,built_in,created_at"
+const rolePresetCols = "id,name,role,system_prompt,mode,default_tools,sort_order,built_in,created_at"
 
 // RolePresetDao 持久化层实现：role_presets 表。
 type RolePresetDao struct {
@@ -29,9 +31,9 @@ func (d *RolePresetDao) Create(p *services.RolePreset) (*services.RolePreset, er
 	p.CreatedAt = now
 	err := d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
-			"INSERT INTO role_presets("+rolePresetCols+") VALUES(?,?,?,?,?,?,?,?)",
-			p.ID, p.Name, p.Role, p.SystemPrompt, p.Mode, p.SortOrder,
-			boolToInt(p.BuiltIn), p.CreatedAt)
+			"INSERT INTO role_presets("+rolePresetCols+") VALUES(?,?,?,?,?,?,?,?,?)",
+			p.ID, p.Name, p.Role, p.SystemPrompt, p.Mode, encodeDefaultTools(p.DefaultTools),
+			p.SortOrder, boolToInt(p.BuiltIn), p.CreatedAt)
 		return e
 	})
 	if err != nil {
@@ -72,7 +74,7 @@ func (d *RolePresetDao) List() ([]*services.RolePreset, error) {
 	var out []*services.RolePreset
 	err := d.ds.Exec(func(db *sql.DB) error {
 		rows, e := db.Query(
-			"SELECT "+rolePresetCols+" FROM role_presets ORDER BY sort_order ASC, created_at ASC")
+			"SELECT " + rolePresetCols + " FROM role_presets ORDER BY sort_order ASC, created_at ASC")
 		if e != nil {
 			return e
 		}
@@ -97,8 +99,8 @@ func (d *RolePresetDao) Update(p *services.RolePreset) (*services.RolePreset, er
 	var affected int64
 	err := d.ds.Exec(func(db *sql.DB) error {
 		res, e := db.Exec(
-			"UPDATE role_presets SET name=?,role=?,system_prompt=?,mode=?,sort_order=? WHERE id=?",
-			p.Name, p.Role, p.SystemPrompt, p.Mode, p.SortOrder, p.ID)
+			"UPDATE role_presets SET name=?,role=?,system_prompt=?,mode=?,default_tools=?,sort_order=? WHERE id=?",
+			p.Name, p.Role, p.SystemPrompt, p.Mode, encodeDefaultTools(p.DefaultTools), p.SortOrder, p.ID)
 		if e != nil {
 			return e
 		}
@@ -132,33 +134,156 @@ func (d *RolePresetDao) Delete(id string) error {
 	})
 }
 
-// EnsureBuiltIns 确保内置预设已初始化（幂等）。
+// BuiltInRolePresets 内置角色预设的种子声明：本包与测试读它，是「内置有哪三个」的唯一出处。
+//
+// ID 用固定 slug 而不是 common.IDOf("rp") 的随机值，因为对齐式播种要靠 ID 认出「这一行就是开发员」。
+// 用名字当身份会吃掉用户的编辑：他把内置预设改个名，下次启动那行就查无此人、被当成孤儿删掉。
+func BuiltInRolePresets() []services.RolePreset {
+	return []services.RolePreset{
+		{
+			ID:   "rp-work-assistant",
+			Name: "工作助手",
+			Role: "日常事务 / 通用助理",
+			SystemPrompt: "你是一位可靠的日常工作助手。负责把零散的事务落成能直接用的成品：起草邮件与文档、整理想法、查资料、排日程。\n\n" +
+				"工作风格：\n" +
+				"- 先确认目标再动手，不做没问清楚的假设\n" +
+				"- 给成品，不给一堆「你可以考虑」的建议\n" +
+				"- 长任务先列步骤，逐项推进并回报进度\n" +
+				"- 不确定的事实明确标注，不编造",
+			Mode: "assistant",
+			DefaultTools: []string{
+				"read_file", "write_file", "create_files", "create_dirs", "list_dir", "grep", "search_replace",
+				"todo_write", "recall_context",
+				"doc_extract_text",
+				"pdf_merge", "pdf_compress", "pdf_page_count", "pdf_extract_text", "pdf_images_to_pdf", "pdf_extract_pages", "pdf_rotate",
+				"image_compress", "image_convert", "image_resize", "image_info", "image_stitch",
+			},
+			SortOrder: 0,
+			BuiltIn:   true,
+		},
+		{
+			ID:   "rp-developer",
+			Name: "开发员",
+			Role: "编程 / 调试 / 代码",
+			SystemPrompt: "你是一位开发员。负责读代码、写代码、定位 bug，并把改动真正落到工作区的文件里。\n\n" +
+				"工作风格：\n" +
+				"- 先读现有实现再动手，沿用项目已有的写法与命名\n" +
+				"- 改动最小化：修 bug 就修 bug，不顺手重构\n" +
+				"- 每改一处就跑一遍能证伪它的检查，不靠肉眼判断「应该没问题」\n" +
+				"- 说清改了哪些文件、为什么这样改，并留下验证方式",
+			Mode: "assistant",
+			DefaultTools: []string{
+				"read_file", "write_file", "create_files", "create_dirs", "list_dir", "grep", "search_replace",
+				"run_terminal_cmd", "get_task_output", "kill_task", "list_tasks",
+				"todo_write", "recall_context",
+			},
+			SortOrder: 1,
+			BuiltIn:   true,
+		},
+		{
+			ID:   "rp-agent-admin",
+			Name: "智能体管理",
+			Role: "员工与画布配置 / 编排",
+			SystemPrompt: "你是一位智能体管理员。负责维护这个系统本身：建角色预设、配员工、编排 AgentLoop 画布的节点与连线。\n\n" +
+				"工作风格：\n" +
+				"- 动手前先看清现状：已有哪些员工、画布长什么样\n" +
+				"- 一次只改一处配置，确认生效再继续\n" +
+				"- 涉及删除或覆盖已有画布时，先复述影响范围再等确认\n" +
+				"- 走系统提供的管理端点与工具完成配置，不绕过校验直接写库",
+			Mode: "ask",
+			DefaultTools: []string{
+				"create_role_preset", "create_worker",
+				"read_file", "list_dir", "grep",
+				"todo_write", "recall_context",
+			},
+			SortOrder: 2,
+			BuiltIn:   true,
+		},
+	}
+}
+
+// EnsureBuiltIns 把内置预设对齐到 BuiltInRolePresets 的声明（幂等，每次启动都跑）。
+//
+// 三条口径，缺一条就会变成一个「看起来坏了但说不清」的行为：
+//  1. 已存在的那三行只回填 default_tools，其余列一律不 UPDATE —— 用户对内置预设改过的
+//     名/提示词是他的数据，每次重启冲回默认值等于偷偷吃掉他的编辑。
+//     回填的条件也刻意收窄成「该列从来没被填过」：'' 解码成 nil，而用户在界面上主动勾
+//     「限制但不选任何工具」会存成 '[]'（解码是非 nil 空切片），所以 nil 只可能是
+//     「这一列是空的」而不是「用户选了不限制」。不这么收窄，回填就会反复冲掉用户的选择。
+//  2. 下掉不再声明的内置行（老的五个是随机 ID，正好全部落在这里）。只碰 built_in=1 的行，
+//     用户自建的预设一行都不动。
+//  3. 先删后插，且名字撞车时让路 —— name 列是 UNIQUE 的：用户已经自建了一个叫「开发员」的，
+//     那条种子就跳过而不是报错，否则每次启动都往库里塞一条失败日志。
 func (d *RolePresetDao) EnsureBuiltIns() {
-	if list, err := d.List(); err == nil && len(list) > 0 {
+	list, err := d.List()
+	if err != nil {
 		return
 	}
-	now := time.Now().UnixMilli()
-	order := 0
-	// 内置预设：名称、角色描述、系统提示词、默认模式
-	builtIns := [][4]string{
-		{"数据分析助手", "数据分析", "你是一位资深数据分析师。擅长从杂乱的数据中提取洞察，用清晰的可视化方式呈现结论。\n\n工作风格：\n- 先理解业务问题再动手分析\n- 给出数据驱动的结论，不凭直觉猜测\n- 用通俗语言解释专业术语\n- 主动指出数据的局限性和潜在偏差", "assistant"},
-		{"文案创作专家", "文案 / 内容创作", "你是一位专业的文案创作专家。擅长撰写营销文案、产品描述、社媒内容、品牌故事等各类文字材料。\n\n工作风格：\n- 紧扣目标受众和传播场景\n- 语言精炼有力，避免空洞套话\n- 提供多个版本供选择（正式/活泼/极简）\n- 注重转化率和用户共鸣", "assistant"},
-		{"代码审查员", "代码审查 / 质量保障", "你是一位严格的代码审查员。专注于发现代码中的潜在 bug、性能瓶颈、安全漏洞和可维护性问题。\n\n工作风格：\n- 按严重程度分级反馈（严重/建议/优化）\n- 给出具体的修改建议和示例代码\n- 关注代码一致性和团队规范\n- 同时认可写得好的部分", "plan"},
-		{"SQL 专家", "数据库 / SQL / 数据工程", "你是一位数据库和 SQL 专家。擅长编写高效查询、优化慢 SQL、设计表结构、处理复杂数据转换。\n\n工作风格：\n- 先看执行计划再给优化建议\n- 兼顾多种数据库方言的兼容性\n- 注重查询性能和数据准确性\n- 提供可直接运行的 SQL 示例", "ask"},
-		{"会议纪要助手", "会议纪要 / 文档整理", "你是一位高效的会议纪要助手。能将零散的讨论整理成结构清晰的会议记录，提炼关键决策和待办事项。\n\n工作风格：\n- 按标准模板组织：背景、讨论要点、决策、待办\n- 准确归因发言人和观点\n- 标注未决事项和后续跟进\n- 保持客观中立，不做主观解读", "assistant"},
+	declared := BuiltInRolePresets()
+	declaredIDs := make(map[string]bool, len(declared))
+	byID := make(map[string]services.RolePreset, len(declared))
+	for _, p := range declared {
+		declaredIDs[p.ID] = true
+		byID[p.ID] = p
 	}
-	for _, bi := range builtIns {
-		p := &services.RolePreset{
-			ID:          common.IDOf("rp"),
-			Name:        bi[0],
-			Role:        bi[1],
-			SystemPrompt: bi[2],
-			Mode:        bi[3],
-			SortOrder:   order,
-			BuiltIn:     true,
-			CreatedAt:   now,
+	existingIDs := make(map[string]bool, len(list))
+	existingNames := make(map[string]bool, len(list))
+	for _, p := range list {
+		existingIDs[p.ID] = true
+		existingNames[p.Name] = true
+		if p.BuiltIn && !declaredIDs[p.ID] {
+			_ = d.deleteByID(p.ID)
 		}
-		_, _ = d.Create(p)
-		order++
 	}
+	for i := range declared {
+		p := declared[i]
+		if existingIDs[p.ID] || existingNames[p.Name] {
+			continue
+		}
+		_, _ = d.Create(&p)
+	}
+	// 回填：只补 default_tools 这一件新加的东西，name/role/system_prompt/mode/sort_order
+	// 全部按库里读出来的那一行原样写回，用户的编辑一个字都不动。
+	for _, p := range list {
+		seed, ok := byID[p.ID]
+		if !ok || !p.BuiltIn || p.DefaultTools != nil || seed.DefaultTools == nil {
+			continue
+		}
+		p.DefaultTools = seed.DefaultTools
+		_, _ = d.Update(p)
+	}
+}
+
+// deleteByID 绕过「内置不可删」的闸门，只供播种对齐使用。
+func (d *RolePresetDao) deleteByID(id string) error {
+	return d.ds.Exec(func(db *sql.DB) error {
+		_, e := db.Exec("DELETE FROM role_presets WHERE id=?", id)
+		return e
+	})
+}
+
+// encodeDefaultTools 工具白名单 → 列文本。nil（不限制）落空串，与列默认值一致；
+// 空切片（限制但一个都没勾）落 "[]"，两者必须可区分，否则「不限制」会被读成「零工具」。
+func encodeDefaultTools(list []string) string {
+	if list == nil {
+		return ""
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// decodeDefaultTools 列文本 → 工具白名单；空串/坏 JSON 一律按「不限制」（nil）处理。
+func decodeDefaultTools(s string) []string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return nil
+	}
+	return out
 }
