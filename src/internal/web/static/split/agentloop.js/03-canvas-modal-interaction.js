@@ -255,7 +255,7 @@
       else if (act === 'del') deleteSelected();
       else if (act === 'undo') undo();
       else if (act === 'redo') redo();
-      else if (act === 'load-default') loadDefaultCanvas();
+      else if (act === 'load-default') alLoadDefaultCanvas();
       else if (act === 'add-node') { alOpenPalette(null); }
       else if (act === 'run') alOpenRunModal();
     });
@@ -316,6 +316,9 @@
     // 暴露闭包上下文给顶层 alRunLoop/alPollRun（异步运行实时高亮用）。
     _alCtx = {
       cv: cv, world: world, side: side, m: m,
+      // autoLayout 也一并桥出去：02e 那片「加载默认画布」重置完要复用同一次拓扑铺开 + 居中，
+      // 不在那边再抄一份布局算法（前后端共用 relayout 接口，见 02 的 autoLayout 注释）。
+      autoLayout: autoLayout,
       renderAll: renderAll, fitView: fitView, updateSelVisual: updateSelVisual,
       reloadCanvas: reloadCanvas, findNodeIn: findNodeIn,
       highlightRunNodes: highlightRunNodes, clearRunHighlight: clearRunHighlight,

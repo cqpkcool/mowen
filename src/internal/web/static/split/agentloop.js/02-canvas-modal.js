@@ -884,37 +884,8 @@
       sn.forEach(function (nid) { chain = chain.then(function () { return api('DELETE', alBase() + '/nodes/' + encodeURIComponent(nid)).catch(function () {}); }); });
       chain.then(function () { cv.selNodes = {}; cv.selEdges = {}; reloadCanvas(); }).catch(function () { reloadCanvas(); });
     }
-    // 加载默认画布：弹出模板选择窗，选定后清空当前图并 seeds 对应默认流程。
-    function loadDefaultCanvas() {
-      api('GET', alBase() + '/templates').then(function (types) {
-        var items = (types || []).map(function (t) {
-          return '<div class="rf-looptype-card" data-type="' + esc(t.type) + '">'
-            + '<div class="rf-looptype-title">' + esc(t.label) + '</div>'
-            + '<div class="rf-looptype-desc">' + esc(t.description) + '</div>'
-            + '</div>';
-        }).join('');
-        if (!items) { toast('没有可用的默认模板', 'warn'); return; }
-        var m = alMakeModal('加载默认画布', '<div class="rf-looptype-grid">' + items + '</div>', '');
-        m.body.querySelectorAll('.rf-looptype-card').forEach(function (card) {
-          card.addEventListener('click', function () {
-            var type = this.getAttribute('data-type');
-            m.close();
-            doResetToType(type);
-          });
-        });
-      }).catch(function (e) { toast((e && e.message) || '加载模板列表失败', 'err'); });
-    }
-    function doResetToType(type) {
-      if (!confirm('确定加载「' + type + '」默认画布？当前节点与连线将清空。')) return;
-      api('POST', alBase() + '/reset', { type: type }).then(function (g) {
-        cv.g = g; _alLoop = g;
-        // 重置后必须再做一次自动布局：reset 接口返回的节点可能仍带 (0,0)，
-        // 自动布局按拓扑分层铺开，然后 fitView 居中显示。
-        autoLayout();
-        toast('已加载「' + type + '」默认画布', 'ok');
-      }).catch(function (e) { toast((e && e.message) || '加载默认画布失败', 'err'); });
-    }
-
+    // 加载默认画布：模板选择窗与它自己的确认框住在 02e-looptype-picker.js（那片只经 _alCtx
+    // 回到本闭包的 cv/autoLayout），这里不再留一份实现——两处入口会各自漂。
     function updateModeBtns() {
       m.body.querySelector('[data-cv="mode-pan"]').className = 'btn tiny ' + (cv.mode === 'pan' ? 'primary' : 'ghost');
       m.body.querySelector('[data-cv="mode-select"]').className = 'btn tiny ' + (cv.mode === 'select' ? 'primary' : 'ghost');

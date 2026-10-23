@@ -475,8 +475,17 @@
 .rf-looptype-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 4px; }
 .rf-looptype-card { border: 1px solid var(--border-strong); border-radius: 10px; padding: 14px 12px; background: var(--panel-2); cursor: pointer; transition: border-color .12s, background .12s, transform .12s; }
 .rf-looptype-card:hover { border-color: var(--accent); background: var(--panel-3); transform: translateY(-1px); }
-.rf-looptype-title { font-size: 14px; font-weight: 600; color: var(--text-strong); margin-bottom: 6px; }
-.rf-looptype-desc { font-size: 12px; color: var(--text-dim); line-height: 1.5; }
+.rf-looptype-title { font-size: 14px; font-weight: 600; color: var(--text-strong); }
+/* 模板卡片的详细说明改成「悬浮时才出现、贴在那张卡片正下方的浮层」（2026-10-23 用户裁定，推翻这里曾钉的
+   「备注必须常驻可见」；同日第三刀定形状：字改白 --text-strong，位置＝那张卡片的下沿、横向铺满弹窗内宽）。
+   两条不能省：position:fixed（占位的说明条一显形就把整排卡片从指针底下挪走，实测悬浮抖到读不完）、
+   pointer-events:none（吃事件则浮层抢走 hover，卡片立刻 mouseleave 就把它收掉）。几何在 02e 里算。 */
+.rf-looptype-tip {
+  position: fixed; display: none; z-index: 6; padding: 10px 12px;
+  border: 1px solid var(--border-strong); border-radius: 8px; background: var(--panel-2);
+  box-shadow: var(--shadow); color: var(--text-strong); font-size: 12px; line-height: 1.6;
+  white-space: pre-wrap; pointer-events: none;
+}
 @media (max-width: 560px) {
   .rf-looptype-grid { grid-template-columns: 1fr; }
 }
