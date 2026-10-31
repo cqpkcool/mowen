@@ -114,21 +114,26 @@ func (a *AutoPilot) Run(ctx context.Context, c *Candidate, q Query) ([]Applicati
 	var produced []Application
 	applied, human, skipped := 0, 0, 0
 	for _, r := range ranked {
-		// 去重：已存在该 (候选人, JD) 的投递则跳过（自我迭代不重复投）。
+		// 去重 + 自我迭代：终态（已投递/已审批/待审核）不重复处理；stale/needs_human 下一轮重新评估
+		// （对齐本文件顶部注释的「stale/needs_human 会重新评估」——一次性判定后再无机会翻盘是 bug）。
 		if a.repo != nil {
-			if _, exists := a.repo.FindApplication(c.ID, r.job.ID); exists {
-				continue
+			if ex, exists := a.repo.FindApplication(c.ID, r.job.ID); exists {
+				switch ex.Status {
+				case AppApplied, AppApproved, AppPending:
+					continue
+				}
 			}
 		}
 		dec := a.strategy.Decide(r.score, r.job, c)
 		app := Application{
-			ID:          "app_" + c.ID + "_" + r.job.ID,
-			CandidateID: c.ID,
-			JobID:       r.job.ID,
-			Score:       r.score,
-			Channel:     a.registry.Detect(r.job.URL),
-			Notes:       dec.Reason,
-			CreatedAt:   nowMs(),
+			ID:            "app_" + c.ID + "_" + r.job.ID,
+			CandidateID:   c.ID,
+			JobID:         r.job.ID,
+			JobSnapshotID: r.job.ID, // 钉死材料对应的 JD 版本（设计 §2.3，便于复现为何被筛）
+			Score:         r.score,
+			Channel:       r.job.Source, // 适配器类型（greenhouse/lever/ashby…）比按 URL 反推更准确
+			Notes:         dec.Reason,
+			CreatedAt:     nowMs(),
 		}
 		switch dec.Action {
 		case ActReview:

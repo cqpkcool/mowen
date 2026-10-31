@@ -55,6 +55,10 @@ func (s Strategy) Decide(score MatchScore, job JobPosting, c *Candidate) Decisio
 	if job.ApplyURL == "" {
 		return Decision{ActSkip, "缺少投递入口，暂不投递"}
 	}
+	// 薪资下限：候选人显式设置且 JD 公布了上限时，低于下限直接跳过（薪资未知=0 不触发，避免过度过滤）。
+	if c != nil && c.Preferences.MinSalary > 0 && job.SalaryMax > 0 && job.SalaryMax < c.Preferences.MinSalary {
+		return Decision{ActSkip, "薪资低于期望（" + itoa(c.Preferences.MinSalary) + "）"}
+	}
 	if score.Final < s.Threshold {
 		return Decision{ActSkip, "评分低于阈值（" + pct(score.Final) + " < " + pct(s.Threshold) + "）"}
 	}

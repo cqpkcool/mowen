@@ -139,3 +139,50 @@ func TestAutoPilot_NoBrowserNeededForReview(t *testing.T) {
 		t.Fatalf("review 路径不应要求浏览器：%v", err)
 	}
 }
+
+// TestAutoPilot_Run_SnapshotAndReeval 锁死真实数据路径（e2e 因不联网测不到）：
+// 抓取 → 评分 → 决策 → 去重 → JD 快照钉定；并验证自我迭代语义——终态不重复、stale 重新评估。
+func TestAutoPilot_Run_SnapshotAndReeval(t *testing.T) {
+	r := NewRegistry()
+	for _, tname := range []string{"greenhouse", "lever", "board"} {
+		a, _ := r.Get(tname)
+		r.Register(a.(*adapter).WithFetch(stubFetch))
+	}
+	repo := newMemRepo()
+	c := sampleCandidate()
+	ap := New(Deps{Registry: r, Browser: StubBrowser{}, Strategy: Strategy{Threshold: 0.6}, Repo: repo, Log: discardLogger{}})
+
+	run1, err := ap.Run(context.Background(), c, Query{Limit: 10})
+	if err != nil {
+		t.Fatalf("run1 不应报错：%v", err)
+	}
+	if ap.Status().JobsFetched != 3 {
+		t.Fatalf("应抓取 3 条，实得 %d", ap.Status().JobsFetched)
+	}
+	if ap.Status().HumanCount != 1 {
+		t.Fatalf("默认策略应 1 条进人工(pending)，实得 %d", ap.Status().HumanCount)
+	}
+	if ap.Status().SkippedCount != 2 {
+		t.Fatalf("应 2 条跳过，实得 %d", ap.Status().SkippedCount)
+	}
+	// 审计链：每条投递决策都钉了 JD 版本（设计 §2.3），否则无法复现「为何被筛」。
+	for _, a := range run1 {
+		if a.JobSnapshotID == "" {
+			t.Fatalf("JobSnapshotID 空，审计链断裂：%s", a.JobID)
+		}
+	}
+
+	// 第二轮：终态(good=pending)跳过不重复；stale(bad/nopath)重新评估但仍跳过，不重复落库。
+	if _, err := ap.Run(context.Background(), c, Query{Limit: 10}); err != nil {
+		t.Fatalf("run2 不应报错：%v", err)
+	}
+	if ap.Status().AppliedCount != 0 {
+		t.Fatalf("applied 应仍为 0，实得 %d", ap.Status().AppliedCount)
+	}
+	if len(repo.apps) != 3 {
+		t.Fatalf("去重/重评估后应为 3 条，实得 %d", len(repo.apps))
+	}
+	if ex, ok := repo.FindApplication(c.ID, "good"); !ok || ex.Status != AppPending {
+		t.Fatalf("good 应保持 pending（终态未被重新打开），实得 %v ok=%v", ex.Status, ok)
+	}
+}

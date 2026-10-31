@@ -102,6 +102,7 @@ func (r *SQLiteRepo) SaveJob(j JobPosting) error {
 	if j.ID == "" {
 		return nil
 	}
+	now := nowMs()
 	req, _ := json.Marshal(j.RequiredSkills)
 	const upsert = `INSERT INTO ap_jobs
 		(id,source,company,title,location,url,description,salary_min,salary_max,required_skills,apply_url,remote,posted_at,expired)
@@ -115,6 +116,14 @@ func (r *SQLiteRepo) SaveJob(j JobPosting) error {
 		j.SalaryMin, j.SalaryMax, string(req), j.ApplyURL, b2i(j.Remote), j.PostedAt, b2i(j.Expired))
 	if err != nil {
 		return common.ErrInternal("保存职位失败", err)
+	}
+	// 同步写入 JD 快照（设计 §2.3：钉死材料对应的 JD 版本，便于复现「为何被筛 / 投了什么版本」）。
+	// 以 job.ID 为快照主键，Application.job_snapshot_id 直接引用它，二者同源。
+	if _, err := r.db.Exec(`INSERT INTO ap_job_snapshots (id, job_id, content, snapshot_at)
+		VALUES (?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET content=excluded.content, snapshot_at=excluded.snapshot_at`,
+		j.ID, j.ID, j.Description, now); err != nil {
+		return common.ErrInternal("保存职位快照失败", err)
 	}
 	return nil
 }

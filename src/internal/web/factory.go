@@ -244,10 +244,11 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 			AutoPilot: wfAP,
 			Candidate: wfCandidate,
 			Query: applypilot.Query{
-				Keywords: strings.Join(wfCandidate.Preferences.TargetRoles, " "),
-				Location: strings.Join(wfCandidate.Preferences.Locations, " "),
-				Remote:   wfCandidate.Preferences.RemoteOK,
-				Limit:    50,
+				Keywords:  strings.Join(wfCandidate.Preferences.TargetRoles, " "),
+				Location:  strings.Join(wfCandidate.Preferences.Locations, " "),
+				Remote:    wfCandidate.Preferences.RemoteOK,
+				MinSalary: wfCandidate.Preferences.MinSalary,
+				Limit:     50,
 			},
 			Log: common.LogOf("WorkflowRunner"),
 		})

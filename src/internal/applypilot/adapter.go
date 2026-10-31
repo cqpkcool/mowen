@@ -26,10 +26,11 @@ type SiteAdapter interface {
 
 // Query 抓取查询（对齐 career-ops 的 portals.yml 条目 / AutoApply 的 search_profiles.yaml）。
 type Query struct {
-	Keywords string `json:"keywords"`
-	Location string `json:"location"`
-	Remote   bool   `json:"remote"`
-	Limit    int    `json:"limit"`
+	Keywords  string `json:"keywords"`
+	Location  string `json:"location"`
+	Remote    bool   `json:"remote"`
+	MinSalary int    `json:"min_salary"` // 最低年薪；>0 时策略据此跳过薪资不足的 JD（未知薪资=0 不触发，避免过度过滤）
+	Limit     int    `json:"limit"`
 }
 
 // FetchFunc / SubmitFunc 抓取与投递的可注入实现（生产按站点配置 HTTP，测试塞桩）。
