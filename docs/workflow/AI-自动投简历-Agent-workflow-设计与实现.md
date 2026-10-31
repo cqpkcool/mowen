@@ -367,25 +367,38 @@ type ApplicationResult struct {
 
 ## 9. 无任值守与自我迭代路线图
 
+> 路线图进度随落地实时更新。下列「已落地」项均经过单测 / round-trip 测试 / e2e 验证。
+
 ### 9.1 无任值守（已完成 / 进行中）
 
-- ✅ 后端 `Scheduler` 周期触发 + 手动 `RunNow`；前端可视化编排与运行记录。
+- ✅ 后端 `Scheduler` 周期触发（内置「自动投简历」`IntervalSec=3600`，即每小时无任值守跑一轮）+ 手动 `RunNow`；前端可视化编排与运行记录。
 - ✅ 异常/人工环节回流 review queue，不阻塞主链路。
-- 🔲 `Runner` 生产装配：把 `applypilot` 子 Agent 真正接进 `Executor`（目前 nil runner 降级为 skipped）。
-- 🔲 Celery-redbeat 式「每小时/每天」编排 + 死信队列（对齐 AutoApply Phase 18）。
+- ✅ `Runner` 生产装配：把 `applypilot` 子 Agent 真正接进 `workflow.Executor.Runner`（`src/internal/workflow/runner_applypilot.go`）。「立即运行」由 `skipped` 升为 `ok`，e2e 已验证 47/47 通过。
+- 🔲 死信队列（DLQ）：当前失败仅记 run 记录 + 在飞去重；对齐 AutoApply Phase 18 的 DLQ + 审计表 + 自动清理尚未落地（见 §9.4 剩余项）。
 
 ### 9.2 自我迭代（护栏优先于自动化）
 
-- ✅ 候选人档案 / 简历版本化 / JD 快照版本化，全程可解释可复现。
-- 🔲 借鉴 career-ops `learn.mjs`：从人工批改与投递结果（面试/拒信/ghost）回流规则，写入前经三道护栏——`CONTRACT_BREAKING`（拒绝 `auto-submit`/`--no-verify`/URL/`curl`/`system:`）、`FACTUAL`（拒绝事实编造）、`overlapsUntrusted()`（与已归档 posting 重叠则拒）。
+- ✅ **持久化真正落地**：设计 §2 的「AI 求职员工数据库」已由 `applypilot.SQLiteRepo`（基于全局单连接 `*sql.DB`，`ap_*` 表）实现，`candidate / job / job_snapshot / application（含状态机与评分快照）/ resume_version` 全部落库，跨重启可累积——此前仅为接口桩（`MemRepo` 保留为回落）。
+- ✅ **真实零 token 适配器**：greenhouse / lever / ashby 三家公开 posting API 的抓取解析已实现（`src/internal/applypilot/boards.go`），配置驱动（`<rootDir>/applypilot/boards.json`，格式见 `docs/workflow/boards.example.json`）；缺失配置则不联网（安全默认，保证 e2e 不触外网）。
+- ✅ **定制步骤接通**：`AutoPilot.Run` 在 LLMRunner 非空时按职位生成定制简历并落 `ap_resume_versions`，在 Application 上钉版本号；LLM 为 nil（v1 默认）时整体跳过，行为不变。
+- 🔲 借鉴 career-ops `learn.mjs`：从人工批改与投递结果（面试/拒信/ghost）回流规则，写入前经三道护栏——`CONTRACT_BREAKING` / `FACTUAL` / `overlapsUntrusted()`（见 §9.3）。
 - 🔲 学习门控**拒绝 headless**：规则需用户显式批准才生效，防止无人值守下被提示注入击穿。
-- 🔲 评分权重 / 阈值 / `match_band` 边界可配置而非自适应；边界带 LLM 二审的 `abstain` 进 eval 集持续评测。
+- 🔲 评分权重 / 阈值 / `match_band` 边界可配置而非硬编码常量；边界带 LLM 二审的 `abstain` 进 eval 集持续评测。
 
 ### 9.3 风险与对策
 
 | 风险 | 对策 |
 |---|---|
-| 招聘站点反爬/封号 | agent 只读/提案 + HITL 重放；不 headless 裸提交；限频 |
-| 自动提交的法律/伦理 | `match_band` 安全基线 + 双层闸口 + NEVER 代提交基线 |
-| 评分不可复现 | 有界枚举档位 + 加权确定性分 + 绑定 `job_snapshot_id` |
-| 无人值守下被注入 | 学习门控拒绝 headless + 三道护栏 + kill-switch 哨兵 |
+| 招聘站点反爬/封号 | 仅零 token 拉取公开 posting API（不爬页面、不限频硬刷）；投递经 BrowserEngine 且受「绝不代投」闸门约束 |
+| 自动提交的法律/伦理 | `match_band` 安全基线 + 双层闸口 + `DefaultStrategy{AutoSubmit:false}` 基线；生产 `StubBrowser` 不裸提交 |
+| 评分不可复现 | 有界枚举档位 + 加权确定性分 + 绑定 `job_snapshot_id` + 落库快照 |
+| 无人值守下被注入 | 学习门控拒绝 headless + 三道护栏 + kill-switch 哨兵（规划中） |
+| 配置误配导致空跑 | 无 `boards.json` 时注册表为空适配器，发现阶段抓 0 条并诚实记录「抓取 0」；不静默伪造数据 |
+
+### 9.4 剩余项（明确范围外 / 未来迭代，含理由）
+
+1. **真实 Playwright 投递**：`BrowserEngine` 接口已留 `PlaywrightDriver`（经 node 驱动真实浏览器），但生产默认 `StubBrowser`。真实投递涉及账号/反爬/验证码/法律边界，且设计基线为「绝不代投」——默认不开，需用户显式开启 `autoSubmit` 并经审核确认。不在本次范围。
+2. **自我迭代规则回流（learn.mjs 三道护栏）**：纯反馈回流 + 护栏管线，独立模块；本次仅立接口与基线，未实现回流器。
+3. **死信队列 / 审计表自动清理**：调度器当前失败仅落 run 记录，未做 DLQ 归档与重试上限。
+4. **评分权重与阈值可配置化**：当前为 `scoring.go` 常量，UI/配置面未暴露。
+5. **JD 快照写库**：`ap_job_snapshots` 表已建，但 `AutoPilot.Run` 暂未逐条写快照（直接复用 `JobPosting`），待与「绑定 job_snapshot_id」审计语义对齐时补。

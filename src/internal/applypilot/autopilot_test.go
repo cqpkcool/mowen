@@ -37,6 +37,7 @@ func (m *memRepo) SaveCandidate(c *Candidate) error {
 	m.cands[c.ID] = c
 	return nil
 }
+func (m *memRepo) SaveResumeVersion(rv ResumeVersion) error { return nil }
 func defaultApps(m *memRepo) []Application {
 	out := make([]Application, 0, len(m.apps))
 	for _, a := range m.apps {

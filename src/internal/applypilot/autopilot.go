@@ -3,6 +3,7 @@ package applypilot
 import (
 	"context"
 	"sort"
+	"strconv"
 	"sync"
 )
 
@@ -16,6 +17,7 @@ type Repo interface {
 	FindApplication(candidateID, jobID string) (Application, bool)
 	ListApplications() []Application
 	SaveCandidate(c *Candidate) error
+	SaveResumeVersion(rv ResumeVersion) error
 }
 
 // LLMRunner 可选的定制/撰写引擎（nil = 跳过 LLM 定制，仅记录决策）。
@@ -150,6 +152,28 @@ func (a *AutoPilot) Run(ctx context.Context, c *Candidate, q Query) ([]Applicati
 		default: // ActHuman
 			app.Status = AppNeedsHuman
 			human++
+		}
+		// 定制步骤（设计 §3.2 tailor_resume）：仅对值得投的职位（非 skip）在 LLMRunner 非空时生成定制简历，
+		// 落 ap_resume_versions 并在 Application 上钉版本号；LLM 为 nil（v1 默认）时整体跳过，行为不变。
+		if dec.Action != ActSkip && a.llm != nil {
+			if rt, terr := a.llm.Tailor(ctx, c, &r.job); terr == nil && rt != "" {
+				rv := ResumeVersion{
+					ID:            "rv_" + c.ID + "_" + r.job.ID + "_" + strconv.FormatInt(nowMs(), 10),
+					CandidateID:   c.ID,
+					Format:        "markdown",
+					Content:       rt,
+					SnapshotOfJob: r.job.ID,
+					CreatedAt:     nowMs(),
+				}
+				if a.repo != nil {
+					_ = a.repo.SaveResumeVersion(rv)
+				}
+				app.ResumeVersion = rv.ID
+				if app.Notes != "" {
+					app.Notes += "；"
+				}
+				app.Notes += "已生成定制简历(" + rv.ID + ")"
+			}
 		}
 		if a.repo != nil {
 			_ = a.repo.SaveApplication(app)

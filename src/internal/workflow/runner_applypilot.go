@@ -152,6 +152,7 @@ type MemRepo struct {
 	cands map[string]*applypilot.Candidate
 	jobs  map[string]applypilot.JobPosting
 	apps  map[string]applypilot.Application
+	rvs   map[string]applypilot.ResumeVersion
 }
 
 // NewMemRepo 构造。
@@ -160,6 +161,7 @@ func NewMemRepo() *MemRepo {
 		cands: map[string]*applypilot.Candidate{},
 		jobs:  map[string]applypilot.JobPosting{},
 		apps:  map[string]applypilot.Application{},
+		rvs:   map[string]applypilot.ResumeVersion{},
 	}
 }
 
@@ -207,4 +209,11 @@ func (m *MemRepo) ListApplications() []applypilot.Application {
 		out = append(out, a)
 	}
 	return out
+}
+
+func (m *MemRepo) SaveResumeVersion(rv applypilot.ResumeVersion) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rvs[rv.ID] = rv
+	return nil
 }

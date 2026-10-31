@@ -81,15 +81,29 @@ const (
 
 // Application 一条投递记录。
 type Application struct {
-	ID          string    `json:"id"`
-	CandidateID string    `json:"candidate_id"`
-	JobID       string    `json:"job_id"`
-	Score       MatchScore `json:"score"`    // 投递时的评分快照（含明细，便于审计）
-	Status      string    `json:"status"`
-	Channel     string    `json:"channel"`  // 投递渠道（适配器类型）
-	Notes       string    `json:"notes"`    // 决策理由 / 人工备注
-	AppliedAt   int64     `json:"applied_at"`
-	CreatedAt   int64     `json:"created_at"`
+	ID            string     `json:"id"`
+	CandidateID   string     `json:"candidate_id"`
+	JobID         string     `json:"job_id"`
+	JobSnapshotID string     `json:"job_snapshot_id"` // 钉死材料对应的 JD 版本（设计 §2.3，便于复现为何被筛）
+	Score         MatchScore `json:"score"`           // 投递时的评分快照（含明细，便于审计）
+	Status        string     `json:"status"`
+	Channel       string     `json:"channel"`         // 投递渠道（适配器类型）
+	Notes         string     `json:"notes"`           // 决策理由 / 人工备注
+	ResumeVersion string     `json:"resume_version"`  // 关联的定制简历版本 id（ap_resume_versions.id）
+	AppliedAt     int64      `json:"applied_at"`
+	CreatedAt     int64      `json:"created_at"`
+}
+
+// ResumeVersion 一次定制生成的简历版本（对齐设计文档 §2.2 resume_version；与 Application 绑定，
+// 审计「为何被筛 / 投了什么版本」）。content 为定制后的简历文本（若落地为文件则填 storage_path）。
+type ResumeVersion struct {
+	ID            string `json:"id"`
+	CandidateID   string `json:"candidate_id"`
+	Format        string `json:"format"`         // docx / pdf / markdown
+	Content       string `json:"content"`         // 定制后的简历文本（可空，取决于落盘策略）
+	StoragePath   string `json:"storage_path"`    // 落盘路径（<rootDir>/uploads/up_xxx.<ext>）
+	SnapshotOfJob string `json:"snapshot_of_job"` // 由哪条 JD 定制（钉 job_id）
+	CreatedAt     int64  `json:"created_at"`
 }
 
 // AutoPilotStatus 无任值守运行的一次「批次」状态（对齐 career-ops 的 status-log.tsv 思路）。

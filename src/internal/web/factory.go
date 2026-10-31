@@ -2,6 +2,8 @@ package web
 
 import (
 	"database/sql"
+	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -209,10 +211,26 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		// 工作流执行体：把 applypilot 引擎接到 Executor，使「自动投简历」等内置工作流真正跑一轮。
 		// 安全默认：浏览器用 StubBrowser（绝不 headless 裸提交），策略用 DefaultStrategy（AutoSubmit=false，
 		// 一切值得投的职位先进人工审核闸门）；真正投递由用户显式开启 autoSubmit 或经审核确认触发。
-		wfRegistry := applypilot.NewRegistry()
+		//
+		// 持久化：默认用 SQLite（与 workflow 同库、全局单连接），使职位/投递/简历版本跨重启可累积；
+		// EnsureSchema 失败则回落内存版，保证模块不致命降级。
+		wfRepo := applypilot.Repo(workflow.NewMemRepo())
+		sr := applypilot.NewSQLiteRepo(d.DB)
+		if serr := sr.EnsureSchema(); serr == nil {
+			wfRepo = sr
+		} else {
+			log.Warnf("[workflow] applypilot SQLite 建表失败，回落内存仓储：%v", serr)
+		}
+		// 招聘看板：从 <rootDir>/applypilot/boards.json 加载公开 posting API 接入（零 token 抓取）；
+		// 文件缺失则注册表为空适配器（安全：不联网、不裸爬）。
+		boardsPath := filepath.Join(d.Config.RootDir(), "applypilot", "boards.json")
+		boards, berr := applypilot.LoadBoards(boardsPath)
+		if berr != nil {
+			log.Warnf("[workflow] 读取 boards.json 失败：%v", berr)
+		}
+		wfRegistry := applypilot.BuildRegistry(boards, &http.Client{Timeout: 15 * time.Second})
 		wfStrategy := applypilot.DefaultStrategy()
 		wfBrowser := applypilot.StubBrowser{}
-		wfRepo := workflow.NewMemRepo()
 		wfCandidate := loadApplyCandidate(d.Config.RootDir())
 		wfAP := applypilot.New(applypilot.Deps{
 			Registry: wfRegistry,
