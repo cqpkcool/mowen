@@ -20,10 +20,16 @@
     // 「节点 / 信息」两枚 Tab；抽屉那层整块退役）。
     // 分组就按 AL_NODE_CAT 现算，不另立一张分组表——两张表迟早分叉，色卡、分组、小地图
     // 必须读同一个来源。仍可拖动建节点（drop 走原来那条 alOpenNodeModal 路径）。
-    function sidePalItem(type) {
-      return '<div class="rf-cpal-item rf-' + type + '" draggable="true" data-nodetype="' + type + '"'
+    function sidePalItem(type, parentType) {
+      // 有上游上下文时（端口上的 ＋ / 把连线拖到空白处松手），这一枚会不会被兼容判据拒掉，
+      // 在点下去之前就该说出来——查的是服务端下发的矩阵，不是这里重算的规则。
+      var v = parentType ? alIfaceVerdict(parentType, type) : { ok: true, reason: '' };
+      var off = !v.ok;
+      var tip = off ? v.reason + '（拖到画布空白处仍可单独建节点，只是不接在这一枚之后）'
+        : alNodeLabel(type) + '（拖动到画布、或点击建节点）';
+      return '<div class="rf-cpal-item rf-' + type + (off ? ' rf-cpal-off' : '') + '" draggable="true" data-nodetype="' + type + '"'
         + ' style="--nc:var(--c-' + alNodeCat(type) + ')"'
-        + ' title="' + esc(alNodeLabel(type)) + '（拖动到画布、或点击建节点）">'
+        + ' title="' + esc(tip) + '">'
         + '<span class="rf-cpal-ic">' + alNodeIcon(type) + '</span>'
         + '<span class="rf-cpal-txt"><b>' + esc(alNodeLabel(type)) + '</b><small>' + esc(alNodeBrief(type)) + '</small></span>'
         + '</div>';
@@ -40,28 +46,6 @@
       });
       return out;
     }
-    var icoPlus = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
-    var icoCapsule = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 12h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
-    var icoEllipse = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="10" ry="7" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
-    var icoRRect = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="4" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
-    var icoRect = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
-    var icoHex = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="8,4 16,4 21,12 16,20 8,20 3,12" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
-    var icoDiamond = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 L21 12 L12 21 L3 12 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
-    var icoParallelogram = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="6,6 20,6 17,18 3,18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
-    var icoBrowser = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><line x1="3" y1="9" x2="21" y2="9" stroke="currentColor" stroke-width="2"/><circle cx="7" cy="6.5" r="1" fill="currentColor"/><circle cx="10.5" cy="6.5" r="1" fill="currentColor"/></svg>';
-    // 意图分流：一个入口扇出到多条分支（Router 架构的「分类 → 分派」）。
-    var icoRouter = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2.4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7.6 12 L15 5.5 M7.6 12 L15 12 M7.6 12 L15 18.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M18.5 5.5 h2.5 M18.5 12 h2.5 M18.5 18.5 h2.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
-    // 规划：一列带勾选项的步骤清单（Plan-and-Execute 的队列）。
-    var icoChecklist = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l1.6 1.8L8 4.4M3 12l1.6 1.8L8 10.4M3 18l1.6 1.8L8 16.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 6h10M11 12h10M11 18h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
-    // 观察摘要：整页长文压成几行要点。
-    var icoCompress = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h5M4 6V11M20 6h-5M20 6V11M12 2v4M9.5 4.5 12 2l2.5 2.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 16h12M8 20h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
-    // 分层压缩：一只漏斗——上面散着多条来料，中间收成一段，下面出要点（切段→抽取→归并）。
-    var icoFunnel = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18M6 4v3.5l6 6.5 6-6.5V4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 14v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M8.5 21h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
-    // 代码执行：终端提示符 + 光标块（CodeAct 常驻内核）。
-    var icoTerminal = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 10l3 2.4L7 15M12.5 15.5h4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-
-    // 知识库检索：一页资料 + 一枚放大镜（「有一摞文档」和「去里面捞」是同一格的两件事，图标要一次讲完）。
-    var icoKb = '<svg class="rf-pal-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h7l4 4v5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 3v13h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 8h4M8 12h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="16.5" cy="16.5" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19.4 19.4 22 22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 
     // 规划节点 mode 的中文说明（与后端 nodes/plan.go planWorkConfig.Mode 取值一致）。
     function alPlanModeLabel(mode) {
@@ -72,7 +56,7 @@
       return '自动(先规划后取步)';
     }
 
-    // 压缩模式的中文说明，读在节点图标的悬停标题上（AL_COMPACT_TYPES 那 7 类都有）。
+    // 压缩模式的中文说明，读在节点图标的悬停标题上（AL_COMPACT_TYPES 那 8 类都有）。
     // 与后端 nodes/compress_config.go compressModeKey 取值一致。
     function alCompactModeLabel(mode) {
       var m = (mode || '').trim();
@@ -117,31 +101,37 @@
     var sideToggleIco = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">'
       + '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/>'
       + '<line x1="10" y1="2.5" x2="10" y2="13.5" stroke="currentColor" stroke-width="1.4"/></svg>';
-    m.body.innerHTML = ''
-      + '<div class="rf-cv-toolbar">'
-      + '<button class="btn tiny" data-cv="zoom-out">−</button>'
+    // 工具组（2026-10-19 四轮裁定：按钮改 IDEA 默认款后整组搬进 .modal-head，原 .rf-cv-toolbar 那一行删除；
+    // 标题栏按用户给的参考样式布局——标题钉左，控件组整体靠右（margin-left:auto），
+    // 侧栏开关图标 + 关闭 × 贴在控件组右端，与参考截图同一范式）。
+    // 按钮一律 IDEA 默认款（.btn 本体实底描边，不挂 ghost）；侧栏开关是图标钮，保持幽灵款不抢戏。
+    var toolsHTML = '<div class="rf-cv-tools">'
+      + '<button class="btn tiny" data-cv="zoom-out" title="缩小">−</button>'
       + '<span class="rf-cv-zoom" data-cv="zoomlabel">100%</span>'
-      + '<button class="btn tiny" data-cv="zoom-in">＋</button>'
-      + '<button class="btn tiny ghost" data-cv="reset">重置视图</button>'
-      + '<button class="btn tiny ghost" data-cv="auto-layout" title="自动布局（拓扑分层）">自动布局</button>'
-      + '<button class="btn tiny ghost" data-lockhide data-cv="add-node" title="添加节点（右侧栏「节点」页，可搜索）">添加节点</button>'
-      + '<button class="btn tiny ghost" data-cv="validate" title="校验画布结构是否可运行">校验</button>'
+      + '<button class="btn tiny" data-cv="zoom-in" title="放大">＋</button>'
+      + '<button class="btn tiny" data-cv="reset">重置视图</button>'
+      + '<button class="btn tiny" data-cv="auto-layout" title="自动布局（拓扑分层）">自动布局</button>'
+      + '<button class="btn tiny" data-lockhide data-cv="add-node" title="添加节点（右侧栏「节点」页，可搜索）">添加节点</button>'
+      + '<button class="btn tiny" data-cv="validate" title="校验画布结构是否可运行">校验</button>'
       // 操作按钮：按用户要求放到「重置视图」后面；运行在最后。
       // 运行中要隐藏的那几个用 data-lockhide 标记，由 applyRunLock 切换（不能在此处求值一次）。
-      + '<button class="btn tiny danger ghost" data-lockhide data-cv="del">删除选中</button>'
-      + '<button class="btn tiny ghost" data-lockhide data-cv="undo" title="撤销（Ctrl+Z）">撤销</button>'
-      + '<button class="btn tiny ghost" data-lockhide data-cv="redo" title="重做（Ctrl+Y）">重做</button>'
-      + '<button class="btn tiny ghost" data-lockhide data-cv="load-default" title="加载默认画布模板">加载默认画布</button>'
-      + '<button class="btn tiny ' + (cv.g.mode === 'closed' ? 'ghost' : 'primary') + '" data-cv="run">运行</button>'
+      + '<button class="btn tiny danger" data-lockhide data-cv="del">删除选中</button>'
+      + '<button class="btn tiny" data-lockhide data-cv="undo" title="撤销（Ctrl+Z）">撤销</button>'
+      + '<button class="btn tiny" data-lockhide data-cv="redo" title="重做（Ctrl+Y）">重做</button>'
+      + '<button class="btn tiny" data-lockhide data-cv="load-default" title="加载默认画布模板">加载默认画布</button>'
+      // 「简历模板」那颗按钮 2026-10-21 随「工具栏上的简历模板就不要了」删掉：入口搬进节点弹窗的「模板」栏（04a）。
+      + '<button class="btn tiny ' + (cv.g.mode === 'closed' ? '' : 'primary') + '" data-cv="run">运行</button>'
       // 运行态指示（异步运行期间显示 + 停止按钮）。
       + '<span class="rf-run-status" data-cv="run-status" style="display:none">'
       + '<span class="rf-spin"></span><span data-cv="run-status-text">运行中…</span>'
-      + '<button class="btn tiny danger ghost" data-cv="stop" title="停止当前运行">停止</button></span>'
+      + '<button class="btn tiny danger" data-cv="stop" title="停止当前运行">停止</button></span>'
       + '<span class="rf-sep"></span>'
-      + '<button class="btn tiny ' + (cv.mode === 'pan' ? 'primary' : 'ghost') + '" data-cv="mode-pan">平移</button>'
-      + '<button class="btn tiny ' + (cv.mode === 'select' ? 'primary' : 'ghost') + '" data-cv="mode-select">框选</button>'
+      + '<button class="btn tiny ' + (cv.mode === 'pan' ? 'primary' : '') + '" data-cv="mode-pan">平移</button>'
+      + '<button class="btn tiny ' + (cv.mode === 'select' ? 'primary' : '') + '" data-cv="mode-select">框选</button>'
       + '<button class="btn tiny ghost rf-side-toggle" data-cv="side-toggle" title="显示/隐藏右侧栏（节点面板 / 画布信息）" aria-label="显示/隐藏右侧栏">' + sideToggleIco + '</button>'
-      + '</div>'
+      + '</div>';
+    m.overlay.querySelector('.modal-head .x').insertAdjacentHTML('beforebegin', toolsHTML);
+    m.body.innerHTML = ''
       + '<div class="rf-cv-readonly" data-cv="readonly">⚠ 运行中：只读，结构不可编辑（可平移 / 缩放 / 查看）</div>'
       + '<div class="rf-cv-body" data-cv="pane-canvas">'
       + '  <div class="rf-cv-viewport" data-cv="viewport">'
@@ -200,7 +190,8 @@
     function isRunning() { return !!(cv.g && cv.g.status === 'running'); }
     function applyRunLock() {
       var r = isRunning();
-      m.body.querySelectorAll('[data-lockhide]').forEach(function (el) { el.style.display = r ? 'none' : ''; });
+      // lockhide 那几个住在 .modal-head 的工具组里（2026-10-19 四轮起），不在 m.body，必须从 overlay 找。
+      m.overlay.querySelectorAll('[data-lockhide]').forEach(function (el) { el.style.display = r ? 'none' : ''; });
       var ro = m.body.querySelector('[data-cv="readonly"]');
       if (ro) ro.style.display = r ? '' : 'none';
       // 运行中只读：加不了节点，所以「节点」Tab 整块置灰（不隐藏——隐藏会让人以为面板坏了），
@@ -281,12 +272,13 @@
 
     function applyTransform() {
       world.style.transform = 'translate(' + cv.tx + 'px,' + cv.ty + 'px) scale(' + cv.scale + ')';
-      // 点阵背景画在 viewport 上（它不随 world 缩放），所以格距与偏移都要手动按 scale 换算：
+      // 网格线背景画在 viewport 上（它不随 world 缩放），所以格距与偏移都要手动按 scale 换算：
       // 少这一对赋值，缩放后「节点动、点不动」，网格密度就和节点脱节。
       viewport.style.backgroundPosition = cv.tx + 'px ' + cv.ty + 'px';
       viewport.style.backgroundSize = (RF_CV_DOT * cv.scale) + 'px ' + (RF_CV_DOT * cv.scale) + 'px';
       var pct = Math.round(cv.scale * 100);
-      var z = m.body.querySelector('[data-cv="zoomlabel"]'); if (z) z.textContent = pct + '%';
+      // zoomlabel 住在 .modal-head 的工具组里（2026-10-19 四轮起），不在 m.body。
+      var z = m.overlay.querySelector('[data-cv="zoomlabel"]'); if (z) z.textContent = pct + '%';
       var grid = m.body.querySelector('[data-cv="grid"]'); if (grid) grid.textContent = '缩放 ' + pct + '%';
       drawMini();
     }
@@ -333,6 +325,9 @@
     // ---- 「节点」Tab：搜索 + 六分类分组 ----
     function renderPalList(filter) {
       var q = (filter || '').trim().toLowerCase();
+      // 当前有没有「上游那一位」：没有就整份名单照旧全可点；有就按矩阵逐枚判。
+      var pn = _cvPalParent ? findNodeIn(_cvPalParent) : null;
+      var parentType = pn ? pn.type : '';
       var out = [];
       sidePalGroups().forEach(function (grp) {
         var items = grp[1].filter(function (t) {
@@ -341,7 +336,7 @@
         });
         if (!items.length) return;
         out.push(sidePalCat(grp[0]));
-        items.forEach(function (t) { out.push(sidePalItem(t)); });
+        items.forEach(function (t) { out.push(sidePalItem(t, parentType)); });
       });
       palList.innerHTML = out.length ? out.join('') : '<div class="rf-cpal-empty">没有匹配的节点</div>';
     }
@@ -357,6 +352,12 @@
       m.overlay.classList.remove('side-hidden');
       renderPalList(palQ ? palQ.value : '');
       setSideTab('pal');
+      // 接口清单还没到货时那一份名单是「全可点」的假象：补画一次，让不兼容的条目显出灰态。
+      if (p && !_alIfaceDoc) {
+        alLoadNodeInterfaces().then(function (doc) {
+          if (doc && _cvPalParent === parentNid) renderPalList(palQ ? palQ.value : '');
+        });
+      }
       if (palQ) setTimeout(function () { palQ.focus(); }, 60);
     }
     function alClosePalette() {
@@ -370,6 +371,13 @@
     // 然后走与「拖动建节点」同一个新建弹窗——不另开一条落库路径。
     function alAddFromPalette(type) {
       var p = _cvPalParent ? findNodeIn(_cvPalParent) : null;
+      // 这一条出口同样会产出一根连线，所以判据在这里再拦一次：面板上的灰态只是提示，
+      // 清单还没到货时（查表放行）由后端 createEdge 用同一段 dao 兜底。拒绝时不关面板，
+      // 用户要的就是「换一枚再点」。
+      if (p) {
+        var v = alIfaceVerdict(p.type, type);
+        if (!v.ok) { toast(v.reason, 'warn'); return; }
+      }
       var r = viewport.getBoundingClientRect();
       var posX, posY;
       if (p) { posX = snap(p.posX + RF_CV_W + RF_CV_HGAP); posY = snap(p.posY); }
@@ -549,10 +557,26 @@
           var rc = alSafeObj(n.workConfig);
           extra = '<div class="rf-cbranch rf-crepl">' + esc(rc.kernel === 'python' ? 'Python 内核' : 'Node 内核') +
             ' · 超时 ' + (rc.timeoutMs > 0 ? Math.round(rc.timeoutMs / 1000) : 30) + 's</div>';
+        } else if (n.type === 'model-constraint') {
+          // 卡片这一行报的是「这一轮会交出什么」：模板（「模板」栏选的那一份）定版式，重问次数定代价（一次=一枚真调用）。
+          var mc = alSafeObj(n.workConfig);
+          extra = '<div class="rf-cbranch rf-cmconstraint">模板 ' + esc(mc.theme || 'classic') +
+            ' · 重问 ' + (mc.maxRepair === undefined || mc.maxRepair === '' ? 1 : mc.maxRepair) + ' 次' +
+            (mc.requireSections ? ' · 必出 ' + esc(String(mc.requireSections).split(/[,，、;；\s]+/).filter(Boolean).length) + ' 栏' : '') +
+            '</div>';
+        } else if (n.type === 'template-render') {
+          // 合并后这一行要同时说清三件事：用哪份模板、网页交付件叫什么（{__fileStem__} 是「按模型起好的主干分目录」）、
+          // 以及转成哪几种格式——三种格式与它同目录同主干，所以只报这一个名字就够。
+          var tr = alSafeObj(n.workConfig);
+          var trFmt = String(tr.formats || '').split(/[,，、;；\s]+/).filter(Boolean);
+          extra = '<div class="rf-cbranch rf-ctrender">' +
+            (tr.templateMode === 'builtin' ? '用模板 ' + esc(tr.theme || 'classic') : '取上游模板') +
+            ' → ' + esc(tr.htmlName || 'resume.html') +
+            '（' + esc(trFmt.length ? trFmt.join('/') : 'pdf/docx/pptx') + ' 同目录同主干）</div>';
         }
         // n8n 风格卡片：左侧彩色图标徽标 + 右侧标签/说明，去掉原 PowerDesigner 形状 SVG。
         // 图标同时是「配置」入口（单击，见 03 的 click 分派）：卡片左下角那枚压缩芯片删掉后，
-        // 入口按 AL_COMPACT_TYPES 那 7 类调模型的节点挂——配置页里只有这 7 类渲染压缩段，
+        // 入口按 AL_COMPACT_TYPES 那 8 类调模型的节点挂——配置页里只有这 8 类渲染压缩段，
         // 用 AL_CONFIG_TAB_TYPES（含 repl）当判据就是给没压缩段的节点挂假入口。
         var icoCls = 'rf-cicon rf-b-' + esc(n.type);
         var icoTitle = alNodeLabel(n.type);
@@ -589,6 +613,25 @@
     function updateSide() {
       var h = '<h4>画布</h4><div class="rf-meta">模式：' + alModeLabel(cv.g.mode) + ' · 循环上限：' + (cv.g.maxIterations || 0) + '（0=无限）</div>';
       h += '<div class="rf-meta">节点 ' + (cv.g.nodes ? cv.g.nodes.length : 0) + ' · 连线 ' + (cv.g.edges ? cv.g.edges.length : 0) + '</div>';
+      // 存量不兼容连线：按裁定只**列出**——不拦运行、不自动删（ValidateForRun 一红会让引擎
+      // 删掉整张用户画布重播种，那条后果不该由这份判据来承担）。判据仍是服务端那一张矩阵，
+      // 所以这里说的「不兼容」和拖新线时被拒是同一句话。
+      var stale = [];
+      (cv.g.edges || []).forEach(function (e) {
+        var a = findNodeIn(e.fromNode), b = findNodeIn(e.toNode);
+        if (!a || !b) return;
+        var v = alIfaceVerdict(a.type, b.type);
+        if (!v.ok) stale.push({ id: e.id, from: e.fromNode, to: e.toNode, reason: v.reason });
+      });
+      if (stale.length) {
+        h += '<h4 style="margin-top:10px">接口不兼容的连线（' + stale.length + '）</h4>';
+        h += '<div class="rf-meta">判据生效前就连好的线，照旧能跑；想改就点它删掉再重连。</div>';
+        stale.forEach(function (s) {
+          h += '<div class="rf-edge"><span class="rf-badge">' + esc(nodeNameIn(s.from)) + ' → ' + esc(nodeNameIn(s.to)) + '</span>'
+            + (isRunning() ? '' : ' <button class="btn tiny danger ghost" data-cv="del-edge" data-eid="' + esc(s.id) + '">删除</button>')
+            + '</div><div class="rf-meta rf-onedge-text">' + esc(s.reason) + '</div>';
+        });
+      }
       var sn = Object.keys(cv.selNodes), se = Object.keys(cv.selEdges);
       h += '<h4 style="margin-top:10px">选中</h4>';
       if (!sn.length && !se.length) h += '<div class="rf-meta">未选中（点节点选中，Ctrl 多选）</div>';
@@ -619,26 +662,6 @@
       infoEl.innerHTML = h;
       // 校验结果在 updateSide 重建 innerHTML 后重新挂回（持久显示直到下次校验）。
       if (_alLastValidation !== null) renderValidationResult();
-    }
-    // 节点图标（n8n 风格卡片左侧徽标，复用调色板图标形状）。
-    function alNodeIcon(t) {
-      switch (t) {
-        case 'start': return icoCapsule;
-        case 'end': return icoEllipse;
-        case 'model': return icoRRect;
-        case 'tools': return icoRect;
-        case 'judge': return icoHex;
-        case 'branch': return icoDiamond;
-        case 'intent': return icoRouter;
-        case 'validate': return icoParallelogram;
-        case 'plan': return icoChecklist;
-        case 'summarize': return icoCompress;
-        case 'compress': return icoFunnel;
-        case 'knowledge': return icoKb;
-        case 'repl': return icoTerminal;
-        case 'e2e': return icoBrowser;
-        default: return icoRRect;
-      }
     }
     function renderValidationResult() {
       var el = infoEl.querySelector('[data-cv="validate-result"]');
@@ -687,9 +710,11 @@
       if (fromId === toId) return { ok: false, reason: '不能连自己' };
       var from = findNodeIn(fromId), to = findNodeIn(toId);
       if (!from || !to) return { ok: false, reason: '节点不存在' };
-      // 流程语义：开始只能出，结束只能入。
-      if (to.type === 'start') return { ok: false, reason: '「开始」节点不能作为目标' };
-      if (from.type === 'end') return { ok: false, reason: '「结束」节点不能作为源' };
+      // 「开始只能出、结束只能入」和各类节点的输入/输出接口兼容，全部只问一张表：
+      // 服务端下发的矩阵（dao/node_iface.go 算好），这里不再自判类型。
+      // 于是页签上写的「能接/不能接」与拖线时的拦截不可能各说各话。
+      var iv = alIfaceVerdict(from.type, to.type);
+      if (!iv.ok) return { ok: false, reason: iv.reason };
       // 重复边
       for (var i = 0; i < (cv.g.edges || []).length; i++) {
         var e = cv.g.edges[i];
@@ -748,6 +773,8 @@
     function pasteSelection() {
       if (!_alClipboard || !_alClipboard.nodes.length) { toast('剪贴板为空（先选中节点按 Ctrl+C）', 'warn'); return; }
       var idmap = {};
+      // 这一次粘贴被接口判据拒掉的连线理由（每次调用各留一份，绝不跨粘贴残留）。
+      var pasteRejects = [];
       var chain = Promise.resolve();
       _alClipboard.nodes.forEach(function (n) {
         chain = chain.then(function () {
@@ -764,7 +791,10 @@
         _alClipboard.edges.forEach(function (e) {
           echain = echain.then(function () {
             if (!idmap[e.fromNode] || !idmap[e.toNode]) return;
-            return api('POST', alBase() + '/edges', { fromNode: idmap[e.fromNode], toNode: idmap[e.toNode] }).catch(function () {});
+            // 被接口判据拒掉的内部连线要**数出来**（原来这里 .catch 空转，粘完只报「N 个节点」，
+            // 少掉的那条线没人知道）：复制的是存量连线，判据生效前连好的线本来就接不上。
+            return api('POST', alBase() + '/edges', { fromNode: idmap[e.fromNode], toNode: idmap[e.toNode] })
+              .catch(function (err) { pasteRejects.push((err && err.message) || '连线被拒'); });
           });
         });
         return echain;
@@ -772,7 +802,9 @@
         reloadCanvas();
         cv.selNodes = {}; Object.keys(idmap).forEach(function (k) { cv.selNodes[idmap[k]] = true; });
         updateSelVisual();
-        toast('已粘贴 ' + Object.keys(idmap).length + ' 个节点', 'ok');
+        toast('已粘贴 ' + Object.keys(idmap).length + ' 个节点'
+          + (pasteRejects.length ? '，' + pasteRejects.length + ' 条连线被拒：' + pasteRejects[0] : ''),
+          pasteRejects.length ? 'warn' : 'ok');
       }).catch(function (e) { toast((e && e.message) || '粘贴失败', 'err'); });
     }
 
@@ -865,7 +897,8 @@
       });
     }
     function updateRunStatus(text, show) {
-      var box = m.body.querySelector('[data-cv="run-status"]');
+      // run-status 住在 .modal-head 的工具组里（2026-10-19 四轮起），不在 m.body。
+      var box = m.overlay.querySelector('[data-cv="run-status"]');
       if (!box) return;
       box.style.display = show ? 'inline-flex' : 'none';
       if (text) { var t = box.querySelector('[data-cv="run-status-text"]'); if (t) t.textContent = text; }
@@ -887,8 +920,10 @@
     // 加载默认画布：模板选择窗与它自己的确认框住在 02e-looptype-picker.js（那片只经 _alCtx
     // 回到本闭包的 cv/autoLayout），这里不再留一份实现——两处入口会各自漂。
     function updateModeBtns() {
-      m.body.querySelector('[data-cv="mode-pan"]').className = 'btn tiny ' + (cv.mode === 'pan' ? 'primary' : 'ghost');
-      m.body.querySelector('[data-cv="mode-select"]').className = 'btn tiny ' + (cv.mode === 'select' ? 'primary' : 'ghost');
+      // 平移/框选两颗住在 .modal-head 的工具组里（2026-10-19 四轮起），不在 m.body；
+      // 非激活态用 IDEA 默认实底款（不挂 ghost），与工具组其他按钮同一族。
+      m.overlay.querySelector('[data-cv="mode-pan"]').className = 'btn tiny ' + (cv.mode === 'pan' ? 'primary' : '');
+      m.overlay.querySelector('[data-cv="mode-select"]').className = 'btn tiny ' + (cv.mode === 'select' ? 'primary' : '');
     }
     function zoomBy(factor, cx, cy) {
       var r = viewport.getBoundingClientRect();
@@ -914,7 +949,10 @@
       var w = Math.max(1, maxX - minX), h = Math.max(1, maxY - minY);
       var s = Math.min((r.width - pad * 2) / w, (r.height - pad * 2) / h);
       if (!isFinite(s) || s <= 0) s = 1;
-      s = Math.max(0.3, Math.min(RF_CV_MAX, s));
+      // 只缩不放：这一格的上限刻意是 1 而不是 RF_CV_MAX。节点少而画布大时，「框进视口」算出来的是
+      // 1.66 倍，症状是打开默认比实际大六成、卡片上的中文被放大到发虚，而右下角那个百分比跟着说谎。
+      // 要看清就自己点放大——那是用户主动要的；打开时替他放大不是。
+      s = Math.max(0.3, Math.min(1, s));
       cv.scale = s;
       cv.tx = (r.width - w * s) / 2 - minX * s;
       cv.ty = (r.height - h * s) / 2 - minY * s;

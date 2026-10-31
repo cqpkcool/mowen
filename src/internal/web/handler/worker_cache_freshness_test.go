@@ -38,7 +38,7 @@ func newCacheFreshnessRouter(t *testing.T, db string) (*wsvc.Router, *dao.Factor
 	}
 	t.Cleanup(func() { _ = factory.Close() })
 	owner := NewWorkerHandler(nil, cfg.Create(dir), factory.ModelConfigs, factory.Workers, factory.Sessions,
-		factory.Conversations, nil, nil, factory.Tasks, factory.Cycles, nil, nil, nil, nil)
+		factory.Conversations, nil, nil, factory.Tasks, nil)
 	router := wsvc.NewRouter()
 	NewWorkerCrudHandler(owner).register(router)
 	NewSessionHandler(owner).register(router)

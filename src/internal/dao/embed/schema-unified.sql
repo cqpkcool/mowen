@@ -69,10 +69,10 @@ CREATE TABLE IF NOT EXISTS messages (
   session_id   TEXT NOT NULL,
   task_id      TEXT NOT NULL DEFAULT '',
   role         TEXT NOT NULL,
-  -- 消息来源：user=用户原始提交；reviewer=评审委员会反馈（作为子任务的用户消息下发）。
-  -- 用于前端/评审上下文区分「用户提问」与「评审员反馈」，不把反馈伪装成用户消息（需求第八节）。
+  -- 消息来源：user=用户原始提交；wechat=微信客户消息（由适配器落库并标注）。
+  -- 用于前端区分「我打的字」与「外部渠道来的字」，不把渠道消息伪装成用户手输。
   source       TEXT NOT NULL DEFAULT 'user',
-  -- 本条消息发起者的角色名：user 恒为「我」；reviewer 为具体评审员名（与 source 配套）。
+  -- 本条消息发起者的角色名：user 恒为「我」；wechat 为客户昵称（与 source 配套）。
   source_name  TEXT NOT NULL DEFAULT '',
   content      TEXT NOT NULL DEFAULT '',
   -- tool_calls 是 OpenAI 协议字段名，不套 _json 后缀（见本文件头规范第 2 条的协议例外）。
@@ -102,6 +102,9 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session_id_seq           ON messages(session_id, seq);
 CREATE INDEX IF NOT EXISTS idx_messages_session_id_in_context    ON messages(session_id, in_context);
+-- task_id 上这条索引服务的是「删任务」那条链：DELETE FROM messages WHERE task_id=?
+-- 与删单条任务时收附件物理文件的 UploadFilesByTask，两条都不带 session_id，没它就得整表扫。
+CREATE INDEX IF NOT EXISTS idx_messages_task_id                  ON messages(task_id);
 
 -- chat_events（原 chat_log）：会话的「展示 + 执行轨迹」事件流。
 -- 叫 log 名不副实——它既承载聊天行，也承载 role=trace_* 的执行轨迹行，本质是事件流。
@@ -195,6 +198,11 @@ CREATE TABLE IF NOT EXISTS role_presets (
   -- 该角色的默认工具白名单（JSON 字符串数组）。空串 = 不限制；"[]" = 限制但一个都没勾（零工具）。
   -- 两者必须可区分，否则「不限制」会被读成「什么都不给」。
   default_tools   TEXT NOT NULL DEFAULT '',
+  -- 该角色建议的 agentloop 默认画布类型（13 选 1 的字面值）。空串 = 不表态：
+  -- 套用它的员工沿用当前画布，绝不因为选了这张卡就被重铺。
+  -- 与 default_tools 必须一起看：画布节点自己声明的工具白名单/禁用会和员工勾选取交集，
+  -- 所以这一列决定了上一列那些勾选在运行期到底生不生效（见 loop/dao 的画布工具契约表）。
+  loop_type       TEXT NOT NULL DEFAULT '',
   sort_order      INTEGER NOT NULL DEFAULT 0,
   built_in        INTEGER NOT NULL DEFAULT 0,
   created_at      INTEGER NOT NULL
@@ -251,6 +259,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   session_id  TEXT NOT NULL,
   user_text   TEXT NOT NULL DEFAULT '',
   images_json TEXT NOT NULL DEFAULT '[]',
+  -- 随本条任务上传的通用文件附件（JSON 数组，元素含 url/name/kind/content）。
+  -- 必须落这一列：任务被 claim 之后，请求是由**这一行**重建的（RequestFromTask），
+  -- 不存的话排队/流式这条路上附件到不了模型——用户传了 PDF，模型只看到一句提问。
+  attachments_json TEXT NOT NULL DEFAULT '[]',
   mode        TEXT NOT NULL DEFAULT 'agent',
   status      TEXT NOT NULL DEFAULT 'pending',
   seq         INTEGER NOT NULL DEFAULT 0,
@@ -259,140 +271,20 @@ CREATE TABLE IF NOT EXISTS tasks (
   ended_at    INTEGER NOT NULL DEFAULT 0,
   -- 已落库的用户消息 id：runOne 落库后置位，重启续跑时据此免重插（用户消息「正好一次」）。
   user_msg_id TEXT NOT NULL DEFAULT '',
-  -- 任务链：评审「反馈回写 → 员工修订」闭环中，每轮修订是独立子任务，parent_task_id 指向上一轮任务，
+  -- 任务链：派生任务（如「回退到某一轮）新建独立子任务时，parent_task_id 指向上一轮任务，
   -- 根任务（用户原始提交）parent_task_id=''。
   parent_task_id TEXT NOT NULL DEFAULT '',
   -- root_task_id 冗余存本条任务链的根任务 id（我发的第一条）。有了它，查整条链只需一次
   -- WHERE root_task_id=? 排序，不必从最后一环沿 parent_task_id 层层回溯（故 parent 不建索引）。
   root_task_id   TEXT NOT NULL DEFAULT '',
-  -- 任务来源：user=用户原始提交；reviewer=评审委员会反馈派生的修订子任务。
-  -- source_name 本环发起者的角色名（user→「我」；reviewer→具体评审员名）。
+  -- 任务来源：user=用户原始提交（派生任务目前同样由用户发起）。
+  -- source_name 本环发起者的角色名（user→「我」）。
   source      TEXT NOT NULL DEFAULT 'user',
   source_name TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_worker_id_session_id_status_seq ON tasks(worker_id, session_id, status, seq);
 CREATE INDEX IF NOT EXISTS idx_tasks_status                          ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_root_task_id                    ON tasks(root_task_id);
-
--- ============================================================
--- 评审记录（原「工作室 = 评审委员会」概念已移除，需求第十一节「无工作室化」）
--- task_review_* 仅记录评审过程，绝不写 worker 的 messages / tasks 表（需求硬约束 C2/C5）。
--- 评审容器不再有 studios 实体：评审周期直接按 worker_id 归属（见 v21 迁移删 studios 表）。
--- 产物快照表 studio_review_artifacts 已删除（v5）：从无调用点，产物清单由 chat_events 的
--- tool 结果实时解析（handler.parseTaskArtifactsFromLog）。
--- ============================================================
-
-CREATE TABLE IF NOT EXISTS task_review_cycles (
-  id         TEXT PRIMARY KEY,
-  task_id    TEXT NOT NULL DEFAULT '',
-  session_id TEXT NOT NULL DEFAULT '',
-  worker_id  TEXT NOT NULL DEFAULT '',
-  cycle_no   INTEGER NOT NULL DEFAULT 0,
-  status     TEXT NOT NULL DEFAULT 'reviewing',
-  round      INTEGER NOT NULL DEFAULT 0,
-  -- 串行阶段式进度（P1-5，R-7）：当前评审员下标 + 该评审员内部已审轮次（DB 为真相源）。
-  reviewer_idx   INTEGER NOT NULL DEFAULT 0,
-  reviewer_round INTEGER NOT NULL DEFAULT 0,
-  created_at  INTEGER NOT NULL,
-  ended_at    INTEGER NOT NULL DEFAULT 0,
-  -- 最后活动时间戳：启动时扫描「滞留周期」置 errored 的依据。
-  updated_at  INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS idx_task_review_cycles_task_id   ON task_review_cycles(task_id);
-CREATE INDEX IF NOT EXISTS idx_task_review_cycles_worker_id ON task_review_cycles(worker_id);
-
-CREATE TABLE IF NOT EXISTS task_review_verdicts (
-  id            TEXT PRIMARY KEY,
-  cycle_id      TEXT NOT NULL,
-  persona_id    TEXT NOT NULL DEFAULT '',
-  persona_name  TEXT NOT NULL DEFAULT '',
-  verdict       TEXT NOT NULL DEFAULT 'undecided',
-  findings_json TEXT NOT NULL DEFAULT '[]',
-  opinion_text  TEXT NOT NULL DEFAULT '',
-  -- 裁决所属轮次：委员会面板按轮次独立展示。
-  round         INTEGER NOT NULL DEFAULT 0,
-  created_at    INTEGER NOT NULL,
-  CONSTRAINT fk_srv_cycle FOREIGN KEY(cycle_id) REFERENCES task_review_cycles(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_task_review_verdicts_cycle_id ON task_review_verdicts(cycle_id);
-
--- ============================================================
--- v15：评审员独立存储（深抽：独立包 src/internal/reviewer + 独立表）
--- 评审员是独立实体（v19 起直接归属员工，不再经 reviewer_assignments），
--- 运行历史（跑次/对话/决策）全部独立落表，与 worker message / task_review_* 零耦合。
--- ============================================================
-
-CREATE TABLE IF NOT EXISTS reviewers (
-  id                TEXT PRIMARY KEY,
-  worker_id         TEXT NOT NULL DEFAULT '',
-  name              TEXT NOT NULL,
-  role              TEXT NOT NULL DEFAULT 'reviewer',
-  system_prompt     TEXT NOT NULL DEFAULT '',
-  model_config_json TEXT NOT NULL DEFAULT '{}',
-  tool_config_json  TEXT NOT NULL DEFAULT '{}',
-  working_dir       TEXT NOT NULL DEFAULT '',
-  enabled           INTEGER NOT NULL DEFAULT 1,
-  order_no          INTEGER NOT NULL DEFAULT 0,
-  max_revisions     INTEGER NOT NULL DEFAULT 3,
-  created_at        INTEGER NOT NULL,
-  updated_at        INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_reviewers_worker_id ON reviewers(worker_id);
-
-CREATE TABLE IF NOT EXISTS reviewer_runs (
-  id          TEXT PRIMARY KEY,
-  worker_id   TEXT NOT NULL DEFAULT '',
-  reviewer_id TEXT NOT NULL,
-  session_id  TEXT NOT NULL DEFAULT '',
-  task_id     TEXT NOT NULL DEFAULT '',
-  cycle_id    TEXT NOT NULL DEFAULT '',
-  round       INTEGER NOT NULL DEFAULT 1,
-  status      TEXT NOT NULL DEFAULT 'pending',
-  started_at  INTEGER NOT NULL DEFAULT 0,
-  ended_at    INTEGER NOT NULL DEFAULT 0,
-  -- 评审员节点明细落库：本跑次实际解析出的模型配置 / 实际下发的工具规格 / 累计 token 用量，
-  -- 以及每次提交给大模型的端点 URL（同一跑次各轮复用同一端点）。
-  model_config_json TEXT NOT NULL DEFAULT '{}',
-  tool_specs_json   TEXT NOT NULL DEFAULT '[]',
-  token_usage_json  TEXT NOT NULL DEFAULT '{}',
-  request_url       TEXT NOT NULL DEFAULT '',
-  CONSTRAINT fk_rr_reviewer FOREIGN KEY(reviewer_id) REFERENCES reviewers(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_reviewer_runs_worker_id ON reviewer_runs(worker_id);
-CREATE INDEX IF NOT EXISTS idx_reviewer_runs_task_id   ON reviewer_runs(task_id);
-
-CREATE TABLE IF NOT EXISTS reviewer_messages (
-  id          TEXT PRIMARY KEY,
-  run_id      TEXT NOT NULL,
-  reviewer_id TEXT NOT NULL,
-  role        TEXT NOT NULL,
-  content     TEXT NOT NULL DEFAULT '',
-  reasoning   TEXT NOT NULL DEFAULT '',
-  tool_calls  TEXT NOT NULL DEFAULT '[]',
-  seq         INTEGER NOT NULL DEFAULT 0,
-  created_at  INTEGER NOT NULL DEFAULT 0,
-  CONSTRAINT fk_rm_run      FOREIGN KEY(run_id)      REFERENCES reviewer_runs(id) ON DELETE CASCADE,
-  CONSTRAINT fk_rm_reviewer FOREIGN KEY(reviewer_id) REFERENCES reviewers(id)    ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_reviewer_messages_run_id ON reviewer_messages(run_id);
-
-CREATE TABLE IF NOT EXISTS reviewer_decisions (
-  id            TEXT PRIMARY KEY,
-  run_id        TEXT NOT NULL,
-  reviewer_id   TEXT NOT NULL,
-  worker_id     TEXT NOT NULL DEFAULT '',
-  cycle_id      TEXT NOT NULL DEFAULT '',
-  task_id       TEXT NOT NULL DEFAULT '',
-  decision      TEXT NOT NULL DEFAULT '',
-  score         INTEGER NOT NULL DEFAULT 0,
-  comments      TEXT NOT NULL DEFAULT '',
-  evidence_json TEXT NOT NULL DEFAULT '[]',
-  created_at    INTEGER NOT NULL DEFAULT 0,
-  CONSTRAINT fk_rd_run      FOREIGN KEY(run_id)      REFERENCES reviewer_runs(id) ON DELETE CASCADE,
-  CONSTRAINT fk_rd_reviewer FOREIGN KEY(reviewer_id) REFERENCES reviewers(id)    ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_reviewer_decisions_run_id    ON reviewer_decisions(run_id);
-CREATE INDEX IF NOT EXISTS idx_reviewer_decisions_worker_id ON reviewer_decisions(worker_id);
 
 -- ============================================================================
 -- Worker Agent Loop 画布（AgentLoop）：worker 自身的一对一属性（每个 worker 有且只有一份），
@@ -476,6 +368,9 @@ CREATE TABLE IF NOT EXISTS agentloop_runs (
   CONSTRAINT fk_alr_worker FOREIGN KEY(worker_id) REFERENCES agentloop_graphs(worker_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_agentloop_runs_worker_id ON agentloop_runs(worker_id);
+-- 轨迹面板按任务逐条取「最近一次跑次」（ListByTaskID），删任务时按 task_id 整片清运行记录；
+-- 两条都只带 task_id，worker_id 那条索引帮不上，没它每次都是一个整表扫。
+CREATE INDEX IF NOT EXISTS idx_agentloop_runs_task_id ON agentloop_runs(task_id);
 
 CREATE TABLE IF NOT EXISTS agentloop_node_runs (
   id           TEXT PRIMARY KEY,

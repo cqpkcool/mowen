@@ -248,18 +248,14 @@ func (h *AgentLoopHandler) updatePositions(c *services.Ctx) error {
 			_ = json.Unmarshal(bs, &positions)
 		}
 	}
+	// 一次批量写：归属校验由 SQL 的 WHERE worker_id=? 负责，这里不再逐条把节点查回来。
+	// 旧形状是每个节点两次串行往返（FindByID + 全列 Update），拖多个节点时松手那一下会卡。
+	items := make([]loopdao.NodePos, 0, len(positions))
 	for _, p := range positions {
-		if p.ID == "" {
-			continue
-		}
-		n, err := h.nodes.FindByID(p.ID)
-		if err != nil || n == nil || n.WorkerID != wid {
-			continue
-		}
-		n.PosX, n.PosY = p.PosX, p.PosY
-		if _, err := h.nodes.Update(n); err != nil {
-			rethrow(err, "保存坐标失败")
-		}
+		items = append(items, loopdao.NodePos{ID: p.ID, PosX: p.PosX, PosY: p.PosY})
+	}
+	if _, err := h.nodes.UpdatePositions(wid, items); err != nil {
+		rethrow(err, "保存坐标失败")
 	}
 	g, _ := h.loops.GetByWorker(wid)
 	h.attach(g)

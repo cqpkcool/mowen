@@ -22,8 +22,9 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -W 2>/dev/null || pwd)/lib/
 E2E_PORT="${MOWEN_E2E_PORT:-8395}"
 E2E_FPORT="${MOWEN_FAKE_PORT:-8394}"
 DATA_DIR="$E2E_RUNDIR/.mowen-compaction"
-# ⚠️ server.exe 以 cwd 为「父目录」，自己会在其下再建一层 .mowen 作为数据根目录，
-#    因此实际的 debug 目录是 "$DATA_DIR/.mowen/debug"（少这一层就扫不到事件）。
+# ⚠️ 这一层 .mowen 是 e2e_start_server 显式递出去的 --rootDir（"$dir/.mowen"），不是 cwd 的
+#    副作用 —— 产品的缺省根现在钉在 exe 所在目录，靠 cwd 推不出这份路径。
+#    少这一层就扫不到事件（见 lib/harness.sh 里那段注释）。
 DEBUG_DIR="$DATA_DIR/.mowen/debug"
 
 e2e_init "compaction-ledger" || exit 2

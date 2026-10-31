@@ -135,11 +135,14 @@ func TestReceiptWaitIsBounded(t *testing.T) {
 //     cbSize 漏设时 GetMonitorInfoW 一律回 FALSE、不报错，于是这一夹静默退化成「不夹」，
 //     而那正是它存在的唯一理由（SystemParametersInfo 那一条答的是调用方所在会话的工作区，
 //     断开的会话里它回过一张 640x480 的幻影桌面，见 scratch/winprobe 的读数对照）。
+//  4. 换算系数是**现问**的（fitToWorkArea 收到 systemDPI()，而 systemDPI 走 GetDC+GetDeviceCaps）。
+//     2026-10-23 之前这一夹缺的就是这一维：Spec 是逻辑像素、工作区是物理像素，直接一比
+//     就把上限放大了 dpi/96 倍，本机 2560x1600@150% 上量不出后果、1920x1080@150% 上顶边出屏。
 func TestInitialWindowSizeGoesThroughTheWorkAreaClamp(t *testing.T) {
 	run := collapse(desktopCode(t, "desktop_windows.go"))
 	lo, hi, use := strings.Index(run, collapse("width, _ := clampSize(spec.Width, minWidth)")),
 		strings.Index(run, collapse("height, _ := clampSize(spec.Height, minHeight)")),
-		strings.Index(run, collapse("width, height = fitToWorkArea(width, height, areaW, areaH)"))
+		strings.Index(run, collapse("width, height = fitToWorkArea(width, height, areaW, areaH, systemDPI())"))
 	appW := strings.Index(run, collapse("Width: width,"))
 	appH := strings.Index(run, collapse("Height: height,"))
 	if lo < 0 || hi < 0 || use < 0 || appW < 0 || appH < 0 {
@@ -159,6 +162,24 @@ func TestInitialWindowSizeGoesThroughTheWorkAreaClamp(t *testing.T) {
 	}
 	if strings.Count(run, collapse("primaryWorkArea()")) != 1 {
 		t.Errorf("工作区被读了 %d 次：应当正好一次（见上）", strings.Count(run, collapse("primaryWorkArea()")))
+	}
+	// 换算系数必须是**现问**的，不许有第二个出处、更不许写死 150%。上面那条上限的 needle 已经
+	// 要求 fitToWorkArea 收到 systemDPI()，这里钉它自己那一条读数路径：一旦有人把它换成
+	// 一份常量或一份从别处抄来的 dpi，跨货币那一夹就又松回去了（Q1，2026-10-23 修的正是它）。
+	geomDPI := collapse(desktopCode(t, "geometry_windows.go"))
+	if n := strings.Count(geomDPI, collapse("func systemDPI() int {")); n != 1 {
+		t.Errorf("systemDPI 定义了 %d 次（应当正好一处）：两套 dpi 读数就是两套货币", n)
+	}
+	for _, need := range []string{
+		collapse("r, _, _ := procGetDeviceCaps.Call(hdc, logPixelsX)"),
+		collapse("procGetDC.Call(0)"),
+	} {
+		if !strings.Contains(geomDPI, need) {
+			t.Errorf("DPI 读数少了 %q：与本包注释引用的那条 GetDpiForWindow 通路脱钩，两套货币无从对齐", need)
+		}
+	}
+	if strings.Contains(geomDPI, collapse("procGetDpiForWindow")) {
+		t.Error("这里改去问 GetDpiForWindow：开窗之前没有句柄可问（见 systemDPI 的注释）")
 	}
 
 	// 下限只抬两次（一维一次），而且**全在上限那一夹之前**：夹完之后又抬一次下限，小屏
@@ -530,39 +551,120 @@ func TestWriteFailureIsThrottledThroughThePureDecision(t *testing.T) {
 	}
 }
 
-// TestHiddenWindowPathInShell 钉住「StartHidden 交给 Wails，而且只交在建窗那一刻」。
+// TestNoMemoryFallsToTheInitialPlacement 钉住「没有可用记忆那一次真的去摆初始形状」这一整段接线。
 //
-// 托盘态默认建一张不放上屏幕的窗：用户双击图标时屏幕上不出现窗口，点托盘「打开主界面」才
-// 把它带回来。StartHidden 必须来自 Spec，直接写死或起窗后再 WindowHide 一次都是错的 ——
-// 前者让所有窗口都隐藏，后者会先闪一下再藏。
+// 为什么只有文本能钉：applyGeometry 住在带标签的文件里，未带标签的测试二进制压根不编译它，
+// 而它要的是一张真窗（selfWindow / SetWindowPos）—— 纯判据那半边（InitialGeometry）已经在
+// geometry_center_test.go 里有表了，这里钉的是**从判据到 Win32 那三行**：
+//   - 放弃恢复那一条必须通向 applyInitialGeometry，而不是像 2026-10-23 之前那样「一个字都不动」
+//     把 Wails 的固定尺寸留在屏幕上（用户那句「双击打开程序应该根据屏幕大小显示合适的主界面」
+//     判的就是这一格；删掉 return 那一句的话四张表全绿，只有别人的 4K 上多一小块窗）；
+//   - 摆的那一次必须是**一次** SetWindowPos 到位（与 hide/还原那几处同一口径），且不动 z 序；
+//   - 读那块屏走 primaryWorkAreaScreen 这一个生产者：多一处读屏就多一处 cbSize 抄错的机会，
+//     而抄错了不报错，只是读数永远拿不到（见上一条围栏里那个坑）。
 //
-// 2026-09-29 收窄过一次的那半判据仍然成立：托盘图标上那一次左键要能把窗收掉
-// （见 shell.hide），那是一次**运行期**的隐藏，与「建窗时就没放上屏幕」是两件事。
-// 所以判据不是「整个文件里不许出现 WindowHide」，而是「只许出现在 hide() 那一个函数体里，
-// 而且 Run 那一段一次都不许有」—— 原来那条缺陷（起窗路径上自己藏一次）照样红，
-// 而新加的这一条路（用户按下去才藏）不会被误伤。
-func TestHiddenWindowPathInShell(t *testing.T) {
+// 三条反向判据各拦一种「悄悄回到旧形状」：账本没接线时跳过初始摆放（那一格与账本无关）、
+// 初始摆放去用恢复那条夹取（fitRememberedInto 只管记住的那份）、以及 centerIfHidden 那族
+// 整删之后又长回来（它会在每次左键点托盘时把用户放下的位置抹成居中）。
+func TestNoMemoryFallsToTheInitialPlacement(t *testing.T) {
+	src := desktopCode(t, "geometry_windows.go")
+	run := collapse(src)
+
+	// 一、恢复那一条的放弃分支通向初始摆放，且排在读账本之后（先问有没有记忆，再决定摆哪一份）。
+	guard := strings.Index(run, collapse("if !plan.Apply {"))
+	call := strings.Index(run, collapse("return s.applyInitialGeometry(log)"))
+	read := strings.Index(run, collapse("plan := planRestore(saved, found, virtualScreen())"))
+	if guard < 0 || call < 0 || read < 0 {
+		t.Fatalf("放弃恢复那一段认不出：读账本=%d 守卫=%d 调用=%d", read, guard, call)
+	}
+	if !(read < guard && guard < call) {
+		t.Errorf("顺序不对（读账本=%d 守卫=%d 调用=%d）：先摆后问等于把记住的位置当第二步", read, guard, call)
+	}
+	// 账本没接线只跳过读盘，不跳过摆放。
+	if !strings.Contains(run, collapse(`if s.spec.GeometryFile != "" {`)) {
+		t.Error("读账那一步不再看 GeometryFile 那一格：账本没接线时整条摆放会被一起跳过")
+	}
+
+	// 二、摆的那三行：判据 → 找窗 → 一次到位。
+	body := shellFunc(t, src, "applyInitialGeometry")
+	collapsed := collapse(body)
+	for _, need := range []string{
+		collapse("ini, ok := InitialGeometry(primaryWorkAreaScreen())"),
+		collapse("hwnd := selfWindow()"),
+		collapse("if !setWindowRect(hwnd, ini.X, ini.Y, ini.W, ini.H) {"),
+	} {
+		if !strings.Contains(collapsed, need) {
+			t.Errorf("初始摆放少了 %q（去掉空白后应能整段读到）", need)
+		}
+	}
+	// 三条退路都不许硬试：搬错地方比不搬糟糕得多。
+	if n := strings.Count(collapsed, collapse("return WindowGeometry{}, false")); n != 3 {
+		t.Errorf("初始摆放的放弃分支应当正好三条（判据回假、找不到窗、搬被拒），实得 %d 条", n)
+	}
+	// 反向：这一支不许借用恢复那条夹取，也不许写账本 —— 那份默认位不该被钉成永久记忆。
+	for _, ban := range []string{collapse("fitRememberedInto("), collapse("SaveGeometry("), collapse("LoadGeometry(")} {
+		if strings.Contains(collapsed, ban) {
+			t.Errorf("applyInitialGeometry 里出现了 %s：初始那一份既不该借恢复那条夹取，也不该记账", ban)
+		}
+	}
+
+	// 三、读那块屏只有一个生产者，且原点按 Windows 那条不变量填 0,0。
+	if !strings.Contains(run, collapse("func primaryWorkAreaScreen() VirtualScreen {")) {
+		t.Fatal("primaryWorkAreaScreen 不见了（或改了名）：初始摆放没有那块屏的读数可用")
+	}
+	pbody := collapse(shellFunc(t, src, "primaryWorkAreaScreen"))
+	if !strings.Contains(pbody, collapse("w, h := primaryWorkArea()")) {
+		t.Error("primaryWorkAreaScreen 不再走 primaryWorkArea()：读屏那一步又多了一个生产者，cbSize 那个坑就会被抄成第二份")
+	}
+	if !strings.Contains(pbody, collapse("return VirtualScreen{X: 0, Y: 0, W: w, H: h}")) {
+		t.Error("primaryWorkAreaScreen 的原点不再填 0,0：主屏原点在 Windows 里恒为 (0,0)，填别的就是把居中算到别人屏上去")
+	}
+	// 这个生产者自己也只读一次屏：读两遍会各问一次，中间换了显示器就是「宽按旧屏、高按新屏」。
+	if n := strings.Count(pbody, collapse("primaryWorkArea()")); n != 1 {
+		t.Errorf("primaryWorkAreaScreen 里读了 %d 次工作区（应为 1）", n)
+	}
+
+	// 四、反向整族：centerIfHidden 已经随「建而不露面」一起删了（2026-10-23）。
+	// 它回来一次，左键点托盘那一下就把用户放下的位置抹成居中，而且抄录协程会把这一跳记进盘上。
+	if strings.Contains(run, collapse("centerIfHidden")) {
+		t.Error("geometry_windows.go 里又出现了 centerIfHidden：那一族在 2026-10-23 已整删，居中现在只排在没有记忆那一次")
+	}
+}
+
+// TestShellNeverBuildsAHiddenWindow 钉住「壳里不存在建一张不放上屏幕的窗」这一格，
+// 以及运行期那一次收窗仍然有落点。
+//
+// 这一格的历史是**立/删/立/删**：2026-10-06 那次改判立起来过一整套 StartHidden 接线
+// （托盘态默认建窗但先不上屏幕，点托盘「打开主界面」才带回来），2026-10-23 又整族删掉 ——
+// 双击图标这个动作本身就是在说「把这个应用给我看」，而 StartHidden 的回答是「给你一枚
+// 还要再点一次的图标」。所以判据现在是**反向**的：交给 Wails 的那份描述里不许再出现
+// StartHidden，Spec 上也不许长出这一格（见 desktop.go 那侧的围栏）。
+//
+// 2026-09-29 收窄过的那半判据仍然成立：托盘图标上那一次左键要能把窗收掉（见 shell.hide），
+// 那是一次**运行期**的隐藏，与「建窗时就没放上屏幕」是两件事。所以判据不是「整个文件里
+// 不许出现 WindowHide」，而是「只许出现在 hide() 那一个函数体里，而且 Run 那一段一次都不许有」
+// —— 起窗就先藏一次的旁路照样红，而用户按下去才藏的那一条路不会被误伤。
+func TestShellNeverBuildsAHiddenWindow(t *testing.T) {
 	src := desktopCode(t, "desktop_windows.go")
 	run := collapse(src)
 	appAt := strings.Index(run, collapse("wails.Run(&options.App{"))
 	hideAt := strings.Index(run, collapse("HideWindowOnClose: spec.HideOnClose,"))
-	startHiddenAt := strings.Index(run, collapse("StartHidden: spec.StartHidden,"))
-	if appAt < 0 || hideAt < 0 || startHiddenAt < 0 {
-		t.Fatalf("交给 Wails 的那份描述认不出：Run=%d 关窗=%d StartHidden=%d", appAt, hideAt, startHiddenAt)
+	if appAt < 0 || hideAt < 0 {
+		t.Fatalf("交给 Wails 的那份描述认不出：Run=%d 关窗=%d", appAt, hideAt)
 	}
-	// StartHidden 与 HideWindowOnClose 必须都挨在交给 Wails 的那份描述里：它们同属
-	// 「这张窗什么时候在屏幕上露面」，散到两处迟早分叉。
-	if !(startHiddenAt > appAt && startHiddenAt-appAt < 200) {
-		t.Errorf("StartHidden 没挨着写在交给 Wails 的那份描述里（%d/%d）", appAt, startHiddenAt)
-	}
+	// HideWindowOnClose 必须挨在交给 Wails 的那份描述里：它是「这张窗什么时候在屏幕上露面」
+	// 唯一还剩下的那一格，散到别处迟早与建窗那一刻分叉。
 	if !(hideAt > appAt && hideAt-appAt < 200) {
 		t.Errorf("HideWindowOnClose 没挨着写在交给 Wails 的那份描述里（%d/%d）", appAt, hideAt)
 	}
-	// StartHidden 必须从 Spec 来，不许写死。
-	if !strings.Contains(run, collapse("StartHidden: spec.StartHidden")) {
-		t.Error("StartHidden 没接 spec：会被写死成恒真/恒假")
+	// 反向：建窗那一刻不许再有任何「先不上屏幕」的说法。两份文件都要问 —— 壳的实现是落点，
+	// Spec 是那扇还开着的门（字段留着的话，下一次改判只要接一行就整族复活，而那一行没有围栏）。
+	if strings.Contains(run, collapse("StartHidden")) {
+		t.Error("desktop_windows.go 里又出现了 StartHidden：那一族在 2026-10-23 已整删")
 	}
-	// 反向：不许有人在这里另加一条「起窗就先隐藏」的旁路。
+	if strings.Contains(collapse(desktopCode(t, "desktop.go")), collapse("StartHidden")) {
+		t.Error("Spec 上又长出了 StartHidden：递给壳的描述里不该再有「建而不露面」这一格")
+	}
 	if n := strings.Count(run, collapse("WindowHide")); n != 1 {
 		t.Errorf("desktop_windows.go 里 WindowHide 出现 %d 次（只许 hide() 那一次）：多出来的一次就是自建旁路", n)
 	}

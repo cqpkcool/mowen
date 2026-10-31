@@ -9,7 +9,9 @@ import (
 
 	"github.com/mowen/mowen-go/src/internal/dao/impl"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
+	loopnodes "github.com/mowen/mowen-go/src/internal/loop/nodes"
 	"github.com/mowen/mowen-go/src/internal/loop/services"
+	"github.com/mowen/mowen-go/src/internal/tool"
 )
 
 // TestLoopTemplateGraphs 验证每种默认 agentloop 模板：
@@ -61,6 +63,16 @@ func TestLoopTemplateGraphs(t *testing.T) {
 		{loopdao.LoopTypeRouter, 10, 13, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeIntent: 1, loopdao.LoopNodeModel: 3, loopdao.LoopNodeBranch: 2, loopdao.LoopNodeTools: 1, loopdao.LoopNodeRepl: 1, loopdao.LoopNodeEnd: 1}},
 		{loopdao.LoopTypeWechatReply, 8, 10, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 2, loopdao.LoopNodeJudge: 1, loopdao.LoopNodeBranch: 2, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1}},
 		{loopdao.LoopTypeKnowledgeQA, 4, 3, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeKnowledge: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeEnd: 1}},
+		{loopdao.LoopTypePSDesigner, 6, 7, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeJudge: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeEnd: 1}},
+		// word-doc 是两个循环：写文档（思考↔工具）与按模板排版（思考→工具→校验→回炉），
+		// 所以 model/tools/branch 各两枚，样式加载那一格夹在两环之间。
+		{loopdao.LoopTypeWordDoc, 10, 12, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeWordTemplate: 1, loopdao.LoopNodeModel: 2, loopdao.LoopNodeJudge: 1, loopdao.LoopNodeBranch: 2, loopdao.LoopNodeTools: 2, loopdao.LoopNodeEnd: 1}},
+		// resume-template（整理成稿渲染输出）是两个环节（7 节点 / 7 边），没有验收环节：
+		// 成稿（思考↔工具，只读素材）→ 约束生成（模型在独立评估会话只交一份合模板契约的 resume.json）
+		// → 渲染并导出（template_render 工程侧节点，一次模型都不调、直接出 html/docx/pdf/pptx）→ end。
+		// 所以 model 一枚、template_render 一枚、model_constraint 一枚、tools 一枚、branch 一枚；
+		// 成稿分流先判轮数达上限→约束生成，再判有工具调用→工具读素材，工具回环到思考。
+		{loopdao.LoopTypeResumeTpl, 7, 7, map[string]int{loopdao.LoopNodeStart: 1, loopdao.LoopNodeModel: 1, loopdao.LoopNodeBranch: 1, loopdao.LoopNodeTools: 1, loopdao.LoopNodeModelConstraint: 1, loopdao.LoopNodeTemplateRender: 1, loopdao.LoopNodeEnd: 1}},
 	}
 	for _, c := range cases {
 		if !advertised[c.loopType] {
@@ -1080,5 +1092,579 @@ func TestSeedCopiesReflectModel(t *testing.T) {
 	}
 	if judge.WorkModelJSON != mc {
 		t.Fatalf("judge.WorkModelJSON=%q want %q", judge.WorkModelJSON, mc)
+	}
+}
+
+// TestSeedPSDesignerCanvas 出厂画布「PS 设计师」的三处承重形状：
+//  1. [设计执行] 的工具白名单＝loopdao.PSDesignerDefaultToolNames（精确集合，不多不少），
+//     并且每一个名字都真的注册在工具表上——写错一个名字不会有任何报错，
+//     只会让那一格能力在模型眼前静默消失（这条正是本用例存在的理由）；
+//  2. [交付验收] 判定节点带评审标准、并开着独立反思（判定节点的本职语义）；
+//  3. [验收分流] 的「连败达上限→end」必须排在 toolcalls 之前：排在后面会被永久遮蔽，
+//     回炉上限形同虚设（reflection/R4 那格实测过的同一条坑，这里按出厂模板再钉一次）。
+func TestSeedPSDesignerCanvas(t *testing.T) {
+	dir := t.TempDir()
+	ds, err := impl.NewDataStore(dir + "/app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	db := ds.DB()
+
+	now := time.Now().UnixMilli()
+	mc := `{"provider":"openai","model":"gpt-4"}`
+	// worker 全量开启工具：反证节点级白名单是「覆盖」而不是「继承」。
+	workerCfg := `{"tools":{"enabled":true}}`
+	if _, e := db.Exec(`INSERT INTO workers(id,name,role,system_prompt,mode,model_config_json,config_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+		"w_ps", "w-ps", "W角色", "W提示词", "plan", mc, workerCfg, now, now); e != nil {
+		t.Fatalf("insert worker: %v", e)
+	}
+	wc := loopdao.WorkerConfig{Role: "W角色", SystemPrompt: "W提示词", Mode: "plan", ModelConfig: mc, Config: workerCfg}
+	if err := loopdao.SeedAgentLoopOfType(db, "w_ps", loopdao.LoopTypePSDesigner, wc); err != nil {
+		t.Fatal(err)
+	}
+	_, ns, es, err := loopdao.ListLoopGraph(db, "w_ps")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var design, review, branch *loopdao.LoopNode
+	for _, n := range ns {
+		switch {
+		case n.Type == loopdao.LoopNodeModel:
+			design = n
+		case n.Type == loopdao.LoopNodeJudge:
+			review = n
+		case n.Type == loopdao.LoopNodeBranch && n.TaskDesc == "验收分流":
+			branch = n
+		}
+	}
+	if design == nil || review == nil || branch == nil {
+		t.Fatalf("ps-designer 模板缺节点：design=%v review=%v branch=%v", design, review, branch)
+	}
+
+	// ── 1. 白名单：集合相等 + 每个名字都真的注册着 ──
+	var cfg struct {
+		Tools struct {
+			Enabled  bool     `json:"enabled"`
+			Selected []string `json:"selected"`
+			Disabled []string `json:"disabled"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal([]byte(design.WorkConfigJSON), &cfg); err != nil {
+		t.Fatalf("解析 [设计执行] 的 workConfig 失败: %v (raw=%s)", err, design.WorkConfigJSON)
+	}
+	if !cfg.Tools.Enabled {
+		t.Fatalf("[设计执行] tools.enabled 应为 true，实际 %v", cfg.Tools.Enabled)
+	}
+	if len(cfg.Tools.Disabled) != 0 {
+		t.Fatalf("[设计执行] 应使用 selected 白名单语义，不应出现 disabled 黑名单: %v", cfg.Tools.Disabled)
+	}
+	if len(cfg.Tools.Selected) != len(loopdao.PSDesignerDefaultToolNames) {
+		t.Fatalf("白名单数量=%d want %d（selected 与 PSDesignerDefaultToolNames 必须一一对应）",
+			len(cfg.Tools.Selected), len(loopdao.PSDesignerDefaultToolNames))
+	}
+	inList := map[string]bool{}
+	for _, s := range cfg.Tools.Selected {
+		inList[s] = true
+	}
+	reg := tool.CreateDefault()
+	for _, name := range loopdao.PSDesignerDefaultToolNames {
+		if !inList[name] {
+			t.Fatalf("白名单里的 %s 没有落进 workConfig.selected（播种时漏写或被覆盖）", name)
+		}
+		if reg.Get(name) == nil {
+			t.Fatalf("白名单里的 %s 在工具注册表里不存在：这一格能力会静默消失，不会有任何报错", name)
+		}
+	}
+	// 反向再钉一条：这张画布必须真的拿到「按参数出图」「选区导掩码」「按参数调色」那三条出口。
+	// 上面那个循环只核对「名单里的名字都注册了」，漏把 image_draw 写进名单时它照样全绿，
+	// 而后果是这张画布从此只能改现成素材——门面画得再完整，也没有一格调得到。
+	for _, name := range []string{"image_draw", "image_mask", "image_adjust"} {
+		if !inList[name] {
+			t.Fatalf("[设计执行] 的白名单没有 %s：PS 设计师画布少了一条 imgproc 门面的出口", name)
+		}
+	}
+	// 这张画布的承诺之一是「不用终端命令代替真实工具调用」，白名单里不许混进 run_terminal_cmd。
+	if inList["run_terminal_cmd"] || inList["write_file"] {
+		t.Fatalf("[设计执行] 不该拿到通用执行/写文件工具（交付物必须经图片工具真实产出）: %v", cfg.Tools.Selected)
+	}
+
+	// ── 2. 验收节点：评审标准真的写进去、独立反思开着 ──
+	if review.WorkSystemPrompt == "" {
+		t.Fatal("[交付验收] 没有评审标准：判定会退化成「是否把被要求的事做完」，四条硬事实一条都不查")
+	}
+	// rubricNeedles 四条标准里承重的那几句，逐格点名（少了哪一句就有对应的静默交付）：
+	// 「落盘」＝不许只给方案，「尺寸」＝格式要有据，「图层」＋「.psd」＝分层文档必须在，
+	// 「warnings」＝降级不许只复述，「只交扁平 PNG 判 fail」＝③ 的判决方向（翻成「也算满足」时
+	// 前面几个 needle 都还在，只有这条会红——所以它必须单独钉）。
+	rubricNeedles := []string{"落盘", "尺寸", "图层", "warnings", ".psd", "只交扁平 PNG 判 fail"}
+	for _, needle := range rubricNeedles {
+		if !strings.Contains(review.WorkSystemPrompt, needle) {
+			t.Fatalf("[交付验收] 评审标准缺 %q 那一条（四条判据少了它就有对应的静默交付）", needle)
+		}
+	}
+	if !review.EnableReflect {
+		t.Fatal("[交付验收] 未开启独立反思配置（judge 节点的本职语义）")
+	}
+
+	// ── 2b. 运行时那一路：判定模型**真正看到**的系统提示词必须就是这份四条标准。
+	// 上面那条只核对 review.WorkSystemPrompt 非空，证不了这件事：判定节点一律开着 EnableReflect，
+	// 而 nodes.NodeReflectOverride 见它开着反思就只读 ReflectPrompt 并直接 return（override.go 的 NodeReflectOverride），
+	// ReflectPrompt 在播种时又被 wc.Apply 派生成 worker 的人设文案。
+	// 2026-10-18 真机就死在这一步：评语引的是人设里的「PS 操作步骤」，四条标准一个字都没进模型。
+	rt := loopnodes.NodeReflectOverride(review)
+	for _, needle := range rubricNeedles {
+		if !strings.Contains(rt.SystemPrompt, needle) {
+			t.Fatalf("[交付验收] 运行时系统提示词里没有 %q：判定读到的是 worker 人设，四条标准形同虚设（ReflectPrompt 没跟上 WorkSystemPrompt）", needle)
+		}
+	}
+	if rt.SystemPrompt == wc.SystemPrompt {
+		t.Fatalf("[交付验收] 运行时系统提示词回落成 worker 人设（%q）：评审标准从来没有被送到判定模型眼前", rt.SystemPrompt)
+	}
+
+	// ── 2c. 角色提示词里那句「交付必须含一份 .psd」：删掉它，这张画布就退回「出几张 PNG 也算交付完」。
+	// 真机那次「帮我设计一个公司logo」交的是三张 PNG——旧措辞里 psd_edit 是条件句，模型判「用户没要分层」就不建。
+	for _, needle := range []string{"psd_edit", ".psd", "只交一张扁平 PNG 等于没交付完"} {
+		if !strings.Contains(design.WorkSystemPrompt, needle) {
+			t.Fatalf("[设计执行] 角色提示词缺 %q：少了它 PSD 永远不会被建出来，PS 设计师画布交付的东西在 PS 里打不开第二层", needle)
+		}
+	}
+
+	// ── 2d. 前端下拉那句描述与画布此刻的承诺同步（「功能↔描述一致」那一轮的口径）。
+	// 用户在「切换画布类型」里只看得到这一句；它若还写着旧的「分层要求真的满足」，
+	// 用户会以为交几张 PNG 也算数，而验收现在判它 fail——文案与实际判据分叉时挨骂的是用户。
+	psDesc := ""
+	for _, m := range loopdao.LoopTemplateTypes() {
+		if m.Type == loopdao.LoopTypePSDesigner {
+			psDesc = m.Description
+		}
+	}
+	if psDesc == "" {
+		t.Fatal("ps-designer 的展示条目缺失（前端下拉里没有这张画布）")
+	}
+	if !strings.Contains(psDesc, ".psd") {
+		t.Fatalf("展示条目没写 .psd：验收现在按「交付含一份 .psd」判 fail，下拉里却看不出来：%q", psDesc)
+	}
+	if strings.Contains(psDesc, "分层要求真的满足") {
+		t.Fatalf("展示条目还留着旧措辞「分层要求真的满足」（那句给的是模型主动权，与现在的③相反）：%q", psDesc)
+	}
+
+	// ── 3. 分流规则顺序：收敛兜底必须排在 toolcalls 之前 ──
+	var cond struct {
+		Rules []struct {
+			Type    string `json:"type"`
+			Of      string `json:"of"`
+			When    string `json:"when"`
+			Op      string `json:"op"`
+			Max     int    `json:"max"`
+			Verdict string `json:"verdict"`
+			To      string `json:"to"`
+		} `json:"rules"`
+		Default string `json:"default"`
+	}
+	if err := json.Unmarshal([]byte(branch.BranchCondJSON), &cond); err != nil {
+		t.Fatalf("解析「验收分流」branchCondJSON 失败: %v (raw=%s)", err, branch.BranchCondJSON)
+	}
+	if len(cond.Rules) != 3 {
+		t.Fatalf("「验收分流」应有三条规则（达上限收敛 / 交工具 / 回炉），实际 %d", len(cond.Rules))
+	}
+	first := cond.Rules[0]
+	if first.Type != "count" || first.Of != "attempts" || first.Verdict != "fail" || first.Op != "ge" {
+		t.Fatalf("首条必须是「连败达上限→end」的收敛兜底（排在 toolcalls 之后会被永久遮蔽），实际 %+v", first)
+	}
+	var endID string
+	for _, n := range ns {
+		if n.Type == loopdao.LoopNodeEnd {
+			endID = n.ID
+		}
+	}
+	if first.To != endID {
+		t.Fatalf("首条收敛规则的目标不是 end 节点（%q 而非 %q）", first.To, endID)
+	}
+	if second := cond.Rules[1]; second.Type != "toolcalls" || second.When != "any" {
+		t.Fatalf("第二条必须是 toolcalls:any→[执行工具]（模型这一轮要落盘的动作优先执行），实际 %+v", second)
+	}
+	if third := cond.Rules[2]; third.Type != "count" || third.Op != "lt" || third.To != design.ID {
+		t.Fatalf("第三条必须是判负未达上限→[设计执行] 回炉，实际 %+v", third)
+	}
+	// 回炉上限的数值有两个读者（达上限就收敛、未达上限才回炉），两条 count 规则必须同值：
+	// 只改一条会「达上限仍然回炉」（撞全局调用上限才停）或「没达上限就收敛」（少交一轮修改）。
+	// 这个 3 同时是展示条目那句「连败 3 轮交出当前最好结果」的出处。
+	if first.Max != 3 || cond.Rules[2].Max != 3 {
+		t.Fatalf("两条 count 规则的 max 必须同为 3，实际 ge=%d lt=%d", first.Max, cond.Rules[2].Max)
+	}
+	if cond.Default != endID {
+		t.Fatalf("default 应指向 end（验收通过即收尾），实际 %q", cond.Default)
+	}
+
+	// 出边 seq 与规则同序：end(1) → tools(2) → design(3)。引擎按 seq 升序取首条命中边，
+	// 规则顺序对了但边顺序错了，遮蔽那条坑会原样复现。
+	byTarget := map[string]int{}
+	for _, e := range es {
+		if e.FromNode == branch.ID {
+			byTarget[e.ToNode] = e.Seq
+		}
+	}
+	if len(byTarget) != 3 {
+		t.Fatalf("[验收分流] 出边应为 3 条，实际 %d", len(byTarget))
+	}
+	if !(byTarget[endID] < byTarget[toolsID(ns)] && byTarget[toolsID(ns)] < byTarget[design.ID]) {
+		t.Fatalf("[验收分流] 出边顺序必须是 end<tools<design，实际 end=%d tools=%d design=%d",
+			byTarget[endID], byTarget[toolsID(ns)], byTarget[design.ID])
+	}
+}
+
+// toolsID 取画布上那唯一的 [执行工具] 节点 id（分流规则按 id 指认目标，用例也要按 id 比）。
+func toolsID(ns []*loopdao.LoopNode) string {
+	for _, n := range ns {
+		if n.Type == loopdao.LoopNodeTools {
+			return n.ID
+		}
+	}
+	return ""
+}
+
+// TestSeedWordDocCanvas 出厂画布「Word 文档助理」的承重形状（2026-10-20 起是两个循环）：
+//  1. 两枚思考节点的工具白名单＝loopdao.WordDocDefaultToolNames（精确集合），且每个名字都真的
+//     注册在工具表上——写错一个名字不会有任何报错，只会让那格能力在模型眼前静默消失；
+//     反向再钉「word_typeset / word_format 必须在名单里」：上面那个循环只核对「名单里的都注册了」，
+//     漏把定义命名样式的那格写进名单时它照样全绿，而后果是这张画布从此只能逐段硬刷格式；
+//  2. 白名单里不许混进 write_file / create_files / run_terminal_cmd（模型会写一段 HTML 改名成
+//     .docx，或用脚本代替真实工具调用，产物就不再可核对），也不许混进 doc_patch
+//     （它与 word_edit 是同一件事的两条路，两条都在会让模型来回换、锚点位移的账更难对）；
+//  3. 两段提示词的承重句子逐条点名（少一句就有对应的静默假成功：沿用旧锚点改错段、
+//     只设西文字体、把 justify 当两端对齐、承诺做不到的目录/页眉）；
+//  4. 两个循环的回环边真的画着：工具(写 word 文档)→思考(写文档)、分流→思考(按模板排版)，
+//     且 [word 样式加载] 夹在两环之间（思考(写文档) 不直达思考(按模板排版)）；
+//  5. 两处分流的收敛兜底都排在各自第一条：循环一「写文档轮数达上限→样式加载」不能排在
+//     toolcalls 之后（否则被永久遮蔽），循环二「连败达上限→end」同理；出边 seq 与规则同序。
+func TestSeedWordDocCanvas(t *testing.T) {
+	dir := t.TempDir()
+	ds, err := impl.NewDataStore(dir + "/app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	db := ds.DB()
+
+	now := time.Now().UnixMilli()
+	mc := `{"provider":"openai","model":"gpt-4"}`
+	workerCfg := `{"tools":{"enabled":true}}`
+	if _, e := db.Exec(`INSERT INTO workers(id,name,role,system_prompt,mode,model_config_json,config_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+		"w_word", "w-word", "W角色", "W提示词", "plan", mc, workerCfg, now, now); e != nil {
+		t.Fatalf("insert worker: %v", e)
+	}
+	wc := loopdao.WorkerConfig{Role: "W角色", SystemPrompt: "W提示词", Mode: "plan", ModelConfig: mc, Config: workerCfg}
+	if err := loopdao.SeedAgentLoopOfType(db, "w_word", loopdao.LoopTypeWordDoc, wc); err != nil {
+		t.Fatal(err)
+	}
+	_, ns, es, err := loopdao.ListLoopGraph(db, "w_word")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 两枚思考节点同名同类型，只能按 TaskDesc 认；认错一格（或把它们合并成一格）下面的
+	// 「白名单/提示词」判据就全落在错的那一格上而照样全绿——那正是这张画布改成两个循环后
+	// 最容易漂的地方。
+	var write, design, review, bWrite, bReview, tpl *loopdao.LoopNode
+	var endID string
+	for _, n := range ns {
+		switch {
+		case n.Type == loopdao.LoopNodeModel && n.TaskDesc == "思考（写文档）":
+			write = n
+		case n.Type == loopdao.LoopNodeModel && n.TaskDesc == "思考（按模板排版）":
+			design = n
+		case n.Type == loopdao.LoopNodeJudge:
+			review = n
+		case n.Type == loopdao.LoopNodeBranch && n.TaskDesc == "写文档分流":
+			bWrite = n
+		case n.Type == loopdao.LoopNodeBranch && n.TaskDesc == "排版验收分流":
+			bReview = n
+		case n.Type == loopdao.LoopNodeWordTemplate:
+			tpl = n
+		case n.Type == loopdao.LoopNodeEnd:
+			endID = n.ID
+		}
+	}
+	if write == nil || design == nil || review == nil || bWrite == nil || bReview == nil || tpl == nil || endID == "" {
+		t.Fatalf("word-doc 模板缺节点：write=%v design=%v review=%v bWrite=%v bReview=%v tpl=%v end=%q",
+			write, design, review, bWrite, bReview, tpl, endID)
+	}
+
+	// ── 1. 白名单：集合相等 + 每个名字都真的注册着 ──
+	var cfg struct {
+		Tools struct {
+			Enabled  bool     `json:"enabled"`
+			Selected []string `json:"selected"`
+			Disabled []string `json:"disabled"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal([]byte(design.WorkConfigJSON), &cfg); err != nil {
+		t.Fatalf("解析 [思考（按模板排版）] 的 workConfig 失败: %v (raw=%s)", err, design.WorkConfigJSON)
+	}
+	if !cfg.Tools.Enabled {
+		t.Fatalf("[思考（按模板排版）] tools.enabled 应为 true，实际 %v", cfg.Tools.Enabled)
+	}
+	if len(cfg.Tools.Disabled) != 0 {
+		t.Fatalf("[思考（按模板排版）] 应使用 selected 白名单语义，不应出现 disabled 黑名单: %v", cfg.Tools.Disabled)
+	}
+	if len(cfg.Tools.Selected) != len(loopdao.WordDocDefaultToolNames) {
+		t.Fatalf("白名单数量=%d want %d（selected 与 WordDocDefaultToolNames 必须一一对应）",
+			len(cfg.Tools.Selected), len(loopdao.WordDocDefaultToolNames))
+	}
+	inList := map[string]bool{}
+	for _, s := range cfg.Tools.Selected {
+		inList[s] = true
+	}
+	reg := tool.CreateDefault()
+	for _, name := range loopdao.WordDocDefaultToolNames {
+		if !inList[name] {
+			t.Fatalf("白名单里的 %s 没有落进 workConfig.selected（播种时漏写或被覆盖）", name)
+		}
+		if reg.Get(name) == nil {
+			t.Fatalf("白名单里的 %s 在工具注册表里不存在：这一格能力会静默消失，不会有任何报错", name)
+		}
+	}
+	// 定义命名样式与挂样式这两格是这张画布的本职出口，缺任何一格它就退化成「逐段刷格式」。
+	for _, name := range []string{"word_typeset", "word_format", "doc_write"} {
+		if !inList[name] {
+			t.Fatalf("[思考（按模板排版）] 的白名单没有 %s：Word 排版画布没有对应的出口", name)
+		}
+	}
+	for _, banned := range []string{"write_file", "create_files", "run_terminal_cmd", "doc_patch"} {
+		if inList[banned] {
+			t.Fatalf("[思考（按模板排版）] 不该拿到 %s：它会用「写一份文件改名成 .docx」或另一条改字路代替真实排版工具调用", banned)
+		}
+	}
+
+	// ── 1b. 循环一那枚思考节点必须带同一份名单 ──
+	// 两个循环共用一份白名单（理由见 WordDocDefaultToolNames 那条注释）：写文档那一环要能
+	// doc_read 看现状再决定要不要重写，排版那一环发现内容缺一块也要能补写。
+	// 只给其中一格配名单时，另一格不是「少几件工具」，而是整段能力静默消失——模型照旧产出调用，
+	// 工具节点照旧把它们当未注册丢掉，回执里连一句 skipped 都没有。
+	var cfgWrite struct {
+		Tools struct {
+			Enabled  bool     `json:"enabled"`
+			Selected []string `json:"selected"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal([]byte(write.WorkConfigJSON), &cfgWrite); err != nil {
+		t.Fatalf("解析 [思考（写文档）] 的 workConfig 失败: %v (raw=%s)", err, write.WorkConfigJSON)
+	}
+	if !cfgWrite.Tools.Enabled {
+		t.Fatalf("[思考（写文档）] tools.enabled 应为 true，实际 %v", cfgWrite.Tools.Enabled)
+	}
+	if len(cfgWrite.Tools.Selected) != len(loopdao.WordDocDefaultToolNames) {
+		t.Fatalf("[思考（写文档）] 白名单数量=%d want %d（两枚思考节点必须带同一份名单）",
+			len(cfgWrite.Tools.Selected), len(loopdao.WordDocDefaultToolNames))
+	}
+	writeInList := map[string]bool{}
+	for _, s := range cfgWrite.Tools.Selected {
+		writeInList[s] = true
+	}
+	for _, name := range loopdao.WordDocDefaultToolNames {
+		if !writeInList[name] {
+			t.Fatalf("[思考（写文档）] 的白名单缺 %s：写文档那一环没有对应的出口", name)
+		}
+	}
+
+	// ── 2. 角色提示词：承重句子逐条点名 ──
+	if design.WorkRole != "Word 文档助理" {
+		t.Fatalf("[思考（按模板排版）] 角色=%q，应为「Word 文档助理」", design.WorkRole)
+	}
+	// coverNeedles 封面与目录这两格的本职承诺，逐句点名：「副标题」「日期」少一枚，封面就退化成一行标题；「break=page」少了，封面与正文挤在同一页；「不画背景图」少了，模型会去承诺这一层根本发不出的图形封面；「[TOC]」少了，目录那条出口没人告诉模型。
+	for _, needle := range []string{"命名样式", "font_east_asia", "both", "锚点", "doc_write", "做不到",
+		"[TOC]", "封面", "副标题", "日期", "break=page", "不画背景图", "先 doc_read"} {
+		if !strings.Contains(design.WorkSystemPrompt, needle) {
+			t.Fatalf("[思考（按模板排版）] 的角色提示词缺 %q 那句：少一句就有对应的静默假成功", needle)
+		}
+	}
+
+	// ── 2b. 写文档那一环的提示词必须把样式让给下一格 ──
+	// 两枚思考节点的提示词要是同一份，「两个循环」就只是把同一件事画了两遍：写文档那一轮顺手
+	// 刷了格式，排版那一轮再在硬设过的段落上挂样式，回执里的 skipped 就没人能指到具体那一次调用。
+	if write.WorkRole != "Word 文档助理" {
+		t.Fatalf("[思考（写文档）] 角色=%q，应为「Word 文档助理」", write.WorkRole)
+	}
+	for _, needle := range []string{"doc_write", "[TOC]", "封面", "副标题", "日期",
+		"不要重复新建", "归下一格"} {
+		if !strings.Contains(write.WorkSystemPrompt, needle) {
+			t.Fatalf("[思考（写文档）] 的角色提示词缺 %q 那句：两个循环的分工就靠这几句", needle)
+		}
+	}
+	if write.WorkSystemPrompt == design.WorkSystemPrompt {
+		t.Fatal("[思考（写文档）] 与 [思考（按模板排版）] 的提示词完全相同：这不是两个循环，是同一格画了两遍")
+	}
+
+	// ── 3. 验收节点：四条硬事实一条都不能少，且开着独立反思 ──
+	if review.TaskDesc != "校验排版" {
+		t.Fatalf("judge 节点的名字是 %q，应为「校验排版」", review.TaskDesc)
+	}
+	if review.WorkSystemPrompt == "" {
+		t.Fatal("[校验排版] 没有评审标准：判定会退化成「是否把被要求的事做完」，四条硬事实一条都不查")
+	}
+	// 「第二页」是封面那条的可核判据：只说「有封面」判不了，说「正文从第二页起」才能拿分页回执对上；「[TOC]」把目录钉在域那一路，放过手写条目与我们猜的页码。
+	for _, needle := range []string{"落盘", "命名样式", "skipped", "做不到", "[TOC]", "第二页"} {
+		if !strings.Contains(review.WorkSystemPrompt, needle) {
+			t.Fatalf("[校验排版] 评审标准缺 %q 那一条（四条判据少了它就有对应的静默交付）", needle)
+		}
+	}
+	if !review.EnableReflect {
+		t.Fatal("[校验排版] 未开启独立反思配置（judge 节点的本职语义）")
+	}
+
+	// ── 3b. 前端下拉那句描述与画布此刻的承诺同步（PS 设计师那条 2d 的同一口径）。
+	// 用户在「切换画布类型」里只看得到这一句：它若还写着「自动目录做不到」，用户就不敢提目录这个需求，
+	// 而 doc_write 现在明明有 [TOC] 那一路；反过来只写有目录、验收却不查，也是同一处分叉。
+	wdDesc := ""
+	for _, m := range loopdao.LoopTemplateTypes() {
+		if m.Type == loopdao.LoopTypeWordDoc {
+			wdDesc = m.Description
+		}
+	}
+	if wdDesc == "" {
+		t.Fatal("word-doc 的展示条目缺失（前端下拉里没有这张画布）")
+	}
+	if !strings.Contains(wdDesc, "[TOC]") {
+		t.Fatalf("展示条目没写目录那条出口（doc_write 现在会发真 TOC 域），下拉里看不出来：%q", wdDesc)
+	}
+	if strings.Contains(wdDesc, "自动目录") {
+		t.Fatalf("展示条目还留着旧措辞「自动目录做不到」，与现在的 [TOC] 出口相反：%q", wdDesc)
+	}
+
+	// ── 4. 两个循环的回环边：形状本身要画着 ──
+	// 少了 [工具（写 word 文档）]→[思考（写文档）]，写文档就只剩一轮：第一轮的调用执行完直接走
+	// 样式加载，回执没人再看第二眼；少了 [排版验收分流]→[思考（按模板排版）]，判负就没有回炉。
+	// 两处都不报错：前者的症状是「文档只写了一半」，后者是「判负与通过走同一条路」。
+	var toolsWriteID, toolsTypesetID string
+	for _, n := range ns {
+		switch {
+		case n.Type == loopdao.LoopNodeTools && n.TaskDesc == "工具（写 word 文档）":
+			toolsWriteID = n.ID
+		case n.Type == loopdao.LoopNodeTools && n.TaskDesc == "工具（按照模板排版）":
+			toolsTypesetID = n.ID
+		}
+	}
+	if toolsWriteID == "" || toolsTypesetID == "" {
+		t.Fatalf("两枚工具节点缺一：写文档=%q 排版=%q", toolsWriteID, toolsTypesetID)
+	}
+	edgeOf := func(from, to string) bool {
+		for _, e := range es {
+			if e.FromNode == from && e.ToNode == to {
+				return true
+			}
+		}
+		return false
+	}
+	if !edgeOf(toolsWriteID, write.ID) {
+		t.Fatal("循环一没有回环边：[工具（写 word 文档）] 执行完必须回到 [思考（写文档）]")
+	}
+	if !edgeOf(tpl.ID, design.ID) {
+		t.Fatal("[word 样式加载] 必须连到 [思考（按模板排版）]：样式表靠 Inject 递给下一次生成")
+	}
+	if edgeOf(write.ID, design.ID) {
+		t.Fatal("[思考（写文档）] 不该直达 [思考（按模板排版）]：中间必须过 [word 样式加载]")
+	}
+	if !edgeOf(design.ID, toolsTypesetID) || !edgeOf(toolsTypesetID, review.ID) {
+		t.Fatal("循环二的顺序必须是 思考（按模板排版）→工具（按照模板排版）→校验排版")
+	}
+	// [思考（按模板排版）]→[校验排版] 这条直连边是「校验不会被跳过」的唯一保障：
+	// 引擎选边时（services/engine_testnode.go 的 routeNextNode）在 model 这一轮没有工具调用的情况下
+	// 会把指向 tools 节点的出边整条丢掉，只留其它出边。没有这条直连边时，模型一句「排版好了」
+	// 不带调用就会让整轮在思考那一格收尾——校验一次都不跑，run 照样是 done。
+	if !edgeOf(design.ID, review.ID) {
+		t.Fatal("[思考（按模板排版）] 必须有直达 [校验排版] 的出边：这一轮不调工具时，指向工具节点的那条边会被选边规则丢掉")
+	}
+	for _, e := range es {
+		if e.FromNode != design.ID {
+			continue
+		}
+		if e.ToNode == toolsTypesetID && e.Seq > 1 {
+			t.Fatalf("[思考（按模板排版）] 的出边顺序必须是 工具(1)<校验(2)，实际工具=%d", e.Seq)
+		}
+	}
+
+	// ── 5. 两处分流的收敛兜底都排第一，出边 seq 与规则同序 ──
+	var cond struct {
+		Rules []struct {
+			Type    string `json:"type"`
+			Of      string `json:"of"`
+			Node    string `json:"node"`
+			When    string `json:"when"`
+			Op      string `json:"op"`
+			Max     int    `json:"max"`
+			Verdict string `json:"verdict"`
+			To      string `json:"to"`
+		} `json:"rules"`
+		Default string `json:"default"`
+	}
+	seqOf := func(from string) map[string]int {
+		out := map[string]int{}
+		for _, e := range es {
+			if e.FromNode == from {
+				out[e.ToNode] = e.Seq
+			}
+		}
+		return out
+	}
+
+	// 循环一：写文档轮数达上限 → 样式加载，必须排在 toolcalls 之前。
+	if err := json.Unmarshal([]byte(bWrite.BranchCondJSON), &cond); err != nil {
+		t.Fatalf("解析「写文档分流」branchCondJSON 失败: %v (raw=%s)", err, bWrite.BranchCondJSON)
+	}
+	if len(cond.Rules) != 2 {
+		t.Fatalf("「写文档分流」应有两条规则（轮数达上限 / 有工具调用），实际 %d", len(cond.Rules))
+	}
+	wFirst := cond.Rules[0]
+	if wFirst.Type != "count" || wFirst.Of != "exec" || wFirst.Node != write.ID || wFirst.Op != "ge" {
+		t.Fatalf("首条必须是「写文档轮数达上限→样式加载」的收敛兜底（排在 toolcalls 之后会被永久遮蔽），实际 %+v", wFirst)
+	}
+	if wFirst.To != tpl.ID {
+		t.Fatalf("循环一兜底边的目标应是 [word 样式加载]（%q 而非 %q）", wFirst.To, tpl.ID)
+	}
+	if wSecond := cond.Rules[1]; wSecond.Type != "toolcalls" || wSecond.When != "any" || wSecond.To != toolsWriteID {
+		t.Fatalf("第二条必须是 toolcalls:any→[工具（写 word 文档）]，实际 %+v", wSecond)
+	}
+	if cond.Default != tpl.ID {
+		t.Fatalf("「写文档分流」的 default 应指向 [word 样式加载]（这一轮不再要工具＝文档写完了），实际 %q", cond.Default)
+	}
+	wSeq := seqOf(bWrite.ID)
+	if len(wSeq) != 2 {
+		t.Fatalf("[写文档分流] 出边应为 2 条，实际 %d", len(wSeq))
+	}
+	if !(wSeq[tpl.ID] < wSeq[toolsWriteID]) {
+		t.Fatalf("[写文档分流] 出边顺序必须是 样式加载<工具，实际 样式加载=%d 工具=%d", wSeq[tpl.ID], wSeq[toolsWriteID])
+	}
+
+	// 循环二：连败达上限 → end，排在回炉边之前。
+	if err := json.Unmarshal([]byte(bReview.BranchCondJSON), &cond); err != nil {
+		t.Fatalf("解析「排版验收分流」branchCondJSON 失败: %v (raw=%s)", err, bReview.BranchCondJSON)
+	}
+	if len(cond.Rules) != 2 {
+		t.Fatalf("「排版验收分流」应有两条规则（连败达上限 / 判负未满上限回炉），实际 %d", len(cond.Rules))
+	}
+	first := cond.Rules[0]
+	if first.Type != "count" || first.Of != "attempts" || first.Verdict != "fail" || first.Op != "ge" {
+		t.Fatalf("首条必须是「连败达上限→end」的收敛兜底，实际 %+v", first)
+	}
+	if first.To != endID {
+		t.Fatalf("首条收敛规则的目标不是 end 节点（%q 而非 %q）", first.To, endID)
+	}
+	if second := cond.Rules[1]; second.Type != "count" || second.Op != "lt" || second.To != design.ID {
+		t.Fatalf("第二条必须是判负未达上限→[思考（按模板排版）] 回炉，实际 %+v", second)
+	}
+	if first.Max != 3 || cond.Rules[1].Max != 3 {
+		t.Fatalf("两条 count 规则的 max 必须同为 3，实际 ge=%d lt=%d", first.Max, cond.Rules[1].Max)
+	}
+	if cond.Default != endID {
+		t.Fatalf("「排版验收分流」的 default 应指向 end（校验通过即收尾），实际 %q", cond.Default)
+	}
+	rSeq := seqOf(bReview.ID)
+	if len(rSeq) != 2 {
+		t.Fatalf("[排版验收分流] 出边应为 2 条，实际 %d", len(rSeq))
+	}
+	if !(rSeq[endID] < rSeq[design.ID]) {
+		t.Fatalf("[排版验收分流] 出边顺序必须是 end<思考，实际 end=%d 思考=%d", rSeq[endID], rSeq[design.ID])
 	}
 }

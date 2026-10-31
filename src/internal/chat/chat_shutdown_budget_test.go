@@ -2,9 +2,9 @@ package chat
 
 // 优雅关闭的期限（P1-5）。
 //
-// 原缺陷：Shutdown 里是 `m.wg.Wait()` + `reviewPool.Wait()`，两条都**没有期限**。
+// 原缺陷：Shutdown 里是 `m.wg.Wait()`，**没有期限**。
 // 在本项目这不是理论问题：默认参数允许几十小时的长任务（6a40b00），而只要有一条 wedge 路径
-// （producing 窗口永不关闭、评审钩子吊在模型上、SSE 写不出去……），Ctrl-C 就杀不掉进程，
+// （producing 窗口永不关闭、SSE 写不出去……），Ctrl-C 就杀不掉进程，
 // 表现是「服务停不下来，只能强杀 + 可能损坏的收尾」。
 //
 // 口径（两条都得守住，缺一条就是换了个方向的 bug）：
@@ -79,7 +79,7 @@ func TestShutdown_ReturnsWhileDrainIsWedged(t *testing.T) {
 // TestShutdown_StillWaitsForSlowButHealthyDrain 有期限不等于提前放弃：预算内跑得完的必须跑完。
 //
 // 这条是上一条的镜像。只写「超时能返回」的话，把预算改成 0 也能全绿 —— 那就是把 wedge 修成了
-// 「优雅关闭不再优雅」，评审链和落库收尾会被无声截断。
+// 「优雅关闭不再优雅」，落库收尾会被无声截断。
 func TestShutdown_StillWaitsForSlowButHealthyDrain(t *testing.T) {
 	withShutdownBudget(t, 10*time.Second)
 
@@ -103,7 +103,7 @@ func TestShutdown_StillWaitsForSlowButHealthyDrain(t *testing.T) {
 	// 「不等」（deadline 取当下）时那轮照样进过执行体、len(seq) 照样是 1，PendingCount 也看不到
 	// 正在跑的那条（它只数未开始的）—— 于是这条镜像用例整条绿着漏掉了 M5。
 	if n := agent.inFlight(); n != 0 {
-		t.Errorf("Shutdown 返回时仍有 %d 个在飞调用：有期限被改成了「不等」，评审与落库收尾会被截断", n)
+		t.Errorf("Shutdown 返回时仍有 %d 个在飞调用：有期限被改成了「不等」，落库收尾会被截断", n)
 	}
 	var stranded []string
 	deadline := time.Now().Add(2 * time.Second)
@@ -166,23 +166,23 @@ func TestStrandedSessions_NamesLeaseHolders(t *testing.T) {
 func TestFence_ShutdownWaitsAreBounded(t *testing.T) {
 	src := fenceSource(t, "chat_session_manager.go")
 	body := funcBody(t, src, "func (m *ChatSessionManager) Shutdown()")
-	for _, bare := range []string{"m.wg.Wait()", "reviewPool.Wait()"} {
+	for _, bare := range []string{"m.wg.Wait()"} {
 		if strings.Contains(body, bare) {
 			t.Errorf("Shutdown 里有无期限的等待 %s：一次 wedge 就会让 Ctrl-C 杀不掉进程", bare)
 		}
 	}
-	for _, want := range []string{"waitWithin(&m.wg, time.Until(deadline))", "WaitWithin(time.Until(deadline))"} {
+	for _, want := range []string{"waitWithin(&m.wg, time.Until(deadline))"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("Shutdown 缺少有界等待 %s", want)
 		}
 	}
-	// 两段必须共用同一个 deadline：各自 `Add(shutdownWaitBudget)` 会把总时长翻倍，
-	// 而调用方（HTTP server 优雅关闭）容忍的是固定的总时长。
+	// 预算只能取一次：各取一次会把关闭总时长翻倍，而调用方（HTTP server 优雅关闭）
+	// 容忍的是固定的总时长。
 	if n := strings.Count(body, "time.Now().Add("); n != 1 {
-		t.Errorf("两处等待各自取预算会把关闭总时长翻倍：实际有 %d 处取时", n)
+		t.Errorf("关闭预算只能取一次：实际有 %d 处取时", n)
 	}
-	if n := strings.Count(body, "time.Until(deadline)"); n != 2 {
-		t.Errorf("两段等待都要按剩余时间收口（time.Until(deadline)），实际 %d 处", n)
+	if n := strings.Count(body, "time.Until(deadline)"); n != 1 {
+		t.Errorf("等待必须按剩余时间收口（time.Until(deadline)），实际 %d 处", n)
 	}
 
 	helper := funcBody(t, src, "func waitWithin(")

@@ -63,16 +63,12 @@ func appendMessageOn(x execer, m *services.MessageRow) error {
 	// 3. 插入
 	src := m.Source
 	if src == "" {
-		src = "user" // 默认 user；评审反馈子任务的消息由调用方置 'reviewer'
+		src = "user" // 默认 user；外部渠道（wechat）由调用方显式置 source
 	}
-	// 角色名兜底（需求 8.2）：user 恒记「我」，reviewer 未给名时记「评审委员会」。
+	// 角色名兜底：user 恒记「我」；其他渠道由调用方保证带上名字。
 	name := m.SourceName
 	if name == "" {
-		if src == "reviewer" {
-			name = "评审委员会"
-		} else {
-			name = "我"
-		}
+		name = "我"
 	}
 	_, e := x.Exec(
 		"INSERT INTO messages("+messageCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -194,6 +190,60 @@ func (d *ConversationDao) ListHistory(sessionID string, limit, offset int) ([]*s
 	return d.queryMessages(q, args...)
 }
 
+// ListHistoryTailPage 取会话「最新的一页」消息，按 seq 升序返回，并如实告知页外是否还有更旧的消息。
+//
+// 返回行数有硬天花板：len(page) <= limit（limit<=0 不设限，退化为整段历史）。因此页边界**可以切在
+// 一轮中间** —— 一轮的行数由模型轮次决定，实测能上千行（docs/chat-history-paging.md 第 4 节那组数），
+// 「封顶」与「对齐整轮」两件事不可能同时成立，这里选封顶：分页要解决的就是长会话刷新仍旧整段加载。
+//
+// 切开一轮后，轨迹轮次归属不再靠「页内该 task 的第 k 条 assistant」这个等式，改由时间锚点兜
+// （attach_trace.go 的 roundBaseAt）：页内第一条 assistant 在全局是第 r0 条，映射整体平移 r0-1。
+// 没有切开的页 r0 恒为 1，与对齐整轮时代的归属逐字相同。
+//
+// beforeSeq>0 时只往回取 seq<beforeSeq 的行（上翻取更旧的一页），<=0 表示从最新一条往回数。
+// hasOlder 由 limit+1 探针判定：多取到那一行就是页外还有 —— 判据与最终行数同口径，不必再补问一次。
+func (d *ConversationDao) ListHistoryTailPage(sessionID string, beforeSeq, limit int) ([]*services.MessageRow, bool, error) {
+	if sessionID == "" {
+		return nil, false, nil
+	}
+	if limit <= 0 {
+		rows, err := d.ListHistory(sessionID, 0, 0)
+		return rows, false, err
+	}
+	probe, err := d.queryMessages(
+		"SELECT "+messageCols+" FROM messages WHERE session_id=? AND (?<=0 OR seq<?) ORDER BY seq DESC LIMIT ?",
+		sessionID, beforeSeq, beforeSeq, limit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	hasOlder := len(probe) > limit
+	if hasOlder {
+		probe = probe[:limit] // 丢掉探针多取的那一行（它就是页外的第一行）
+	}
+	page := make([]*services.MessageRow, 0, len(probe))
+	for i := len(probe) - 1; i >= 0; i-- { // DESC → ASC：与整段历史同序，调用方不必再倒一次
+		page = append(page, probe[i])
+	}
+	return page, hasOlder, nil
+}
+
+// LastUserSeq 该会话最后一条 user 消息的 seq，没有 user 行时为 0。
+//
+// 为什么只要一个数而不是把那一行读出来：重连帧要取「以最后一条提问收尾的那一页」
+// （handler.historyForReconnect），锚点就是这条的 seq，而那一页本来就会把这一行取回来。
+// 走 (session_id, seq) 索引倒序扫到第一条命中即停，不为它多读 content 那些 JSON 列。
+func (d *ConversationDao) LastUserSeq(sessionID string) int {
+	if sessionID == "" {
+		return 0
+	}
+	var n int
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		return db.QueryRow("SELECT seq FROM messages WHERE session_id=? AND role='user' ORDER BY seq DESC LIMIT 1",
+			sessionID).Scan(&n)
+	})
+	return n
+}
+
 // CountBySession 某会话消息条数（SELECT COUNT(*)）。
 func (d *ConversationDao) CountBySession(sessionID string) int {
 	if sessionID == "" {
@@ -256,7 +306,7 @@ func (d *ConversationDao) LastContentByWorker(workerID string) string {
 	return s
 }
 
-// SetMessageSource 更新单条消息的来源与角色名，用于把评审反馈子任务的用户消息标注为 reviewer（需求第八节 / 8.2）。
+// SetMessageSource 更新单条消息的来源与角色名，用于把外部渠道消息标注成真实来源（如 wechat + 客户昵称）。
 // sourceName 可为空（此时只更新 source，保留库中已有角色名）。
 func (d *ConversationDao) SetMessageSource(id, source, sourceName string) {
 	if id == "" || source == "" {
@@ -270,6 +320,76 @@ func (d *ConversationDao) SetMessageSource(id, source, sourceName string) {
 		_, e := db.Exec("UPDATE messages SET source=? WHERE id=?", source, id)
 		return e
 	})
+}
+
+// SessionUploadFiles 收集某会话全部消息里引用到的上传文件（/uploads/<name> 形状）文件名。
+//
+// 用途：清空会话时这些物理文件必须跟着删，否则 uploads/ 目录只增不减，堆出一批指向已删会话的孤儿文件。
+// 只返回文件名（up_xxx.ext），不带目录——调用方负责拼 uploads 目录并做路径兜底校验。
+// 查不到或某行 attachments_json 解析失败都不致命：返回已收集到的那部分，失败记日志，不影响清场主流程。
+func (d *ConversationDao) SessionUploadFiles(sessionID string) []string {
+	if sessionID == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		rows, e := db.Query("SELECT attachments_json FROM messages WHERE session_id=?", sessionID)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw sql.NullString
+			if e2 := rows.Scan(&raw); e2 != nil {
+				convLog.Warn("SessionUploadFiles 读取 attachments_json 失败 session=" + sessionID + ": " + e2.Error())
+				continue
+			}
+			for _, n := range uploadNamesFromAttachmentJSON(raw.String) {
+				if !seen[n] {
+					seen[n] = true
+					out = append(out, n)
+				}
+			}
+		}
+		return rows.Err()
+	})
+	return out
+}
+
+// UploadFilesByTask 收集某任务关联的消息里引用到的上传文件（/uploads/<name> 形状）文件名。
+//
+// 用途：删除单条任务时，该任务消息（用户上传 / 工具落盘附件）引用的物理文件必须跟着删，
+// 否则 uploads/ 里留下指向已删任务的孤儿文件。只返回文件名（up_xxx.ext），不带目录。
+// 与 SessionUploadFiles 同口径：查不到或解析失败都不致命，返回已收集到的那部分。
+func (d *ConversationDao) UploadFilesByTask(taskID string) []string {
+	if taskID == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	_ = d.ds.Exec(func(db *sql.DB) error {
+		rows, e := db.Query("SELECT attachments_json FROM messages WHERE task_id=?", taskID)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw sql.NullString
+			if e2 := rows.Scan(&raw); e2 != nil {
+				convLog.Warn("UploadFilesByTask 读取 attachments_json 失败 task=" + taskID + ": " + e2.Error())
+				continue
+			}
+			for _, n := range uploadNamesFromAttachmentJSON(raw.String) {
+				if !seen[n] {
+					seen[n] = true
+					out = append(out, n)
+				}
+			}
+		}
+		return rows.Err()
+	})
+	return out
 }
 
 // ClearSession 清空某会话的全部子数据行，保留会话行本身。

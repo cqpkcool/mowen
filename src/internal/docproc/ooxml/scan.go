@@ -205,6 +205,11 @@ func needsPreserve(s string) bool {
 // 与包内用的是同一个转义：两处转义规则一旦分叉，写回去的字节就只有其中一处合法。
 func EscapeXMLText(s string) string { return escapeXML(s) }
 
+// UnescapeXMLText 是 EscapeXMLText 的反向，同样导出给上层实现（wordproc 读属性值）。
+// 转义与还原必须同源：各自实现一份的话，属性值里一个 &apos; 就只有其中一侧认得，
+// 读回来的文字与写回去的文字会差一层实体。
+func UnescapeXMLText(s string) string { return unescapeXML([]byte(s)) }
+
 func hasPreserve(openTag []byte) bool {
 	return bytes.Contains(openTag, []byte(`xml:space="preserve"`))
 }
@@ -251,8 +256,7 @@ func LocalNames(names ...string) func(string) bool {
 
 // 元素 local 名常量：把「谁是块、谁是 run、谁承载文本」集中在这里，
 // 免得各引擎文件里各写一份字符串而互相拼不上。
-const (
-)
+const ()
 
 // Filter 返回 local 名命中集合的元素。
 func Filter(elems []Element, local string) []Element {

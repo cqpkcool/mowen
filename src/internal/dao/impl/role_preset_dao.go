@@ -8,9 +8,10 @@ import (
 
 	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/dao/services"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 )
 
-const rolePresetCols = "id,name,role,system_prompt,mode,default_tools,sort_order,built_in,created_at"
+const rolePresetCols = "id,name,role,system_prompt,mode,default_tools,loop_type,sort_order,built_in,created_at"
 
 // RolePresetDao 持久化层实现：role_presets 表。
 type RolePresetDao struct {
@@ -31,8 +32,9 @@ func (d *RolePresetDao) Create(p *services.RolePreset) (*services.RolePreset, er
 	p.CreatedAt = now
 	err := d.ds.Exec(func(db *sql.DB) error {
 		_, e := db.Exec(
-			"INSERT INTO role_presets("+rolePresetCols+") VALUES(?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO role_presets("+rolePresetCols+") VALUES(?,?,?,?,?,?,?,?,?,?)",
 			p.ID, p.Name, p.Role, p.SystemPrompt, p.Mode, encodeDefaultTools(p.DefaultTools),
+			p.LoopType,
 			p.SortOrder, boolToInt(p.BuiltIn), p.CreatedAt)
 		return e
 	})
@@ -95,12 +97,16 @@ func (d *RolePresetDao) List() ([]*services.RolePreset, error) {
 }
 
 // Update 全量更新（除 id / created_at / built_in）；不存在返回 NOT_FOUND。
+//
+// 全量意味着调用方必须递回一份**字段齐**的实体：从库里读出来改几格再写回是安全的，
+// 拿一份只有表单里那几格的半成品直接 Update，会把 loop_type 连同 default_tools 一起抹平。
 func (d *RolePresetDao) Update(p *services.RolePreset) (*services.RolePreset, error) {
 	var affected int64
 	err := d.ds.Exec(func(db *sql.DB) error {
 		res, e := db.Exec(
-			"UPDATE role_presets SET name=?,role=?,system_prompt=?,mode=?,default_tools=?,sort_order=? WHERE id=?",
-			p.Name, p.Role, p.SystemPrompt, p.Mode, encodeDefaultTools(p.DefaultTools), p.SortOrder, p.ID)
+			"UPDATE role_presets SET name=?,role=?,system_prompt=?,mode=?,default_tools=?,loop_type=?,sort_order=? WHERE id=?",
+			p.Name, p.Role, p.SystemPrompt, p.Mode, encodeDefaultTools(p.DefaultTools), p.LoopType,
+			p.SortOrder, p.ID)
 		if e != nil {
 			return e
 		}
@@ -155,9 +161,11 @@ func BuiltInRolePresets() []services.RolePreset {
 				"read_file", "write_file", "create_files", "create_dirs", "list_dir", "grep", "search_replace",
 				"todo_write", "recall_context",
 				"doc_extract_text",
-				"pdf_merge", "pdf_compress", "pdf_page_count", "pdf_extract_text", "pdf_images_to_pdf", "pdf_extract_pages", "pdf_rotate",
+				"pdf_merge", "pdf_compress", "pdf_page_count", "pdf_images_to_pdf", "pdf_extract_pages", "pdf_rotate",
 				"image_compress", "image_convert", "image_resize", "image_info", "image_stitch",
 			},
+			// 日常事务没有固定工序，要的就是「想到什么调什么、调完接着想」——标准循环。
+			LoopType:  loopdao.LoopTypeStandard,
 			SortOrder: 0,
 			BuiltIn:   true,
 		},
@@ -177,6 +185,9 @@ func BuiltInRolePresets() []services.RolePreset {
 				"run_terminal_cmd", "get_task_output", "kill_task", "list_tasks",
 				"todo_write", "recall_context",
 			},
+			// 写代码要反复读终端/测试的大段回显，ReAct 比标准循环多两道观察处理：
+			// 单次工具返回先压成要点，回喂前再压一次累积历史——正是「跑一轮测试贴一屏日志」的形状。
+			LoopType:  loopdao.LoopTypeReact,
 			SortOrder: 1,
 			BuiltIn:   true,
 		},
@@ -196,6 +207,9 @@ func BuiltInRolePresets() []services.RolePreset {
 				"read_file", "list_dir", "grep",
 				"todo_write", "recall_context",
 			},
+			// 配员工/编排画布是一串有先后依赖的动作（先看现状→建角色→配员工→改画布），
+			// 交给 plan 节点维护步骤队列，比让模型自己数步子稳。
+			LoopType:  loopdao.LoopTypePlanExec,
 			SortOrder: 2,
 			BuiltIn:   true,
 		},
@@ -205,11 +219,12 @@ func BuiltInRolePresets() []services.RolePreset {
 // EnsureBuiltIns 把内置预设对齐到 BuiltInRolePresets 的声明（幂等，每次启动都跑）。
 //
 // 三条口径，缺一条就会变成一个「看起来坏了但说不清」的行为：
-//  1. 已存在的那三行只回填 default_tools，其余列一律不 UPDATE —— 用户对内置预设改过的
+//  1. 已存在的那三行只回填 default_tools / loop_type 两列，其余列一律不 UPDATE —— 用户对内置预设改过的
 //     名/提示词是他的数据，每次重启冲回默认值等于偷偷吃掉他的编辑。
-//     回填的条件也刻意收窄成「该列从来没被填过」：'' 解码成 nil，而用户在界面上主动勾
-//     「限制但不选任何工具」会存成 '[]'（解码是非 nil 空切片），所以 nil 只可能是
-//     「这一列是空的」而不是「用户选了不限制」。不这么收窄，回填就会反复冲掉用户的选择。
+//     回填的条件也刻意收窄成「该列从来没被填过」：default_tools 的 '' 解码成 nil，而用户在界面上主动勾
+//     「限制但不选任何工具」会存成 '[]'（解码是非 nil 空切片），所以 nil 只可能是「这一列是空的」；
+//     loop_type 同理，空串只可能是这一列没被写过，用户主动选过（或在编辑里清空过又存了个非空值）都不动。
+//     不这么收窄，回填就会反复冲掉用户的选择。
 //  2. 下掉不再声明的内置行（老的五个是随机 ID，正好全部落在这里）。只碰 built_in=1 的行，
 //     用户自建的预设一行都不动。
 //  3. 先删后插，且名字撞车时让路 —— name 列是 UNIQUE 的：用户已经自建了一个叫「开发员」的，
@@ -242,14 +257,25 @@ func (d *RolePresetDao) EnsureBuiltIns() {
 		}
 		_, _ = d.Create(&p)
 	}
-	// 回填：只补 default_tools 这一件新加的东西，name/role/system_prompt/mode/sort_order
-	// 全部按库里读出来的那一行原样写回，用户的编辑一个字都不动。
+	// 回填：只补「这一列从来没被填过」的那两件事——default_tools 与 loop_type。
+	// name/role/system_prompt/mode/sort_order 全部按库里读出来的那一行原样写回，用户的编辑一个字都不动。
 	for _, p := range list {
 		seed, ok := byID[p.ID]
-		if !ok || !p.BuiltIn || p.DefaultTools != nil || seed.DefaultTools == nil {
+		if !ok || !p.BuiltIn {
 			continue
 		}
-		p.DefaultTools = seed.DefaultTools
+		filled := false
+		if p.DefaultTools == nil && seed.DefaultTools != nil {
+			p.DefaultTools = seed.DefaultTools
+			filled = true
+		}
+		if p.LoopType == "" && seed.LoopType != "" {
+			p.LoopType = seed.LoopType
+			filled = true
+		}
+		if !filled {
+			continue
+		}
 		_, _ = d.Update(p)
 	}
 }

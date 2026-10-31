@@ -45,8 +45,10 @@ func Run(spec Spec) error {
 	// 对那种尺寸的处理不是等比缩到屏内，而是夹到「整屏 + 一圈隐形边框」再按工作区居中，
 	// 于是顶边被推到屏幕外二十多像素 —— 无边框窗口的三枚窗口钮和品牌条的上沿第一次开机
 	// 就看不见，而且没有任何一处报错（实测读数与取舍见 fitToWorkArea）。
+	// 那两头的单位不一样：上面那对是逻辑像素（Wails 之后按 dpi/96 放大），工作区是物理像素，
+	// 所以 dpi 必须一起递进去，否则 150% 的机器上上限正好松 1.5 倍。
 	areaW, areaH := primaryWorkArea()
-	width, height = fitToWorkArea(width, height, areaW, areaH)
+	width, height = fitToWorkArea(width, height, areaW, areaH, systemDPI())
 	app := &shell{spec: spec, geomStop: make(chan struct{}), geomDone: make(chan struct{})}
 	// 菜单在开窗口之前建：建不出来时传 nil（Wails 对 nil 就是不画菜单栏），而不是画一格
 	// 点不动的空标签 —— 整条菜单栏不见是可读的降级。
@@ -73,7 +75,6 @@ func Run(spec Spec) error {
 		Height:            height,
 		HideWindowOnClose: spec.HideOnClose,
 		Frameless:         spec.Frameless,
-		StartHidden:       spec.StartHidden,
 		MinWidth:          minW,
 		MinHeight:         minH,
 		// 换源之后驱动这张窗的唯一凭据：不写它，页面投进来的 drag / resize / Wm / Wt / Q
@@ -181,18 +182,16 @@ func RequestQuit() {
 // Reveal 把此刻活着的那个窗口带回前台，回一份**两格分开答**的回执（见 RevealResult）：
 // Shown 说「有没有窗口、显示出来了没有」，Foreground 说「用户是不是真的看见它了」。
 //
-// 为什么托盘这一族需要它：`--window --tray` 一起开时点标题栏的 X 是**藏起来**（HideOnClose
-// 严格取自 trayOn），而菜单是画在窗口上的 —— 窗口一藏，那三行跟着不见了，用户手里只剩
-// 托盘里的「打开主界面」。那一行原本只做一件事：叫默认浏览器开 http://127.0.0.1:…/。
-// 于是屏幕上多出一张浏览器的脸，而它本该带回来的那张脸仍在原地藏着，并且再也回不来。
+// 为什么托盘这一族需要它：挂着托盘时点标题栏的 X 是**藏起来**（HideOnClose 严格取自 trayOn），
+// 而菜单是画在窗口上的 —— 窗口一藏，那三行跟着不见了，用户手里只剩托盘里的「打开主界面」。
+// 那一行原本只做一件事：叫默认浏览器开 http://127.0.0.1:…/。于是屏幕上多出一张浏览器的脸，
+// 而它本该带回来的那张脸仍在原地藏着，并且再也回不来。
 //
-// Shown 为假让调用方去走它自己的退路，而**这一族今天为假的情形**：这次的构建没带壳、
-// 用户明写了 `--window=false`（那一张窗压根没建），以及**挂着托盘而没明写 --window 的那一次**
-// —— 2026-10-06 起托盘态一张窗都不建（形状照 wxbot），所以双击图标默认开起来的那个进程，
-// 这一行问不到窗，永远把地址交给系统默认浏览器。曾经为了给它一张窗可指而建的「隐藏窗」
-// 真机量到 ≈308MB 常驻，用户看了数字之后把它撤了。
-// 第三种曾经为假的时刻（窗口已经被收掉）在挂托盘的形状下也不成立：
-// HideOnClose 把它藏起来而不是销毁，没挂托盘时进程本来就跟着窗口一起退了。
+// Shown 为假让调用方去走它自己的退路，而**这一族今天为假的情形**只剩「这一次压根没建窗」：
+// 构建没带壳、用户明写了 `--window=false`，以及带了参数的脚本/登录项拉起（那一种按裁定不开窗）。
+// 裸启动（双击图标）自 2026-10-23 起**一定**建窗且露面，所以托盘那一行「打开主界面」在双击
+// 起来的那个进程里问得到窗 —— 它把用户自己藏起来的那张脸带回来，而不是另起一扇浏览器。
+// 「窗口已经被收掉」不为假：HideOnClose 把它藏起来而不是销毁，没挂托盘时进程本来就跟着窗口一起退了。
 // Foreground 为假则是另一回事：窗口在屏幕上，只是没抢到前台，调用方该说的是实话而不是退路。
 func Reveal() RevealResult {
 	activeShellMu.Lock()
@@ -421,6 +420,11 @@ func (s *shell) show() RevealResult {
 	if !ok {
 		return RevealResult{}
 	}
+	// 带回来时**不搬位置**：那张窗要么是用户自己放下的地方，要么是第一次露面时按工作区摆好的
+	// 那一份（见 applyGeometry），两种都不是这里该改的。2026-10-19 曾在此处按主屏工作区居中
+	// （当时那张窗是 StartHidden 建出来的、从没被摆过），2026-10-23 那条改判把「藏着的窗」
+	// 换成了「用户自己藏起来的窗」，居中于是一次次把用户放下的位置抹掉 —— 抄录协程还会把
+	// 那一跳当成手动挪动写回盘上，等于「记住位置」这条承诺被自己人推翻。
 	wailsruntime.WindowShow(ctx)
 	wailsruntime.WindowUnminimise(ctx)
 	return RevealResult{Shown: true, Foreground: raiseToForeground()}

@@ -6,6 +6,9 @@
 //   5) 弹窗为满屏窗体（rf-modal / rf-canvas-modal 规范，见 docs R-14）
 //   6) 工具栏 测试/复杂/复制 三按钮可用：测试重拉、复杂切原始 JSON、复制写剪贴板
 //   7) console.error = 0、pageerror = 0
+//   8) 任务行不再有「📈 运行统计」入口、页面不再有 #taskStatsModal（2026-09-26 用户裁定移除）；
+//      本弹窗数据源 = /round-traces?taskId= 的 nodeRuns（/run-stats 已整删，404 有断言）；
+//      取的是【本任务】最新一次带 model 的 requestJson —— 链上派生任务的请求不得串台
 //
 // 用法： NODE_PATH=<managed node_modules> node e2e/verify_task_debug_modal.js <WID>
 // 环境： MOWEN_E2E_BASE 服务基址（与其它 verify_*.js 一致：WID 走 argv[2]、BASE 走环境变量）
@@ -44,6 +47,29 @@ const results = [];
     const btn = '#sessionTaskList .task-row[data-task-id="' + pick + '"] .debug-btn';
     H.check(results, 'debug-btn 存在', (await page.locator(btn).count()) === 1, pick);
 
+    // ── 「运行统计」入口已整删（2026-09-26 用户裁定：与节点执行明细 + 调试弹窗重叠、无用）──
+    H.check(results, '📈 stats-btn 已移除',
+      (await page.locator('#sessionTaskList .task-row .stats-btn').count()) === 0);
+    H.check(results, '#taskStatsModal 已移除',
+      (await page.locator('#taskStatsModal').count()) === 0);
+
+    // 弹窗的数据源已迁到 /round-traces（🐛 是它现在唯一的消费者），/run-stats 整删。
+    // 走 Node 侧 fetch 而不是页内 fetch：故意打的 404 会落进 console.error，
+    // 把本套件「console.error = 0」那条不变量弄成假红。
+    const gone = (await fetch(BASE + '/api/ai/workers/' + WID + '/tasks/' + pick + '/run-stats')).status;
+    H.check(results, '/run-stats 接口已删（404）', gone === 404, 'status=' + gone);
+
+    // 新数据源的接线：/round-traces 的 nodeRuns 必须带 taskId（后端按 run→task 回填），
+    // 否则前端的「只认本任务」过滤会把一切筛掉 ⇒ 弹窗只会显示空态。
+    const rtJson = await (await fetch(BASE + '/api/ai/workers/' + WID + '/round-traces?taskId=' + pick)).json();
+    const rtRuns = ((rtJson && rtJson.data) || rtJson || {}).nodeRuns || [];
+    const rtMine = rtRuns.filter(x => x && x.taskId === pick);
+    const rtReq = rtMine.filter(x => (x.nodeType || x.node_type) === 'model' &&
+      x.requestJson && x.requestJson.model).length;
+    H.check(results, 'nodeRuns 带 taskId 且含带 requestJson 的 model 行',
+      rtMine.length > 0 && rtReq >= 1,
+      JSON.stringify({ total: rtRuns.length, tagged: rtMine.length, withReq: rtReq }));
+
     // 会话任务面板可能处于收起态 → 直接派发点击，避免可见性前置条件干扰断言
     await page.evaluate(sel => document.querySelector(sel).click(), btn);
     await page.waitForSelector('#taskDebugModal', { timeout: 10000 });
@@ -65,11 +91,13 @@ const results = [];
       const ov = document.querySelector('#taskDebugModal');
       const box = ov.querySelector('.modal-box');
       const body = ov.querySelector('.n8n-debug-body');
+      const bar = document.querySelector('.topbar').getBoundingClientRect();
       const r = box.getBoundingClientRect();
       const cs = getComputedStyle(box), bs = getComputedStyle(body);
       return {
         cls: ov.className || '',
         w: Math.round(r.width), h: Math.round(r.height),
+        boxTop: Math.round(r.top), barBottom: Math.round(bar.bottom), barH: Math.round(bar.height),
         vw: window.innerWidth, vh: window.innerHeight,
         radius: cs.borderTopLeftRadius, bw: cs.borderTopWidth, shadow: cs.boxShadow,
         bodyPad: parseFloat(bs.paddingTop) || 0,
@@ -79,8 +107,13 @@ const results = [];
     });
     const clsOk = /(^|\s)rf-modal(\s|$)/.test(fsBox.cls) && /(^|\s)rf-canvas-modal(\s|$)/.test(fsBox.cls);
     H.check(results, '满屏窗体类名齐全', clsOk, fsBox.cls);
-    H.check(results, '窗体铺满视口', fsBox.w >= fsBox.vw - 2 && fsBox.h >= fsBox.vh - 2,
-      fsBox.w + 'x' + fsBox.h + ' vs ' + fsBox.vw + 'x' + fsBox.vh);
+    // 口径在 #80 换过一次：原来是「铺满视口」，而那一句在无边框壳里正好是要禁掉的东西 ——
+    // 铺满整屏就把顶部那条栏（唯一的拖动区 + 三枚窗口钮）盖住了。现在的分母是「那条栏以下那一块」，
+    // 两条各挡一种失效：吃不满 = 凭空留一条空隙，上沿越过栏底 = 又把它盖回去了。
+    H.check(results, '窗体铺满那条栏以下那一块（且不盖住栏）',
+      fsBox.w >= fsBox.vw - 2 && fsBox.h >= fsBox.vh - fsBox.barH - 2 && fsBox.boxTop >= fsBox.barBottom,
+      fsBox.w + 'x' + fsBox.h + ' vs ' + fsBox.vw + 'x' + (fsBox.vh - fsBox.barH) +
+      ' 上沿=' + fsBox.boxTop + ' 栏底=' + fsBox.barBottom);
     H.check(results, '窗体去圆角/去边框/去阴影',
       fsBox.radius === '0px' && fsBox.bw === '0px' && fsBox.shadow === 'none',
       fsBox.radius + ' / ' + fsBox.bw + ' / ' + fsBox.shadow);

@@ -105,6 +105,9 @@
       'summarize': '观察摘要节点',
       'compress': '分层压缩节点',
       'knowledge': '知识库检索节点',
+      'word-template': 'Word 样式加载节点',
+      'model-constraint': '模型调用约束节点',
+      'template-render': '渲染并导出节点',
       'compact': '上下文压缩节点',
       'repl': '代码执行节点',
       'e2e': '端到端节点',
@@ -191,6 +194,17 @@
       // 两者都不进模型调用计数，也不进会话历史。
       case 'knowledge':
         return { cls: 'logic', tag: '纯逻辑·本地嵌入检索' };
+      // word-template 同样一次模型都不调：它只做一次本地 .docx 样式读数（解 styles.xml），
+      // 产出的样式表靠「投递」进下游模型的上下文，本节点自己不吃任何调用。
+      case 'word-template':
+        return { cls: 'logic', tag: '纯逻辑·本地样式读数' };
+      // model-constraint 每轮至少烧一次调用（不合格还要重问），属调 LLM 的那一族。
+      case 'model-constraint':
+        return { cls: 'llm', tag: '调LLM·格式约束' };
+      // template-render（渲染并导出）一次模型都不调：stdlib html/template 渲页面 + 按勾选起
+      // 本地写手（Chrome 打印 / docproc / pptxgen），都不进模型调用计数。
+      case 'template-render':
+        return { cls: 'logic', tag: '纯逻辑·渲染并导出' };
       default: return { cls: 'logic', tag: '纯逻辑' };
     }
   }
@@ -332,5 +346,168 @@
     sec.appendChild(body);
     bindToggle(head, body, head.querySelector('.rt-node-subsection-arrow'));
     return sec;
+  }
+
+  // ============================================================
+  //  提交消息内容渲染（根治「[object Object], [object Object]」）
+  //
+  // 背景（2026-10-22 用户截图）：「节点执行明细 / 逐轮追踪」的提交消息行原本是
+  //     c.textContent = String(m.content)
+  // 而 model.ChatMessage.visionContent() 在**用户消息带图**时交出的是多模态块数组
+  // （[{type:'text',text},{type:'image_url',image_url:{url}}, …]），String(数组) 只会
+  // 得到「[object Object],[object Object]」——用户问的「这两个对象是啥」就是它：
+  // 一个是文本块，一个是图片块，内容一条没丢，只是被 String() 抹成了对象壳。
+  //
+  // 所以这里不再允许任何一处裸 String(content)：文本块出原文、图片块出**真缩略图**
+  // （点击放大）、附件/未知块出文件 chip 或 JSON 原文。任何形状都能读，且带预览。
+  // ============================================================
+
+  /** 从多模态块 / 附件对象里取图片地址（取不到返回空串）。兼容三种写法：
+   *  OpenAI {image_url:{url}}、Anthropic {source:{media_type,data}}、以及裸 {url}/{data}。 */
+  function rtPartImageURL(p) {
+    if (!p || typeof p !== 'object') return '';
+    var iu = p.image_url || p.imageUrl || p.image;
+    if (typeof iu === 'string') return iu;
+    if (iu && typeof iu === 'object') return iu.url || iu.data || '';
+    var src = p.source;
+    if (src && typeof src === 'object') {
+      if (src.url) return src.url;
+      if (src.data) return 'data:' + (src.media_type || src.mediaType || 'image/png') + ';base64,' + src.data;
+    }
+    if (typeof p.url === 'string' && /^(https?:|data:image\/|\/)/.test(p.url)) return p.url;
+    if (typeof p.data === 'string' && p.media_type) return 'data:' + p.media_type + ';base64,' + p.data;
+    return '';
+  }
+
+  /** 文件 chip：文档图标 + 文件名（可点开则成链接）+ 体积。
+   *  filePath 是员工工作区相对路径（来自消息的 files 净改动清单）；url 是服务器地址
+   *  （/uploads/xxx 上传附件，或 .../files/raw?path=rel 工作区文件）。两者任一存在且不是外链时，
+   *  点击改为「在资源管理器打开文件所在的目录」；只有真正的外链（http/https 且非本应用）才新标签打开。 */
+  function rtMsgFileChip(name, url, size, filePath) {
+    var chip = el('span', 'rt-msg-file');
+    var ico = el('span', 'rt-msg-file-ico');
+    ico.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>';
+    chip.appendChild(ico);
+    var label = el('span', 'rt-msg-file-name', name || '附件');
+    var isHttp = function (s) { return typeof s === 'string' && /^https?:\/\//i.test(s); };
+    // 是否「本应用同域」的 http(s) 地址：是的话也算本地文件，点开应在资源管理器打开，而不是新标签。
+    var sameOriginHttp = function (s) {
+      if (!isHttp(s)) return false;
+      try { return new URL(s, location.href).host === location.host; } catch (e) { return false; }
+    };
+    // 本应用内的文件（worker 相对 path，或同域 / 相对服务器地址）→ 资源管理器打开所在目录。
+    var localPath = filePath ? filePath : '';
+    var localURL = (url && (sameOriginHttp(url) || /^\//.test(url))) ? url : '';
+    var openable = !!(localPath || localURL);
+    // 只有真正跨域的外链才新标签打开；同域地址一律按本地文件处理。
+    var external = isHttp(url) && !sameOriginHttp(url);
+    function onClick(e) {
+      e.preventDefault();
+      if (!openable) { if (external) window.open(url, '_blank'); return; }
+      if (!S.worker) return;
+      var body = localPath ? { path: localPath } : { url: localURL };
+      api('POST', API + '/' + S.worker.id + '/files/open', body).catch(function (err) {
+        if (typeof toast === 'function') toast((err && err.message) || '打开文件夹失败', 'err');
+      });
+    }
+    if (openable) {
+      // 本应用内的文件：点一下在资源管理器打开所在目录（不导航，用可点击的 span）。
+      var s = el('span', 'rt-msg-file-link');
+      s.setAttribute('role', 'button');
+      s.addEventListener('click', onClick);
+      s.appendChild(label);
+      chip.appendChild(s);
+    } else if (external) {
+      // 真正的外链：保留成可新标签打开的链接（中键/右击也照常）。
+      var a = el('a', 'rt-msg-file-link');
+      a.href = url; a.target = '_blank'; a.rel = 'noopener';
+      a.appendChild(label);
+      chip.appendChild(a);
+    } else {
+      chip.appendChild(label);
+    }
+    if (size) chip.appendChild(el('span', 'rt-msg-file-size', fmtSize(Number(size) || 0)));
+    chip.title = (name || '附件') + (openable ? ' · 在资源管理器打开所在目录' : (external ? ' · 点击在新标签打开' : ''));
+    return chip;
+  }
+
+  /** 单个内容块 → 追加进容器。字符串/文本块出原文，图片块出缩略图，其余绝不退化成 [object Object]。 */
+  function rtAppendMsgPart(box, p) {
+    if (p == null) return;
+    if (typeof p === 'string') { box.appendChild(document.createTextNode(p)); return; }
+    if (typeof p !== 'object') { box.appendChild(document.createTextNode(String(p))); return; }
+    if (typeof p.text === 'string' && (!p.type || p.type === 'text')) {
+      box.appendChild(document.createTextNode(p.text));
+      return;
+    }
+    var url = rtPartImageURL(p);
+    if (url) {
+      var iw = el('div', 'rt-msg-imgwrap');
+      var img = el('img', 'rt-msg-img');
+      img.src = url;
+      img.alt = p.name || p.filename || '图片';
+      img.title = '点击放大 / 再点还原';
+      // data: 地址无法用 window.open 打开（顶层导航被浏览器拦），故就地放大而不是开新窗。
+      img.addEventListener('click', function () { img.classList.toggle('rt-msg-img-zoom'); });
+      iw.appendChild(img);
+      var iname = p.name || p.filename;
+      if (iname) iw.appendChild(el('span', 'rt-msg-imgname', String(iname)));
+      box.appendChild(iw);
+      return;
+    }
+    var nm = p.name || p.filename || p.file_name || (p.file && p.file.filename);
+    var furl = typeof p.url === 'string' ? p.url : '';
+    var fpath = typeof p.path === 'string' ? p.path : '';
+    if (nm || furl) { box.appendChild(rtMsgFileChip(String(nm || furl), furl, p.size, fpath)); return; }
+    // 未知形状：标出块类型 + 原样 JSON（宁可看 JSON，也不要 [object Object]）
+    box.appendChild(el('div', 'rt-msg-parttype', '[' + (p.type || '未知块') + ']'));
+    var pre = el('pre', 'rt-msg-pre');
+    pre.textContent = JSON.stringify(p, null, 2);
+    box.appendChild(pre);
+  }
+
+  /** 提交消息 → .rt-msg-content 元素（五处原 String(m.content) 全部改走这里）。 */
+  function rtMsgContentEl(m) {
+    var box = el('div', 'rt-msg-content');
+    if (!m || m.content == null) return box;
+    var c = m.content;
+    if (typeof c === 'string') {
+      box.textContent = c;
+    } else if (Array.isArray(c)) {
+      c.forEach(function (p) { rtAppendMsgPart(box, p); });
+    } else {
+      var pre = el('pre', 'rt-msg-pre');
+      pre.textContent = JSON.stringify(c, null, 2);
+      box.appendChild(pre);
+    }
+    // 附件（用户上传的文件）单独成行排在正文后：同样出 chip，不再被 String() 抹平。
+    var atts = m.attachments || m.files;
+    if (atts && atts.length) {
+      var aw = el('div', 'rt-msg-files');
+      atts.forEach(function (a) {
+        var an = (a && (a.name || a.filename)) || (a && a.url) || '附件';
+        aw.appendChild(rtMsgFileChip(String(an), (a && a.url) || '', a && a.size, (a && a.path) || ''));
+      });
+      box.appendChild(aw);
+    }
+    return box;
+  }
+
+  /** 提交消息 → 纯文本（「任务注入检查」这类只要文字的地方用；数组会被折成可读行）。 */
+  function rtMsgText(m) {
+    if (!m || m.content == null) return '';
+    var c = m.content;
+    if (typeof c === 'string') return c;
+    if (Array.isArray(c)) {
+      return c.map(function (p) {
+        if (p == null) return '';
+        if (typeof p === 'string') return p;
+        if (typeof p.text === 'string') return p.text;
+        var u = rtPartImageURL(p);
+        if (u) return '[图片 ' + ((p && (p.name || p.filename)) || u.slice(0, 40)) + ']';
+        return JSON.stringify(p);
+      }).filter(Boolean).join('\n');
+    }
+    return JSON.stringify(c, null, 2);
   }
 

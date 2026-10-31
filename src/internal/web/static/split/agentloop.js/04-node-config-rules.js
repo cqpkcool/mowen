@@ -3,33 +3,69 @@
     if (typeof v === 'object' && !Array.isArray(v)) return v;
     try { var o = JSON.parse(v); return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {}; } catch (e) { return {}; }
   }
-  function alTabsHTML(tabs) {
-    var bar = '<div class="al-tab-bar">';
-    var panels = '<div class="al-tab-panels">';
+  // 节点弹窗的「分类导航 + 右栏面板」骨架（2026-10-21 用户裁定「编辑节点弹窗改成全局默认
+  // 配置那种样式」）：顶部横页签换成左栏分类，结构与 #modalBasicInfo 同族 ——
+  // nav.wm-cats（配置分类） + .col-resizer（可拖宽） + .wm-form（右栏各 .wm-pane）。
+  // 类名整套复用 worker 编辑器那一份（wm-two-col/wm-config 的几何在 style.css/04），
+  // 不新造第二套皮；节点弹窗自己的几何（盒宽/盒高/分类隐藏项）在 style.css/06。
+  function alNodeCatsHTML(tabs) {
+    var cats = '<nav class="wm-cats"><div class="wm-cats-title">配置分类</div><div class="wm-cat-list">';
+    var panes = '<div class="wm-form">';
     tabs.forEach(function (tab) {
       var active = tab.active ? ' active' : '';
-      bar += '<div class="al-tab' + active + '" data-tab="' + tab.id + '">' + esc(tab.label) + '</div>';
-      panels += '<div class="al-tab-content' + active + '" data-tab-panel="' + tab.id + '">' + tab.html + '</div>';
+      cats += '<div class="wm-cat-item' + active + '" data-cat="' + tab.id + '">' + esc(tab.label) + '</div>';
+      panes += '<div class="wm-pane' + active + '" data-panel="' + tab.id + '"><div class="wm-pane-header">' + esc(tab.label) + '</div>' + tab.html + '</div>';
     });
-    // 三个 </div> 分别关掉 al-tab-bar / al-tab-panels / al-tabs。
+    // 三个 </div> 分别关掉 wm-cat-list / wm-cats / wm-form。
     // 少关最外层那一个会让浏览器把弹窗的 .modal-foot 解析成 .modal-body 的子节点：
     // foot 从此不参与 .modal-box 的三行 flex，而是排在整列内容尾部被 overflow:hidden 裁掉
-    // ——内容高的 Tab（压缩节点的 10 个参数框、e2e 的工具清单）上「保存」按钮直接看不见。
-    return '<div class="al-tabs">' + bar + '</div>' + panels + '</div>' + '</div>';
+    // ——内容高的分类（模型节点「配置」的压缩段、e2e 的工具清单、规则多的分支）上「保存」按钮直接看不见。
+    // col-resizer 自带闭合，不占这三个名额。静态围栏在 static_contract_test.go（同名函数）。
+    return cats + '</div></nav>' + '<div class="col-resizer" data-al-rail title="拖动调整分类栏宽度"></div>' + panes + '</div>';
   }
-  function alBindTabs(m) {
-    m.body.querySelectorAll('.al-tab').forEach(function (t) {
-      t.addEventListener('click', function () {
-        var id = t.getAttribute('data-tab');
-        m.body.querySelectorAll('.al-tab').forEach(function (x) { x.classList.toggle('active', x.getAttribute('data-tab') === id); });
-        m.body.querySelectorAll('.al-tab-content').forEach(function (x) { x.classList.toggle('active', x.getAttribute('data-tab-panel') === id); });
+  function alBindNodeCats(m) {
+    m.body.querySelectorAll('.wm-cat-item').forEach(function (c) {
+      c.addEventListener('click', function () {
+        var id = c.getAttribute('data-cat');
+        m.body.querySelectorAll('.wm-cat-item').forEach(function (x) { x.classList.toggle('active', x.getAttribute('data-cat') === id); });
+        m.body.querySelectorAll('.wm-pane').forEach(function (x) { x.classList.toggle('active', x.getAttribute('data-panel') === id); });
       });
+    });
+  }
+  // 分类栏宽度拖动条：与「全局默认配置」那一根同族（app.js 的 bindWmRailResizer 按 modalId 绑，
+  // 管不到动态建的节点弹窗），这里按元素绑。只写该弹窗 .modal-body 上的 --wm-rail-w 一个变量
+  // ——栏宽与 grid 那一列都读它，不养第二份宽度账。松手即解绑。
+  function alBindRailResizer(m) {
+    var bar = m.body.querySelector('.col-resizer[data-al-rail]');
+    if (!bar) return;
+    // 下限 120：2026-10-24 用户把这一栏的缺省宽从 256 收到 160（style.css/06b 那条 --wm-rail-w），
+    // 下限要是还钉在旧缺省上，「调小」就变成拖到 160 就再也拖不动——新缺省成了地板。
+    // 上限照旧 520（再宽就吃掉右栏表单，那一栏本来就该窄）。
+    var MIN = 120, MAX = 520;
+    bar.addEventListener('mousedown', function (e) {
+      e.preventDefault();
+      var left = m.body.getBoundingClientRect().left;
+      function move(ev) {
+        var w = Math.round(ev.clientX - left);
+        if (w < MIN) w = MIN;
+        else if (w > MAX) w = MAX;
+        m.body.style.setProperty('--wm-rail-w', w + 'px');
+      }
+      function up() {
+        bar.classList.remove('dragging');
+        window.removeEventListener('mousemove', move);
+        window.removeEventListener('mouseup', up);
+      }
+      bar.classList.add('dragging');
+      window.addEventListener('mousemove', move);
+      window.addEventListener('mouseup', up);
     });
   }
 
   // 友好表单辅助：长文本用 textarea、数字用 number（保留 spinner）、枚举用 select。
-  function alTextareaField(id, label, val, rows) {
-    return '<div class="form-group"><label>' + esc(label) + '</label><textarea id="' + id + '" class="input" rows="' + (rows || 3) + '">' + esc(val || '') + '</textarea></div>';
+  function alTextareaField(id, label, val, rows, placeholder) {
+    var ph = placeholder ? ' placeholder="' + esc(placeholder) + '"' : '';
+    return '<div class="form-group"><label>' + esc(label) + '</label><textarea id="' + id + '" class="input" rows="' + (rows || 3) + '"' + ph + '>' + esc(val || '') + '</textarea></div>';
   }
   function alNumberField(id, label, val, min, step, placeholder) {
     var attrs = ' type="number" class="input al-input-number"';
@@ -513,14 +549,49 @@
   // 画布上那个节点图标能不能单击进来，三处都查它。
   // 两处各写一份 if 链时，漏掉的那个类型表现是「面板填得明明白白，保存下来什么也没有」——
   // 静默丢配置，且不会有任何报错（契约测试按此比对 alNodeConfigTab / alReadNodeConfig 的分支集）。
-  var AL_CONFIG_TAB_TYPES = ['plan', 'summarize', 'compress', 'knowledge', 'repl', 'model', 'e2e', 'intent', 'judge', 'validate'];
-  // 挂「上下文压缩」段的类型 = 画布上真会调模型的 7 类（repl 只把代码投进常驻内核，tools 只是转一圈
+  var AL_CONFIG_TAB_TYPES = ['plan', 'summarize', 'compress', 'knowledge', 'word-template', 'model-constraint', 'repl', 'model', 'e2e', 'intent', 'judge', 'validate', 'template-render'];
+  // 挂「上下文压缩」段的类型 = 画布上真会调模型的 8 类（repl 只把代码投进常驻内核，tools 只是转一圈
   // 工具，都不调模型 ⇒ 有配置页也不该出现压缩段）。与后端 nodes/*.go 里 newNodeCompactionTrace 的
   // 接线一一对应，也与节点执行明细那侧的 AL_COMPACT_ENTRY_TYPES 同源（契约测试互相核对两份名单）。
-  var AL_COMPACT_TYPES = ['model', 'e2e', 'intent', 'judge', 'validate', 'plan', 'summarize'];
-  // 只有整轮跑在会话上的类型才有「压历史」这条通道。其余五类在一次性评估会话上只跑这一次调用，
+  var AL_COMPACT_TYPES = ['model', 'e2e', 'intent', 'judge', 'validate', 'plan', 'summarize', 'model-constraint'];
+  // 只有整轮跑在会话上的类型才有「压历史」这条通道。其余六类在一次性评估会话上只跑这一次调用，
   // 压根没有累积历史可压——面板文案与节点执行明细都必须按这条分叉说话，否则就是在撒谎。
   var AL_COMPACT_HISTORY_TYPES = ['model', 'e2e'];
+  // 内置简历主题的清单**不在这里**（2026-10-21 用户裁定「图1选模板的功能不要了」）：
+  // theme 那一格改由节点弹窗的「模板」栏编辑（04a），选项直接来自 GET /resume-templates，
+  // 值域是出厂那 9 套 ∪ 数据根下的 template/里已上传的模板。旧版在这里手抄过一枚下拉常量，
+  // 后端加一套主题而下拉没跟着加，那一套就选不到、也没人报错（本文件底部那条围栏判据盯的就是它不能再长出来）。
+  // 「必须写出内容的栏目」的取值域**不在这里**（2026-10-25 用户裁定：「基本信息 / 教育经历 / 工作经历 /
+  // 项目 / 证书 这种信息默认从文档结构中抽取，不要写死」）：旧版在这里手抄过一份
+  // AL_RESUME_SECTIONS＝render.BuiltinSections() 的十枚栏目名，后端加一栏、上传一份接口文档，
+  // 面板都照样列不出它——那张画布于是只能出简历。现在那一格直接读 GET /template-library/schema
+  // 的 roots（出处是 render.DocSchemaOf 从模板文本反推），见 04a 的 alResumeSectionsField；
+  // 底部那条围栏判据盯的就是「这份手抄清单不许再长回来」。
+  // PDF 纸张取值域（＝ htmlprint.Papers()）。非法值后端不回落，由 pdf 那一条回执点名，
+  // 下拉里选不到东西正是这一条的用处。
+  var AL_PDF_PAPER_OPTIONS = [
+    { value: 'a4', label: 'a4（A4，出厂缺省）' },
+    { value: 'letter', label: 'letter（美式 Letter）' }
+  ];
+  // 交付格式取值域（＝ export.Formats()）：面板按这三枚勾，而不是让用户手打格式名。
+  var AL_DOC_FORMAT_OPTIONS = [
+    { value: 'pdf', label: 'PDF 文档' },
+    { value: 'docx', label: 'Word 文档' },
+    { value: 'pptx', label: 'PPT 演示文稿' }
+  ];
+  // 渲染节点的「导出的格式(formats)」配置项（2026-10-23 从「模板」栏搬回「配置」栏）：
+  // 勾选框用 data-dc-format，与后端读回链（alReadNodeConfig 里那句 querySelectorAll('[data-dc-format]:checked')）
+  // 以及模板栏搬走前的形状完全一致，只换了个住的地方。
+  function alTrFormatsField(cfg) {
+    var need = {};
+    String((cfg && cfg.formats) || '').split(/[,，、;；\s]+/).forEach(function (k) { if (k) need[k.replace(/^\./, '').toLowerCase()] = true; });
+    var boxes = AL_DOC_FORMAT_OPTIONS.map(function (o) {
+      return '<label class="switch"><input type="checkbox" data-dc-format="' + o.value + '" value="' + o.value + '"' +
+        (need[o.value] ? ' checked' : '') + '> ' + o.label + '（' + o.value + '）</label>';
+    }).join('');
+    return '<div class="form-group"><label>导出的格式(formats)</label><div class="al-cap-section al-cap-chk-row">' + boxes + '</div>' +
+      '<div class="al-hint">一个都不勾＝pdf / docx / pptx 三种全出；勾了就只出勾的那几种。</div></div>';
+  }
   var AL_PLAN_MODE_OPTIONS = [
     { value: '', label: '自动（队列空时规划，之后只取下一步）' },
     { value: 'generate', label: 'generate（每次进入都重新规划整份清单）' },
@@ -573,25 +644,23 @@
     });
     return h + '</div>';
   }
-  // 节点「配置」Tab 里的压缩段：模式 + 两组参数。7 类调模型的节点共用这一格。
+  // 节点「配置」Tab 里的压缩段：模式 + 两组参数。8 类调模型的节点共用这一格。
   // 键名 compressMode 与那七个参数都直接落在本节点的 workConfig 上（后端 compressCfgOf 读它们）。
   // 说明文字必须按「有没有历史通道」分叉：给五类一次性评估会话写「这里也压历史」，
   // 用户就会在判定节点上拧半天、去看会话水位为什么一动不动。
   function alCompactSectionHTML(cfg, t) {
     var scope = AL_COMPACT_HISTORY_TYPES.indexOf(t) >= 0
-      ? '本节点整轮跑在会话上，所以这里压两份数据：会话历史（下一次模型调用看到的消息变短），以及本轮那份要交给模型的上游投递（规划步骤 / 失败归因 / 观察摘要…）——压完模型读到的**就是**压缩后的文本。只想压某一份产出、不动历史，请用「观察摘要」节点。'
-      : '本节点在一次性评估会话上只跑这一次调用，没有累积历史可压：这里只压即将进那次调用的那份上游投递（待判产出 / 分类原文 / 规划上下文 / 观察正文），压完模型读到的**就是**压缩后的文本，会话历史一律不动。要压历史，请到「模型」或「E2E 测试」节点上配。' +
-        '<br>也正因这条通道送进压缩的只有**一段文本**（不是一串消息），本卡片不给「压缩口径」那一组：头部保护条数 / 尾部窗口占比 / 工具结果折叠阈值都是「消息数组」上的旋钮，在这里没有任何读取者——挂上来就是填了没反应的假旋钮，故整组撤下。';
+      ? '本节点跑在会话上：压会话历史与本轮上游投递两份数据，只想压某份产出请用「观察摘要」节点。'
+      : '一次性评估会话没有历史可压：只压即将进这次调用的那段上游投递，会话历史不动；要压历史请到「模型」或「E2E 测试」节点。';
     return '<div class="al-section-title">上下文压缩（紧接本节点的这一次模型调用）</div>' +
       alSelectField('alCfgCompressMode', '压缩方式(compressMode)', AL_COMPACT_MODE_OPTIONS, cfg.compressMode || 'auto') +
-      '<div class="al-hint">auto：每次调用模型前先看一眼水位，判据只有一条——估算越过「预算 × 触发比例」才压。<br>' +
-      'force：连阈值也不看，在此明确压一次。仍守住一条定义性底线：压完反而变大就不提交（几十条消息的会话常常没有可压内容）。<br>' +
-      'detect：只报水位（当前估算 token / 触发阈值），判据成立也不动手，且不留任何轮次记账。<br>' +
-      'off：本节点这一处压根不接线，压缩动作全部跳过，也不留审计行（不是「判据没过」，是「这里没人压」）。</div>' +
+      '<div class="al-hint">auto 看水位超「预算×触发比例」才压；force 直接压一次；detect 只报水位；off 完全不接线。</div>' +
       alCompactGroupHTML(cfg, 'gate', '触发条件（留空 = 继承全局）', t) +
       alCompactGroupHTML(cfg, 'craft', '压缩口径（留空 = 继承全局）', t) +
       '<div class="al-hint">' + scope + '</div>' +
-      '<div class="al-hint">压缩模式（fullreplace / headtail）与摘要器输入预算取全局配置；本节点填的每一项都会原样回显在运行报告的 effective 里，填了不生效即是缺陷。</div>';
+      (AL_COMPACT_HISTORY_TYPES.indexOf(t) >= 0 ? '' :
+        '<div class="al-hint">「头部保护条数」「尾部窗口占比」「工具结果折叠阈值」这三格在一次性评估节点上不渲染：文本通道没有任何读取者，留着就是假旋钮。</div>') +
+      '<div class="al-hint">压缩模式与摘要器预算取全局；节点填的每一项都会回显在运行报告 effective 里。</div>';
   }
   function alNodeConfigTab(t, cfg, meta) {
     cfg = cfg || {};
@@ -600,9 +669,8 @@
     if (t === 'plan') {
       return '<div class="al-section-title">规划队列</div>' +
         alSelectField('alCfgPlanMode', '规划模式(mode)', AL_PLAN_MODE_OPTIONS, cfg.mode || '', '自动') +
-        alNumberField('alCfgMaxSteps', '步骤数上限(maxSteps)', cfg.maxSteps > 0 ? cfg.maxSteps : 8, 1, 1) +
-        '<div class="al-hint">清单可枚举、可核对是 Plan-and-Execute 的前提：步数上限过大会让模型一次写出一堆无法验证的「步骤」。</div>' +
-        '<div class="al-hint">进度由本节点持有的「队列 + 游标」决定，下游分支请用「计划步骤(steps)」规则选边，不要再让模型自己数。</div>' +
+        alNumberField('alCfgMaxSteps', '步骤数上限(maxSteps)', cfg.maxSteps > 0 ? cfg.maxSteps : 8, 1, 1,
+          '留空 = 8（清单可枚举可核对；下游用「计划步骤」规则选边）') +
         compact;
     }
     if (t === 'summarize') {
@@ -611,39 +679,71 @@
           { value: 'once', label: 'once（只压缩上游这一份产出）' },
           { value: 'rolling', label: 'rolling（并入本轮既有摘要，越滚越精炼）' }
         ], cfg.mode || 'once') +
-        alNumberField('alCfgMaxChars', '目标长度上限(maxChars)', cfg.maxChars > 0 ? cfg.maxChars : 800, 100, 100) +
-        alTextareaField('alCfgFocus', '摘要口径(focus)', cfg.focus || '', 2) +
-        '<div class="al-hint">上游产出「不超过 1200 字（含）且非 rolling」时直接透传，不消耗一次模型调用；rolling 没有这条捷径，每次进来都要烧一次调用去合并重写。</div>' +
+        alNumberField('alCfgMaxChars', '目标长度上限(maxChars)', cfg.maxChars > 0 ? cfg.maxChars : 800, 100, 100,
+          '留空 = 800（上游产出不超过 1200 字且非 rolling 时直接透传）') +
+        alTextareaField('alCfgFocus', '摘要口径(focus)', cfg.focus || '', 2, '摘要时保留什么、丢掉什么（留空按默认口径）') +
         compact;
     }
     if (t === 'compress') {
       return '<div class="al-section-title">分层蒸馏压缩</div>' +
-        alNumberField('alCfgDistillChunk', '每段字符预算(chunkChars)', cfg.chunkChars >= 200 ? cfg.chunkChars : 3000, 200, 500) +
-        alNumberField('alCfgDistillCap', '段数上限(maxChunks)', cfg.maxChunks > 0 ? cfg.maxChunks : 8, 1, 1) +
-        alNumberField('alCfgDistillMax', '归并后长度上限(maxChars)', cfg.maxChars > 0 ? cfg.maxChars : 1200, 100, 100) +
-        alTextareaField('alCfgDistillFocus', '蒸馏口径(focus)', cfg.focus || '', 2) +
-        '<div class="al-hint">本节点的代价是「段数 + 1」次模型调用（逐段抽要点各一次，最后一次归并），所以两份产出都设了闸门：整份上游产出「一段预算就装得下」时直接透传、一次都不调。</div>' +
-        '<div class="al-hint">「段数上限」不是丢弃线：切出来超过它时会放大每段预算重切，直到段数落进上限（每轮 ×1.5，最多 8 轮）。要压得更细就调小「每段字符预算」，代价是调用数按段数一起涨。</div>' +
-        '<div class="al-hint">归并那次调用失败、或压完字数不比原文少，本节点退回原文并在节点执行明细里写明 blocked 的原因——不会把整轮判死。</div>';
+        alNumberField('alCfgDistillChunk', '每段字符预算(chunkChars)', cfg.chunkChars >= 200 ? cfg.chunkChars : 3000, 200, 500,
+          '留空 = 3000（越小压得越细，调用数按段数涨）') +
+        alNumberField('alCfgDistillCap', '段数上限(maxChunks)', cfg.maxChunks > 0 ? cfg.maxChunks : 8, 1, 1,
+          '留空 = 8（不是丢弃线：超出时放大段预算重切，最多 8 轮）') +
+        alNumberField('alCfgDistillMax', '归并后长度上限(maxChars)', cfg.maxChars > 0 ? cfg.maxChars : 1200, 100, 100,
+          '留空 = 1200（压完不比原文少就退回原文，不会判死）') +
+        alTextareaField('alCfgDistillFocus', '蒸馏口径(focus)', cfg.focus || '', 2,
+          '蒸馏时保留什么、丢掉什么（留空按默认口径；整段一段预算装得下时不调用）');
     }
     if (t === 'knowledge') {
       return '<div class="al-section-title">知识库检索</div>' +
-        '<div class="form-group"><label>数据目录(kbRootPath)</label><input id="alCfgKbRoot" class="input" type="text" value="' + esc(cfg.kbRootPath || '') + '" placeholder="留空＝这个员工的工作目录，与文件工具同一处"></div>' +
-        '<div class="form-group"><label>库名(kbName)</label><input id="alCfgKbName" class="input" type="text" value="' + esc(cfg.kbName || '') + '" placeholder="留空＝上面那份目录本身"></div>' +
-        '<div class="form-group"><label>向量库地址(kbServerUrl)</label><input id="alCfgKbServerUrl" class="input" type="text" value="' + esc(cfg.kbServerUrl || '') + '" placeholder="留空＝全机默认（出厂是 http://127.0.0.1:6333）"></div>' +
+        '<div class="form-group"><label>数据目录(kbRootPath)</label><div class="path-row"><input id="alCfgKbRoot" class="input" type="text" value="' + esc(cfg.kbRootPath || '') + '" placeholder="留空＝这个员工的工作目录（首次会整目录建索引；需 Qdrant 在跑、模型在盘、目录有文档，缺一即报错）"><button type="button" class="btn tiny ghost path-pick" data-kb="pick-root">选择目录</button></div></div>' +
+        '<div class="form-group"><label>库名(kbName)</label><input id="alCfgKbName" class="input" type="text" value="' + esc(cfg.kbName || '') + '" placeholder="留空＝那份目录本身（两把不同目录别共用同一个库名，否则后入库会剪掉先入库的）"></div>' +
+        '<div class="form-group"><label>向量库地址(kbServerUrl)</label><input id="alCfgKbServerUrl" class="input" type="text" value="' + esc(cfg.kbServerUrl || '') + '" placeholder="留空＝全机默认（出厂是 http://127.0.0.1:6333）；改地址后首次执行会整库重嵌"></div>' +
         alSelectField('alCfgKbQueryFrom', '检索词取自(queryFrom)', [
           { value: 'task', label: 'task（本轮任务原话）' },
           { value: 'last', label: 'last（上游节点的产出）' }
         ], cfg.queryFrom || 'task') +
         alNumberField('alCfgKbTopK', '召回条数(topK)', cfg.topK > 0 ? cfg.topK : '', 1, 1, '留空 = 继承全局 5') +
         alNumberField('alCfgKbMinScore', '最低相似度(minScore)', cfg.minScore > 0 ? cfg.minScore : '', 0, 0.05, '留空 = 继承全局 0.7') +
-        alNumberField('alCfgKbMaxChars', '注入字数上限(maxContextChars)', cfg.maxContextChars > 0 ? cfg.maxContextChars : '', 200, 500, '留空 = 4000') +
-        '<div class="al-hint">这两格都有缺省：目录留空＝这个员工的工作目录（与文件工具同一处），库名留空＝那份目录本身。按目录取名是刻意的——<b>两把不同的目录若共用一个固定库名，后入库的那一次就会把先入库的文档当成「磁盘上已消失」剪掉</b>，而留空恰恰是各指各的目录、各有一条账。只有连工作目录都推不出来时（装配点没递数据根）本节点才报错收尾，并点名该在这一格里手工填一个本机绝对路径。</div>' +
-        '<div class="al-hint">前置三件：本机 Qdrant 在跑、EmbeddingGemma 2 的模型文件在盘、目录里有可读文档。缺任何一件本节点都<b>报错</b>而不是召回零条——「没查到」与「查不了」必须在画布上分得开。</div>' +
-        '<div class="al-hint">首次走到本节点会整目录建索引（扫描 → 切块 → 逐条嵌入 → 写向量库），慢是事实、产出里会写明篇数 / 块数 / 用时；之后每次执行按文件内容哈希增量补灌，磁盘上已消失的文档会被剪掉。不想让这颗节点承担首灌，就用下面那颗按钮把目录先灌好；要换一份账就改目录或库名（画布上这颗节点只读，不改全局配置）。</div>' +
-        '<div class="al-hint">「向量库地址」这一格只改<b>寻址</b>：台账、嵌入模型、本机 Qdrant 进程都还是那一份，换的只是「向量往哪台写、从哪台读」。留空与填了同一个地址完全等价（不会因此多出一份连接池）。<br><b>改过一次地址之后的第一次执行会整库重嵌</b>——内容一个字没变也要重灌，因为那些向量在旧那台上；慢是事实，产出里会写明「地址从 A 换过来，整库重嵌 N 篇」。旧那台上的向量不会被删，它留下的是一个不再被读的集合。</div>' +
-        '<div class="al-hint">「注入字数上限」是这一格的护栏：召回的条目按顺序装箱，装不下的截断并打省略标记，剩下的逐条计入「未注入 N 条」。它调小只会少给资料，调大则下游模型的窗口先吃紧。</div>' +
+        alNumberField('alCfgKbMaxChars', '注入字数上限(maxContextChars)', cfg.maxContextChars > 0 ? cfg.maxContextChars : '', 200, 500, '留空 = 4000（溢出条目截断并计入未注入）') +
         alKbIngestControlsHTML();
+    }
+    if (t === 'word-template') {
+      return '<div class="al-section-title">Word 样式加载</div>' +
+        // 上传那一块紧跟标题（2026-10-19 摆放裁定）：窗口高 ≤ ~700 CSS px 时它也必须在第一屏，
+        // 那条量出来的教训见 static_word_template_config_contract_test.go 的摆放围栏。
+        // 2026-10-20 用户裁定：上传不再落盘——后端当场读出样式表，保存时快照写进本节点的
+        // templateStyles，执行时**只**读快照。同一批裁定的第二刀：原先「没有快照就去翻磁盘上的
+        // .docx」那条老路撤掉，没有快照就是没有模板（只有一条路，行为不再分叉）。
+        //
+        // 2026-10-20 第三刀（用户截图裁定）：**提取到的样式直接显示在上传框里**。
+        // 上一版是「框 + 回执一句 + 状态一句 + 单独一块清单」，四段在说同一件事，
+        // 那块 220px 清单还把「条数上限」顶得贴在一起。现在框里三行就够：文件那一行
+        // （名字·条数·大小·已保存/待保存徽标·更换/清除）、框内滚动的样式清单、空态提示；
+        // 快照原文从这里递进去，首屏就照它画，不会先闪一个空框。
+        alWtTemplateUploadControlsHTML(cfg.templateStyles) +
+        alNumberField('alCfgWtMaxStyles', '条数上限(maxStyles)', cfg.maxStyles > 0 ? cfg.maxStyles : '', 1, 1, '留空 = 40 条（只砍尾巴、不重排；pBdr / 制表位 / 页面设置 / 页眉页脚 / 目录不在这张表里）') +
+        alSelectField('alCfgWtMissing', '缺模板时(missingTemplate)', [
+          { value: 'error', label: '报死：整轮判失败（缺省；无内嵌快照时才生效）' },
+          { value: 'skip', label: '跳过：照常往下走，但投一句「本轮没有模板」（无快照时才生效）' }
+        ], cfg.missingTemplate || 'error') +
+        '<div class="al-hint">选中框里的 .docx（或拖进去）当场读出样式表，点「保存」才写进本节点的 <b>templateStyles</b> 格——框里那枚徽标写着「待保存」就是还没落库，原 .docx 也不会留在盘上。上面那格是本族唯一的一条来路：它只把样式快照递回面板，不在盘上写任何东西。<b>样式只有这一条来路</b>——本节点执行时一次文件查找都不做，不再翻磁盘上的任何 .docx，所以「选了模板但没点保存」与「根本没选」是同一种状态：没有快照就是没有模板。</div>';
+    }
+    if (t === 'model-constraint') {
+      var mcRepair = (cfg.maxRepair === undefined || cfg.maxRepair === null || cfg.maxRepair === '') ? '' : cfg.maxRepair;
+      return '<div class="al-section-title">受约束生成（只交一份合模板的简历 JSON）</div>' +
+        // theme 这一格只剩一枚隐藏 input：它的编辑器搬到了「模板」那一栏（04a 的 alBindResumeTemplatePanel
+        // 把面板选中项推进这里，读回链 alReadNodeConfig 照旧按 id 取值）。留 DOM 而不是再养一份状态，
+        // 是为了不让「面板显示的」与「保存写入的」变成两笔账。
+        '<input type="hidden" id="alCfgMcTheme" value="' + esc(cfg.theme || 'classic') + '" />' +
+        '<div class="form-group"><label>数据文件名(jsonName)</label><input id="alCfgMcJsonName" class="input" type="text" value="' + esc(cfg.jsonName || '') + '" placeholder="留空＝resume.json；出厂 {__fileStem__}/{__fileStem__}.json（工作目录内相对路径，可写 {点分路径}，取不到按层级回落）"></div>' +
+        '<div class="form-group"><label>HTML 模板文件名(templateName)</label><input id="alCfgMcTplName" class="input" type="text" value="' + esc(cfg.templateName || '') + '" placeholder="留空＝resume-template.html（刻意与下游成品页不同名；工作目录内相对路径）"></div>' +
+        alNumberField('alCfgMcMaxRepair', '不合格时最多重问几次(maxRepair)', mcRepair, 0, 1,
+          '留空 = 1 次；0 = 完全不重问，上限 3（每次一枚模型调用）') +
+        '<div class="al-hint">模板(theme)与「必须写出内容的栏目」都在<b>「模板」那一栏</b>选，选完点右上角「保存」才落库；不选沿用库里已存的那份，缺省 classic。</div>' +
+        '<div class="al-hint">本节点在独立评估会话上生成：合格才写内容通道并与选中的 HTML 模板同批落盘，不合格只写判定通道（score=0 + 逐条不合格点），回炉或收口交给画布分支。</div>' +
+        compact;
     }
     if (t === 'repl') {
       return '<div class="al-section-title">常驻内核</div>' +
@@ -651,21 +751,21 @@
           { value: 'node', label: 'Node.js（vm 沙箱，跨轮共享变量）' },
           { value: 'python', label: 'Python（需本机 python3 可用）' }
         ], cfg.kernel || 'node') +
-        alNumberField('alCfgTimeoutMs', '单次执行上限毫秒(timeoutMs)', cfg.timeoutMs > 0 ? cfg.timeoutMs : 30000, 1000, 1000) +
+        alNumberField('alCfgTimeoutMs', '单次执行上限毫秒(timeoutMs)', cfg.timeoutMs > 0 ? cfg.timeoutMs : 30000, 1000, 1000,
+          '留空 = 30000（超时会强杀并重启内核，命名空间随之丢失）') +
         '<div class="form-group"><label class="switch"><input type="checkbox" id="alCfgWhole" ' + (cfg.wholeOutputAsCode ? 'checked' : '') + '> 把上游整段输出当代码（不找 ``` 围栏）</label></div>' +
         alSelectField('alCfgLang', '整段代码的语言(language)——仅在勾选上一项时保存', [
           { value: '', label: '按内核设置' },
           { value: 'js', label: 'js / node' },
           { value: 'python', label: 'python' }
         ], cfg.language || '', '按内核设置') +
-        '<div class="al-hint">超时或通信异常会强杀并重启内核，命名空间随之丢失。内核不是安全边界，只用于可信代码。<br>「整段代码的语言」只在勾选了「把上游整段输出当代码」时才写入配置：没勾选时本节点走 ``` 围栏抽取，语言这一格保存路径会整键删掉（填了也不落库）。</div>';
+        '<div class="al-hint">内核不是安全边界，只用于可信代码；「整段代码的语言」仅在勾选上一项时保存，否则按 ``` 围栏抽取、这一格不落库（未勾选时整键删掉）。</div>';
     }
     if (t === 'model') {
       return '<div class="al-section-title">多角色讨论与工具开关</div>' +
-        '<div class="form-group"><label>讨论角色(speaker)</label><input id="alCfgSpeaker" class="input" type="text" value="' + esc(cfg.speaker || '') + '" placeholder="留空 = 普通单角色节点"></div>' +
-        '<div class="al-hint">填上角色名（如 提案者 / 批评者）后，本节点每次发言会登记进讨论轮次，并把「上一位是谁、现在轮到你」注入模型上下文——同一画布上多个 model 节点各填一个名字即构成多角色讨论（架构 6）。</div>' +
+        '<div class="form-group"><label>讨论角色(speaker)</label><input id="alCfgSpeaker" class="input" type="text" value="' + esc(cfg.speaker || '') + '" placeholder="留空 = 普通单角色节点（填角色名即参与多角色讨论）"></div>' +
         '<div class="form-group"><label class="switch"><input type="checkbox" id="alCfgNoTools" ' + (cfg.tools && cfg.tools.enabled === false ? 'checked' : '') + '> 本节点禁用工具调用</label></div>' +
-        '<div class="al-hint">CodeAct（架构 8）用：让模型只写代码、由 repl 节点执行，避免它退回逐个调用工具的老路。</div>' +
+        '<div class="al-hint">CodeAct 用：让模型只写代码、由 repl 节点执行，避免它退回逐个调用工具的老路。</div>' +
         compact;
     }
     // E2E 测试：三个真正被执行器消费的参数各配一格（留空 = 不发键 = 继承，与压缩段同一口径）。
@@ -673,13 +773,31 @@
     if (t === 'e2e') {
       var ms = meta || {};
       return '<div class="al-section-title">测试迭代与判定</div>' +
-        alNumberField('alCfgE2EMaxIter', '迭代轮数上限(maxIterations)', cfg.maxIterations > 0 ? cfg.maxIterations : '', 1, 1, '留空 = 继承运行期配置') +
-        alNumberField('alCfgE2ETimeoutMs', '单条 spec 执行上限毫秒(timeoutMs)', cfg.timeoutMs > 0 ? cfg.timeoutMs : '', 1000, 1000, '留空 = 继承默认 120000') +
-        alNumberField('alCfgE2EPassScore', '通过分数线(0-100)', ms.passScore > 0 ? ms.passScore : '', 0, 1, '0 = 完全听模型判定') +
-        '<div class="al-hint">达到迭代上限会强制收敛（记 skipped + pass=true，防测试自环空转）——测试反复不过时先看 issues 再考虑调大上限，而不是无脑加轮数。spec 上限过小会让复杂用例永远跑不完，并被当成基础设施问题跳过，比失败更危险。</div>' +
-        '<div class="al-hint">分数线与判定节点同一列（passScore），但本节点的分数**不是模型自述**：它由 runner 断言结果映射——全部断言通过 = 100，spec 一条断言都没写 = 90，有失败 = 0。' +
-        '所以这条线只有设在 91~100 才有作用：把「跑通了却没断言」的伪通过拦成不通过、逼回炉补断言；设在 90 及以下翻不动任何结果（判定节点上那句「模型判通过但分数不达标」在这里不成立）。</div>' +
+        alNumberField('alCfgE2EMaxIter', '迭代轮数上限(maxIterations)', cfg.maxIterations > 0 ? cfg.maxIterations : '', 1, 1,
+          '留空 = 继承运行期配置（到上限强制收敛，防测试自环空转）') +
+        alNumberField('alCfgE2ETimeoutMs', '单条 spec 执行上限毫秒(timeoutMs)', cfg.timeoutMs > 0 ? cfg.timeoutMs : '', 1000, 1000,
+          '留空 = 继承默认 120000（过小会被当成基础设施问题跳过）') +
+        alNumberField('alCfgE2EPassScore', '通过分数线(0-100)', ms.passScore > 0 ? ms.passScore : '', 0, 1,
+          '0 = 完全听模型判定；分数不是模型自述，由断言映射（全过 100 / 无断言 90 / 有失败 0），只有 91~100 能拦伪通过') +
         compact;
+    }
+    if (t === 'template-render') {
+      return '<div class="al-section-title">渲染并导出（JSON + 一份 HTML 模板 → 网页简历 → pdf / docx / pptx）</div>' +
+        alSelectField('alCfgTrMode', '模板来源(templateMode)', [
+          { value: 'upstream', label: 'upstream（取上游落盘的那份模板，出厂默认）' },
+          { value: 'builtin', label: 'builtin（改用「模板」那一栏选中的那一份）' }
+        ], cfg.templateMode || 'upstream') +
+        // 与约束节点同一形状：theme 只剩一枚隐藏 input，编辑器在「模板」那一栏（04a），
+        // 且只有 builtin 档真去读它——选 upstream 时这一格本轮不会被读，产出判定里会明说那一句。
+        '<input type="hidden" id="alCfgTrTheme" value="' + esc(cfg.theme || 'classic') + '" />' +
+        '<div class="form-group"><label>网页交付件文件名(htmlName)</label><input id="alCfgTrHtmlName" class="input" type="text" value="' + esc(cfg.htmlName || '') + '" placeholder="留空＝resume.html；出厂 {__fileStem__}/{__fileStem__}.html（相对工作目录，可写 {点分路径}；四种交付同目录同主干）"></div>' +
+        alSelectField('alCfgDcPaper', 'PDF 纸张(paper)', AL_PDF_PAPER_OPTIONS, cfg.paper || 'a4') +
+        '<div class="form-group"><label class="switch"><input type="checkbox" id="alCfgDcBg" ' + (cfg.pdfBackground === false ? '' : 'checked') + '> 连同 CSS 背景一起打印(pdfBackground)</label></div>' +
+        '<div class="form-group"><label>文档标题(docTitle)</label><input id="alCfgDcTitle" class="input" type="text" value="' + esc(cfg.docTitle || '') + '" placeholder="留空＝简历姓名，再空回落「简历」"></div>' +
+        alTrFormatsField(cfg) +
+        '<div class="al-hint">upstream 只认产物清单、拿不到就报死；builtin 读模板栏选中项、被删就回落 classic 并点名原值；选 upstream 时模板栏的 theme 本轮不读。</div>' +
+        '<div class="al-hint">三种格式逐格式独立成单（没装 Chrome 时 docx/pptx 照样成功、pdf 回执点名 Chrome）；一个都不勾＝三种全出。本节点改写内容通道为逐条收据，不是那份 JSON。</div>' +
+        '<div class="al-hint">纸张填了不认的值只让 pdf 那一条失败（回执点名），docx/pptx 照出；不打印背景会让分栏模板底色整块消失。</div>';
     }
     // 意图分流 / 判定 / 校验：本类型没有专属的 workConfig 参数——
     // 判定阈值走 passScore 列，分支与意图规则走 branch_cond_json 列，工具/技能/MCP 白名单走「能力」Tab。
@@ -689,7 +807,7 @@
     }
     return '';
   }
-  // 把「配置」Tab 里那一段压缩读回 workConfig。7 类共用一份：谁都不该有「填了不落在库上」的特例。
+  // 把「配置」Tab 里那一段压缩读回 workConfig。8 类共用一份：谁都不该有「填了不落在库上」的特例。
   function alReadCompactConfig(m, o) {
     // auto 是后端 compressCfgOf 的缺省值，不写键——否则每个新建节点都带一份「什么都没改」的配置，
     // 面板与迁移都难读。
@@ -752,6 +870,27 @@
       if (!isNaN(kms) && kms > 0) o.minScore = kms; else delete o.minScore;
       var kmc = parseInt(val(m, 'alCfgKbMaxChars'), 10);
       if (kmc > 0) o.maxContextChars = kmc; else delete o.maxContextChars;
+    } else if (t === 'word-template') {
+      // 三枚键与后端 nodes/word_template_config.go 的 wordTemplateConfigKeys 一字不差（跨语言围栏逐条对）。
+      // 白名单(styleFilter)那一格 2026-10-20 已退场：面板不再渲染、读回也不再取它；
+      // 这里顺手把旧键清掉——存量节点上那条没人读的账不该一直挂着（后端会对旧值点名一次「已退场」，
+      // 清掉之后就不再点名）。
+      delete o.styleFilter;
+      // 上限只认正整数：填 0、填坏（NaN）一律删键，回落到后端那份缺省（40 条），
+      // 而不是存一个 0 进库——把「留空」存成「上限 0」就等于一条都不注入。
+      var wtMax = parseInt(val(m, 'alCfgWtMaxStyles'), 10);
+      if (wtMax > 0) o.maxStyles = wtMax; else delete o.maxStyles;
+      // error 是后端 wordTemplateCfgOf 的缺省值，不写键（与 compressMode=auto、queryFrom=task 同一口径）：
+      // 否则每个新建的模板节点都带一份「什么都没改」的配置，而「跳过」这一档只认字面值，
+      // 存进别的东西（空串、Skip）会被后端当没配过、默默回到报死。
+      var wtMissing = val(m, 'alCfgWtMissing') || 'error';
+      if (wtMissing === 'error') delete o.missingTemplate; else o.missingTemplate = wtMissing;
+      // templateStyles 是机器写入的键（上传回包里的样式快照），不来自任何输入框：
+      // 刚上传过 → 写入（并撤销清除的意向）；点了「清除」→ 删键；两件都没发生 →
+      // 保留落库里的原值（o 开头已把 base 整份拷贝）。三态之外不动它，
+      // 否则每次保存都会把用户没碰过的快照抹掉或重写一遍。
+      if (m._wtPendingStyles) o.templateStyles = m._wtPendingStyles;
+      else if (m._wtClearEmbed) delete o.templateStyles;
     } else if (t === 'repl') {
       o.kernel = val(m, 'alCfgKernel') || 'node';
       o.timeoutMs = num('alCfgTimeoutMs', 30000);
@@ -777,6 +916,53 @@
       if (!isNaN(eMax) && eMax > 0) o.maxIterations = eMax; else delete o.maxIterations;
       var eTo = parseInt(val(m, 'alCfgE2ETimeoutMs'), 10);
       if (!isNaN(eTo) && eTo > 0) o.timeoutMs = eTo; else delete o.timeoutMs;
+    } else if (t === 'model-constraint') {
+      // 五枚键与后端 nodes/model_constraint_config.go 的 modelConstraintConfigKeys 一字不差
+      // （跨语言围栏逐条对）。classic 是后端缺省，不写键（与 compressMode=auto、queryFrom=task 同一口径）。
+      var mcTheme = val(m, 'alCfgMcTheme') || 'classic';
+      if (mcTheme === 'classic') delete o.theme; else o.theme = mcTheme;
+      var mcJson = val(m, 'alCfgMcJsonName').trim();
+      if (mcJson) o.jsonName = mcJson; else delete o.jsonName;
+      var mcTpl = val(m, 'alCfgMcTplName').trim();
+      if (mcTpl) o.templateName = mcTpl; else delete o.templateName;
+      // requireSections 存成逗号分隔字符串（后端 splitSectionList 就是按分隔符收的），
+      // 一个都没勾＝删键，而不是存一个空串——空串在账面上看不出「配过又清空」。
+      var mcSecs = [];
+      m.body.querySelectorAll('[data-mc-sec]:checked').forEach(function (x) { mcSecs.push(x.value); });
+      if (mcSecs.length) o.requireSections = mcSecs.join(','); else delete o.requireSections;
+      // 0 是合法取值（完全不重问），所以不能照 maxStyles 那样「>0 才收」；只有留空才删键。
+      // 越界在面板侧先夹进 0..3：存的数必须与后端真正吃的数一致，否则「存了 9、实际跑 3」就是假旋钮。
+      var mcRaw = val(m, 'alCfgMcMaxRepair').trim();
+      if (mcRaw === '') delete o.maxRepair;
+      else {
+        var mcn = parseInt(mcRaw, 10);
+        if (isNaN(mcn)) delete o.maxRepair;
+        else o.maxRepair = mcn < 0 ? 0 : (mcn > 3 ? 3 : mcn);
+      }
+    } else if (t === 'template-render') {
+      // 六枚键与 nodes/template_render_config.go 的 templateRenderConfigKeys 一字不差
+      // （2026-10-21 合并：formats / paper / pdfBackground / docTitle 从「文档转换」那一格搬过来，
+      //  baseName 不搬——导出的主干恒等于网页简历的文件名去扩展名）。
+      // upstream / classic / a4 都是后端缺省，一律删键不发（留空与填了缺省值在库上同形，这一点由
+      // 节点执行明细里的 RawTheme/ModeRaw 回显负责区分，不靠往库里写空串）。
+      var trMode = val(m, 'alCfgTrMode') || 'upstream';
+      if (trMode === 'upstream') delete o.templateMode; else o.templateMode = trMode;
+      var trTheme = val(m, 'alCfgTrTheme') || 'classic';
+      if (trTheme === 'classic') delete o.theme; else o.theme = trTheme;
+      // 文件名那一格留着 {__fileStem__}/{__fileStem__}.html 这种形状：它是「按主干分目录」的唯一开关，
+      // 不能在这里按 basename 收一遍（那会把目录段削掉，四种交付就分不成一层）。
+      var trHtml = val(m, 'alCfgTrHtmlName').trim();
+      if (trHtml) o.htmlName = trHtml; else delete o.htmlName;
+      var trList = [];
+      m.body.querySelectorAll('[data-dc-format]:checked').forEach(function (x) { trList.push(x.value); });
+      if (trList.length) o.formats = trList.join(','); else delete o.formats;
+      var dcPaper = val(m, 'alCfgDcPaper') || 'a4';
+      if (dcPaper === 'a4') delete o.paper; else o.paper = dcPaper;
+      // true 是后端 BoolOr 的缺省值，只有明确取消才存 false（与 compressMode=auto 同一口径）。
+      var dcBgEl = m.body.querySelector('#alCfgDcBg');
+      if (dcBgEl && dcBgEl.checked) delete o.pdfBackground; else o.pdfBackground = false;
+      var dcTitle = val(m, 'alCfgDcTitle').trim();
+      if (dcTitle) o.docTitle = dcTitle; else delete o.docTitle;
     } else if (t === 'intent' || t === 'judge' || t === 'validate') {
       // 这三类本类型专属的键由各自的列/Tab 负责（见 alNodeConfigTab 里同一分支），这里不读。
       // 分支留着不是摆设：契约测试拿它核对「AL_CONFIG_TAB_TYPES 里的每一类都在读回链上出现一次」，

@@ -8,6 +8,7 @@
   --panel: #2B2B2B;
   --panel-1: #2B2B2B;          /* Agent Loop 画布/工具条用（曾未定义导致 background 整条失效） */
   --panel-2: #323232;          /* 略亮面板（surface-2 等价物） */
+  --panel-3: #45494B;          /* 再亮一档：悬停底色与参数块（取值来自 06 分片里同一枚变量一直在用的兜底值） */
   --editor-bg: #1E1E1E;
   --editor-text: #A9B7C6;
 
@@ -21,6 +22,23 @@
   --accent-light: #2D4F6E;
   --accent-hover: #589DF6;
 
+  /* 目录浏览两处（dock 文件面板 / 模板库目录树）的选中色，2026-10-24 裁定「选中项转 accent 蓝」。
+     写成 var(--accent) 是刻意的，不是随手：自定义属性在**声明它的那一层**就算完替换，
+     往子树继承的是已经落定的那支蓝。模板树住在节点弹窗里，而画布那一片在局部把 --accent 改成了橙
+     （style.css/06:367 的 .rf-canvas-modal/.rf-node-modal），直接吃 var(--accent) 就会在弹窗里变橙——
+     实测过：同一个元素上 --accent 念 #ff7a45、--list-sel 照旧 rgb(74,134,232)。
+     所以这一族不许改回 var(--accent)。 */
+  --list-sel: var(--accent);
+
+  /* 列表「选中那一行」的底色，2026-10-24 裁定「所有选中样式统一成 worker 列表那一档」后的唯一出处。
+     形状只有这一件事：整行铺一层 8% 白 + 6px 圆角，**不描边、不加粗、不刷文字色**
+     （两处例外见 --list-sel：模板库树与 dock 文件行的名字仍吃那支蓝）。
+     为什么必须是一枚变量而不是十一处字面值：这一族的病从来都是「同一个形状在每张窗上长成另一种东西」——
+     蓝底 + 左缘描边（.kbmp-doc / .st-task-item / .ct-list-item）、弹窗局部 accent（.wm-cat-item 在节点弹窗里
+     会变橙）、亮底 #eef2ff（.slash-item，浅色主题残留）、橙底 rgba(255,105,0,.12)（.role-preset-item）
+     四种各自为政。改一处字面值只会统一一半，所以判据也只钉这一枚。 */
+  --list-active-bg: rgba(255, 255, 255, 0.08);
+
   /* 边框 */
   --border: #313335;
   --border-strong: #4E5254;
@@ -30,6 +48,10 @@
   --contrast-border: #313335;
   --elevated: #3C3F41;
   --tab-active: #3A3D40;
+
+  /* 工作区标签条的高度出处已随 2026-10-30 那次换形退场：标签搬进顶栏，量它的是 --topbar-h 那一格；
+     工作区只剩一行，就没有第二条行高可写。这一句也解释了 .work-tabs 为什么不在 .layout 的网格里：
+     它已经住在顶栏内，两处都写行高就是又一次分叉。 */
 
   /* 输入与悬停表面 */
   --input-bg: #3C3F41;
@@ -107,7 +129,6 @@ body {
   overflow: hidden;
 }
 
-.mono { font-family: var(--mono); font-size: 12px; }
 .spacer { flex: 1 1 auto; }
 
 /* ------------------------------------------------------------ 标题栏（对齐 webapp） */
@@ -123,12 +144,13 @@ body {
   color: var(--titlebar-text);
 }
 
-/* topbar 左侧：品牌 */
+/* topbar 左侧：品牌 + 工作区标签条。
+   这一侧吃剩余宽度（标签多起来时在它自己那条线上横向滚），右侧那组状态与窗口钮不参与伸缩。 */
 .tb-left {
   display: flex; align-items: center; gap: 8px;
-  min-width: 0; flex-shrink: 0;
+  min-width: 0; flex: 1 1 auto;
 }
-.tb-left .brand { display: flex; align-items: baseline; gap: 8px; }
+.tb-left .brand { display: flex; align-items: baseline; gap: 8px; flex-shrink: 0; }
 
 /* topbar 右侧：状态 + 操作 */
 .tb-right {
@@ -271,7 +293,10 @@ body {
   flex: 1 1 auto;
   position: relative;
   display: grid;
+  /* 只有一行：标签条 2026-10-30 搬进顶栏之后，工作区从顶栏下沿一直铺到底 ——
+     图标条、员工栏、对话区共用这一行，覆盖区也铺满它。 */
   grid-template-columns: 42px var(--left-w, 240px) minmax(420px, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   min-width: 0;
 }
@@ -310,6 +335,13 @@ body {
   pointer-events: none;
 }
 
+/* 显式落位：图标条竖着贯穿整行，员工栏与对话区落在它右侧。不写这几条的话，自动摆放
+   会把它们依次推进隐式列。
+   .work-tabs 不在这里：它 2026-10-30 起住在顶栏（.tb-left 内），与 .layout 网格无关。 */
+.tool-strip { grid-column: 1; grid-row: 1 / -1; }
+#colLeft { grid-column: 2; grid-row: 1; }
+.col-mid { grid-column: 3; grid-row: 1; }
+
 .col {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -345,6 +377,41 @@ body {
 .tool-strip #tsToggleLeft { color: #9DA3A8; }
 .tool-strip #tsToggleLeft.active { background: transparent; color: var(--accent); }
 .tool-strip .ts-menu-btn { margin-top: auto; margin-bottom: 4px; }
+
+/* ------------------------------------------------------------ 工作区标签条（顶栏内、品牌右侧）
+   「更多」菜单里的维护面板在这里开标签页（2026-10-29 用户裁定）：员工是常驻首页标签、不可关，
+   其余点开时追加，可切换可关闭。
+   2026-10-30 用户裁定：标签搬进顶栏、挂在副标题右边，并缩成与聊天头「Agent Loop」那枚
+   .status.idle 同形的药丸（11px 字 / 2px 8px 内距 / 999px 圆角）—— 选中项用同一枚 --panel-2 底，
+   只是字色换白（--text-strong），不带描边与下划线。
+   关闭钮只在指针移到这枚标签上时才出现（平时不占位），其余时刻标签上就只是文字。 */
+.work-tabs {
+  display: flex; align-items: center; gap: 4px;
+  flex: 1 1 auto; min-width: 0;
+  overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: none;
+}
+.work-tabs::-webkit-scrollbar { display: none; }
+.work-tabs .wt-tab {
+  display: inline-flex; align-items: center; gap: 4px;
+  flex: 0 0 auto; max-width: 220px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #9DA3A8; font-size: 11px; line-height: 1.5; cursor: pointer;
+  white-space: nowrap; user-select: none;
+}
+.work-tabs .wt-tab:hover { background: var(--panel-3); color: var(--text); }
+.work-tabs .wt-tab.active { background: var(--panel-2); color: var(--text-strong); }
+.work-tabs .wt-label { overflow: hidden; text-overflow: ellipsis; }
+.work-tabs .wt-x {
+  display: none; align-items: center; justify-content: center;
+  width: 16px; height: 16px; padding: 0;
+  border: none; border-radius: 50%; background: transparent;
+  color: inherit; cursor: pointer; opacity: .7;
+}
+.work-tabs .wt-tab:hover .wt-x { display: inline-flex; }
+.work-tabs .wt-x:hover { background: rgba(255,255,255,.14); opacity: 1; }
+.work-tabs .wt-x .i-svg { width: 10px; height: 10px; }
 
 /* Tool Strip 底部弹出菜单（对齐 webapp） */
 /* 容器本体声明 cursor: pointer：整张菜单一律手型（用户裁定 2026-10-08），留白与分隔线那一圈
@@ -418,32 +485,28 @@ body {
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: rgba(255,255,255,.12) transparent;
+  /* 列表不贴边框：上下 4px、左右 6px 的留白（滚动条仍贴在容器右缘） */
+  padding: 4px 6px;
 }
 
 /* ------------------------------------------------------------ worker 列表（对齐截图设计） */
 .worker-list { list-style: none; margin: 0; padding: 4px 0; }
 
 /* ============ Worker 列表项（微信式布局，对齐 mowen-chatroom） ============ */
+/* 选中态：整行铺 --list-active-bg 那一层淡白（01 顶部 :root 那枚，2026-10-24 起它是全项目
+   「列表选中」那一档的唯一出处，其余十一处列表都改读它）；与 .session-item.active 同一枚值。 */
 .wx-item {
   display: flex; align-items: center; gap: 10px;
   padding: 3px 4px; cursor: pointer;
-  border-left: 3px solid transparent;
+  border-radius: 6px;
   transition: background .1s;
 }
 .wx-item:hover { background: var(--hover-bg, #323232); }
-.wx-item.active {
-  background: var(--accent-light, rgba(74,134,232,.18));
-  border-left-color: var(--accent, #4a86e8);
-}
+.wx-item.active { background: var(--list-active-bg); }
 
-/* 运行中：背景微脉冲（左侧边框仅在选中态 .active 显示） */
-.wx-item.running {
-  animation: wxRunningPulse 2s ease-in-out infinite;
-}
-@keyframes wxRunningPulse {
-  0%, 100% { background: rgba(91,191,255,.04); }
-  50%      { background: rgba(91,191,255,.12); }
-}
+/* 运行中：复用 run-pill 的 .rp-spin 转圈圈（去掉旧背景呼吸），仅 .running 态显示 */
+.wx-item .rp-spin { display: none; }
+.wx-item.running .rp-spin { display: inline-block; }
 
 /* 头像（38px 圆角方块，白色文字） */
 .wx-avatar {
@@ -487,29 +550,6 @@ body {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
-/* 状态点（在线/离线/忙碌） */
-.wx-online {
-  flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%;
-}
-.wx-online.on { background: #77B767; box-shadow: 0 0 3px rgba(119,183,103,.6); }
-.wx-online.off { background: #5a5a5a; }
-
-/* 运行中：亮蓝内核 + 脉冲光晕扩散（无伪元素，纯 box-shadow 动画，零布局风险） */
-.wx-online.busy {
-  background: #5BBFFF;
-  animation: wxBusyPulse 1s ease-in-out infinite;
-}
-@keyframes wxBusyPulse {
-  0%, 100% {
-    box-shadow: 0 0 4px #5BBFFF, 0 0 10px rgba(91,191,255,.5);
-    transform: scale(1);
-  }
-  50% {
-    box-shadow: 0 0 8px #5BBFFF, 0 0 20px rgba(91,191,255,.7), 0 0 36px rgba(91,191,255,.25);
-    transform: scale(1.4);
-  }
-}
-
 /* 删除按钮（hover 时显示） */
 .wx-delete {
   border: none; background: transparent; cursor: pointer;
@@ -519,145 +559,13 @@ body {
 .wx-item:hover .wx-delete { opacity: .6; }
 .wx-delete:hover { opacity: 1; background: var(--error, #e04040); color: #fff; }
 
-/* ============ worker配置弹窗：横向 tab + wide modal-box 样式 ============ */
-/* ═════════════════════════════════════════════════════
-   Worker 编辑弹窗 — n8n 深色风格
-   设计语言：深色层次、紧凑间距、统一 36px 控件高度、圆角输入框
-   ═════════════════════════════════════════════════════ */
-.worker-config-modal {
-  /* ── n8n 深色主题令牌（仅作用于 worker 弹窗子树，不污染其余 Darcula 界面）──
-     取自 n8n @n8n/design-system _tokens/_primitives（theme-dark）：
-       neutral-900 #262626 弹窗背景 / neutral-950 #171717 输入框背景
-       white-alpha-100 rgba(255,255,255,.1) 边框 / orange-500 #ff6900 品牌
-       purple-500 #8e51ff 聚焦环 / 输入高度 36px 圆角 6px 字号 14px */
-  --panel: #262626;
-  --titlebar: #262626;
-  --contrast-border: rgba(255,255,255,.1);
-  --border: rgba(255,255,255,.1);
-  --border-strong: rgba(255,255,255,.2);
-  --input-bg: #171717;
-  --input-border: rgba(255,255,255,.1);
-  --hover-bg: rgba(255,255,255,.06);
-  --elevated: #171717;
-  --text: #f1f1f1;
-  --text-strong: #ffffff;
-  --text-dim: #bbbbbb;
-  --accent: #ff6900;
-  --accent-hover: #f54900;
-  --n8n-focus: #8e51ff;
+/* worker 编辑弹窗（#modalWorker）自 2026-10-13 起是「全局默认配置」那一种覆盖区：
+   外壳（.modal.region / .modal-head.qp-head / .modal-foot）在 style.css/05，两栏皮肤
+   （.modal-body.wm-config 下的 .wm-cats / .wm-form / .wm-pane / .cap-sub-*）同在那一份。
+   这一片自带的 n8n 深色令牌与横向页签整族退场 —— 那张窗的字色、底色、描边自此与其余界面
+   同一套货币，不再有「只有员工编辑窗是另一种配色」的第二份主题。 */
 
-  width: min(920px, 94vw);
-  height: min(82vh, 800px);
-  max-width: 96vw;
-  /* 上限是「那条栏以下那一块」而不是整屏：inset 已经让开顶部，只把 max-height 留在 90vh 的话，
-     窗口一矮这张窗体就会从区域上沿溢出去压住栏（82vh 定高再居中时也是同一回事）。 */
-  max-height: calc(100vh - var(--topbar-h));
-  background: var(--panel, #262626);
-  border: 1px solid var(--contrast-border, rgba(255,255,255,.1));
-  border-radius: 8px;
-  box-shadow: 0 16px 48px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.04) inset;
-  display: flex; flex-direction: column;
-  overflow: hidden;
-  /* margin:auto + 三条 inset 是「在这块区域里居中」的写法；inset 的第一位让开那条栏，
-     居中区就跟其余各层是同一块（不然这张窗体与它左边那枚 ✕ 会各按一套算法摆）。 */
-  position: fixed; inset: var(--topbar-h) 0 0; margin: auto;
-  z-index: 50;
-}
-.worker-config-modal[hidden] { display: none !important; }
-
-.worker-config-header {
-  height: 46px; flex: 0 0 46px;
-  display: flex; align-items: center;
-  padding: 0 18px;
-  background: var(--titlebar, #262626);
-  border-bottom: 1px solid var(--contrast-border, rgba(255,255,255,.1));
-  border-radius: 8px 8px 0 0;
-}
-.worker-config-title {
-  font-size: 14px; font-weight: 600;
-  color: var(--text-strong, #e4e6e9);
-  letter-spacing: .01em;
-}
-.worker-config-close {
-  margin-left: auto;
-  width: 30px; height: 30px;
-  display: flex; align-items: center; justify-content: center;
-  border: none; background: transparent;
-  color: var(--text-dim); font-size: 18px; line-height: 1;
-  cursor: pointer; border-radius: 6px;
-  transition: all .15s;
-}
-.worker-config-close:hover { background: rgba(255,255,255,.08); color: #fff; }
-
-.worker-config-body {
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  padding: 0 16px;
-}
-
-/* worker 弹窗横向 tab — n8n 风格：紧凑间距 + 细下划线激活态 */
-.worker-tab-bar {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 0;
-  border-bottom: 1px solid var(--border, rgba(255,255,255,.06));
-  margin: 0 -16px 14px;
-  padding: 0 16px;
-  flex-shrink: 0;
-  overflow-x: auto;
-}
-.worker-tab {
-  padding: 10px 16px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-dim, #8b919a);
-  cursor: pointer;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
-  user-select: none;
-  transition: color .15s, border-color .15s;
-  white-space: nowrap;
-  position: relative;
-}
-.worker-tab:hover { color: var(--text, #d5d7db); }
-.worker-tab.active {
-  color: var(--accent, #4A86E8);
-  border-bottom-color: var(--accent, #4A86E8);
-}
-
-.worker-tab-panels {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding-right: 3px;
-}
-.worker-tab-content { display: none; }
-.worker-tab-content.active { display: flex; flex-direction: column; gap: 12px; min-width: 0; flex: 1; min-height: 0; overflow-y: auto; }
-
-/* 工具 / 技能 / MCP 独立 tab 面板：列表自然展开，由外层 worker-tab-panels 统一滚动，
-   避免内部嵌套滚动条导致展开项被截断看不到。 */
-.cap-tab-panel.active {
-  flex: 0 0 auto;
-  min-height: auto;
-  overflow: visible;
-}
-.cap-tab-panel.active > .form-group:last-child {
-  display: block;
-}
-.cap-tab-panel.active .cap-list {
-  flex: none;
-  min-height: auto;
-  max-height: none;
-  width: 100%;
-  overflow: visible;
-}
-.worker-config-panel { display: none; }
-.worker-config-panel.active { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-
-/* 表单 — n8n 风格：紧凑间距 + 统一控件尺寸 */
+/* 表单 — 紧凑间距 + 统一控件尺寸 */
 .worker-form { display: flex; flex-direction: column; gap: 12px; padding: 2px 0; }
 /* 表单容器（主风格）：一栏网格统一行距 + 760px 限读宽度。
    2026-10-10 末轮起知识库管理面板那几格表单也改用这一枚（原先是面板私有的 .kbmp-form，
@@ -681,8 +589,14 @@ body {
 .form-group > label.worker-check { display: inline-flex; margin-bottom: 0; }
 .global-check-stack { display: flex; flex-direction: column; gap: 8px; }
 
-/* 输入框 / 下拉 / 文本域 — n8n 深色风格 */
-.form-group input,
+/* 输入框 / 下拉 / 文本域 — n8n 深色风格。
+   ⚠ 这一条是**文本控件**的皮肤（width:100% + height:36px + 内距），绝不能盖到勾选框上：
+     复选框吃了它就成了一个 36px 高的白条，把同一行的文字挤到框下面竖排成两行
+     （真机量过 requireSections 那组：框 76.7×36、标签 display 被下面那条 .form-group label
+     压成 block）。仓库里已有四处局部补丁（.worker-check / .cap-item / .cfg-check-row /
+     22 的 scheduled-tasks）各自把尺寸收回去，但那是同一个坑修第四遍——基线在这里
+     一次性把 checkbox/radio 排掉，第五族（.switch）就不会再中招。 */
+.form-group input:not([type=checkbox]):not([type=radio]),
 .form-group textarea,
 .form-group select,
 .worker-select {
@@ -743,6 +657,27 @@ body {
 }
 .worker-check input {
   width: 15px; height: 15px;
+  accent-color: var(--accent, #4A86E8);
+  cursor: pointer;
+}
+
+/* 勾选项当标签用的那一族（.switch，画在 form-group 里）——宽度回到**内容宽**：
+   一枚原生小框 + 一行文字，横向并排、超出换行，而不是「36px 白条 + 竖排两行字」。
+   两条都要显式写，因为基线有两条在压它：上面的 .form-group label（display:block /
+   margin-bottom:5px，特指度 0,1,1 胜过 03 片那条裸 .switch）与刚排掉 checkbox 的那条文
+   本皮肤。尺寸与 accent-color 跟 .worker-check input / .cap-item input 同一口径。 */
+.form-group label.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 0;
+  white-space: nowrap;
+}
+.form-group label.switch input[type=checkbox],
+.form-group label.switch input[type=radio] {
+  width: 15px; height: 15px; min-width: 15px;
+  margin: 0; padding: 0;
+  flex: 0 0 auto;
   accent-color: var(--accent, #4A86E8);
   cursor: pointer;
 }
@@ -814,23 +749,70 @@ body {
 .cap-tools-expand-all { flex-shrink: 0; font-size: 11.5px; padding: 4px 10px; background: transparent; color: var(--text-dim, #9aa0a6); border: 1px solid var(--input-border, #3a3c3f); border-radius: 6px; cursor: pointer; }
 .cap-tools-expand-all:hover { color: var(--text, #d7d9db); border-color: var(--text-dim, #777); }
 
-/* ── 按组折叠 ── */
-/* flex-shrink:0 是必需的：.cap-list 是 max-height 的纵向 flex 容器，而下面这条 min-height:0
-   取消了 flex 子项「不得缩到内容以下」的自动下限 —— 于是分组被按比例压扁（实测 1644px 的内容
-   压成 63px 的盒子），再被 overflow:hidden 裁掉，且容器 scrollHeight==clientHeight 连滚动条都不出。 */
-.cap-group { flex-shrink: 0; border: 1px solid var(--input-border, #3a3c3f); border-radius: 8px; margin-bottom: 6px; background: var(--input-bg, #1d1f21); overflow: hidden; min-height: 0; width: 100%; box-sizing: border-box; }
-.cap-group-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; cursor: pointer; user-select: none; }
-.cap-group-head:hover { background: var(--hover-bg, #2a2c2f); }
-.cap-group-arrow { display: inline-flex; align-items: center; width: 12px; color: var(--text-dim, #9aa0a6); transition: transform .15s ease, color .12s; }
+/* ── 按组折叠 / 可用工具的多级树：大类 → 分组 → 工具（2026-10-30 用户裁定：四处三级树都改成
+      dock 文件树那种「图2」的扁行，只是行的图标不一样） ── */
+/* 盒子那族（描边 / 圆角 / 底色 / 行间距）整族撤掉：行 = 三角 + [勾选框] + 图标 + 名字 + 数量 + ✓N，
+   层级靠 app.js 按层数写进 padding-left（步长与 dock 文件树共用 01c 的 MOWEN_TREE_INDENT）。
+   留着的 flex-shrink:0 + min-height:0 是承重的：.cap-list 是 max-height 的纵向 flex 容器，
+   少一条就会把整棵树按比例压成一条再裁掉（实测 1644px 内容压成 63px 的盒子，见 e2e/verify_maint_tables.js T1）。 */
+.cap-parent, .cap-group { flex-shrink: 0; width: 100%; box-sizing: border-box; min-height: 0; }
+.cap-parent-head, .cap-group-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 9px; border-radius: 6px; cursor: pointer; user-select: none;
+}
+/* hover 与 dock 文件行同一档（.file-item:hover）——扁行的「我指着哪一行」只靠这一层淡色。 */
+.cap-parent-head:hover, .cap-group-head:hover { background: var(--panel-2); }
+.cap-group-arrow { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 14px; width: 14px; height: 14px; color: var(--text-dim, #9aa0a6); transition: transform .15s ease, color .12s; }
 .cap-group-arrow .trace-caret { display: block; }
-.cap-group-name { font-size: 12.5px; color: var(--text, #d7d9db); font-weight: 500; }
-.cap-group-count { font-size: 10.5px; color: var(--text-dim, #777); background: rgba(255,255,255,.04); padding: 1px 6px; border-radius: 9px; }
-.cap-group-on { margin-left: auto; font-size: 11px; color: #81c784; font-weight: 500; }
+/* 行图标：16×16 与 dock 文件行同一档；分组那一级用小一号（.cap-ico-sm 13px），字形不变。
+   SVG 上没有 width/height，尺寸只住在这两条规则里（与 01c 那两枚构造器成对存在）。 */
+.cap-row-ico { display: inline-flex; align-items: center; flex: 0 0 auto; }
+.cap-ico { width: 16px; height: 16px; flex: 0 0 16px; opacity: .8; }
+.cap-ico-sm { width: 13px; height: 13px; flex: 0 0 13px; opacity: .7; }
+.cap-group-name { font-size: 12.5px; color: var(--text, #d7d9db); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 数量：扁平行里不再是一枚胶囊（那是盒子形状的残件），只留一枚淡字。 */
+.cap-group-count { flex: 0 0 auto; font-size: 10.5px; color: var(--text-dim, #777); }
+.cap-group-on { margin-left: auto; flex: 0 0 auto; font-size: 11px; color: #81c784; font-weight: 500; }
 .cap-group-head.cap-group-off { opacity: .55; }
 .cap-group-head.cap-group-off .cap-group-arrow,
 .cap-group-head.cap-group-off .cap-group-on { color: var(--text-dim, #777); }
-.cap-group-body { padding: 4px; display: flex; flex-direction: column; gap: 2px; min-height: 0; }
+.cap-group-body { display: flex; flex-direction: column; min-height: 0; }
 .cap-group-body-collapsed { display: none; }
+
+/* ── 可用工具的多级树：大类（外层折叠单元）→ 分组 → 工具 ── */
+/* 外层与分组同形（同一套扁行样式），只是名字粗一档：两级之间不再靠底色分家。 */
+.cap-parent-name { font-size: 12.5px; color: var(--text, #e4e4e7); font-weight: 600; letter-spacing: .02em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cap-parent-on { margin-left: auto; flex: 0 0 auto; font-size: 11px; color: #81c784; font-weight: 500; }
+.cap-parent-head.cap-group-off { opacity: .55; }
+.cap-parent-head.cap-group-off .cap-group-arrow,
+.cap-parent-head.cap-group-off .cap-parent-on { color: var(--text-dim, #777); }
+.cap-parent-body { display: flex; flex-direction: column; min-height: 0; }
+.cap-parent-body-collapsed { display: none; }
+
+/* 树里的工具叶子（第三级）：行首补一枚 14px 三角空位，图标才与上面两级落在同一条竖线上。
+   空位与勾选框同高对齐（勾选框那条给了 margin-top:2px，见 .cap-item input）。 */
+/* 叶子行的列距与组头那两级同为 6px：组头的 [三角][框][图标] 三步就是 6px 的沟，
+   叶子若跟着 .cap-item 的 10px 走，三级图标会各偏 4px 越陷越深。
+   选择器带 .cap-list 前缀是为了压过 .modal-body label（0,1,1 的 gap:4px）——
+   裸 .cap-leaf（0,1,0）会被它按特指度盖掉，量出来仍是 4px。 */
+.cap-list label.cap-leaf { padding: 4px 9px; gap: 6px; }
+/* 叶子那枚框与组头那枚同尺寸（14px、不打外边距）：浏览器默认的 4/3px 外边距会
+   把 [三角][框][图标] 三步各撑宽，第三级图标就脱离上面两级的竖线。 */
+.cap-list label.cap-leaf > input[type=checkbox] {
+  width: 14px; height: 14px; min-width: 14px; margin: 2px 0 0;
+}
+.cap-leaf > .ftw { margin-top: 2px; }
+
+/* 组头那枚复选框：与 .cap-item input 同尺寸，但不吃工具行的 margin-top 偏移。
+   选择器必须比 .form-group input（width:100% / height:36px）更特指 —— 否则这枚复选框会被
+   撑成 1071×36 的大白块，把同一行的分类名挤成一条 13px 宽的竖排字（真机量过：
+   加 .cap-list 前缀后 0,2,1 > 0,1,1 才收得住）。 */
+.cap-list input.cap-tree-cb {
+  width: 14px; height: 14px; min-width: 14px; margin: 0; padding: 0;
+  flex: 0 0 auto; border-radius: 3px;
+  accent-color: var(--accent, #4A86E8); cursor: pointer;
+}
+.cap-list input.cap-tree-cb:disabled { cursor: not-allowed; }
 
 /* 角色预设选择器 — n8n 风格按钮 */
 .role-preset-btn {
@@ -888,9 +870,13 @@ body {
   gap: 2px;
   transition: background .1s;
 }
-.role-preset-item:hover,
-.role-preset-item.active {
+.role-preset-item:hover {
   background: rgba(255,105,0,.12);
+}
+/* 2026-10-24 统一：选中那一行只铺 --list-active-bg 那一层淡白（原来 hover 与选中共用一支橙，
+   两处永远同一个色，看不出「哪一条是当前选的」）。hover 那支橙照旧。 */
+.role-preset-item.active {
+  background: var(--list-active-bg);
 }
 .role-preset-item .rp-name {
   font-size: 13px;
@@ -901,9 +887,8 @@ body {
   font-size: 11px;
   color: var(--text-dim, #8b919a);
 }
-.role-preset-item.active .rp-name {
-  color: var(--accent, #4A86E8);
-}
+/* 选中不再把名字刷成 accent（2026-10-24 统一那一刀：worker 那一档只铺底色，文字一律不染色）。
+   这一枚规则整条删除——留一条 `color: inherit` 就是给下一次「又长出第二份选中色」留门。 */
 
 /* 提示文字 — n8n 风格：更小更淡 */
 .worker-form-hint {
@@ -912,7 +897,6 @@ body {
   line-height: 1.5;
   margin-top: 4px;
 }
-.worker-form-err { color: var(--error, #e04040); font-size: 12px; min-height: 16px; }
 
 /* UI 字段对应的存储键标识（小字、灰、等宽、自动换行） */
 .cfg-key {

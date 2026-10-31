@@ -114,8 +114,9 @@
       row.appendChild(el('span', 'rt-msg-idx', '#' + (mi + 1)));
       row.appendChild(el('span', 'rt-src rt-src-' + srcClass(m && m.source), (m && m.source) || 'unannotated'));
       row.appendChild(el('span', 'rt-msg-role', (m && m.role) || '?'));
-      var c = el('div', 'rt-msg-content');
-      c.textContent = (!m || m.content == null ? '' : String(m.content));
+      // content 可能是多模态块数组（用户消息带图时后端就是数组）→ rtMsgContentEl 出原文+缩略图；
+      // 裸 String() 只会印出「[object Object], [object Object]」（2026-10-22 用户截图那两个对象）。
+      var c = rtMsgContentEl(m);
       row.appendChild(c);
       subWrap.appendChild(row);
     });
@@ -576,8 +577,8 @@
   function hide(sel) { $(sel).hidden = true; }
 
   function bindModals() {
-    // 同时覆盖旧 .modal 与新建worker用的 .worker-config-modal
-    $$('.modal, .worker-config-modal').forEach(function (m) {
+    // worker 编辑窗 2026-10-13 起也是 .modal.region（本身就带 .modal 类），一类全包
+    $$('.modal').forEach(function (m) {
       m.addEventListener('click', function (e) {
         if (e.target === m) m.hidden = true;
         // closest 而非 hasAttribute：qp-close 里装的是 <svg><line/></svg>，命中的是那根线，
@@ -586,7 +587,11 @@
       });
     });
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') $$('.modal, .worker-config-modal').forEach(function (m) { m.hidden = true; });
+      if (e.key !== 'Escape') return;
+      $$('.modal').forEach(function (m) { m.hidden = true; });
+      // 「Esc 全关」这一刀之后，顶上那条标签栏还得跟着走：面板都被藏了，
+      // 栏上就不能还立着一枚点了没反应的标签（12f 的回读口）。
+      workTabsSyncFromPanels();
     });
   }
 

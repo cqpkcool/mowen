@@ -182,6 +182,11 @@ type manualProbeDao struct {
 	acts      []bool
 	cleared   int
 	audits    int
+	// editIDs / editTokens 成对记下每次 UpdateMessageContent 收到的是哪一行、带着多少 tokens。
+	// 只判 content（旧形状）的话，「沿用旧 tokens 不重算」那一刀会照旧全绿 —— 而正文短了一截、
+	// 行上的体积账却按旧值记，正是这一族要防的分叉。
+	editIDs    []string
+	editTokens []int
 	// auditRows 存引擎组好的那一份行的指针。名单是落库前就地补上去的（defer），
 	// 所以在 CompactSessionNow 返回之后再读它，才能同时判到「落了哪一行」和「那行带什么名单」。
 	auditRows []*daosvc.ContextCompactionRow

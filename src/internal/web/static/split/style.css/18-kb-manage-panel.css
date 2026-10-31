@@ -280,7 +280,8 @@
 }
 /* 文档行改成主框架 worker 列表那一条（01 的 .wx-item/.wx-avatar 同款，2026-10-10）：
    横排＝彩色首字方块（30px 圆角 6px，色相由篇名 hash 出，同一篇永远同色）+ 两行文字。
-   选中态与 .wx-item.active 同款：淡蓝底 + 左缘 3px 主蓝描边（不再是纯铺色那版）。 */
+   选中态与 .wx-item.active 同款：整行铺 --list-active-bg 那一层淡白（2026-10-24 统一那一刀，
+   旧「淡蓝底 + 左缘 3px 主蓝描边」已废）。 */
 .kbmp-doc {
   display: flex;
   align-items: center;
@@ -293,8 +294,9 @@
   cursor: pointer;
 }
 .kbmp-doc:hover { background: var(--hover-bg, #323232); }
-/* 选中那一篇走主风格列表项那一条（01 的 .wx-item.active 同款：淡蓝底 + 左缘主蓝）。 */
-.kbmp-doc.active { background: var(--accent-light, #2D4F6E); border-left-color: var(--accent, #4A86E8); }
+/* 选中那一篇与 worker 那一档同一条（2026-10-24 统一）：只铺 --list-active-bg。
+   base 上那枚 `border-left: 3px solid transparent` 留着占位——它撑着行的左内缩，删了整列会左移 3px。 */
+.kbmp-doc.active { background: var(--list-active-bg); }
 .kbmp-doc-avatar {
   flex: 0 0 auto;
   width: 30px;
@@ -527,8 +529,6 @@
 .kbmp-preview-text {
   margin-top: 4px;
   color: var(--text, #A9B7C6);
-  font-size: 12px;
-  line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -700,6 +700,36 @@ video.kbmp-hit-player {
   cursor: pointer;
 }
 .kbmp-more:hover { text-decoration: underline; }
+/* 「知识点整理」那一块（2026-10-22）：摆在块正文之上、选中一篇 PDF 时才有内容。
+   卡片形状与 .kbmp-preview-row 同族（1px 描边 + 8px 圆角 + 12/14 内距），但头部一行横排三格
+   （标题 / 读数 / 展开钮），正文复用 .kbmp-preview-text + .kbmp-clamp2 那两档——不另起一套正文样式，
+   否则「块正文两行摘要」与「知识点两行摘要」会长成两个样子。 */
+.kbmp-refined {
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong, #4E5254);
+  border-radius: 8px;
+  background: var(--panel-2, #323232);
+  /* 左沿一道主蓝：这一块不是块列表的一员，是「整篇被整理成了什么」的另一层，靠颜色分栏比加更多标题字省地方。 */
+  border-left: 3px solid var(--accent, #4A86E8);
+}
+.kbmp-refined-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.kbmp-refined-title {
+  color: var(--text, #A9B7C6);
+  font-size: 12px;
+  font-weight: 600;
+}
+.kbmp-refined-meta {
+  color: var(--text-dim, #808080);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.kbmp-refined .kbmp-more { margin-top: 0; margin-left: auto; }
 /* 编辑/删除走 index.html 那种文字钮：不带壳，hover 才描一圈——块行右端两颗描边钮
    在窄栏里挤到换行，是截图里「乱」的另一处。 */
 .kbmp-ops { display: flex; gap: 2px; flex: 0 0 auto; padding-top: 2px; }

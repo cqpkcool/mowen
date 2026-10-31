@@ -119,6 +119,35 @@ func (r DocReport) StringAt(path string) string {
 	return s
 }
 
+// FirstStringLeaf 这份数据里**第一个有内容的文本叶子**（按顶层键字典序深度优先）。
+//
+// 命名回落链的最后一级用它：占位路径取不到、模型也没起名、输入里连文件名都没有时，
+// 拿正文里第一句真实文本当文件名主干，至少是「这一份交付自己的字」，而不是一个通用名。
+// 找不到任何文本（整份都是空对象/空数组）时答空串，让调用方继续往时间戳那一级回落。
+func (r DocReport) FirstStringLeaf() string {
+	return firstStringLeaf(r.topObject())
+}
+
+func firstStringLeaf(v any) string {
+	switch t := v.(type) {
+	case map[string]any:
+		for _, k := range docSortedKeys(t) {
+			if s := firstStringLeaf(t[k]); s != "" {
+				return s
+			}
+		}
+	case []any:
+		for _, e := range t {
+			if s := firstStringLeaf(e); s != "" {
+				return s
+			}
+		}
+	case string:
+		return strings.TrimSpace(t)
+	}
+	return ""
+}
+
 // maxDocDepth 数据嵌套层数上限。
 //
 // 为什么要有上限：这份字节要原样落盘、原样进提示词、原样喂给模板，一份刻意套了

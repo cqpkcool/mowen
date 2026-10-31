@@ -77,16 +77,12 @@ function readCompactEvents() {
   }
 
   // ── 1. 建 worker：把压缩预算压到极小，强制触发压缩
-  // 说明：合成场景的上下文总量只有千级 token，而 [原始需求] 块会原样复制用户消息、
-  // 摘要本身也有几百 token —— 固定开销占比远高于真实长任务。
-  // 若沿用默认 0.8 收缩护栏，会被判「没压够」而放弃（该护栏由单测覆盖），
-  // 因此这里显式放宽到 0.99，只验证「压完后留下了什么」。
+  // 判据只剩「水位 > 预算 × 触发比例」一条（2026-09-23），所以这里只需要把预算调小：
+  // 合成场景的上下文有千级 token，400 × 0.85 = 340 一线稳定越过。曾经为绕开另外四道闸而写的
+  // 覆盖（压缩间隔 / 新增门槛 / 最小可压下限 / 收益比例）随那四道闸一起退出——留着就是往
+  // workConfig 里塞后端不认的键，只会污染 ignoredKeys 的读数。
   const cfg = {
-    contextTokenBudget: 400, // 阈值 = 400 × 0.85 = 340
-    contextCompactMinCompactableTokens: 100, // 默认 5000，合成场景达不到
-    contextCompactMaxReductionRatio: 0.99,
-    contextCompactMinNewTokens: 0, // 本次只按预算触发，不用周期门槛
-    contextCompactEvery: 0
+    contextTokenBudget: 400 // 阈值 = 400 × 0.85 = 340
   };
   const wres = await fetch(BASE + '/api/ai/workers/' + WID, {
     method: 'PUT',

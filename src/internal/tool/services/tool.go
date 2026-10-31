@@ -114,6 +114,14 @@ func Num(desc string) jsonx.Object {
 	return Obj("type", "integer", "description", desc)
 }
 
+// Float 带小数的数值参数描述。
+//
+// 与 Num 分开是因为那是 integer：磅值与倍数天生带小数（10.5pt 字号、1.5 倍行距、
+// 2.54cm 边距），挂成 integer 就是让模型只能交整，而它交得出的整数量子化得看不见。
+func Float(desc string) jsonx.Object {
+	return Obj("type", "number", "description", desc)
+}
+
 // Bool 布尔参数描述。
 func Bool(desc string) jsonx.Object {
 	return Obj("type", "boolean", "description", desc)

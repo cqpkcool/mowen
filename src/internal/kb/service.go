@@ -30,6 +30,15 @@ type memo struct {
 	// 为什么不跟着句柄的 cfg 走：那张面板管的是「本程序拉起的那个孩子」，一个进程只该有一份账；
 	// 让某个改了地址的节点句柄先构造它，孩子就会被记在一台别的 server 上（见 Local 的 Owned 口径）。
 	rootCfg Config
+
+	// refineModelFn 「PDF 知识点整理用哪个模型」的出处（装配点注入，见 app/impl.go）。
+	// 挂在 memo 而不是 Service 上：At() 派生句柄共享同一份 memo，节点换了向量库地址
+	// 也不丢这份出处。nil＝本进程没接模型出处，PDF 入库在整理那一步带着人话原因失败。
+	refineModelFn RefineModelProvider
+
+	// refineChatOverride 知识点整理的模型客户端测试替身：非 nil 时直接用它，不走 impl.Create。
+	// 只有包内测试会写这一格（白盒），生产路径恒为 nil。
+	refineChatOverride refineChat
 }
 
 // Service 知识库域的服务句柄：持有配置 + 台账 + 共享的构造记忆。
@@ -58,6 +67,20 @@ func NewServiceWithLocal(cfg Config, meta Meta, local Local) *Service {
 	m := newMemo(cfg)
 	m.local = local
 	return &Service{cfg: cfg, meta: meta, m: m}
+}
+
+// SetRefineModelProvider 注入「PDF 知识点整理用哪个模型」的出处（装配点调用一次）。
+//
+// 写进 memo：派生句柄（At()）与根句柄共享同一份 memo，所以这一格全进程只有一份、
+// 画布节点上换了向量库地址的句柄也照样拿得到。fn 每次整理时现读——设置页改完全局默认模型，
+// 下一次 PDF 入库即走新模型，不需要重启。
+func (s *Service) SetRefineModelProvider(fn RefineModelProvider) {
+	if s == nil || s.m == nil {
+		return
+	}
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	s.m.refineModelFn = fn
 }
 
 func newMemo(rootCfg Config) *memo {
@@ -157,8 +180,10 @@ func (s *Service) StoreAt(overrideBaseURL string) VectorStore {
 
 // Local 取本机向量库管理器（首次调用时才构造）。永不返回 nil。
 //
-// 与 Embedder()/Store() 同一套懒构造：绝大多数进程一辈子没打开过这张面板，
-// 而构造它要 stat 一次 86MB 的程序、拼一份 HTTP 客户端——都不该摊进启动。
+// 与 Embedder()/Store() 同一套懒构造：构造它要 stat 一次 86MB 的程序、拼一份 HTTP 客户端。
+// 有两条路会真的构造它：打开那张面板（读状态那次），以及启动时的自动拉起（ai.kb.autoStart，
+// 见 autostart.go——那条路先过三条闸，闸拦住时连这里都不进）。除这两条之外的进程仍然一次都不构造，
+// 尤其不因为「装配了知识库服务」就构造：那等于把探活摊回启动。
 // 未装配时返回的是 unavailableLocal（只会解释为什么不行），不是 nil：调用方拿到 nil 就得自己判，
 // 而「handler 自己判了一份可用性」正是面板与节点各说一套的由来。
 func (s *Service) Local() Local {
@@ -324,7 +349,10 @@ func (s *Service) Close() error {
 		}
 	}
 	if local != nil {
-		// 只在真构造过管理器时才问它要不要停：从没打开过面板的进程，这里连一次 exec 都不该碰。
+		// 只在真构造过管理器时才问它要不要停。构造过有两条路：打开过那张面板，
+		// 或者启动那一次自动拉起走完了 ai.kb.autostart 的三条闸（见 autostart.go）。
+		// 两条都还没动手的进程，这里连一次 exec 都不该碰——旋钮关掉时更是整段跳过，
+		// 因为那条路上连管理器都没构造过（AutoStartLocal 在闸外就返回了）。
 		ctx, cancel := context.WithTimeout(context.Background(), localReapWait)
 		defer cancel()
 		if _, e := local.Stop(ctx); e != nil && err == nil {

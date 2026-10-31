@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"runtime/debug"
 	"sync"
 
+	"github.com/mowen/mowen-go/src/internal/common"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 )
 
@@ -83,10 +85,30 @@ func newTraceWriter(apply func(traceWrite)) *traceWriter {
 				close(t.barrier)
 				continue
 			}
-			w.apply(t)
+			w.applySafely(t)
 		}
 	}()
 	return w
+}
+
+// applySafely 执行一帧写入，把这一帧自己的 panic 收在帧内。
+//
+// 为什么必须有：一条队列只有**一个**消费协程。apply 吃的是外部交进来的帧
+// （DAO 写库、traceWrite.slot 解引用、insert 里的 jsonx 取值），它一 panic，
+// `for t := range w.ch` 就地退出 —— 通道里剩下的帧永远不会再处理，barrier 也永远不会被 close：
+//   - submit 从队列满（64 格）那一步开始阻塞，而且阻塞时**持着 w.mu**，于是所有提交方一起钉死；
+//   - finish() 卡在 barrier 上等一个再也不会来的 close，RunChat 不返回；
+//   - 直接症状是「引擎的发布协程停摆」，而不是「这一条轨迹没写进去」。
+//
+// 崩掉的那一帧必须说出口（带栈）：否则表现只剩「画布上少了一段输出」，无线索可查。
+// 跳过这一帧不破坏 FIFO —— 其余帧仍按原顺序落地，只是这一帧的内容缺失。
+func (w *traceWriter) applySafely(t traceWrite) {
+	defer func() {
+		if r := recover(); r != nil {
+			common.LogOf("Trace").Errorf("轨迹写入崩在一帧上（跳过该帧，队列继续）：%v\n%s", r, debug.Stack())
+		}
+	}()
+	w.apply(t)
 }
 
 // barrier 阻塞到「调用此刻之前提交的所有写入」都已经落到库里，队列本身继续可用。
@@ -120,7 +142,7 @@ func (w *traceWriter) submit(t traceWrite) {
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
-		w.apply(t)
+		w.applySafely(t) // 队列已关：这一条写在**调用方**的协程上，更要收住
 		return
 	}
 	w.ch <- t

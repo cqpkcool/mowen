@@ -267,7 +267,14 @@ func startTray(env trayEnv, o trayOptions) *trayHandle {
 				if e != nil {
 					return e
 				}
-				return mainWin.Show(tray.PanelSpec{Exe: mainExe, URL: mainURL, ProfileDir: tray.MainProfileDir(rootDir)})
+				spec := tray.PanelSpec{Exe: mainExe, URL: mainURL, ProfileDir: tray.MainProfileDir(rootDir)}
+				// 弹出的主窗体按主屏工作区居中（2026-10-19 用户裁定：点托盘 = 主窗体落在桌面中间）。
+				// 读不到工作区时不带这枚参数，让浏览器用它的默认位（tray.MainWindowPositionFlag
+				// 自己兜这一格）。
+				if pos := tray.MainWindowPositionFlag(); pos != "" {
+					spec.ExtraArgs = []string{pos}
+				}
+				return mainWin.Show(spec)
 			}
 				// ③ 本机没有可记账的浏览器（没装 Edge/Chrome）：照旧交给系统默认打开方式。
 				//

@@ -197,9 +197,12 @@ func (r *Registry) Matrix() []Cell {
 
 // knownExt 本模块认得的扩展名集合。新增一档要同时改这里与工厂，
 // 只改引擎不改这里的话，注册表会在 Pick 处直接判「格式不支持」，而那条错误看着像用户传错了文件。
+// .doc 在列：它由 docbin 只读，Write/Patch 那两格由引擎自己回 ErrUnsupportedCap。
+// Excel 五形（xlsx/xlsm/xlt/xltm/xlam）整族在列：它们是同一套包，见 spi 那四条常量的注释。
 func knownExt(ext spi.Ext) bool {
 	switch ext {
-	case spi.ExtDocx, spi.ExtXlsx, spi.ExtPptx, spi.ExtPdf:
+	case spi.ExtDocx, spi.ExtXlsx, spi.ExtXlsm, spi.ExtXlt, spi.ExtXltm, spi.ExtXlam,
+		spi.ExtPptx, spi.ExtPdf, spi.ExtDoc:
 		return true
 	}
 	return false

@@ -21,11 +21,10 @@ func (h *AgentLoopHandler) createEdge(c *services.Ctx) error {
 	if fn == nil || fn.WorkerID != wid || tn == nil || tn.WorkerID != wid {
 		panic(common.ErrBadRequest("连线端点不属于该 worker 画布: " + from + " -> " + to))
 	}
-	if fn.Type == loopdao.LoopNodeEnd {
-		panic(common.ErrBadRequest("「结束」节点不能作为连线源"))
-	}
-	if tn.Type == loopdao.LoopNodeStart {
-		panic(common.ErrBadRequest("「开始」节点不能作为连线目标"))
+	// 连线兼容判据只有一个出处：前端拖线查的是这里下发的预计算矩阵，后端拦的是同一条 EdgeVerdictOf。
+	// 「结束」不能有出边、「开始」不能有入边也在同一段代码里判，不再在此处硬写两条类型比较。
+	if ok, reason := loopdao.EdgeVerdictOf(fn.Type, tn.Type); !ok {
+		panic(common.ErrBadRequest(reason))
 	}
 	if cnt, e := h.edges.CountBetween(wid, from, to); e == nil && cnt > 0 {
 		panic(common.ErrBadRequest("已存在相同连线: " + from + " -> " + to))

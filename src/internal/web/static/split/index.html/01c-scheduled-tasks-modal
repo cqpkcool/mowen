@@ -1,0 +1,106 @@
+<!-- ========================= 弹窗：定时任务（通用任务画布） =========================
+     2026-10-14 泛化裁定：本窗从「微信自动回复」面板升级为**通用定时任务**——cron 驱动一张
+     工作流画布。左栏是任务列表，右栏是**画布为主**的编辑器（2026-10-31 起画布与运行记录
+     两页签，页签形状照知识库管理面板）：
+     顶部工具条（任务名称 + 启用 + 删除/立即运行/保存，随「是否已落库」二态显隐；
+     2026-10-31 方案 A 起这条升级成 42px 任务标题带，与左栏头部连成一条横带；
+     原底部 modal-foot 已上移合并到这里、整条删除）+ 画布区（左画布 **新建时为空**，
+     右常驻「节点」面板：条目点击加入画布或拖到画布落点；触发器限 1 个，加了即整条隐藏；
+     卡片可拖移、端口拉线、单击连线删除、× 移除）+ 保存校验内联红字 + 运行记录页签。
+     节点属性不常驻：**双击节点**弹出属性配置（触发器=cron/时区/会话策略，
+     通知=该节点自己的承接 worker/提示词模板）。后端 executor 从触发器 BFS，
+     天然支持多微信读取/多通知节点（见 src/internal/schedule/executor.go）。
+     逻辑住在 app.js/16e 分片。住独立分片 01c 而不进 01-head-layout：那片已顶在体量围栏的
+     1000 行上；分片顺序（01c < 02-modal-worker-model）保证本窗仍在 .layout 覆盖区内。 -->
+<div class="modal region tabbed" id="modalScheduledTasks" hidden>
+  <div class="modal-box st-box">
+    <!-- 2026-10-29 起这张以标签页打开：标题条与关闭钮退场，出口是顶部标签的 ✕ 与 Esc。 -->
+    <div class="modal-body st-body">
+      <!-- 左：任务列表（2026-10-31 用户裁定：换形成工作台员工栏那一套——titlebar 头部 +
+           搜索框 + 两枚 26px 图标钮；头部直接复用 01 的 .session-header 词汇，不另画一套）。
+           搜索按名称 / cron 过滤（16e 的 stFilterList），「+」新建、「↻」重拉列表。 -->
+      <div class="st-list-pane">
+        <div class="session-header">
+          <span class="session-header-title">任务</span>
+          <div class="session-header-search">
+            <input id="stTaskSearch" type="text" placeholder="搜索任务" aria-label="搜索任务（按名称 / cron 过滤）" autocomplete="off" autocorrect="off" spellcheck="false" />
+          </div>
+          <div class="session-header-btns">
+            <button class="session-hbtn hbtn-new" id="stNewTask" type="button" title="新建任务" aria-label="新建任务">+</button>
+            <button class="session-hbtn hbtn-refresh" id="stReloadTasks" type="button" title="刷新任务列表" aria-label="刷新任务列表">↻</button>
+          </div>
+        </div>
+        <div class="st-list" id="stTaskList"></div>
+      </div>
+      <!-- 左栏与编辑器之间的拖动条：形状与工作台 .col-resizer 同款（6px、--titlebar 底、
+           col-resize），拖拽改 .st-body 上的 --st-rail-w（栏宽唯一出处，见 16e 的 bindStRailResizer） -->
+      <div class="st-resizer" id="stRailResizer" title="拖动调整左栏宽度"></div>
+      <!-- 右：画布为主编辑器 -->
+      <div class="st-edit-pane">
+        <div class="st-empty" id="stEmpty"></div>
+        <div class="st-edit" id="stEdit" hidden>
+          <!-- 顶部标题带（2026-10-31 方案 B）：42px、--titlebar 底、下沿 1px --stroke，与左栏
+               .session-header 同高同色——窗顶两条横带连成一条。带里只留右端一枚关闭 ×
+               （26px，同左栏头部那两枚图标钮）：关掉编辑器即回灰底空态，未保存的改动一并丢弃。
+               名称与全部动作下移一行，住 .st-form。 -->
+          <div class="st-toolbar">
+            <button class="session-hbtn" id="stClose" type="button" title="关闭编辑器" aria-label="关闭编辑器">×</button>
+          </div>
+          <!-- 表单行（标题带正下方、页签正上方）：名称输入 + 启用开关 + 操作。名称是真输入框
+               （占位「请输入任务名称（例：每日早报推送）」）、启用是开关药丸；删除/立即运行/保存
+               都跟着名称走、不再分居两条横带；未落库时删除/立即运行整颗隐藏。
+               2026-10-31 用户裁定「行的版式要改」后又改一版（照截图）：名称框收回**定宽**
+               320（不再 flex-grow 吃满），行首留 24px 空隙；启用与按钮全部紧跟在名称框后，
+               右侧余下的空区留白。原「取消」整颗删除——还原/丢弃只留标题带右端的 × 一个出口。 -->
+          <div class="st-form">
+            <input id="stName" type="text" maxlength="60" placeholder="请输入任务名称（例：每日早报推送）" />
+            <label class="worker-check st-enabled-chk"><input type="checkbox" id="stEnabled" checked /> <span>启用</span></label>
+            <button class="btn ghost" id="stDelete" type="button" hidden>删除</button>
+            <button class="btn ghost" id="stRunNow" type="button" hidden>立即运行</button>
+            <button class="btn primary" id="stSave" type="button">保存</button>
+          </div>
+          <!-- 保存校验提示（内联红字，落在表单行正下方：紧挨名称框与保存）。只接画布级问题
+               （触发器/通知/接线）；缺名称这一类不出文字——名称框描红 + 聚焦，见 16e 的 stFlagNameError -->
+          <div class="st-save-hint" id="stSaveHint" hidden></div>
+          <!-- 编辑区页签（2026-10-31 用户裁定：运行记录换成页签，形状照知识库管理面板
+               style.css/18 的 .kbmp-tabs/.kbmp-tab）：画布 / 运行记录 两格互斥显形，
+               切换逻辑在 16e 的 stSwitchTab；两格内容直接长在页签下沿（.st-edit 不留行距）。 -->
+          <nav class="st-tabs">
+            <button class="st-tab active" type="button" data-sttab="canvas">画布</button>
+            <button class="st-tab" type="button" data-sttab="runs">运行记录</button>
+          </nav>
+          <!-- 画布格：画布 + 右侧常驻节点面板（与 agentloop 画布同一套：节点面板加节点、卡片 rf-cnode、端口连线） -->
+          <section class="st-pane active" data-stpane="canvas">
+            <div class="st-canvas-wrap">
+              <div class="st-cv-main">
+                <div class="st-canvas" id="stCanvas"></div>
+                <div class="st-node-pop" id="stNodePop" hidden>
+                  <div class="st-np-head">
+                    <span id="stNodePopTitle">节点属性</span>
+                    <button class="st-np-x" id="stNodePopClose" type="button" title="关闭" aria-label="关闭">×</button>
+                  </div>
+                  <div class="st-np-body" id="stNodePopBody"></div>
+                  <div class="st-np-foot">
+                    <button class="btn ghost" id="stNodePopCancel" type="button">关闭</button>
+                  </div>
+                </div>
+              </div>
+              <!-- 节点面板（复用 agentloop 的 .rf-cpal 词汇）：点击加到画布、或拖到画布落点 -->
+              <div class="st-cpal">
+                <div class="st-cpal-head">节点</div>
+                <div class="rf-cpal-list" id="stPalette"></div>
+                <div class="st-cpal-hint">单击加入画布（自动接在选中节点后）· 也可拖到画布任意位置 ·
+                  拖卡片可移动 · 从右侧端口拖到另一节点左侧端口连线 · 单击连线删除</div>
+              </div>
+            </div>
+          </section>
+          <!-- 运行记录格：刷新钮在最上（不随列拉伸），下面是记录表 -->
+          <section class="st-pane" data-stpane="runs">
+            <button class="btn tiny ghost" id="stRefreshRuns" type="button">刷新</button>
+            <div class="st-runs" id="stRuns"></div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

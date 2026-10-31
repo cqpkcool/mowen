@@ -48,7 +48,6 @@ const minDocCitations = 10
 //
 // 下面两个反向核对保证这张表不腐烂：登记的文档重新出现 ⇒ 判红；登记项已无任何引用 ⇒ 判红。
 var deadDocRefs = map[string]string{
-	"docs/auto-loop-reviewer-requirements.md": "评审域；该路径从未提交（HEAD 无），引用属凭空指针，归评审域处理",
 	"docs/buildmessage-algorithm-research.md": "组装域；从未提交，归该域",
 	"docs/context-compression-redesign.md":    "压缩域；从未提交，压缩口径的现行出处是 docs/anti-amnesia-recall-design.md",
 	"docs/context-usage-display-fix.md":       "上下文用量显示域；从未提交，归该域",

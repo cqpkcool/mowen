@@ -157,8 +157,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.msg-file-chip a { color: inherit; text-decoration: none; }
-.msg-file-chip a:hover { text-decoration: underline; }
+/* 「这一枚 chip 里能点的那一个」有两种：外链是一枚 <a>，本应用内的文件是一枚 role=button 的 span（点了去资源管理器打开所在目录，不在浏览器里多开一层，见 app.js/04 写 msg-file-link 那两行）。只认 <a> 就是同一种东西两种长相，两条都按「a 或 .msg-file-link」给。 */ .msg-file-chip a, .msg-file-chip .msg-file-link { color: inherit; text-decoration: none; }
+.msg-file-chip a:hover, .msg-file-chip .msg-file-link:hover { text-decoration: underline; }
 /* 附件按钮在不支持视觉时禁用 */
 #btnAttach:disabled {
   opacity: .35;
@@ -318,8 +318,8 @@
 }
 .qm-submenu .qm-sub-opt:hover { background: rgba(255, 255, 255, .12); }
 .qm-submenu .qm-sub-opt.selected {
-  background: rgba(74, 134, 232, .26);   /* 选中靠品牌色淡背景 + ✓ 标记，颜色不再加深 */
-  font-weight: 600;
+  background: var(--list-active-bg);   /* 2026-10-24 统一：选中铺那一层淡白，不再用品牌色淡底、也不加粗；
+                                          当前项的标记交给右边那枚 ✓（见下面 ::after）。 */
 }
 .qm-submenu .qm-sub-opt.selected::after {
   content: '✓';
@@ -399,7 +399,9 @@
   border-radius: 6px;
   cursor: pointer;
 }
-.slash-item.active { background: #eef2ff; }
+/* 键盘上下键当前指的那一条：与全项目「列表选中」同一档淡白底（2026-10-24 统一）。
+   旧值是 #eef2ff —— 浅色主题残留，在暗底上是一块刺眼的白。 */
+.slash-item.active { background: var(--list-active-bg); }
 .slash-badge {
   flex: 0 0 auto;
   margin-top: 2px;
@@ -543,7 +545,7 @@
 }
 
 
-/* 员工 dock（会话/文件/AI规划/任务/上下文）在员工模块始终可见（含合并后的评审委员会视图） */
+/* 员工 dock（会话/文件/AI规划/任务/上下文）在员工模块始终可见 */
 .dock-acc-section.worker-only-dock { display: none; }
 /* 工作室按设计「完整复用所绑定员工的员工模块」，这 5 个 dock section 在两种视图下都可用；
    真正「互不可见」只发生在完全无 worker/无工作室时（dashboard：仅左员工栏）。 */
@@ -681,7 +683,7 @@
 
 .session-list, .file-list,  .msg-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
 
-.session-item, .file-item,  .msg-item {
+.session-item, .msg-item {
   padding: 7px 9px;
   border-radius: 6px;
   cursor: pointer;
@@ -689,35 +691,64 @@
   border: 1px solid transparent;
 }
 
+/* 文件条目（2026-10-24 用户裁定：形状对齐 IDEA 项目视图）。
+   它不再吃上面那条 .session-item/.msg-item 的盒子：圆角、1px 描边与行间距整族撤掉——
+   「文件名不要方形效果」指的就是那一圈。行是一条通栏的扁行，选中只高亮字与图标（见 .sel）。 */
+.file-item {
+  padding: 4px 9px;
+  /* 圆角是「选中那一层淡白底」的形状（2026-10-24 统一成 worker 那一档）。
+     未选中时行是平的、底色透明，所以这一枚看不出存在感；hover 那一层同理吃它。 */
+  border-radius: 6px;
+  cursor: pointer;
+  /* 2026-10-25 起行内是 [三角 + 名字]：横向排由这一条给。
+     ⚠ 缩进不走 padding 的**左值**：padding-left 由 app.js/07a 按层数行内给（每层 +14px）。 */
+  display: flex; align-items: center; gap: 4px;
+}
+
+/* 树那枚三角（2026-10-25「右边的树型改成图三那种」）：dock 这棵与模板库那棵共用（理由见 app.js/01c）。
+   ⚠ 宽度恒 14px：叶子给的是同一枚空位（.ftw-leaf），没有它文件图标就比目录图标左移一格。
+   开合不换 d、只转 90°：两条 d 各画一枚＝两种三角，改一处另一处照旧。 */
+.ftw { flex: 0 0 14px; width: 14px; height: 14px; display: inline-flex; align-items: center;
+  justify-content: center; color: var(--text-dim, #808080); }
+.ftw-leaf { visibility: hidden; }
+.ftw .ft-svg { width: 12px; height: 12px; }
+.ftw-open .ft-svg { transform: rotate(90deg); }
+
 /* 会话项：横向布局，标题/元信息在左，操作按钮靠右 */
 .session-item { display: flex; align-items: center; gap: 8px; }
 .session-item .smain { flex: 1 1 auto; min-width: 0; }
 .row-ops { display: flex; gap: 4px; flex-shrink: 0; margin-left: auto; align-items: center; }
 
 .session-item:hover, .file-item:hover,  .msg-item:hover { background: var(--panel-2); }
-.session-item.active { background: rgba(255, 255, 255, 0.08); }
+.session-item.active { background: var(--list-active-bg); }
 .session-item .stitle { font-size: 13px; display: flex; align-items: center; gap: 6px; color: var(--text-strong); }
-.session-item .smeta, .file-item .fmeta { font-size: 11px; color: var(--text-dim); }
+.session-item .smeta { font-size: 11px; color: var(--text-dim); }
 
 .file-item .fname { font-size: 13px; display: flex; align-items: center; gap: 6px; color: var(--text); min-width: 0; flex: 1; overflow: hidden; }
+/* 图标 16×16：与 IDEA 项目视图默认档对齐，也是这一族唯一的尺寸出处
+   （SVG 上没有 width/height 属性，写两处就会有第二把尺子）。 */
 .file-item .fname .ic-svg { width: 16px; height: 16px; flex-shrink: 0; opacity: .75; }
-
-/* 文件条目横向行（图标+名称 | 元信息 | 删除） */
-.file-item .frow { display: flex; align-items: center; gap: 8px; width: 100%; }
-.file-item .fmeta { font-size: 11px; color: var(--text-dim); white-space: nowrap; flex-shrink: 0; }
-
-/* 行内删除按钮 */
-.file-item .btn-del {
-  background: none; border: none; cursor: pointer;
-  padding: 2px 4px; border-radius: 4px; flex-shrink: 0;
-  display: flex; align-items: center; justify-content: center;
-  color: var(--text-dim); opacity: 0; transition: opacity .15s, color .15s;
-}
-.file-item:hover .btn-del { opacity: 1; }
-.file-item .btn-del:hover { color: #F0A8A5; background: rgba(199,84,80,.12); }
-.file-item .btn-del svg { width: 14px; height: 14px; }
-
-/* 上级目录 ".." 条目：与普通目录行样式一致，仅名称用 ".." */
+/* 图标类型色（2026-10-24 裁定「对齐 IDEA 的彩色图标」）。这一层只有「类名 → 色值」，
+   谁该染哪一支归 app.js/01c 那张扩展名表；色号逐枚采自用户给的那张 IDEA 截图
+   （296×363，饱和像素的色值直方图取平涂芯：蓝 n=557、黄 n=271、绿 n=16）。
+   上面那条 .ic-svg 故意不设 color，所以染色类直接落在 svg 自己身上；plain 那条显式念 --text，
+   为的是让图标**永远不吃选中色**——四条染色类合起来把「图标有自己一套颜色」钉死。 */
+.ic-tint-blue { color: #548AF7; }
+.ic-tint-yellow { color: #F2C55C; }
+.ic-tint-green { color: #57965C; }
+.ic-tint-plain { color: var(--text); }
+.file-item .fname > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 单击选中那一行（app.js/07 的 selectFileRow 挂 .sel）：整行铺 --list-active-bg 那一层淡白（2026-10-24
+   统一成 worker 那一档），**名字**同时转那一支蓝 —— 这一族是那一刀的例外之一（同日另一处是模板库树）：
+   worker 那一档本身不刷文字色，但这两处列表里「哪一条是当前项」还要在通栏行里一眼认出来，蓝字留着。
+   蓝取自 --list-sel 而不是 --accent：模板树那面住在节点弹窗里，弹窗在局部把 --accent 改成了橙，
+   两处必须是同一支蓝，出处见 style.css/01 那条注释。
+   图标不跟着变色——它身上带的是类型信息（目录蓝/脚本黄/网页绿），选中那一刻把类型色刷成主题蓝
+   等于把信息擦掉；IDEA 选中的行为也是图标保持本色、只提亮（opacity .75→1）。
+   ⚠ 这一条是 2026-10-24 第二轮改的：第一轮按「名+图标一起变 accent」写的，那时图标还没有自己的颜色。 */
+.file-item.sel { background: var(--list-active-bg); }
+.file-item.sel .fname { color: var(--list-sel); }
+.file-item.sel .fname .ic-svg { opacity: 1; }
 
 
 /* 消息队列条目（dock 消息面板） */
@@ -758,9 +789,8 @@
   border-radius: 6px; font-family: var(--mono, monospace); font-size: 11px;
   color: var(--text); white-space: pre-wrap; word-break: break-word;
 }
-/* 评审跑次的「评审员节点明细」按钮样式已删（原 `.msg-item .trace-btn` 一整块）：
-   那个入口 2026-09-26 改走委员卡片弹层，`.trace-btn` 现在唯一的生成点是任务行按钮，
-   而这块里没被 `.task-row .pdel-btn` 覆盖到的属性（color / margin-left / padding）
+/* 原 `.msg-item .trace-btn` 那一块已整块删除（它服务的明细入口早就改走弹层了）：
+   这条选择器与 `.task-row .pdel-btn` 同特异度，没被覆盖到的属性（color / margin-left / padding）
    会漏进任务行，把「节点执行明细」那枚图标染成蓝色。收口在 11-task-row.css。 */
 /* 任务列表删除按钮 */
 .task-row .pdel-btn {

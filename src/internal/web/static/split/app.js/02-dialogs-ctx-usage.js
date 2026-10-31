@@ -3,11 +3,14 @@
   /**
    * 自定义确认对话框。返回 Promise<boolean>，true=确定，false=取消/关闭。
    * 与现有 .modal 样式体系一致，不使用浏览器原生 window.confirm。
+   * ⚠ dialog-overlay 那一档不是装饰：这张窗的宿主可能是一层 z 比 .modal 基线（50）高得多的覆盖区
+   *   （模型配置值表 122 / 文件弹窗 9999 / Qdrant 面板 120…），少了那一档就画在宿主底下，
+   *   点确认没有可见反应、请求也从不发出。判据见 style.css/05 的 .modal.dialog-overlay 注释。
    */
   function confirmDialog(msg) {
     return new Promise(function (resolve) {
       var overlay = document.createElement('div');
-      overlay.className = 'modal';
+      overlay.className = 'modal dialog-overlay';
       var box = document.createElement('div');
       box.className = 'modal-box';
       box.style.width = '400px';
@@ -25,6 +28,9 @@
       body.style.fontSize = '14px';
       body.style.lineHeight = '1.6';
       body.style.color = 'var(--text)';
+      // 调用方在文案里用 \n 分「问句 / 后果」两行（原生 confirm 天生换行）；正文默认 white-space
+      // 是 normal，那枚 \n 会被折成一个空格，两行并成一行。pre-line 只认换行、不认连续空格。
+      body.style.whiteSpace = 'pre-line';
       body.textContent = msg;
 
       var foot = el('div', 'modal-foot');
@@ -45,9 +51,12 @@
       document.body.appendChild(overlay);
       // 聚焦确定按钮，支持 Enter 键
       btnOk.focus();
+      // Escape 只收这一张：bindModals 在 document 上挂了一条「Esc 关掉所有 .modal」，而这张
+      // 自己也是 .modal —— 不拦冒泡的话，一次 Escape 把确认框和把它呼出来的宿主窗一起关掉，
+      // 与库里「叠着那两层要各关各的」那条口径相反（右键菜单那一条也是靠 stopPropagation 拿回来的）。
       overlay.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') { e.preventDefault(); btnOk.click(); }
-        if (e.key === 'Escape') { e.preventDefault(); btnCancel.click(); }
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); btnCancel.click(); }
       });
     });
   }
@@ -55,12 +64,13 @@
   /**
    * 自定义输入对话框。返回 Promise<string|null>，null=取消/关闭。
    * 与现有 .modal 样式体系一致，不使用浏览器原生 window.prompt。
+   * ⚠ dialog-overlay 与 Escape 那两条与 confirmDialog 同因，见上面那两处注释。
    */
   function promptDialog(msg, defaultVal) {
     defaultVal = defaultVal || '';
     return new Promise(function (resolve) {
       var overlay = document.createElement('div');
-      overlay.className = 'modal';
+      overlay.className = 'modal dialog-overlay';
       var box = document.createElement('div');
       box.className = 'modal-box';
       box.style.width = '420px';
@@ -100,10 +110,10 @@
       // 自动聚焦输入框并全选
       input.focus();
       input.select();
-      // Enter 确认、Escape 取消
+      // Enter 确认、Escape 取消（Escape 同样只收这一张，理由见 confirmDialog 里那条）
       input.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') { e.preventDefault(); btnOk.click(); }
-        if (e.key === 'Escape') { e.preventDefault(); btnCancel.click(); }
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); btnCancel.click(); }
       });
     });
   }
@@ -112,14 +122,11 @@
     // 主动断开旧流、清运行态，回到空态（中间 chat 区隐藏）
     resetChatState();
     S.worker = null;
-    S.currentStudio = null; // 关闭主区同时退出工作室（col-mid 与工作室选择绑定）
     S.sessionId = '';
     localStorage.removeItem(LS_WORKER);
     localStorage.removeItem(LS_SESSION);
     clearAttachments();
     renderWorkers();
-    // 工作室模块下退出工作室：清委员会面板 + 刷新列表 active 态
-    clearCommitteePanel();
     renderChatHeader();
     setChatEnabled(false);
   }
@@ -471,8 +478,6 @@
     paintCtxGauge(null);
     return api('GET', API + '/' + id).then(function (w) {
       S.worker = w;
-      // 合并后：切换员工先退出旧工作室态，再按新 worker 反查其评审委员会（by-worker 端点）
-      S.currentStudio = null;
       // 切 worker 后同步快捷模型按钮（继承全局 / 独立配置）
       if (S.syncQuickModelState) S.syncQuickModelState();
       clearAttachments();
@@ -499,13 +504,7 @@
         // 切 worker 时同步刷新右侧所有 dock 面板（用已恢复的 S.fileDir，刷新不丢失）
         loadFiles(S.fileDir).catch(function () {});
         loadBackgroundTasks().catch(function () {});
-        // 委员会滚动同步监听只注册一次（非轮询）；面板数据刷新由服务端 SSE 事件驱动。
-        ensureCommitteeScrollSync();
         if (ctxLoaded) loadCtxUsage().catch(function () {});
-        // 无工作室化：选中任何员工都无条件加载其评审委员会（后端 /api/ai/workers/:wid/committee 已支持）。
-        // 评审员直接归属员工，不再有「工作室」实体，因此不再把 S.currentStudio 同步为容器快照
-        // （避免 chat-header 残留工作室名）；委员会面板渲染交由 renderCommittee 负责。
-        loadCommittee().catch(function () { renderChatHeader(); });
         // 【绝对顺序】loadHistory 先于 resumeStream：
         // ① DOM 立即有 DB 历史（用户可见）② SSE 的 history 帧到达时原子替换（无缝）
         return loadHistory();
@@ -552,13 +551,21 @@
     });
   }
 
-  /** 切换 worker 弹窗顶部 tab（横向标签）。 */
-  function switchWorkerTab(tab) {
-    document.querySelectorAll('#modalWorker .worker-tab').forEach(function (it) {
-      it.classList.toggle('active', it.getAttribute('data-wtab') === tab);
+  /** worker 弹窗左侧分类导航切换（2026-10-13 换成全局默认配置同款两栏后，
+   *  旧的顶部八枚横页签 switchWorkerTab 退场：结构与 switchGlobalCat 同形 ——
+   *  左栏 .wm-cat-item[data-cat] ↔ 右栏 .wm-pane[data-panel]，标题头跟着导航项走）。 */
+  function switchWorkerCat(cat) {
+    document.querySelectorAll('#workerSidebar .wm-cat-item').forEach(function (it) {
+      it.classList.toggle('active', it.getAttribute('data-cat') === cat);
     });
-    document.querySelectorAll('#modalWorker .worker-tab-content').forEach(function (p) {
-      p.classList.toggle('active', p.getAttribute('data-wtab-panel') === tab);
+    document.querySelectorAll('#modalWorker .wm-pane').forEach(function (p) {
+      var isActive = p.getAttribute('data-panel') === cat;
+      p.classList.toggle('active', isActive);
+      if (isActive) {
+        var header = p.querySelector('.wm-pane-header');
+        var navItem = document.querySelector('#workerSidebar .wm-cat-item[data-cat="' + cat + '"]');
+        if (header && navItem) header.textContent = navItem.textContent;
+      }
     });
   }
 
@@ -578,6 +585,38 @@
     });
   }
 
+  /** 两栏弹窗共用的分类栏宽度拖动条（2026-10-12 起，与「知识库管理」那根同族；
+   *  2026-10-13 worker 弹窗同款，抽成一份按窗绑定）。
+   *  只写该窗 .modal-body 上的 --wm-rail-w 一个变量——栏宽与 grid 那一列都读它，
+   *  前端不养第二份宽度账（写两份就会出现「拖完看着变了、重开又回原样」的假动作）。
+   *  松手即解绑：全局 mousemove 监听留在这里就是一对永远不掉的对象。 */
+  function bindWmRailResizer(modalId, barId) {
+    var body = document.querySelector('#' + modalId + ' .modal-body.wm-two-col');
+    var bar = document.getElementById(barId);
+    if (!body || !bar) return;
+    var MIN = 160, MAX = 520;
+    bar.addEventListener('mousedown', function (e) {
+      e.preventDefault();
+      var left = body.getBoundingClientRect().left;
+      function move(ev) {
+        var w = Math.round(ev.clientX - left);
+        if (w < MIN) w = MIN;
+        else if (w > MAX) w = MAX;
+        body.style.setProperty('--wm-rail-w', w + 'px');
+      }
+      function up() {
+        bar.classList.remove('dragging');
+        window.removeEventListener('mousemove', move);
+        window.removeEventListener('mouseup', up);
+      }
+      bar.classList.add('dragging');
+      window.addEventListener('mousemove', move);
+      window.addEventListener('mouseup', up);
+    });
+  }
+  function bindBasicInfoRailResizer() { bindWmRailResizer('modalBasicInfo', 'biRailResizer'); }
+  function bindWorkerRailResizer() { bindWmRailResizer('modalWorker', 'workerRailResizer'); }
+
   /** 运行参数面板内部子分类切换（基本信息 / 调度连接 / 对话模式）。 */
   function switchRuntimeSub(sub) {
     document.querySelectorAll('#modalBasicInfo [data-panel="runtime"] .cap-sub-item').forEach(function (it) {
@@ -590,10 +629,20 @@
 
   /** modalWorker「运行参数」面板子导航切换（调度与连接 / 对话模式 / 上下文与工具 / 护栏与安全）。 */
   function switchWorkerRuntimeSub(sub) {
-    document.querySelectorAll('#modalWorker [data-wtab-panel="runtime"] .cap-sub-item').forEach(function (it) {
+    document.querySelectorAll('#modalWorker [data-panel="runtime"] .cap-sub-item').forEach(function (it) {
       it.classList.toggle('active', it.getAttribute('data-sub') === sub);
     });
-    document.querySelectorAll('#modalWorker [data-wtab-panel="runtime"] .cap-sub-pane').forEach(function (p) {
+    document.querySelectorAll('#modalWorker [data-panel="runtime"] .cap-sub-pane').forEach(function (p) {
+      p.classList.toggle('active', p.getAttribute('data-sub') === sub);
+    });
+  }
+
+  /** modalWorker「能力」面板子导航切换（工具 / 技能 / MCP）——与全局默认配置那格同形。 */
+  function switchWorkerCapSub(sub) {
+    document.querySelectorAll('#modalWorker [data-panel="capabilities"] .cap-sub-item').forEach(function (it) {
+      it.classList.toggle('active', it.getAttribute('data-sub') === sub);
+    });
+    document.querySelectorAll('#modalWorker [data-panel="capabilities"] .cap-sub-pane').forEach(function (p) {
       p.classList.toggle('active', p.getAttribute('data-sub') === sub);
     });
   }
@@ -608,18 +657,8 @@
     });
   }
 
-  /** modalWorker「记忆与人设」面板子导航切换（记忆 / 人设 / 用户信息）。 */
-  function switchMemorySub(sub) {
-    document.querySelectorAll('#modalWorker [data-panel="memory"] .cap-sub-item').forEach(function (it) {
-      it.classList.toggle('active', it.getAttribute('data-sub') === sub);
-    });
-    document.querySelectorAll('#modalWorker [data-panel="memory"] .cap-sub-pane').forEach(function (p) {
-      p.classList.toggle('active', p.getAttribute('data-sub') === sub);
-    });
-  }
-
   // 暴露到 window 供 HTML inline onclick 使用
-  window.switchWorkerTab = switchWorkerTab;
+  window.switchWorkerCat = switchWorkerCat;
   window.switchGlobalCat = switchGlobalCat;
   window.switchRuntimeSub = switchRuntimeSub;
   // 调试 / 测试 / e2e 入口
@@ -628,10 +667,9 @@
   window.openGlobalConfigModal = openGlobalConfigModal;
   window.openWorkerModal = openWorkerModal;
   window.applyCfgKeyHints = applyCfgKeyHints;
-  window.openReviewerRunModal = openReviewerRunModal;
   window.switchDefaultsSub = switchDefaultsSub;
-  window.switchMemorySub = switchMemorySub;
   window.switchWorkerRuntimeSub = switchWorkerRuntimeSub;
+  window.switchWorkerCapSub = switchWorkerCapSub;
 
   /** 读取模式选择下拉框当前选中值。 */
   function getSelectedMode() {

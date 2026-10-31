@@ -3,12 +3,15 @@ package impl
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
+	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/docproc"
 	dpi "github.com/mowen/mowen-go/src/internal/docproc/spi"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/tool/services"
+	"github.com/mowen/mowen-go/src/internal/wordfix"
 )
 
 // 这一族工具是 docproc 的对外出口：读取结构化 Markdown、按锚点定点改写、由 Markdown 新建 docx。
@@ -19,7 +22,10 @@ import (
 
 // docPatchableExts 能被定点改写的格式。PDF 不在内：它是排版结果，没有可寻址的段落，
 // 试着改只会产出一份看着对、实际损坏的文件。
-var docPatchableExts = []string{"docx", "xlsx", "pptx"}
+// Excel 五形同批在列：改写走的是自家那套字节级 zip splice（只换 sharedStrings 里那段文字），
+// 不是 excelize 的整包重写，所以宏与模板自带的 vbaProject.bin 照原样带着走——
+// 收下 .xlsm 的代价不是「改得粗糙」，而是「顺手把宏丢了」，那条路在这里不走。
+var docPatchableExts = []string{"docx", "xlsx", "xlsm", "xlt", "xltm", "xlam", "pptx"}
 
 // docWriteExts 能被新建的格式。xlsx/pptx 明确出局：整表重写会掉公式、合并单元格与条件格式，
 // 而新建一份能开的演示文稿要母版/版式/主题底包，本机没有 PowerPoint 可验收。
@@ -42,18 +48,33 @@ type docReadTool struct{ *services.BaseTool }
 // NewDocReadTool 文档 → 结构化 Markdown（带锚点，供定点改写）。
 func NewDocReadTool() *docReadTool {
 	return &docReadTool{BaseTool: services.NewBaseTool("doc_read",
-		"把 word/excel/ppt/pdf 读成结构化 Markdown：保留标题层级、列表编号、表格网格与幻灯片分节，"+
+		"把 word/excel/ppt/doc 读成结构化 Markdown：保留标题层级、列表编号、表格网格与幻灯片分节，"+
 			"每块前缀一枚 <!--锚点--> 注释，锚点就是 doc_patch 的定位键（with_anchors=false 可去掉）。"+
-			"旧版二进制格式 .doc/.ppt/.xls 不支持，先转成对应的新格式。",
+			"旧版 Word 二进制 .doc 也能读（只读正文：页眉页脚、脚注正文与图不在其内，读到了什么缺什么会写进 warnings），"+
+			"但它不能被 doc_patch 改写、也不能由 doc_write 新建——要改就另存为 .docx。.ppt/.xls 不支持。"+
+			"PDF 不在本工具范围内：PDF 的结构化转换由 pdf_to_markdown 工具（大模型按需转写）完成，请用它读取 PDF。",
 		true, "doc_proc",
 		services.Schema(services.Obj(
-			"path", services.Str("文档路径（docx/pptx/xlsx/pdf）"),
+			"path", services.Str("文档路径（docx/pptx/xlsx 与 xlsm/xlt/xltm/xlam/doc；PDF 请用 pdf_to_markdown 工具读取）"),
 			"with_anchors", services.Bool("是否为每个块输出锚点注释，默认 true；只要纯阅读文本时传 false"),
 			"max_blocks", services.Num("最多输出多少个块/行/页，0 或不传＝不限；超出会在 warnings 里说明从哪截断"),
 		), "path"))}
 }
 
 func (t *docReadTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
+	// PDF 不走 doc_read：它的结构化转换由 pdf_to_markdown 工具（大模型按 5 页一段转写）按需完成，
+	// doc_read 的锚点定点改写对 PDF 不适用（PDF 是排版结果，没有可寻址段落）。
+	// 先按扩展名拦，避免在 mediaResolveInput 里把上传附件目录里那份 PDF 当成工作区文件去找、
+	// 报出「找不到路径」这种与「不支持」无关的错，把模型引向 pdf_to_markdown。
+	if strings.EqualFold(filepath.Ext(args.Str("path")), ".pdf") {
+		// 这句话只说「用 pdf_to_markdown」会把模型推进死路：附件上传的 PDF 正文**已经**在它的
+		// 上下文里（<file_contents> 块），而那枚工具在按能力收窄的节点上常常没被勾选
+		// ——2026-10-22 用户那份简历就是停在这里：模型调 doc_read 被拒、被告知去找 pdf_to_markdown、
+		// 列表里没有，于是回一句「我无法读取这份 PDF」，而正文其实就在它自己收到的那条消息里。
+		return "doc_read 不支持读取 PDF。" +
+			"用户随消息上传的 PDF，正文已内联在本轮用户消息的 <file_contents> 块里，直接基于那段正文继续，不需要任何读取工具；" +
+			"工作目录里的 PDF 用 pdf_to_markdown 转成 Markdown（本节点没有这枚工具时照实说读不到，不要凭文件名猜内容）。", nil
+	}
 	inAbs, inRel, err := mediaResolveInput(ctx, args.Str("path"))
 	if err != nil {
 		return fmt.Sprintf("读取失败：%s", err), nil
@@ -95,7 +116,7 @@ func NewDocPatchTool() *docPatchTool {
 			"PDF 不能改写；xlsx 的公式单元格会被拒（改了显示值就等于把公式丢了）。",
 		false, "doc_proc",
 		services.Schema(services.Obj(
-			"path", services.Str("文档路径（docx/pptx/xlsx）"),
+			"path", services.Str("文档路径（docx/pptx/xlsx 与 xlsm/xlt/xltm/xlam）"),
 			"edits", services.Arr("改写项数组，每项 {anchor, old_text, new_text}", services.Obj(
 				"anchor", services.Str("锚点，取自 doc_read 的注释"),
 				"old_text", services.Str("该位置当前文字（强烈建议给）；与文档不符则跳过"),
@@ -132,9 +153,9 @@ func (t *docPatchTool) Execute(args jsonx.Object, ctx *services.ToolContext) (st
 		skipped = append(skipped, map[string]string{"anchor": s.Anchor, "reason": s.Reason})
 	}
 	return jsonResult(map[string]any{
-		"path":         inRel,
-		"applied":      applied,
-		"skipped":      skipped,
+		"path":          inRel,
+		"applied":       applied,
+		"skipped":       skipped,
 		"changed_count": len(rep.Applied),
 		// untouched 是给模型的那句「这份文件一个字节都没变」：
 		// 一条都没落地时实现不会重写文件，修改时间都不动，所以这不是安慰话。
@@ -191,14 +212,16 @@ type docWriteTool struct{ *services.BaseTool }
 // NewDocWriteTool Markdown → 新建文档。
 func NewDocWriteTool() *docWriteTool {
 	return &docWriteTool{BaseTool: services.NewBaseTool("doc_write",
-		"由 Markdown 新建一份 Word 文档（.docx）：标题层级、列表、表格、粗斜体与链接都会转成对应样式。"+
+		"由 Markdown 新建一份 Word 文档（.docx）：标题层级、列表、表格、粗斜体与链接都会转成对应样式，"+
+			"单独占一行的 [TOC] 会落成一枚 Word 真目录域（页码由 Word 刷新时填，本层不排版面也不猜页码）。"+
 			"新建只支持 .docx：xlsx 整表重写会掉公式与条件格式，pptx 新建需要母版/版式底包且本机无法用 PowerPoint 验收，"+
 			"两者一律明说不做，而不是产出一份「只有我们能读」的文件。"+
 			"要改已有文档请用 doc_patch，不要用本工具整篇覆盖。",
-		false, "doc_proc",
+		false, WordToolGroup,
 		services.Schema(services.Obj(
 			"path", services.Str("新文档路径，扩展名必须是 docx"),
-			"markdown", services.Str("文档内容（Markdown）；文中 <!--锚点--> 注释会被剥掉，不会留在用户看得见的正文里"),
+			"markdown", services.Str("文档内容（Markdown）；单独占一行的 [TOC] 会落成 Word 真目录域（页码交给 Word 刷新时填）；"+
+				"文中 <!--锚点--> 注释会被剥掉，不会留在用户看得见的正文里"),
 			"title", services.Str("文档标题（写进属性，可省略）"),
 		), "path", "markdown"))}
 }
@@ -215,6 +238,15 @@ func (t *docWriteTool) Execute(args jsonx.Object, ctx *services.ToolContext) (st
 	// 锚点注释必须先剥：写出去就进了用户打开就看见的正文，而它对我们只对 doc_patch 有意义。
 	if err := docproc.Default().Write(dpi.StripAnchors(md), outAbs, dpi.WriteOptions{Title: args.Str("title")}); err != nil {
 		return fmt.Sprintf("生成失败：%s", docFriendly(err)), nil
+	}
+	// 写完这一下是本仓唯一会产出「脏域」的地方（[TOC] 那一路），所以收尾也挂在这里：
+	// 用本机 Word 静默刷新一次域再存回，交付件打开时就不会被问「是否更新这些域」。
+	// 收尾是**尽力而为**：没装 Word、文件被占用、超时都只写日志，原文件一个字节没动，
+	// 用户打开时照旧点一次「是」就有目录——这条降级路径比一份半成品重要得多。
+	if oc := wordfix.Finish(outAbs); oc.Err != nil {
+		common.LogOf("DocWrite").Warnf("%s 收尾未生效（原文件未改动）：%v", outAbs, oc.Err)
+	} else if oc.Applied {
+		common.LogOf("DocWrite").Infof("%s %s", outAbs, oc.Note)
 	}
 	return jsonResult(map[string]any{"path": outRel, "format": "docx", "written": true}), nil
 }

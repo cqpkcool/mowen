@@ -29,7 +29,9 @@
   var NODE_TYPE_LABEL = {
     start: '开始', end: '结束', model: '模型思考', tools: '执行工具',
     judge: '判定', branch: '条件分支', validate: '校验', e2e: 'E2E 测试', intent: '意图分流',
-    plan: '规划', summarize: '观察摘要', compress: '分层压缩', knowledge: '知识库检索', compact: '上下文压缩', repl: '代码执行'
+    plan: '规划', summarize: '观察摘要', compress: '分层压缩', knowledge: '知识库检索', compact: '上下文压缩', repl: '代码执行',
+    'word-template': 'Word 样式加载',
+    'model-constraint': '格式约束生成', 'template-render': '渲染并导出'
   };
   function typeLabel(t) { return NODE_TYPE_LABEL[t] || t || '节点'; }
 
@@ -366,7 +368,14 @@
     if (!rowEl) return;
     var b = rowEl.querySelector('.trace-body');
     if (!b) return;
-    b.textContent += text;
+    // 只往一枚文本节点后面追加增量：旧写法把「到目前为止的整串」读回来再写回去，每一帧都要把子节点全拆掉重建，
+    // 输出越长每一帧越贵（整趟流下来是 O(n^2) 个字节），而且会把注入进来的子块一起抹掉。
+    var tn = b.lastChild;
+    if (!tn || tn.nodeType !== 3) {
+      tn = document.createTextNode('');
+      b.appendChild(tn);
+    }
+    tn.appendData(text);
     // 流式期间保持展开，便于实时看到产出。
     if (!rowEl.__userToggled) setRowCollapsed(rowEl, false);
   }

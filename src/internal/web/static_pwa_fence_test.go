@@ -1,10 +1,10 @@
 package web
 
-// 桌面壳（PWA 装成独立应用）的可安装性围栏。
+// 桌面壳（PWA 可安装性）的围栏：能力留在盘上，产品内那一枚入口已经摘了。
 //
 // 为什么必须单独一格：这套交付形态的全部判定都发生在浏览器侧，Go 侧看不到失败。
 // manifest 少一个字段、图标 src 写错一个字母、sw.js 里被人加回 respondWith ——
-// 前端一句错都不报，只是「更多」菜单里那枚安装项永远不出现，或者装上后是个坏壳。
+// 前端一句错都不报，只是可安装判定过不去（浏览器连提示都不给），或者装上后是个坏壳。
 // 下面钉的都是这类静默失败，每条都能被一次真实回归打红。
 //
 // 端口那格看着越界，其实是这套形态的承重：安装身份绑在 origin 上（127.0.0.1:端口），
@@ -143,30 +143,39 @@ func TestPwaServiceWorkerRegistersButNeverMediates(t *testing.T) {
 	}
 }
 
-// 安装入口必须是「按可得性出现」的，不能变成常驻元素。
-func TestPwaInstallEntryIsConditionalAndWired(t *testing.T) {
+// 可安装性还在，但产品内不许有安装入口（2026-10-12 用户裁定摘掉「更多」里那一行）。
+// 两半都得钉：只钉「没有入口」，哪天有人顺手把 SW 注册一起删了，manifest 与三枚图标就
+// 静默变成盘上没人读的资产；只钉「还能装」，那枚菜单项会被当成有用的东西加回来。
+func TestPwaInstallableButWithNoInAppEntry(t *testing.T) {
 	html := readStatic(t, "index.html")
-	_, item := cutAt(t, html, `id="tsMenuPwaInstall"`, "index.html 里的安装菜单项")
-	if !strings.HasPrefix(item, " style=\"display:none;\"") {
-		t.Fatalf("安装菜单项必须默认 display:none（实得 %q）：装好之后它就是顶栏上一枚死按钮", first60(item))
+	_, afterManifest := cutAt(t, html, `<link rel="manifest"`, "index.html 里的清单链接")
+	if !strings.HasPrefix(afterManifest, ` href="manifest.webmanifest">`) {
+		t.Fatalf("清单链接的 href 不再是 manifest.webmanifest（实得 %q）：路径改了 P4/P5 那两格量的是别的文件", first60(afterManifest))
 	}
+	if strings.Contains(html, `id="tsMenuPwaInstall"`) {
+		t.Error(`index.html 里又出现了 id="tsMenuPwaInstall"：那枚菜单项已按用户裁定摘除，要恢复得先改判`)
+	}
+
 	app := readStatic(t, "app.js")
-	// 「拦下浏览器自己的气泡」必须紧跟在监听器开头：整包里 `e.preventDefault()` 有 43 处，
-	// 只查这条字符串的话，删掉安装监听器里那句围栏照绿（变异实测过，故改成相邻成对判定）。
-	if !strings.Contains(app, "beforeinstallprompt', function (e) {\n    e.preventDefault();") {
-		t.Fatal("app.js 的 beforeinstallprompt 监听器没有紧跟 e.preventDefault()：不拦就交给浏览器自带气泡，菜单项永远轮不到")
-	}
 	for _, need := range []string{
-		"beforeinstallprompt",                        // 拿不到这个事件就没有安装入口
-		"navigator.serviceWorker.register('/sw.js')", // 注册路径必须与 manifest 同级根路径
-		// 点击要真弹系统框：先取出暂存事件、再在它上面调 prompt。两条成对才说明接上了 ——
-		// 单查 "prompt()" 会被任何一处同名调用蒙过去。
-		"var evt = pwaDeferredPrompt;",
-		"evt.prompt();",
-		"appinstalled", // 装完要收起入口
+		"navigator.serviceWorker.register('/sw.js')", // 没有 SW 注册，Chromium 的可安装判定过不去
+		// 「拦下浏览器自己的气泡」必须紧跟在监听器开头：整包里 `e.preventDefault()` 有几十处，
+		// 只查这条字符串的话，删掉安装监听器里那句围栏照绿（变异实测过，故改成相邻成对判定）。
+		"beforeinstallprompt', function (e) {\n    e.preventDefault();",
 	} {
 		if !strings.Contains(app, need) {
-			t.Fatalf("app.js 缺接线 %q：安装流程断在这一环，界面上看不出来", need)
+			t.Fatalf("app.js 缺接线 %q：可安装性断在这一环，界面上看不出来", need)
+		}
+	}
+	// 反向：入口那一整条链不许回来 —— 暂存事件、显隐菜单项、一次性提示、装完的回执。
+	for _, banned := range []string{
+		"tsMenuPwaInstall",
+		".prompt();",
+		"appinstalled",
+		"mowen_pwa_hint_seen",
+	} {
+		if strings.Contains(app, banned) {
+			t.Errorf("app.js 里又出现了 %q：产品内的安装入口已摘除，这一条是那道裁定的闸", banned)
 		}
 	}
 }

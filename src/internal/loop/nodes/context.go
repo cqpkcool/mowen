@@ -38,7 +38,6 @@ func NewE2EState(maxIter int) *E2EState {
 	return &E2EState{Iterations: map[string]int{}, MaxIterations: maxIter, LastSummary: map[string]string{}}
 }
 
-
 // BumpE2EIteration 迭代计数 +1 并返回当前次数；E2EState 为 nil 时恒返回 1（节点测试路径）。
 func (s *E2EState) BumpE2EIteration(nodeID string) int {
 	if s == nil {
@@ -68,6 +67,21 @@ type NodeContext struct {
 	Run     *loopdao.LoopRun
 	Loop    *loopdao.AgentLoop
 	Host    *daosvc.Worker
+	// WorkspaceRoot 数据根下的工作区（<rootDir>/workspace），由引擎从 ConfigService 取过来。
+	// 目前只有一枚读者：Word 模板节点要把「这个员工的工作目录」解析成绝对路径，而 workers.working_dir
+	// 里存的可能是应用派生的默认形状 ./.mowen/workspace/<拼音>——那串必须按**当时的数据根**重解
+	// （common.ResolveWorkerWorkingDir，与文件工具同一套货币）；按进程 cwd 解就是 #64 消掉的第二套目录货币。
+	// 空串表示本轮没接到数据根（测试桩 / 装配点没递 WorkspaceRoot），取值方必须报错而不是拿空串继续。
+	WorkspaceRoot string
+	// DataRoot 数据根本身（<rootDir>，WorkspaceRoot 的上一级），由引擎从 ConfigService 取过来。
+	//
+	// 唯一用途：解出**全局简历模板库**（render.ResumeLibraryBase＝<rootDir> 本身，其下 template/ 才是库那一层）。
+	// 为什么不能拿 WorkspaceRoot 顶替：WorkspaceRoot 是 <rootDir>/workspace，而模板库在它外面，
+	// 且是全体员工共享的一处——拿员工工作目录去解就是回到「每个员工一份库」那条旧账上：
+	// 面板（web/handler）把新增模板存进全局库，节点却去自己那份工作目录里找，
+	// 「选了没生效」这条静默失败就是从这两处不同来的。内置那 9 套对谁都一视同仁，新增的也该如此。
+	// 空串表示本轮没接到数据根，取值方必须报错而不是拿空串继续（与 WorkspaceRoot 同口径）。
+	DataRoot string
 
 	// 底层 agent 会话（由 Engine 构造，model/tools 节点直接复用）
 	LS  agentsvc.LoopSession

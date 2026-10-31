@@ -16,6 +16,10 @@ type McpToolMeta struct {
 	title       string
 	description string
 	inputSchema jsonx.Object
+	// readOnlyHint 取自 MCP 工具 annotations 里的 readOnlyHint；服务器不给 annotations 时为 false。
+	// 只认「显式 true」：这个字段的语义是服务器替我们担保「这个工具不写任何东西」，
+	// 缺省当 true 会让一个真会写盘的工具通过只读策略那道门（见 tool/services/tool_policy.go）。
+	readOnlyHint bool
 }
 
 // NewMcpToolMeta 直接构造。
@@ -52,6 +56,12 @@ func (m *McpToolMeta) Description() string {
 // InputSchema JSON Schema 形式的参数定义。
 func (m *McpToolMeta) InputSchema() jsonx.Object { return m.inputSchema }
 
+// ReadOnlyHint 服务器有没有担保「这个工具只读」。只在解析 annotations 时产生，不做推断。
+func (m *McpToolMeta) ReadOnlyHint() bool { return m.readOnlyHint }
+
+// SetReadOnlyHint 置只读担保；由 ToolMetaFromJson 从 annotations 读出来后调用。
+func (m *McpToolMeta) SetReadOnlyHint(v bool) { m.readOnlyHint = v }
+
 // ToolMetaFromJson 由 tools/list 的单个工具对象解析；缺 name 返回错误。
 func ToolMetaFromJson(serverID string, o jsonx.Object) (*McpToolMeta, error) {
 	if o == nil {
@@ -65,7 +75,15 @@ func ToolMetaFromJson(serverID string, o jsonx.Object) (*McpToolMeta, error) {
 	if schema == nil {
 		schema = jsonx.NewObject()
 	}
-	return NewMcpToolMeta(serverID, n, o.Str("title"), o.Str("description"), schema), nil
+	meta := NewMcpToolMeta(serverID, n, o.Str("title"), o.Str("description"), schema)
+	// annotations 是 MCP 规范里的可选块（readOnlyHint / destructiveHint / openWorldHint / idempotentHint）。
+	// 这一族只取 readOnlyHint 一枚，因为只有它有读者：桥成 BaseTool.readOnly 之后，
+	// 只读策略那道门与前端那列「只读」标记才第一次能认出「这个 MCP 工具其实不写东西」。
+	// 其余三枚不读——读者出现时再加，别先挂上没人看的字段。
+	if ann := o.Obj("annotations"); ann != nil {
+		meta.SetReadOnlyHint(ann.Bool("readOnlyHint"))
+	}
+	return meta, nil
 }
 
 

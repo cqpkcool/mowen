@@ -62,7 +62,7 @@ type RouteInfo struct {
 // 用途：前后端路由交叉审计。本项目前端是 go:embed 进二进制的单文件 SPA，
 // 前端调了而后端没注册的接口不会有任何编译期或启动期报错，只会在点击时静默 404。
 // 有这个只读导出后，就能把「运行期真实路由表」和「前端静态扫描出的调用」做程序化比对，
-// 而不是靠人肉 grep（曾因此漏掉 /reviewers/:rid/toggle 从未注册）。
+// 而不是靠人肉 grep（曾因此漏掉一条从未注册的路由）。
 func (r *Router) Routes() []RouteInfo {
 	out := make([]RouteInfo, 0, len(r.routes))
 	for _, e := range r.routes {

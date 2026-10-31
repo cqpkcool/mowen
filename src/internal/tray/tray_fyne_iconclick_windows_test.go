@@ -57,27 +57,31 @@ func TestIconClickHookIsRegisteredBeforeTheLoopStartsOnTheLockedThread(t *testin
 	}
 }
 
-// TestIconClickSharesPopupQueue 钉住左键不再有自己的队列，而是与右键共用 popups。
-//
-// 2026-10-08 起左键点图标也是弹出同一张自绘菜单，所以左键的投递必须落到那条已经存在的、
-// 带缓冲且不会阻塞消息循环线程的 popups 通道上。自己再维护一条 clicks 通道会让两条路的行为
-// 分叉，而分叉的表现是「左键点了菜单不出来」。
-func TestIconClickSharesPopupQueue(t *testing.T) {
+// TestIconClickOpensTheMainWindowInsteadOfTheMenu 钉住左键的**去向**：它不再弹菜单
+// （弹层只归右键），而是把那一次点击交给 IDIconClick 的分派（打开/隐藏主界面，判据本体在
+// icon_click_test.go）。这里钉的是接线形状，两条各有其坏法：
+//   - 必须异步 perform：回调跑在 systray 的消息循环线程上，就地干活（读注册表、起窗）
+//     会冻住整个托盘，连「退出」都点不动；
+//   - 菜单正开着时只收菜单、不开窗：那一下的两件事互相抢现场（收起还没走完窗就弹出来）。
+func TestIconClickOpensTheMainWindowInsteadOfTheMenu(t *testing.T) {
 	code := codeTextOf(t, fyneShellFile)
 	fn := shellFuncBody(t, code, "(t *fyneTray) queueIconClick")
-	if !strings.Contains(fn, "t.queuePopupMenu()") {
-		t.Error("queueIconClick 没有直接调用 queuePopupMenu：左键没有复用右键那条不阻塞的投递路径")
+	if !strings.Contains(fn, "go t.perform(IDIconClick)") {
+		t.Error("queueIconClick 没有把左键交给 IDIconClick 的分派：左键必须打开/隐藏主界面，而不是弹菜单")
 	}
-	if strings.Contains(fn, "t.clicks") {
-		t.Error("queueIconClick 里还在用 t.clicks：左键有了自己的通道，与 popups 通道分叉")
+	if strings.Contains(fn, "t.queuePopupMenu()") {
+		t.Error("queueIconClick 还在走弹层那条队：左键点图标不该弹出菜单（2026-10-19 起弹层只归右键）")
+	}
+	if !strings.Contains(fn, "wmAppDismiss") {
+		t.Error("queueIconClick 没有先收起开着的菜单：菜单开着的那一下左键会既收菜单又开窗")
 	}
 }
 
 // TestIconClickHasNoSeparateReceiver 钉住左键没有独立的常驻收件协程。
 //
-// 既然左键与右键共用 popups 通道， Run 里就不该再有一条 "for range t.clicks" 的协程。
-// 多一条协程不会立刻坏，但它意味着有人以后可能又偷偷把左键改回老路，而「两张脸」的 bug
-// 就回来了。
+// 左键现在是异步 perform（见上一格），不需要通道；popups 那条通道与它的常驻协程只服务右键。
+// 多一条 "for range t.clicks" 的协程不会立刻坏，但它意味着有人可能又偷偷把左键改回老路，
+// 而「两张脸」的 bug 就回来了。
 func TestIconClickHasNoSeparateReceiver(t *testing.T) {
 	code := codeTextOf(t, fyneShellFile)
 	run := shellFuncBody(t, code, "Run")
@@ -85,9 +89,9 @@ func TestIconClickHasNoSeparateReceiver(t *testing.T) {
 		t.Error("Run 里还有收 t.clicks 的常驻协程：左键不再走这条路")
 	}
 	if strings.Contains(run, "clicks: make(chan struct{}, iconClickQueue)") {
-		t.Error("Run 里还在初始化 t.clicks 通道：左键与右键应该只共用 popups")
+		t.Error("Run 里还在初始化 t.clicks 通道：左键不需要通道，popups 只归右键")
 	}
 	if !strings.Contains(run, "popups: make(chan struct{}, popupQueue)") {
-		t.Error("Run 里没有初始化 popups 通道：左右键共享的投递路径丢了")
+		t.Error("Run 里没有初始化 popups 通道：右键共享的投递路径丢了")
 	}
 }

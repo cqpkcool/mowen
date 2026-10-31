@@ -139,3 +139,25 @@ func IsUnavailable(err error) bool {
 	var target *ErrNotAvailable
 	return errors.As(err, &target)
 }
+
+// ErrRefusal 是「用户点了，但这一步我们主动不动手」那一类错误。
+//
+// 它与环境未就位、与服务端 5xx 是三件事：那一格 HTTP 状态码要回 400 并原话说清为什么，
+// 而不是 500 一句堆栈。以前这几条判据住在 handler 里按**错误原文的子串**认
+// （`strings.Contains(err.Error(), "不能删除")`）：实现类把那句话改个标点，400 就静默变 500，
+// 而单测里塞的假错误照抄同一个子串，一路绿到真线上才把堆栈甩给用户。类型化之后
+// 「这是不是一次拒绝」由构造它的那一处说了算，不再靠文案。
+type ErrRefusal struct{ Message string }
+
+func (e *ErrRefusal) Error() string { return e.Message }
+
+// Refusal 构造一次主动拒绝。Message 必须是能直接给用户看的那句人话。
+func Refusal(format string, args ...any) error {
+	return &ErrRefusal{Message: fmt.Sprintf(format, args...)}
+}
+
+// IsRefusal 判断 err 是否为主动拒绝（同样走 errors.As：中间任何一层 %w 包装都不许让它失效）。
+func IsRefusal(err error) bool {
+	var target *ErrRefusal
+	return errors.As(err, &target)
+}

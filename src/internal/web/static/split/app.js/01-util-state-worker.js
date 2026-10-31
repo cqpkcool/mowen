@@ -45,16 +45,16 @@
   var TK_DEBUG_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5.6" width="6" height="8.6" rx="3"/><path d="M8 6.6v7"/><path d="M6.6 5.2L5.6 3.4M9.4 5.2l1-1.8"/><path d="M5 8H2.8M11 8h2.2M5 11.4H2.8M11 11.4h2.2"/></svg>';
   var TK_DEL_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 4.4h9.6"/><path d="M6.1 4.4V3.3a1 1 0 0 1 1-1h1.8a1 1 0 0 1 1 1v1.1"/><path d="M4.5 4.4l.6 8.1a1 1 0 0 0 1 .95h3.8a1 1 0 0 0 1-.95l.6-8.1"/><path d="M6.6 7v3.6M9.4 7v3.6"/></svg>';
 
+  // 覆盖区标题条那枚 ✕：与 index.html 里那三张维护窗体 + 四张单页明细窗的 .qp-close 同一个字形。
+  // 只有 JS 惰性建的那两张壳子（压缩前后对比 / 上下文消息管理）拿它拼 innerHTML ——
+  // 静态那七张各自写在自己的标记里，改字形时两边都要动，这条只是免得两片 JS 各抄一份。
+  var QP_CLOSE_SVG = '<svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>';
+
   // 界面通用线性图标族：2026-09-26 裁定「emoji 当标签」整族退役，这一族是它的替代品。
   // 规格同 dock 节头 / .i-svg（fill=none + stroke=currentColor + 圆头），尺寸统一交给 .ui-ico
   // —— class 是承重的：SVG 不带 width/height 时浏览器会退回 300×150，所以每条都必须带它。
-  var ICO_COPY_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   var ICO_SEARCH_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.3-4.3"/></svg>';
   var ICO_FILE_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M13 2v7h7"/></svg>';
-  var ICO_BOT_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4"/><circle cx="12" cy="2.6" r="1.4"/><path d="M9 13v1.6M15 13v1.6"/></svg>';
-  var ICO_HISTORY_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><path d="M12 7.5v5l3.5 2"/></svg>';
-  var ICO_CHAT_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
-  var ICO_TOOL_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>';
   var ICO_GLOBE_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
 
   /** 全局流式默认：默认开启。 */
@@ -85,71 +85,6 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
-  // ─────────────────────────────────────────────────────────────────────────────
-  // 折叠 JSON 视图（纯前端零依赖）。用于评审对话里像 request body 这种巨型 JSON
-  // 字符串：解析后渲染成 ▸/▾ 树，键值类型用颜色区分；解析失败回退为纯文本。
-  // 容器（.rt-returned）自带 max-height + overflow-y:auto，长树状结构天然可滚动。
-  // ─────────────────────────────────────────────────────────────────────────────
-  function tryParseJsonText(s) {
-    if (typeof s !== 'string') return null;
-    var t = s.trim();
-    if (!t) return null;
-    var c = t.charCodeAt(0);
-    if (c !== 123 /* { */ && c !== 91 /* [ */) return null;
-    try { return JSON.parse(t); } catch (e) { return null; }
-  }
-  function jvScalar(v) {
-    if (v === null) return '<span class="jv-null">null</span>';
-    if (typeof v === 'string') return '<span class="jv-str">"' + esc(v) + '"</span>';
-    if (typeof v === 'number') return '<span class="jv-num">' + esc(String(v)) + '</span>';
-    if (typeof v === 'boolean') return '<span class="jv-bool">' + esc(String(v)) + '</span>';
-    return '<span class="jv-str">"' + esc(String(v)) + '"</span>';
-  }
-  // recursive node; defaultOpen 控制初始折叠深度（depth<1=最外层默认展开）
-  function jvNode(value, depth) {
-    var defaultOpen = depth < 1;
-    var openCls = defaultOpen ? ' jv-open' : '';
-    var caret = defaultOpen ? '▾' : '▸';
-
-    if (Array.isArray(value)) {
-      if (value.length === 0) return '<span class="jv-punc">[ ]</span>';
-      var head = '<a class="jv-toggle' + openCls + '" href="javascript:void(0)" data-act="jv-toggle">' +
-        '<span class="jv-caret">' + caret + '</span>' +
-        '<span class="jv-punc">[</span> <span class="jv-meta">' + value.length + ' 项</span> <span class="jv-punc">]</span></a>';
-      var rows = '';
-      for (var i = 0; i < value.length; i++) {
-        rows += '<div class="jv-row jv-arr"><span class="jv-key jv-idx">' + i + '</span><span class="jv-colon">:</span> ' + jvNode(value[i], depth + 1) + '</div>';
-      }
-      return head + '<div class="jv-children"' + (defaultOpen ? '' : ' style="display:none"') + '>' + rows + '</div>';
-    }
-    if (value && typeof value === 'object') {
-      var keys = Object.keys(value);
-      if (keys.length === 0) return '<span class="jv-punc">{ }</span>';
-      var head2 = '<a class="jv-toggle' + openCls + '" href="javascript:void(0)" data-act="jv-toggle">' +
-        '<span class="jv-caret">' + caret + '</span>' +
-        '<span class="jv-punc">{</span> <span class="jv-meta">' + keys.length + ' 键</span> <span class="jv-punc">}</span></a>';
-      var rows2 = '';
-      for (var j = 0; j < keys.length; j++) {
-        var k = keys[j];
-        rows2 += '<div class="jv-row"><span class="jv-key">"' + esc(k) + '"</span><span class="jv-colon">:</span> ' + jvNode(value[k], depth + 1) + '</div>';
-      }
-      return head2 + '<div class="jv-children"' + (defaultOpen ? '' : ' style="display:none"') + '>' + rows2 + '</div>';
-    }
-    return jvScalar(value);
-  }
-  function renderJsonViewer(text) {
-    var parsed = tryParseJsonText(text);
-    // 复制按钮里携带的文本：能解析就用 pretty 化（2 缩进），不能就回退原文。
-    // attrEsc 防 JSON 里 `"`/`&` 撑破 attribute；dataset 读回时浏览器自动反转。
-    var formatted = parsed === null ? (text || '') : JSON.stringify(parsed, null, 2);
-    function attrEsc(s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;'); }
-    var btn = '<button type="button" class="jv-copy" data-act="jv-copy" data-text="'
-      + attrEsc(formatted) + '" title="复制到剪贴板（pretty JSON）">' + ICO_COPY_SVG + ' 复制</button>';
-    var body = parsed === null ? jvScalar(text) : jvNode(parsed, 0);
-    return btn + '<div class="jv">' + body + '</div>';
-  }
-
-  // ────────────────────────────────────────────────────────────────────────────
   // UI 字段 → 存储键的小字标识
   //
   // 用户需求：每个配置项下面加一行小字，告诉「这个 UI 字段对应到 SQLite / JSON 里的什么 key」。
@@ -712,6 +647,11 @@
     gitAvailable: null,  // 本机有没有 git 二进制：null=还没问到 / true=有 / false=确认没有。整类 git 入口的唯一判据（见 16 分片的 gitUiOn）
     abort: null,       // 当前流式连接的 AbortController，切换 worker/会话时主动断开旧流
     fileDir: '.',
+    fileSel: '',       // dock「文件」面板里当前选中的条目路径（'' = 没选）。只驱动行上的 .sel 那一档
+                       // 高亮（名+图标转主题蓝）。2026-10-25 起这一栏是树：路径在整棵树里唯一，
+                       // 换根或重拉后那一条不在树里了才清（loadFiles 里判），不再「换目录就清」。
+    fileTree: null,    // 工作目录树（根结点，见 app.js/07a）；null＝还没拉过或拉失败了
+    fileOpen: {},      // 展开着的那一批目录路径（刷新后按它一层层补回来；收起即删键）
     editing: '',
     attachments: [],   // 待发送文件附件 [{id,url,name,mime,size,kind:'image'|'file',content?}]
     skippedImages: [],  // 被过滤的图片名（无视觉模型）：持久提示用
@@ -723,6 +663,13 @@
     tailSession: null, // 当前 tail 订阅的会话 id；切换/删除会话后据此判断是否需要重建订阅
     _tailGen: 0,      // 消费线程世代号：每次 openTail 自增，旧流回调据此跳过，避免覆盖新流状态
     _histGen: 0,      // loadHistory 请求世代号：仅最新请求的响应才渲染，防陈旧响应回退 DOM
+    // ── 历史分页窗口（写入者只有 noteHistoryWindow 与 loadOlderHistory，见 04c 分片）──
+    _histOlderThan: 0,     // 当前 DOM 覆盖到的最旧一行的 seq；0 = 已经没有更旧的了（游标即下一页的 before 参数）
+    _histHasOlder: false,  // 服务端如实告知「页外还有更旧的消息」——只有它说没有，上翻才彻底停
+    _histOlderLoading: false, // 上翻请求在飞的闸门：滚动事件会连发，不闸住会并发拉同一页并重复前插
+    // 这一屏的行来自**哪个会话**（'' = 屏上没有已渲染的历史行）。窗口切分只许在同会话的行之间切：
+    // messages.seq 是会话内序号，跨会话比它等于拿两套编号比大小 —— 见 replaceHistoryWindow。
+    _histWinSid: '',
     _historyHadData: false,  // 最近一次 loadHistory 是否返回过非空数据（安全网据此区分"空会话正常"与"渲染失败异常"）
     pending: 0,       // 已提交尚未完成的任务数（含排队）；用于精确管理 busy 态，避免队列期间按钮误复位
     rolePresets: [],   // 角色预设列表（从 /api/ai/role-presets 加载）
@@ -819,12 +766,14 @@
     avatar.textContent = initial(w.name || w.id);
     li.appendChild(avatar);
 
-    // 信息区：上排（名称 + 计数/时间）+ 下排（预览文本 + 状态点）
+    // 信息区：上排（名称 + 计数/时间）+ 下排（预览文本）
     var info = el('div', 'wx-info');
     var top = el('div', 'wx-top');
     top.appendChild(el('span', 'wx-name', w.name || w.id));
     var countText = (w.sessionCount || w.totalSessions || 0) + '/' + (w.messageCount || w.totalMessages || 8);
     top.appendChild(el('span', 'wx-time', countText));
+    // 运行中转圈圈：复用「运行中」胶囊的 .rp-spin 样式，显隐归 .wx-item.running（CSS 控制）
+    top.appendChild(el('span', 'rp-spin'));
     info.appendChild(top);
     var bottom = el('div', 'wx-bottom');
     // worker 列表项下方不再把 systemPrompt 当成"消息预览"展示：它易与聊天内容混淆，
@@ -834,12 +783,6 @@
     var modeLabel = (w.mode || 'assistant') === 'agent' ? '\u81ea\u4e3b\u6267\u884c' : '\u5bf9\u8bdd';
     var subText = '[' + modeLabel + '] ' + roleLabel;
     bottom.appendChild(el('span', 'wx-preview', subText));
-    var dotClass = 'wx-online';
-    if (w.busy) dotClass += ' busy';
-    else dotClass += ' on';
-    var dot = el('span', dotClass);
-    dot.title = w.busy ? '\u8fd0\u884c\u4e2d' : '\u7a7a\u95f2';
-    bottom.appendChild(dot);
     info.appendChild(bottom);
     li.appendChild(info);
 
@@ -888,5 +831,39 @@
     b.type = 'button';
     b.addEventListener('click', fn);
     return b;
+  }
+
+  // ============================================================ iframe 里的滚动条（2026-10-24）
+
+  // 宿主页那套深色滚条是 CSS（05 片里那条全局规则），而 **CSS 跨不过 iframe 那道墙**：
+  // srcdoc 灌进去的文档身上没有这条规则，浏览器按默认浅色画一条白轨道 + 灰滑块的系统滚条，
+  // 于是一整个深色界面里就杵着这么一条——「滚动条风格与页面不一致」说的就是它。
+  // 规矩：凡是往 iframe 里灌文档的地方，都由文档自己带上这一段。定义只有这一处，
+  // 两处用（文件预览 08-files-trace、简历预览 agentloop/04a），抄第二份就会漂
+  // （一处改了配色，另一处还是旧的，而两边看起来都「像是深色」）。
+  // 数值照抄宿主页那条全局规则（9px / rgba(255,255,255,.12) / hover .22 / 圆角 5px），
+  // 不另起一套手感——一致的判据是「看不出这是另一套东西」。
+  //
+  // ⚠ 刻意**不**写 color-scheme:dark：那一个声明会把文档的默认文字色一起翻成白的，
+  //   而 iframe 里装的常常是白纸简历 / 白底 HTML 文档 ⇒ 白纸白字，比滚条难看严重得多。
+  //   这里要的只是滚条，就只动滚条。
+  function mowenIframeScrollbarCss() {
+    return '<style id="mowen-iframe-scrollbar">'
+      + 'html,body{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.12) transparent}'
+      + '::-webkit-scrollbar{width:9px;height:9px}'
+      + '::-webkit-scrollbar-track{background:transparent}'
+      + '::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:5px;'
+      + 'border:1px solid transparent;background-clip:content-box}'
+      + '::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.22);background-clip:content-box}'
+      + '::-webkit-scrollbar-corner{background:transparent}'
+      + '</style>';
+  }
+
+  /** 把上面那一段插进文档自己的 </head> 之前（没有 head 就压在最前）；与文档自带样式同权重靠后取胜。 */
+  function mowenWithIframeScrollbar(html) {
+    var s = html || '';
+    var at = s.toLowerCase().lastIndexOf('</head>');
+    if (at < 0) return mowenIframeScrollbarCss() + s;
+    return s.slice(0, at) + mowenIframeScrollbarCss() + s.slice(at);
   }
 

@@ -48,9 +48,8 @@ var procsByDLL = []struct {
 	}},
 	{"gdi32.dll", []*windows.LazyProc{
 		procGetDeviceCaps, procCreateSolidBrush, procCreatePen, procSelectObject,
-		procDeleteObject, procGetStockObject, procRoundRect, procRectangle,
-		procCreateRoundRectRgn, procMoveToEx, procLineTo, procSetTextColor,
-		procSetBkMode, procCreateFont, procGetTextExtentPoint,
+		procDeleteObject, procGetStockObject, procRectangle, procCreateRectRgn,
+		procSetTextColor, procSetBkMode, procCreateFont, procGetTextExtentPoint,
 	}},
 	{"kernel32.dll", []*windows.LazyProc{
 		procGlobalAlloc, procMoveMemory,

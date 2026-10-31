@@ -17,8 +17,6 @@ type Factory struct {
 	RolePresets   services.IRolePresetDao
 	ModelConfigs  services.IModelConfigDao
 	Tasks         services.ITaskDao
-	Cycles        services.IReviewCycleDao
-	Verdicts      services.IReviewVerdictDao
 }
 
 // NewFactory 打开数据库并装配全部 DAO，确保内置种子（角色预设 / 模型配置）已初始化。
@@ -35,8 +33,6 @@ func NewFactory(dbPath string) (*Factory, error) {
 		RolePresets:   impl.NewRolePresetDao(store),
 		ModelConfigs:  impl.NewModelConfigDao(store),
 		Tasks:         impl.NewTaskStore(store),
-		Cycles:        impl.NewReviewCycleDao(store),
-		Verdicts:      impl.NewReviewVerdictDao(store),
 	}
 	// 幂等播种内置数据
 	f.RolePresets.EnsureBuiltIns()
@@ -53,5 +49,5 @@ func (f *Factory) Close() error { return f.store.Close() }
 // DBPath 返回数据库绝对路径。
 func (f *Factory) DBPath() string { return f.store.DBPath() }
 
-// DB 暴露底层 *sql.DB，供独立数据层包（如 src/internal/reviewer/dao）注入使用。
+// DB 暴露底层 *sql.DB，供独立数据层包（如 src/internal/loop/dao）注入使用。
 func (f *Factory) DB() *sql.DB { return f.store.DB() }

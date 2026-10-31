@@ -72,7 +72,7 @@
 
 ### 1.1 一句话定位
 
-**本地桌面式、单机部署的 "AI 工作台" 服务**：以 `Go + SQLite（纯 Go 驱动）+ go:embed 原生 SPA` 实现的多 Worker（数字员工）Agent 服务。用户通过浏览器与多个 "数字员工" 对话，员工可自主调用文件、终端、浏览器、桌面、媒体处理等 80 个内置工具完成任务，并可通过可视化画布编排 Agent 流程、组建评审委员会。
+**本地桌面式、单机部署的 "AI 工作台" 服务**：以 `Go + SQLite（纯 Go 驱动）+ go:embed 原生 SPA` 实现的多 Worker（数字员工）Agent 服务。用户通过浏览器与多个 "数字员工" 对话，员工可自主调用文件、终端、浏览器、桌面、媒体处理等 80 个内置工具完成任务，并可通过可视化画布编排 Agent 流程。
 
 ### 1.2 技术栈
 
@@ -184,8 +184,6 @@
 
 │  buildmessage（上下文预算组装/压缩/防失忆 ledger）                     │
 
-│  reviewer（独立评审员 agent loop）                                    │
-
 └───────┬─────────────────────────────────────────────────────────────┘
 
 &#x20;       │
@@ -230,8 +228,6 @@
 | `src/internal/mcp`          | MCP 客户端：stdio/http 双传输、服务器注册                     |
 | `src/internal/skill`        | Skill 技能：SKILL.md 解析、渲染、注册为工具                    |
 | `src/internal/debug`        | 调试探针系统：会话 / 事件 / 工具 / 采样 / 快照                    |
-| `src/internal/review`       | 评审服务（委员会、触发、轮次、历史）                               |
-| `src/internal/reviewer`     | 独立评审员 Agent（独立数据表 + 独立 loop）                     |
 | `src/internal/memory`       | 长期记忆存储（SQLite）                                   |
 | `src/internal/engine`       | 本地 AI：OCR（PP-OCRv4）与向量检索（bge-small-zh）ONNX 实现    |
 | `src/internal/bg`           | 后台任务（进程内存储 + 事件总线推送）                             |
@@ -250,21 +246,17 @@
 
 1. **持久化层**：`dao.NewFactory(dbPath)` 打开 SQLite，播种内置角色预设与全局默认模型配置；
 
-2. **评审员独立数据层**：`reviewer/dao` 创建 4 张独立表 DAO；
+2. **工具注册表**：`tool.Create` 注册 80 个内置工具；
 
-3. **工具注册表**：`tool.Create` 注册 80 个内置工具；
+3. **Agent**：`agent.Create` 构造 Worker Agent（含上下文压缩、召回能力）；
 
-4. **Agent**：`agent.Create` 构造 Worker Agent（含上下文压缩、召回能力）；
+4. **AgentLoop 画布数据层 + 引擎**：`loop/dao` 5 张表 DAO + `loop/services.NewEngine`（对齐 48h 长任务默认：5000 次调用 / 172800000ms 时长）；
 
-5. **AgentLoop 画布数据层 + 引擎**：`loop/dao` 5 张表 DAO + `loop/services.NewEngine`（对齐 48h 长任务默认：5000 次调用 / 172800000ms 时长）；
+5. **扩展**：`mcp.Start / skill.Start / debug.Start`，并将 MCP/Skill 桥接工具整体替换进全局注册表对应分组（支持 reload 无残留）；
 
-6. **扩展**：`mcp.Start / skill.Start / debug.Start`，并将 MCP/Skill 桥接工具整体替换进全局注册表对应分组（支持 reload 无残留）；
+6. **Web 装配**：`web.Create` 注册全部路由与 handler，注入 `common.WebEventBus`（数据变更事件驱动前端刷新，替代轮询）；
 
-7. **评审调度服务**：`reviewer/impl` 工厂 + 运行服务，与 Web 层共享 `SessionOutputBus`（评审生命周期事件经 SSE 直播）；
-
-8. **Web 装配**：`web.Create` 注册全部路由与 handler，注入 `common.WebEventBus`（数据变更事件驱动前端刷新，替代轮询）；
-
-9. **启动**：`Server.Start()` 绑定端口 → `Worker.ResumeAll()` 重启续跑（上次进程遗留的 pending/running 任务重新入队）→ 阻塞驻留，SIGINT/SIGTERM 优雅关闭。
+7. **启动**：`Server.Start()` 绑定端口 → `Worker.ResumeAll()` 重启续跑（上次进程遗留的 pending/running 任务重新入队）→ 阻塞驻留，SIGINT/SIGTERM 优雅关闭。
 
 ### 2.4 核心数据流：一次对话的完整链路
 
@@ -380,8 +372,6 @@
 * `pump` 手动分帧：单帧缓冲 8MB，溢出保留后一半重同步；
 
 * 续连协议：`awaitTailEnd`（`SseIdleMs` 保活 + `ResumeMaxWaitMs` 上限 + `ctx.Done` 即时退出），总线重放时已 finalized 任务跳过防重复气泡；
-
-* 评审生命周期事件（review\_start/done/error）经同一总线直播。
 
 ### 3.5 Agent 执行引擎（`internal/agent`）
 
@@ -559,31 +549,7 @@
 
 * `ai.debug.log` 落盘 `<rootDir>/debug/<session>.log`。
 
-### 3.11 评审系统（`internal/review` + `internal/reviewer`）
-
-**评审委员会**：
-
-
-
-* `reviewers` 表 CRUD + `:rid/toggle` 启用停用 + `auto-generate` 自动生成委员会；
-
-* `committee` 查询当前委员会；
-
-* 评审轮次 `cycles`、跑次 `reviewer-runs`、历史 `review-history`。
-
-**评审执行**（`reviewer/impl/default_reviewer_agent.go`）：
-
-
-
-* 独立 Agent loop（与 worker 解耦）：`reviewer.timeoutMs=120s`、`maxLoopRounds=8`；
-
-* 评审内容 = 整条任务链（root\_task\_id + 各环来源与角色名）；
-
-* 产出：评审决定（approve/change/…）写入 `reviewer_decisions` 表；
-
-* **调度开关** `review.async`：默认 `false`（同步，drain 内跑完评审链）；`true` 则剥离到独立评审池，释放 worker 调度槽（计划跑通全部 e2e 后默认打开）。
-
-### 3.12 记忆与本地 AI（`internal/memory` + `internal/engine`）
+### 3.11 记忆与本地 AI（`internal/memory` + `internal/engine`）
 
 
 
@@ -600,25 +566,25 @@
 
   * 无模型文件时降级为 stub（`ocr_stub.go` / `embed_stub.go`），不阻断启动。
 
-### 3.13 Web / API 层（`internal/web`）
+### 3.12 Web / API 层（`internal/web`）
 
 
 
-* **集中路由表**（`routes.go:RouteTable`）：123 条声明式路由，按 Group 归类（worker/agentloop/review/config/basic\_info/fs/misc/role\_preset/mcp/skill/debug/system），`route_table_test.go` 做「生产真实路由表 ↔ 声明表」一致性校验，路由漂移测试立即失败；
+* **集中路由表**（`routes.go:RouteTable`）：123 条声明式路由，按 Group 归类（worker/agentloop/config/basic\_info/fs/misc/role\_preset/mcp/skill/debug/system），`route_table_test.go` 做「生产真实路由表 ↔ 声明表」一致性校验，路由漂移测试立即失败；
 
 * **Router**（`services/router.go`）：只做 CORS（收敛回环 Origin）/ 错误码映射 /panic 兜底；
 
-* **handler 层**（20+ 文件）：chat /worker CRUD /worker query /worker 会话 / 文件 / 上传 / 后台任务 / 画布 loop / 评审 / 角色预设 / 配置 / MCP / Skill / Debug / 状态流 / 健康检查；
+* **handler 层**（20+ 文件）：chat /worker CRUD /worker query /worker 会话 / 文件 / 上传 / 后台任务 / 画布 loop / 角色预设 / 配置 / MCP / Skill / Debug / 状态流 / 健康检查；
 
 * **SSE**（`services/sse.go`）：手动分帧 + 断线续连；
 
 * **静态资源**：`go:embed` 进二进制（`static_fs.go`），改动必须重编。
 
-### 3.14 角色预设
+### 3.13 角色预设
 
 * **角色预设**（`handler/role_preset_handler.go`）：`role_presets` 表 CRUD，`create_role_preset` 工具允许模型自主建角色预设。
 
-### 3.15 后台任务（`internal/bg`）
+### 3.14 后台任务（`internal/bg`）
 
 
 
@@ -630,7 +596,7 @@
 
 * 跨平台：`sysproc_windows.go` / `sysproc_unix.go` 进程管理。
 
-### 3.16 工作区影子快照（`internal/filesnap`）
+### 3.15 工作区影子快照（`internal/filesnap`）
 
 
 * **用途**：量出「一轮对话改了哪些文件、各多少行」，供聊天气泡脚部的文件修改芯片（§8.2）显示；唯一写入点是 `messages.files_json`。
@@ -720,27 +686,7 @@
 | POST       | `/api/ai/workers/:workerId/agentloop/redo`             | 重做        |
 | PUT        | `/api/ai/workers/:workerId/agentloop/positions`        | 保存节点位置    |
 
-### 4.3 review（评审）组
-
-
-
-| 方法         | 路径                                                  | 说明         |
-| ---------- | --------------------------------------------------- | ---------- |
-| GET/POST   | `/api/ai/workers/:workerId/reviewers`               | 委员会列表 / 新增 |
-| PUT/DELETE | `/api/ai/workers/:workerId/reviewers/:rid`          | 更新 / 删除评审员 |
-| POST       | `/api/ai/workers/:workerId/reviewers/:rid/toggle`   | 启用 / 停用    |
-| DELETE     | `/api/ai/workers/:workerId/reviewers`               | 清空委员会      |
-| POST       | `/api/ai/workers/:workerId/reviewers/auto-generate` | 自动生成委员会    |
-| GET        | `/api/ai/workers/:workerId/committee`               | 查询委员会      |
-| POST       | `/api/ai/workers/:workerId/trigger`                 | 手动触发重审     |
-| GET        | `/api/ai/workers/:workerId/reviewer-runs`           | 跑次列表       |
-| GET        | `/api/ai/workers/:workerId/reviewer-runs/:runId`    | 跑次明细       |
-| GET        | `/api/ai/workers/:workerId/review-history`          | 评审历史       |
-| DELETE     | `/api/ai/workers/:workerId/cycles`                  | 清空评审轮次     |
-| DELETE     | `/api/ai/workers/:workerId/cycles/:cid`             | 删除指定轮次     |
-| DELETE     | `/api/ai/workers/:workerId/reviewer-runs`           | 清空跑次       |
-
-### 4.4 config（模型配置）组
+### 4.3 config（模型配置）组
 
 
 
@@ -753,7 +699,7 @@
 | GET/POST     | `/api/ai/config/models`     | 模型配置列表 / 新增 |
 | PUT/DELETE   | `/api/ai/config/models/:id` | 模型配置更新 / 删除 |
 
-### 4.5 basic\_info（运行参数）组
+### 4.4 basic\_info（运行参数）组
 
 
 
@@ -761,7 +707,7 @@
 | ------------ | ---------------- | ------------------------------- |
 | GET/PUT/POST | `/api/ai/config` | 运行参数读取 / 修改 / 落盘（约 40 项 UI 可编辑） |
 
-### 4.6 fs（文件系统浏览）组
+### 4.5 fs（文件系统浏览）组
 
 
 
@@ -771,7 +717,7 @@
 | GET | `/api/fs/browse`    | 目录浏览（只读，选工作目录用） |
 | GET | `/api/fs/workspace` | 当前工作区           |
 
-### 4.7 misc（调试代理 + 上传）组
+### 4.6 misc（调试代理 + 上传）组
 
 
 
@@ -781,7 +727,7 @@
 | POST | `/api/ai/uploads`      | 图片上传                  |
 | GET  | `/uploads/:file`       | 图片回看                  |
 
-### 4.8 role\_preset（角色预设）组
+### 4.7 role\_preset（角色预设）组
 
 
 
@@ -792,7 +738,7 @@
 | POST        | `/api/ai/role-presets/:id/update` | 兼容更新    |
 | POST/DELETE | `/api/ai/role-presets/:id/delete` | 删除      |
 
-### 4.9 mcp /skill/debug /system 组
+### 4.8 mcp /skill/debug /system 组
 
 
 
@@ -822,7 +768,7 @@
 
 ## 5. 数据库设计
 
-### 5.1 表总览（24 张，`schema-unified.sql`）
+### 5.1 表总览（20 张，`schema-unified.sql`）
 
 
 
@@ -830,34 +776,28 @@
 | --- | ------------------------- | ---------------------------- |
 | 员工  | `workers`                 | worker 主表（含记忆 / 能力开关 / 工作目录） |
 | 会话  | `worker_sessions`         | 会话表                          |
-| 消息  | `messages`                | 消息正文（v7 起带 `files_json`：本轮工作区净改动清单，见 §3.16） |
+| 消息  | `messages`                | 消息正文（v7 起带 `files_json`：本轮工作区净改动清单，见 §3.15） |
 | 日志  | `chat_events`             | 聊天 + 执行轨迹事件流（按 role 区分）    |
-| 待办  | `todos`                   | 待办事项                         |
 | 追踪  | `round_traces`             | 逐轮追踪                         |
-| 压缩  | `compression_snapshots`     | 压缩记录                         |
 | 归档  | `context_archives`         | 工具输出无损副仓（防失忆）                |
 | 角色  | `role_presets`            | 角色预设                         |
 | 模型  | `model_configs`           | 模型配置（api\_key 明文落库）          |
 | 模型  | `model_defaults`    | 全局默认模型                       |
 | 任务  | `tasks`                   | 任务队列（pending/running/done）   |
-| 评审  | `task_review_cycles`    | 评审轮次                         |
-| 评审  | `task_review_verdicts`  | 评审裁定                         |
-| 评审  | `reviewers`               | 评审委员会成员                      |
-| 评审  | `reviewer_runs`           | 评审跑次                         |
-| 评审  | `reviewer_messages`       | 评审消息                         |
-| 评审  | `reviewer_decisions`      | 评审决定                         |
 | 画布  | `agentloop_graphs`        | worker 画布主表                  |
 | 画布  | `agentloop_nodes`         | 画布节点                         |
 | 画布  | `agentloop_edges`         | 画布连线                         |
 | 画布  | `agentloop_runs`          | 画布运行                         |
 | 画布  | `agentloop_node_runs`     | 节点运行（外键级联删除）                 |
+| 上下文 | `context_compactions` | 压缩审计流（只写不读，设计如此） |
+| 压缩  | `messages_compactions` | 每会话上下文用量读数（/context-usage 面板） |
+| 知识库 | `knowledge_bases` | 员工知识库主表 |
+| 知识库 | `knowledge_docs` | 知识库文档块 |
 | 元数据 | `schema_meta`             | schema 版本元数据                 |
 
 ### 5.2 设计要点
 
 
-
-* 评审员使用**独立数据层**（`reviewer/` 包 + 4 张独立表），与 worker 评审业务（studio\_review\_\*）解耦；
 
 * AgentLoop 画布使用**独立数据层**（`loop/dao` 包 + 5 张表），1:1 挂在 worker 下；
 
@@ -918,8 +858,6 @@
 |           | `ai.context.summaryFailThreshold` / `summaryCooldownMs`                 | 3 / 60000        | 冷却                           |
 | 工具        | `ai.tool.readFile.maxLines` / `maxLineLen`                              | 2000 / 2000      | read\_file 上限                |
 | Skill     | `ai.skill.maxNameLen` / `maxDescLen`                                    | 64 / 1024        | 解析护栏                         |
-| 评审        | `reviewer.timeoutMs` / `reviewer.maxLoopRounds`                         | 120000 / 8       | 评审员 loop 配置                  |
-|           | `review.async`                                                          | false            | 评审异步剥离开关                     |
 | 调试        | `ai.debug.log`                                                              | false          | 调试落盘                         |
 | Worker 默认 | `ai.worker.defaults`                                                    | JSON             | 记忆 + 工具 / 技能 / MCP 开关        |
 
@@ -1050,9 +988,8 @@
 | 推理折叠行        | 整行点击展开「模型思考」                                                                                           |
 | 工具卡片         | 工具调用过程展示                                                                                               |
 | 轮次步骤芯片       | 助手气泡脚部「步骤 i / n」，取本轮最后一次 `todo_write` 的整表清单；轮次进行中随 `tool_start` 实时出现，收尾把残留 `in_progress` 画成已完成，点开看逐项 ✓/转圈/空心 |
-| 文件修改芯片       | 同一脚部的「N 个文件已修改 +A -B」，取 `messages.files_json`（影子 git 两轮快照净 diff，见 §3.16）；点开逐文件 `A/M/D` + `+A -B`，二进制只标 `B` 不计行数。无数据不出芯片 |
-| 评审气泡         | 评审委员会结果展示                                                                                              |
-| 任务调试 modal   | 评审跑次明细「测试本次请求」                                                                                         |
+| 文件修改芯片       | 同一脚部的「N 个文件已修改 +A -B」，取 `messages.files_json`（影子 git 两轮快照净 diff，见 §3.15）；点开逐文件 `A/M/D` + `+A -B`，二进制只标 `B` 不计行数。无数据不出芯片 |
+| 任务调试 modal   | 节点执行明细「测试本次请求」                                                                                         |
 | 轮次追踪面板       | round-traces 逐轮追踪                                                                                      |
 | 上下文用量条       | context-usage（1.5s 节流刷新）                                                                               |
 | 画布编辑         | `agentloop.js`：拓扑编辑 / 运行 / 节点测试 / 布局                                                                   |
@@ -1092,7 +1029,7 @@
 
 
 
-* `go test`：92+ 个测试文件，覆盖核心模块（agent 护栏、上下文压缩、ledger、路由表一致性、MCP、评审、画布引擎、DAO 等）；
+* `go test`：92+ 个测试文件，覆盖核心模块（agent 护栏、上下文压缩、ledger、路由表一致性、MCP、画布引擎、DAO 等）；
 
 * 关键护栏测试：`route_table_test.go`（路由防漂移）、`aimgmt_drift_test.go`（配置自愈）、`loop_session_compact_test.go`（压缩）、`recall_amnesia_test.go`（防失忆）等。
 

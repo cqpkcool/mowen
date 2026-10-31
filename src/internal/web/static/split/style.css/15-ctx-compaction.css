@@ -16,18 +16,21 @@
 }
 .ctx-folded-btn:hover { color: var(--accent); }
 
-/* 这一族住在 .fullscreen-modal 里（与文件编辑/节点明细那几张同一层），所以盒子、上沿让位、
-   关闭按钮全归 05 那一片管，这里只补这一族自己的东西。 */
-/* 标题旁边那句状态（正在读取 / 正在放回 / 一句口径）。header-left 是 align-items:flex-end，
-   所以它靠基线对齐就够，不再自己撑一行。 */
-.fullscreen-modal .cxh-sub {
-  margin-left: 10px; font-size: 11px; color: var(--text-dim, #808890); align-self: center;
+/* 2026-10-13 裁定「只有一页的东西不该长成一枚页签」：这两张从 .fullscreen-modal 换成了覆盖区
+   （.modal.region + .modal-head.qp-head，挂在 section.layout 里）。壳子、几何、标题条、正文内距
+   全归 05 与 16 那两个出处管，这里只补这一族自己的东西 —— 选择器再带 .fullscreen-modal 前缀就是
+   拿旧层的名字去圈已经不在那层里的节点，规则会静默失效。 */
+/* 标题旁边那句状态（正在读取 / 正在放回 / 一句口径）。qp-head 自带 align-items:center 与 gap:8px，
+   所以它只要改字号和颜色，不再自己撑一行、也不再补左边距。 */
+.qp-head .cxh-sub {
+  font-size: 11px; color: var(--text-dim, #808890);
 }
 /* .mowen-content 是等宽字体（它是给代码看的），这一族读的是对话原文与中文标签，换回界面字体。
-   字体栈与 body 同源（01:97），两处不同就会让人以为是两套系统的数。 */
-.fullscreen-modal .cxh-body {
+   字体栈与 body 同源（01:97），两处不同就会让人以为是两套系统的数。
+   左右内距也一并去掉：正文层由 .modal.region .modal-body 给 12px，这里再给一层就是三倍留白。 */
+.cxh-body {
   font: 13px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", Roboto, sans-serif;
-  padding: 14px 18px 26px;
+  padding: 0 0 14px;
 }
 
 .cxh-sec { margin-bottom: 18px; }
@@ -124,16 +127,16 @@
 .cxh-checkall-lab { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-dim, #9aa0a6); margin-right: auto; }
 
 /* ───────────────────────── 上下文消息管理（02c-ctx-message-manager.js）───────────────────────── */
-/* 标题旁那句状态（正在读取 / 一句口径）。header-left 是 align-items:flex-end，靠基线对齐即可。 */
-.fullscreen-modal .cmm-sub {
-  margin-left: 10px; font-size: 11px; color: var(--text-dim, #808890); align-self: center;
+/* 标题旁那句状态（正在读取 / 一句口径）。qp-head 自带 align-items:center 与 gap:8px，这里只改字号和颜色。 */
+.qp-head .cmm-sub {
+  font-size: 11px; color: var(--text-dim, #808890);
 }
 /* 主弹窗头部的两枚入口（新增 / 导出）。btn tiny ghost 同族，只钉住不被 flex 挤压。 */
 .cmm-head-add, .cmm-head-export { flex-shrink: 0; }
 
 /* 新增表单收在二级弹出框里（2026-10-09 用户裁定）：主弹窗是「看与管」的清单，
-   常驻一条新增栏等于每次打开都先路过一个用不上的表单。z-index 必须压过
-   .fullscreen-modal(9999)，遮罩盖住主弹窗时焦点才落在「新增」这一件事上。
+   常驻一条新增栏等于每次打开都先路过一个用不上的表单。z-index 压过全部弹窗层（覆盖区 .modal.region
+   是 121，见 style.css/05；本族最高的那枚是 123），小窗开着时遮罩才盖得住主弹窗，焦点落在「新增」这一件事上。
    上沿从 --topbar-h 起算（topbar_region 围栏的口径）：顶栏是唯一的拖动区与窗口钮宿主，
    小窗开着也必须拖得动这张窗。 */
 .cmm-add-modal {
@@ -213,7 +216,10 @@
   color: #fff;                                    /* 圆点底色一律深色渐变，白字恒可读 */
   background: linear-gradient(135deg, #64748b, #475569);   /* other 兜底：石板灰 */
   box-shadow: 0 0 0 3px rgba(255,255,255,.045), 0 1px 4px rgba(0,0,0,.5);
+  cursor: pointer;   /* 圆点是勾选的第二入口（2026-10-13 用户裁定），必须点得出「可以点」 */
+  transition: box-shadow .15s ease, filter .15s ease;
 }
+.cmm-dot:hover { filter: brightness(1.2); }
 /* 四类主要角色各一色，与 .cmm-role-* 的正文色同系：一处标角色、一处标位置，色彩是同一套。 */
 .cmm-row-user .cmm-dot {
   background: linear-gradient(135deg, #38bdf8, #2563eb);
@@ -230,6 +236,11 @@
 .cmm-row-tool .cmm-dot {
   background: linear-gradient(135deg, #2dd4bf, #0891b2);
   box-shadow: 0 0 0 3px rgba(45,212,191,.14), 0 1px 6px rgba(8,145,178,.5);
+}
+/* 勾选中的行：圆点换一圈中性蓝环与行边框（同色 .45）呼应 —— 环用同一枚蓝而不跟角色色，
+   四种圆点底色上「勾上了」都读得出，且一眼能扫出时间线上哪几枚被点中。 */
+.cmm-row-selected .cmm-dot {
+  box-shadow: 0 0 0 3px rgba(74,158,255,.6), 0 1px 6px rgba(0,0,0,.5);
 }
 /* 行本体：平时只有一层极淡的底，**边框透明占位** —— 选中/编辑时才给边框上色，
    否则那两处状态一出现就会把整行挤窄 1px（时间线上每行错 1px 看得出来）。 */
@@ -269,19 +280,32 @@
    margin-top 在 meta 里没有意义，改用 margin-left:auto 把三枚顶到行尾。 */
 .cmm-ops { display: flex; align-items: center; gap: 6px; }
 .cmm-meta .cmm-ops { margin: 0 0 0 auto; }
-/* 折叠开关：▾ 常态朝下，折叠时逆时针转 90° 朝右；转场给得出，方向变化才看得见。 */
+/* 折叠开关：▾ 常态朝下，折叠时逆时针转 90° 朝右；转场给得出，方向变化才看得见。
+   折叠态画得比展开态重（2026-10-13 用户裁定）：转成 ▸ 之外再提亮、垫一枚淡底 ——
+   整列默认收起时，行尾这枚图标是「这行还藏着正文」唯一的提示，淡灰一个色读不出来。 */
 .cmm-fold {
   flex: 0 0 auto; width: 16px; height: 16px; margin-left: 1px;
   display: flex; align-items: center; justify-content: center;
   font-size: 10px; line-height: 1; color: var(--text-dim, #808890);
-  user-select: none; transition: transform .15s ease, color .15s ease;
+  user-select: none; border-radius: 4px;
+  transition: transform .15s ease, color .15s ease, background .15s ease;
 }
 .cmm-fold:hover { color: var(--accent); }
-.cmm-row-collapsed .cmm-fold { transform: rotate(-90deg); }
+.cmm-row-collapsed .cmm-fold {
+  transform: rotate(-90deg);
+  color: var(--text-strong, #e6e6e6);
+  background: rgba(255,255,255,.10);
+}
 /* 折叠态：只藏正文。meta（含操作按钮）恒可见 —— 折叠的意义是省正文的高度，不是藏操作。 */
 .cmm-row-collapsed .cmm-text { display: none; }
 .cmm-row-collapsed .cmm-main { margin-bottom: 8px; }
-.cmm-del-armed { color: #ff6b6b !important; border-color: #ff6b6b !important; font-weight: 600; }
+/* 单行武装态：常驻文字色已经是红的（那个颜色本身表示「不可逆」），所以「点了一下、还没确认」
+   这一层只靠底色加深。background 必须带 !important：全局那条 .btn:hover:not(:disabled) 的权重
+   是三个类，鼠标正停在这枚钮上（点它的就是鼠标），不带 !important 就被悬停提亮顶掉。 */
+.cmm-del-armed {
+  color: #ff6b6b !important; border-color: #ff6b6b !important; font-weight: 600;
+  background: rgba(255, 107, 107, .16) !important;
+}
 .cmm-edit-ops { border-top: 1px dashed var(--border, rgba(255,255,255,.10)); padding-top: 7px; }
 
 /* 多选动作条：贴在滚动容器底部（sticky），勾完直接动手，不必滚回列表顶上找按钮。
@@ -299,15 +323,27 @@
 }
 .cmm-sel-all { width: 13px; height: 13px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .cmm-sel-info { font-size: 11px; color: var(--text-dim, #808890); font-family: var(--mono, monospace); }
-.cmm-sel-gap { flex: 1 1 auto; }   /* 把三个批量按钮推到右端 */
-/* 一条都没勾时三个动作都点不动：浅到看得见、点着没反应（而不是点了弹一句「先勾选」）。 */
+.cmm-sel-gap { flex: 1 1 auto; }   /* 把五枚批量按钮推到右端 */
+/* 一条都没勾时那三枚按勾选动作的钮点不动：浅到看得见、点着没反应（而不是点了弹一句「先勾选」）。
+   「清空空正文」与「去首尾空白」不在这条尺子上：它们按内容判，只要清单里还有空行 / 还有首尾带空白的
+   正文就亮着。 */
 .cmm-sel-bar button:disabled { opacity: .4; cursor: not-allowed; }
-/* 三个批量动作只区分「后果」：清空是退路（淡）、移出可放回（琥珀）、删除不可逆（淡红常驻）。
-   不可逆那枚不该和旁边的移出长得一样 —— 这是整条选择条上唯一需要先看清再点的按钮。 */
-.cmm-sel-clear { color: var(--text-dim, #808890); }
-.cmm-sel-remove { color: #ffd479; border-color: rgba(255,212,121,.35) !important; }
-.cmm-sel-del { color: #ff6b6b; border-color: rgba(255,107,107,.4) !important; }
-/* 批量删除的武装态：填成实心红，与单行那枚（.cmm-del-armed，描边红）区分开 ——
+/* IDEA 风（2026-10-13 用户裁定「按钮改成 idea 样式」，同日追加「行级按钮也换」）：ghost 的透明底
+   + 彩色描边整族撤掉 —— 头部两枚、行级三枚、编辑行两枚、小窗两枚与选择条五枚现在是同一份量：
+   一块 #3C3F41 淡底（全局 .btn 就给了）、描边一律 --border-strong、圆角压到 IDEA 新 UI 的 4px。
+   悬停提亮一档由全局 .btn:hover 负责，这里只补尺寸。 */
+.cmm-sel-bar .btn, .cmm-ops .btn, .cmm-head-add, .cmm-head-export, .cmm-add-modal .btn {
+  border-radius: 4px; padding: 3px 10px;
+}
+/* 只区分「后果」，且分量只留在文字上（描边统一后颜色是它们唯一的区别）：
+   清空与去空白是收拾自己（淡 / 无不可逆后果）、移出可放回（琥珀）、删除不可逆（淡红常驻）。
+   行级那三枚与批量那两枚**同源同色**：同一个动作在两个位置必须是同一个后果色，
+   否则「琥珀」在一处可放回、在另一处什么都不是。 */
+.cmm-sel-clear, .cmm-sel-trim { color: var(--text-dim, #808890); }
+.cmm-sel-remove, .cmm-op-remove { color: #ffd479; }
+.cmm-sel-del, .cmm-sel-empty, .cmm-op-del { color: #ff6b6b; }
+/* 批量删除的武装态：填成实心红，与单行那枚（.cmm-del-armed，红字 + 红描边 + 一层淡红底）区分开 ——
+   单行那枚常驻色已经被「不可逆」占用，所以武装态靠底色加深，不再靠文字换色。
    「哪一枚是当前待确认的」在两处同时在屏时必须一眼看得出来。 */
 .cmm-sel-armed {
   color: #fff !important; background: #b4232a !important;

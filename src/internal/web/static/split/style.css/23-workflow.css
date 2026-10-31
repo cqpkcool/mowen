@@ -1,0 +1,190 @@
+/* ============================================================ 工作流面板（无任值守的画布）
+   2026-10-31 仿定时任务面板（22）布局：左栏工作流列表 + 右栏「画布为主」编辑器：
+   42px 标题带（右端一枚关闭 ×）+ 名称/操作表单行 + 画布/运行记录两页签。节点属性不常驻——
+   双击节点弹出属性配置（.wf-node-pop）。全部复用主题 CSS 变量，色 token 复制自 22（--cv-* / --c-*）。 */
+
+/* 本窗住 .modal.region（覆盖区模式，同定时任务）：.modal.region > .modal-box 已把几何钉成 100%/100%，
+   这里不另写宽高（写了也会被那条 0,2,0 选择器盖掉）。
+   ⚠ 本 app 无全局 [hidden] 兜底：凡自己写了 display 的元素必须配一条 X[hidden]{display:none}。 */
+
+/* 画布视觉 token：与 agentloop 画布（style.css/06）同值复制一份——节点卡片 .rf-cnode / 端口 /
+   侧栏条目那套 CSS 是全局的，但色 token 只定义在 .rf-canvas-modal 上，本窗不是那个类名，
+   不自带一份则 --nc 全部失效、图标变透明。只定义 --cv-* 与 --c-* 两组新名，绝不覆写全局变量。 */
+#modalWorkflow {
+  background: var(--panel);
+  --cv-bg-0: #161719; --cv-bg-1: #1e1f22; --cv-bg-2: #27282c; --cv-bg-3: #303136;
+  --cv-canvas: #1a1b1e; --cv-dot: #35363b; --cv-line: #34353b; --cv-line-2: #44454c;
+  --cv-text: #e8e8ea; --cv-muted: #9a9ba3; --cv-faint: #6d6e76;
+  --cv-ok: #2fb585; --cv-err: #f0524f; --cv-warn: #e9a23b; --cv-info: #5b8def;
+  --c-trigger: #ff7a45; --c-env: #5b8def; --c-chat: #2fb9a5;
+  --c-action: #a078f0; --c-control: #e9a23b; --c-ext: #e56aa5;
+}
+
+/* gap 与 padding 都必须显式归零：.modal-body（04）挂了 10px 行距 + 3px 内距。
+   行距会让拖动条两侧各多出 10px 空档，内距则在左栏头部上方/左侧留出两条细灰边。 */
+.wf-body { display: flex; flex-direction: row; flex: 1; min-height: 0; overflow: hidden; gap: 0; padding: 0; }
+
+/* 左：工作流列表（头部换成工作台 .session-header 那一套，栏宽改读 --wf-rail-w）。 */
+.wf-list-pane { flex: 0 0 var(--wf-rail-w, 248px); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+.wf-list-pane .session-header-search input { height: 24px; padding: 0 8px; border: 1px solid transparent; border-radius: 4px; font-size: 12px; }
+/* 左栏与编辑器之间的 6px 拖动条：形状照工作台 .col-resizer。它是 .wf-body 的 flex 子项。 */
+.wf-resizer { flex: 0 0 6px; width: 6px; background: var(--titlebar); cursor: col-resize; transition: opacity .15s; }
+.wf-resizer:hover,
+.wf-resizer.dragging { opacity: .7; }
+.wf-list { flex: 1; overflow-y: auto; padding: 8px; }
+.wf-task-item { padding: 9px 10px; border-radius: var(--radius); cursor: pointer; border: 1px solid transparent; margin-bottom: 6px; background: var(--panel-2); }
+.wf-task-item:hover { background: var(--hover-bg); }
+.wf-task-item.active { background: var(--list-active-bg); border-color: transparent; }
+.wf-task-name { font-weight: 600; color: var(--text-strong); margin-bottom: 2px; display: flex; align-items: center; gap: 6px; }
+.wf-task-cron { font-family: var(--mono); font-size: 11px; color: var(--text-dim); }
+.wf-task-meta { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
+.wf-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.wf-dot.on { background: var(--success); }
+.wf-dot.off { background: var(--text-dim); opacity: .5; }
+
+/* 右：画布为主编辑器。内距全部归零。空态仍是灰底空区、无提示文字。 */
+.wf-edit-pane { flex: 1; min-width: 0; overflow-y: auto; padding: 0; display: flex; flex-direction: column; }
+.wf-empty { margin: auto; }
+.wf-empty[hidden] { display: none; }
+.wf-edit { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.wf-edit[hidden] { display: none; }
+
+/* 任务标题带：42px、--titlebar 底、下沿 1px --stroke，与左栏 .session-header 同高同色。 */
+.wf-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 0 0 42px; height: 42px; padding: 0 10px 0 0; background: var(--titlebar); border-bottom: 1px solid var(--stroke); }
+/* 表单行（标题带正下方、页签正上方）：名称 → 启用 → 删除/立即运行/保存。 */
+.wf-form { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; padding: 12px 18px 12px 24px; }
+.wf-form #wfName { flex: 0 0 320px; height: 36px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--input-bg); color: var(--text); font-size: 13px; font-weight: 400; outline: none; text-overflow: ellipsis; transition: border-color .15s, box-shadow .15s; }
+.wf-form #wfName::placeholder { color: var(--text-dim); }
+.wf-form #wfName:hover { border-color: var(--text-dim); }
+.wf-form #wfName:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(74, 134, 232, .22); }
+.wf-form #wfName.err { border-color: var(--cv-err, #f0524f); box-shadow: 0 0 0 2px rgba(240, 82, 79, .18); }
+.wf-form .btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; height: 36px; box-sizing: border-box; padding: 0 18px; font-size: 13px; white-space: nowrap; }
+.wf-form .wf-enabled-chk { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; margin-left: 8px; color: var(--text); font-size: 13px; white-space: nowrap; }
+.wf-form .wf-enabled-chk input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none;
+  position: relative; flex: 0 0 auto; width: 38px; height: 22px; margin: 0;
+  border: none; border-radius: 999px; background: var(--panel-3);
+  cursor: pointer; transition: background-color .18s;
+}
+.wf-form .wf-enabled-chk input[type="checkbox"]::after {
+  content: ""; position: absolute; top: 2px; left: 2px;
+  width: 18px; height: 18px; border-radius: 50%; background: #fff;
+  transition: transform .18s;
+}
+.wf-form .wf-enabled-chk input[type="checkbox"]:checked { background: var(--accent); }
+.wf-form .wf-enabled-chk input[type="checkbox"]:checked::after { transform: translateX(16px); }
+.wf-form .wf-enabled-chk input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgba(74, 134, 232, .35); }
+.wf-form .btn[hidden] { display: none; }
+.wf-form #wfDelete:hover:not(:disabled) { color: var(--error); }
+.wf-form #wfSave { margin-left: 8px; }
+
+/* 保存校验提示（内联红字）。 */
+.wf-save-hint { font-size: 12px; color: var(--cv-err, #f0524f); padding: 0 10px 6px; }
+.wf-save-hint[hidden] { display: none; }
+
+/* 编辑区页签（画布 / 运行记录）。 */
+.wf-tabs { display: flex; gap: 4px; padding: 6px 0 0; background: var(--panel); border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+.wf-tab {
+  padding: 6px 14px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+.wf-tab:hover { color: var(--text); background: rgba(255, 255, 255, .05); }
+.wf-tab.active { background: var(--editor-bg); border-color: var(--border); color: var(--text-strong); font-weight: 600; }
+
+/* 内容两格：默认全隐藏，只有 .active 那格显形（互斥由 16f 的 wfSwitchTab 切换）。 */
+.wf-pane { display: none; flex: 1; min-height: 0; }
+.wf-pane.active { display: flex; flex-direction: column; }
+.wf-pane[data-wfpane="canvas"], .wf-pane[data-wfpane="runs"] { background: var(--editor-bg); padding: 12px 18px 16px 0; }
+.wf-pane[data-wfpane="runs"] { gap: 10px; overflow-y: auto; }
+.wf-pane[data-wfpane="runs"] .btn { align-self: flex-start; }
+
+/* 画布区：左画布（可滚动世界层）+ 右常驻节点面板。属性弹窗（.wf-node-pop）盖在画布上。 */
+.wf-canvas-wrap { position: relative; flex: 1; min-height: 340px; display: flex; flex-direction: row; }
+.wf-cv-main { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+/* 画布：新建时为空（.wf-cv-empty 引导）；节点多了可滚动（.wf-cv-world 撑出真实尺寸）。 */
+.wf-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 300px;
+  overflow: auto;
+  background-color: var(--cv-canvas);
+  background-image: linear-gradient(to right, var(--cv-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--cv-line) 1px, transparent 1px);
+  background-size: 22px 22px;
+  border: 1px solid var(--cv-line);
+  border-radius: var(--radius);
+}
+.wf-cv-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--cv-faint); font-size: 13px; text-align: center; padding: 0 24px; }
+.wf-cv-world { position: relative; min-width: 100%; min-height: 100%; }
+/* ⚠ 连线层整块必须 pointer-events:none：它 z-index 5 > 卡片 3，且 <svg> 的盒子覆盖整个世界层，
+   只要它还吃事件，双击卡片就永远被挡掉。只有「命中层」把事件开回来（pointer-events:stroke）。 */
+.wf-canvas .wf-cv-edges { position: absolute; top: 0; left: 0; overflow: visible; z-index: 5; pointer-events: none; }
+.wf-canvas .wf-cv-edge { fill: none; stroke: var(--cv-line-2); stroke-width: 2; stroke-linecap: round; pointer-events: none; }
+.wf-canvas .wf-cv-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; pointer-events: stroke; }
+.wf-canvas .wf-cv-hit:hover { stroke: rgba(240,82,79,.35); }
+.wf-canvas .wf-cv-arrow { fill: var(--cv-line-2); }
+.wf-canvas .wf-cv-tmp { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; pointer-events: none; }
+
+/* 右：节点面板（复用 agentloop 的 .rf-cpal 词汇：点击加入画布 / 拖到画布落点） */
+.wf-cpal { width: 220px; flex: none; display: flex; flex-direction: column; gap: 8px;
+  border-left: 1px solid var(--cv-line); background: var(--cv-bg-1); padding: 10px; overflow-y: auto; }
+.wf-cpal-head { font-size: 12px; font-weight: 600; color: var(--cv-text); }
+.wf-cpal-hint { font-size: 11px; line-height: 1.5; color: var(--cv-faint); }
+.wf-cpal .rf-cpal-item[hidden] { display: none; }
+
+/* 节点卡片本体直接复用 agentloop 的 .rf-cnode / .rf-cbody / .rf-cicon / .rf-ctext / .rf-cport
+   （CSS 在 style.css/06，全局可用）。这里只补本窗才有的移除 × + 卡片尺寸常量（JS 同值）。 */
+.wf-cnode-x { position: absolute; top: -8px; right: -8px; width: 18px; height: 18px; border-radius: 50%;
+  border: 1px solid var(--cv-line-2); background: var(--cv-bg-3); color: var(--cv-muted);
+  font-size: 12px; line-height: 1; display: flex; align-items: center; justify-content: center;
+  cursor: pointer; opacity: 0; transition: opacity .12s; z-index: 4; padding: 0; }
+.rf-cnode:hover .wf-cnode-x { opacity: 1; }
+.wf-cnode-x:hover { color: var(--cv-err); border-color: var(--cv-err); }
+
+/* 节点属性弹窗：双击节点弹出，盖在画布上方（不遮工具条与运行记录之外整屏）。 */
+.wf-node-pop {
+  position: absolute; z-index: 6;
+  top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 460px; max-width: calc(100% - 32px);
+  max-height: calc(100% - 24px); overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius);
+  box-shadow: 0 8px 28px rgba(0,0,0,.35);
+  display: flex; flex-direction: column;
+}
+.wf-node-pop[hidden] { display: none; }
+.wf-np-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--border); font-weight: 600; color: var(--text-strong); }
+.wf-np-x { border: none; background: transparent; color: var(--text-dim); cursor: pointer; font-size: 17px; line-height: 1; padding: 2px 6px; border-radius: 4px; }
+.wf-np-x:hover { color: var(--error); background: var(--hover-bg); }
+.wf-np-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.wf-np-foot { padding: 10px 14px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; }
+.wf-np-body .form-group { display: flex; flex-direction: column; gap: 4px; }
+.wf-np-body .form-group > label { font-size: 12px; color: var(--text-dim); }
+.wf-np-body textarea { width: 100%; resize: vertical; font-family: var(--mono); font-size: 13px; }
+
+/* 弹窗正文复用的说明 / 备注样式 */
+.wf-nc-head { font-weight: 600; color: var(--text-strong); margin-bottom: 6px; }
+.wf-nc-body { font-size: 13px; color: var(--text); line-height: 1.6; }
+.wf-nc-note { font-size: 11px; color: var(--text-dim); margin-top: 6px; line-height: 1.5; }
+.wf-nc-body code, .wf-nc-note code { font-family: var(--mono); background: var(--editor-bg); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; color: var(--accent); }
+
+/* 运行记录 */
+.wf-runs { overflow-x: auto; }
+.wf-runs-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.wf-runs-table th, .wf-runs-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); color: var(--text); white-space: nowrap; }
+.wf-runs-table th { color: var(--text-dim); font-weight: 600; }
+.wf-runs-table td:last-child { white-space: normal; max-width: 360px; color: var(--text-dim); }
+.wf-run-ok { color: var(--success); }
+.wf-run-skip { color: var(--warning); }
+.wf-run-fail { color: var(--error); }
+.wf-nc-note { font-size: 11px; color: var(--text-dim); }

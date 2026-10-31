@@ -170,7 +170,7 @@ func (b *SessionOutputBus) ProducingIdle(workerID, sessionID string) <-chan stru
 }
 
 // IsProducingAny 该 worker 下是否存在任一 (worker,session) 正在被生产。
-// 用于状态流(per-worker 聚合)判断 busy：评审阶段任务已 done 但仍在 producing 窗口内，
+// 用于状态流(per-worker 聚合)判断 busy：任务已 done 但仍在 producing 窗口内（流式收尾未落库），
 // RunningItems 为空，须用此方法补判，否则会误报「空闲」（见审计 R-3）。
 func (b *SessionOutputBus) IsProducingAny(workerID string) bool {
 	prefix := workerID + "\x00"
@@ -305,7 +305,7 @@ func (b *SessionOutputBus) SubscribeAndReplay(workerID, sessionID string, sub fu
 }
 
 // SubscribeAndReplayFrom 订阅并按任务对齐重放（P1-1 修 R-1）：跳过重放「已 finalized 任务」的事件，
-// 仅把仍在进行中（未落库）的任务事件与评审生命周期事件（TaskID 为空）重放，避免与历史帧重复。
+// 仅把仍在进行中（未落库）的任务事件与不带 TaskID 的会话级事件重放，避免与历史帧重复。
 // 用法：消费端（切回 / 刷新重连）先收 history 帧（权威历史），再本方法续看，二者无重复。
 func (b *SessionOutputBus) SubscribeAndReplayFrom(workerID, sessionID string, sub func(agentsvc.AgentEvent)) func() {
 	sb := b.loadOrCreate(workerID, sessionID)

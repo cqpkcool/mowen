@@ -33,6 +33,8 @@ func init() {
 	Register("mock", func(c config.ModelConfig) spi.ModelClient { return NewMockModelClient(c) })
 	// DeepSeek 用独立构造器（基于 OpenAiCompatClient 复用协议，kind 固定为 deepseek）
 	Register("deepseek", func(c config.ModelConfig) spi.ModelClient { return NewDeepSeekClient(c) })
+	// oMLX（本机 MLX 推理服务）同样复用 OpenAI 兼容协议，kind 固定为 omlx
+	Register("omlx", func(c config.ModelConfig) spi.ModelClient { return NewOmlxClient(c) })
 }
 
 // Register 注册一个供应商构造器（kind 大小写不敏感）。

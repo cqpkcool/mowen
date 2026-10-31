@@ -90,8 +90,8 @@ func revertFixture(t *testing.T) (*FileHandler, *WorkerHandler, string, string, 
 	if !h.fileSnap.Available() {
 		t.Skip("本机无 git")
 	}
-	root := h.tasks.Insert("w1", "s1", "写点东西", "", "agent")
-	child := h.tasks.InsertChild("w1", "s1", "评审反馈：再改改", "", "agent", root, "reviewer", "评审委员会")
+	root := h.tasks.Insert("w1", "s1", "写点东西", "", "[]", "agent")
+	child := h.tasks.InsertChild("w1", "s1", "按反馈再改一版", "", "[]", "agent", root, "user", "")
 
 	mkFile(t, work, "keep.txt", "原始内容\n")
 	revertRound(t, h, root, func() {
@@ -100,7 +100,7 @@ func revertFixture(t *testing.T) (*FileHandler, *WorkerHandler, string, string, 
 	})
 	// 链外任务夹在两环之间动过 new.txt：它 seq 比链里最晚那一轮**小**，所以不算「之后被动过」。
 	// 这一格专门用来咬「maxSeq 算反」那种写法——少了它，later 的判据怎么错都看不出来。
-	pre := h.tasks.Insert("w1", "s1", "夹在中间的另一件事", "", "agent")
+	pre := h.tasks.Insert("w1", "s1", "夹在中间的另一件事", "", "[]", "agent")
 	revertRound(t, h, pre, func() {
 		mkFile(t, work, "new.txt", "别的任务先改的\n")
 	})
@@ -108,7 +108,7 @@ func revertFixture(t *testing.T) (*FileHandler, *WorkerHandler, string, string, 
 		mkFile(t, work, "keep.txt", "修订之后\n")
 	})
 	// 之后另一个任务又碰了 keep.txt：预览要把它标出来（回退会连带抹掉那一步）。
-	other := h.tasks.Insert("w1", "s1", "另一件事", "", "agent")
+	other := h.tasks.Insert("w1", "s1", "另一件事", "", "[]", "agent")
 	revertRound(t, h, other, func() {
 		mkFile(t, work, "keep.txt", "别的任务改的\n")
 		mkFile(t, work, "other.txt", "与本任务无关\n")
@@ -307,7 +307,7 @@ func TestRevertWithoutBaselineSnapshotSaysSo(t *testing.T) {
 		t.Skip("本机无 git") // 无 git 时这条链压根建不起快照，测的就不是这一格了
 	}
 	fh := NewFileHandler(h)
-	root := h.tasks.Insert("w1", "s1", "写点东西", "", "agent")
+	root := h.tasks.Insert("w1", "s1", "写点东西", "", "[]", "agent")
 	// 有 git 才建得起链，但快照要走「失败」那一支：直接把清单写进库、snap_from 留空。
 	h.conversations.AppendMessage(&daosvc.MessageRow{SessionID: "s1", TaskID: root, Role: "assistant", Content: "好"})
 	if !h.conversations.UpdateLastAssistantRound("s1", `[{"path":"x.txt","kind":"added"}]`, "", "") {
@@ -420,7 +420,7 @@ func TestRevertEmptyPathListIsNotFakeSuccess(t *testing.T) {
 		t.Fatal("夹具第一轮该有基准快照")
 	}
 	// 另起一个任务，它那一轮有基准快照、清单里却只有空白路径（老数据/写坏的清单）。
-	solo := h.tasks.Insert("w1", "s1", "只有空清单的这一件", "", "agent")
+	solo := h.tasks.Insert("w1", "s1", "只有空清单的这一件", "", "[]", "agent")
 	h.conversations.AppendMessage(&daosvc.MessageRow{
 		SessionID: "s1", TaskID: solo, Role: "assistant", Content: "好",
 	})
@@ -447,9 +447,9 @@ func TestRevertEmptyPathListIsNotFakeSuccess(t *testing.T) {
 func TestSessionTasksCanRevertFollowsChain(t *testing.T) {
 	_, h, work, root, _ := revertFixture(t)
 	// 链上再加一环：它自己压根没跑过（没有 assistant 轮次），但所属链有基准。
-	never := h.tasks.InsertChild("w1", "s1", "还没轮到我了", "", "agent", root, "reviewer", "评审委员会")
+	never := h.tasks.InsertChild("w1", "s1", "还没轮到我了", "", "[]", "agent", root, "user", "")
 	// 与链无关的两行：有轮次但没基准 / 有基准但清单里一个有效路径都没有。
-	blank := h.tasks.Insert("w1", "s1", "这一件当时没装 git", "", "agent")
+	blank := h.tasks.Insert("w1", "s1", "这一件当时没装 git", "", "[]", "agent")
 	h.conversations.AppendMessage(&daosvc.MessageRow{SessionID: "s1", TaskID: blank, Role: "assistant", Content: "好"})
 	if !h.conversations.UpdateLastAssistantRound("s1", `[{"path":"keep.txt"}]`, "", "") {
 		t.Fatal("夹具没挂上「无基准」那一轮")
@@ -458,7 +458,7 @@ func TestSessionTasksCanRevertFollowsChain(t *testing.T) {
 	if !ok || from == "" {
 		t.Fatal("夹具第一轮该有基准快照")
 	}
-	empty := h.tasks.Insert("w1", "s1", "有快照但清单是空的", "", "agent")
+	empty := h.tasks.Insert("w1", "s1", "有快照但清单是空的", "", "[]", "agent")
 	h.conversations.AppendMessage(&daosvc.MessageRow{SessionID: "s1", TaskID: empty, Role: "assistant", Content: "好"})
 	if !h.conversations.UpdateLastAssistantRound("s1", `[{"path":"  ","kind":"modified"}]`, from, from) {
 		t.Fatal("夹具没挂上空清单那一轮")

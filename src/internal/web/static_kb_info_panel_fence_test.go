@@ -85,8 +85,12 @@ func divAncestors(open, close []int, self int) []int {
 // 同时钉复位的三个出口：面板 DOM 是复用的（02b build 命中就原样返回），所以切 Tab、重开面板
 // 都必须把 _kbup.qcol 收回去，且那两枚 hidden 只许在 alKbManageColPaint 一处写（两个出口就
 // 有一处先漂：这里钉 count==1）。
+//
+// 2026-10-12 这一族从 02c 搬进 02d（体量围栏：02c 当时 996 行）。外壳 alKbManageShellHTML
+// 留在 02c，格子里的那两枚兄弟与换面/复位那三枚函数在 02d —— 所以判据一律拿**两片拼起来**量：
+// 「只有一个写处」这件事跨片才成立，各数各的会把「两片各写一处」放行。
 func TestKbInfoSamplePanelIsSiblingOfInfoGrid(t *testing.T) {
-	shard := readRepoFile(t, kbManageShard)
+	shard := readRepoFile(t, kbManageShard) + "\n" + readRepoFile(t, kbColAdminShard)
 	body := jsCanvasFn(t, shard, "alKbManageInfoPaneHTML")
 	html := jsHTMLLits(body)
 	attrs, open, close := divInterval(html)

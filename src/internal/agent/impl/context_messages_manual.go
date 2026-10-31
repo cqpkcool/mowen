@@ -1,14 +1,16 @@
 package impl
 
 import (
+	"strings"
+
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/buildmessage"
 	"github.com/mowen/mowen-go/src/internal/common"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 )
 
-// 本文件是「上下文消息管理」能力（用量面板 → 上下文消息弹窗）的四个动作：
-// 编辑原文 / 新增 / 点名软移出 / 彻底删除。两条铁律与压缩 / 放回那两路逐字相同（见接口注释）：
+// 本文件是「上下文消息管理」能力（用量面板 → 上下文消息弹窗）的五个动作：
+// 编辑原文 / 新增 / 点名软移出 / 彻底删除 / 整表去首尾空白。两条铁律与压缩 / 放回那两路逐字相同（见接口注释）：
 //   1. 凡是落库层面动了上下文的组成，读数必须走 refreshManualReading 同一条漏斗换——
 //      只改行不动面板，就是「按了没反应」的假按钮；
 //   2. 范围永远按 (session_id, in_context=1) 圈定，已移出的行归 RestoreContextRows 那族管。
@@ -87,6 +89,54 @@ func (a *DefaultAgent) AddContextMessage(req *agentsvc.AgentRequest, role, conte
 		res.Kept = beforeKept
 		a.dbg.Event(sid, "ctx_msg_add_failed", "role", role, "before", beforeKept, "after", after)
 	}
+	return res, nil
+}
+
+// TrimContextMessages 整表去掉在上下文里的每一行正文**首尾**空白（空格 / 制表 / 换行）。
+//
+// 与另外四个动作的两处不同，都源自「它按内容判、不点名」：
+//   - 没有 ids 参数：判据就是 trim 前后不相等那一条，界面侧那枚按钮的可用态用同一把尺现推，
+//     所以点下去要么改到行、要么如实报 nothing_to_trim，不会出现「亮着却按了个空」；
+//   - 整行都是空白的**跳过**：把它 trim 成空串等于凭空造出一条空正文行，而那种行的归宿是
+//     「清空空正文」那枚的删除口，不是这里。两枚各管一段，界面上一句「有字的行一条都不许动」。
+//
+// 条数不变（只改 content 与 tokens 两列），wantKept 就是动手前的 CountContext，与编辑那一路同形。
+func (a *DefaultAgent) TrimContextMessages(req *agentsvc.AgentRequest) (*agentsvc.ContextMsgResult, error) {
+	if req == nil || req.Worker == nil || req.Session == nil {
+		return nil, common.ErrBadRequest("去掉首尾空白的请求不完整：worker / session 缺失")
+	}
+	sid := req.Session.ID
+	res := &agentsvc.ContextMsgResult{EstBefore: a.msgCtxUsageEstBefore(sid)}
+	beforeKept := a.conversationDao.CountContext(sid)
+	rows, err := a.conversationDao.ListInContextRows(sid)
+	if err != nil {
+		return nil, err
+	}
+	changed := 0
+	for _, m := range rows {
+		if m == nil {
+			continue
+		}
+		trimmed := strings.TrimSpace(m.Content)
+		if trimmed == m.Content || trimmed == "" {
+			continue
+		}
+		n, err := a.conversationDao.UpdateMessageContent(sid, m.ID, trimmed, buildmessage.EstimateTokens(trimmed))
+		if err != nil {
+			return nil, err
+		}
+		changed += int(n)
+	}
+	if changed == 0 {
+		// 一条都没得去：不许重算读数（重算会把 provider 的 sent_tokens 归零，而这次按下什么都没发生）。
+		res.Blocked = "nothing_to_trim"
+		res.Kept = beforeKept
+		return res, nil
+	}
+	res.Changed = changed
+	res.Kept = beforeKept
+	effCfg := resolveContextConfig(a.config, req.Worker)
+	res.EstAfter, res.ReadingUpdated = a.refreshManualReading(req, effCfg, sid, res.Kept)
 	return res, nil
 }
 

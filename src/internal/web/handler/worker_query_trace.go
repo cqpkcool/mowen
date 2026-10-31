@@ -13,7 +13,7 @@ import (
 
 // roundTraces 回看某会话（可选 traceId / taskId）的逐轮调用追踪，正序便于前端按轮渲染。
 // 同时返回 node_runs（步骤轨迹），前端可直接按节点分组渲染树形结构。
-// taskId 视角按任务链过滤：任务行点的明细可能落在子任务（评审修订）上，
+// taskId 视角按任务链过滤：任务行点的明细可能落在子任务上，
 // 此处经 tasks.root_task_id 解析到根任务并展开整链（workerId + sessionId + rootTaskId 三维过滤），
 // round_traces / node_runs / chat_events 轨迹行三处统一按链过滤，避免子任务视角丢数据。
 func (h *WorkerQueryHandler) roundTraces(c *services.Ctx) error {
@@ -55,7 +55,7 @@ func (h *WorkerQueryHandler) roundTraces(c *services.Ctx) error {
 	// 同时返回 node_runs（按会话 ID 查询），前端直接用于按节点分组渲染
 	var nrs []*loopdao.LoopNodeRun
 	// taskByRun：run → 所属任务。agentloop_node_runs 不存 task_id，任务链视角下前端要靠它
-	// 把「本任务的最新请求」从整条链里择出来（调试弹窗），否则评审/修订任务的请求会串台。
+	// 把「本任务的最新请求」从整条链里择出来（调试弹窗），否则子任务的请求会串台。
 	taskByRun := map[string]string{}
 	if h.owner.loopEngine != nil {
 		if len(chain) > 0 {

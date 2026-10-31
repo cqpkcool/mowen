@@ -45,7 +45,7 @@ func (h *UploadHandler) upload(c *services.Ctx) error {
 	if len(files) == 0 {
 		panic(common.ErrBadRequest("未接收到文件"))
 	}
-	dir := filepath.Join(h.config.RootDir(), "uploads")
+	dir := h.config.UploadsDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		rethrow(err, "创建 uploads 目录失败")
 	}
@@ -87,6 +87,27 @@ func (h *UploadHandler) upload(c *services.Ctx) error {
 				o.Put("content", utf8Content)
 				o.Put("kind", "file")
 			}
+		} else if docExtOf(fh.Filename) != "" {
+			// 非文本但「有正文」的文档（doc/docx/pptx/xlsx）：上传时就取成 Markdown。
+			// 必须在此时取的理由见 upload_doc.go —— 模型手上只有 /uploads/ 地址，没有能读到它的工具路径。
+			// （PDF 不走这条路：它的结构化转换改由 pdf_to_markdown 工具按需完成。）
+			content, derr := readDocAttachment(dst, h.config.AttachTextCap())
+			o.Put("kind", "file")
+			switch {
+			case derr != nil:
+				// 有读者却读不动：把结论写进正文，模型才说得出「这份文档打不开」而不是「我读不了」。
+				// 后者是谎话——它连这份文件一个字都没拿到，却把责任推给了自己的能力。
+				o.Put("content", "[附件《"+fh.Filename+"》解析失败："+derr.Error()+
+					"。请让用户在本地确认该文件是否损坏或加密，不要猜测它的内容]")
+				log.Warn("附件正文提取失败 " + fh.Filename + ": " + derr.Error())
+			case content != "":
+				o.Put("content", content)
+				log.Info("附件正文提取成功 " + fh.Filename + " (" + itoa(len([]rune(content))) + " 字)")
+			default:
+				// 没有正文读者（例如旧版 .ppt/.xls 落到了这张表之外）：仍是普通文件附件，
+				// 模型只知道「有这么一份文件」，不会假装读过。
+				log.Info("附件无正文读者，按普通文件处理 " + fh.Filename)
+			}
 		}
 		arr.Add(o)
 		log.Info("上传文件 " + id + " (" + fh.Header.Get("Content-Type") + ", " + itoa(len(data)) + "B)")
@@ -103,7 +124,7 @@ func (h *UploadHandler) serve(c *services.Ctx) error {
 		c.Write(404, "text/plain; charset=utf-8", []byte("Not Found"))
 		return nil
 	}
-	dir := filepath.Join(h.config.RootDir(), "uploads")
+	dir := h.config.UploadsDir()
 	file := filepath.Join(dir, name)
 	if !strings.HasPrefix(file, filepath.Clean(dir)+string(os.PathSeparator)) && file != filepath.Clean(dir) {
 		c.Write(404, "text/plain; charset=utf-8", []byte("Not Found"))

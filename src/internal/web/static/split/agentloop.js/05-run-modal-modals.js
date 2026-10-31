@@ -196,17 +196,39 @@
   }
 
   // ---------- 通用模态框 ----------
-  function alMakeModal(title, bodyHtml, saveLabel) {
+  // opts（可选，只节点编辑弹窗在用）：
+  //   bodyClass —— 追加到 .modal-body 上的类（节点弹窗传 'wm-two-col wm-config'，
+  //                即「全局默认配置」那一族的两栏外壳：左分类栏 + 拖动条 + 右表单栏）。
+  //   qpHead    —— 头部换成维护窗体那一张（.modal-head.qp-head + .qp-title + .qp-close
+  //                图标钮），与 #modalBasicInfo 同形；不传则仍是原来的 .rf-mtitle + .x。
+  // 2026-10-22 用户裁定：qpHead 且带保存文案的（现在只有节点编辑弹窗这一种），「保存」
+  // 上移进标题条、放在 qp-close 左边；底部操作条连同那枚「关闭」btn ghost 整条去掉——
+  // 出口只剩标题条的 ✕、Esc 与点遮罩。其余调用方（不传 qpHead）维持 头+体+foot 三行。
+  function alMakeModal(title, bodyHtml, saveLabel, opts) {
+    opts = opts || {};
+    var headCls = opts.qpHead ? 'modal-head qp-head' : 'modal-head';
+    var titleCls = opts.qpHead ? 'qp-title' : 'rf-mtitle';
+    var saveInHead = !!opts.qpHead && !!saveLabel;
+    // 关闭钮两枚款式：qp-close 是 24×24 图标钮（SVG 画 ×，与 .x 那枚 20px 字符 × 不同源）；
+    // spacer 把右端那组钮推右——.qp-head 里没有 .x 那条 margin-left:auto，靠它占位。
+    var closeHtml = opts.qpHead
+      ? '<span class="spacer"></span>' +
+        (saveInHead ? '<button class="btn primary" data-al-save type="button">' + esc(saveLabel) + '</button>' : '') +
+        '<button class="qp-close" type="button" data-al-close aria-label="关闭">' +
+        '<svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg></button>'
+      : '<button class="x" type="button" data-al-close aria-label="关闭">×</button>';
+    var footHtml = saveInHead ? '' :
+      '<div class="modal-foot"><span class="spacer"></span>' +
+      (saveLabel ? '<button class="btn primary" data-al-save type="button">' + esc(saveLabel) + '</button>' : '') +
+      '<button class="btn ghost" data-al-close type="button">关闭</button></div>';
     var overlay = document.createElement('div');
     overlay.className = 'modal rf-modal';
     overlay.innerHTML =
       '<div class="modal-box wide">' +
-      '<div class="modal-head"><span class="rf-mtitle">' + esc(title) + '</span>' +
-      '<button class="x" type="button" data-al-close aria-label="关闭">×</button></div>' +
-      '<div class="modal-body">' + bodyHtml + '</div>' +
-      '<div class="modal-foot"><span class="spacer"></span>' +
-      (saveLabel ? '<button class="btn primary" data-al-save type="button">' + esc(saveLabel) + '</button>' : '') +
-      '<button class="btn ghost" data-al-close type="button">关闭</button></div>' +
+      '<div class="' + headCls + '"><span class="' + titleCls + '">' + esc(title) + '</span>' +
+      closeHtml + '</div>' +
+      '<div class="modal-body' + (opts.bodyClass ? ' ' + opts.bodyClass : '') + '">' + bodyHtml + '</div>' +
+      footHtml +
       '</div>';
     document.body.appendChild(overlay);
     function isTopModal(el) {

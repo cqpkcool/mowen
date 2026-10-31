@@ -749,7 +749,7 @@ func TestCollectionDetailRefusesNamesThatWouldRedirect(t *testing.T) {
 	f := newFakeQdrant(t)
 	l := NewLocal(kb.Config{QdrantBaseURL: f.url(), DataRoot: t.TempDir()}).(*Local)
 	for _, name := range []string{"a/b", "a?x=1", "a b", "a\tb", "a&b", "a#b"} {
-		_, err := l.collectionDetail(context.Background(), name)
+		_, err := l.CollectionDetail(context.Background(), name)
 		if err == nil {
 			t.Errorf("集合名 %q 被放过去了，期望拒绝（这一发会打到别处去）", name)
 			continue
@@ -759,11 +759,11 @@ func TestCollectionDetailRefusesNamesThatWouldRedirect(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"a\nb", "a\rb"} {
-		if _, err := l.collectionDetail(context.Background(), name); err == nil {
+		if _, err := l.CollectionDetail(context.Background(), name); err == nil {
 			t.Errorf("集合名 %q 被放过去了，期望在建请求之前就不发", name)
 		}
 	}
-	if _, err := l.collectionDetail(context.Background(), "  "); err == nil || !strings.Contains(err.Error(), "为空") {
+	if _, err := l.CollectionDetail(context.Background(), "  "); err == nil || !strings.Contains(err.Error(), "为空") {
 		t.Errorf("空集合名 = %v，期望那句「集合名为空」", err)
 	}
 	if n := f.total(); n != 0 {
@@ -867,5 +867,19 @@ func TestOrDefaultKeepsRealReason(t *testing.T) {
 		if got := orDefault(c.in, "进程已结束"); got != c.want {
 			t.Errorf("orDefault(%q) = %q，期望 %q", c.in, got, c.want)
 		}
+	}
+}
+
+// TestStartWaitFitsInsideAutoStartBudget 实现类等就绪的上限必须短于核心层给启动那一次自动拉起的
+// 墙钟预算（kb.AutoStartBudget，由装配点拿在手上）。
+//
+// 反过来的形状是一个真缺陷而不是保守取值：预算先到点会取消 ctx，正在等的 waitReady 于是报
+// 「没就绪」而那个孩子其实起来了——日志说失败、端口却在应答，正是本族一路在消灭的对不上账。
+// 这一格是这条关系的唯一见证：两个常量各住一个包，除了在这里比一次，没有别的尺子量得到。
+func TestStartWaitFitsInsideAutoStartBudget(t *testing.T) {
+	if startWait >= kb.AutoStartBudget {
+		t.Errorf("startWait=%v 不小于 kb.AutoStartBudget=%v：启动那一次的 ctx 会先到点，"+
+			"把一次本来会成功的拉起判成失败（改法只有两种：预算抬高，或这里的上限收窄）",
+			startWait, kb.AutoStartBudget)
 	}
 }

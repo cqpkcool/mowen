@@ -20,7 +20,7 @@ func TestRouteTableSync(t *testing.T) {
 	router := services.NewRouter()
 
 	// 与生产等价的 nil 装配（注册只绑闭包，不触依赖）。
-	wh := handler.NewWorkerHandler(&chat.SessionOutputBus{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	wh := handler.NewWorkerHandler(&chat.SessionOutputBus{}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	wh.Register(router)
 	handler.NewConfigHandler(nil, nil).Register(router)
 	handler.NewBasicInfoHandler(nil).Register(router)
@@ -29,14 +29,11 @@ func TestRouteTableSync(t *testing.T) {
 	handler.NewDesktopOpenHandler("", false).Register(router)
 	handler.NewUploadHandler(nil).Register(router)
 	handler.NewRolePresetHandler(nil, wh, nil).Register(router)
-	handler.NewReviewHandler(nil, wh, nil, nil, nil, nil).Register(router)
 	handler.NewMcpHandler(nil, nil, nil).Register(router)
 	handler.NewSkillHandler(nil, nil, nil).Register(router)
 	handler.NewDebugHandler(nil).Register(router)
-	// 调试代理（评审跑次「▶ 测试本次请求」弹窗用）。
-	handler.NewTestRequestHandler().Register(router)
 	// loop handler 在生产里条件注册；这里全 nil 装配纳入审计。
-	handler.NewAgentLoopHandler(nil, wh, nil, nil, nil, nil, nil, nil).Register(router)
+	handler.NewAgentLoopHandler(nil, wh, nil, nil, nil, nil, nil, nil, nil).Register(router)
 	// knowledge handler 在生产里无条件注册（服务延迟取用），这里同样只传 nil 依赖纳入审计。
 	handler.NewKnowledgeHandler(wh).Register(router)
 	// qdrant handler 与 knowledge 同一条理由：进程级单例延迟取用，nil 依赖同样要纳入这条审计。

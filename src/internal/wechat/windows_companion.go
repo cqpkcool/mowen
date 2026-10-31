@@ -734,7 +734,7 @@ func normalizeOCRText(s string) string {
 // 中文字符都会引发 ParserError），并在脚本内把 OutputEncoding 强制为 UTF8，
 // 否则识别出的中文经控制台代码页转出会乱码。
 func (w *windowsCompanion) ocrRaw(img image.Image) (string, error) {
-	tmp, err := os.MkdirTemp("", "wechat-ocr")
+	tmp, err := common.MkdirTemp("wechat-ocr")
 	if err != nil {
 		return "", err
 	}

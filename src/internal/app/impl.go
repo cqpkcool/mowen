@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/signal"
@@ -31,10 +32,9 @@ import (
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	_ "github.com/mowen/mowen-go/src/internal/mcp/impl"
 	mem "github.com/mowen/mowen-go/src/internal/memory"
-	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
-	revimpl "github.com/mowen/mowen-go/src/internal/reviewer/impl"
 	"github.com/mowen/mowen-go/src/internal/skill"
 	"github.com/mowen/mowen-go/src/internal/smoke"
+	"github.com/mowen/mowen-go/src/internal/template/render"
 	"github.com/mowen/mowen-go/src/internal/tool"
 	"github.com/mowen/mowen-go/src/internal/wechat"
 	"github.com/mowen/mowen-go/src/internal/web"
@@ -84,14 +84,11 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 	}
 	memory := mem.NewMemoryStore(factory.Conversations, factory.Sessions)
 
-	// 评审员独立数据层（深抽：src/internal/reviewer，独立包 + 独立表）。
-	revDao, revRunDao, revMsgDao, revDecDao := revdao.NewSqliteReviewerDaos(factory.DB())
-
 	// 2) 工具注册表与 Agent
 	tools := tool.Create(config, factory.Workers, factory.ModelConfigs, factory.RolePresets)
 	ag := agent.Create(config, factory.Conversations, memory, tools)
 
-	// 事件总线：评审员/跑次/任务/后台任务/agent loop 画布等数据变更事件统一发布到此处，
+	// 事件总线：跑次/任务/后台任务/agent loop 画布等数据变更事件统一发布到此处，
 	// 由 StatusStreamHandler 订阅后经 SSE 实时推给浏览器，替代前端定时轮询。
 	// 建在 loopEngine 之前：引擎的 Deps 要拿它发 agent_loops（见 loopsvc.Deps.NotifyLoopStatus）。
 	events := common.NewWebEventBus()
@@ -134,12 +131,16 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 
 	// 2.6) 知识库域（接口 + 实现类 + 工厂 + 独立包，与 engine/mcp 同一套形状）。
 	//
-	// 这里只登记进程级服务，不做任何探测、不加载模型：Service 里两个实现类都是懒构造
+	// 这里只登记进程级服务，不加载模型：Service 里两个实现类都是懒构造
 	// （EmbeddingGemma 2 的权重 174MB，而绝大多数 worker 从没点过知识库节点），
-	// 构造点放在这里等于让每次启动都付一次磁盘读 + 一次 Qdrant 探活。
+	// 构造点放在这里等于让每次启动都付一次磁盘读。
+	//
+	// 向量库那一份是**唯一**被故意在启动时碰的：2026-10-12 用户裁定「程序启动时需要检测 Qdrant
+	// 是否启动，如果没有启动则启动」，所以 2.7) 那一段会在后台把它探一次、按需拉起。
+	// 模型仍然不在这里构造——那一条没有任何用户可见的承诺要靠它兑现。
 	//
 	// 配置走 KBConfig 那一层而不是整个 ConfigService：后者是全仓最广的契约，
-	// 知识域只用到 14 枚 ai.kb.* 键。断言失败（自定义配置实现没带上这批键）时不装配，
+	// 知识域只用到 ai.kb.* 那一批键。断言失败（自定义配置实现没带上这批键）时不装配，
 	// 于是画布上的知识节点报「知识库服务未装配」——那是看得见的错误，
 	// 比拿一份出厂配置去跑、让用户以为「改了 properties 不生效」便宜得多。
 	var kbSvc *kb.Service
@@ -160,7 +161,32 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 		// 菜单里那一项点开了只会说推不出路径，而路径其实一直都在。
 		kbConf.DataRoot = config.RootDir()
 		kbSvc = kb.NewService(kbConf, kb.NewSqliteMeta(factory.DB(), nil))
+		// PDF 入库前先经大模型整理成知识点（2026-10-22 用户裁定）。模型出处＝全局默认模型，
+		// 每次整理现读不缓存：设置页改完默认模型，下一次 PDF 入库就走新模型，不需要重启。
+		// 读不到（行不存在/查询失败）返回零值 ModelConfig，kb 侧会以人话原因把该篇 PDF 记 failed，
+		// 绝不悄悄拿原文入库——回退就是把配置问题变成没人发现的数据问题。
+		kbSvc.SetRefineModelProvider(func() cfg.ModelConfig {
+			row, err := factory.ModelConfigs.GetGlobalDefault()
+			if err != nil || row == nil {
+				return cfg.ModelConfig{}
+			}
+			return row.ToModelConfig()
+		})
 		kb.SetShared(kbSvc)
+
+		// 2.7) 启动那一次的「检测向量库 → 没有就拉起」（2026-10-12 用户裁定：
+		// 「程序启动时需要检测 Qdrant 是否启动。如果没有启动则启动」）。
+		//
+		// 三条闸（ai.kb.autoStart 旋钮 / 地址为空＝整域关闭 / 地址不是本机回环）全部住在
+		// kb.AutoStartLocal 里，这里只负责把它跑起来、把结论说进日志：装配点一旦开始自己判领域条件，
+		// 「面板说一套、启动说另一套」就从这里开始长出来。
+		//
+		// 必须在后台（等就绪最长 20 秒，而 Build() 一路跑到 runServe 才 net.Listen，与下面 MCP
+		// 那句同源）。调用点收成一行具名函数，是为了让那条「不许挡开机路径」能被围栏逐字钉住。
+		//
+		// 退出侧不需要新代码：拉起的正是 kbSvc 手里那一份管理器，cleanup 里的 kbSvc.Close()
+		// 会收掉它的孩子（只认 owned，用户自己起的那份一个字都不碰）——这就是「跟着应用退出停掉」。
+		go func() { autoStartKbLocal(kbSvc) }()
 	}
 
 	// 3) 扩展：mcp / skill / debug（无配置时各自降级为空注册表，不阻断启动）
@@ -178,13 +204,12 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 	//   - companion 在 mowen 进程内（接口+实现+工厂+独立包），零第三方程序；
 	//   - 三个工具（wechat_read_messages / wechat_send_message / wechat_get_history）注册进 "wechat" 分组，
 	//     供画布内模型自主调用（合并进能力白名单）；
-	//   - 监听不随全局配置自动启动：worker 编辑窗勾选「启用微信自动回复」并保存后，在该 worker 上
-	//     点「启动微信监听」才拉起（POST /api/ai/workers/:id/wechat/start），运行配置取该 worker 的
-	//     merged（worker 覆盖优先，回落全局），targetWorkerId 留空即以该 worker 为回复目标。
+	//   - 监听不随全局配置自动启动：定时任务面板配置好「微信自动回复」（含承接 worker）并保存后，
+	//     点「启动监听」才拉起（POST /api/ai/wechat/start），运行配置取全局（config.properties）。
 	// Manager 自身实现 Client：工具只注册一次，companion 按 mode 重建后工具自动跟随。
 	wechatMgr := wechat.NewManager(wechat.ConfigFromService(config))
 	wechat.Register(tools, wechatMgr)
-	common.LogOf("App").Infof("[wechat] 接入层就绪（默认 mode=%s）；监听由 worker 编辑窗显式启动，当前未启动",
+	common.LogOf("App").Infof("[wechat] 接入层就绪（默认 mode=%s）；监听由定时任务面板显式启动，当前未启动",
 		config.WeChatMode())
 
 	mcpReg := mcp.Create(config)
@@ -200,20 +225,15 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 			mcpReg.ConnectedCount(), mcpReg.ServerCount(), n)
 	}()
 
-	// 3.5) 评审调度服务（深抽：src/internal/reviewer，独立包 + 独立表）。
-	// 总线 bus 与 HTTP 层共用同一实例：评审生命周期事件（review_start / review_done / review_error）
-	// 经它下发，SSE 消费端（/chat/stream）即能实时收到；评审过程本身不再下发给前端。
+	// 3.5) 会话输出总线（与 HTTP 层共用同一实例）+ 后台任务事件总线。
 	bus := &chat.SessionOutputBus{}
 	// 后台任务存储为进程级单例：注入同一事件总线，使任务创建/完成/kill 也能经 SSE 即时推送。
 	bg.SetEventBus(events)
-	reviewerFactory := revimpl.NewDefaultReviewerFactory(config, tools, factory.Conversations, bg.Instance())
-	// 注入 factory.Tasks 用于解析「评审内容 = 整条任务链」（需求第八节：root_task_id + 各环来源与角色名）。
-	reviewerRunSvc := revimpl.NewDefaultReviewerRunService(revDao, revRunDao, revMsgDao, revDecDao, reviewerFactory, factory.Workers, factory.Tasks, factory.ModelConfigs, bus, config)
 
 	// 4) HTTP 路由装配（唯一入口：internal/web.Create）
 	server, workerHandler := web.Create(web.Deps{
 		Config:        config,
-		Bus:           bus,    // 与 ReviewerRunService 共用同一 *chat.SessionOutputBus（评审生命周期事件直播）
+		Bus:           bus,    // 与 HTTP 层共用同一 *chat.SessionOutputBus（内容流直播）
 		EventBus:      events, // 与 HTTP 各 Handler 共用同一 *common.WebEventBus（数据变更事件驱动前端刷新）
 		ModelConfigs:  factory.ModelConfigs,
 		Workers:       factory.Workers,
@@ -223,14 +243,6 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 		Agent:         ag,
 		RolePresets:   factory.RolePresets,
 		Tasks:         factory.Tasks,
-		Cycles:        factory.Cycles,
-		Verdicts:      factory.Verdicts,
-		// 评审员独立存储 DAO 与调度服务（委员会面板 + worker 完成钩子串行评审）。
-		Reviewers:          revDao,
-		ReviewerRuns:       revRunDao,
-		ReviewerMessages:   revMsgDao,
-		ReviewerDecisions:  revDecDao,
-		ReviewerRunService: reviewerRunSvc,
 		// worker agent loop 画布（worker 自身的一对一属性，复用 worker 的 agent loop 驱动）。
 		LoopAgentLoops: loopAgentLoopDao,
 		LoopNodes:      loopNodeDao,
@@ -240,6 +252,7 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 		LoopEngine:     loopEngine,
 		Ext:            web.OfExtensions(tools, mcpReg, skills, dbg),
 		Port:           port,
+		DB:             factory.DB(),
 		// 最后一跳：Build 收了却不递给 HTTP 面，编译与运行都不说话，表现是「在网页上点的那次开启
 		// 登记出来的行没有桌面开关」—— 与只修一半是同一件事，故判据钉在这里（见 desktop_flags_test）。
 		DesktopFlags: desktopFlags,
@@ -249,12 +262,6 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 		WechatMgr: wechatMgr,
 	})
 
-	// 取消登记处共享（P1-3 修 R-5）：WorkerHandler 自带 cancels，评审 loop 须查询同一实例才能感知
-	// 用户在 web 端点的「停止」。workerHandler 在 web.Create 内创建，故在此（构造之后）注入。
-	reviewerRunSvc.SetCancels(workerHandler.Cancels())
-	// 评审调度是否异步剥离 drain（P1-4，★架构级，默认关）：true 时评审链交给独立评审池、drain 立即释放 worker 调度槽。
-	// 需跑通全部现有 e2e 后再默认打开（config review.async）。
-	workerHandler.SetReviewAsync(config.ReviewAsync())
 
 	cleanup := func() {
 		// 浏览器族排在最前：它是这一段里唯一会等外部进程的（上限见 nuphus.browserReapWait）。
@@ -262,6 +269,9 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 		// 「退出很慢」；反过来它自己收不掉也只该挡住自己那一格。
 		wechatMgr.Stop()
 		tool.ShutdownBrowser()
+		// UIA worker 紧跟浏览器：它两条 LockOSThread 协程，Close 是「关通道 + 等线程退出」，
+		// 没有外部进程要等；放在 SQLite 关库之前是因为它本身和数据库无关，挪后面只是徒增顺序歧义。
+		tool.ShutdownUIA()
 		dbg.Stop()
 		mcpReg.Stop()
 		skills.Stop()
@@ -271,6 +281,24 @@ func Build(config cfg.ConfigService, dbPath string, port int, desktopOn bool, de
 		_ = factory.Close()
 	}
 	return &Assembly{Server: server, Worker: workerHandler, Cleanup: cleanup}, nil
+}
+
+// autoStartKbLocal 启动那一次的「检测向量库 → 没有就拉起」，并把结论说进日志。
+//
+// 单拆成函数只为让「它跑在后台」这一条能被围栏逐字钉住（调用点那一行紧邻 `go func() {`）——
+// 协程体里第几条语句这种判据解析起来又脆又弱，而这一族的整个失败形状就是「被挪回开机路径上」。
+//
+// 两条日志各打一头：这一族最正常的结局是「已在应答，不重复拉起」，那是信息不是故障；
+// 而真失败那一路必须留痕——它是用户排查「启动时到底试没试过」时唯一能问的东西。
+func autoStartKbLocal(svc *kb.Service) {
+	ctx, cancel := context.WithTimeout(context.Background(), kb.AutoStartBudget)
+	defer cancel()
+	msg, err := svc.AutoStartLocal(ctx)
+	if err != nil {
+		common.LogOf("App").Warnf("[kb] %s", msg)
+		return
+	}
+	common.LogOf("App").Infof("[kb] %s", msg)
 }
 
 // Run 解析参数并分派到对应模式，返回进程退出码。
@@ -350,12 +378,16 @@ func (s *serverApp) Run(args []string) int {
 // runServe 服务模式：启动监听后阻塞驻留，收到 SIGINT / SIGTERM 时优雅关闭。返回进程退出码。
 //
 // trayOn 为真时额外做一件事：在退出前收掉托盘与它的面板窗口。窗口那一张脸由 plan.window
-// 给出两种取值：
-//   - windowShown —— 建且露面（显式 --window，或没起托盘的裸启动）；
-//   - windowNone —— 压根不建（没带壳的构建、--window=false、挂着托盘的默认、无头那几种）。
+// 给出三种取值，而**屏幕上有没有窗**只有两种答案：
+//   - windowFlagged —— 明写了 `--window`，建且露面，且要写进登录项；
+//   - windowDefaulted —— 裸启动（双击图标），建且露面，但**不**写进登录项；
+//   - windowNone —— 压根不建（没带壳的构建、--window=false、带了参数的脚本/登录项、无头那几种）。
 //
-// 这里曾有第三种「建而不露面」，2026-10-06 随它一起删了：挂着托盘时一张都不建，界面交给系统
-// 默认浏览器（形状照 wxbot）。
+// 后两种取值在驻留这件事上完全同形（都要泵 Wails 消息循环），分家只发生在登记项那一格里 ——
+// 判据是 windowFace.registers()，理由写在它自己那条上。
+//
+// 这里曾有第三种「建而不露面」（托盘态那张 StartHidden 的窗），2026-10-23 随本次改判一起删了：
+// 双击图标的人要的就是界面，一张藏着等他再点一次图标的窗对那个动作是说谎。
 //
 // 两种之间驻留等的是同一个东西：<-sig 全场只有那一处，两条分支接的是同一条收尾序列 ——
 // 壳是一层壳，不该改变服务自身的生命周期。
@@ -363,6 +395,18 @@ func (s *serverApp) runServe(args []string, plan facePlan) int {
 	config := cfg.CreateFromArgs(args) // 日志出口已由 Run 第一句打开，这里不再开第二次
 	// E2E spec / 结果 / 截图落在数据根内（./.mowen/mowen-e2e/<runID>），与产出同生命周期。
 	e2erun.SetDataRoot(config.RootDir())
+	// 出厂那 9 份模板从这里落到盘上：<数据根>/template/（2026-10-24 用户裁定「不要以嵌入方式引用」）。
+	// go:embed 自此只剩一个身份＝出厂源，运行期读模板字节的那一条路（render.TemplateBytes）只看盘。
+	// 为什么放在启动而不是等面板第一次列库：画布上那两枚节点（模型调用约束 / 模板渲染）和工具侧
+	// render_resume 都会在面板从没打开过的机器上就要读它；两处读口各补一次不如启动补齐一次。
+	// 只补缺失、已存在一律不动（口径与理由见 render.ReleaseBuiltinTemplates）。
+	if released, rerr := render.ReleaseBuiltinTemplates(config.RootDir()); rerr != nil {
+		// 只记不抛：少一份出厂件是「那一枚模板读不到」，不该把整个服务拦在启动门外。
+		common.LogOf("App").Warnf("[template] 出厂模板释放没跑完：%v", rerr)
+	} else if len(released) > 0 {
+		common.LogOf("App").Infof("[template] 已释放 %d 份出厂模板进模板库（%s）：%s",
+			len(released), render.ResumeLibraryBase(config.RootDir()), strings.Join(released, "、"))
+	}
 
 	// bare = 「命令行上什么都没带」，也就是资源管理器双击那一种。Run 已经把 --window / --tray
 	// 摘掉了，所以这里这份 args 与 desktopFaces 判「裸不裸」用的是同一份。
@@ -371,8 +415,8 @@ func (s *serverApp) runServe(args []string, plan facePlan) int {
 	// 两张脸从这里取，取的是 Run 里那一份**判定结果**（planFaces），不在这里再判一遍：
 	// 「命令行写了什么」与「屏幕上出现什么」之间只隔这一层，多算一次就多一处会分叉的地方
 	// —— #82 那条事故形状就是同一个问题被两条路径各算一遍。
+	// windowOn 同时是驻留那道闸门读的数：三种取值里只有 windowNone 不泵 Wails 消息循环。
 	trayOn, windowOn := plan.tray, plan.window.startsVisible()
-	windowBuilds := plan.window.buildsWindow()
 	// wantsFace = 「这一趟是来要界面的」，判据只住在 faceWanted 里（为什么必须只有一处、以及
 	// #68 改判那天它是怎么被两条下游分岔的，都写在 desktop_flags.go 那一条上）。
 	// 下游现在只剩抢锁被拒时那一条：该不该去叫醒对面。曾经还有第二条（三条启动失败路径上
@@ -412,7 +456,10 @@ func (s *serverApp) runServe(args []string, plan facePlan) int {
 	// /api/desktop/autostart 时传给 handler 的是同一个值。
 	listenPort := portOf(args, config.Port())
 	// 登录项要带的那份现值：Run 已经把两个开关摘出来了，这里只翻成登记项的形状（不重新解析）。
-	desktopFlags := desktopFlagsOf(map[string]bool{trayFlag: trayOn, windowFlag: windowOn}, bootDefaults(currentHostFacts(false)))
+	// 递的是 plan.registrationView() 而不是当场拼一张 map：窗口那一格要的是 registers()
+	// （只有用户明写的 --window 才登记），拼 map 的人手里只有 windowOn（屏幕上有没有窗），
+	// 而两者的差别恰好是「开机那天桌面上会不会凭空多出一扇窗」。
+	desktopFlags := desktopFlagsOf(plan.registrationView(), bootDefaults(currentHostFacts(false)))
 	// 「开着至少一张脸」与上面那份**偏离清单**不是一回事（`--no-tray` 也在清单里，而它说的是
 	// 一张都没有），所以这里从两张脸的现值单独判一次，而不是 len(desktopFlags) > 0。
 	// 它是 HTTP 面 reveal 那条退路的闸门：无头服务收到一条乱发的 POST 时该回 none，一次进程都不起。
@@ -484,24 +531,22 @@ func (s *serverApp) runServe(args []string, plan facePlan) int {
 	// 驻留等的是谁，二选一：
 	//   - 不建窗 → 等停止信号（无头那几种、明写了 --window=false 的那一次，以及脚本拉起
 	//     的托盘态）；
-	//   - 建窗（露面或隐藏） → 主线程从这一刻起归 Wails 的消息循环所有
+	//   - 建窗 → 主线程从这一刻起归 Wails 的消息循环所有
 	//     （窗口和消息泵必须在同一条线程上），信号由 forwardStopSignal 那条协程读走、
 	//     翻译成「请窗口收掉自己」，窗口一返回就落到下面这条唯一的收尾序列上。
 	//
-	// 闸门锁的是 buildsWindow()：窗口那一族有三种取值 —— 不建、露面、隐藏 —— 后两种都要
-	// 泵消息循环，只有「不建」才走纯信号驻留。
+	// 闸门锁的是 startsVisible()：窗口那一族三种取值里只有 windowNone 不建窗，
+	// 另两种（明写的与裸启动默认的）都要泵消息循环。
 	//
 	// openWindow 回真表示这一次开不出窗口（构建没带壳 / 本机没有 WebView2 Runtime / 壳半路
 	// 坏了）：退回上面那条形状，服务照常驻留 —— 缺一个浏览器组件不该让后端进程退出。
-	if !windowBuilds || openWindow(defaultWindowEnv(), windowOptions{
+	if !windowOn || openWindow(defaultWindowEnv(), windowOptions{
 		URL: a.Server.BaseURL(),
 		// 只有同时挂了托盘才关窗即隐藏：没有托盘那张脸，窗口一关用户手里就没有任何把手了。
 		HideOnClose: trayOn,
 		// 同一份 trayOn 也作为**事实**递给窗口那一族：开不出窗口时要不要交给默认浏览器，
 		// 问的就是「屏幕上还有没有托盘那个把手」。
 		HasTray: trayOn,
-		// 托盘态下那张窗默认藏起来：双击图标启动时屏幕上不出现窗口，等用户点托盘再带回来。
-		StartHidden: plan.window == windowHidden,
 		// 窗口形状的账本跟着数据根走：换 rootDir 就是换一份手感，删掉数据根就该忘掉。
 		RootDir: config.RootDir(),
 		Auto:    auto,
@@ -543,7 +588,7 @@ func (s *serverApp) failStartup(err error) int {
 // 使组合根保持薄、自测细节不污染 app。对应 Java WebFactory.main 的临时库自检。
 func (s *serverApp) RunSmoke(args []string) error {
 	config := cfg.CreateFromArgs(args)
-	tmp, err := os.MkdirTemp("", "mowen-web-smoke")
+	tmp, err := common.MkdirTemp("mowen-web-smoke")
 	if err != nil {
 		return err
 	}

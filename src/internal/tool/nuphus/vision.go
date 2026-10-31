@@ -27,11 +27,11 @@ import (
 
 // visionConfig 从环境变量读取的 BYOK 视觉模型配置（对应文档「视觉与本地模型」）。
 type visionConfig struct {
-	APIKey     string
-	BaseURL    string
-	Model      string
-	Provider   string
-	MaxTokens  int
+	APIKey    string
+	BaseURL   string
+	Model     string
+	Provider  string
+	MaxTokens int
 }
 
 func loadVisionConfig() visionConfig {
@@ -45,14 +45,7 @@ func loadVisionConfig() visionConfig {
 			mt = n
 		}
 	}
-	provider := strings.ToLower(os.Getenv("NUPHUS_MCP_VISION_PROVIDER"))
-	if provider == "" || provider == "auto" {
-		if strings.Contains(strings.ToLower(base), "anthropic.com") {
-			provider = "anthropic"
-		} else {
-			provider = "openai"
-		}
-	}
+	provider := engine.ResolveVisionProvider(os.Getenv("NUPHUS_MCP_VISION_PROVIDER"), base)
 	return visionConfig{
 		APIKey:    os.Getenv("NUPHUS_MCP_VISION_API_KEY"),
 		BaseURL:   strings.TrimRight(base, "/"),
@@ -110,7 +103,7 @@ func loadImage(path string) (image.Image, error) {
 // callVision 把一张图片 + prompt 发给视觉模型，返回模型文本。
 func (c visionConfig) callVision(ctx context.Context, imageB64, prompt string) (string, error) {
 	if !c.configured() {
-		return "", fmt.Errorf("视觉模型未配置：请设置 NUPHUS_MCP_VISION_API_KEY 与 NUPHUS_MCP_VISION_MODEL"+
+		return "", fmt.Errorf("视觉模型未配置：请设置 NUPHUS_MCP_VISION_API_KEY 与 NUPHUS_MCP_VISION_MODEL" +
 			"（可选 NUPHUS_MCP_VISION_BASE_URL / NUPHUS_MCP_VISION_PROVIDER）")
 	}
 	var body []byte
@@ -136,7 +129,7 @@ func (c visionConfig) callVision(ctx context.Context, imageB64, prompt string) (
 	} else {
 		url = c.BaseURL + "/chat/completions"
 		payload := map[string]any{
-			"model":    c.Model,
+			"model":      c.Model,
 			"max_tokens": c.MaxTokens,
 			"messages": []map[string]any{
 				{"role": "user", "content": []map[string]any{
@@ -222,18 +215,25 @@ func desktopVision(args jsonx.Object, ctx *services.ToolContext) (string, error)
 	if err != nil {
 		return "", err
 	}
-	text, err := cfg.callVision(context.Background(), imageB64, imgPath)
+	// path 与 prompt 各走各的出口：前者只决定图片字节，后者才是发给模型的指令。
+	// 这里曾经把 imgPath 递进 prompt 位，于是 schema 里声明的 prompt 从不被读，
+	// 而模型收到的「指令」是一串 C:\...\shot.png。
+	text, err := cfg.callVision(context.Background(), imageB64, args.Str("prompt"))
 	if err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("description", text).JSON(), nil
 }
 
-// desktopPerceive 用本地 AI 引擎（engine.NewOcrEngine）对截图做 OCR 文本识别。
+// desktopPerceive 跑「OCR + 图标检测 → IoU 合并」这条链（engine.MergeDetect）。
 //
-// 引擎选型由工厂决定：本地 PP-OCRv4（cgo ONNX 且模型就绪）→ BYOK 视觉兜底 → 桩（空结果）。
-// 输出与既有结构兼容：id/kind/text/rect/center/confidence 的 JSON 数组（kind 恒为 text）。
-// 这正是 engine 包被实际调用的接线点——不再直接走 vision.go 自己的 BYOK HTTP 逻辑。
+// 引擎选型由「全局配置 → 图像与 OCR」那一档决定（local/v6/windows/model/off，见 engine.NewOcrEngineFor）：
+// local 才走「本地 PP-OCRv4 → BYOK 视觉兜底 → 桩」这条老链，其余各档（v6/windows/model/off）各自直达，拿不到就如实报错。
+// 图标那一路只有本地 ONNX YOLO，没有兜底，所以无 cgo 或模型缺席时它就是不可用。
+//
+// 两路的可用性必须各自如实报出：图标不可用时合并层退化成「全是 OCR、kind 全是 text」，
+// 那和「这个界面上根本没有图标」在输出里长得很像 —— 差别全在这两个读数上。
+// 输出保持与既有结构兼容：id/kind/text/source/rect/center/confidence 的 JSON 数组。
 func desktopPerceive(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	// 容错：path 非空时经 resolveInputFile 解析 file:///x、相对路径到工作目录（空 path 表示截全屏）
 	imgPath := args.Str("path")
@@ -248,33 +248,47 @@ func desktopPerceive(args jsonx.Object, ctx *services.ToolContext) (string, erro
 	if err != nil {
 		return "", err
 	}
-	ocr := engine.NewOcrEngine()
-	blocks, err := ocr.Recognize(img)
-	if err != nil {
-		return "", err
+	ocr := resolveOcr(ctx)
+	icons := engine.NewIconDetector()
+	elems, ocrCount, iconCount, ocrAvailable, iconAvailable, chainErr :=
+		engine.MergeDetect(img, ocr, icons)
+	// 只有 OCR 那一路失败才是整条链失败；图标失败时 elems 仍装着可用的文字结果，
+	// 把它连同失败原因一起交出去（合并层特意把这两种情况分开了）。
+	if elems == nil {
+		return "", chainErr
 	}
 	elements := jsonx.NewArray()
-	for i, b := range blocks {
+	for _, e := range elems {
 		elements.Add(jsonx.NewObject().
-			Put("id", i).
-			Put("kind", "text").
-			Put("text", b.Text).
-			Put("rect", jsonx.NewObject().Put("x", b.X).Put("y", b.Y).Put("w", b.W).Put("h", b.H)).
-			Put("center", jsonx.NewObject().Put("x", b.X+b.W/2).Put("y", b.Y+b.H/2)).
-			Put("confidence", b.Confidence))
+			Put("id", e.ID).
+			Put("kind", string(e.Kind)).
+			Put("text", e.Text).
+			Put("source", string(e.Source)).
+			Put("rect", jsonx.NewObject().Put("x", e.X).Put("y", e.Y).Put("w", e.W).Put("h", e.H)).
+			Put("center", jsonx.NewObject().Put("x", e.CenterX()).Put("y", e.CenterY())).
+			Put("confidence", e.Confidence))
 	}
 	out := jsonx.NewObject()
 	out.Put("engine", ocr.Name())
-	out.Put("engine_available", ocr.Available())
+	out.Put("engine_available", ocrAvailable)
+	out.Put("icon_engine", icons.Name())
+	out.Put("icon_available", iconAvailable)
 	out.Put("elements", elements)
 	out.Put("count", elements.Size())
-	out.Put("ocr_count", elements.Size())
-	out.Put("yolo_available", false)
-	out.Put("note", "desktop_perceive 已接入 engine.NewOcrEngine()：本地 PP-OCRv4 就绪时走本地 OCR，否则回退 BYOK 视觉模型，再否则桩（空结果）。")
+	out.Put("ocr_count", ocrCount)
+	out.Put("icon_count", iconCount)
+	note := fmt.Sprintf("desktop_perceive 走 engine.MergeDetect：OCR 与图标两路按 IoU 合并（阈值 %v）。"+
+		"icon_available=false 表示这台机器没有图标检测那一路（非 cgo 构建或模型缺席），此时 kind 全为 text。",
+		engine.MergeIoUThreshold)
+	if chainErr != nil {
+		// 图标那一路跑挂了：结果还是文字那份，但必须让调用方看得见少了什么。
+		note = "图标检测失败，以下仅为 OCR 结果: " + chainErr.Error() + "。" + note
+	}
+	out.Put("note", note)
 	return out.JSON(), nil
 }
 
-// desktopOcr 显式调用本地 AI 引擎做 OCR，返回文本块（text+rect+confidence）。
+// desktopOcr 按全局配置选定的 OCR 引擎做识别，返回文本块（text+rect+confidence）。
 // 这是 engine.OcrEngine 被实际调用的标准入口，便于能力自检与局部测试。
 func desktopOcr(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	// 容错：path 非空时经 resolveInputFile 解析 file:///x、相对路径到工作目录（空 path 表示截全屏）
@@ -290,7 +304,7 @@ func desktopOcr(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ocr := engine.NewOcrEngine()
+	ocr := resolveOcr(ctx)
 	blocks, err := ocr.Recognize(img)
 	if err != nil {
 		return "", err

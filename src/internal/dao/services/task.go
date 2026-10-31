@@ -11,7 +11,7 @@ const (
 	TaskDone      = "done"
 	TaskCancelled = "cancelled"
 	// TaskFailed 异常结束（模型调用失败 / 节点错误等非用户停止、非正常完成）。
-	// 与 done 严格区分：失败任务不进评审流水线、不被 stopped 覆写。
+	// 与 done 严格区分：失败任务不被 stopped 覆写。
 	TaskFailed = "failed"
 )
 
@@ -25,7 +25,10 @@ type TaskRow struct {
 	SessionID  string `json:"sessionId"`
 	UserText   string `json:"userText"`
 	ImagesJS   string `json:"imagesJson"` // 随消息上传的图片引用（JSONArray 字符串）
-	Mode       string `json:"mode"`       // agent / ask / plan
+	// AttachmentsJS 随消息上传的通用文件附件（JSONArray 字符串，元素含 url/name/kind/content）。
+	// 与 ImagesJS 分开两列而不是塞一起：图片走视觉通道、文件走正文折叠，两条配送路线不同。
+	AttachmentsJS string `json:"attachmentsJson"`
+	Mode          string `json:"mode"` // agent / ask / plan
 	Status     string `json:"status"`     // pending / running / done / failed / cancelled / stopped
 	Seq        int    `json:"seq"`
 	CreatedAt  int64  `json:"createdAt"`
@@ -33,21 +36,23 @@ type TaskRow struct {
 	FinishedAt int64  `json:"finishedAt"`
 	// UserMsgID runOne 已落库的用户消息 id（重启续跑时据此免重插）；空串=尚未落库。
 	UserMsgID string `json:"userMsgId"`
-	// ParentTaskID 任务链父任务 id；根任务（用户原始提交）为空串。评审「反馈回写→员工修订」闭环中，
-	// 每轮修订是独立子任务，parent 指向上一轮任务（需求第八节）。
+	// ParentTaskID 任务链父任务 id；根任务（用户原始提交）为空串。派生任务（如回退后续跑）
+	// 是独立子任务，parent 指向上一轮任务。
 	ParentTaskID string `json:"parentTaskId"`
 	// RootTaskID 本条任务链的根任务 id（用户原始提交），冗余列。
 	// 有了它，「查整条链」只需一次 WHERE root_task_id=? 排序，不必沿 parent_task_id 层层回溯（需求 8.7）。
 	// 根任务自身的 root_task_id = 自身 id。
 	RootTaskID string `json:"rootTaskId"`
-	// Source 任务来源：user=用户原始提交；reviewer=评审委员会反馈派生的修订子任务（需求第八节）。
+	// Source 任务来源：user=用户原始提交（派生任务目前同样由用户发起）。
 	Source string `json:"source"`
-	// SourceName 本环发起者的角色名（需求 8.2）：user 恒为「我」；reviewer 为具体评审员名
-	// （多委员合并反馈时用「、」连接，如「性能官、体验官」）。空串仅见于历史数据。
+	// SourceName 本环发起者的角色名：user 恒为「我」。空串仅见于历史数据。
 	SourceName string `json:"sourceName"`
 }
 
 // ToJSON 对外 JSON。
+//
+// **不带 AttachmentsJS**：那一列可能装着整份附件正文（PDF 转出来可到 5 万字），
+// 而任务列表是每点一次会话就拉一遍的。它唯一的读者是 RequestFromTask（读字段，不走 JSON）。
 func (t *TaskRow) ToJSON() jsonx.Object {
 	o := jsonx.NewObject()
 	o.Put("id", t.ID)
@@ -75,11 +80,14 @@ func (t *TaskRow) ToJSON() jsonx.Object {
 // 消费完置 done。进程重启后扫描 pending / running 续跑。
 type ITaskDao interface {
 	// Insert 提交即持久化一条待处理任务（status=pending），返回任务 id。
-	Insert(workerID, sessionID, userText, imagesJSON, mode string) string
-	// InsertChild 评审闭环专用：新建一条「修订子任务」（status=pending），parentTaskID 指向父任务、
-	// source 一般为 'reviewer'、sourceName 为发起者角色名（需求 8.2）。
-	// 绝不覆写原任务行（需求第八节：反馈回写→员工修订→再审查）。返回任务 id。
-	InsertChild(workerID, sessionID, userText, imagesJSON, mode, parentTaskID, source, sourceName string) string
+	//
+	// imagesJSON 与 attachmentsJSON 都是落库的「随这条消息上传的东西」：附件**必须**跟着存，
+	// 因为任务被 claim 之后请求是由这一行重建的（RequestFromTask）——只存图片的话，
+	// 排队/流式那条路上用户传的文件到不了模型，模型看到的就是一句没有任何附件的提问。
+	Insert(workerID, sessionID, userText, imagesJSON, attachmentsJSON, mode string) string
+	// InsertChild 新建一条「派生任务」（status=pending），parentTaskID 指向父任务、
+	// source/sourceName 为发起者身份（空串回落 user /「我」）。绝不覆写原任务行。返回任务 id。
+	InsertChild(workerID, sessionID, userText, imagesJSON, attachmentsJSON, mode, parentTaskID, source, sourceName string) string
 	// ParentTaskID 读取某任务的父任务 id（空串=根任务）。
 	ParentTaskID(id string) string
 	// RootTaskID 读取某任务所在链的根任务 id（空串=历史数据，未回填）。
@@ -111,6 +119,12 @@ type ITaskDao interface {
 	MarkFailed(id string)
 	// DeleteBySession 物理删除某会话的全部任务记录（不论状态）。
 	DeleteBySession(workerID, sessionID string)
+	// SessionUploadFiles 收集某会话全部任务引用到的上传文件（/uploads/<name>）文件名，
+	// 供清空会话时一并删除磁盘上的孤儿附件。
+	SessionUploadFiles(workerID, sessionID string) []string
+	// UploadFiles 收集单条任务自身 attachments_json 引用到的上传文件（/uploads/<name>）文件名，
+	// 供删除单条任务时一并删除磁盘上的孤儿附件。
+	UploadFiles(taskID string) []string
 	// DeleteByWorker 物理删除某 worker 的全部任务记录（不论状态）。
 	DeleteByWorker(workerID string)
 	// TaskIDsWithOutput 返回某会话中「已产生实际产出」的任务 id 集合

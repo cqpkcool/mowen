@@ -143,7 +143,7 @@ func TestOptimizedBuilder_BuildRequestRepairsOrphans(t *testing.T) {
 	}
 }
 
-// TestToolChoicePassthrough 验证 Request.ToolChoice 透传到 ChatRequest（auto-reviewer 用 "required"）。
+// TestToolChoicePassthrough 验证 Request.ToolChoice 透传到 ChatRequest（强制 function calling 用 "required"）。
 func TestToolChoicePassthrough(t *testing.T) {
 	b := NewBuilder()
 	cr, err := b.BuildRequest(

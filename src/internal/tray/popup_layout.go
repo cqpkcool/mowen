@@ -47,28 +47,21 @@ type popupRow struct {
 type popupLayout struct {
 	Bounds popupRect // 绝对屏幕坐标，含描边
 	Rows   []popupRow
-	TextX  int // 文字起点，相对 Bounds.Left
+	// TextX 是文字起点，相对 Bounds.Left。2026-10-12 起它不再包含任何图标栏：
+	// 那张菜单换成了微信托盘的形状（纯文字左对齐），勾与图标都不再占位。
+	TextX int
 	// 下面几格是绘制侧要照着做的度量，一律已经换算成物理像素 —— 绘制那一侧不许再拿
 	// popupMetricsCSS 的 CSS 数自己乘一遍：那正是「两套货币混记」的形状（见文件头）。
-	FontPx     int
-	Radius     int // 外框圆角
-	ItemRadius int // 悬停条自己的圆角（比外框小一枚，见 popupMetrics.itemRadius）
-	Pad        int
-	ItemPadH   int
-	Border     int
-	// Gutter 与 IconBox 是分开的两格：前者是「文字前那一栏」的整宽（图标 + gap），后者只是
-	// 图标自己那格。勾要画在**后者的位置并且在前者里居中**，只递一个数的话绘制侧就得猜。
-	Gutter  int
-	IconBox int
+	FontPx   int
+	Pad      int
+	ItemPadH int
+	Border   int
 }
 
 // itemLeft / itemRight 是每一行的内容（悬停条、分隔线的可用外沿）在**窗口自己坐标**里的边界。
 // 相对 Bounds.Left：绘制那侧拿到的坐标系就是从 0 开始的客户区。
 func (l popupLayout) itemLeft() int  { return l.Border + l.Pad }
 func (l popupLayout) itemRight() int { return l.Bounds.width() - l.Border - l.Pad }
-
-// checkX 是勾那一枚该落在的横坐标（相对窗口）：在文字前那一栏里居中。
-func (l popupLayout) checkX() int { return l.itemLeft() + (l.Gutter-l.IconBox)/2 }
 
 // layoutPopup 把一张菜单排进屏幕。
 //
@@ -86,7 +79,6 @@ func layoutPopup(m popupMetrics, entries []popupEntry, dpi int, cur popupPoint, 
 	pad := scalePx(m.pad, dpi)
 	border := scalePx(m.border, dpi)
 	itemPadH := scalePx(m.itemPadH, dpi)
-	gutter := scalePx(m.gutter(), dpi)
 	itemH := scalePx(m.itemHeight(), dpi)
 	sepH := scalePx(m.separatorHeight(), dpi)
 	minW := scalePx(m.minWidth, dpi)
@@ -109,31 +101,24 @@ func layoutPopup(m popupMetrics, entries []popupEntry, dpi int, cur popupPoint, 
 		})
 		y += h
 	}
-	// 左右各一份 .ctx-item 的内衬，再加勾选那一栏与外框的两层留白。
-	contentW := gutter + maxText
-	w := 2*border + 2*pad + 2*itemPadH + contentW
+	// 左右各一份 .ctx-item 的内衬，再加外框的两层留白。文字前不再留任何图标栏，
+	// 所以宽度就是「最长那行文字」加上这四份（2026-10-12 换形，见 popupMetrics 顶上那段）。
+	w := 2*border + 2*pad + 2*itemPadH + maxText
 	if w < minW {
 		w = minW
 	}
 	h := 2*border + 2*pad + (y - pad) // y 此刻是内容底部（含最后一行下面那份 pad），减回去
 
-	// TextX 用的必须是**宽度那一条算式里的同一个 gutter**：分开换算（图标与 gap 各自
-	// scalePx 再相加）在部分 DPI 上与「合起来换算」差一像素，而差的那一像素正好落在
-	// 最右边 —— 文字被裁掉最后一个字，只有画出来才看得见。
 	l := popupLayout{
 		Bounds: popupRect{
 			Left: cur.X, Top: cur.Y - h, Right: cur.X + w, Bottom: cur.Y,
 		},
 		Rows:       rows,
-		TextX:      border + pad + itemPadH + gutter,
+		TextX:      border + pad + itemPadH,
 		FontPx:     scalePx(m.fontPx, dpi),
-		Radius:     scalePx(m.radius, dpi),
-		ItemRadius: scalePx(m.itemRadius, dpi),
 		Pad:        pad,
 		ItemPadH:   itemPadH,
 		Border:     border,
-		Gutter:     gutter,
-		IconBox:    scalePx(m.iconSize, dpi),
 	}
 	l.Bounds = placeIn(l.Bounds, work)
 	return l

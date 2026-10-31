@@ -281,19 +281,21 @@ func TestStaticRunPillStepsFallbackKeepsTurnIdentity(t *testing.T) {
 		t.Fatal("setHistorySteps 不再是那唯一的赋值点")
 	}
 	// 派生值必须整体重算，不做增量：尾组没有 todo_write 时 close() 要交出 null。
-	stamp := jsFn(t, app, "function stampTurnSteps(list) {")
-	for _, want := range []string{"tail = todos;", "msgs.length ? lastTurnTodos(msgs) : null", "return tail;"} {
+	stamp := jsFn(t, app, "function stampTurnSteps(list, openTailTask) {")
+	// 「tail = halfOpen ? null : todos」这一句同时承两件事：尾组整体重算（不增量、不保留上一组），
+	// 以及页边界切在半轮时那一半截**不把自己的清单交给进度条**（DAO 每页有硬行数天花板之后才有的分支）。
+	for _, want := range []string{"tail = halfOpen ? null : todos;", "msgs.length ? lastTurnTodos(msgs) : null", "return tail;"} {
 		if !strings.Contains(stamp, want) {
 			t.Fatalf("stampTurnSteps 缺 %q：尾组一旦做增量或保留上一组的值，进度条会报上一轮的任务清单", want)
 		}
 	}
-	if !strings.Contains(jsFn(t, app, "function renderHistory(list) {"), "setHistorySteps(stampTurnSteps(list))") {
+	if !strings.Contains(jsFn(t, app, "function renderHistory(list, page) {"), "setHistorySteps(stampTurnSteps(list))") {
 		t.Fatal("renderHistory 不再把尾组清单交给 setHistorySteps：兜底整条断源，刷新后进度段照旧会消失")
 	}
 
 	// ③ 作废点逐条点名（下限闸只数调用点，不数本测试文件自己的字面量）。
 	invalidate := map[string]string{
-		"renderHistory":   jsFn(t, app, "function renderHistory(list) {"),
+		"renderHistory":   jsFn(t, app, "function renderHistory(list, page) {"),
 		"resetChatState":  jsFn(t, app, "function resetChatState() {"),
 		"submitSync":      jsFn(t, app, "function submitSync(payload) {"),
 		"submitStreaming": jsFn(t, app, "function submitStreaming(payload) {"),

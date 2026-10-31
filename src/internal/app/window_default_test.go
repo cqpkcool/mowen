@@ -2,7 +2,8 @@ package app
 
 // 「命令行上没写 --window 时屏幕上要不要有一张窗」那一条默认的用例（#49 立、#68 改判、
 // #95 托盘态改建隐藏窗、2026-10-06 按 wxbot 那个形状再改判一次：托盘态一张都不建、
-// 2026-10-08 又改回「托盘+裸启动建隐藏窗」，让「打开主界面」能回到自定义无边框窗体）。
+// 2026-10-08 又改回「托盘+裸启动建隐藏窗」、2026-10-23 第五次改判：裸启动一律建**看得见**的窗，
+// 隐藏那一格整族删除 —— 双击图标这个动作本身就是在说「把这个应用给我看」）。
 //
 // 从 window_cli_test.go 分出来是因为这一族的判据要吃 desktop_flags.go 与 impl.go 两份源码，
 // 与本包其余那些「递给壳怎么递」的用例不是一回事；而 1,000 行体量围栏只看文件长度，不分主题。
@@ -65,39 +66,33 @@ func TestReadFlagSeesEveryWrittenSpelling(t *testing.T) {
 // TestResolveWindowFaceShape 「没写 --window」时屏幕上该不该有一张窗的那张表。
 //
 // 各格各有名字，因为它们各自的失效面不一样：带壳那两格管「无壳构建的裸启动会往登录项里
-// 登记一条开机必然落空的窗口」，裸启动那两格管「`server.exe --rootDir …` 是有人在配置起进程，
-// 不是双击图标要看界面的人」，托盘那三格是两次改判的全部内容 ——
-// 2026-09-28 那条是「默认起托盘时不许凭空放出窗口」，2026-10-06 那条是「也不必替它养一扇
-// 没人看见的窗，界面交给系统默认浏览器」：判成 windowShown 的人双击图标会凭空多出一扇窗，
-// 退回 2026-09-29 那一格（建而不露面）则要为一扇从没露过面的窗付一整个 WebView2 进程组。
-// 两种都编译得过、两种都不报错，只有这张表分得开。
+// 登记一条开机必然落空的窗口」，裸启动那几格管「`server.exe --rootDir …` 是有人在配置起进程，
+// 不是双击图标要看界面的人」—— 判成 windowDefaulted 的人在开机桌面上会凭空多出一扇必须手动
+// 关掉的窗，而那件事只在别人开机那天看得见；托盘那两格是 2026-10-23 改判的全部内容：
+// 托盘挂不挂**不再参与**窗口这一格的判定（两张脸答的是两个问题：有没有常驻把手 / 要不要现在给我看）。
 // 最后几格管「用户显式写下的那句话推翻默认」，这一条是「默认」这个词唯一还能成立的条件。
 func TestResolveWindowFaceShape(t *testing.T) {
-	on := launchFacts{shellBuilt: true, resides: true, bare: true}
-	noShell := launchFacts{shellBuilt: false, resides: true, bare: true}
-	noBare := launchFacts{shellBuilt: true, resides: true, bare: false}
-	withTray := launchFacts{shellBuilt: true, resides: true, bare: true, trayOn: true}
+	on := hostFacts{shellBuilt: true, resides: true, bare: true}
+	onWithTray := hostFacts{trayPossible: true, shellBuilt: true, resides: true, bare: true}
+	noShell := hostFacts{shellBuilt: false, resides: true, bare: true}
+	noBare := hostFacts{shellBuilt: true, resides: true, bare: false}
 	cases := []struct {
 		name              string
 		written, explicit bool
-		f                 launchFacts
+		f                 hostFacts
 		want              windowFace
 	}{
-		{"显式要窗口（带参数）", true, true, noBare, windowShown},
-		{"显式要窗口（无壳构建也照写，让它在现场报错）", true, true, launchFacts{}, windowShown},
-		{"显式要窗口，且托盘也开着 → 两张脸都要", true, true, withTray, windowShown},
+		{"显式要窗口（带参数）", true, true, noBare, windowFlagged},
+		{"显式要窗口（无壳构建也照写，让它在现场报错）", true, true, hostFacts{}, windowFlagged},
+		{"显式要窗口，且托盘也开着 → 两张脸都要", true, true, onWithTray, windowFlagged},
 		{"显式不要窗口 + 带壳裸启动 → 一张都不建", true, false, on, windowNone},
-		{"没托盘：带壳 + 裸启动 → 开一张看得见的窗（旧形状，--no-tray 那条退路）", false, false, on, windowShown},
-		{"没托盘：带壳但带了参数 → 不开", false, false, noBare, windowNone},
-		{"没托盘：裸启动但这次构建没壳 → 不开", false, false, noShell, windowNone},
-		{"两个都不满足 → 不开", false, false, launchFacts{}, windowNone},
-		// 这一格是 2026-10-08 改判：托盘+裸启动时建一张隐藏窗，等用户点「打开主界面」再
-		// 带回来；不建窗就只能 fallback 到浏览器/app 模式窗，看不到自定义无边框窗体。
-		// 它必须排在裸启动那条之前才成立（裸启动今天默认就挂着托盘）。
-		{"托盘开着 + 裸启动 → 建隐藏窗（点打开主界面时才露面）", false, false, withTray, windowHidden},
-		{"托盘开着 + 没壳 + 裸 → 一张都建不出来", false, false, launchFacts{resides: true, bare: true, trayOn: true}, windowNone},
-		{"托盘开着但不驻留（冒烟那一次）→ 不为一扇没人看见的窗付一份 WebView2",
-			false, false, launchFacts{shellBuilt: true, bare: true, trayOn: true}, windowNone},
+		{"带壳 + 裸启动 → 开一张看得见的窗（2026-10-23 的裁定）", false, false, on, windowDefaulted},
+		{"托盘也按默认挂着，同样是看得见的窗（托盘不再参与这一格）", false, false, onWithTray, windowDefaulted},
+		{"带壳但带了参数 → 不开（脚本 / 登录项那一种）", false, false, noBare, windowNone},
+		{"裸启动但这次构建没壳 → 不开", false, false, noShell, windowNone},
+		{"裸启动但不驻留（冒烟那一次）→ 不为一扇没人看见的窗付一份 WebView2",
+			false, false, hostFacts{shellBuilt: true, bare: true}, windowNone},
+		{"两个都不满足 → 不开", false, false, hostFacts{}, windowNone},
 	}
 	for _, tc := range cases {
 		if got := resolveWindowFace(tc.written, tc.explicit, tc.f); got != tc.want {
@@ -107,52 +102,74 @@ func TestResolveWindowFaceShape(t *testing.T) {
 	}
 }
 
-// TestWindowFaceAccessorMarksOnlyTheVisibleFace 三个取值与谓词的对应关系。
+// TestWindowFacePredicatesSplitScreenFromRegistration 三个取值与两个谓词的对应关系。
 //
-// startsVisible() 决定登录项里写不写 `--window` 与屏幕上是否一开始就有一张脸；
-// buildsWindow() 决定驻留等不等 Wails 的消息循环。托盘态那张隐藏窗不 startsVisible，
-// 但要 buildsWindow —— 两者必须分家，否则隐藏窗那一路会塌成「不建窗」或「凭空露脸」。
-func TestWindowFaceAccessorMarksOnlyTheVisibleFace(t *testing.T) {
+// startsVisible() 决定屏幕上是否一开始就有一张脸（以及驻留要不要泵 Wails 消息循环）；
+// registers() 决定登录项里写不写 `--window`。两者必须分家：裸启动那张脸要在屏幕上，
+// 却**不许**进登记项 —— 开机那条命令行不裸，把它钉进注册表就是往别人的开机桌面上放一扇窗。
+// 合成一个谓词的话，两种坏法各有一边会红，而另一边静默：要么双击看不到界面，要么开机多一扇窗。
+func TestWindowFacePredicatesSplitScreenFromRegistration(t *testing.T) {
 	cases := []struct {
-		face              windowFace
-		wantStartsVisible bool
-		wantBuilds        bool
+		face                     windowFace
+		wantVisible, wantRegisters bool
 	}{
 		{windowNone, false, false},
-		{windowShown, true, true},
-		{windowHidden, false, true},
+		{windowFlagged, true, true},
+		{windowDefaulted, true, false},
 	}
 	for _, tc := range cases {
-		if got := tc.face.startsVisible(); got != tc.wantStartsVisible {
-			t.Errorf("%v.startsVisible() = %v，期望 %v", tc.face, got, tc.wantStartsVisible)
+		if got := tc.face.startsVisible(); got != tc.wantVisible {
+			t.Errorf("%v.startsVisible() = %v，期望 %v", tc.face, got, tc.wantVisible)
 		}
-		if got := tc.face.buildsWindow(); got != tc.wantBuilds {
-			t.Errorf("%v.buildsWindow() = %v，期望 %v", tc.face, got, tc.wantBuilds)
+		if got := tc.face.registers(); got != tc.wantRegisters {
+			t.Errorf("%v.registers() = %v，期望 %v", tc.face, got, tc.wantRegisters)
 		}
 	}
 }
 
-// TestPlanFacesOrderTrayBeforeWindow 「窗口的默认吃的是托盘的结果」这一条必须是**先后**的。
+// TestRegistrationViewNeverCarriesTheBareFace 钉住「裸启动那张脸不进登记项」这一条在
+// facePlan 那一层的形状 —— 上面那张表判的是 resolveWindowFace，这一格判的是它的下游读者。
 //
-// 反过来写（窗口先定、托盘后定）编译得过、resolveWindowFace 的表也照样绿，因为只有
-// planFaces 里那一句的顺序决定「默认起托盘的那一次拿到的是 trayOn=true 那份事实，因而一张
-// 窗都不建，而不是当空多出一扇」。2026-10-06 改判之后这一钉比原来更硬：先后写反的表现
-// 从「多一扇看不见的窗」换成「多一扇看得见的窗」，直接推翻那条不许凭空放窗的裁定。
-// 这就是本轮唯一一处「顺序错了没人说话」的接线，所以它得有自己的判据，
-// 而不是夹在上面那张表里。
-func TestPlanFacesOrderTrayBeforeWindow(t *testing.T) {
+// 为什么值得单列：registrationView 曾经递 startsVisible()，而那一版在**改判之前**是对的
+// （那时托盘态压根不建窗，两张表恰好同值）。改判之后两个谓词第一次分家，抄旧的那一格
+// 编译得过、上面那张表也照样绿，唯一的后果在别人的开机那天：桌面上多出一扇必须手动关掉的窗。
+func TestRegistrationViewNeverCarriesTheBareFace(t *testing.T) {
+	bare := planFaces(faceRequest{facts: hostFacts{trayPossible: true, shellBuilt: true, resides: true, bare: true}})
+	if !bare.window.startsVisible() {
+		t.Fatal("裸启动这一趟屏幕上没有窗：这一格的另一半（不登记）就成了空判据")
+	}
+	if got := bare.registrationView()[windowFlag]; got {
+		t.Error("裸启动那张脸被算进了登记项：开机那条命令行不裸，登录项会替用户多开一扇窗")
+	}
+	if got := bare.registrationView()[trayFlag]; !got {
+		t.Error("托盘那一格没进登记项：它与窗口那一张脸不是一回事，默认挂着就该照常登记")
+	}
+	flagged := planFaces(faceRequest{window: flagValue{written: true, on: true},
+		facts: hostFacts{trayPossible: true, shellBuilt: true, resides: true, bare: false}})
+	if got := flagged.registrationView()[windowFlag]; !got {
+		t.Error("明写的 --window 没进登记项：用户写下的那一面必须被记住")
+	}
+}
+
+// TestPlanFacesReadsBothFacesFromTheSameRequest 两张脸都由 planFaces 一处定，且各读各的事实。
+//
+// 曾经这里钉的是**先后**（窗口的默认要吃托盘的结果），2026-10-23 之后窗口不再看托盘，
+// 那条接线连同它的围栏一起删了。留下来这一格钉的是另一件事：两张脸都必须出自同一个
+// faceRequest —— 少递一半（例如窗口那格吃一份就地拼出来的事实）编译得过、纯函数表也照样绿，
+// 而表现是「命令行上写的那一句在某一张脸上不生效」。
+func TestPlanFacesReadsBothFacesFromTheSameRequest(t *testing.T) {
 	body := funcBody(t, codeOf(t, "desktop_flags.go"), "planFaces")
-	iTray := strings.Index(body, "resolveTrayFlag(")
-	iWindow := strings.Index(body, "resolveWindowFace(")
-	if iTray < 0 || iWindow < 0 {
-		t.Fatalf("判据认不出：托盘=%d 窗口=%d", iTray, iWindow)
+	for _, need := range []*regexp.Regexp{
+		regexp.MustCompile(`resolveTrayFlag\(r\.tray\.written, r\.tray\.on, r\.facts\)`),
+		regexp.MustCompile(`resolveWindowFace\(r\.window\.written, r\.window\.on, r\.facts\)`),
+	} {
+		if !need.MatchString(body) {
+			t.Errorf("planFaces 里没有 %s：两张脸不再吃同一份请求", need)
+		}
 	}
-	if iTray > iWindow {
-		t.Error("窗口先于托盘定：托盘的默认没递进 launchFacts，裸启动会两张脸都开")
-	}
-	// 递进去的必须是刚算出来的那个**结果**，不是命令行上写没写过 --tray。
-	if !regexp.MustCompile(`trayOn:\s*trayOn\b`).MatchString(body) {
-		t.Errorf("launchFacts.trayOn 不吃托盘结果：%s", body)
+	// 反向：窗口那一格不许再从托盘的结果里取值（那正是被删掉的那条接线）。
+	if strings.Contains(body, "trayOn") {
+		t.Errorf("planFaces 里又出现了 trayOn：窗口那张脸重新去看托盘的结果了（%s）", body)
 	}
 }
 

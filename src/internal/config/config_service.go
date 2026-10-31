@@ -17,6 +17,14 @@ type ConfigService interface {
 	McpDir() string
 	SkillsDir() string
 	Workspace() string
+	// WorkDir 公共工作目录 <数据根>/work —— 暂存(temp) / 模板库(template) / 上传附件(uploads)
+	// 三棵树的共同父目录，2026-10-27 用户裁定合并收成一处。它同时是文件工具沙箱的**第二圈**
+	// （除员工工作目录外，模型 function calling 只在这一圈内可自由读写），所以圈必须是这一枚
+	// 而不是数据根本身：根下还躺着 worker.db 与 config.properties（里面有模型 API Key）。
+	WorkDir() string
+	// UploadsDir 上传附件目录 <数据根>/work/uploads。旧状是八个调用点各拼一次字面量 "uploads"，
+	// 漏改任何一处的症状是「附件写进去了、读不出来」，看着像业务 bug，没人会怀疑到路径拼接。
+	UploadsDir() string
 
 	// ---------------------------------------------------- 服务监听
 	Host() string
@@ -61,18 +69,6 @@ type ConfigService interface {
 	AttachTextCap() int
 	StagnationFeedback() bool
 	StagnationFeedbackAt() int
-
-	// ---------------------------------------------------- 评审员（独立 agent loop，与 worker 解耦）
-	// 评审级独立超时（毫秒）：非流式评审调用（client.Chat）的总耗时上限，默认 120s。
-	// 与 worker 的 model.timeoutMs 解耦，避免内网模型网关偶发挂起把整条评审链无限拖长（R-6）。
-	ReviewerTimeoutMs() int
-	// 评审员内部 agent loop 最大轮数（每轮=一次模型调用），默认 8。
-	// 不复用 worker 的 ai.agent.maxLoopRounds（默认 300），否则模型不吐 VERDICT 时会空转到 300 轮（R-5/③）。
-	ReviewerMaxLoopRounds() int
-	// 评审调度是否异步剥离 drain（P1-4，★架构级）。默认 false（同步，与历史行为一致）。
-	// true 时 postDrain 把评审链交给独立评审池、drain goroutine 立即释放调度槽（不再占 worker 槽跑评审，部分修复 R-0），
-	// 评审池持有 producing 窗口跑完评审链（渲染与原同步路径等价）。需跑通全部现有 e2e 后再默认打开。
-	ReviewAsync() bool
 
 	// ---------------------------------------------------- 对话模式
 	DefaultMode() string
@@ -177,6 +173,17 @@ type ConfigService interface {
 	// DevEnvPaths 返回开发者环境配置的工具链路径（mavenPath / goPath / pythonPath / javaPath /
 	// nodePath / envDesc → 用户配置的原始路径，未配置为空串）。终端工具据此把 bin 目录前置注入 PATH。
 	DevEnvPaths() map[string]string
+
+	// ---------------------------------------------------- 图像与 OCR（全局选型，三处 OCR 消费者共用）
+	// OcrEngineKind OCR 引擎档位：local（本地 PP-OCRv4 链，缺省即现状）/ v6（本地 PP-OCRv6 那一本，
+	// 起不来就报错、不降级）/ windows（系统自带 OCR）/ model（远程视觉模型）/ off（停用）。
+	OcrEngineKind() string
+	// OcrModelConfigId model 档位要用的 model_configs 行 id；空 = 未选。
+	// 只存 id 不存 baseUrl/apiKey：密钥留在 model_configs 那一行，既不外泄进 AllConfig 的 values，
+	// 也复用现成的脱敏与「留空不修改」纪律。
+	OcrModelConfigId() string
+	// OcrTaskPrompt model 档的任务提示词（要求回带 rect 的 JSON 数组）；空 = 用缺省那份。
+	OcrTaskPrompt() string
 
 	// ---------------------------------------------------- 配置读写
 	WorkerDefaults() jsonx.Object

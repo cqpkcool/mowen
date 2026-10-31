@@ -31,15 +31,21 @@ const API = () => BASE + '/api/ai/workers/' + encodeURIComponent(WID) + '/agentl
 // 出厂默认画布上「已知的一处压线」：{ 卡片类型, 被压的边 = fromType→toType }。
 //
 // 这不是豁免表糊弄断言，而是本套件第一次跑就抓出来的真实结论：
-// 默认 6 节点画布把 开始/模型/分支/压缩 排在同一行（y=134），卡片的左右端口在这行的中线上；
-// 回喂边「上下文压缩 → 模型」的两个控制点与两端点 y 全等于该中线，于是它是一条**水平直线**，
-// 从压缩的右端口绕出去、横穿整行、插进模型的左端口 —— 途中正好穿过「分支」卡片的两个端口。
+// 默认画布把 开始/模型/分支/工具 排在同一行（同一 y），卡片的左右端口在这行的中线上；
+// 回喂边「执行工具 → 模型」的两个控制点与两端点 y 全等于该中线，于是它是一条**水平直线**，
+// 从工具的右端口绕出去、横穿整行、插进模型的左端口 —— 途中正好穿过「分支」卡片的两个端口。
 // 也就是说：出厂画布自己就会被人读错连线关系，告警报得没错。
 //
-// 修法要么动后端拓扑布局（把回喂边的两端排到不同行），要么给回喂边做绕行路径 ——
-// 两者都是独立工作项（后者在「未批」清单里），本套件不顺手改。这里把这一处钉成基线：
-// 布局一改好，本断言会红着提醒把基线清空。
-const KNOWN_BASELINE = [{ type: 'branch', edge: 'compact→model' }];
+// （2026-09-24：这条边原先叫 compact→model —— 回喂口上挂着一个独立压缩节点。压缩入口并入
+//  模型节点后那一站没了，工具节点直连回模型，压的是同一张分支卡片，故基线随边名一起改。
+//  若后端拓扑布局改了行、这一处不再压线，本断言会红着提醒把基线清空。）
+//
+// （2026-10-05 换 wxbot 卡片形状后清空：卡片从 224×88 收成 96×80、行距随之从 60 放宽到 88，
+//  回喂边的两端（工具 y=60 / 模型 y=144）落到了不同行，那条线不再是水平直线，
+//  分支卡片的两个端口随之脱开。实测压线集合 = 空，且这是形状变的副产物，不是判定变松 ——
+//  判定变松由下面第 2 项（真拖到线上必须亮）兜住。若哪天布局又把这几站排回同一行，
+//  本断言会红着提醒把这一处重新登记。）
+const KNOWN_BASELINE = [];
 
 // 读一次画布：节点坐标 + 连线端点，供选点与「计数不变」兜底使用。
 async function graph(page) {
@@ -69,8 +75,52 @@ async function geomIndex(page, g) {
       label: (label[e.from] || e.from) + '→' + (label[e.to] || e.to),
       key: (type[e.from] || e.from) + '→' + (type[e.to] || e.to)
     }));
-    return { label, type, nodes: gr.nodes, edges };
+    // 卡片在屏幕上真画出来的盒子（换算回世界坐标）一并交回：判定用的是 JS 常量，画出来的是
+    // CSS，两者一旦分叉（少 box-sizing、边框挤进尺寸），只有量出来的这个矩形会说真话。
+    const world = document.querySelector('.rf-cv-world');
+    const sm = world ? /scale\(([-\d.]+)\)/.exec(world.style.transform || '') : null;
+    const sc = sm ? parseFloat(sm[1]) : 1;
+    const first = document.querySelector('.rf-cnode');
+    const rb = first ? first.getBoundingClientRect() : { width: 0, height: 0 };
+    return { label, type, nodes: gr.nodes, edges,
+      box: { w: Math.round(rb.width / sc), h: Math.round(rb.height / sc) } };
   }, g);
+}
+
+// 连线端点必须扎在**真画出来的**卡片边上。
+// 端点是 JS 按 RF_CV_W/RF_CV_H/RF_CV_PORT_Y 算的，卡片边界是 CSS 画的：静态围栏能钉住
+// 「CSS 写的尺寸 = JS 常量」，钉不住浏览器实际量出来的那一条（box-sizing、边框厚度都会挤它）。
+// 这里两头各比一次：路径起点应正好落在源卡片右缘的盒子中线上（端口就是那个中点，
+// 顺带证 RF_CV_PORT_Y = 卡片高/2 在渲染侧也成立）；箭头尖端应贴在目标卡片左缘——刻意比尖端
+// 而不是比路径终点，因为路径终点按设计退让了 18px（那一段开放空间是留给箭头的）。
+async function endpointParity(page, idx) {
+  return page.evaluate(ix => {
+    const byId = {};
+    ix.nodes.forEach(n => { byId[n.id] = n; });
+    const bad = [];
+    const paths = document.querySelectorAll('.rf-cv-edges path.rf-cv-edge');
+    paths.forEach(p => {
+      const eid = p.getAttribute('data-eid');
+      const e = ix.edges.find(x => String(x.id) === String(eid));
+      if (!e) { bad.push('连线 ' + eid + ' 在 DOM 里找不到对应的边'); return; }
+      const a = byId[e.from], b = byId[e.to];
+      if (!a || !b) { bad.push('连线 ' + eid + ' 两端有节点不在画布上'); return; }
+      const s = p.getPointAtLength(0);
+      const wantS = { x: a.x + ix.box.w, y: a.y + ix.box.h / 2 };
+      if (Math.abs(s.x - wantS.x) > 2 || Math.abs(s.y - wantS.y) > 2) {
+        bad.push(e.key + ' 起点 (' + Math.round(s.x) + ',' + Math.round(s.y) + ') 不在源卡片右缘中线 (' + wantS.x + ',' + wantS.y + ')');
+      }
+      const g = p.parentNode ? p.parentNode.querySelector('polygon.rf-cv-arrow') : null;
+      if (!g) return; // 太短的边本就不画箭头（renderEdges 里 len > 40 那条）
+      const tip = (g.getAttribute('points') || '').trim().split(/\s+/)[0].split(',').map(Number);
+      if (tip.length < 2 || !isFinite(tip[0]) || !isFinite(tip[1])) { bad.push(e.key + ' 箭头 points 读不出'); return; }
+      const wantT = { x: b.x, y: b.y + ix.box.h / 2 };
+      if (Math.abs(tip[0] - wantT.x) > 3 || Math.abs(tip[1] - wantT.y) > 3) {
+        bad.push(e.key + ' 箭头尖 (' + Math.round(tip[0]) + ',' + Math.round(tip[1]) + ') 没贴在目标卡片左缘 (' + wantT.x + ',' + wantT.y + ')');
+      }
+    });
+    return { bad, paths: paths.length };
+  }, idx);
 }
 
 // 在浏览器里算「把哪张卡片拖到哪条无关线上」，并一次性给出鼠标坐标。
@@ -129,11 +179,21 @@ async function pickDrop(page, g, idx) {
 async function onEdgeMap(page) {
   return page.evaluate(() => {
     const out = {};
+    // 压线告警对用户只有两个出口：卡片那圈琥珀虚线、侧栏那行小字。类名只证明 JS 想过要告警，
+    // 证明不了描得出来 —— CSS 把 `.rf-cnode.rf-onedge { outline: … }` 整条删掉时 classList 一字未改，
+    // 而 `--cv-warn` 目前没有任何静态围栏引用它（抄一份色值进测试会变成第二套表，所以这里改读
+    // **同一枚 token 在侧栏那行字上的解析结果**，两边同色才算告警真的成对出现）。
+    const ref = document.querySelector('.rf-onedge-text');
+    const warnColor = ref ? window.getComputedStyle(ref).color : '';
     document.querySelectorAll('.rf-cnode').forEach(el => {
+      const cs = window.getComputedStyle(el);
+      const dashed = cs.outlineStyle === 'dashed' && (parseFloat(cs.outlineWidth) || 0) >= 2;
       out[el.getAttribute('data-nid')] = {
         warned: el.classList.contains('rf-onedge'),
         names: (el.getAttribute('data-onedge') || '').split(' / ').filter(Boolean),
-        title: el.getAttribute('title') || ''
+        title: el.getAttribute('title') || '',
+        outline: cs.outlineStyle + ' ' + cs.outlineWidth + ' ' + cs.outlineColor,
+        paintsWarnOutline: dashed && (!warnColor || cs.outlineColor === warnColor)
       };
     });
     return out;
@@ -180,11 +240,13 @@ const sideText = page => page.evaluate(() => {
 
 // 压线判定变红时，把整幅几何打出来：谁的矩形、压住哪条边、边是哪两个端点。
 // 没有这一行日志就得靠猜「是真穿模还是判定误报」，两种成因的修法完全相反。
+// 矩形宽高取自真画出来的卡片盒子（idx.box），别写死数字 —— 卡片尺寸一改，写死的日志会
+// 给出一个假矩形，看日志的人照着它推理，正好把唯一那条真话绕开。
 function dumpGeom(g, idx) {
   console.log('  ── 画布几何 ──');
   g.nodes.forEach(n => {
     console.log('  node ' + n.id + ' type=' + n.type + ' @(' + n.x + ',' + n.y + ') 名=' + idx.label[n.id] +
-      ' 矩形=[' + n.x + ',' + (n.x + 224) + ']×[' + n.y + ',' + (n.y + 88) + ']');
+      ' 矩形=[' + n.x + ',' + (n.x + idx.box.w) + ']×[' + n.y + ',' + (n.y + idx.box.h) + ']');
   });
   idx.edges.forEach(e => {
     console.log('  edge ' + e.id + ' ' + e.label + '  [' + e.key + ']  ' + e.from + ' → ' + e.to);
@@ -237,6 +299,14 @@ async function waitPos(page, nid, want) {
 
     const idx0 = await geomIndex(page, g0);
 
+    // ── 0. 渲染侧的几何契约：卡片盒子与连线端点必须是同一个尺寸
+    check('画布上的连线都能量到端点（选择器没漂，端点核对不是空跑）', idx0.box.w > 0 && idx0.edges.length >= 2,
+      'box=' + idx0.box.w + '×' + idx0.box.h + ' edges=' + idx0.edges.length);
+    const ep = await endpointParity(page, idx0);
+    check('连线起点在源卡片右缘中线、箭头尖贴在目标卡片左缘（JS 端点 = CSS 画出的盒子）',
+      ep.bad.length === 0 && ep.paths >= idx0.edges.length,
+      'paths=' + ep.paths + ' 偏差=' + ep.bad.join(' | '));
+
     // ── 1. 基线：出厂布局的压线集合必须恰好等于已登记的那一处
     const m0 = await onEdgeMap(page);
     const base = overlapSet(m0, idx0);
@@ -260,7 +330,13 @@ async function waitPos(page, nid, want) {
     const idx1 = await geomIndex(page, g1);
     const m1 = await onEdgeMap(page);
     const hit = m1[pick.nodeId];
-    check('拖到无关连线上后，该卡片出现压线描边 .rf-onedge', !!hit && hit.warned, JSON.stringify(hit));
+    check('拖到无关连线上后，该卡片真的被描出压线虚线（不是只挂上 .rf-onedge 类名）',
+      !!hit && hit.warned && hit.paintsWarnOutline,
+      JSON.stringify(hit && { warned: hit.warned, outline: hit.outline, paintsWarnOutline: hit.paintsWarnOutline }));
+    // 反向：没压线的卡片不许带着这圈虚线（否则「告警」变成常驻装饰，上面那条永远也红不了）。
+    const deco = Object.keys(m1).filter(function (nid) { return !m1[nid].warned && m1[nid].paintsWarnOutline; });
+    check('未压线的卡片一枚都不描这圈虚线（告警必须只在压住时出现）',
+      deco.length === 0, deco.join(',') + ' :: ' + JSON.stringify(m1[deco[0]] || {}));
     check('描边卡片用 data-onedge 点名被压住的那条连线',
       !!hit && hit.names.indexOf(pick.expectLabel) >= 0,
       'data-onedge=' + (hit ? hit.names.join(' / ') : '∅') + ' 期望含 ' + pick.expectLabel);
@@ -278,12 +354,21 @@ async function waitPos(page, nid, want) {
     check('被压连线自己的两端不为这条线告警（判定排除了自身端点）',
       endsNamed.length === 0, endsNamed.map(id => id + '[' + m1[id].names.join(' / ') + ']').join(', '));
 
-    // ── 4. 其它新亮的告警只准点名「与被拖卡片相关的边」：拖一张卡片只会挪它自己的连线
+    // ── 4. 其它**新亮**的告警只准点名「与被拖卡片相关的边」：拖一张卡片只会挪它自己的连线。
+    //    必须对 m0 取差集再比：基线那一处在拖之前就已经亮着，拿拖后的绝对快照比，
+    //    等于把一条已登记的存量当成「凭空多出的第三方边」。
+    //    2026-09-24 压缩入口并入模型节点后出厂少了一站、pickDrop 选中的组合随之改变，
+    //    这条潜伏的判据才第一次报红（被拖卡片本身没有任何越界动作）。
     const movedIds = idx1.edges.filter(e => e.from === pick.nodeId || e.to === pick.nodeId).map(e => e.label);
+    const alreadyOn = {};
+    Object.keys(m0).forEach(nid => {
+      (m0[nid].names || []).forEach(l => { alreadyOn[nid + '|' + l] = true; });
+    });
     const stranger = [];
     Object.keys(m1).forEach(nid => {
       if (!m1[nid].warned || nid === pick.nodeId) return;
       m1[nid].names.forEach(l => {
+        if (alreadyOn[nid + '|' + l]) return; // 拖之前就压着的存量，归基线那条断言管
         if (movedIds.indexOf(l) < 0) stranger.push(nid + '(' + idx1.type[nid] + ')→[' + l + ']');
       });
     });

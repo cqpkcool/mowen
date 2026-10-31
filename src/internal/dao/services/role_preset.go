@@ -14,9 +14,14 @@ type RolePreset struct {
 	// DefaultTools 该角色的默认工具白名单（function calling 工具名）。
 	// 空 = 不限制：预设不表态，套用它的 worker 保持原有工具勾选，运行期仍按 worker 自身配置注册。
 	DefaultTools []string `json:"defaultTools"`
-	SortOrder    int      `json:"sortOrder"`
-	BuiltIn      bool     `json:"builtIn"`
-	CreatedAt    int64    `json:"createdAt"`
+	// LoopType 该角色建议的 agentloop 默认画布类型（13 选 1 的字面值，见 loop/dao 的 LoopType* 常量）。
+	// 空串 = 不表态：套用它的 worker 沿用当前画布，不会因为选了这张卡被重铺。
+	// 只有「新建员工」这一条路会用它当种子类型；运行期工具集是 worker 勾选 ∩ 画布节点白名单，
+	// 所以这一列和 DefaultTools 是一对必须一起成立的说法（对齐判据见 loop/dao 的画布工具契约表）。
+	LoopType  string `json:"loopType"`
+	SortOrder int    `json:"sortOrder"`
+	BuiltIn   bool   `json:"builtIn"`
+	CreatedAt int64  `json:"createdAt"`
 }
 
 // ToJSON 对外 JSON。
@@ -35,6 +40,10 @@ func (p *RolePreset) ToJSON() jsonx.Object {
 	}
 	o.Put("defaultTools", tools)
 	o.Put("default_tools", tools)
+	// 画布类型下发原值：空串就是「不表态」，前端据此决定新建员工时发不发 loopType。
+	// 这里不能顺手填成 standard，那会让每一张没表过态的预设都变成「重铺成标准循环」的指令。
+	o.Put("loopType", p.LoopType)
+	o.Put("loop_type", p.LoopType)
 	o.Put("sortOrder", p.SortOrder)
 	o.Put("sort_order", p.SortOrder)
 	o.Put("builtIn", p.BuiltIn)

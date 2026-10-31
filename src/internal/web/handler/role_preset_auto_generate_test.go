@@ -2,10 +2,11 @@ package handler
 
 // 「AI 新建角色预设」处理器测试：整条链路用 stubLLMClient 替掉真模型，
 // 只验处理器自己的判断（重名前置拦截、name 以用户输入为准、工具名求交的三种落库形状、
-// 生成物不合格时一行都不落库）。
+// 生成物不合格时一行都不落库、loopType 落库与画布一致性闸补齐/不改写/认不出时落不表态）。
 
 import (
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/dao"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	"github.com/mowen/mowen-go/src/internal/tool"
 	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
 	"github.com/mowen/mowen-go/src/internal/web/services"
@@ -68,6 +70,11 @@ func presetReply(arguments string) *clientmodel.ChatResponse {
 func presetArgs(toolsJSON string) string {
 	return `{"name":"模型自己起的名字","role":"后端性能调优","systemPrompt":"` + presetGoodPrompt +
 		`","mode":"plan","defaultTools":` + toolsJSON + `}`
+}
+
+// presetArgsLoop 在同一份产出上再加 loopType 那一格（AI 自主选了画布）。
+func presetArgsLoop(toolsJSON, loopType string) string {
+	return strings.TrimSuffix(presetArgs(toolsJSON), "}") + `,"loopType":"` + loopType + `"}`
 }
 
 func findPresetByName(t *testing.T, f *dao.Factory, name string) *daosvc.RolePreset {
@@ -324,5 +331,181 @@ func TestNormalizePresetMode(t *testing.T) {
 		if got := normalizePresetMode(in); got != want {
 			t.Errorf("normalizePresetMode(%q)=%q 期望 %q", in, got, want)
 		}
+	}
+}
+
+// presetReqInCatalog 取出「画布白名单里、当前注册表确实注册了」的那几枚，
+// 也就是闸应当补进预设的部分。按契约表现推、不手抄工具名：手抄的名单一旦和画布模板分叉，
+// 这条对账只会红在无关改动上。
+func presetReqInCatalog(t *testing.T, loopType string) []string {
+	t.Helper()
+	reg := tool.Create(nil, nil, nil, nil)
+	in := map[string]bool{}
+	for _, e := range visiblePresetTools(reg) {
+		in[e.Name] = true
+	}
+	var out []string
+	for _, n := range loopdao.CanvasToolContractOf(loopType).Required {
+		if in[n] {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func presetHasStr(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+// TestPresetAutoGenerate_LoopTypeAndCanvasGate 模型只给了两枚读写工具却选了 ps-designer：
+// 运行期取的是「预设勾选 ∩ 画布节点白名单」的交集，照原样存下就是一个列表写着 2 个、
+// 一个工具都调不动的静默废角色。所以这一格必须补齐，并把补了哪几枚如实报回前端。
+func TestPresetAutoGenerate_LoopTypeAndCanvasGate(t *testing.T) {
+	router, f, stub, cleanup := newPresetGenRouter(t, true)
+	defer cleanup()
+	stub.Resp = presetReply(presetArgsLoop(`["read_file","write_file"]`, loopdao.LoopTypePSDesigner))
+
+	code, resp := doReq(t, router, "POST", "/api/ai/role-presets/auto-generate", `{"name":"出图的架构师"}`)
+	if code != 200 || resp["ok"] != true {
+		t.Fatalf("应 200 ok，实际 code=%d resp=%v", code, resp)
+	}
+	// 13 类画布得真进 prompt：模型只能按字面值填 loopType，看不见就选不了。
+	if !strings.Contains(lastPrompt(stub.CapturedReq), "- "+loopdao.LoopTypePSDesigner+"：") {
+		t.Error("可选画布类型清单没进 user prompt")
+	}
+
+	p := findPresetByName(t, f, "出图的架构师")
+	if p == nil {
+		t.Fatal("未落库")
+	}
+	if p.LoopType != loopdao.LoopTypePSDesigner {
+		t.Fatalf("loopType 应落库为 ps-designer，实际=%q", p.LoopType)
+	}
+	want := presetReqInCatalog(t, loopdao.LoopTypePSDesigner)
+	if len(want) == 0 {
+		t.Fatal("夹具退化：注册表里一枚 ps-designer 白名单工具都没有，这条判据抓不到东西")
+	}
+	for _, n := range want {
+		if !presetHasStr(p.DefaultTools, n) {
+			t.Errorf("画布白名单里的 %s 没被补进预设（存下去就是交集为空的废角色）", n)
+		}
+	}
+	data, _ := resp["data"].(map[string]any)
+	added, _ := data["addedTools"].([]any)
+	if len(added) == 0 {
+		t.Fatalf("addedTools 必须点名补了哪几枚，实际=%v", data["addedTools"])
+	}
+	for _, a := range added {
+		name, _ := a.(string)
+		if name == "read_file" || name == "write_file" {
+			t.Errorf("addedTools 里出现了模型本来就给过的 %s（那是重复报功）", name)
+		}
+		if !presetHasStr(want, name) {
+			t.Errorf("addedTools 里的 %s 既不属于画布白名单、也不该被补进去", name)
+		}
+	}
+	// ToJSON 的 loopType 三态：不表态必须是不存在的键，不能被顺手填成 standard。
+	if p.ToJSON().StrOr("loopType", "") != loopdao.LoopTypePSDesigner {
+		t.Errorf("ToJSON 没带 loopType：%v", p.ToJSON().Get("loopType"))
+	}
+}
+
+// TestPresetAutoGenerate_RejectedLoopTypeStoresUnset 模型现编了一个画布类型：
+// 既不回落 standard（那是替用户做他没做过的决定），也不整单失败（那让他白等一次生成）；
+// 落成不表态 + 把原值报回前端。
+func TestPresetAutoGenerate_RejectedLoopTypeStoresUnset(t *testing.T) {
+	router, f, stub, cleanup := newPresetGenRouter(t, true)
+	defer cleanup()
+	stub.Resp = presetReply(presetArgsLoop(`["read_file"]`, "photoshop-loop"))
+
+	code, resp := doReq(t, router, "POST", "/api/ai/role-presets/auto-generate", `{"name":"画布瞎编的角色"}`)
+	if code != 200 || resp["ok"] != true {
+		t.Fatalf("认不出的画布类型不该打断生成，实际 code=%d resp=%v", code, resp)
+	}
+	p := findPresetByName(t, f, "画布瞎编的角色")
+	if p == nil {
+		t.Fatal("未落库")
+	}
+	if p.LoopType != "" {
+		t.Errorf("认不出的 loopType 必须落成空（不表态），实际=%q", p.LoopType)
+	}
+	data, _ := resp["data"].(map[string]any)
+	if data["rejectedLoopType"] != "photoshop-loop" {
+		t.Errorf("rejectedLoopType 应把原值报回前端，实际=%v", data["rejectedLoopType"])
+	}
+	// 不表态 ⇒ 契约是 follow 型 ⇒ 闸一枚都不许补。
+	if len(p.DefaultTools) != 1 || p.DefaultTools[0] != "read_file" {
+		t.Errorf("没选画布时不该按任何画布名单补工具，实际=%q", p.DefaultTools)
+	}
+}
+
+// TestPresetAutoGenerate_DisabledCanvasKeepsTools 关工具型画布（simple）只提示不改写：
+// defaultTools 是「这个角色的能力」，画布是「这一轮怎么跑」，用户日后把画布换回 standard 时，
+// 那几枚勾选必须照旧在。
+func TestPresetAutoGenerate_DisabledCanvasKeepsTools(t *testing.T) {
+	router, f, stub, cleanup := newPresetGenRouter(t, true)
+	defer cleanup()
+	stub.Resp = presetReply(presetArgsLoop(`["read_file","write_file"]`, loopdao.LoopTypeSimple))
+
+	code, resp := doReq(t, router, "POST", "/api/ai/role-presets/auto-generate", `{"name":"纯问答的角色"}`)
+	if code != 200 || resp["ok"] != true {
+		t.Fatalf("应 200 ok，实际 code=%d resp=%v", code, resp)
+	}
+	p := findPresetByName(t, f, "纯问答的角色")
+	if p == nil {
+		t.Fatal("未落库")
+	}
+	if got := strings.Join(p.DefaultTools, ","); got != "read_file,write_file" {
+		t.Errorf("关工具型画布不该抹掉勾选，实际=%q", got)
+	}
+	data, _ := resp["data"].(map[string]any)
+	if n, _ := data["canvasDisabledTools"].(float64); n != 2 {
+		t.Errorf("canvasDisabledTools 应报出「2 枚勾选在这张画布下不会生效」，实际=%v", data["canvasDisabledTools"])
+	}
+}
+
+// TestPresetAutoGenerate_AllHallucinatedNamesStayUnlimited 模型给了一串全是编造的名字、
+// 又选了白名单型画布：这一格「不限制」必须赢过画布闸。
+//
+// 递给闸的 present 刻意取 kept != nil 而不是「模型有没有给这个键」，就是为了这一格。
+// 要是那里按 present 递 true，AI 瞎编一串名字的角色就会被悄悄铺成整份画布名单——
+// 那等于改掉「全幻觉名 → 按不限制存」这条既有口径，而且用户看到的是一串他从未要过的工具。
+func TestPresetAutoGenerate_AllHallucinatedNamesStayUnlimited(t *testing.T) {
+	router, f, stub, cleanup := newPresetGenRouter(t, true)
+	defer cleanup()
+	// 夹具前提：这张画布在注册表里确有放行工具，否则「闸不动手」是空集真，抓不到任何东西。
+	want := presetReqInCatalog(t, loopdao.LoopTypePSDesigner)
+	if len(want) == 0 {
+		t.Fatal("夹具退化：ps-designer 的白名单在注册表里一枚都没有，这条判据抓不到东西")
+	}
+	stub.Resp = presetReply(presetArgsLoop(`["no_such_a","no_such_b"]`, loopdao.LoopTypePSDesigner))
+
+	code, resp := doReq(t, router, "POST", "/api/ai/role-presets/auto-generate", `{"name":"全编名字的角色"}`)
+	if code != 200 || resp["ok"] != true {
+		t.Fatalf("应 200 ok，实际 code=%d resp=%v", code, resp)
+	}
+	p := findPresetByName(t, f, "全编名字的角色")
+	if p == nil {
+		t.Fatal("未落库")
+	}
+	if p.DefaultTools != nil {
+		t.Errorf("全幻觉名必须按「不限制」（nil）存，不能被画布名单铺成 %q", p.DefaultTools)
+	}
+	if p.ToJSON().Get("defaultTools") != nil {
+		t.Errorf("ToJSON 应下发 null 而不是数组：前端靠它分「不限制」与「零工具」，实际=%v", p.ToJSON().Get("defaultTools"))
+	}
+	data, _ := resp["data"].(map[string]any)
+	if added, _ := data["addedTools"].([]any); len(added) != 0 {
+		t.Errorf("addedTools 必须是空的（一枚都不该替 AI 编的名字补），实际=%v", data["addedTools"])
+	}
+	// 那两枚编造的名字仍要逐枚报回：只报「补了什么」不报「丢了什么」，用户就看到一个没工具的角色而不知为什么。
+	if dropped, _ := data["droppedTools"].([]any); len(dropped) != 2 {
+		t.Errorf("droppedTools 应逐枚报出那 2 个编造的名字，实际=%v", data["droppedTools"])
 	}
 }

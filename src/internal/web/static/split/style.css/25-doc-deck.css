@@ -1,0 +1,109 @@
+/* ═══════════════════════════════════════════════════════════════
+   25-doc-deck.css — 版式那格的 pptx 渲染器（后端 slideproc 发的那棵 .ws-deck）
+
+   分工与 24-doc-grid.css 同一条：画布尺寸、版面框的 left/top/width/height、字号、颜色、
+   描边、圆角、旋转全在 inline style 里（读数出自文件）；本文件只管两样——
+   ① 「这是一张幻灯片」的身份（白底、投影、张与张之间的空隙）与 chrome（占位框的虚线），
+   ② 那些**没有 inline 对应物**的定位骨架：.ws-sh 的 position:absolute 与图片裁切的位移公式。
+   第 ② 样不是可选装饰：slideproc 只发 left/top/width/height 四个数而不发 position——
+   因为「绝对定位」这一事实属于画布这一族而不是任何一枚形状，抄进每枚形状的 style 串里
+   就成了几千遍同一个声明。缺了这一条，整页形状会堆成一条竖列，而读侧的数一条都没错。
+
+   深色桌面（.doc-layout-desk 的 #525659）下白底必须写在这一层：形状没设底色时继承页面，
+   不接管就是「白底白字」——那种看不见最容易被当成渲染坏了。
+   ═══════════════════════════════════════════════════════════════ */
+
+/* 一列竖排，张与张之间留空隙；宽度取最宽的那一张（.fm-doc-pages 已经是 max-content）。 */
+#fmBodyLayout .ws-deck {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 12px 24px;
+}
+
+/* 一张＝一块画布。width/height/background 由后端按 sldSz 与背景读数写在 inline 里，
+   这里只补身份与那根绝对定位的轴（形状都贴着一张纸定位）。
+   overflow:hidden：版面框写到画布外面那一族（offCanvas 的形状）在 PowerPoint 的编辑视图里
+   是被画布裁掉的，预览照它——不裁的话，一张拖出界的图会盖住下面那一页。 */
+#fmBodyLayout .ws-slide {
+  position: relative;
+  box-sizing: border-box;
+  overflow: hidden;
+  background: #fff;
+  color: #000;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .35);
+  flex: 0 0 auto;
+}
+/* 放映里被跳过的张：照画，但外圈点名。它不是「文件坏了」，是作者写下的一个事实；
+   不标的话，用户会把这一张当成放映时也会看到的内容。 */
+#fmBodyLayout .ws-slide-hidden { outline: 2px dashed #b6595c; outline-offset: -2px; }
+
+/* 本张的形状。left/top/width/height 与变换都在 inline 里（文件写的数），
+   position 与 box-sizing 归这里：前者是画布的语义，后者让描边吃在版面框**内**——
+   PowerPoint 的描边正是压在框线上的半个线宽，用 content-box 的话带粗描边的形状会整体偏大。 */
+#fmBodyLayout .ws-sh { position: absolute; box-sizing: border-box; }
+
+/* 文字那一层：段距只在文件写了 spcBef/spcAft 时才落 inline（见 slideproc/html.go），
+   所以 UA 给 <p> 的那 1em 上下margin 必须在这里清掉——不清等于替每一段凭空加一行空隙，
+   那一族「预览比 PowerPoint 松」的症状会从这一条起。 */
+#fmBodyLayout .ws-sh .ws-p { margin: 0; }
+
+/* 项目符号与文字之间的那道空隙：PowerPoint 把它排成「符号在 marL+indent 那一列、
+   文字在 marL」，两个列位由 inline 的 text-indent 与左边界表达，而符号与文字之间
+   还有一次跳位（tab）没有可读的落点数——这一处按一个空格量。
+   留这一枚而不自己算列位：算的话就是替文件决定缩进是多少，而那正是它写在 lstStyle 里的数。 */
+#fmBodyLayout .ws-bu { margin-right: .35em; }
+
+/* 画不出来的那一族（图表、SmartArt、音视频、OLE、公式）：按文件的版面框留一块虚线占位，
+   里面点名它是什么。位置与尺寸照文件，这一层只管样子。
+   居中用 flex 而不是 line-height：占位框的高是文件给的任意值，没有「一行」可居中。 */
+#fmBodyLayout .ws-sh-hole,
+#fmBodyLayout .ws-hole {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed #b6595c;
+  background: rgba(182, 89, 92, .08);
+  color: #b6595c;
+  font-size: 10pt;
+  text-align: center;
+  padding: 2pt;
+}
+
+/* 裁切：源图被切掉 l%/t%/r%/b% 之后剩下的那一块要铺满版面框。
+   CSS 里没有 object-view-box 的可依赖版本时，唯一的写法是「放大 + 位移」——
+   --ws-fx/--ws-fy 是放大倍数的倒数（可见区占源图的比例），--ws-ox/--ws-oy 是切掉的那一截
+   在放大后的图里的起始比例。四个数都由后端算好发下来（见 slideproc/html.go picHTML），
+   这里只做一次拼装：把公式抄在 Go 里再算一遍，就成了两把尺子，而这两把尺子分叉时
+   症状是「图被裁错了方向」——比不裁更难看出来。 */
+#fmBodyLayout .ws-sh-pic > img {
+  position: absolute;
+  box-sizing: border-box;
+  max-width: none;
+  width: calc(100% / var(--ws-fx, 1));
+  height: calc(100% / var(--ws-fy, 1));
+  left: calc(var(--ws-ox, 0) * -100% / var(--ws-fx, 1));
+  top: calc(var(--ws-oy, 0) * -100% / var(--ws-fy, 1));
+}
+/* 内联不出来的图（超出字节闸、包外/外链引用、解不出的类型）：占位框由后端留，
+   里面写的是文件名与原因——那两样是事实，不是装饰，所以字号这一处按 chrome 给。 */
+#fmBodyLayout .ws-pic-hole {
+  display: block;
+  color: #b6595c;
+  font-size: 9pt;
+  text-align: center;
+}
+
+/* 演示文稿里的表（a:tbl）：它自己带列宽/行高/底色/字号的 inline 读数，这里只补两样——
+   撑满版面框（表格的形状由列宽比例决定，见 table_test.go 那条 fixed 判据）
+   与格子的内距（PowerPoint 每格留 0.05 英寸上下、0.1 英寸左右的缺省内距，那是它的界面量，
+   不是 a:tcPr 里可读的数——和 Excel 那一条同一情形）。 */
+#fmBodyLayout .ws-sh-table .ws-tbl { width: 100%; height: 100%; }
+#fmBodyLayout .ws-sh-table td {
+  box-sizing: border-box;
+  padding: 3.6pt 7.2pt;
+  overflow: hidden;
+}

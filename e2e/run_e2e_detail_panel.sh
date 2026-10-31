@@ -2,12 +2,17 @@
 # 一键验证：E2E 测试节点的「工具活动 / 为什么没测」在真浏览器详情面板里看得见（缺陷③ 的验收）。
 #
 # 守护的硬指标（详见 verify_e2e_detail_panel.js 头部注释）：
-#   1) e2e-test 出厂画布跑一轮纯对话：第 1 次撞 A 闸门判 **fail** 回炉（fail→model），
-#      第 2 次才 skipped 收尾；两次都不发 LLM（responseJson.skippedBeforeModel + requestJson 恒空）
-#   2) 两个 e2e nodeRun 都要落 responseJson{skippedBeforeModel,skipReason,artifacts}
-#   3) 逐轮明细弹窗真渲染出「待测产物清单」小节 + 空态文案 +「未发起测试」一行，
+#   1) e2e-test 出厂画布跑一轮纯对话：撞 A 闸门判 **skipped（不适用）** 直接收口，
+#      整轮 model 只执行 1 次、e2e 只执行 1 次（工作量上界；回炉那一版曾烧 14 次模型调用）；
+#      闸门不发 LLM（responseJson.skippedBeforeModel + requestJson 恒空）
+#   2) e2e nodeRun 要落 responseJson{skippedBeforeModel,skipReason,artifacts}
+#   3) 节点执行明细弹窗真渲染出「待测产物清单」小节 + 空态文案 +「未发起测试」一行，
 #      且那一行的值逐字等于 API 的 skipReason（修前这两个 JSON 恒空 ⇒ 整节根本不出现）；
-#      回炉那一轮的判定徽章是「✗ 不通过」，issues 原文逐字可见
+#      判定徽章是「⚠ 不适用」而不是「✗ 不通过」，且没有「发现的问题」小节
+#   4) 下游「测试收敛」分支节点：nodeRun.responseJson 落 {noModel,nextName,nextType,rules[],signals{}}，
+#      rules 是**整张**规则清单（state=hit/miss/unreached，按出边 seq）；理由三态化（不出现 .pass=<bool>）；
+#      真 DOM 里给到「本节点不调用模型」自证一行、走向显示节点名（不再是 ln-… 裸 ID）、
+#      「评估依据」小节列出每条规则的求值状态（2026-09-23 用户截图问「分支节点是否调用模型」的验收）
 #
 # 用法：bash e2e/run_e2e_detail_panel.sh
 # 环境变量：

@@ -114,6 +114,22 @@ func parseImagesJSON(js string) []model.ImageRef {
 	return out
 }
 
+// parseAttachmentsJSON 解析任务行里存的附件 JSON 数组（tasks.attachments_json）。
+//
+// 与 parseAttachments 的分工：那条读的是**请求体**（得防脏字段、挑结构），
+// 这条读的是我们自己刚写进库的那份，原样还原即可——两处都重新校验一遍字段，
+// 就多一个「入库时能用、重建时被拒」的分叉机会。
+func parseAttachmentsJSON(js string) []jsonx.Object {
+	if isBlank(js) {
+		return nil
+	}
+	arr := jsonx.ParseArray(js)
+	if arr == nil {
+		return nil
+	}
+	return arr.Objects()
+}
+
 // clip 截断过长字符串（日志可读性）。
 // clip 按**字符**截断（n<=0 时原样返回，避免误配把所有内容截成空串）。
 //

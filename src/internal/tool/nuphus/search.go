@@ -15,7 +15,8 @@ import (
 )
 
 // imageOcr 是「OCR 即 function calling 函数」的通用入口：对给定图片（或全屏截图）
-// 跑本地 PP-OCRv4 引擎，返回整段文本 text 与结构化文本块 blocks（text/rect/confidence）。
+// 按「全局配置 → 图像与 OCR」选定的引擎做识别，返回整段文本 text 与结构化文本块 blocks
+// （text/rect/confidence）。
 // 它是 engine.OcrEngine 被实际调用的标准入口，与 desktop_ocr 同源但命名更通用，
 // 不绑定「桌面截图」语义，便于模型在任何需要识别图片文字时直接调用。
 func imageOcr(args jsonx.Object, ctx *services.ToolContext) (string, error) {
@@ -32,7 +33,7 @@ func imageOcr(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ocr := engine.NewOcrEngine()
+	ocr := resolveOcr(ctx)
 	blocks, err := ocr.Recognize(img)
 	if err != nil {
 		return "", err

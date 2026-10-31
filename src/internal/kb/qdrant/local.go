@@ -2,8 +2,6 @@ package qdrant
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -253,215 +251,16 @@ func (l *Local) listCollections(ctx context.Context) ([]kb.CollectionInfo, error
 		info := kb.CollectionInfo{Name: c.Name, Status: c.Status, Active: c.Name == active && active != ""}
 		// 单个集合读不出（被并发删了、或这份服务端的回包形状不是认的那一种）时**保留这一行**，
 		// 只把点数留 0：整张表因为一行读不出来就消失，用户分不清「库里没集合」和「集合名有但取不到」。
-		if detail, err := l.collectionDetail(ctx, c.Name); err == nil {
-			info.PointsCount = detail.points
-			info.VectorSize = detail.dim
-			if detail.status != "" {
-				info.Status = detail.status
+		if detail, err := l.CollectionDetail(ctx, c.Name); err == nil {
+			info.PointsCount = detail.PointsCount
+			info.VectorSize = detail.VectorSize
+			if detail.Status != "" {
+				info.Status = detail.Status
 			}
 		}
 		out = append(out, info)
 	}
 	return out, nil
-}
-
-type collectionDetail struct {
-	points int
-	dim    int
-	status string
-}
-
-// collectionDetail 取一个集合的点数与维度。
-//
-// 维度那一路径是 result.config.params.vectors.size —— store.go 里已经为它栽过一次
-// （少写一层 config 时 json 解析不报错、维度安静地留零值，于是任何已存在的集合都被判成 0 维）。
-// 同一个形状第二次读，就把那条实测结论一起带过来，别照着 Qdrant 别的版本文档改。
-func (l *Local) collectionDetail(ctx context.Context, name string) (collectionDetail, error) {
-	var d collectionDetail
-	if strings.TrimSpace(name) == "" {
-		return d, errors.New("集合名为空")
-	}
-	// 名字来自服务端自己的清单，但路径仍是拼出来的：含 '/'、'?' 的名字会把这一发打到别处去
-	//（与 Store.collectionPath 同一道防线，同一句理由）。
-	if strings.ContainsAny(name, "/?#& \t") {
-		return d, fmt.Errorf("向量库集合名含非法字符: %q", name)
-	}
-	var resp struct {
-		Result struct {
-			Status      string `json:"status"`
-			PointsCount int    `json:"points_count"`
-			Config      struct {
-				Params struct {
-					Vectors struct {
-						Size int `json:"size"`
-					} `json:"vectors"`
-				} `json:"params"`
-			} `json:"config"`
-		} `json:"result"`
-	}
-	if err := l.r.getOnce(ctx, "/collections/"+name, &resp); err != nil {
-		return d, err
-	}
-	return collectionDetail{
-		points: resp.Result.PointsCount,
-		dim:    resp.Result.Config.Params.Vectors.Size,
-		status: resp.Result.Status,
-	}, nil
-}
-
-// DeleteCollection 删一个集合并返回动作之后的读数。
-//
-// 两道闸都住在这：① 名字非法（空 / 含 / ? # & 空格制表）直接拒——名字来自界面，但
-// DELETE /collections/{name} 是拼出来的，含这些字符会把这一发打到别处去（与 collectionDetail 同防线）。
-// ② **正在被知识库用的那一个不许删**（name == ai.kb.collection）：那会直接打掉在线检索的向量库，
-// 用户想清「未使用」却把在用的也删了，比误删更糟。这是后端硬闸，前端即便漏画那枚钮也不会放过去。
-// 404 当作已删除：清理场景里「已经不在了」是目标态，不是错误。
-func (l *Local) DeleteCollection(ctx context.Context, name string) (kb.LocalReading, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		st, _ := l.Status(ctx)
-		return st, fmt.Errorf("集合名为空")
-	}
-	active := strings.TrimSpace(l.cfg.Collection)
-	if name == active && active != "" {
-		st, _ := l.Status(ctx)
-		return st, fmt.Errorf("集合 %q 是知识库当前在用的，不能删除（它仍被本节点检索）", name)
-	}
-	if strings.ContainsAny(name, "/?#& \t") {
-		st, _ := l.Status(ctx)
-		return st, fmt.Errorf("向量库集合名含非法字符: %q", name)
-	}
-	code, _, err := l.r.delete(ctx, "/collections/"+name)
-	if err != nil {
-		// 404 = 已经不在：清理场景把「已删」当成功，不报错。
-		if code == http.StatusNotFound {
-			st, _ := l.Status(ctx)
-			return st, nil
-		}
-		st, _ := l.Status(ctx)
-		return st, fmt.Errorf("删除集合 %q 失败：%v", name, err)
-	}
-	st, _ := l.Status(ctx)
-	return st, nil
-}
-
-// scrollBatch / maxScrollScan 一次 scroll 翻页的批量与整个读取过程的扫描上限。
-// 上限是给「q 过滤」那一路的兜底：匹配稀疏时不能为凑满 limit 把一个百万点的库
-// 翻进一次 HTTP 请求里——扫到顶就带着已凑到的（可能不足 limit）如实返回。
-const (
-	scrollBatch   = 128
-	maxScrollScan = 2048
-	// sampleTextMax 单条样例正文的截断长度：样例是「看一眼库里灌了什么」，不是全文阅读器。
-	sampleTextMax = 400
-)
-
-// ScrollPoints 取一个集合里前 limit 条向量点样例（库信息格「点集合名」那一入口的读口）。
-//
-// 走 Qdrant 的 /points/scroll（带 payload、不带向量）：样例只要人看得懂的那几格。
-// q 非空时按块正文/篇名/文档 id 的子串过滤（大小写不敏感）——Qdrant 的 scroll 只认结构化
-// filter，文本子串这种「人话过滤」只能在这一侧边翻边挑，上限兜底见 maxScrollScan。
-// 每页一次、不带重试（attempts=1）：与 Status 那族同一口径，管理面要的是立刻如实，
-// 扛启动竞态的重试是写路径（入库/召回）的事。
-func (l *Local) ScrollPoints(ctx context.Context, collection, q string, limit int) ([]kb.PointSample, error) {
-	if l.r.badURL != "" {
-		return nil, fmt.Errorf("%s", l.r.badURL)
-	}
-	name := strings.TrimSpace(collection)
-	if name == "" {
-		return nil, fmt.Errorf("集合名为空")
-	}
-	if strings.ContainsAny(name, "/?#& \t") {
-		return nil, fmt.Errorf("向量库集合名含非法字符: %q", name)
-	}
-	if limit <= 0 {
-		limit = 5
-	}
-	if limit > 50 {
-		limit = 50
-	}
-	needle := strings.ToLower(strings.TrimSpace(q))
-
-	var out []kb.PointSample
-	var offset any // scroll 的翻页游标（next_page_offset 原样传回；json 反解出的数字/字符串都接得住）
-	scanned := 0
-	for len(out) < limit && scanned < maxScrollScan {
-		req := map[string]any{"limit": scrollBatch, "with_payload": true}
-		if offset != nil {
-			req["offset"] = offset
-		}
-		raw, err := json.Marshal(req)
-		if err != nil {
-			return nil, fmt.Errorf("向量库请求体编码失败: %w", err)
-		}
-		code, body, err := l.r.do(ctx, http.MethodPost,
-			"/collections/"+url.PathEscape(name)+"/points/scroll", raw, 1)
-		if err != nil {
-			if isConnErr(err) {
-				return nil, fmt.Errorf("连不上向量库（%s）：先把 Qdrant 启动起来（知识库管理面板的「库信息」页有一枚启动钮）", l.cfg.QdrantBaseURL)
-			}
-			return nil, err
-		}
-		if code == http.StatusNotFound {
-			return nil, fmt.Errorf("集合 %q 不存在——可能刚被删掉，回上一页点「刷新」再看", name)
-		}
-		if code != http.StatusOK {
-			return nil, statusErr(http.MethodPost, "/points/scroll", code, body)
-		}
-		var page struct {
-			Result struct {
-				Points []struct {
-					ID      any         `json:"id"`
-					Payload kb.Payload  `json:"payload"`
-				} `json:"points"`
-				Next any `json:"next_page_offset"`
-			} `json:"result"`
-		}
-		if err := json.Unmarshal(body, &page); err != nil {
-			return nil, fmt.Errorf("向量库应答不是认得的形状（/points/scroll）：%v", err)
-		}
-		if len(page.Result.Points) == 0 {
-			break
-		}
-		for _, p := range page.Result.Points {
-			if matchSample(p.Payload, needle) {
-				out = append(out, kb.PointSample{
-					ID:         fmt.Sprintf("%v", p.ID),
-					SourceName: p.Payload.SourceName,
-					ChunkIdx:   p.Payload.ChunkIdx,
-					Text:       truncateSample(p.Payload.Text),
-					Media:      p.Payload.Media,
-				})
-				if len(out) >= limit {
-					break
-				}
-			}
-		}
-		scanned += len(page.Result.Points)
-		offset = page.Result.Next
-		if offset == nil {
-			break
-		}
-	}
-	return out, nil
-}
-
-// matchSample 一条点要不要进样例清单：q 为空全要；非空时对块正文/篇名/文档 id 做
-// 大小写不敏感的子串匹配（Media 标记也一并放开，搜「video」能搜到视频段）。
-func matchSample(p kb.Payload, needle string) bool {
-	if needle == "" {
-		return true
-	}
-	hay := strings.ToLower(p.Text + "\n" + p.SourceName + "\n" + p.DocID + "\n" + p.Media)
-	return strings.Contains(hay, needle)
-}
-
-// truncateSample 单条样例正文的截断，按 rune 数不按字节——中文断在半个字上比截断本身更难看。
-func truncateSample(s string) string {
-	r := []rune(strings.TrimSpace(s))
-	if len(r) <= sampleTextMax {
-		return string(r)
-	}
-	return string(r[:sampleTextMax]) + "…"
 }
 
 // Start 拉起本机程序并等它就绪。
@@ -731,7 +530,9 @@ func listeningPidsOn(hostPort string) ([]int, error) {
 	if runtime.GOOS != "windows" {
 		return nil, fmt.Errorf("本机代停外部实例目前只在 Windows 上实现")
 	}
-	out, err := exec.Command("netstat", "-ano", "-p", "tcp").CombinedOutput()
+	cmd := exec.Command("netstat", "-ano", "-p", "tcp")
+	subproc.NoConsole(cmd) // 面板上点一次「代停外部实例」就闪一张黑窗的话，根因在这里
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, err
 	}
@@ -770,7 +571,9 @@ func processImageNameOf(pid int) (string, error) {
 	if runtime.GOOS != "windows" {
 		return "", fmt.Errorf("本机代停外部实例目前只在 Windows 上实现")
 	}
-	out, err := exec.Command("tasklist", "/FI", fmt.Sprintf("PID eq %d", pid), "/FO", "CSV", "/NH").CombinedOutput()
+	cmd := exec.Command("tasklist", "/FI", fmt.Sprintf("PID eq %d", pid), "/FO", "CSV", "/NH")
+	subproc.NoConsole(cmd) // 同上：交付出去的 exe 是 GUI 子系统，孩子没有控制台可继承，也别新建一张
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", err
 	}
@@ -792,7 +595,9 @@ func killProcessTree(pid int) error {
 	if runtime.GOOS != "windows" {
 		return fmt.Errorf("本机代停外部实例目前只在 Windows 上实现")
 	}
-	out, err := exec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F").CombinedOutput()
+	cmd := exec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F")
+	subproc.NoConsole(cmd) // 同上
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v（%s）", err, strings.TrimSpace(string(out)))
 	}

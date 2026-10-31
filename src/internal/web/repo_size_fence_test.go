@@ -31,13 +31,16 @@ const maxFileLines = 1000
 // sizeAllowlist 已知超限文件 → 为什么暂不拆。新增条目必须写清理由；文件拆好后条目必须删掉
 // （由 TestNoOversizedSourceFiles 的后半段强制，否则名单自己会变成新的死码）。
 var sizeAllowlist = map[string]string{
-	"internal/review/impl/review_service_test.go": "测试文件：本轮档位为「只清死码+合并重复」，不拆测试",
 	"internal/loop/services/templates_test.go":    "测试文件：同上",
 	// 这个分片装的是 renderNodeTree——整棵节点树的渲染，无法从中间安全切开（分片已逐字节验证）。
 	// 拆它属于「会改行为的重构」，不在本轮档位内。
 	// ⚠ 这里**不写具体行数**：原来钉的「1,094 行」在 2026-09-23 那次 +89 之后就没再对过，
 	// 而围栏只做 >maxFileLines 的单档判定、不核对这句话 ⇒ 一句会烂掉的精确数字比没有数字更坏。
 	"internal/web/static/split/app.js/10-timeline-node-tree.js": "renderNodeTree 是千行级不可分割整体，拆开需改行为",
+	// 2026-10-24「模板库改树」把整棵模板库树（列举/目录增删/内置归位/选中/预览/删除/上传落目录）
+	// 都收进这一片；与树形无关的旧平表逻辑已整体替换，拆成两片会切断 alResumeTemplateBuild 与
+	// alRtpRenderNode/alRtpCreateDir 等一族互相引用的闭包，拆开需改行为，不在本轮档位内。
+	"internal/web/static/split/agentloop.js/04a-resume-template-panel.js": "模板库树形 UI 全部闭包收在一片，拆开需改行为",
 }
 
 type oversizeFile struct {

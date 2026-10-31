@@ -28,7 +28,7 @@ type DebugLog struct {
 func NewDebugLog(enabled bool, rootDir string) *DebugLog {
 	d := ""
 	if rootDir != "" {
-		d = filepath.Join(rootDir, "debug")
+		d = filepath.Join(rootDir, debugDirName)
 	}
 	return &DebugLog{enabled: enabled, dir: d, files: map[string]*os.File{}}
 }

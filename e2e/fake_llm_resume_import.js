@@ -137,6 +137,16 @@ function askedForToolName(j) {
   return (t && t.function && t.function.name) || '';
 }
 
+// askedToolNames 请求里下发的**全部**工具名，按下发次序。
+// 为什么要单独记这一笔：面板上那枚「这一趟允许调用的工具」旋钮（2026-10-27）把用户勾中的
+// 只读工具并进下发清单，而这件事在界面上完全看不见——字段名写对了、值却是空的，
+// 页面上那几颗 chip 照样是勾着的。只有替身这一侧数得出「真下发了几颗」。
+// ⚠ 第一位仍是那颗输出工具（withTools 把白名单 append 在后面），所以上面那一函数不受影响。
+function askedToolNames(j) {
+  return (j.tools || []).map(function (t) { return (t && t.function && t.function.name) || ''; })
+    .filter(function (n) { return n !== ''; });
+}
+
 function toolCall(name, args) {
   return {
     role: 'assistant', content: '',
@@ -196,6 +206,8 @@ async function handle(req, res) {
     n: CALLS.length + 1,
     kind: isImport ? 'import' : 'other',
     toolName: toolName,
+    // 下发清单的全貌（见 askedToolNames）：勾选那颗旋钮唯一的可见证据。
+    toolNames: isImport ? askedToolNames(j) : [],
     firstRound: isImport ? (feedback === '') : null,
     reqSection: isImport ? sectionOf(prompt, '## 用户的要求') : '',
     // 回贴正文只留前 400 字：断言侧要在这儿核对「回贴真的把不合格清单原话带回来了」，

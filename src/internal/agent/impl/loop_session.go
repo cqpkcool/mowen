@@ -52,6 +52,9 @@ type loopSessionState struct {
 	// 配置 schema 已约束 0–10，引擎不再额外封顶（此前硬上限 3 会导致 UI 配 5 实际只重试 3 次）。
 	retryMax      int
 	lastTruncated bool
+	// announcedEmptyRounds 连着几轮「模型自报在调工具、却没交出可执行的调用」。
+	// 真收到一枚可执行调用就归零；上限见 ModelStep 里那一支的文案。
+	announcedEmptyRounds int
 	// debug 模型调用异常时的调试信息（供前端弹窗展示与复现）。
 	debugModelSubmit jsonx.Object
 	debugLastError   string
@@ -181,6 +184,12 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 	}
 	ctx := tsvc.New(a.workingDirOf(req.Worker), req.WorkerID(), sessionID,
 		a.conversationDao, bgpkg.Instance(), o.Cancelled)
+	// 上传附件（PDF 等）落在 <数据根>/work/uploads，工具（如 pdf_to_markdown）靠它在员工工作目录
+	// 之外解析附件；同一枚 work 目录也是文件工具沙箱的第二圈（见 ToolContext.SetWorkRoot）。
+	if a.config != nil {
+		ctx.SetUploadsDir(a.config.UploadsDir())
+		ctx.SetWorkRoot(a.config.WorkDir())
+	}
 
 	// 消息上下文：从会话历史构建（不含系统提示，由 buildmessage 在 BuildRequest 时注入）。
 	// 上下文预算取 worker 生效值（全局默认叠加 workers.config 覆盖），与 Agent.Run 主循环路径对齐。
@@ -194,6 +203,10 @@ func (a *DefaultAgent) NewLoopSession(req *agentsvc.AgentRequest, out agentsvc.A
 	// 于是这一轮的提问整句缺席、模型答的是上一轮 —— 这里按正文核，把它补回上下文。
 	if !historyCarriesUserTurn(history, req.UserText) {
 		history = append(history, model.UserMessage(req.UserText))
+		// 附件必须跟着正文一起补：这条分支走的是「这句没落库」那条路，而落库那份
+		// （messages 表的 attachments 列）是附件唯一的落脚点。只补正文＝把附件丢了，
+		// 症状是同一句话在聊天主链路里模型读得到 PDF 正文、手动运行画布时读不到。
+		history[len(history)-1].Attachments = req.Attachments
 	}
 	messages, _, berr := a.contextBuilder().BuildContext(compaction.ContextRequest(
 		effCfg, modelSpecOf(req.Model, req.Stream), req.Worker.SystemPrompt, history, summarizer))
@@ -368,6 +381,14 @@ func (s *loopSessionState) disabledToolNames() []string {
 func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, error) {
 	if userText != "" {
 		s.messages = append(s.messages, model.UserMessage(userText))
+		// 独立会话（constraint / judge / intent…）的 UserText 是空的，会话历史里也没有本轮那句，
+		// 于是**没有任何一条消息带着附件**：素材只挂在主会话那条用户消息上。
+		// 症状是修复格与验收格全程看不见 PDF——修复时只能凭记忆重写，
+		// 「中间那份完整简历」就是这么在最后一轮被覆盖成残缺版的。
+		// 这里补一次（只补一次）：本会话还没有带附件的用户消息时，挂在本条上。
+		if !s.hasAttachedUserMessage() && s.req != nil && len(s.req.Attachments) > 0 {
+			s.messages[len(s.messages)-1].Attachments = s.req.Attachments
+		}
 	}
 	s.round++
 	if s.out.Cancelled() {
@@ -444,7 +465,48 @@ func (s *loopSessionState) ModelStep(userText string) (*model.ChatResponse, erro
 		tip := "上一次工具调用的参数因长度限制被截断（已丢弃 " + itoa(dropped) + " 个残缺调用），请用更小的参数重新调用，或直接回答。"
 		s.agent.notice(s.sessionID, s.out, tip)
 	}
+	// 自报了 tool_calls 却没交出可执行的调用：上一段那条 tip 盖不到这一形（那是「调用发出来了、
+	// 参数被截断」，这里是「一枚调用都没有」），而它俩的修法不同，所以各发各的。
+	//
+	// dropped == 0 这一半是「各发各的」的前提，不是可有可无的守卫：全部调用都残缺时被上一段摘空，
+	// 这一形的判据此刻同样成立（结束原因说了 tool_calls、可执行调用为空），不加这道闸就会
+	// 一轮里发两句「请重新调用」——两条口径还不一样，模型收到的是自相矛盾的指示。
+	//
+	// 这一支必须排在 assistant 消息落进 s.messages **之后**：提醒说的是「你上一轮声明要调工具」，
+	// 那句话只有在那一轮真的排在前面时才成立。补到最前面就等于把话塞到模型自己那段输出之前——
+	// 它读到的是「先被质问、后才有自己的发言」，整段对话的次序从此对不上。
+	if dropped == 0 && resp.AnnouncedToolCalls() {
+		s.announcedEmptyRounds++
+		if s.announcedEmptyRounds <= maxAnnouncedEmptyRounds {
+			nudge := model.UserMessage(announcedEmptyNudge(s.ToolNames()))
+			// 名录取会话**声明给模型**的那一份（s.toolSpecs），不取本轮返回的名字：
+			// 这一支的前提就是本轮没返回任何调用，那份名字恒空，写它等于永远不带名录。
+			s.messages = append(s.messages, nudge)
+			s.agent.notice(s.sessionID, s.out, nudge.Content)
+		}
+	} else {
+		s.announcedEmptyRounds = 0
+	}
 	return resp, nil
+}
+
+// maxAnnouncedEmptyRounds 「自报调工具却没交出调用」最多连补几次。
+//
+// 取 2 与停滞护栏那枚 pauseLimit=3 同一档理由：补一次是提醒，补到底就是模型确实给不出
+// 结构化调用（后端不支持原生 function calling 时最常见），再多只会白烧调用与轮次。
+const maxAnnouncedEmptyRounds = 2
+
+// announcedEmptyNudge 那一句提醒的正文（唯一出处：注入会话与展示给用户的是同一串）。
+//
+// 入参是**这一轮可以调用**的工具名（会话的声明清单），不是本轮返回的名字。
+func announcedEmptyNudge(available []string) string {
+	list := ""
+	if len(available) > 0 {
+		list = "（本轮可调用：" + strings.Join(available, "、") + "）"
+	}
+	return "你上一轮声明要调用工具，但没有交出任何一次可执行的工具调用" + list +
+		"。请真的发出一次 function call，或者直接用正文回答；" +
+		"不要把调用写成正文里的伪标签——那一条我们不会执行。"
 }
 
 // pruneToolOutputs 把「最近 N 轮之外」的大块旧工具结果替换为占位符（P0-2）。

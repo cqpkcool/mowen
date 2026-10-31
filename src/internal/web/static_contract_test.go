@@ -216,7 +216,10 @@ func TestStaticRuleEditorCoversEngineRuleTypes(t *testing.T) {
 func reHas(src, pattern string) bool { return regexp.MustCompile(pattern).MatchString(src) }
 
 // hasJSKey 判定 JS 对象字面量里是否存在某个键（单行与多行写法都覆盖）。
-func hasJSKey(src, key string) bool { return reHas(src, `[,{]\s*`+regexp.QuoteMeta(key)+`\s*:`) }
+//
+// 键名允许带引号：类型键 word-template 有连字符，JS 里不加引号就是语法错误，而围栏若只认裸写法，
+// 表现是「面板里明明有这一格，测试却说没有」——那种红会把人引去改前端，而该改的是这把尺子。
+func hasJSKey(src, key string) bool { return reHas(src, `[,{]\s*'?`+regexp.QuoteMeta(key)+`'?\s*:`) }
 
 // jsObjectKeys 抽出对象字面量 `var NAME = { a: '...', b: '...' }` 的键集合。
 func jsObjectKeys(src, name string) []string {
@@ -292,42 +295,53 @@ func jsObjectRegion(t *testing.T, src, prefix string) string {
 	}
 	return "{" + rest[:end]
 }
-// TestStaticAlTabsClosesItsOwnContainer 节点弹窗的 Tab 容器必须自己关干净。
+// TestStaticNodeCatsClosesItsOwnContainer 节点弹窗的两栏骨架必须自己关干净。
 //
-// 为什么单独立一条（而非靠 e2e 兜）：alTabsHTML 拼出的串会被直接塞进 .modal-body，
+// 为什么单独立一条（而非靠 e2e 兜）：alNodeCatsHTML 拼出的串会被直接塞进 .modal-body，
 // 后面紧跟的 .modal-foot 与它**同级**。少关一个 </div> 时 HTML 不报任何错，浏览器只是把
-// foot 认作 .modal-body 的子孙 —— 弹窗从此少一行 flex，「保存」按钮在内容高的 Tab 上
-// （模型节点「配置」Tab 的压缩段：一个下拉 + 七个参数框、e2e 的工具清单、规则多的分支）被 overflow:hidden 整条裁掉。
+// foot 认作 .modal-body 的子孙 —— 弹窗从此少一行 flex，「保存」按钮在内容高的分类上
+// （模型节点「配置」的压缩段：一个下拉 + 七个参数框、e2e 的工具清单、规则多的分支）被 overflow:hidden 整条裁掉。
 // 这类失效没有编译期信号、也没有 API 信号，只有像素，所以在这里断言字符串层面的配平。
-func TestStaticAlTabsClosesItsOwnContainer(t *testing.T) {
+//
+// 2026-10-21 弹窗从顶部横页签（alTabsHTML/.al-tabs）改成「全局默认配置」两栏样式
+// （alNodeCatsHTML：左 .wm-cats 分类 + .col-resizer + 右 .wm-form），判据随函数一并更新：
+// 函数整体 div 配平 + return 的 </div> 数 = 两个 var 声明未闭的（wm-cat-list + wm-form 共 2）
+// + return 自己开的（col-resizer 那一颗，1）。
+func TestStaticNodeCatsClosesItsOwnContainer(t *testing.T) {
 	src := jsStripLineComments(readStatic(t, "agentloop.js"))
-	body := regexp.MustCompile(`(?s)function\s+alTabsHTML\s*\(tabs\)\s*\{(.*?)\n  \}`).FindStringSubmatch(src)
+	body := regexp.MustCompile(`(?s)function\s+alNodeCatsHTML\s*\(tabs\)\s*\{(.*?)\n  \}`).FindStringSubmatch(src)
 	if body == nil {
-		t.Fatal("未定位到 agentloop.js 的 alTabsHTML(tabs)（改名或换签名需同步本测试）")
+		t.Fatal("未定位到 agentloop.js 的 alNodeCatsHTML(tabs)（改名或换签名需同步本测试）")
 	}
 	fn := body[1]
 
 	open, close := strings.Count(fn, "<div"), strings.Count(fn, "</div>")
 	if open != close {
-		t.Fatalf("alTabsHTML 的 div 标签不配平：<div>=%d </div>=%d —— 少关的那个会让弹窗 .modal-foot 掉进 .modal-body，按钮被裁", open, close)
+		t.Fatalf("alNodeCatsHTML 的 div 标签不配平：<div>=%d </div>=%d —— 少关的那个会让弹窗 .modal-foot 掉进 .modal-body，按钮被裁", open, close)
 	}
-	if open < 3 {
-		t.Fatalf("alTabsHTML 只数到 %d 个 <div>，结构已变（至少要有 al-tabs / al-tab-bar / al-tab-panels），本测试需一并更新", open)
+	if open < 4 {
+		t.Fatalf("alNodeCatsHTML 只数到 %d 个 <div>，结构已变（至少要有 wm-cats / wm-cat-list / wm-form 三类容器），本测试需一并更新", open)
 	}
 
-	// 最外层那一个 </div> 必须真的挂在 return 那一行：只在整体配平不够，
-	// 少掉的正是收尾这次调用的那一个（历史故障点就在这行）。
-	// 口径从源码推：每个 `var x = '<div ...>';` 声明都留下一个未关的开标签，必须由 return 补关，
-	// 再加上 return 自己开的那一个。
-	decls := regexp.MustCompile(`(?m)^\s*var\s+\w+\s*=\s*'<div[^>]*>';`).FindAllString(fn, -1)
+	// return 必须自己关掉 var 声明里开着没关的容器，再加上 return 自己开的那一些。
+	// 口径从源码推：`var cats|panes = '...'` 声明里「<div 数 − </div> 数」就是留给 return 的未闭数
+	// （cats 留 wm-cat-list 一只、panes 留 wm-form 一只），return 里 col-resizer 自带闭合不占名额。
+	decls := regexp.MustCompile(`(?m)^\s*var\s+(cats|panes)\s*=\s*'([^']*)';`).FindAllStringSubmatch(fn, -1)
+	if len(decls) != 2 {
+		t.Fatalf("alNodeCatsHTML 的 var 声明不再是 cats/panes 两个（现有 %d 个）：判据口径失效，需重写本测试", len(decls))
+	}
+	unclosed := 0
+	for _, d := range decls {
+		unclosed += strings.Count(d[2], "<div") - strings.Count(d[2], "</div>")
+	}
 	ret := regexp.MustCompile(`(?m)^\s*return\s.*$`).FindString(fn)
 	if ret == "" {
-		t.Fatal("alTabsHTML 未找到 return 语句")
+		t.Fatal("alNodeCatsHTML 未找到 return 语句")
 	}
-	wantCloses := len(decls) + strings.Count(ret, "<div")
+	wantCloses := unclosed + strings.Count(ret, "<div")
 	if got := strings.Count(ret, "</div>"); got != wantCloses {
-		t.Fatalf("alTabsHTML 的 return 未关掉最外层容器：需要 %d 个 </div>（%d 个来自未关的 var 声明 + return 自开的 %d 个），实际 %d 个：%s",
-			wantCloses, len(decls), strings.Count(ret, "<div"), got, strings.TrimSpace(ret))
+		t.Fatalf("alNodeCatsHTML 的 return 未关掉声明里开着的容器：需要 %d 个 </div>（%d 个来自未闭的 var 声明 + return 自开的 %d 个），实际 %d 个：%s",
+			wantCloses, unclosed, strings.Count(ret, "<div"), got, strings.TrimSpace(ret))
 	}
 }
 

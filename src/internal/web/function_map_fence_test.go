@@ -38,7 +38,11 @@ const functionMapDocPath = "../../../docs/project-function-map.md"
 // 优化方案也在这里：它的每一条「删这行 / 改这处」都是 `file:line` 形态的承重引用，
 // 一旦行号漂了而没人知道，实施时就会照着错的出处改错的地方。F-1~F-3 只切功能地图的章节，
 // 方案文档不参与（它没有路由表/表清单那种形状）。
-var fenceDocPaths = []string{functionMapDocPath, "../../../docs/project-optimization-plan.md"}
+// imgproc 能力清单也在这里：它是前端接这些能力时的唯一入口清单，行号漂了前端就会照着
+// 错的出处接线。它内部的引用一律写全路径 —— api.go / registry.go / factory.go 在仓库里
+// 都有同名的别的文件，裸名会被 resolveRef 判成歧义引用。
+var fenceDocPaths = []string{functionMapDocPath, "../../../docs/project-optimization-plan.md",
+	"../../../docs/imgproc-capability-inventory.md"}
 
 // minCitationsPerDoc 每份文档至少要有这么多处可识别的 file:line 引用。
 //
@@ -367,7 +371,7 @@ func TestFunctionMapCitationsAreNotDead(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("两文档共 %d 处 file:line 引用，去重后逐条查存活", pinned)
+	t.Logf("受检文档 %d 份、共 %d 处 file:line 引用，去重后逐条查存活", len(fenceDocPaths), pinned)
 }
 
 // TestFunctionMapCitationCheckerDetectsDeadPins 阳性对照：检测器必须能认出已知的死钉。

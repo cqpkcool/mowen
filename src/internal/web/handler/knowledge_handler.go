@@ -16,7 +16,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
 
-// WORKER_KB_PREFIX 知识库路由前缀。库按员工寻址（与评审员同一形状）：
+// WORKER_KB_PREFIX 知识库路由前缀。库按员工寻址：
 // 一份库 = (workerId, 库名) 唯一，画布上那颗 knowledge 节点算库 id 用的就是这一对。
 var WORKER_KB_PREFIX = "/api/ai/workers"
 
@@ -58,6 +58,9 @@ type knowledgeFace interface {
 	DocChunks(ctx context.Context, kbID, docID, serverURLOverride string) ([]kb.Point, error)
 	// DeleteDocAt 逐篇删除（先向量后台账，顺序在核心层）。
 	DeleteDocAt(ctx context.Context, kbID, docID, serverURLOverride string) (int, error)
+	// RefinedKnowledgePoints 读回一篇文档经大模型整理出的知识点全文（管理面板预览用）。
+	// 按 docID 查台账取 ContentHash，再读 sidecar 文件 <DataRoot>/kb-refine/<hash>.md；寻址经 At 一处。
+	RefinedKnowledgePoints(ctx context.Context, kbID, docID, serverURLOverride string) (string, error)
 	// ───────── 块级写侧四条（面板「文档块」那一格的增 / 改 / 删，全部寻址经 At）─────────
 	// EnsureManualDoc 取得或新建一条「面板凭空建出来、磁盘上没有源文件」的篇（Doc.Manual 的唯一生产者）。
 	// 新增块时若用户填的是新文档标题，就先经这一条拿到 docID，再往它尾部追加块。
@@ -120,6 +123,7 @@ func (h *KnowledgeHandler) Register(r *services.Router) {
 	r.Post(p+"/:workerId/knowledge/chunks", h.addChunk)
 	r.Put(p+"/:workerId/knowledge/chunks", h.editChunk)
 	r.Delete(p+"/:workerId/knowledge/chunks", h.deleteChunks)
+	r.Get(p+"/:workerId/knowledge/refined", h.refinedKnowledgePoints)
 }
 
 // listBases 列出本员工名下的库 + 整条链路能否真跑。
@@ -440,6 +444,28 @@ func (h *KnowledgeHandler) listChunks(c *services.Ctx) error {
 		arr.Add(chunkJSON(p.Payload))
 	}
 	c.Ok(jsonx.NewObject().Put("total", len(pts)).Put("chunks", arr))
+	return nil
+}
+
+// refinedKnowledgePoints 读回一篇文档经大模型整理出的知识点全文（管理面板预览用）。
+//
+// 只读：查台账取 ContentHash、再读 <DataRoot>/kb-refine/<hash>.md 那份 sidecar。它不连向量库、不嵌、不写。
+// 归属那两道闸（ownBase + mustDoc）与逐篇删除同一套：不查就是「读别人名下的篇目与整理结果」。
+func (h *KnowledgeHandler) refinedKnowledgePoints(c *services.Ctx) error {
+	workerID := h.mustWorkerID(c)
+	kbID := strings.TrimSpace(c.Str("kbId"))
+	docID := strings.TrimSpace(c.Str("docId"))
+	if kbID == "" || docID == "" {
+		panic(common.ErrBadRequest("读取知识点要同时带 kbId 与 docId（docId 留空就是「读整库的知识点」）"))
+	}
+	h.ownBase(c, workerID, kbID)
+	h.mustDoc(c, kbID, docID)
+	text, err := h.face().RefinedKnowledgePoints(c.R.Context(), kbID, docID,
+		strings.TrimSpace(c.Str("serverUrl")))
+	if err != nil {
+		rethrowKbWrite(err, "读取知识点整理结果失败")
+	}
+	c.Ok(jsonx.NewObject().Put("text", text))
 	return nil
 }
 
@@ -795,8 +821,8 @@ func (h *KnowledgeHandler) defaultCorpusDir(workerID string) string {
 
 // mustWorkerID 校验 worker 存在并返回其 id。
 //
-// 不用 WorkerHandler.mustWorker：它读的是 :id，本族路由的参数名是 :workerId
-// （评审 handler 同一口径），拿错参数名会让任何 workerId 都查不到、恒报 404。
+// 不用 WorkerHandler.mustWorker：它读的是 :id，本族路由的参数名是 :workerId，
+// 拿错参数名会让任何 workerId 都查不到、恒报 404。
 func (h *KnowledgeHandler) mustWorkerID(c *services.Ctx) string {
 	id := c.Param("workerId")
 	if w := h.owner.WorkerByID(id); w == nil {
@@ -848,6 +874,7 @@ func docJSON(d *kb.Doc) jsonx.Object {
 		Put("id", d.ID).
 		Put("kbId", d.KBID).
 		Put("name", d.SourceName).
+		Put("ext", filepath.Ext(d.SourceName)).
 		Put("sourcePath", d.SourcePath).
 		Put("chunkCount", d.ChunkCount).
 		Put("bytes", d.Bytes).

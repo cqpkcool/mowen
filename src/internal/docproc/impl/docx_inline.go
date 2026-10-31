@@ -157,14 +157,26 @@ func styleOf(rPr *ooxml.Node) inline {
 	}
 	if !st.mono {
 		if f := rPr.FirstChild("rFonts"); f != nil {
-			a := strings.ToLower(f.Attr("ascii"))
-			st.mono = a == "consolas" || a == "courier new" || a == "fira code" || a == "monospace"
+			st.mono = monoFont(f.Attr("ascii"))
 		}
 	}
 	if v := rPr.FirstChild("vertAlign"); v != nil {
 		st.superscript = v.Attr("val") == "superscript"
 	}
 	return st
+}
+
+// monoFont 这个字体名是不是「拿来当代码字体」的那族。
+//
+// 单独一处的理由是两族共用：.doc 没有 rStyle，等宽判据只剩字体名可读
+// （sprmCFtc0 给出的是字体表下标，docbin 已折成名字），而两条链必须给同一个答案，
+// 否则同一段 Consolas 文字在 docx 里是 `code`、在 .doc 里是正文。
+func monoFont(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "consolas", "courier new", "fira code", "monospace":
+		return true
+	}
+	return false
 }
 
 // imageInline 一张图 → ![…](…)。目标从 a:blip 的 r:embed 经关系表换成 word/media/… 的真实路径。
@@ -186,12 +198,12 @@ func (r *docxRenderer) imageInline(n *ooxml.Node) []inline {
 			name = v
 		}
 	}
-	target := r.doc.rels.URL(rid)
+	target := r.doc.rels.TargetOf(rid).Target
 	if target == "" {
 		r.doc.warn("图片 %s 的关系（rId=%s）在关系表里找不到，Markdown 只留占位", name, rid)
 		return []inline{{text: fmt.Sprintf("![%s](未取到图片)", name)}}
 	}
-	inZip := resolveWordPath(target)
+	inZip := ooxml.RelPart(ooxml.PartDir(docPart), target)
 	if r.opt.AssetDir == "" {
 		return []inline{{text: fmt.Sprintf("![%s](%s)", name, filepath.ToSlash(inZip))}}
 	}
@@ -214,27 +226,8 @@ func (r *docxRenderer) imageInline(n *ooxml.Node) []inline {
 	return []inline{{text: fmt.Sprintf("![%s](%s)", name, rel)}}
 }
 
-// resolveWordPath 把关系表里的相对目标折成包内路径。
-// 目标可能写成 "../media/image1.png" 或 "/word/media/image1.png" 或 "media/image1.png"，
-// 三种都在真实文件里出现过；不折 ../ 的话查包必查不到。
-func resolveWordPath(target string) string {
-	t := strings.ReplaceAll(filepath.ToSlash(target), `\`, "/")
-	t = strings.TrimPrefix(t, "/")
-	if strings.HasPrefix(t, "word/") {
-		return t
-	}
-	base := "word/"
-	for strings.HasPrefix(t, "../") {
-		t = t[3:]
-		if idx := strings.LastIndex(strings.TrimSuffix(base, "/"), "/"); idx >= 0 {
-			base = base[:idx+1]
-		}
-	}
-	if strings.HasPrefix(t, "http://") || strings.HasPrefix(t, "https://") || strings.HasPrefix(t, "mailto:") {
-		return t
-	}
-	return base + t
-}
+// resolveWordPath 与关系表那两份类型已经搬到 docproc/ooxml（RelPart / Rels）：
+// 版式读数是同一张表的第二个读者，两处各写一遍折叠规则就会一边折对一边查不到。
 
 func findDescLocal(n *ooxml.Node, local string) *ooxml.Node {
 	var found *ooxml.Node
@@ -256,7 +249,8 @@ func findDescLocal(n *ooxml.Node, local string) *ooxml.Node {
 // 只有 TargetMode="External" 的关系才是能点出去的地址；指向包内 part 的关系（书签、
 // 嵌入对象）拼成 URL 会让 Markdown 里出现一条谁都打不开的链接，宁可只留文字并记 warning。
 func (r *docxRenderer) appendLink(text, rid string, segs []inline) []inline {
-	url, mode := r.doc.rels.Target(rid)
+	rel := r.doc.rels.TargetOf(rid)
+	url, mode := rel.Target, rel.Mode
 	if url == "" || mode != "External" {
 		r.doc.warn("超链接 %s 没有外部目标（rId=%s，关系模式 %q），只保留链接文字", text, rid, mode)
 		return append(segs, inline{text: text})

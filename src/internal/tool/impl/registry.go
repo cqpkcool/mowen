@@ -195,8 +195,8 @@ func describeErr(e error) string {
 	if os.IsPermission(e) {
 		return "没有访问权限（文件可能只读或被其他程序占用）: " + msg
 	}
-	if strings.Contains(msg, "拒绝访问工作目录之外") {
-		return "路径越权：只能访问工作目录之内的文件"
+	if strings.Contains(msg, services.SandboxRejectPrefix) {
+		return "路径越权：只能访问工作目录或公共工作目录（" + common.WorkDirName + "）之内的文件"
 	}
 	if strings.Contains(msg, "命令被安全策略拒绝") {
 		return msg

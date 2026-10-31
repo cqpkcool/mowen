@@ -65,7 +65,11 @@ func (st styles) HeadingLevel(styleID string, seen int) (int, bool) {
 		return 0, false
 	}
 	if s.HasOutline {
-		return s.OutlineLvl + 1, true // OOXML 的 outlineLvl 从 0 起，Markdown 的 # 从 1 起
+		if lvl, ok := outlineHeadingLevel(s.OutlineLvl); ok {
+			return lvl, true
+		}
+		// 8 是正文级：它说的是「这段不进货架」，不是「标题 9」。这里不 return，
+		// 继续按样式名判——一份设了正文级、名字却叫「标题 1」的样式仍是标题。
 	}
 	if lvl, ok := headingLevelByName(s.Name); ok {
 		return lvl, true
@@ -78,6 +82,21 @@ func (st styles) HeadingLevel(styleID string, seen int) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// outlineHeadingLevel 大纲级别 → Markdown 的 # 级数。
+//
+// 两个格式族在同一个数上表示同一件事：OOXML 的 <w:outlineLvl w:val="8"/> 与
+// .doc 的 sprmPOutLvl=8 都是**正文级**（规范里 0..8，8 表示不进大纲）。
+// 不夹这一把的话 val=8 会变成「######」——正文段落凭空多出六条 #，
+// 而 docx 与 .doc 各自夹一次就会夹成两个不同的界。
+const bodyOutlineLvl = 8
+
+func outlineHeadingLevel(lvl int) (int, bool) {
+	if lvl < 0 || lvl >= bodyOutlineLvl {
+		return 0, false
+	}
+	return lvl + 1, true // OOXML 的 outlineLvl 从 0 起，Markdown 的 # 从 1 起
 }
 
 // headingLevelByName 样式名 → 级别，覆盖中英文名与本地化写法。
@@ -276,35 +295,6 @@ func (l numLevel) Marker(numAtLevel func(ilvl int) int) (string, bool) {
 	return strings.TrimSpace(b.String()), true
 }
 
-// rel 一条关系记录（rId → 目标）。
-type rel struct {
-	Target string
-	Mode   string // External 表示外链，其余是包内相对路径
-}
-
-// rels rId → 关系。超链接和图片都靠它把正文里的短 id 换成真正的去处。
-type rels map[string]rel
-
-func parseRels(raw []byte) rels {
-	out := rels{}
-	root, err := ooxml.ParseTree(raw)
-	if err != nil {
-		return out
-	}
-	for _, r := range root.All("Relationship") {
-		out[r.Attr("Id")] = rel{Target: r.Attr("Target"), Mode: r.Attr("TargetMode")}
-	}
-	return out
-}
-
-func (rs rels) URL(rID string) string {
-	r, _ := rs[rID]
-	return r.Target
-}
-
-// Target 一并给出 TargetMode：链接那一侧必须区分「包外地址」和「包内 part」，
-// 后者拼成 Markdown 链接是一条谁都打不开的死链。
-func (rs rels) Target(rID string) (string, string) {
-	r, _ := rs[rID]
-	return r.Target, r.Mode
-}
+// 关系表本身（rId → 目标/模式）与「把目标折成包内路径」都在 docproc/ooxml 那一份里：
+// 本模块的读侧与 wordproc 的版式读数是同一张表的两个读者，两处各写一份折叠规则时
+// "../media/image1.png" 就会一边折对、一边查不到。见 ooxml.RelPart 的注释。

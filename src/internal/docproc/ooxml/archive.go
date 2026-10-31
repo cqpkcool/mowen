@@ -129,15 +129,39 @@ func (a *Archive) Save() error {
 
 // RelPart 把关系表里的 Target 换成包内 part 名。
 //
-// 两种写法都要认：Target 可以是相对基准目录的（worksheets/sheet1.xml），
-// 也可以是包内绝对路径（/xl/worksheets/sheet1.xml）。按猜法处理第二种会多出一层
-// 基准目录，于是「存在性判断」与「取内容」分头失败，报错还都指向错误的方向。
-func RelPart(base, target string) string {
+// baseDir 是**源 part 所在的目录**（"word"、"xl"），不带尾斜杠——OPC 规定关系目标是
+// 相对源 part 那个目录的。四种写法都真实存在，缺一种的处理就是「图不见了」而不是报错：
+//   - "media/image1.png"：相对基准目录，直接拼。
+//   - "/word/media/image1.png"：包根绝对（OPC 的另一种规定写法），去掉前导斜杠就是答案，
+//     再叠一层基准目录就多出一层 word/。
+//   - "../media/image1.png"：退回上一级，交给 path.Join 的 Clean 处理。
+//   - "word/media/image1.png"：目标已经带目录（Word 在某些模板里就这么写）——
+//     按猜法处理这一种会多出一层基准目录，于是「存在性判断」与「取内容」分头失败，
+//     报错还都指向错误的方向。
+//
+// 绝对地址（http://…、mailto:…）原样返回：那是给人点的，不是包内路径。
+func RelPart(baseDir, target string) string {
 	t := strings.ReplaceAll(target, "\\", "/")
+	if IsAbsoluteURL(t) {
+		return t
+	}
 	if strings.HasPrefix(t, "/") {
 		return strings.TrimPrefix(t, "/")
 	}
-	return path.Join(base, t)
+	t = strings.TrimPrefix(t, "./")
+	if baseDir != "" && strings.HasPrefix(t, baseDir+"/") {
+		return t
+	}
+	return path.Join(baseDir, t)
+}
+
+// PartDir 源 part 所在的目录（不带尾斜杠；根目录下的 part 回空串）。
+func PartDir(part string) string {
+	i := strings.LastIndex(part, "/")
+	if i < 0 {
+		return ""
+	}
+	return part[:i]
 }
 
 // Build 把 parts 打成一个包写到 path（新建文档用，不要求来源 Archive）。

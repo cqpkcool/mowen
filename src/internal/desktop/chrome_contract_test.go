@@ -32,6 +32,7 @@ var (
 	chromeHTMLFile = filepath.Join("internal", "web", "static", "split", "index.html", "01-head-layout")
 	chromeCSSFile  = filepath.Join("internal", "web", "static", "split", "style.css", "14-desktop-chrome.css")
 	chromeJSFile   = filepath.Join("internal", "web", "static", "split", "app.js", "12d-desktop-chrome.js")
+	chromeTabsFile = filepath.Join("internal", "web", "static", "split", "app.js", "12f-work-tabs.js")
 )
 
 func readRepoText(t *testing.T, rel string) string {
@@ -195,6 +196,52 @@ func TestFramelessClassIsBothEmittedAndConsumed(t *testing.T) {
 	}
 }
 
+// TestTopbarDragGuardSkipsTheWorkTabBar 钉住「顶栏兼作拖动区」与「标签栏住在顶栏里」之间那条接缝。
+//
+// 病是 2026-10-30 标签栏搬进顶栏之后才有的，且只在桌面壳的无边框形状里出现：顶栏 mousedown
+// 投 drag → Wails 侧 ReleaseCapture + WM_NCLBUTTONDOWN(HTCAPTION) 进了操作系统的移动循环，
+// 那一下的 mouseup 再也到不了页面 ⇒ 标签的 click 永远等不到。表现是「每枚标签点了没反应」，
+// 而同一排的 ✕ 是 <button>（被白名单放行）所以关得掉 —— 半边活半边死，最难归因的一种。
+//
+// 为什么要三段一起钉：守卫写着 [role="tab"] 而标签没带那个角色时，这条白名单一条也拦不到，
+// 而源码看起来是「对齐的」。所以「守卫按角色认人」与「角色真的挂在两处标签上」必须成对。
+func TestTopbarDragGuardSkipsTheWorkTabBar(t *testing.T) {
+	js := readPageText(t, chromeJSFile)
+	for _, ev := range []string{"mousedown", "dblclick"} {
+		body := topbarListenerBody(t, js, ev)
+		if !strings.Contains(body, `[role="tab"]`) {
+			t.Errorf("顶栏 %s 的拖动白名单没排掉 role=tab：工作区标签是 <div role=\"tab\">，"+
+				"点它等于拖窗口，click 永远等不到（body=%q）", ev, body)
+		}
+		if !strings.Contains(body, "closest('button") {
+			t.Errorf("顶栏 %s 的白名单不再放行 <button>：三枚窗口钮按下去会先把窗口拖走（body=%q）", ev, body)
+		}
+	}
+	// 角色的两个来源：静态首页那一枚（脚本起来前就在）与 12f 生成的那些。
+	if !strings.Contains(readPageText(t, chromeHTMLFile), `data-wt="home" role="tab"`) {
+		t.Error("标记里的首页标签没有 role=\"tab\"：12d 的白名单按它认人，认不到就把它当成拖动区")
+	}
+	if !strings.Contains(readPageText(t, chromeTabsFile), `setAttribute('role', 'tab')`) {
+		t.Error("12f 生成的标签没有 role=\"tab\"：12d 的白名单按它认人，认不到就把「点标签」变成「拖窗口」")
+	}
+}
+
+// topbarListenerBody 取 12d 里某一条顶栏监听的函数体（从 addEventListener 起、到那一段的 }); 止）。
+func topbarListenerBody(t *testing.T, js, event string) string {
+	t.Helper()
+	head := "topbar.addEventListener('" + event + "'"
+	at := strings.Index(js, head)
+	if at < 0 {
+		t.Fatalf("%s 里认不出 %s 那条监听：顶栏兼作拖动区这件事没有落点了", chromeJSFile, head)
+	}
+	rest := js[at:]
+	end := strings.Index(rest, "});")
+	if end < 0 {
+		t.Fatalf("%s 那条监听的收尾对不上（顶栏拖动口径换了写法，判据要一起改）", head)
+	}
+	return rest[:end]
+}
+
 // TestChromeStartsHiddenAndStaysHiddenWithoutTheMarker 浏览器与 PWA 那两张脸拿不到把手。
 //
 // 两条各挡一半：标记里不带 hidden → 普通浏览器标签顶上多三枚按了没反应的钮；
@@ -236,17 +283,6 @@ func TestWailsOptionsCarryBothFramelessHalves(t *testing.T) {
 		if !re.MatchString(impl) {
 			t.Errorf("壳的实现里少了 %s：无边框那一族会在窗口上少半条接线，且不报错", re)
 		}
-	}
-}
-
-// TestWailsOptionsCarryStartHidden 钉住「StartHidden 从 Spec 递进 Wails」这一格。
-//
-// 托盘态那张隐藏窗就靠它：起窗时不放上屏幕，等用户点托盘再带回来。写死 true 会让
-// `--window` 也默认隐藏；写死 false 会让托盘态的窗一起露脸，违背「不许凭空放窗」。
-func TestWailsOptionsCarryStartHidden(t *testing.T) {
-	impl := readGoCode(t, chromeImplFile)
-	if !regexp.MustCompile(`StartHidden: *spec\.StartHidden`).MatchString(impl) {
-		t.Error("壳的实现里 StartHidden 没接 spec：托盘态隐藏窗会失效或反向影响显式 --window")
 	}
 }
 

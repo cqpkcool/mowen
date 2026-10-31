@@ -6,7 +6,7 @@ type RouteDef struct {
 	Method string
 	// Pattern 路径模式，:name 为路径参数（如 /api/ai/workers/:id）。
 	Pattern string
-	// Group 所属模块（worker / agentloop / review / config / ...），用于全局审阅与交叉审计归类。
+	// Group 所属模块（worker / agentloop / config / ...），用于全局审阅与交叉审计归类。
 	Group string
 }
 
@@ -14,8 +14,7 @@ type RouteDef struct {
 //
 // 为什么需要集中表：
 //   - 本项目前端是 go:embed 进二进制的单文件 SPA，前端调了而后端没注册的接口
-//     不会在编译期 / 启动期报错，只会在点击时静默 404（曾因此漏掉
-//     /api/ai/workers/:workerId/reviewers/:rid/toggle 从未注册）。
+//     不会在编译期 / 启动期报错，只会在点击时静默 404。
 //   - 路由原本分散在 13 个 handler 的 Register / 子 handler 的 register 里，人肉 grep
 //     既看不全也易漏（for _, p := range PREFIXES 这类写法静态扫描会漏前缀）。
 //
@@ -57,6 +56,9 @@ var RouteTable = []RouteDef{
 	{"GET", "/api/ai/workers/:id/files/read", "worker"},
 	{"GET", "/api/ai/workers/:id/files/raw", "worker"},
 	{"GET", "/api/ai/workers/:id/files/pdf", "worker"},
+	{"GET", "/api/ai/workers/:id/files/doc", "worker"},
+	{"GET", "/api/ai/workers/:id/files/doc-layout", "worker"},
+	{"POST", "/api/ai/workers/:id/files/doc-format", "worker"},
 	{"POST", "/api/ai/workers/:id/files/write", "worker"},
 	{"POST", "/api/ai/workers/:id/files/delete", "worker"},
 	{"POST", "/api/ai/workers/:id/files/open", "worker"},
@@ -76,12 +78,27 @@ var RouteTable = []RouteDef{
 	{"POST", "/api/ai/workers/:id/background-tasks/:taskId/kill", "worker"},
 	{"GET", "/api/ai/workers/:id/background-tasks/:taskId/output", "worker"},
 
-	// 微信监听生命周期（worker 编辑窗「启动/停止微信监听」按钮）：start 以该 worker 的
-	// merged 微信配置拉起监听（targetWorkerId 留空 = 该 worker 自身即回复目标）；
-	// stop 幂等；status 返回 running/runningOn/mine。全进程单监听，新 start 替换旧的。
-	{"POST", "/api/ai/workers/:id/wechat/start", "worker"},
-	{"POST", "/api/ai/workers/:id/wechat/stop", "worker"},
-	{"GET", "/api/ai/workers/:id/wechat/status", "worker"},
+	// 通用定时任务（任务画布）：cron 驱动一张工作流画布（触发器 / 微信读取 / 通知节点）。
+	// 仅管任务的 CRUD、启停、立即运行与执行记录；真正的「到点触发画布」由后端 schedule.Scheduler 周期执行。
+	{"GET", "/api/ai/scheduled-tasks", "schedule"},
+	{"POST", "/api/ai/scheduled-tasks", "schedule"},
+	{"GET", "/api/ai/scheduled-tasks/:id", "schedule"},
+	{"PUT", "/api/ai/scheduled-tasks/:id", "schedule"},
+	{"DELETE", "/api/ai/scheduled-tasks/:id", "schedule"},
+	{"POST", "/api/ai/scheduled-tasks/:id/toggle", "schedule"},
+	{"POST", "/api/ai/scheduled-tasks/:id/run", "schedule"},
+	{"GET", "/api/ai/scheduled-tasks/:id/runs", "schedule"},
+
+	// 工作流模块（模仿定时任务）：无任值守的一张带触发策略的画布（默认工作流 / 自动投简历 / 用户自建）。
+	// 仅管工作流的 CRUD、启停、立即运行与执行记录；真正的「到点触发画布」由后端 workflow.Scheduler 周期执行。
+	{"GET", "/api/ai/workflows", "workflow"},
+	{"POST", "/api/ai/workflows", "workflow"},
+	{"GET", "/api/ai/workflows/:id", "workflow"},
+	{"PUT", "/api/ai/workflows/:id", "workflow"},
+	{"DELETE", "/api/ai/workflows/:id", "workflow"},
+	{"POST", "/api/ai/workflows/:id/toggle", "workflow"},
+	{"POST", "/api/ai/workflows/:id/run", "workflow"},
+	{"GET", "/api/ai/workflows/:id/runs", "workflow"},
 
 	// 状态流必须注册在 GET /:id 之前，否则 /api/ai/workers/status-stream 会被 :id 捕获为 workerId 而 404。
 	{"GET", "/api/ai/workers/status-stream", "worker"},
@@ -105,6 +122,7 @@ var RouteTable = []RouteDef{
 	{"POST", "/api/ai/workers/:id/context-message-add", "worker"},
 	{"POST", "/api/ai/workers/:id/context-message-remove", "worker"},
 	{"POST", "/api/ai/workers/:id/context-message-delete", "worker"},
+	{"POST", "/api/ai/workers/:id/context-message-trim", "worker"},
 
 	// ───────────────────────── agentloop：worker 一对一 agent loop 画布（singular，按 :workerId 寻址）
 	{"GET", "/api/ai/workers/:workerId/agentloop", "agentloop"},
@@ -113,12 +131,43 @@ var RouteTable = []RouteDef{
 	{"PUT", "/api/ai/workers/:workerId/agentloop/nodes/:nid", "agentloop"},
 	{"DELETE", "/api/ai/workers/:workerId/agentloop/nodes/:nid", "agentloop"},
 	{"POST", "/api/ai/workers/:workerId/agentloop/nodes/:nid/test", "agentloop"},
+	// 模板上传：全仓唯一一条为「Word 样式加载」那格开的写路由，上传那一刻读出样式快照递回面板，
+	// 一个字节都不落工作目录（2026-10-20 用户裁定）；刻意没有配对的 GET——
+	// 上传口子带不出去任何读权限（本仓产品接口都不带鉴权）。
+	{"POST", "/api/ai/workers/:workerId/agentloop/word-template/uploads", "agentloop"},
+	// 简历模板库（面板）：列模板 / 预览渲染 / 上传 HTML 文档（同一条写路由：交后台 agent 整理成
+	// 模板语法 + 配套数据，两份一起落**全局模板库** <数据根>/template/ 里，可带目录；2026-10-24 起不再按员工分家）/ 删除用户模板（一对一起删）。
+	{"GET", "/api/ai/workers/:workerId/agentloop/template-library", "agentloop"},
+	{"GET", "/api/ai/workers/:workerId/agentloop/template-library/tree", "agentloop"},
+	{"POST", "/api/ai/workers/:workerId/agentloop/template-library/preview", "agentloop"},
+	{"POST", "/api/ai/workers/:workerId/agentloop/template-library/uploads", "agentloop"},
+	// 上传弹窗里那格「怎么写」说明书的缺省正文（2026-10-25 泛化批次 4：默认显示、可手动修改）。
+	{"GET", "/api/ai/workers/:workerId/agentloop/template-library/upload-spec", "agentloop"},
+	// 「改模板」那一页（2026-10-24 新增）：读源码（内置那 9 套同样读得到，回包 writable 恒 true）
+	// / 手改代码写回（覆盖当前这一份，出厂件也一样）/ 一句提示词交给后台 agent 改。
+	{"GET", "/api/ai/workers/:workerId/agentloop/template-library/source", "agentloop"},
+	// 模板数据规则读口（2026-10-25 泛化批次 3）：顶层栏目清单 + 骨架，供面板列「必须写出内容的栏目」的可选值；
+	// 2026-10-26 起还是「数据规则」那一页的正文读口（盘上有 <id>.schema.json 就交那一版）。
+	{"GET", "/api/ai/workers/:workerId/agentloop/template-library/schema", "agentloop"},
+	// 数据规则写回（2026-10-26 用户裁定「数据规则可修改，每个模板对应一个文件」）：存进 <id>.schema.json。
+	{"POST", "/api/ai/workers/:workerId/agentloop/template-library/schema", "agentloop"},
+	{"POST", "/api/ai/workers/:workerId/agentloop/template-library/source", "agentloop"},
+	{"POST", "/api/ai/workers/:workerId/agentloop/template-library/revise", "agentloop"},
+	// 树形目录：建 / 递归删一个目录；把内置模板归位进某个目录。
+	{"POST", "/api/ai/workers/:workerId/agentloop/template-library/dirs", "agentloop"},
+	{"DELETE", "/api/ai/workers/:workerId/agentloop/template-library/dirs", "agentloop"},
+	{"POST", "/api/ai/workers/:workerId/agentloop/template-library/move", "agentloop"},
+	// 右键菜单「在资源管理器中打开」：路径 → 该打开的那一层目录（尺在 render.TemplateRevealDir），再起一次文件管理器。
+	{"POST", "/api/ai/workers/:workerId/agentloop/template-library/reveal", "agentloop"},
+	// 删用户模板：path 走 query（模板 id 含 /，`:id` 路径参数只能吃单段）。
+	{"DELETE", "/api/ai/workers/:workerId/agentloop/template-library/templates", "agentloop"},
 	{"POST", "/api/ai/workers/:workerId/agentloop/edges", "agentloop"},
 	{"PUT", "/api/ai/workers/:workerId/agentloop/edges/:eid", "agentloop"},
 	{"DELETE", "/api/ai/workers/:workerId/agentloop/edges/:eid", "agentloop"},
 	{"POST", "/api/ai/workers/:workerId/agentloop/reset", "agentloop"},
 	{"POST", "/api/ai/workers/:workerId/agentloop/type", "agentloop"},
 	{"GET", "/api/ai/workers/:workerId/agentloop/templates", "agentloop"},
+	{"GET", "/api/ai/workers/:workerId/agentloop/node-interfaces", "agentloop"},
 	{"POST", "/api/ai/workers/:workerId/agentloop/relayout", "agentloop"},
 	{"POST", "/api/ai/workers/:workerId/agentloop/run", "agentloop"},
 	{"POST", "/api/ai/workers/:workerId/agentloop/runs/:rid/cancel", "agentloop"},
@@ -128,23 +177,6 @@ var RouteTable = []RouteDef{
 	{"POST", "/api/ai/workers/:workerId/agentloop/undo", "agentloop"},
 	{"POST", "/api/ai/workers/:workerId/agentloop/redo", "agentloop"},
 	{"PUT", "/api/ai/workers/:workerId/agentloop/positions", "agentloop"},
-
-	// ───────────────────────── review：无工作室化后的评审委员会（按 :workerId 寻址）
-	{"GET", "/api/ai/workers/:workerId/reviewers", "review"},
-	{"POST", "/api/ai/workers/:workerId/reviewers", "review"},
-	{"PUT", "/api/ai/workers/:workerId/reviewers/:rid", "review"},
-	{"DELETE", "/api/ai/workers/:workerId/reviewers/:rid", "review"},
-	{"POST", "/api/ai/workers/:workerId/reviewers/:rid/toggle", "review"},
-	{"DELETE", "/api/ai/workers/:workerId/reviewers", "review"},
-	{"POST", "/api/ai/workers/:workerId/reviewers/auto-generate", "review"},
-	{"GET", "/api/ai/workers/:workerId/committee", "review"},
-	{"POST", "/api/ai/workers/:workerId/trigger", "review"},
-	{"GET", "/api/ai/workers/:workerId/reviewer-runs", "review"},
-	{"GET", "/api/ai/workers/:workerId/reviewer-runs/:runId", "review"},
-	{"GET", "/api/ai/workers/:workerId/review-history", "review"},
-	{"DELETE", "/api/ai/workers/:workerId/cycles", "review"},
-	{"DELETE", "/api/ai/workers/:workerId/cycles/:cid", "review"},
-	{"DELETE", "/api/ai/workers/:workerId/reviewer-runs", "review"},
 
 	// ───────────────────────── knowledge：知识库（状态读数 + 目录入库 + 面板上传 + 管理面板只读与逐篇/逐块写，全部按 :workerId 寻址）
 	// 同一前缀、按动词分末段：GET 读账/读篇/读块，POST 灌目录/传文件/预览/检索/新增块，PUT 编辑块，DELETE 逐篇删/逐块删。
@@ -162,16 +194,29 @@ var RouteTable = []RouteDef{
 	{"POST", "/api/ai/workers/:workerId/knowledge/chunks", "knowledge"},
 	{"PUT", "/api/ai/workers/:workerId/knowledge/chunks", "knowledge"},
 	{"DELETE", "/api/ai/workers/:workerId/knowledge/chunks", "knowledge"},
+	// 整理结果预览：PDF 经大模型整理出的「知识点全文」落盘成 sidecar（<DataRoot>/kb-refine/<hash>.md），
+	// 管理面板选中某篇 PDF 时按 docID 查台账取 ContentHash 再读回，供直接预览（只读、不连向量库）。
+	{"GET", "/api/ai/workers/:workerId/knowledge/refined", "knowledge"},
 
-	// ───────────────────────── qdrant：本机向量库进程（读状态 / 拉起 / 收掉 / 删未使用集合 / 读集合点样例，全局单例，不按 worker 寻址）
-	// 五条都要：菜单里那一项一点开就得有读数，起与停只有这个已经跑着的进程能替用户做；
-	// 删集合只接受名字、且后端闸住「知识库在用」的那一个（Local.DeleteCollection）；
-	// 点样例是纯读的 GET（库信息格「点集合名看内容」那一面板的读口）。
+	// ───────────────────────── qdrant：本机向量库进程（状态 / 起停 / 集合的读建清空删 / 点的读删 / 连通性探测，全局单例，不按 worker 寻址）
+	// 十条的形状是「读三条、写六条、探一条」：
+	//   · status 与 collection-points、collection-detail 是纯读 GET，菜单一展开就要有读数，
+	//     点集合名看内容、看详情也都归这一档（可以被任意频率打）；
+	//   · 起与停只有这个已经跑着的进程能替用户做（浏览器自己起不了 exe）；
+	//   · 删集合只接受名字、且后端闸住「知识库在用」的那一个（Local.DeleteCollection）；
+	//   · 建集合与清空是 2026-10-12 用户裁定的面（此前全仓没有建库入口，清空集合的闸在 handler 的
+	//     逐字输入确认上）；删点只按前端点名的 id 走，回包里的 deleted 是点名条数、不是服务端落点数。
+	//   · probe 不带 API key、只打固定路径、一个字都不写：它回答「这个地址会不会通」，不改配置。
 	{"GET", "/api/ai/qdrant/status", "qdrant"},
 	{"POST", "/api/ai/qdrant/start", "qdrant"},
 	{"POST", "/api/ai/qdrant/stop", "qdrant"},
 	{"POST", "/api/ai/qdrant/collection-delete", "qdrant"},
 	{"GET", "/api/ai/qdrant/collection-points", "qdrant"},
+	{"GET", "/api/ai/qdrant/collection-detail", "qdrant"},
+	{"POST", "/api/ai/qdrant/collection-create", "qdrant"},
+	{"POST", "/api/ai/qdrant/collection-clear", "qdrant"},
+	{"POST", "/api/ai/qdrant/points-delete", "qdrant"},
+	{"POST", "/api/ai/qdrant/probe", "qdrant"},
 
 	// ───────────────────────── config：AI 配置（provider / 模型 / 连通性探测）
 	{"GET", "/api/ai/config/model", "config"},
@@ -200,7 +245,6 @@ var RouteTable = []RouteDef{
 	{"POST", "/api/desktop/reveal", "desktop"},
 
 	// ───────────────────────── misc：调试代理 + 图片上传回看
-	{"POST", "/api/ai/test-request", "misc"},
 	{"POST", "/api/ai/uploads", "misc"},
 	{"GET", "/uploads/:file", "misc"},
 
@@ -208,6 +252,7 @@ var RouteTable = []RouteDef{
 	{"GET", "/api/ai/role-presets", "role_preset"},
 	{"POST", "/api/ai/role-presets", "role_preset"},
 	{"POST", "/api/ai/role-presets/auto-generate", "role_preset"},
+	{"GET", "/api/ai/role-presets/loop-types", "role_preset"},
 	{"PUT", "/api/ai/role-presets/:id", "role_preset"},
 	{"DELETE", "/api/ai/role-presets/:id", "role_preset"},
 

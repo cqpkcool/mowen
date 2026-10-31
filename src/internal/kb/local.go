@@ -50,6 +50,64 @@ type LocalReading struct {
 	Collections []CollectionInfo `json:"collections"`
 }
 
+// PayloadField 集合里一枚已建索引的 payload 字段（详情面板那张小表的一行）。
+//
+// 只认这三格是有意的：Qdrant 的 payload_schema 里还带着 per-field 的 hnsw/lookup 配置，
+// 那些是给调库的人看的旋钮，不是给这个面板看的读数——多亮一格就多一句要解释的话。
+type PayloadField struct {
+	Key      string `json:"key"`
+	DataType string `json:"dataType"`
+	Points   int    `json:"points"`
+}
+
+// CollectionDetail 一个集合的完整读数（库信息格「详情」那一面板）。
+//
+// 与 CollectionInfo 分开是两套代价：清单那一份每多一列，Status 就多 N 次回环请求；
+// 这一份只在用户点进那一个集合时才读，所以敢把段数、索引状态、距离度量、字段索引全带上。
+type CollectionDetail struct {
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+	PointsCount int    `json:"pointsCount"`
+	VectorSize  int    `json:"vectorSize"`
+	// Distance 距离度量（Cosine / Euclid / Dot / Manhattan）。知识库按 Cosine 打分，
+	// 所以界面拿它判「这个集合能不能被本库用」——那句判据住在 store.go EnsureCollection，
+	// 这里只把值亮出来，不在第二处重推。
+	Distance string `json:"distance"`
+	// SegmentsCount / IndexedVectors / OptimizerStatus 直接来自 GET /collections/{name}。
+	// 读不出时留零值/空串，界面画「—」：那不等于「库里就是 0 段」。
+	SegmentsCount   int            `json:"segmentsCount"`
+	IndexedVectors  int            `json:"indexedVectors"`
+	OptimizerStatus string         `json:"optimizerStatus"`
+	OnDiskPayload   bool           `json:"onDiskPayload"`
+	PayloadFields   []PayloadField `json:"payloadFields"`
+	// Active 是不是 ai.kb.collection 当前配的那一个（与 CollectionInfo 同一判据、同一来源）。
+	Active bool `json:"active"`
+}
+
+// RebuildShape 清空那一路要的两格：维度与度量。度量解不出来时回落 Cosine——
+// 重建出一个跑偏的度量（Euclid 的集合被当成 Cosine 用）比报一句错更糟，
+// 而维度解不出来是**不能**回落的：拿一个猜的维度重建会把集合建成一个用不了的形状，
+// 所以那一格留给调用方判（<=0 即「读不出来」，实现类据此拒绝清空）。
+func (d CollectionDetail) RebuildShape() (int, string) {
+	dist := strings.TrimSpace(d.Distance)
+	if dist == "" {
+		dist = "Cosine"
+	}
+	return d.VectorSize, dist
+}
+
+// ProbeReading 一次「这个地址是不是一个在应答的向量库」的只读探测结果。
+//
+// 只探两个固定路径（/readyz 与根信息），地址是用户现敲的、路径不是：这一条的全部网络面就是
+// 「GET <base>/readyz」，回包里也只取 reachable/version/reason 三格。绝不把本机配置里的
+// API key 跟着递出去（见实现类里那一句），也绝不把探到的任何内容写回配置——写配置归节点配置那一格。
+type ProbeReading struct {
+	BaseURL   string `json:"baseUrl"`
+	Reachable bool   `json:"reachable"`
+	Version   string `json:"version"`
+	Reason    string `json:"reason"`
+}
+
 // PointSample 库信息格里「点集合名看一眼内容」的一条样例：只挑人看得懂的那几格，
 // 不把整份 payload（含向量侧元数据）原样递给界面——界面上多一个键就多一句要解释的话。
 type PointSample struct {
@@ -63,6 +121,26 @@ type PointSample struct {
 	Text string `json:"text"`
 	// Media 非文本块的模态标记（image / audio / video@30-60）；空串＝普通文本块。
 	Media string `json:"media"`
+	// PayloadJSON 这一条的**原样** payload，排成多行缩进的一段 JSON 文本（token 一字不改）。
+	//
+	// 为什么单开一格而不是把字段摊平：这个面板看的是「这台向量库里到底有什么集合」，
+	// 里面完全可能躺着别的程序建的、字段形状我们根本不认的集合。上面那五格认的是知识库
+	// 自己的 Payload schema，对那样的集合只会画出一片空；而「—」会让人以为库里没数据，
+	// 原样那段 JSON 才是实话。代价是多传一份正文，只在点开单条时才用得上。
+	PayloadJSON string `json:"payloadJson"`
+}
+
+// PointPage 一个集合的向量点**一页**读数（翻页浏览，不再只有前 5 条）。
+//
+// 三格计数各有各的诚实口径，缺一个界面就只能猜：
+//   - Scanned 这一趟真扫过多少个点（含没匹配上过滤词的）；
+//   - Truncated 因为撞上扫描上限而提前收队——此时「本页 N 条」不代表「库里只有 N 条」；
+//   - NextOffset 是续翻游标，空串＝已经翻到库尾。
+type PointPage struct {
+	Samples    []PointSample `json:"samples"`
+	NextOffset string        `json:"nextOffset"`
+	Scanned    int           `json:"scanned"`
+	Truncated  bool          `json:"truncated"`
 }
 
 // Local 本机向量库进程管理器。三个动作方法都返回**动作之后**的读数，
@@ -89,10 +167,63 @@ type Local interface {
 	// 正在被知识库用的那一个（ai.kb.collection）不允许删——那会直接打掉在线检索的向量库。
 	// 返回动作之后的读数，面板一次往返就能把自己画对（与 Status/Start/Stop 同一口径）。
 	DeleteCollection(ctx context.Context, name string) (LocalReading, error)
-	// ScrollPoints 取一个集合里**前 limit 条**向量点样例（库信息格「点集合名看内容」的唯一读口）。
+	// CollectionDetail 一个集合的完整读数（段数/索引状态/度量/字段索引）。
+	// 与 Status 里那张清单分开是有意的：清单每多一列，Status 就多 N 次回环；这一份只在用户
+	// 点进那一个集合时才读。名字非法或集合不存在时给错误（不存在＝「可能刚被删掉」那句人话）。
+	CollectionDetail(ctx context.Context, name string) (CollectionDetail, error)
+	// CreateCollection 建一个空的向量集合（指定名字与维度，度量固定 Cosine）。
+	// 三道闸：名字非法直接拒；dim 非正数直接拒；**与知识库当前在用的那一个同名**也拒——
+	// 那不是「建一个」而是「拿别人的库撞一次」，成功时 Qdrant 回 409、失败时可能已经改了它的配置。
+	// 返回动作之后的读数（新集合会立刻出现在集合表里）。
+	CreateCollection(ctx context.Context, name string, dim int) (LocalReading, error)
+	// ClearCollection 清空一个集合的**全部向量点**、保留集合本身（维度/度量/字段索引原样留着）。
+	// 与 DeleteCollection 的区别就是这一格：清空后节点还能继续往同一个库里灌，
+	// 删掉则在用的那一个会把在线检索打掉，所以在用的集合两条路都闸死。
+	// 实现类先记下维度与度量再重建——重建出来的必须与清掉前是同一个形状。
+	ClearCollection(ctx context.Context, name string) (LocalReading, error)
+	// DeletePoints 按点 id 精确删掉一个集合里的若干条（向量点浏览面板的写口），返回点名的条数。
+	// 空 ids 拒绝：那是「什么都没删」却报成功的假绿形状。
+	// 注意 wire 上那一格叫 points 不叫 ids（本机 1.19.2 实测，见 store.go DeletePoints）。
+	DeletePoints(ctx context.Context, collection string, ids []string) (int, error)
+	// Probe 只读探一次「这个地址到底是不是一个在应答的向量库」。面文与 Status 同一档：
+	// 它可以被任意频率打，一次都不写盘、不起进程、不改配置。
+	//
+	// 为什么收成一句人话而不是 error：这一条的**全部产出**就是「通 / 不通 + 为什么」，
+	// 把它做成 error 会让 handler 多出一条永远不会走到的 500 分支。
+	Probe(ctx context.Context, baseURL string) ProbeReading
+	// ScrollPoints 取一个集合里的一**页**向量点样例（库信息格「点集合名看内容」的唯一读口）。
 	// q 非空时按块正文/篇名/文档 id 的子串过滤（大小写不敏感），扫到凑满 limit 或扫完全库为止；
 	// 扫描量有上限兜底（实现类常量），绝不为几条样例把整库拖进一次请求。
-	ScrollPoints(ctx context.Context, collection, q string, limit int) ([]PointSample, error)
+	// offset 是上一次回包里的 NextOffset，空串＝从头翻起。
+	ScrollPoints(ctx context.Context, collection, q string, limit int, offset string) (PointPage, error)
+}
+
+// CheckCollectionName 集合名的那道闸，全仓唯一出处。
+//
+// 为什么要收成一枚函数而不是各处内联 ContainsAny：名字要拼进 REST 路径里，含 '/'、'?'、'#'
+// 会把这一发打到别处去（不是「报错」，是打到另一个端点上）。这类判据一旦有两份，
+// 表现就是「列表那行点得开、删却删不掉」这种只对一半的闸。
+//
+// 控制字符单独扫一遍，不并进那张标点表：'\n'、'\r' 都是空格类，TrimSpace 与 ContainsAny(" ")
+// 都抓不住它们，而换行在 HTTP 这一层是**请求头注入**的形状。指望 stdlib 在建请求时拒掉它不算闸
+// ——那一发已经离开本机了，只是没到目的地。
+//
+// 两枚引号一起闸，理由不在 REST 那一层而在界面上：集合名要挂进面板的 data-* 属性里，
+// 而前端那句 esc 只处理 & < >，双引号会原样撑破 attribute（2026-10-12 起了「新建集合」这一格
+// 手填入口气之后，这条不再是理论——用户能敲出来的东西必须过这道闸）。
+func CheckCollectionName(name string) error {
+	if strings.TrimSpace(name) == "" {
+		return Refusal("集合名为空")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return Refusal("向量库集合名含非法字符: %q（只能用字母、数字、下划线与短横）", name)
+		}
+	}
+	if strings.ContainsAny(name, "/?#& \t\"'") {
+		return Refusal("向量库集合名含非法字符: %q（只能用字母、数字、下划线与短横）", name)
+	}
+	return nil
 }
 
 // RegisterLocalCtor 供实现类在 init() 时注册（先注册者优先，与 RegisterStore 同口径）。
@@ -139,8 +270,28 @@ func (u unavailableLocal) DeleteCollection(context.Context, string) (LocalReadin
 	return LocalReading{Reason: u.why}, Unavailable("%s", u.why)
 }
 
-func (u unavailableLocal) ScrollPoints(context.Context, string, string, int) ([]PointSample, error) {
-	return nil, Unavailable("%s", u.why)
+func (u unavailableLocal) CollectionDetail(context.Context, string) (CollectionDetail, error) {
+	return CollectionDetail{}, Unavailable("%s", u.why)
+}
+
+func (u unavailableLocal) CreateCollection(context.Context, string, int) (LocalReading, error) {
+	return LocalReading{Reason: u.why}, Unavailable("%s", u.why)
+}
+
+func (u unavailableLocal) ClearCollection(context.Context, string) (LocalReading, error) {
+	return LocalReading{Reason: u.why}, Unavailable("%s", u.why)
+}
+
+func (u unavailableLocal) DeletePoints(context.Context, string, []string) (int, error) {
+	return 0, Unavailable("%s", u.why)
+}
+
+func (u unavailableLocal) ScrollPoints(context.Context, string, string, int, string) (PointPage, error) {
+	return PointPage{}, Unavailable("%s", u.why)
+}
+
+func (u unavailableLocal) Probe(context.Context, string) ProbeReading {
+	return ProbeReading{Reason: u.why}
 }
 
 // localReapWait 退出路径上等子进程真正结束的上限。

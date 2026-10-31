@@ -160,7 +160,7 @@ func mapMessage(rows *sql.Rows) (*services.MessageRow, error) {
 	msg.TaskID = str(m, "task_id")
 	msg.Role = str(m, "role")
 	// source / source_name：与 task_id 同类的漏映射问题——messageCols 里 SELECT 了这两列，
-	// 不映射的话「我发的 / 评审员 XXX 发的」在读回时全部丢失，需求 8.2 的角色区分形同虚设。
+	// 不映射的话「我发的 / 角色 XXX 发的」在读回时全部丢失，来源区分形同虚设。
 	msg.Source = str(m, "source")
 	msg.SourceName = str(m, "source_name")
 	msg.Content = str(m, "content")
@@ -256,6 +256,7 @@ func mapRolePreset(rows *sql.Rows) (*services.RolePreset, error) {
 	p.SystemPrompt = str(m, "system_prompt")
 	p.Mode = str(m, "mode")
 	p.DefaultTools = decodeDefaultTools(str(m, "default_tools"))
+	p.LoopType = str(m, "loop_type")
 	p.SortOrder = intv(m, "sort_order")
 	p.BuiltIn = boolv(m, "built_in")
 	p.CreatedAt = int64v(m, "created_at")

@@ -4,13 +4,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"unicode"
 
-	"github.com/ledongthuc/pdf"
+	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/tool/services"
 	"github.com/pdfcpu/pdfcpu/pkg/api"
@@ -145,235 +143,6 @@ func (t *pdfPageCountTool) Execute(args jsonx.Object, ctx *services.ToolContext)
 	return jsonResult(map[string]any{"path": inRel, "pages": n}), nil
 }
 
-// ─────────────────────────────────────────────────────────── pdf_extract_text
-
-type pdfExtractTextTool struct{ *services.BaseTool }
-
-// NewPdfExtractTextTool 提取 PDF 文本（逐页，1-based 页码分隔）。
-//
-// 兼容策略（应对"别人扔来的各种 PDF"）：
-//  1. 优先抽取文本层（ledongthuc/pdf，纯 Go，零外部依赖）；
-//  2. 逐页探测文本层质量：空 / 仅空白 → 无文本层；替换符与控制字符占比过高 → 疑似编码乱码；
-//  3. 文本层缺失或乱码，且环境装了 OCR 后端（pdftoppm + tesseract）时，自动栅格化该页并 OCR 兜底；
-//     后端缺失则给出 ocr_recommended=true 与原因，绝不静默吐乱码。
-func NewPdfExtractTextTool() *pdfExtractTextTool {
-	return &pdfExtractTextTool{BaseTool: services.NewBaseTool("pdf_extract_text",
-		"提取 PDF 文本。输入 path，可选 max_pages（默认全本）、ocr（文本层缺失/乱码时是否启用 OCR 兜底，默认开启）、ocr_lang（OCR 语言，默认 chi_sim+eng）。"+
-			"返回逐页文本、文本层探测结论（text_layer: full/partial/none）与 ocr_recommended；扫描件无文本层时自动 OCR（若环境支持）。",
-		true, "media_doc",
-		services.Schema(services.Obj(
-			"path", services.Str("PDF 文件路径"),
-			"max_pages", services.Num("最多提取页数，默认全部"),
-			"ocr", services.Bool("文本层缺失/乱码时是否启用 OCR 兜底，默认开启"),
-			"ocr_lang", services.Str("OCR 语言包，默认 chi_sim+eng（如仅英文可填 eng）"),
-		), "path"))}
-}
-
-func (t *pdfExtractTextTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
-	inAbs, inRel, err := mediaResolveInput(ctx, args.Str("path"))
-	if err != nil {
-		return "", err
-	}
-	maxPages := args.Int("max_pages")
-	ocrWanted := true
-	if args.Has("ocr") {
-		ocrWanted = args.Bool("ocr")
-	}
-	ocrLang := args.Str("ocr_lang")
-	if ocrLang == "" {
-		ocrLang = "chi_sim+eng"
-	}
-
-	f, r, e := pdf.Open(inAbs)
-	if e != nil {
-		return fmt.Sprintf("打开 PDF 失败：%s", e), nil
-	}
-	defer f.Close()
-
-	total := r.NumPage()
-	limit := total
-	if maxPages > 0 && maxPages < total {
-		limit = maxPages
-	}
-
-	// 惰性探测 OCR 后端：缺失不影响文本层提取，仅影响兜底能力（对齐 findFFmpeg 的"缺则提示"模式）。
-	raster, ocrBin, ocrErr := findOcrBackend()
-	ocrAvailable := ocrErr == nil
-
-	var sb strings.Builder
-	pagesMeta := make([]map[string]any, 0, limit)
-	noneCount, suspectCount := 0, 0
-	ocrApplied := false
-
-	for i := 1; i <= limit; i++ {
-		if ctx != nil && ctx.Cancelled() {
-			break
-		}
-		pt, perr := r.Page(i).GetPlainText(nil)
-		if perr != nil {
-			pagesMeta = append(pagesMeta, map[string]any{
-				"page": i, "has_text": false, "chars": 0, "suspect": false, "ocr": false, "error": perr.Error(),
-			})
-			noneCount++
-			sb.WriteString(fmt.Sprintf("--- Page %d ---\n[提取失败: %s]\n", i, perr))
-			continue
-		}
-		hasText, suspect := pdfPageTextQuality(pt)
-		if !hasText {
-			noneCount++
-		}
-		if suspect {
-			suspectCount++
-		}
-
-		pageText := pt
-		ocrUsed := false
-		// 文本层缺失或疑似乱码，且用户允许 + 后端可用 → OCR 兜底
-		if ocrWanted && ocrAvailable && (!hasText || suspect) {
-			if ot, oerr := pdfOcrPage(ctx, raster, ocrBin, inAbs, i, ocrLang); oerr == nil && strings.TrimSpace(ot) != "" {
-				pageText = ot
-				ocrUsed = true
-				ocrApplied = true
-				hasText = true
-				suspect = false
-			}
-		}
-
-		pagesMeta = append(pagesMeta, map[string]any{
-			"page":     i,
-			"has_text": hasText,
-			"chars":    len(strings.TrimSpace(pt)),
-			"suspect":  suspect,
-			"ocr":      ocrUsed,
-		})
-		sb.WriteString(fmt.Sprintf("--- Page %d ---\n%s\n", i, pageText))
-	}
-
-	textLayer := "full"
-	switch {
-	case limit > 0 && noneCount == limit:
-		textLayer = "none"
-	case noneCount > 0 || suspectCount > 0:
-		textLayer = "partial"
-	}
-	ocrRecommended := textLayer != "full"
-
-	note := ""
-	switch textLayer {
-	case "full":
-		note = "已完整提取文本层"
-	case "partial":
-		note = "部分页面缺少文本层或疑似编码异常，已尽量提取"
-	case "none":
-		note = "PDF 无可用文本层（疑似扫描件 / 图片型），需 OCR 才能识别文字"
-	}
-	if ocrRecommended && !ocrAvailable {
-		note += "（当前环境未配置 OCR 后端：需安装 poppler 的 pdftoppm 与 tesseract 并含 chi_sim 语言包，配置后本工具会自动兜底）"
-	} else if ocrApplied {
-		note += "（OCR 已对缺失 / 乱码页面自动兜底）"
-	}
-
-	return jsonResult(map[string]any{
-		"path":             inRel,
-		"pages":            total,
-		"extracted_pages":  limit,
-		"truncated":        maxPages > 0 && maxPages < total,
-		"text_layer":       textLayer,
-		"ocr_recommended":  ocrRecommended,
-		"ocr_available":    ocrAvailable,
-		"ocr_applied":      ocrApplied,
-		"pages_meta":       pagesMeta,
-		"note":             note,
-		"text":             sb.String(),
-	}), nil
-}
-
-// ─────────────────────────────────────────────────────────── 文本层探测 / OCR 兜底
-
-// pdfPageTextQuality 评估一页抽取文本是否"可用"。
-// hasText：是否包含非空文本层内容；suspect：是否疑似乱码（替换符 / 控制字符占比过高）。
-func pdfPageTextQuality(s string) (hasText, suspect bool) {
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
-		return false, false
-	}
-	var letters, bad, total int
-	for _, r := range trimmed {
-		total++
-		switch {
-		case r == '�': // U+FFFD 替换符，常见于编码失败
-			bad++
-		case r == '\n' || r == '\t' || r == '\r' || r == ' ' || r == '　':
-			// 空白不计入
-		case unicode.IsControl(r):
-			bad++
-		default:
-			letters++
-		}
-	}
-	if total == 0 {
-		return false, false
-	}
-	hasText = letters > 0
-	if total > 0 && float64(bad)/float64(total) > 0.05 {
-		suspect = true
-	}
-	return
-}
-
-const ocrHint = "未找到 OCR 后端（需要 poppler 的 pdftoppm 负责栅格化、tesseract 负责识别，且 tesseract 需含 chi_sim 语言包）。" +
-	"安装后本工具会对无文本层的 PDF 自动 OCR；当前环境缺失，故仅给出文本层探测结论。"
-
-// findOcrBackend 探测 OCR 后端（pdftoppm + tesseract），缺失时不报错，仅返回提示（对齐 findFFmpeg 模式）。
-func findOcrBackend() (raster, ocr string, err error) {
-	raster, _ = exec.LookPath("pdftoppm")
-	ocr, _ = exec.LookPath("tesseract")
-	if raster == "" || ocr == "" {
-		return raster, ocr, fmt.Errorf("%s（pdftoppm=%q tesseract=%q）", ocrHint, raster, ocr)
-	}
-	return raster, ocr, nil
-}
-
-// pdfOcrPage 将 PDF 第 page 页栅格化后用 tesseract 识别，返回识别文本。
-// 指定语言失败时回退到 tesseract 默认语言（eng），仍失败则返回错误交由上层决定是否兜底。
-func pdfOcrPage(ctx *services.ToolContext, raster, ocr, inPDF string, page int, lang string) (string, error) {
-	dir, err := os.MkdirTemp("", "pdfocr")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(dir)
-	prefix := filepath.Join(dir, "page")
-	// pdftoppm：用 -f/-l 指定单页范围，-r 分辨率，-png 输出到 prefix
-	if _, _, e := runCmdCtx(ctx, raster, "-f", strconv.Itoa(page), "-l", strconv.Itoa(page), "-r", "300", "-png", inPDF, prefix); e != nil {
-		return "", fmt.Errorf("栅格化第 %d 页失败: %s", page, e)
-	}
-	matches, _ := filepath.Glob(filepath.Join(dir, "*.png"))
-	if len(matches) == 0 {
-		return "", fmt.Errorf("栅格化第 %d 页未产生图片", page)
-	}
-	pngPath := matches[0]
-	outPrefix := filepath.Join(dir, "ocr")
-	args := []string{pngPath, outPrefix}
-	if lang != "" {
-		args = append(args, "-l", lang)
-	}
-	if _, _, e := runCmdCtx(ctx, ocr, args...); e != nil {
-		if lang != "" {
-			// 回退默认语言
-			if _, _, e2 := runCmdCtx(ctx, ocr, pngPath, outPrefix); e2 != nil {
-				return "", fmt.Errorf("tesseract 识别第 %d 页失败: %s", page, e2)
-			}
-		} else {
-			return "", fmt.Errorf("tesseract 识别第 %d 页失败: %s", page, e)
-		}
-	}
-	b, re := os.ReadFile(outPrefix + ".txt")
-	if re != nil {
-		return "", re
-	}
-	return string(b), nil
-}
-
 // ─────────────────────────────────────────────────────────── pdf_images_to_pdf
 
 type pdfImagesToPdfTool struct{ *services.BaseTool }
@@ -489,7 +258,7 @@ func (t *pdfExtractPagesTool) Execute(args jsonx.Object, ctx *services.ToolConte
 		selected = append(selected, strconv.Itoa(p))
 	}
 
-	tmp, e := os.MkdirTemp("", "pdfxp")
+	tmp, e := common.MkdirTemp("pdfxp")
 	if e != nil {
 		return fmt.Sprintf("创建临时目录失败：%s", e), nil
 	}

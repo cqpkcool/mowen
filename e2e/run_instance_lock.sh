@@ -11,7 +11,7 @@
 #
 # 用法：bash e2e/run_instance_lock.sh
 # 环境变量：
-#   MOWEN_E2E_PORT   第一个实例端口（默认 8443）
+#   MOWEN_E2E_PORT   第一个实例端口（默认 8443；另两个口取 +1/+2，见下面 SECOND_PORT）
 #   MOWEN_E2E_BIN    待验证可执行文件（默认 ../server.exe）
 #
 # 退出码：0=全通过 · 1=断言失败 · 2=环境/脚本异常
@@ -19,8 +19,11 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -W 2>/dev/null || pwd)/lib/harness.sh"
 
 E2E_PORT="${MOWEN_E2E_PORT:-8443}"
-SECOND_PORT=8444   # 第二次启动想用这个口（被拒后必须仍然空闲）
-ALT_PORT=8445      # 另一个数据根的常驻口（与 E2E_PORT 并存）
+# 另两个口跟着 E2E_PORT 走（+1/+2，缺省时仍是原来的 8444/8445）。写死的话，本机一旦把
+# 8439~8538 划进 Windows 的 tcp 排除段（Hyper-V/WinNAT 的动态保留，重启后会挪位），
+# 改 MOWEN_E2E_PORT 也搬不走整套件 —— 三个口得一起挪才跑得起来。
+SECOND_PORT=$((E2E_PORT + 1))   # 第二次启动想用这个口（被拒后必须仍然空闲）
+ALT_PORT=$((E2E_PORT + 2))      # 另一个数据根的常驻口（与 E2E_PORT 并存）
 DATA_DIR="$E2E_RUNDIR/.mowen-instance-lock"
 ALT_DIR="$E2E_RUNDIR/.mowen-instance-lock-alt"
 
@@ -48,8 +51,20 @@ note PASS "A(:$E2E_PORT) 已就绪"
 # --no-tray 这一格不能省：本套件走的是绕过 e2e_start_server 的直接启动，而自 #68 起托盘是
 # 「不写就开着」的默认 —— 缺了它，这一条命令会在开发者桌面上挂出一枚图标（跑到锁被拒为止
 # 它都以为自己活着），而本轮套件本来就没有一格在判托盘。
+# B 与 A 共用**同一个数据根**（这一格钉的就是「同一个根不许双开」），而 2026-10-07 起日志只有
+# <rootDir>/log/server.log 一个出口 ⇒ 两个进程写同一份文件。e2e_pull_log 那种「整份拼进去」的
+# 读法在这里会把 A 的开机日志算到 B 头上：A 也有一句「SQLite 就绪」、也报过自己那个地址，
+# 于是下面两条判据一条假绿、一条假红。所以这一段自己按行切 —— 记下 B 起跑时那份文件有多长，
+# 之后只读追加上去的那一段（A 在这几秒里空转，追加的就是 B 的）。
+PROD_LOG="$DATA_DIR/.mowen/log/server.log"
+# 正对照：切之前先确认 A 的开机那几句**已经落盘**。日志是异步投给 writer 的，少这一格的话
+# 「B 那一段里没有 SQLite 就绪」可能只是 A 的还躺在缓冲里 —— 那一格就成了假绿。
+if ! grep -q "SQLite 就绪" "$PROD_LOG" 2>/dev/null; then
+  note FAIL "A 的开机日志还没落盘，切不出 B 那一段：本套件判不了「B 有没有碰库」"
+fi
+BEFORE=$(wc -l < "$PROD_LOG" 2>/dev/null || echo 0)
 ( cd "$DATA_DIR" && export MOWEN_PORT="$SECOND_PORT" NO_PROXY="127.0.0.1,localhost" \
-    && exec "$E2E_BIN" --no-tray --rootDir="$DATA_DIR/.mowen" ) > "$E2E_RUNDIR/second.log" 2>&1 &
+    && exec "$E2E_BIN" --no-tray --rootDir="$DATA_DIR/.mowen" ) > "$E2E_RUNDIR/second.log.console" 2>&1 &
 B=$!
 # 被拒是一次「立刻退出」，所以这里必须自己带界：拿不到退出码就判红，
 # 否则一旦锁失效（正是最该被抓到的那次变异），这一行会永远挂住整套件。
@@ -65,6 +80,10 @@ else
   wait "$B" 2>/dev/null
   RC_B=$?
 fi
+# B 已经退出（上面那段等过它），它自己那几句也冲过盘了（busy 分支与 main.go 各冲一次）。
+# 拼出来的 second.log = B 自己的 stdout/stderr（只剩 panic）+ 产品日志里属于 B 的那一段。
+{ cat "$E2E_RUNDIR/second.log.console" 2>/dev/null; echo
+  tail -n +"$((BEFORE + 1))" "$PROD_LOG" 2>/dev/null; } > "$E2E_RUNDIR/second.log"
 if [ "$RC_B" = "3" ]; then
   note PASS "B 退出码=3（专用码，不是通用 1）"
 else

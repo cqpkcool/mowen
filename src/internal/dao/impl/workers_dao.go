@@ -46,6 +46,10 @@ func (d *WorkersDao) Create(w *services.Worker) (*services.Worker, error) {
 	// 保证每个 worker 有且只有一份「自身循环过程」画布。失败仅告警，不阻断 worker 创建。
 	// 把 worker 的对应配置项复制进画布节点（角色/模型/提示词/记忆等），使默认画布即复用 worker 配置。
 	//
+	// 铺哪一类模板由 w.SeedLoopType 决定（新建员工时所选角色预设带来的建议画布，空串经 NormalizeLoopType
+	// 回退 standard，所以「没选预设」与「预设不表态」都落在今天的行为上）。这是**只在创建那一次**生效的入参：
+	// 之后画布类型的事实住在 agentloop_graphs.loop_type，用户在画布面板上切，这里不再插手。
+	//
 	// 反思配置（ReflectRole/ReflectPrompt/ReflectModel）无需在此填写：WorkerConfig.Apply 会在其为空时
 	// 自动从同组干活配置派生，即「反思模型 = worker 使用的模型」。这里是唯一的创建入口，
 	// 派生逻辑收敛在 Apply 内，避免与其它调用路径（重置 / 切换类型 / 新建节点）出现行为分叉。
@@ -59,7 +63,7 @@ func (d *WorkersDao) Create(w *services.Worker) (*services.Worker, error) {
 		UserMemory:    w.UserMemory,
 		ClientConfig:  w.ClientConfig,
 	}
-	if seedErr := loopdao.SeedDefaultAgentLoop(d.ds.DB(), w.ID, wc); seedErr != nil {
+	if seedErr := loopdao.SeedAgentLoopOfType(d.ds.DB(), w.ID, w.SeedLoopType, wc); seedErr != nil {
 		common.LogOf("WorkersDao").Warnf("为 worker %s 种子默认 agent loop 画布失败: %v", w.ID, seedErr)
 	}
 	return w, nil

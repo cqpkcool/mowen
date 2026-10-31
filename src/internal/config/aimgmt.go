@@ -18,7 +18,7 @@ var resourceFS embed.FS
 // Version 展示用版本号（与打包版本保持一致，手动维护）。
 const Version = "0.1.0"
 
-const userFileName = "config.properties"
+const userFileName = common.UserConfigFileName
 
 var log = common.LogOf("AiManagementConfig")
 
@@ -89,6 +89,42 @@ func NewAiManagementConfig(rootDir string) ConfigService {
 	}
 	c.loadDefaults()
 	rootErr := c.ensureDirs()
+	if rootErr == nil {
+		// 公共工作目录（<数据根>/work：temp + template + uploads 这一圈）先搬旧树、再绑定。
+		// 次序是承重的：绑定会预建 work/uploads 这枚空目录，而 Windows 拒绝把非空的旧目录
+		// 改名盖到已存在的目标上 —— 先绑定再搬迁，用户上传过的附件就永远留在旧位置。
+		// 只在数据根真建得出来时做：根都不可用就照旧回落系统临时目录，
+		// 别让「路径拼不出来」这种次生失败盖掉下面 readyLine 里那句真正的根因。
+		//
+		// 每构造一份配置都重绑一次，而不是进程级 Once：绑定是**全局那一份**，
+		// 用 Once 时同进程里第二份配置（单测夹具一人一个 t.TempDir 根）会带着第一份的死根走 ——
+		// 那枚根被夹具回收后，`work/temp` 成了不存在的目录，实测一片转格式的报死都长这样：
+		// 「建临时目录失败：GetFileAttributesEx …\work/temp: The system cannot find the path specified」。
+		if moved, err := migrateIntoWork(c.rootDir); err != nil {
+			log.Warn("旧目录搬进 work 失败（下一轮启动会再试一次）: " + err.Error())
+		} else if len(moved) > 0 {
+			log.Info("已经把 " + strings.Join(moved, "、") + " 搬进公共工作目录 " + c.WorkDir())
+		}
+		if msg := unregisteredRootWarning(c.rootDir); msg != "" {
+			log.Warn(msg)
+		}
+		if p, err := common.BindWorkRoot(c.rootDir); err == nil {
+			if n, serr := common.SweepTempRoot(); serr == nil && n > 0 {
+				log.Info("暂存目录启动清扫：" + p + "，收掉上一轮残留 " +
+					strconv.Itoa(n) + " 条")
+			}
+			// 会话根那一棵单独扫一遍（2026-10-27，整理模板那条 agent 循环）：
+			// 用户裁定「失败保留待清扫」——那一趟没跑成的档案整棵留在盘上给人看，这里就是它的收尸人，
+			// 少了这一句就是永久堆积。两本账分两条日志、各点各的根（合成一条就说不清收的是哪一棵）。
+			if n, serr := common.SweepAgentLoopTemp(); serr == nil && n > 0 {
+				log.Info("会话目录启动清扫：" + common.AgentLoopTempRoot() + "，收掉上一轮残留 " +
+					strconv.Itoa(n) + " 条")
+			}
+		} else {
+			log.Warn("公共工作目录 " + c.WorkDir() +
+				" 建不出来，临时文件本轮回落系统临时目录：" + err.Error())
+		}
+	}
 	c.seedUserFileIfAbsent()
 	c.loadUserFile()
 	c.backfillMissingDefaults()
@@ -245,13 +281,17 @@ func (c *aiManagementConfig) boolean(key string, def bool) bool {
 
 func (c *aiManagementConfig) RootDir() string { return c.rootDir }
 
-func (c *aiManagementConfig) DBPath() string { return filepath.Join(c.rootDir, "worker.db") }
+func (c *aiManagementConfig) DBPath() string { return filepath.Join(c.rootDir, common.DBFileName) }
 
-func (c *aiManagementConfig) McpDir() string { return filepath.Join(c.rootDir, "mcp") }
+func (c *aiManagementConfig) McpDir() string { return filepath.Join(c.rootDir, common.McpDirName) }
 
-func (c *aiManagementConfig) SkillsDir() string { return filepath.Join(c.rootDir, "skills") }
+func (c *aiManagementConfig) SkillsDir() string {
+	return filepath.Join(c.rootDir, common.SkillsDirName)
+}
 
-func (c *aiManagementConfig) Workspace() string { return filepath.Join(c.rootDir, "workspace") }
+func (c *aiManagementConfig) Workspace() string {
+	return filepath.Join(c.rootDir, common.WorkspaceDirName)
+}
 
 func (c *aiManagementConfig) Host() string {
 	return c.str("ai.server.host", defaultOf("ai.server.host"))
@@ -524,100 +564,9 @@ func normalizeWorkerDefaults(raw string) jsonx.Object {
 }
 
 // ------------------------------------------------------------ 可编辑字段元信息
-
-// field 可编辑字段元信息：prop=properties 键，name=前端 getter 键，typ=int/long/float/bool/enum。
-// min/max 表示「展示/存储单位」下的取值范围（与前端 input.min/max 对齐），单位见 unit。
-// 默认值来自 ai-default-specs.properties，不在此重复。
 //
-// 约定：配置在磁盘与运行期均以「展示单位」存放（例如秒），需要毫秒时由消费侧 ×1000 换算。
-type field struct {
-	prop, name, typ string
-	min, max        float64
-	group, label    string
-	unit            string
-	opts            []string
-}
-
-var fields = []field{
-	{"ai.queue.maxPerSession", "queueMaxPerSession", "int", 1, 10000, "调度与连接", "单会话入站队列上限", "条", nil},
-	{"ai.queue.evictIdleMs", "queueEvictIdleMs", "long", 1, 3600, "调度与连接", "空闲回收阈值", "秒", nil},
-	{"ai.sse.idleMs", "sseIdleMs", "long", 1, 3600, "调度与连接", "SSE 空闲保活时长", "秒", nil},
-	{"ai.sse.wireIdleMs", "wireIdleMs", "long", 60000, 3600000, "调度与连接", "上游流式线路静默看门狗超时", "毫秒", nil},
-	{"ai.agent.loopThreshold", "loopThreshold", "int", 2, 100, "护栏与安全", "重复调用打转阈值", "次", nil},
-	{"ai.agent.stagnationThreshold", "stagnationThreshold", "int", 2, 100, "护栏与安全", "停滞检测阈值", "次", nil},
-	{"ai.agent.toolOutputLimit", "toolOutputLimit", "int", 200, 500000, "护栏与安全", "工具结果回喂上限", "字符", nil},
-	// ── P0-1：工具输出分类型截断（终端/日志保头+保尾，尾部是失败原因）──
-	{"ai.agent.toolOutputMiddleRatio", "toolOutputMiddleRatio", "int", 0, 100, "护栏与安全", "中段截断头部占比（0=纯保头）", "%", nil},
-	// ── P0-4：doom-loop（同工具+同参数打转，与停滞分离）──
-	{"ai.agent.doomLoopThreshold", "doomLoopThreshold", "int", 2, 50, "护栏与安全", "同参数打转告警阈值", "次", nil},
-	{"ai.agent.doomLoopAction", "doomLoopAction", "enum", 0, 0, "护栏与安全", "打转触发动作", "", []string{"warn", "pause"}},
-	{"ai.agent.eventOutputLimit", "eventOutputLimit", "int", 200, 100000, "护栏与安全", "事件输出回传上限", "字符", nil},
-	{"ai.agent.attachTextCap", "attachTextCap", "int", 2000, 1000000, "护栏与安全", "附件文本注入上限", "字符", nil},
-	{"ai.agent.defaultMode", "defaultMode", "enum", 0, 0, "对话模式", "默认工作模式", "", []string{"assistant", "ask", "plan", "agent"}},
-	{"ai.agent.modelRetryCount", "modelRetryCount", "int", 0, 10, "对话模式", "模型调用失败重试次数", "次", nil},
-	{"ai.agent.modelRetryBackoffMs", "modelRetryBackoffMs", "int", 0, 60000, "对话模式", "模型重试退避间隔", "ms", nil},
-	{"ai.agent.maxLoopRounds", "maxLoopRounds", "int", 1, 5000, "对话模式", "最大工具循环轮数", "轮", nil},
-	{"ai.loop.timeLimitMs", "loopTimeLimitMs", "long", 0, 7 * 24 * 60 * 60 * 1000, "对话模式", "agent loop 总时长上限", "ms", nil},
-	{"ai.loop.maxModelCalls", "loopMaxModelCalls", "int", 0, 100000, "对话模式", "agent loop 模型调用上限", "次", nil},
-	{"ai.loop.maxNodeExecs", "loopMaxNodeExecs", "int", 0, 2000000, "对话模式", "agent loop 节点执行熔断上限（0=按画布宽度自动推导）", "次", nil},
-	{"ai.agent.e2eMaxIterations", "e2eMaxIterations", "int", 1, 100, "对话模式", "E2E 测试节点迭代上限", "轮", nil},
-	{"ai.agent.resumeMaxWaitMs", "resumeMaxWaitMs", "int", 10, 604800, "对话模式", "连续等待上限", "秒", nil},
-	{"ai.agent.resumePollMs", "resumePollMs", "float", 0, 5, "对话模式", "连续轮询间隔", "秒", nil},
-	{"ai.context.charBudget", "contextCharBudget", "int", 2000, 500000, "上下文与工具", "上下文字符预算", "字符", nil},
-	{"ai.context.tokenBudget", "contextTokenBudget", "int", 0, 1000000, "上下文与工具", "上下文压缩触发预算（0=按窗口推导）", "tokens", nil},
-	{"ai.context.maxTokens", "contextMaxTokens", "int", 4000, 1000000, "上下文与工具", "上下文 Token 上限", "tokens", nil},
-	{"ai.context.headProtect", "contextHeadProtect", "int", 0, 50, "上下文与工具", "头部保护条数", "条", nil},
-	{"ai.context.tailRatio", "contextTailRatio", "int", 0, 60, "上下文与工具", "尾部窗口占比", "%", nil},
-	{"ai.context.toolResultMaxChars", "contextToolResultMaxChars", "int", 0, 50000, "上下文与工具", "工具结果折叠阈值", "字符", nil},
-	{"ai.context.compactTriggerPercent", "contextCompactTriggerPercent", "float", 0.1, 1.0, "上下文与工具", "压缩触发阈值（预算占比）", "", nil},
-	{"ai.context.enforcement", "contextEnforcement", "enum", 0, 0, "上下文与工具", "压不到位时的保底", "", []string{"observe", "clip"}},
-	{"ai.context.compactMode", "contextCompactMode", "enum", 0, 0, "上下文与工具", "压缩模式", "", []string{"fullreplace", "headtail"}},
-	{"ai.context.compactSummarizerBudget", "contextCompactSummarizerBudget", "int", 0, 200000, "上下文与工具", "摘要器输入预算", "token", nil},
-	// ── 防失忆：无损副仓 / 意图召回 / 长期锚点 ──
-	{"ai.context.archiveEnabled", "contextArchiveEnabled", "bool", 0, 0, "防失忆", "工具原文写入无损副仓", "", nil},
-	{"ai.context.archiveMaxRows", "contextArchiveMaxRows", "int", 50, 200000, "防失忆", "每会话副仓条数上限", "条", nil},
-	{"ai.context.archiveMaxBytes", "contextArchiveMaxBytes", "int", 50000, 50000000, "防失忆", "每会话副仓字符上限", "字符", nil},
-	{"ai.context.recallEnabled", "contextRecallEnabled", "bool", 0, 0, "防失忆", "按意图召回历史原文片段", "", nil},
-	{"ai.context.recallMaxItems", "contextRecallMaxItems", "int", 1, 30, "防失忆", "单次召回最多回填条数", "条", nil},
-	{"ai.context.recallMaxTokens", "contextRecallMaxTokens", "int", 500, 40000, "防失忆", "召回块 token 预算", "token", nil},
-	{"ai.context.recallSnippetChars", "contextRecallSnippetChars", "int", 200, 8000, "防失忆", "单个片段窗口字符数", "字符", nil},
-	{"ai.context.anchorEnabled", "contextAnchorEnabled", "bool", 0, 0, "防失忆", "长期记忆锚点常驻注入", "", nil},
-	{"ai.context.userMemoryEnabled", "contextUserMemoryEnabled", "bool", 0, 0, "防失忆", "用户记忆常驻注入", "", nil},
-	// ── P0-2：旧工具输出 prune（每轮渐进瘦身，先于压缩执行）──
-	{"ai.context.pruneProtectTurns", "pruneProtectTurns", "int", 0, 20, "上下文与工具", "prune 保护最近轮数", "轮", nil},
-	{"ai.context.pruneMinChars", "pruneMinChars", "int", 0, 100000, "上下文与工具", "prune 单条最小字符", "字符", nil},
-	{"ai.context.pruneMinGainTokens", "pruneMinGainTokens", "int", 0, 200000, "上下文与工具", "prune 收益门槛", "token", nil},
-	// ── P0-3：摘要 must-keep 验收 ──
-	{"ai.context.summaryMinKeepRate", "summaryMinKeepRate", "float", 0, 1.0, "上下文与工具", "摘要约束保留率下限（0=关闭）", "", nil},
-	{"ai.tool.readFile.maxLines", "toolReadFileMaxLines", "int", 1, 100000, "上下文与工具", "read_file 行数上限", "行", nil},
-	{"ai.tool.readFile.maxLineLen", "toolReadFileMaxLineLen", "int", 1, 20000, "上下文与工具", "read_file 单行上限", "字符", nil},
-	{"ai.skill.maxNameLen", "skillMaxNameLen", "int", 8, 256, "上下文与工具", "skill 名称最大长度", "字符", nil},
-	{"ai.skill.maxDescLen", "skillMaxDescLen", "int", 32, 8192, "上下文与工具", "skill 描述最大长度", "字符", nil},
-	{"ai.context.summaryMaxTokens", "summaryMaxTokens", "int", 256, 16000, "上下文与工具", "语义摘要最大 Token 数", "tokens", nil},
-	{"ai.context.summaryMaxAttempts", "summaryMaxAttempts", "int", 0, 10, "上下文与工具", "摘要退化重试次数", "次", nil},
-	{"ai.context.summaryRetryDelaySecs", "summaryRetryDelaySecs", "int", 0, 60, "上下文与工具", "摘要退化重试间隔", "秒", nil},
-	{"ai.context.summaryMinChars", "summaryMinChars", "int", 0, 4000, "上下文与工具", "摘要退化判定字符下限", "字符", nil},
-	{"ai.context.summaryFailThreshold", "summaryFailThreshold", "int", 1, 20, "上下文与工具", "进入冷却的连续失败阈值", "次", nil},
-	{"ai.context.summaryCooldownMs", "summaryCooldownMs", "long", 0, 3600000, "上下文与工具", "摘要冷却窗口时长", "毫秒", nil},
-	{"reviewer.timeoutMs", "reviewerTimeoutMs", "int", 1000, 600000, "评审", "评审调用超时", "毫秒", nil},
-	{"reviewer.maxLoopRounds", "reviewerMaxLoopRounds", "int", 1, 100, "评审", "评审最大空转轮数", "轮", nil},
-	{"review.async", "reviewAsync", "bool", 0, 0, "评审", "评审异步剥离 drain", "", nil},
-	// ── 微信 1:1 自动回复（companion 进程内 Go 包，仅 Windows 桌面机）──
-	{"ai.wechat.enabled", "weChatEnabled", "bool", 0, 0, "微信自动回复", "启用微信 1:1 自动回复", "", nil},
-	{"ai.wechat.mode", "weChatMode", "enum", 0, 0, "微信自动回复", "接入模式", "", []string{"windows", "mock"}},
-	{"ai.wechat.pollIntervalMs", "weChatPollIntervalMs", "int", 500, 60000, "微信自动回复", "轮询间隔（截屏频率）", "毫秒", nil},
-	{"ai.wechat.dryRun", "weChatDryRun", "bool", 0, 0, "微信自动回复", "灰度：只填框不发送", "", nil},
-	{"ai.wechat.maxHistory", "weChatMaxHistory", "int", 1, 50, "微信自动回复", "单客户上下文条数", "条", nil},
-	{"ai.wechat.autoSend", "weChatAutoSend", "bool", 0, 0, "微信自动回复", "自动发送（否则只生成）", "", nil},
-	{"ai.wechat.targetWorkerId", "weChatTargetWorkerId", "string", 0, 0, "微信自动回复", "承接回复的 worker", "", nil},
-	// ── 开发者环境（全局默认，客户端本机工具链路径；纯存储/编辑，经通用 fields/AllConfig/UpdateConfig 通道）──
-	{"ai.dev.mavenPath", "mavenPath", "string", 0, 0, "开发环境", "Maven 路径", "", nil},
-	{"ai.dev.goPath", "goPath", "string", 0, 0, "开发环境", "Go 路径", "", nil},
-	{"ai.dev.pythonPath", "pythonPath", "string", 0, 0, "开发环境", "Python 路径", "", nil},
-	{"ai.dev.javaPath", "javaPath", "string", 0, 0, "开发环境", "Java 路径", "", nil},
-	{"ai.dev.nodePath", "nodePath", "string", 0, 0, "开发环境", "Node.js 路径", "", nil},
-	{"ai.dev.envDesc", "envDesc", "string", 0, 0, "开发环境", "开发环境说明（按「参数→角色」描述本机：developer 配置本体、agent 系统开发环境、操作系统）", "", nil},
-}
+// field / fields / fieldVisibility 三件一块住同包 aimgmt_fields.go：
+// 本文件只留读写那三件套（AllConfig / UpdateConfig / current）。
 
 // ResolveDevEnvBinDirs 把开发者环境配置的工具链路径解析为「可直接前置到 PATH 的目录」列表。
 // 仅纳入存在的目录（空串 / 不存在跳过），避免向子进程注入无效路径：
@@ -702,6 +651,22 @@ func (c *aiManagementConfig) AllConfig() jsonx.Object {
 		s.Put("unit", f.unit)
 		if len(f.opts) > 0 {
 			s.Put("options", jsonx.StrArray(f.opts))
+			// 档位文案与 options 同批下发，键对键（前端只做 labels[o] || o）。
+			// 少配一档不会报错，只会退回 token 本身——面板照旧能用，但「这档跑的是哪本模型」又得靠猜，
+			// 所以那一行行由 config 包的 TestOptionLabelsCoverEveryEnumValue 逐档点名。
+			labels := jsonx.NewObject()
+			for _, o := range f.opts {
+				labels.Put(o, optionLabels[f.name+"."+o])
+			}
+			s.Put("optionLabels", labels)
+		}
+		// 依赖显隐：前端据此把不适用的配置项收起来（不同 OCR 引擎选项露出不同字段）。
+		// 只控制可见性，不控制收集——被藏起来的字段仍在 DOM 里，collectConfigFields 照旧取值，
+		// 所以「切回 local 再保存」不会把远程那两格清空。
+		if vw, ok := fieldVisibility[f.name]; ok {
+			s.Put("showIf", jsonx.NewObject().
+				Put("field", vw.Name).
+				Put("equals", jsonx.StrArray(vw.Equals)))
 		}
 		schema.Add(s)
 	}
@@ -819,7 +784,6 @@ var userFileKeys = []string{
 	"ai.context.userMemoryEnabled",
 	"ai.context.summaryMaxTokens", "ai.context.summaryMaxAttempts", "ai.context.summaryRetryDelaySecs",
 	"ai.context.summaryMinChars", "ai.context.summaryFailThreshold", "ai.context.summaryCooldownMs",
-	"reviewer.timeoutMs", "reviewer.maxLoopRounds", "review.async",
 	"ai.tool.readFile.maxLines", "ai.tool.readFile.maxLineLen",
 	"ai.skill.maxNameLen", "ai.skill.maxDescLen",
 	"ai.debug.log",
@@ -830,12 +794,15 @@ var userFileKeys = []string{
 	// ── 开发者环境（全局默认，客户端本机工具链路径）──
 	"ai.dev.mavenPath", "ai.dev.goPath", "ai.dev.pythonPath",
 	"ai.dev.javaPath", "ai.dev.nodePath", "ai.dev.envDesc",
+	// ── 图像与 OCR（引擎选型；远程那两格只存模型配置 id 与提示词，不存密钥）──
+	"ai.ocr.engine", "ai.ocr.modelConfigId", "ai.ocr.taskPrompt",
 	// ── 知识库（EmbeddingGemma 2 + Qdrant，机器级参数，界面上无对应分组）──
 	// 不登记会被 renderUserFile 抹掉：症状是「手改的 ai.kb.* 重启就回到默认值」。
 	"ai.kb.qdrantBaseUrl", "ai.kb.qdrantApiKey", "ai.kb.collection",
 	"ai.kb.modelDir", "ai.kb.modelFile", "ai.kb.maxTokens", "ai.kb.embedBatchSize",
 	"ai.kb.chunkChars", "ai.kb.chunkOverlapChars", "ai.kb.defaultTopK", "ai.kb.defaultMinScore",
 	"ai.kb.maxFileBytes", "ai.kb.maxMediaBytes", "ai.kb.includeExts", "ai.kb.ingestTimeoutSec",
+	"ai.kb.autoStart",
 }
 
 // renderUserFile 渲染当前合并后的 props 为 config.properties 文本（调用方须持有锁）。

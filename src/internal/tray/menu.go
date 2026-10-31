@@ -102,6 +102,11 @@ const (
 
 // BuildMenu 把事实翻成一张菜单。它是本包最需要被钉住的函数：菜单是用户唯一的可见面，
 // 而这里少一行、错一个 Enabled，界面上只是「那一项不见了」，编译与启动都不受影响。
+//
+// 【分隔线只许一条】2026-10-12 之前这里连发了两条（items 末尾一条 + append 又一条），
+// 于是「在浏览器中打开」与「开机自启」之间是一段 18 CSS px 的空，而其它两段只有 9 ——
+// 用户报的「空隙太宽」量的正是那一段。两条都是历史遗留（中间曾经住过 IDStatusLine 那一行），
+// 现在由 TestBuildMenuNeverEmitsAdjacentSeparators 钉住不再回来。
 func BuildMenu(st State) []Item {
 	ready := st.Serving && strings.TrimSpace(st.BaseURL) != ""
 	items := []Item{
@@ -109,7 +114,7 @@ func BuildMenu(st State) []Item {
 		{ID: IDOpenBrowser, Label: "在浏览器中打开", Enabled: ready},
 		{Separator: true},
 	}
-	items = append(items, Item{Separator: true}, autostartItem(st))
+	items = append(items, autostartItem(st))
 	items = append(items, Item{Separator: true}, Item{ID: IDQuit, Label: "退出", Enabled: true})
 	return items
 }

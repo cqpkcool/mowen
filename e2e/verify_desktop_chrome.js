@@ -373,7 +373,7 @@ async function expectOne(read, want, name) {
       ['.fullscreen-modal（文件编辑）',
         () => page.evaluate(() => { document.getElementById('fileModal').classList.add('active'); }),
         () => page.evaluate(() => { document.getElementById('fileModal').classList.remove('active'); })],
-      ['.worker-config-modal（员工编辑）',
+      ['.modal.region（员工编辑）',
         () => page.evaluate(() => { document.getElementById('modalWorker').hidden = false; }),
         () => page.evaluate(() => { document.getElementById('modalWorker').hidden = true; })],
       ['.ctx-popup-overlay / .wp-mask / 两种满屏 box（类名夹具）',

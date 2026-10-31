@@ -1,7 +1,8 @@
-// 验证：E2E 浏览器测试默认模板加载后，canvas 弹窗正确打开且 API 返回 8 节点/10 边。
+// 验证：E2E 浏览器测试默认模板加载后，canvas 弹窗正确打开且 API 返回 7 节点/9 边。
 // （2026-09-15 改版：e2e 自环收敛，移除「执行测试」与「测试结果分支」节点，新增「测试收敛」branch → 7/8。
 //  2026-09-22 回喂口接入出厂「上下文压缩」节点：tools→compact→model，插在既有回环的线性段上 → 8/9。
-//  同日拆掉 e2e 节点内循环：「测试收敛」新增 toolcalls:any→tools 边（e2e 要来的写 spec 调用交画布执行）→ 8/10。）
+//  同日拆掉 e2e 节点内循环：「测试收敛」新增 toolcalls:any→tools 边（e2e 要来的写 spec 调用交画布执行）→ 8/10。
+//  2026-09-24 撤掉独立压缩节点（入口并入模型节点）：回喂那一圈少一站，tools→model 直连 → 7/9。）
 const H = require('./lib/harness.js');
 
 const BASE = process.env.MOWEN_E2E_BASE || 'http://127.0.0.1:8399';
@@ -31,8 +32,8 @@ const check = (name, pass, detail) => H.check(results, name, pass, detail);
     console.log('  API 画布：nodes=' + (loop && loop.nodes ? loop.nodes.length : 0) +
                 ' edges=' + (loop && loop.edges ? loop.edges.length : 0));
 
-    check('E2E 模板节点数=8', !!(loop && loop.nodes && loop.nodes.length === 8));
-    check('E2E 模板边数=10', !!(loop && loop.edges && loop.edges.length === 10));
+    check('E2E 模板节点数=7', !!(loop && loop.nodes && loop.nodes.length === 7));
+    check('E2E 模板边数=9', !!(loop && loop.edges && loop.edges.length === 9));
     check('loop_type=e2e-test', !!(loop && loop.loop_type === 'e2e-test'));
 
     // 节点类型分布
@@ -45,14 +46,14 @@ const check = (name, pass, detail) => H.check(results, name, pass, detail);
       !!types.start && !!types.model && !!types.branch && !!types.tools && !!types.e2e && !!types.end);
     check('分支节点数=2（是否调用工具 + 测试收敛）', types.branch === 2);
     check('工具节点数=1（执行工具，构建回环）', types.tools === 1);
-    // 真进程里读到的出厂画布也必须带那个压缩节点（Go 侧 templates_test.go 比的是内存图，
-    // 这条比的是「HTTP + 前端一整套链路把它原样吐回来」）。
-    check('回喂口出厂带 1 个上下文压缩节点', types.compact === 1, JSON.stringify(types));
+    // 真进程里读到的出厂画布也**不能**再带压缩节点（Go 侧 templates_test.go 比的是内存图，
+    // 这条比的是「HTTP + 前端一整套链路把它原样吐回来」。漏撤 = 画布上有个引擎不执行的节点）。
+    check('回喂口上已无独立压缩节点（入口并入模型节点）', !types.compact, JSON.stringify(types));
 
     // 收敛分支（测试收敛）按 e2e verdict 路由：toolcalls:any→tools（交回 e2e 要来的写 spec 调用）、
-    // fail→model（回炉补实现）、pass/skip→end。
-    // （2026-09-22 改判据：fail 边从「回 e2e 自环」改成「回 model」——零产物时只有 model
-    //  会被要求去写文件，回 e2e 只是让测试节点自己再撞一次闸门。
+    // fail→model（真实测试跑挂 → 回握着主会话与全量工具的生成方去修）、pass/skip→end。
+    // （fail 边不接回 e2e 自环：自环里没人能改产出文件，只会撞满迭代上限。
+    //  注意「本轮零可测产物」**不走** fail——它是 skipped（不适用），与 pass 同归 end。
     //  同日拆掉节点内循环：e2e 节点不再自己执行工具，ask 阶段要来的工具调用必须由
     //  「测试收敛」的首条 toolcalls:any 边交给 [执行工具] 节点落盘。）
     // 后端 API 以 branchCond / branch_cond 暴露「已解析的条件对象」（而非 branch_cond_json 原始列）。
@@ -90,7 +91,7 @@ const check = (name, pass, detail) => H.check(results, name, pass, detail);
     const edges = (loop && loop.edges || []).map(e => ({ from: e.fromNode, to: e.toNode, seq: e.seq }));
     const hasEdge = (from, to) => edges.some(e => e.from === from && e.to === to);
     check('存在「测试收敛」→tools 落盘 spec 边', hasEdge(convBranch && convBranch.id, toolsNode.id));
-    check('存在「测试收敛」→model 回炉边', hasEdge(convBranch && convBranch.id, modelNode.id));
+    check('存在「测试收敛」→model 修复边（真实测试跑挂才走，零产物不走）', hasEdge(convBranch && convBranch.id, modelNode.id));
     check('不再存在「测试收敛」→e2e 自环边', !hasEdge(convBranch && convBranch.id, e2eNode.id));
     // 真正决定去哪条边的是**出边 seq**（引擎 routeNextNode 取按 seq 升序的第一条命中边）。
     // 这条断言只能在这里做：Go 侧 templates_test 读的是内存图，这里读的是「HTTP + 落库」后的真实 seq。
@@ -100,11 +101,10 @@ const check = (name, pass, detail) => H.check(results, name, pass, detail);
       seqOf(cb, toolsNode.id) >= 0 && seqOf(cb, toolsNode.id) < seqOf(cb, modelNode.id) &&
       seqOf(cb, modelNode.id) < seqOf(cb, endNode.id),
       'tools=' + seqOf(cb, toolsNode.id) + ' model=' + seqOf(cb, modelNode.id) + ' end=' + seqOf(cb, endNode.id));
-    // 工具节点执行完只能经「上下文压缩」回 model：直接回 e2e 的话没人把 spec 写进主会话上下文，
-    // e2e 下一轮也读不到工具观察（内循环拆掉后这条回环是 spec 落盘的唯一通路）。
-    check('tools 经压缩节点回 model（而非直连 e2e）',
-      hasEdge(toolsNode.id, byType('compact').id) && hasEdge(byType('compact').id, modelNode.id) &&
-      !hasEdge(toolsNode.id, e2eNode.id),
+    // 工具节点执行完**直连**回 model：压缩不再是回环上的一站，而是长在 model 节点入口上
+    // （进模型前先看水位）。回不到 model 的话，spec 落盘这件事下一轮的生成完全读不到。
+    check('tools 直连回 model（回喂口上已无压缩节点这一站，也不直连 e2e）',
+      hasEdge(toolsNode.id, modelNode.id) && !hasEdge(toolsNode.id, e2eNode.id) && !types.compact,
       JSON.stringify(edges.filter(e => e.from === toolsNode.id)));
 
     // 截图保存

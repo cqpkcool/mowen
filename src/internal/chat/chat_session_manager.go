@@ -60,34 +60,7 @@ type ChatSessionManager struct {
 	// inbox 单飞按 (worker,session) 分桶，同一 worker 的多会话会各自开 drain 并同时打模型；
 	// 本闸门把「同一 worker 同时在途的 LLM 请求」压回 1，跨 worker 之间仍可并行（不牺牲吞吐）。
 	workerGates sync.Map
-
-	// taskDoneCb 任务完成回调（引擎钩子）：worker 完成一个任务、且本轮 drain 已收尾后由
-	// postDrain 同步调用，用于触发工作室「嵌 agent loop 的串行评审」等下游动作。
-	// 可为 nil（不触发）。零轮询：由任务完成事件驱动。
-	// 注意：钩子内不得再起长耗时 goroutine 阻塞本 drain 收尾；评审本身是同步串行步骤。
-	// 钩子返回 *ReviewOutcome（阶段级评审结论摘要），由 postDrain 转成 review_start / review_done / review_error
-	// 事件下发前端；返回 nil 表示「本轮未发起评审」（如该员工无启用评审员），调度器不下发任何评审事件。
-	taskDoneCb func(workerID, sessionID, taskID string) *ReviewOutcome
-
-	// reviewAsync 评审调度是否异步剥离 drain（P1-4，★架构级，开关默认关）。
-	// false（默认）：postDrain 在 drain goroutine 内同步跑完评审链（历史行为）。
-	// true：postDrain 把评审链交给 reviewPool、本 drain goroutine 立即返回（释放 worker 调度槽 sem），
-	// 评审池 goroutine 持有 producing 窗口跑完整条评审链（含 reviewer 子任务续改），渲染与原同步路径等价；
-	// 唯一区别：评审 LLM 阻塞期间不再占用 worker 调度槽（部分修复 R-0）。
-	reviewAsync bool
-	// reviewPool 独立评审工作池（自身容量，与 worker 调度槽 sem 隔离）。仅在 reviewAsync=true 时使用，
-	// 但始终构造以备切换，避免运行时判空。
-	reviewPool *reviewPool
 }
-
-// ReviewOutcome 评审钩子（StudioService.ReviewAfterTask）回传给调度器的阶段级结论摘要，
-// 由 postDrain 转成 review_start / review_done / review_error 事件下发前端。
-// 返回 nil 表示「本轮未发起评审」（如该员工无启用评审员），调度器不下发任何评审事件。
-type ReviewOutcome struct {
-	Decision     string // approved | exhausted | error
-	ReviewerName string // 参与评审的评审员名（多人用 "、" 连接）；无则空
-}
-
 // inbox 单会话调度标记（仅单飞用，不含队列内容——队列内容在任务表里）。
 type inbox struct {
 	mu sync.Mutex
@@ -97,10 +70,8 @@ type inbox struct {
 	// 后续提交全被挡成「已排队」直到重启。带主之后：只有令牌相符的一方能够复位（CAS 语义）。
 	lease        uint64
 	lastActiveAt int64
-	lastTaskID   string // 最近一次 runOne 消费到的 task id（供 postDrain 的评审钩子取用）
-	// 评审链 DONE 收口：用户主任务的完成帧载荷（agent 给的 ChatResult.ToJSON()）按「帧」暂存，整段 agent loop
-	//（含串行评审）结束后由 postDrain 末次 flush 统一下发；评审员修订子任务（source=reviewer）的完成帧
-	// 永不向客户端下发（非用户提交，不应 decrement 前端 pending → 否则审核期间按钮会提前恢复空闲）。
+	// DONE 收口：本批任务的完成帧载荷（agent 给的 ChatResult.ToJSON()）按「帧」暂存，
+	// 整批 drain 结束后由收口末次 flush 统一下发，避免主任务刚完成前端就提前恢复空闲。
 	// 注意：暂存的必须是「载荷本身」而非个数——DONE 帧携带 sessionId / success / error / exitCondition，
 	// 只发空对象会让客户端取不到 sessionId 而跳过权威历史重渲染，失败轮次更是全程静默。
 	heldDone []jsonx.Object // 已 hold 待下发的用户主任务 DONE 帧载荷
@@ -139,7 +110,6 @@ func NewChatSessionManager(owner ChatEngineOwner, bus *SessionOutputBus, threads
 		sem:        make(chan struct{}, threads),
 		quit:       make(chan struct{}),
 		starveSeen: map[string]bool{},
-		reviewPool: newReviewPool(threads),
 	}
 }
 
@@ -153,43 +123,6 @@ func (m *ChatSessionManager) emit(ev common.WebEvent) {
 		m.events.Publish(ev)
 	}
 }
-
-// SetReviewAsync 设置评审调度是否异步剥离 drain（P1-4）。由 main 装配时按 config.ReviewAsync() 注入。
-// 默认 false（同步，与历史行为一致）；true 时评审链交给独立评审池、drain 立即释放 worker 调度槽。
-func (m *ChatSessionManager) SetReviewAsync(on bool) { m.reviewAsync = on }
-
-// reviewPool 独立评审工作池：自身容量（与 worker 调度槽 sem 隔离），评审链在池内 goroutine 跑，
-// 不占用 worker drain 的 sem 槽。容量为 threads（与 worker 槽同量级，但互相独立——评审不再与用户主任务抢同一槽）。
-type reviewPool struct {
-	sem chan struct{}
-	wg  sync.WaitGroup
-}
-
-func newReviewPool(threads int) *reviewPool {
-	if threads < 1 {
-		threads = 1
-	}
-	return &reviewPool{sem: make(chan struct{}, threads)}
-}
-
-// Submit 提交一个评审任务到池：池内 goroutine 受自身容量限制并发执行；panic 不击穿调用方。
-func (p *reviewPool) Submit(fn func()) {
-	p.wg.Add(1)
-	go func() {
-		defer func() {
-			<-p.sem
-			p.wg.Done()
-			if r := recover(); r != nil {
-				log.Error("reviewPool panic: " + fmt.Sprintf("%v", r))
-			}
-		}()
-		p.sem <- struct{}{}
-		fn()
-	}()
-}
-
-// Wait 等待池内全部评审任务结束（优雅关闭用）。
-func (p *reviewPool) WaitWithin(d time.Duration) bool { return waitWithin(&p.wg, d) }
 
 // waitWithin 在 d 内等完 g；返回是否在期限内等完。
 //
@@ -249,7 +182,7 @@ func (m *ChatSessionManager) Submit(w *daosvc.Worker, req *agentsvc.AgentRequest
 	}
 	// 直接追加进待处理任务表：busy（已有 drain 在跑）时现有 drain 的 ClaimOldest 循环会顺带消费新任务；
 	// 空闲时触发一次新 drain。每一条用户提交都成为一条独立任务（排队语义，非替换/去重）。
-	taskID := m.owner.Tasks().Insert(w.ID, sid, req.UserText, imagesToJSON(req.Images), req.Mode)
+	taskID := m.owner.Tasks().Insert(w.ID, sid, req.UserText, imagesToJSON(req.Images), attachmentsToJSON(req.Attachments), req.Mode)
 	ib.lastActiveAt = time.Now().UnixMilli()
 	lease := m.takeLeaseIfFree(ib)
 	ib.mu.Unlock()
@@ -288,9 +221,8 @@ func (m *ChatSessionManager) releaseWorkerGate(workerID string) {
 }
 
 // runOne 跑单个任务：重建请求 → 落库用户消息 → 下发渲染帧 → 调 agent → 落库助手回复 → 置 done/stopped。
-// 本方法会按任务来源 hold 完成信号：用户主任务暂存进 inbox.heldDone，评审员修订子任务直接丢弃（不下发），
-// 由 postDrain 在「含串行评审的整段 agent loop」结束后统一 flush 用户主任务 DONE，
-// 避免主任务刚完成前端就提前恢复空闲，而 agent loop 的串行评审实际仍在进行中。
+// 本方法把完成信号暂存进 inbox.heldDone，由 drain 收口在整批任务结束后统一 flush，
+// 避免主任务刚完成前端就提前恢复空闲。
 func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) {
 	// worker 级单任务闸门：先 acquire 再注册 release（defer LIFO → release 最后执行），
 	// 使整段任务含状态收尾期间闸门一直被占住，杜绝同 worker 两会话并发打模型。
@@ -323,18 +255,15 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 			m.owner.Tasks().MarkDone(task.ID)
 		}
 		// 终态即标记 finalized：保证热重连重放（SubscribeAndReplayFrom）跳过本任务已落库事件，
-		// 避免主任务助手气泡在评审子任务仍生产时被重复流式（P1-1 修 R-1）。
+		// 避免主任务助手气泡在派生子任务仍生产时被重复流式（P1-1 修 R-1）。
 		// 覆盖 agent 未显式下发 DONE（走兜底说明分支）导致 adapter.OnEvent 未标记 finalized 的路径。
 		m.bus.MarkTaskFinalized(workerID, sid, task.ID)
 		m.emit(common.WebEvent{Type: common.EventSessionTasks, WorkerID: workerID, SessionID: sid})
 		if !done {
-			// 兜底：agent 未显式下发 DONE 时，由这里按任务来源 hold 一个完成帧。
-			// 用户主任务 → 暂存（postDrain 末次统一下发）；评审员修订子任务 → 不计入（永不向客户端下发）。
+			// 兜底：agent 未显式下发 DONE 时，由这里 hold 一个完成帧，收口末次统一下发。
 			fallback := doneFallbackPayload(sid, task.ID, !runFailed)
 			if ib != nil {
-				if task.Source != "reviewer" {
-					ib.holdDone(fallback)
-				}
+				ib.holdDone(fallback)
 			} else {
 				m.bus.Publish(workerID, sid, agentsvc.NewAgentEvent(agentsvc.DONE, fallback))
 			}
@@ -370,11 +299,6 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 				persisted = m.owner.AppendUserMessage(req.SessionID(), req.UserText, req.Images, req.Attachments)
 				if persisted != "" {
 					m.owner.Tasks().MarkUserPersisted(task.ID, persisted)
-					// 评审反馈子任务（source='reviewer'）的用户消息标注为 reviewer + 评审员角色名，
-					// 前端与评审上下文据此区分「我发的」与「评审员 XXX 发的」（需求第八节）。
-					if task.Source == "reviewer" {
-						m.owner.SetMessageSource(persisted, "reviewer", task.SourceName)
-					}
 				}
 			}()
 		}
@@ -386,8 +310,8 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 	}
 	// 服务端决定用户消息渲染时机：开始处理本任务时先下发 user_msg 帧。
 	m.publishUserMessage(workerID, sid, req, task.ID, task.Source, task.SourceName)
-	// listener 直接持有 inbox，把本任务产出的 DONE 帧暂存进去，由 drain/postDrain 统一 flush。
-	r := m.owner.RunChat(workerID, sid, req, m.busListener(workerID, sid, &done, task.Source == "reviewer", ib, task.ID))
+	// listener 直接持有 inbox，把本任务产出的 DONE 帧暂存进去，由 drain 收口统一 flush。
+	r := m.owner.RunChat(workerID, sid, req, m.busListener(workerID, sid, &done, ib, task.ID))
 	if !r.Success {
 		runFailed = true
 		log.Warn("会话任务未成功 worker=" + workerID + " session=" + sid + " error=" + r.Error)
@@ -396,12 +320,8 @@ func (m *ChatSessionManager) runOne(workerID, sid string, task *daosvc.TaskRow) 
 
 // publishUserMessage 构造并发出「用户提交信息」渲染帧（user_msg 事件），由前端渲染用户气泡。
 //
-// source / sourceName 透传任务来源与角色名（需求 8.2/8.6）：
-//   - source='user'      → 前端渲染「我」的气泡（本地已渲染则按 taskId 去重跳过）；
-//   - source='reviewer'  → 前端渲染成带「评审员 XXX」标识的独立气泡。
-//
-// 注意：评审反馈消息不会在本地点击发送时渲染（它不是用户敲的），所以必须靠本帧下发，
-// 前端需要恢复对 user_msg 帧的渲染，否则评审反馈在消息流里凭空消失。
+// source / sourceName 透传任务来源与角色名（需求 8.2/8.6）；
+// source='user' 时前端渲染「我」的气泡（本地已渲染则按 taskId 去重跳过）。
 //
 // 本帧同时承担「忙时排队提交的补渲染」职责：worker 正忙时前端不再本地渲染用户气泡，
 // 而是等本任务真正被 drain 取走执行时由本帧下发渲染（见前端 send() 的 deferToServer 分支）。
@@ -440,34 +360,30 @@ func (m *ChatSessionManager) publishUserMessage(workerID, sid string, req *agent
 	m.bus.Publish(workerID, sid, agentsvc.NewAgentEvent(agentsvc.USER_MSG, data))
 }
 
-// busListenerAdapter 把 agent 事件原样 publish 到 (worker,sid) 总线；收到 DONE 时按任务来源 hold：
-// 用户主任务把整帧载荷暂存进 inbox，评审员修订子任务仅置位 done 而不暂存（永不向客户端下发）。
+// busListenerAdapter 把 agent 事件原样 publish 到 (worker,sid) 总线；收到 DONE 时把整帧载荷暂存进
+// inbox，等 drain 收口统一 flush。
 type busListenerAdapter struct {
-	bus        *SessionOutputBus
-	cancels    *CancelRegistry
-	workerID   string
-	sid        string
-	taskID     string // 当前 runOne 跑的任务 id（用于给产出帧打 TaskID，P1-1 重连按任务对齐去重）
-	done       *bool
-	ib         *inbox // 当前会话 inbox：用户主任务的 DONE 帧载荷暂存在此（nil 安全）
-	isReviewer bool   // 当前任务是否来自评审员链：评审子任务的 DONE 永不下发给客户端
+	bus      *SessionOutputBus
+	cancels  *CancelRegistry
+	workerID string
+	sid      string
+	taskID   string // 当前 runOne 跑的任务 id（用于给产出帧打 TaskID，P1-1 重连按任务对齐去重）
+	done     *bool
+	ib       *inbox // 当前会话 inbox：DONE 帧载荷暂存在此（nil 安全）
 }
 
 func (a *busListenerAdapter) OnEvent(e agentsvc.AgentEvent) {
 	if e.Name == agentsvc.DONE {
-		// DONE 不下发，改按来源 hold：用户主任务暂存整帧载荷，评审员修订子任务直接丢弃（不予下发）。
-		// 由 postDrain 末次 flush 统一下发用户主任务 DONE，确保整段 agent loop（含评审）结束前前端不 idle。
+		// DONE 不下发，先暂存整帧载荷，由 drain 收口末次 flush 统一下发，确保整批任务结束前前端不 idle。
 		// 同时标记本任务已 finalized：其产出帧（delta/tool）已在缓冲里，重连重放时应跳过，避免与历史帧重复（P1-1 修 R-1）。
 		if a.taskID != "" {
 			a.bus.MarkTaskFinalized(a.workerID, a.sid, a.taskID)
 		}
 		*a.done = true
-		if !a.isReviewer {
-			a.ib.holdDone(normalizeDoneFrame(e.Data, a.sid, a.taskID))
-		}
+		a.ib.holdDone(normalizeDoneFrame(e.Data, a.sid, a.taskID))
 		return
 	}
-	// 给产出帧打 TaskID（用户_msg / review 生命周期事件不走此适配器，不携带 TaskID）。
+	// 给产出帧打 TaskID（用户_msg 帧不走此适配器，不携带 TaskID）。
 	if a.taskID != "" {
 		e.TaskID = a.taskID
 	}
@@ -479,18 +395,17 @@ func (a *busListenerAdapter) Cancelled() bool {
 }
 
 // busListener 构造「出站总线监听」：取消信号只认显式「停止」——SSE 断开不再算取消，刷新页面不会杀任务。
-// isReviewer / ib 用于把当前 runOne 的 DONE 帧延迟到评审链最终完成后统一 flush。
+// ib 用于把当前 runOne 的 DONE 帧延迟到 drain 收口统一 flush。
 // taskID 用于给本任务的产出帧打标，供重连重放按任务对齐去重（P1-1）。
-func (m *ChatSessionManager) busListener(workerID, sid string, done *bool, isReviewer bool, ib *inbox, taskID string) agentsvc.AgentListener {
+func (m *ChatSessionManager) busListener(workerID, sid string, done *bool, ib *inbox, taskID string) agentsvc.AgentListener {
 	return &busListenerAdapter{
-		bus:        m.bus,
-		cancels:    m.owner.Cancels(),
-		workerID:   workerID,
-		sid:        sid,
-		taskID:     taskID,
-		done:       done,
-		isReviewer: isReviewer,
-		ib:         ib,
+		bus:      m.bus,
+		cancels:  m.owner.Cancels(),
+		workerID: workerID,
+		sid:      sid,
+		taskID:   taskID,
+		done:     done,
+		ib:       ib,
 	}
 }
 
@@ -531,92 +446,6 @@ func taskToPending(t *daosvc.TaskRow) *PendingItem {
 		Seq:         t.Seq,
 		Mode:        t.Mode,
 	}
-}
-
-// ContinueTask 工作室评审「反馈回写 → 员工修订」闭环：把评审委员的简明结论作为一条
-// 新建的「修订子任务」（parent_task_id 指向当前任务、source='reviewer'、source_name=评审员角色名）
-// 发回员工，触发 drain 复用 runOne 管线。**绝不 Reopen 覆写用户原始任务**（需求第八节：
-// 用户原始消息不可被评审反馈覆盖）。
-//
-// sourceName 为本轮反馈的发起者角色名（需求 8.2）：单个委员即其名字，多委员合并反馈用「、」连接。
-// 它会写进 tasks.source_name，并在 runOne 落库用户消息时一并写入 messages.source_name。
-//
-// 调用方（评审钩子）应在 worker 当前 run 完成后再调用（通常异步触发），
-// 避免与在飞 drain 竞争单飞窗口：若归属令牌仍未交还（本会话有 drain 或评审链在跑），新建的 pending 子任务
-// 会被当前 drain 的 for 循环顺带 claim 消费；若已交还，则本方法自行 dispatch 触发新 drain。
-func (m *ChatSessionManager) ContinueTask(workerID, sessionID, taskID, newUserText, sourceName string) error {
-	if workerID == "" || sessionID == "" || taskID == "" {
-		return common.ErrBadRequest("ContinueTask 参数缺失")
-	}
-	// 新建修订子任务：parent=当前任务、source=reviewer、source_name=评审员角色名。
-	// 子任务的 user_text 即评审反馈，其落库的用户消息会带 source='reviewer' + source_name
-	// （runOne 中据此标注），前端与评审上下文据此区分「我发的」与「评审员 XXX 发的」。
-	newTaskID := m.owner.Tasks().InsertChild(workerID, sessionID, newUserText, "[]", "agent", taskID, "reviewer", sourceName)
-	if newTaskID == "" {
-		return common.ErrInternal("评审反馈子任务创建失败", nil)
-	}
-	m.emit(common.WebEvent{Type: common.EventSessionTasks, WorkerID: workerID, SessionID: sessionID})
-	key := keyOf(workerID, sessionID)
-	ib := m.getInbox(key)
-	ib.mu.Lock()
-	lease := m.takeLeaseIfFree(ib)
-	ib.lastActiveAt = time.Now().UnixMilli()
-	ib.mu.Unlock()
-	if lease != 0 {
-		m.dispatch(key, workerID, sessionID, lease)
-	}
-	return nil
-}
-
-// NotifyTask 评审终态通知（P0-4a 修 R-11）：仅把一条 user_msg 下发并落库（source=reviewer），
-// 不建子任务、不触发续改、不影响 PendingCount 收敛。用于「改到上限仍不通过」的终审意见——
-// 员工应看到「还差在哪」，但评审链不再继续（区别于 ContinueTask 的修订闭环）。
-//
-// 落库复用 AppendUserMessage + SetMessageSource（与 runOne 评审反馈子任务同源），刷新后可由 DB 重建；
-// 下发复用 publishUserMessage 的帧结构，但 taskId 用一次性生成的 ID，避免与原始任务/其它通知的 taskId 去重冲突
-// （messages 表无 task_id 列，重连重建走内容去重，见 app.js _renderedReviewerContent）。
-func (m *ChatSessionManager) NotifyTask(workerID, sessionID, taskID, text, sourceName string) error {
-	if workerID == "" || sessionID == "" || strings.TrimSpace(text) == "" {
-		return common.ErrBadRequest("NotifyTask 参数缺失")
-	}
-	// 1) 落库用户消息（source=reviewer，刷新后可重建）
-	func() {
-		// 同上：这条是评审终审意见，落库失败只下发帧的话，刷新后那句话就没了，
-		// 而员工下一轮看不到「还差在哪」——不留痕无从判断是没发还是没存。
-		defer func() {
-			if r := recover(); r != nil {
-				log.Error("评审终态通知落库异常 worker=" + workerID + " session=" + sessionID +
-					" task=" + taskID + ": " + fmt.Sprintf("%v", r))
-			}
-		}()
-		persisted := m.owner.AppendUserMessage(sessionID, text, nil, nil)
-		if persisted != "" {
-			m.owner.SetMessageSource(persisted, "reviewer", sourceName)
-		}
-	}()
-	// 2) 下发 user_msg 帧（实时渲染）：用一次性 taskId 避免去重冲突。
-	ntID := common.IDOf("nt")
-	msg := jsonx.NewObject()
-	msg.Put("role", "user")
-	msg.Put("content", text)
-	msg.Put("source", "reviewer")
-	if sourceName != "" {
-		msg.Put("sourceName", sourceName)
-	}
-	msg.Put("createdAt", time.Now().UnixMilli())
-	msg.Put("kind", "submit")
-	msg.Put("taskId", ntID)
-	data := jsonx.NewObject()
-	data.Put("message", msg)
-	m.bus.Publish(workerID, sessionID, agentsvc.NewAgentEvent(agentsvc.USER_MSG, data))
-	return nil
-}
-
-// SetTaskDoneCallback 注册「任务完成」引擎钩子（worker 跑完一个任务后触发）。
-// 仅允许注册一次；重复注册会覆盖。回调内不得阻塞调用方（应自行起 goroutine 异步处理）。
-// 钩子返回 *ReviewOutcome（阶段级评审结论摘要），nil 表示本轮未发起评审。
-func (m *ChatSessionManager) SetTaskDoneCallback(fn func(workerID, sessionID, taskID string) *ReviewOutcome) {
-	m.taskDoneCb = fn
 }
 
 // StopSession 用户点「停止」：把该会话未完成任务置为 stopped，并登记会话级取消信号，
@@ -661,10 +490,6 @@ func (m *ChatSessionManager) Shutdown() {
 		log.Warnf("优雅关闭等待在飞 drain 超时（预算 %v），放弃等待：滞留会话 [%s]；其任务留在任务表，下次启动由 ResumeAll 续跑",
 			shutdownWaitBudget, strings.Join(m.strandedSessions(), ", "))
 	}
-	// 评审池内的评审链也须跑完，避免优雅关闭时截断评审（P1-4）—— 但同样只在预算内等。
-	if !m.reviewPool.WaitWithin(time.Until(deadline)) {
-		log.Warnf("优雅关闭等待评审池超时（预算 %v），放弃等待：未完成的评审轮次留在任务表由下次启动续跑", shutdownWaitBudget)
-	}
 }
 
 // imagesToJSON 把图片引用列表序列化为 JSON 数组字符串（供任务表持久化）。
@@ -675,6 +500,28 @@ func imagesToJSON(imgs []model.ImageRef) string {
 	arr := jsonx.NewArray()
 	for _, im := range imgs {
 		arr.Add(im.ToJSON())
+	}
+	s := arr.String()
+	if s == "" {
+		return "[]"
+	}
+	return s
+}
+
+// attachmentsToJSON 通用文件附件 → JSON 数组字符串（落 tasks.attachments_json）。
+//
+// 为什么附件必须进任务行：请求在 claim 之后是由任务行重建的（RequestFromTask），
+// 所以「提交时没存进这一列」＝「跑起来时附件不存在」。这条链上没有任何一处会回头去问
+// 提交方要附件——上一版就是这么丢的：用户传了 PDF，模型只看到一句提问。
+func attachmentsToJSON(atts []jsonx.Object) string {
+	if len(atts) == 0 {
+		return "[]"
+	}
+	arr := jsonx.NewArray()
+	for _, at := range atts {
+		if at != nil {
+			arr.Add(at)
+		}
 	}
 	s := arr.String()
 	if s == "" {

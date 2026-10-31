@@ -1,8 +1,7 @@
-  /** 编辑/新建表单与底部「保存 / 返回列表」按钮同开同关，收口到一处防三个节点显隐分叉。 */
+  /** 新建/编辑表单是一张独立的弹式窗体（叠在值表之上），开合只有这一个出口。
+   *  窗体收掉就是回到列表，所以旧那枚「← 返回列表」没有读者了；值表本体也不再带底部操作条。 */
   function mtFormOpen(on) {
-    $('#mtForm').hidden = !on;
-    $('#mtSave').hidden = !on;
-    $('#mtBack').hidden = !on;
+    $('#modalModelForm').hidden = !on;
   }
 
   function newModelRow() {
@@ -131,6 +130,8 @@
       groups[g].forEach(function (f) {
         var val = (values[f.name] != null) ? values[f.name] : f.def;
         var fg = el('div', 'form-group');
+        // showIf 联动要靠这个句柄找到整行（见函数末尾那段显隐），别改名也别省。
+        fg.setAttribute('data-cfg-field', f.name);
         // bool 类型由 cfg-check-row 自带 label，不在此处重复添加
         if (f.type !== 'bool') {
           // 给 label 加 for= 关联到 input，消除 DevTools "No label associated with a form field" 警告
@@ -141,11 +142,13 @@
         var input;
         if (f.type === 'select' || f.type === 'enum') {
           input = el('select', 'worker-select'); input.id = cfgInputId(f.name);
-          var modeLabels = { assistant: '助理（直接干）', ask: '问答（只回答）', plan: '计划（先规划）', agent: '智能体模式' };
+          // 档位文案唯一出处 = 后端 schema 的 optionLabels（config/aimgmt_fields.go）。
+          // 这里不再自备对照表：旧表只覆盖 defaultMode 一族，其余五族（含 OCR 引擎四档）全落到 token 本身。
+          var labels = f.optionLabels || {};
           (f.options || []).forEach(function (o) {
             var op = document.createElement('option');
             op.value = o;
-            op.textContent = (f.type === 'enum' && modeLabels[o]) ? modeLabels[o] : o;
+            op.textContent = labels[o] || o;
             if (String(val) === o) op.selected = true;
             input.appendChild(op);
           });
@@ -159,6 +162,27 @@
           boolLab.htmlFor = cfgInputId(f.name);
           checkRow.appendChild(boolLab);
           fg.appendChild(checkRow);
+        } else if (f.type === 'modelConfig') {
+          // 远程 OCR 用哪一行模型配置：值是那行的 id，显示「名称 · provider/model」。
+          // 刻意不让用户手抄 mc-xxxx 那种 id；baseUrl / apiKey 一概不在这里出现——
+          // 密钥只住在 model_configs 那一行，全局配置的 values 里没有它（见安全红线脱敏纪律）。
+          input = el('select', 'worker-select'); input.id = cfgInputId(f.name);
+          var none = document.createElement('option');
+          none.value = ''; none.textContent = '（未选择）';
+          input.appendChild(none);
+          (opts.models || []).forEach(function (r) {
+            var op = document.createElement('option');
+            op.value = r.id;
+            op.textContent = (r.name || r.label || r.model || r.id) + ' · ' + (r.provider || 'openai') + '/' + (r.model || '');
+            if (String(val) === String(r.id)) op.selected = true;
+            input.appendChild(op);
+          });
+        } else if (f.type === 'text') {
+          // 多行长文本（如远程 OCR 的任务提示词：本体是一条带 JSON 形状的长句，
+          // 单行输入框读不了也改不了）。整格跨两列，见 .cfg-wide。
+          input = el('textarea'); input.id = cfgInputId(f.name); input.rows = 4;
+          input.value = val == null ? '' : String(val);
+          fg.classList.add('cfg-wide');
         } else if (f.type === 'string') {
           // 文本字段必须用 text 输入并原样保留字符串（曾因落到 number 分支，空值经
           // Number("")=0 落库成数字 0，如 weChatTargetWorkerId）。
@@ -188,6 +212,33 @@
         container.appendChild(fg);
       });
     });
+    applyCfgVisibility(container, filtered);
+  }
+
+  /** 依赖显隐：schema 里带 showIf 的字段，只在「控制字段」当前取值落在 equals 里时露出。
+   *  形状：{ showIf: { field: 'ocrEngine', equals: ['model'] } } —— 与后端 fieldVisibility 那一张表同源。
+   *
+   *  只切 class、绝不删节点：collectConfigFields 是按 getElementById 取值的，
+   *  删掉节点会让「切回 local 再保存」把远程那两格抹成空值落进 config.properties。 */
+  function applyCfgVisibility(container, rendered) {
+    var deps = rendered.filter(function (f) { return f.showIf && f.showIf.field; });
+    if (!deps.length) return;
+    var byCtrl = {};
+    deps.forEach(function (f) { (byCtrl[f.showIf.field] = byCtrl[f.showIf.field] || []).push(f); });
+    Object.keys(byCtrl).forEach(function (ctrlName) {
+      var ctrl = document.getElementById(cfgInputId(ctrlName));
+      // 控制字段没和这几格渲染在同一片容器（全局配置各面板是分开渲染的）：保守地全显，不收。
+      if (!ctrl) return;
+      var rows = byCtrl[ctrlName].map(function (f) {
+        return { equals: f.showIf.equals || [], node: container.querySelector('[data-cfg-field="' + f.name + '"]') };
+      }).filter(function (r) { return r.node; });
+      var apply = function () {
+        var v = String(ctrl.value);
+        rows.forEach(function (r) { r.node.classList.toggle('cfg-hidden', r.equals.indexOf(v) < 0); });
+      };
+      ctrl.addEventListener('change', apply);
+      apply();
+    });
   }
 
   /** 两个配置值是否相等（按类型归一化比较）。 */
@@ -207,9 +258,9 @@
       var inp = document.getElementById(cfgInputId(f.name));
       if (!inp) return;
       var val;
-      if (f.type === 'select' || f.type === 'enum') val = inp.value;
+      if (f.type === 'select' || f.type === 'enum' || f.type === 'modelConfig') val = inp.value;
       else if (f.type === 'bool') val = inp.checked;
-      else if (f.type === 'string') val = (inp.value || '').trim();
+      else if (f.type === 'string' || f.type === 'text') val = (inp.value || '').trim();
       else val = Number(inp.value);
       if (mode === 'worker') {
         var b = (base[f.name] === undefined || base[f.name] === null) ? f.def : base[f.name];
@@ -222,46 +273,7 @@
     return out;
   }
 
-  // ── 开发环境·工具链路径（多行文本控件）──
-  // 5 个路径 key（mavenPath/goPath/pythonPath/javaPath/nodePath）不再各自占一个 input，
-  // 合并进 #devEnvPaths 一个 textarea：每行「名称: 路径」，保存时按名称解析回各 config key。
-  var DEVENV_PATH_FIELDS = [
-    { key: 'mavenPath', label: 'Maven' },
-    { key: 'goPath', label: 'Go' },
-    { key: 'pythonPath', label: 'Python' },
-    { key: 'javaPath', label: 'Java' },
-    { key: 'nodePath', label: 'Node.js' }
-  ];
-  // 名称 → config key（小写匹配；node 三种常见写法都收）
-  var DEVENV_LABEL_MAP = {
-    'maven': 'mavenPath', 'go': 'goPath', 'python': 'pythonPath',
-    'java': 'javaPath', 'node.js': 'nodePath', 'nodejs': 'nodePath', 'node': 'nodePath'
-  };
-  var DEVENV_PATH_KEY_SET = { mavenPath: 1, goPath: 1, pythonPath: 1, javaPath: 1, nodePath: 1 };
-
-  /** 路径对象 → textarea 文本（固定 5 行，未填的留空，保持槽位可见）。 */
-  function devEnvPathsToText(paths) {
-    paths = paths || {};
-    return DEVENV_PATH_FIELDS.map(function (f) {
-      var v = paths[f.key];
-      return f.label + ': ' + (v == null ? '' : String(v));
-    }).join('\n');
-  }
-
-  /** textarea 文本 → { paths, unknown }。
-   * 每行「名称: 路径」（中英冒号均可，名称大小写不限）；名称识别不了的**非空行**进 unknown，
-   * 由保存侧拦截——防止用户手滑写错标签时路径被静默丢弃。 */
-  function devEnvTextToPaths(text) {
-    var out = { paths: {}, unknown: [] };
-    String(text || '').split(/\r?\n/).forEach(function (line) {
-      if (!line.trim()) return;
-      var m = line.match(/^\s*([^:：]+)\s*[:：]\s*(.*)$/);
-      var key = m ? DEVENV_LABEL_MAP[m[1].trim().toLowerCase()] : null;
-      if (!key) { out.unknown.push(line.trim()); return; }
-      out.paths[key] = m[2].trim();
-    });
-    return out;
-  }
+  // 开发环境·工具链路径的 5 行控件（渲染/回填/收集）住在 14b 分片；这里只做 schema 过滤与保存接线。
 
   /** 检测本机开发环境：POST /api/ai/config/devenv-detect（纯读，后端不落库），
    *  把探测到的工具链路径合并进「工具链路径」多行文本控件、整段「开发环境说明」填进说明框；
@@ -270,15 +282,12 @@
     var btn = $('#devEnvDetect');
     if (btn) { btn.disabled = true; btn.textContent = '检测中…'; }
     api('POST', '/api/ai/config/devenv-detect').then(function (d) {
-      var ta = $('#devEnvPaths');
-      if (ta) {
-        // 以控件里已解析出的路径为基座，探测到的 key 覆盖，再整体回写
-        var cur = devEnvTextToPaths(ta.value).paths;
-        ['mavenPath', 'goPath', 'pythonPath', 'javaPath', 'nodePath'].forEach(function (k) {
-          if (d[k]) cur[k] = d[k];
-        });
-        ta.value = devEnvPathsToText(cur);
-      }
+      // 以 5 行现值作基座，探测到的 key 覆盖，再整体回填（没找到的不动已填的值）。
+      var cur = collectDevEnvPaths();
+      ['mavenPath', 'goPath', 'pythonPath', 'javaPath', 'nodePath'].forEach(function (k) {
+        if (d[k]) cur[k] = d[k];
+      });
+      fillDevEnvRows(cur);
       var desc = document.getElementById(cfgInputId('envDesc'));
       if (desc && d.envDesc) desc.value = d.envDesc;
       var found = ['javaPath', 'mavenPath', 'pythonPath', 'goPath', 'nodePath'].filter(function (k) { return d[k]; }).length;
@@ -290,7 +299,7 @@
 
   function openGlobalConfigModal() {
     closeTsMenu();
-    Promise.all([loadGlobalConfig(), loadModel()]).then(function (res) {
+    Promise.all([loadGlobalConfig(), loadModel(), loadOcrModelRows()]).then(function (res) {
       var d = res[0];
       var ro = $('#biReadonly');
       if (ro) {
@@ -313,13 +322,23 @@
       renderConfigFields($('#cfgFieldsContext'), { schema: d.schema, values: d.values, mode: 'global', filterGroup: '上下文与工具' });
       renderConfigFields($('#cfgFieldsGuard'), { schema: d.schema, values: d.values, mode: 'global', filterGroup: '护栏与安全' });
       // 开发环境（全局默认，客户端本机工具链路径）
-      // 5 个路径 key 已合并进上方 #devEnvPaths 多行文本控件，这里 schema 只留 envDesc。
+      // 5 个路径 key 由 #devEnvPaths 的五行控件渲染（14b），这里 schema 只留 envDesc。
       renderConfigFields($('#cfgFieldsDevEnv'), {
         schema: d.schema.filter(function (f) { return !DEVENV_PATH_KEY_SET[f.name]; }),
         values: d.values, mode: 'global', filterGroup: '开发环境'
       });
-      var devEnvTa = $('#devEnvPaths');
-      if (devEnvTa) devEnvTa.value = devEnvPathsToText(d.values || {});
+      var devEnvHost = $('#devEnvPaths');
+      if (devEnvHost) fillDevEnvRows(d.values || {});
+      // 图像与 OCR：档位 + 远程那一行的模型配置（下拉选项来自 res[2]）+ 任务提示词。
+      // 三格同属 schema 的「图像与 OCR」分组；后两格由 showIf 只在 ocrEngine=model 时露出。
+      renderConfigFields($('#cfgFieldsOcr'), {
+        schema: d.schema, values: d.values, mode: 'global',
+        filterGroup: '图像与 OCR', models: res[2] || []
+      });
+      // 引擎档位与远程提示词都在这一页配，测 image_ocr 不必再绕回 worker 弹窗：
+      // 「工具测试…」贴在「OCR 引擎」标签那一行（开的是同一张 #capabilityTestModal）。
+      // 必须在 renderConfigFields 之后调：那一行是渲染出来的，早于它就找不到挂点。
+      injectOcrToolTestEntry();
       // 回填全局 worker 默认配置（记忆 + 能力开关）
       var wd = normalizeWorkerDefaults(d.values && d.values.workerDefaults);
       $('#gUserMemory').value = wd.userMemory || '';
@@ -387,8 +406,42 @@
       $('#biFormErr').textContent = '';
       // 注入存储键小字（全局默认模型对应 model_defaults 表 row id='global'）
       applyCfgKeyHints(document.getElementById('biConfigMain'), CFG_KEY_HINTS_GLOBAL_MODEL);
-      show('#modalBasicInfo');
+      workTabOpen('cfg');
     }).catch(fail);
+  }
+
+  /** 「图像与 OCR」面板里那枚「工具测试…」入口：开的是 worker 弹窗那张能力自检全屏窗
+   *  （#capabilityTestModal，开合与内容全在 12/13 分片）。这一页没有 worker 上下文，
+   *  测试按全局工作区执行（openCapabilityTestModal 里 workerId 为空的那一支）。
+   *
+   *  形式：贴在「OCR 引擎」标签同一行的右侧（用户的定形），不另起一行——
+   *  这一页的表单是两列网格，另起一行会把它后面那格挤下去。
+   *  行锚点用 data-cfg-field 而不是位置：字段与文案都是 schema 下发的，按位置取早晚会取错行。 */
+  function injectOcrToolTestEntry() {
+    var row = document.querySelector('#cfgFieldsOcr [data-cfg-field="ocrEngine"]');
+    if (!row || row.querySelector('#ocrToolTestBtn')) return;
+    var label = null;
+    for (var i = 0; i < row.children.length; i++) {
+      if (row.children[i].tagName === 'LABEL') { label = row.children[i]; break; }
+    }
+    if (!label) return;
+    // 包一层 flex 行而不是把钮塞进 <label>：label 的 for= 会把点它的那一下转给下拉框。
+    var head = el('div', 'cfg-label-row');
+    row.insertBefore(head, label);
+    head.appendChild(label);
+    var btn = el('button', 'btn tiny', '工具测试…');
+    btn.type = 'button';
+    btn.id = 'ocrToolTestBtn';
+    btn.title = '实测工具 / 技能 / MCP 是否正常运行（全局配置下按全局工作区执行）';
+    btn.addEventListener('click', openCapabilityTestModal);
+    head.appendChild(btn);
+  }
+
+  /** 「图像与 OCR」远程档的下拉数据源：model_configs 表的全部预设行（含 name/provider/model）。
+   *  失败回空数组——下拉只剩「（未选择）」，用户看得见没加载出来，比整弹窗打不开好。 */
+  function loadOcrModelRows() {
+    return api('GET', '/api/ai/config/models').then(function (list) { return list || []; })
+      .catch(function () { return []; });
   }
 
   function loadGlobalConfig() {
@@ -424,19 +477,17 @@
 
   function saveGlobalConfig() {
     $('#biFormErr').textContent = '';
-    // 工具链路径：从多行文本控件解析回各 config key；识别不了的行拦截保存（防静默丢路径）
-    var devEnv = devEnvTextToPaths($('#devEnvPaths') ? $('#devEnvPaths').value : '');
-    if (devEnv.unknown.length) {
-      $('#biFormErr').textContent = '「工具链路径」存在无法识别的行（格式应为「Maven: 路径」，每行一条）：' + devEnv.unknown[0];
-      return;
-    }
+    // 工具链路径：5 行结构化输入，空串照收（留空＝这台机器不配该工具链）
+    var devEnv = collectDevEnvPaths();
     var bodyS = collectConfigFields($('#cfgFieldsSchedule'), { schema: CONFIG_SCHEMA, mode: 'global' });
     var bodyC = collectConfigFields($('#cfgFieldsChatmode'), { schema: CONFIG_SCHEMA, mode: 'global' });
     var bodyX = collectConfigFields($('#cfgFieldsContext'), { schema: CONFIG_SCHEMA, mode: 'global' });
     var bodyG = collectConfigFields($('#cfgFieldsGuard'), { schema: CONFIG_SCHEMA, mode: 'global' });
     var bodyD = collectConfigFields($('#cfgFieldsDevEnv'), { schema: CONFIG_SCHEMA, mode: 'global' });
-    Object.assign(bodyD, devEnv.paths);
-    var body = Object.assign({}, bodyS, bodyC, bodyX, bodyG, bodyD);
+    // 图像与 OCR 那三格：被 showIf 藏起来的远程两格仍在 DOM 里，照旧收得到值（藏 ≠ 清空）。
+    var bodyO = collectConfigFields($('#cfgFieldsOcr'), { schema: CONFIG_SCHEMA, mode: 'global' });
+    Object.assign(bodyD, devEnv);
+    var body = Object.assign({}, bodyS, bodyC, bodyX, bodyG, bodyD, bodyO);
     // 全局 worker 默认配置（记忆 + 能力开关）
     var gCap = S_globalCapEdit || { tools: capDefault(), skills: capDefault(), mcp: capDefault() };
     body.workerDefaults = {
@@ -465,7 +516,8 @@
       return api('PUT', '/api/ai/config/model', modelBody);
     }).then(function () {
       toast('全局默认配置已保存（运行参数 + 模型即时生效）', 'ok');
-      $('#modalBasicInfo').setAttribute('hidden', '');
+      // 保存即收工：关的是「全局默认配置」那枚标签（不是把面板藏了、栏上还留着它）。
+      workTabClose('cfg');
       return Promise.all([loadGlobalConfig(), loadModel()]);
     }).catch(fail);
   }
@@ -474,24 +526,18 @@
   function renderWorkerConfig(w) {
     var ov = (w && w.config) ? (typeof w.config === 'string' ? safeJson(w.config) : w.config) : {};
     var merged = Object.assign({}, CONFIG_VALUES, ov);
-    // 承接回复的 worker 默认=当前编辑的 worker：未配置（或历史脏值 0）时回填自身 id，
-    // 保存后显式落库，语义「本 worker 承接回复」。留空/apI 直启的兜底仍在 Manager.Start。
-    if (w && w.id && (!merged.weChatTargetWorkerId || merged.weChatTargetWorkerId === 0)) {
-      merged.weChatTargetWorkerId = w.id;
-    }
-    // modalWorker 运行参数：4 个子分类（无基本信息 tab）
+    // modalWorker 运行参数：4 个子分类（无基本信息 tab）。
+    // 「微信自动回复」组不再在此渲染（2026-10-13 迁往定时任务面板，收归全局配置）。
     renderConfigFields($('#workerCfgFieldsSchedule'), { schema: CONFIG_SCHEMA, values: merged, base: CONFIG_VALUES, mode: 'worker', filterGroup: '调度与连接' });
     renderConfigFields($('#workerCfgFieldsChatmode'), { schema: CONFIG_SCHEMA, values: merged, base: CONFIG_VALUES, mode: 'worker', filterGroup: '对话模式' });
     renderConfigFields($('#workerCfgFieldsContext'), { schema: CONFIG_SCHEMA, values: merged, base: CONFIG_VALUES, mode: 'worker', filterGroup: '上下文与工具' });
     renderConfigFields($('#workerCfgFieldsGuard'), { schema: CONFIG_SCHEMA, values: merged, base: CONFIG_VALUES, mode: 'worker', filterGroup: '护栏与安全' });
-    // 微信自动回复组渲染进独立「微信」页签（监听启停 + 配置同页管理）
-    renderConfigFields($('#workerCfgFieldsWechat'), { schema: CONFIG_SCHEMA, values: merged, base: CONFIG_VALUES, mode: 'worker', filterGroup: '微信自动回复' });
   }
 
   /** 一键继承全局：把本 worker 的全部运行参数输入框回落到全局默认值，能力覆盖回落全局默认。
    * 仅影响前端编辑态，保存后 worker.config 才会真正只携带差异项（collectConfigFields 仅回写差异）。 */
   function resetWorkerToGlobal() {
-    ['workerCfgFieldsSchedule', 'workerCfgFieldsChatmode', 'workerCfgFieldsContext', 'workerCfgFieldsGuard', 'workerCfgFieldsWechat'].forEach(function (id) {
+    ['workerCfgFieldsSchedule', 'workerCfgFieldsChatmode', 'workerCfgFieldsContext', 'workerCfgFieldsGuard'].forEach(function (id) {
       CONFIG_SCHEMA.forEach(function (f) {
         var inp = document.getElementById(cfgInputId(f.name));
         if (!inp) return;
@@ -624,11 +670,23 @@
   }
 
   // 分组标签中文映射（按 group 字段值映射成截图里的可读名称）
-  var GROUP_LABELS = { core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划', context: '上下文', worker: '管理', browser: 'browser', studio: 'studio', skill: '技能', mcp: 'MCP', media_video: '视频', media_image: '图片', media_doc: '文档', nuphus_browser: '浏览器', nuphus_desktop: '桌面' };
+  var GROUP_LABELS = { core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划', context: '上下文', worker: '管理', browser: 'browser', studio: 'studio', skill: '技能', mcp: 'MCP', media_video: '视频', media_image: '图片', media_doc: '文档', doc_proc: '文档读写', word_proc: 'Word 排版', ps: 'PS 设计', nuphus_browser: '浏览器', nuphus_desktop: '桌面', yolo: '目标检测与训练' };
 
-  /** 构造一条 cap-item 行（label + checkbox + 名称 + group badge + 只读 + 描述）。 */
-  function buildCapItem(it, state, key) {
+  /** 构造一条 cap-item 行（label + checkbox + 名称 + group badge + 只读 + 描述）。
+   *  opts.noGroupBadge：树形面板里工具行不再挂分组徽章 —— 组名已经在父级组头上，
+   *  同一行再印一次只是噪音（且树里第二级的显示名可能与 GROUP_LABELS 不同族）。
+   *  opts.treeLeaf：这一行是「大类 → 分组 → 工具」树的第三级。树里的行是扁的（2026-10-30 对齐 dock
+   *  文件树）：按层数给 padding-left、行首补一枚三角空位、名字前一枚通用工具图标 —— 与上面两级
+   *  的图标在同一条竖线上。技能 / MCP 那些平铺列表不传它，形状照旧。 */
+  function buildCapItem(it, state, key, opts) {
     var row = el('label', 'cap-item');
+    var treeLeaf = !!(opts && opts.treeLeaf);
+    if (treeLeaf) {
+      row.classList.add('cap-leaf');
+      row.style.paddingLeft = (MOWEN_TREE_ROW_PAD + MOWEN_TREE_INDENT * 2) + 'px';
+      // 与父级那枚三角同宽的空位（01c 唯一出处）：少了它叶子图标就比上级左移一格。
+      row.appendChild(el('span', 'ftw ftw-leaf'));
+    }
     var cb = document.createElement('input');
     cb.type = 'checkbox';
     // 白名单语义：勾选态 = 主开关开 且（selected 存在则「在 selected 中」/ 否则「不在 disabled 映射中」）。
@@ -656,8 +714,9 @@
     var txt = el('div', 'cap-item-txt');
     var html = '';
     html += '<div class="cap-item-head">';
+    if (treeLeaf) html += mowenToolLeafIcon();
     html += '<span class="cap-item-name">' + escHtml(it.label || it.name) + '</span>';
-    if (it.group) {
+    if (it.group && !(opts && opts.noGroupBadge)) {
       var gLabel = GROUP_LABELS[it.group] || it.group;
       html += '<span class="cap-badge cap-badge-' + escHtml(it.group) + '">' + escHtml(gLabel) + '</span>';
     }
@@ -672,9 +731,9 @@
   function renderCapList(containerId, key, items, state) {
     var c = $('#' + containerId);
     if (!c) return;
-    // 「可用工具」面板走按 group 折叠模式（数据驱动的 dataset.toolsList）
+    // 「可用工具」面板走大类 → 分组 → 工具的多级树（见 14c-cap-tool-tree.js）
     if (key === 'tools' && c.dataset && c.dataset.toolsList === '1') {
-      renderToolsGrouped(containerId, items, state);
+      renderToolsTree(containerId, items, state);
       return;
     }
     c.classList.toggle('cap-off', !state.enabled);
@@ -684,156 +743,6 @@
       return;
     }
     items.forEach(function (it) { c.appendChild(buildCapItem(it, state, key)); });
-  }
-
-  /** 同步"全部展开/收缩"按钮文案：当且仅当所有分组都已展开时显示"全部收缩"，否则"全部展开"。 */
-  function syncExpandAllBtn(c) {
-    if (!c) return;
-    var bar = c.previousElementSibling;
-    var btn = bar && bar.querySelector ? bar.querySelector('.cap-tools-expand-all') : null;
-    if (!btn) return;
-    var bodies = c.querySelectorAll('.cap-group-body');
-    var collapsedCount = c.querySelectorAll('.cap-group-body-collapsed').length;
-    var allExpanded = bodies.length > 0 && collapsedCount === 0;
-    btn.textContent = allExpanded ? '全部收缩' : '全部展开';
-  }
-
-  /** 渲染"工具"面板：按 group 折叠 + 顶部搜索 + 全部展开按钮。
-   *  折叠态由 c._expandedGroups（group 名集合）记忆，跨搜索重渲染保留，避免"一打字就折叠"的错乱。 */
-  function renderToolsGrouped(containerId, items, state) {
-    var c = $('#' + containerId);
-    if (!c) return;
-    if (!c._expandedGroups) c._expandedGroups = new Set();
-    c.classList.toggle('cap-off', !state.enabled);
-    c.innerHTML = '';
-
-    // 把数据驱动的 dataset 写到容器自身（位置独立于 list 内部，避免搜索框被擦）
-    // 阅读 search 值：从兄弟 bar 元素读（同一 modal 内）
-    var bar = c.previousElementSibling;
-    var searchInput = bar && bar.classList.contains('cap-tools-bar') ? bar.querySelector('.cap-tools-search') : null;
-    var q = searchInput ? (searchInput.value || '').trim().toLowerCase() : '';
-
-    // 过滤 & 分组
-    var filtered = items.filter(function (it) {
-      if (!q) return true;
-      var gLabel = GROUP_LABELS[it.group] || (it.group || '');
-      var blob = ((it.label || it.name) + ' ' + (it.name || '') + ' ' + (it.desc || '') + ' ' + gLabel).toLowerCase();
-      return blob.indexOf(q) !== -1;
-    });
-    if (!filtered.length) {
-      c.innerHTML = '<div class="cap-empty">没有匹配的工具</div>';
-      syncExpandAllBtn(c);
-      return;
-    }
-
-    // 按 group 顺序聚合（保持 first-seen 顺序）
-    var groups = {};
-    var order = [];
-    filtered.forEach(function (it) {
-      var g = it.group || 'misc';
-      if (!groups[g]) { groups[g] = []; order.push(g); }
-      groups[g].push(it);
-    });
-
-    order.forEach(function (g) {
-      var gItems = groups[g];
-      var isChecked = function (it) {
-        return state.enabled && (Array.isArray(state.selected)
-          ? state.selected.indexOf(it.name) !== -1
-          : !state.disabled[it.name]);
-      };
-      var enabledCount = gItems.filter(isChecked).length;
-      var groupRow = el('div', 'cap-group');
-      groupRow.setAttribute('data-g', g);
-      var header = el('div', 'cap-group-head');
-      if (!state.enabled) header.classList.add('cap-group-off');
-      var expanded = c._expandedGroups.has(g);
-      var arrow = el('span', 'cap-group-arrow');
-      arrow.innerHTML = CARET_SVG;
-      arrow.style.transform = expanded ? 'rotate(90deg)' : '';
-      header.appendChild(arrow);
-      var gLabel = GROUP_LABELS[g] || g;
-      header.appendChild(el('span', 'cap-group-name', gLabel));
-      header.appendChild(el('span', 'cap-group-count', String(gItems.length)));
-      var on = el('span', 'cap-group-on', '✓' + enabledCount);
-      header.appendChild(on);
-      groupRow.appendChild(header);
-      var body = el('div', 'cap-group-body' + (expanded ? '' : ' cap-group-body-collapsed'));
-      gItems.forEach(function (it) { body.appendChild(buildCapItem(it, state, 'tools')); });
-      header.addEventListener('click', function () {
-        var collapsed = body.classList.contains('cap-group-body-collapsed');
-        if (collapsed) { body.classList.remove('cap-group-body-collapsed'); c._expandedGroups.add(g); arrow.style.transform = 'rotate(90deg)'; }
-        else { body.classList.add('cap-group-body-collapsed'); c._expandedGroups.delete(g); arrow.style.transform = ''; }
-        syncExpandAllBtn(c);
-      });
-      groupRow.appendChild(body);
-      // 徽章必须跟着勾选走：enabledCount 是渲染那一刻的快照，而复选框的 change 只改内存里的
-      // state.selected（见 buildCapItem），于是取消两项后底部「已勾 N 个」实时变了、组头还停在
-      // 旧数字。从 DOM 现数而不是重算 state：白名单/旧黑名单两种模式都不用在这里分支。
-      groupRow.addEventListener('change', function () {
-        var n = 0;
-        body.querySelectorAll('input[type=checkbox]').forEach(function (cb) { if (cb.checked) n++; });
-        on.textContent = '✓' + n;
-      });
-      c.appendChild(groupRow);
-    });
-
-    syncExpandAllBtn(c);
-    // 绑定 bar（搜索框 + 全部展开/折叠按钮）。bind 一次即可（重复调用可重绑，避免内存泄漏）。
-    bindToolsBar(c, bar);
-  }
-
-  /** 绑定"可用工具"bar（搜索框 + 全部展开）。bar 是 list 容器的紧邻前一兄弟元素。 */
-  function bindToolsBar(c, bar) {
-    if (!bar || !bar.classList.contains('cap-tools-bar') || bar.__bind) return;
-    bar.__bind = true;
-    var searchInput = bar.querySelector('.cap-tools-search');
-    var expandAllBtn = bar.querySelector('.cap-tools-expand-all');
-    // 搜索框：input 即时过滤（debounce 在浏览器 16ms 内足够，避免 focus 抖动）
-    if (searchInput) {
-      searchInput.addEventListener('input', function () {
-        // 取当前 state 并重渲染列表（bar 自身不变，保焦点）
-        var st = _resolveStateForToolsList(c);
-        if (!st) return;
-        renderToolsGrouped(c.id, S.catTools || [], st);
-        // restore focus + caret
-        var ni = bar.querySelector('.cap-tools-search');
-        if (ni) { ni.focus(); var v = ni.value; ni.setSelectionRange(v.length, v.length); }
-      });
-    }
-    if (expandAllBtn) {
-      expandAllBtn.addEventListener('click', function () {
-        var bodies = c.querySelectorAll('.cap-group-body');
-        var anyCollapsed = bodies.length > 0 && c.querySelectorAll('.cap-group-body-collapsed').length > 0;
-        // 语义：还有折叠的 → 展开全部；已全部展开 → 收缩全部。按钮文字随动作切换，绝不反转。
-        var expand = anyCollapsed;
-        expandAllBtn.textContent = expand ? '全部收缩' : '全部展开';
-        c.querySelectorAll('.cap-group-body').forEach(function (b) {
-          if (expand) b.classList.remove('cap-group-body-collapsed');
-          else b.classList.add('cap-group-body-collapsed');
-        });
-        c.querySelectorAll('.cap-group-arrow').forEach(function (a) {
-          a.style.transform = expand ? 'rotate(90deg)' : '';
-        });
-        // 同步容器记忆集合
-        if (c._expandedGroups) {
-          c._expandedGroups = new Set();
-          if (expand) c.querySelectorAll('.cap-group').forEach(function (grp) { c._expandedGroups.add(grp.getAttribute('data-g')); });
-        }
-      });
-    }
-  }
-
-  /** 从容器反推当前编辑态（4 处 panels 共用渲染函数）。 */
-  function _resolveStateForToolsList(c) {
-    if (!c) return null;
-    var id = c.id || '';
-    if (id === 'toolsList' && S_capEdit) return S_capEdit.tools;
-    if (id === 'gToolsList' && S_globalCapEdit) return S_globalCapEdit.tools;
-    if (id === 'rvmToolsList' && _rvCapEdit) return _rvCapEdit.tools;
-    if (id === 'rvToolsList' && _rvCapEdit) return _rvCapEdit.tools;
-    if (id === 'rpToolsList' && S_rpCapEdit) return S_rpCapEdit.tools;
-    return null;
   }
 
   /** 主开关变化：更新编辑态并刷新列表（保留逐项禁用集合）。 */
@@ -968,31 +877,5 @@
     });
   }
 
-  // ============================================================ 评审员委员会（无工作室化）
-  // 评审委员会直接挂在员工上：评审员即一切，不再有「工作室」概念（需求第十一节）。
-  // 所有请求走 /api/ai/workers/:workerId/... 端点。
+  // 员工域端点根：画布（agentloop.js）经 window.API_WORKER 也用它拼 /agentloop、/knowledge 等路径。
   var API_WORKER = '/api/ai/workers';
-  var _committeeWorkerId = null;     // 当前选中员工 id（用于拼接 /api/ai/workers/:workerId 端点）
-
-  // ---------------------------------------------------------- 委员会面板
-  // 无工作室化：委员会面板随「当前选中员工」常驻显示，没有独立的工作室视图。
-  // 端点统一为 /api/ai/workers/:workerId/committee。
-  function loadCommittee() {
-    var viewEl = $('#committeeView');
-    var wid = S.worker && S.worker.id;
-    if (!wid) {
-      if (viewEl) viewEl.innerHTML = '<div class="empty small">请先在左侧选择一个员工</div>';
-      return Promise.resolve();
-    }
-    _committeeWorkerId = wid;
-    var url = API_WORKER + '/' + encodeURIComponent(wid) + '/committee';
-    return api('GET', url).then(function (view) {
-      renderCommittee(view || {});
-      return view;
-    }).catch(function (e) {
-      // 接口失败仍保持面板可见（显示空态引导），不阻断用户操作。
-      renderCommittee({ studio: { executorWorkerId: wid, reviewerCount: 0 } });
-      throw e;
-    });
-  }
-

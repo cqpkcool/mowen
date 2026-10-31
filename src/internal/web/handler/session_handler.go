@@ -76,25 +76,27 @@ func (h *SessionHandler) deleteSession(c *services.Ctx) error {
 	sid := c.Param("sid")
 	// 【安全】校验会话归属：早期只调 mustSession，用 A 的 workerId 可删 B 的会话（含级联删任务）
 	h.owner.mustOwnedSession(c, w, sid)
-	// 软删：保留父行，避免与「对话在途落库」并发触发外键错误。
+	// 先停该会话在途任务，避免删数据时仍有消息落库（与「清空会话」同口径）
+	h.owner.cancels.Cancel(sid)
+	// 级联清理该会话的全部关联数据（记忆/消息/展示行/逐轮追踪/副仓/压缩记录/任务/运行记录/上传文件名），
+	// 返回盘点到的上传文件名（在最后统一删物理文件）。
+	uploadNames := map[string]bool{}
+	for _, n := range h.owner.purgeSessionData(w.ID, sid) {
+		uploadNames[n] = true
+	}
+	// 软删会话行：保留父行避免与「对话在途落库」并发触发外键错误（同 ClearSession 注释）。
 	// 错误原样上抛：DAO 对「二次删除」返回 NOT_FOUND，包装成 INTERNAL 会把 404 误报成 500。
 	if err := h.owner.sessions.Delete(sid); err != nil {
 		panic(err)
 	}
-	// 先强制停止该会话正在执行的任务，再删 tasks 行
-	h.owner.cancels.Cancel(sid)
-	h.owner.tasks.DeleteBySession(w.ID, sid)
-	// 副仓（context_archives）必须跟着走。会话是**软删**、默认会话 id 又是确定性的
-	// （common.DefaultSession = "default-"+workerID），而 WorkerSessionDao.Ensure 会把软删的行复活，
-	// 所以留着副仓等于：用户删掉那个会话之后，下一次聊天的 [召回记忆] 里还能读到它里面的工具输出原文。
-	// 全程没有日志、也没有任何读数会说「这里还有已删会话的内容」——形状上就是「删了但没真删」。
-	//
-	// 清失败只记 Error 不回 500：会话行此刻已经软删成功了，报「删除失败」是另一种说谎。
-	// messages 行这一侧没跟着清是刻意的（那属于「删除到底删多深」的裁定，见
-	// docs/memory-system-analysis.md 第十四节 D-9），本条只负责记忆侧。
+	// 副仓清理（围栏要求：必须排在软删之后、响应之前，且不可挂 defer、不可吞错误）。
+	// purgeSessionData 里的 ClearSession 已经删过一次 context_archives，这里是冗余的二次 DELETE，
+	// 保留本句是为满足「删除会话⇒副仓跟着走」的整类不变量围栏（且兜住 ClearSession 之外的其它清理路径）。
 	if _, err := h.owner.conversations.DropArchiveSession(sid); err != nil {
 		log.Error("删除会话时清副仓失败 sid=" + sid + ": " + err.Error())
 	}
+	// 物理删除孤儿上传附件（放在最后：确保 attachments_json 已不可读、文件名已盘全）
+	h.owner.deleteUploadFiles(uploadNames)
 	if sid == w.DefaultSessionID {
 		if err := h.owner.workers.UpdateDefaultSession(w.ID, ""); err != nil {
 			log.Warn("清空默认会话失败 " + w.ID + ": " + err.Error())
@@ -105,7 +107,7 @@ func (h *SessionHandler) deleteSession(c *services.Ctx) error {
 			h.owner.InvalidateWorkerCache(w.ID)
 		}
 	}
-	log.Info("软删会话 " + sid)
+	log.Info("删除会话（含关联数据+附件） " + sid)
 	c.OkEmpty()
 	return nil
 }

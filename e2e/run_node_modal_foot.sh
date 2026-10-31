@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# 一键验证：节点编辑弹窗底部「保存」按钮在两档视口下都完整可见、可点。
+# 一键验证：节点编辑弹窗标题条里的「保存」按钮（2026-10-22 上移，qp-close 左边）
+# 在两档视口下都完整可见、可点，且底部旧操作条零残留。
 #
 # 守护的硬指标（详见 verify_node_modal_foot.js 头部注释）：
-#   1) .modal-box 的子元素恰为 modal-head / modal-body / modal-foot 三行（顺序一致）
-#      —— 少一个闭合标签时浏览器会把 foot 认作 body 的子孙，结构一眼可辨
-#   2) .modal-body 只有一个子元素 .al-tabs（foot 没被塞进来），.al-tabs 内部只剩 bar + panels
+#   1) .modal-box 的子元素恰为 modal-head / modal-body 两行（顺序一致），.modal-foot 零残留
+#      —— 少一个闭合标签时浏览器会把后面的行认作 body 的子孙，结构一眼可辨
+#   2) 「保存」住在 .modal-head 里，头部顺序 标题→spacer→保存→qp-close，且与 qp-close
+#      同排、在其左边；.modal-body 只有 wm-cats / col-resizer / wm-form 三个子元素，
+#      .wm-cats 内部只剩标题 + 分类列表（2026-10-21 两栏化前的旧判据是 .al-tabs 那条）
 #   3) 保存按钮矩形四条边都不越出 .modal-box（1px 容差），且不越出视口
-#   4) 覆盖面：画布上每种节点 × 每个可见 Tab × 1400×900 / 1280×720 各扫一遍
-#      （本缺陷只在内容高的 Tab 上露头，只测一个节点必然假通过）
+#   4) 覆盖面：画布上每种节点 × 每个可见分类 × 1400×900 / 1280×720 各扫一遍
+#      （本缺陷只在内容高的分类上露头，只测一个节点必然假通过）
 #
 # 用法：bash e2e/run_node_modal_foot.sh
 # 环境变量：

@@ -55,8 +55,12 @@ const check = (name, pass, detail) => H.check(results, name, pass, detail);
     const editSel = '.rf-cv-side [data-cv="edit-node"][data-nid="' + nid + '"]';
     let editBtn = await a.page.$(editSel);
     let via = '侧栏「编辑」按钮';
+    // 点卡片必须挑图标之外的那一圈（(48,8)：盒内、图标之上、端口之外）。e2e 在
+    // AL_COMPACT_TYPES 里 ⇒ 它的图标带 rf-cicon-cfg，而新形状下 34×34 的图标正好落在 96×80
+    // 卡片的正中 —— 按正中点会把「选中」直接变成「打开配置弹窗」，紧接着去点压在遮罩下的
+    // 侧栏「编辑」必然超时（node_modal_foot 同一处，两处同因）。
     if (!editBtn) {
-      await a.page.click('.rf-cnode.rf-e2e');
+      await a.page.click('.rf-cnode.rf-e2e', { position: { x: 48, y: 8 } });
       await a.page.waitForTimeout(400);
       editBtn = await a.page.$(editSel);
     }
@@ -65,19 +69,19 @@ const check = (name, pass, detail) => H.check(results, name, pass, detail);
     if (editBtn) await editBtn.click();
     else await a.page.dblclick('.rf-cnode.rf-e2e');
 
-    await a.page.waitForSelector('.al-tab[data-tab="capability"]', { timeout: 15000 });
-    check('节点编辑弹窗包含「能力」Tab', true);
+    await a.page.waitForSelector('.wm-cat-item[data-cat="capability"]', { timeout: 15000 });
+    check('节点编辑弹窗包含「能力」分类', true);
 
-    // 切到「能力」Tab（验证其可见且可激活）。
-    await a.page.click('.al-tab[data-tab="capability"]');
+    // 切到「能力」分类（验证其可见且可激活）。
+    await a.page.click('.wm-cat-item[data-cat="capability"]');
     const capActive = await a.page.evaluate(() => {
-      const tab = document.querySelector('.al-tab[data-tab="capability"]');
-      const panel = document.querySelector('.al-tab-content[data-tab-panel="capability"]');
-      const tabVisible = tab && !tab.classList.contains('hidden');
+      const cat = document.querySelector('.wm-cat-item[data-cat="capability"]');
+      const panel = document.querySelector('.wm-pane[data-panel="capability"]');
+      const catVisible = cat && !cat.classList.contains('hidden');
       const panelActive = panel && panel.classList.contains('active');
-      return tabVisible && panelActive;
+      return catVisible && panelActive;
     });
-    check('「能力」Tab 可见且可激活', capActive);
+    check('「能力」分类可见且可激活', capActive);
 
     // ③ 等待工具清单异步渲染（alLoadTools 拉取工具注册表后再渲染复选框）。
     await a.page.waitForSelector('#alWorkToolsList_param .al-tool-checkbox-input', { timeout: 15000 });
@@ -89,7 +93,7 @@ const check = (name, pass, detail) => H.check(results, name, pass, detail);
         checked: b.checked
       }));
     });
-    check('能力 Tab 渲染出工具复选框', toolState.length > 0, '渲染工具数=' + toolState.length);
+    check('能力分类渲染出工具复选框', toolState.length > 0, '渲染工具数=' + toolState.length);
 
     // 精确不变量：勾选 ⇔ 属于 E2E 默认工具集（且已注册）。
     const want = new Set(E2E_DEFAULT_TOOLS);

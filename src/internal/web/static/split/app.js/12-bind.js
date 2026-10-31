@@ -56,9 +56,10 @@
       mtEditingId = null;
       mtFormOpen(false);
       $('#mtNew').style.display = 'none';
-      $('#modalModelTable .modal-head span').textContent = '选择模型预设';
+      // 值表这一趟是当选择器用的：标签改成「选择模型预设」，关掉标签就回到它自己的名字（12f）。
+      workTabSetLabel('mt', '选择模型预设');
       $('#mtSearch').value = '';
-      loadModelTable().then(function () { show('#modalModelTable'); }).catch(fail);
+      loadModelTable().then(function () { workTabOpen('mt'); }).catch(fail);
     });
     // 全局配置：从预设表选择按钮
     var btnPickG = $('#btnPickGlobalModelPreset');
@@ -69,18 +70,18 @@
       mtEditingId = null;
       mtFormOpen(false);
       $('#mtNew').style.display = 'none';
-      $('#modalModelTable .modal-head span').textContent = '选择模型预设';
+      workTabSetLabel('mt', '选择模型预设');
       $('#mtSearch').value = '';
-      loadModelTable().then(function () { show('#modalModelTable'); }).catch(fail);
+      loadModelTable().then(function () { workTabOpen('mt'); }).catch(fail);
     });
 
     // 左缘图标导航 + 分组侧边栏交互
     $('#tsWorkersBtn').addEventListener('click', function () {
-      switchModule('workers');
+      // 员工图标同时也是首页标签的入口：维护页开着时点它，就是切回「员工」那一页。
+      workTabActivate('home');
       var c = $('#workerList'); if (c) c.scrollTop = 0;
       var s = $('#workerSearch'); if (s) { s.focus(); s.select(); }
     });
-    // （工作室 tab 已合并进员工模块：tsStudiosBtn 已从 DOM 移除，评审委员会作为员工模块附加 dock 面板）
     // 工具条最上方：仅控制左侧员工栏 <aside id="colLeft" class="col col-left tool-window"> 的显示/隐藏
     $('#tsToggleLeft').addEventListener('click', function () {
       var left = $('#colLeft');
@@ -89,24 +90,38 @@
       this.classList.toggle('active', !hidden);
       this.title = hidden ? '显示员工栏' : '隐藏员工栏';
     });
+    /** 把「更多」菜单摆在按钮下方、且下沿不越出视口。**这张弹层的位置只有这一个出口**。
+     *  2026-10-10 裁定「从按钮下方展开」，同一天现场复现过两头的错法：只写 r.bottom+6 不加夹取
+     *  ⇒ 按钮贴底时整张掉出视口＝「点了没反应」；旧版那条「下方不够就抬到按钮头顶」
+     *  ⇒ 菜单整个掀到视口顶上、和按钮空出一大截。所以这里只留「往下摆 + 按整张高度往回夹」。
+     *  量的是 offsetHeight（含边框内边距）——换成 clientHeight 会少算那圈边框，夹出来的下沿照样越界。 */
+    function placeTsMenu() {
+      var p = $('#tsMenuPopup');
+      var b = $('#tsMenuBtn');
+      if (!p || !b || p.style.display !== 'block') return;
+      var r = b.getBoundingClientRect();
+      p.style.left = (r.right + 6) + 'px';
+      p.style.bottom = 'auto';
+      p.style.transform = 'none';
+      var top = r.bottom + 6;
+      var maxTop = window.innerHeight - p.offsetHeight - 8;
+      if (top > maxTop) top = Math.max(8, maxTop);
+      p.style.top = top + 'px';
+    }
+    // 第一次点开必然被裁半张（2026-10-12 用户截图）：这张菜单里有**异步显隐**的行——开机自启那一行
+    // （12c 要读到 supported===true 才摘 display:none；「安装为桌面应用」那一行同族，已按用户裁定整行摘除），
+    // 点开那一刻它还不占位 ⇒ 按当时的高度夹出来的 top 偏下；读数一落地行长出来，弹层**往下**高，
+    // 最后一行就掉出视口下沿（第二次点才正常：那时高度已经是最终值）。
+    // 修法不是让每个异步入口记着补一次接线（那正是「接一处漏一处」的形状），而是让弹层自己
+    // 盯着尺寸：开着的时候高度一变，就用上面那同一个出口重算。
+    var tsMenuRo = typeof ResizeObserver === 'function' ? new ResizeObserver(placeTsMenu) : null;
+    if (tsMenuRo && $('#tsMenuPopup')) tsMenuRo.observe($('#tsMenuPopup'));
     $('#tsMenuBtn').addEventListener('click', function (e) {
       e.stopPropagation();
       var p = $('#tsMenuPopup');
       if (p.style.display === 'block') { p.style.display = 'none'; this.classList.remove('active'); return; }
-      var r = this.getBoundingClientRect();
-      p.style.left = (r.right + 6) + 'px';
-      p.style.bottom = 'auto';
-      p.style.transform = 'none';
       p.style.display = 'block';
-      // 从按钮下方展开（2026-10-10 用户裁定「下移」），但顶边要按整张菜单的高度往回夹，
-      // 保证下沿不越出视口。旧版那条「下方空间不够就抬到按钮头顶」会把菜单整个掀到
-      // 视口顶上（按钮贴底时和按钮空出一大截）；而只写 r.bottom+6 不加夹取的话，
-      // 按钮贴底的窗口里菜单会整张掉到视口外——「点了没反应」（同日现场复现）。
-      var ph = p.offsetHeight;
-      var top = r.bottom + 6;
-      var maxTop = window.innerHeight - ph - 8;
-      if (top > maxTop) top = Math.max(8, maxTop);
-      p.style.top = top + 'px';
+      placeTsMenu();
       this.classList.add('active');
     });
     document.addEventListener('click', function (e) {
@@ -120,6 +135,52 @@
     $('#tsMenuRolePresets').addEventListener('click', openRolePresetsModal);
     $('#tsMenuModelTable').addEventListener('click', openModelTableModal);
     $('#tsMenuBasicInfo').addEventListener('click', openGlobalConfigModal);
+    // 定时任务面板（通用任务画布，逻辑在 16e 分片）
+    $('#tsMenuTasks').addEventListener('click', openScheduledTasksModal);
+    // 工作流面板（无任值守的画布，逻辑在 16f 分片）：菜单入口与定时任务同一位置
+    $('#tsMenuWorkflow').addEventListener('click', openWorkflowModal);
+    $('#wfNewWf').addEventListener('click', wfNewWf);
+    $('#wfReloadWfs').addEventListener('click', function () { wfLoadWfs(); });
+    $('#wfWfSearch').addEventListener('input', function () { wfFilterList(this.value); });
+    bindWfRailResizer();
+    // 编辑区页签（画布 / 运行记录）：按钮常驻 DOM，直接绑（切换逻辑在 16f 的 wfSwitchTab）
+    document.querySelectorAll('#modalWorkflow .wf-tab').forEach(function (b) {
+      b.addEventListener('click', function () { wfSwitchTab(b.getAttribute('data-wftab')); });
+    });
+    $('#wfSave').addEventListener('click', wfSave);
+    // 名称缺失的报错只描红 + 聚焦（与定时任务同一裁定，见 16f 的 wfFlagNameError）；一敲键盘就撤红
+    $('#wfName').addEventListener('input', wfClearNameError);
+    $('#wfDelete').addEventListener('click', wfDelete);
+    $('#wfRunNow').addEventListener('click', wfRunNow);
+    $('#wfRefreshRuns').addEventListener('click', function () { if (wfEdit && wfEdit.id) wfLoadRuns(wfEdit.id); });
+    // 节点属性弹窗关闭 / 编辑器标题 × 关闭
+    $('#wfNodePopClose').addEventListener('click', wfCloseNodePop);
+    $('#wfNodePopCancel').addEventListener('click', wfCloseNodePop);
+    $('#wfClose').addEventListener('click', wfCloseEditor);
+    $('#stNewTask').addEventListener('click', stNewTask);
+    // 左栏头部（2026-10-31 换形成工作台员工栏那一套）：搜索按名称/cron 过滤、「↻」重拉列表、
+    // 中间那根 6px 拖动条改栏宽。
+    $('#stTaskSearch').addEventListener('input', function () { stFilterList(this.value); });
+    $('#stReloadTasks').addEventListener('click', function () { stLoadTasks(); });
+    bindStRailResizer();
+    // 编辑区页签（画布 / 运行记录）：按钮常驻 DOM，直接绑（切换逻辑在 16e 的 stSwitchTab）。
+    document.querySelectorAll('#modalScheduledTasks .st-tab').forEach(function (b) {
+      b.addEventListener('click', function () { stSwitchTab(b.getAttribute('data-sttab')); });
+    });
+    $('#stSave').addEventListener('click', stSave);
+    // 名称缺失的报错不出文字、只描红 + 聚焦（2026-10-31 用户裁定，见 16e 的 stFlagNameError）；
+    // 一敲键盘就把红框撤掉 —— 再点保存时会重新判一次。
+    $('#stName').addEventListener('input', stClearNameError);
+    $('#stDelete').addEventListener('click', stDelete);
+    $('#stRunNow').addEventListener('click', stRunNow);
+    $('#stRefreshRuns').addEventListener('click', function () { if (stEdit && stEdit.id) stLoadRuns(stEdit.id); });
+    // 节点属性弹窗（双击节点弹出）的关闭按钮；编辑区标题带右端的 × = 关掉编辑器回空态
+    // （表单行里已没有「取消」，× 是唯一出口，见 16e 的 stCloseEditor）
+    $('#stNodePopClose').addEventListener('click', stCloseNodePop);
+    $('#stNodePopCancel').addEventListener('click', stCloseNodePop);
+    $('#stClose').addEventListener('click', stCloseEditor);
+    // 加节点：面板条目（#stAddTrigger/#stAddWechat/#stAddNotify）由 stRenderPalette 每次重绘并
+    // 就地绑定点击与 dragstart —— 这里不能绑：条目是动态节点，初始化时还不存在（$() 为 null）。
     // worker 弹窗「工具」页签：工具测试入口（以该 worker 的工作目录实测工具 / 技能 / MCP）
     var btnToolTest = $('#btnWorkerToolTest');
     if (btnToolTest) btnToolTest.addEventListener('click', openCapabilityTestModal);
@@ -127,7 +188,11 @@
     document.querySelectorAll('#biSidebar .wm-cat-item').forEach(function (it) {
       it.addEventListener('click', function () { switchGlobalCat(it.getAttribute('data-cat')); });
     });
-    // 角色预设维护（三步：#rpListView 列表 ↔ #rpCreateView AI 新建 ↔ #rpForm 编辑，同弹窗互斥显示）
+    // 全局默认配置 / worker 编辑窗：分类栏与正文之间那根 6px 拖动条（同族各绑各的）
+    bindBasicInfoRailResizer();
+    bindWorkerRailResizer();
+    // 角色预设维护：覆盖区 #modalRolePresets 只剩列表，AI 新建与编辑各是一张叠在其上的窗体
+    // （#modalRpCreate / #modalRpEdit）。两枚「取消」只收自己那一层，列表那张留在原地。
     $('#rpSearch').addEventListener('input', function () { renderRolePresetsTable(this.value); });
     $('#rpNew').addEventListener('click', openRolePresetCreate);
     $('#rpCGo').addEventListener('click', rpAutoGenerate);
@@ -138,8 +203,8 @@
       });
     });
     $('#rpSave').addEventListener('click', saveRolePreset);
-    $('#rpBack').addEventListener('click', showRolePresetList);
-    $('#rpCancel').addEventListener('click', function () { $('#modalRolePresets').hidden = true; });
+    $('#rpCreateCancel').addEventListener('click', function () { rpCreateOpen(false); });
+    $('#rpEditCancel').addEventListener('click', showRolePresetList);
     $('#rpFCapOn').addEventListener('change', function () { rpSetCapOn(this.checked); });
     $('#rpFPrompt').addEventListener('input', rpSyncPrompt);
     // 逐项勾选工具后刷新底部计数：change 会从 input 冒泡到容器，不必改 buildCapItem
@@ -150,16 +215,13 @@
         btn.classList.add('active');
       });
     });
-    // 模型配置值表维护表单
+    // 模型配置值表维护表单（弹式窗体 #modalModelForm，叠在值表那张之上）
     $('#mtSearch').addEventListener('input', function () { renderModelTable(this.value); });
     $('#mtNew').addEventListener('click', newModelRow);
     $('#mtSave').addEventListener('click', saveModelRow);
-    $('#mtBack').addEventListener('click', function () {
-      mtEditingId = null;
-      $('#mtFormErr').textContent = '';
-      mtFormOpen(false);
-    });
-    $('#mtCancel').addEventListener('click', function () { $('#modalModelTable').hidden = true; });
+    // 「取消」只收这一层窗体，值表那张留在原地；窗体上那枚 × 与点遮罩走 bindModals 的 data-close，
+    // 下一次 newModelRow/editModelRow 会自己重置编辑态与错误行，这里不必再清一遍。
+    $('#mtCancel').addEventListener('click', function () { mtFormOpen(false); });
     // 基础信息维护表单
     $('#biSave').addEventListener('click', saveGlobalConfig);
     // 开发环境：一键探测本机工具链并填充（保存才落库）
@@ -239,8 +301,10 @@
             var mime = it.mime || '';
             var isImg = mime.indexOf('image/') === 0;
             var key = it.name + '\u0000' + it.size;
-            // 优先使用客户端读取的内容，其次用服务端返回的 content（后端对文本文件已注入）
+            // 优先使用客户端读取的内容，其次用服务端返回的 content（后端对文本/文档/PDF 已注入正文）
             var content = textMap[key] != null ? textMap[key] : (it.content || null);
+            // PDF 与 doc/docx/pptx/xlsx 一样：上传时后端已抽取正文进 content，提交时随附件内联进模型提示词
+            // （与 omlx「附加文档」一致），模型直接读到，无需再带 convertible 引用。
             S.attachments.push({
               id: it.id, url: it.url, name: it.name, mime: mime, size: it.size,
               kind: isImg ? 'image' : (it.kind || 'file'), content: content
@@ -859,38 +923,12 @@
 
     // 用户记忆 / 客户配置已合并进 worker 编辑弹窗的「记忆」面板（不再作为独立 tab），不再需要独立按钮绑定
 
-    $('#btnReloadFiles').addEventListener('click', function () { loadFiles(S.fileDir).catch(fail); });
-    $('#btnSwitchDir').addEventListener('click', function () {
-      if (!S.worker) return;
-      // 用当前完整路径（worker工作目录 + 当前子目录）作为初始路径
-      var base = S.worker.workingDir || '';
-      var cur = (S.fileDir && S.fileDir !== '.') ? S.fileDir : '';
-      var initial = cur ? base + (base.endsWith('/') || base.endsWith('\\') ? '' : '/') + cur : base;
-      DirPicker.open(initial, function (absPath) {
-        // 先关闭弹窗（不依赖内部 close 时序）
-        DirPicker.close();
-        // 提交到服务端：把选中的绝对路径作为 worker 的新工作目录持久化
-        var wd = absPath;
-        api('PUT', API + '/' + S.worker.id, { workingDir: wd }).then(function (w) {
-          S.worker = w;
-          S.fileDir = '.';
-          toast('已切换工作目录', 'ok');
-          return loadFiles('.');
-        }).catch(function (e) { fail(e); loadFiles('.').catch(function(){}); });
-      });
-    });
-    $('#btnNewFile').addEventListener('click', function () { newEntry(false); });
-    $('#btnNewDir').addEventListener('click', function () { newEntry(true); });
-    $('#btnOpenDir').addEventListener('click', function () {
-      if (!S.worker) return;
-      api('POST', API + '/' + S.worker.id + '/files/open', { path: S.fileDir || '.' })
-        .then(function () { toast('已在资源管理器中打开'); }).catch(fail);
-    });
+    // dock「文件」面板那五颗钮（刷新/切换目录/新建文件/新建目录/打开）2026-10-24 整排撤掉：
+    // 形状对齐 IDEA 项目视图，动作全走列表右键菜单。那五条逻辑没有消失，只是换了入口——
+    // 新建与删除住 app.js/07a 的 fileCtxRun，「切换工作目录」与「在资源管理器中打开」是它调的
+    // switchWorkingDir / openInExplorer（原来就写在这几条绑定里）。
     FileModal.bind();
     initTraceModal();
-    initReviewerRunModal();
-    initTestRunModal();
-    initReviewHistoryModal();
     initCapabilityTestModal();
     ChatScroll.init();
 
@@ -930,6 +968,7 @@
     // 从 worker 弹窗打开时提示测试以该 worker 的工作目录执行；否则为全局工作区。
     var wm = document.getElementById('modalWorker');
     var wid = wm ? (wm.getAttribute('data-id') || '') : '';
+    capWorkerId = wid;   // 13f 的路径选择器按它现查工作目录，作为「选择」的起根目录
     setText('#ctSub', wid
       ? '点击左侧 工具 / 技能 / MCP 项开始测试；测试以当前 worker 的工作目录执行'
       : '点击左侧 工具 / 技能 / MCP 项，右侧弹出测试窗体（功能描述 + demo 参数 + 测试按钮），点击测试执行实际功能');
@@ -939,6 +978,8 @@
   }
 
   function closeCapabilityTestModal() {
+    // 预览窗叠在这张窗体内部（13d），关宿主时同批收掉：留着它下次开窗就带一扇陈旧预览。
+    foldCapOcrPreview();
     $('#capabilityTestModal').classList.remove('active');
   }
 

@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/subproc"
 )
 
@@ -46,7 +47,8 @@ var (
 
 // SetDataRoot 设定 E2E spec / 结果 / 截图的持久化基目录（应传 config.RootDir()）。
 // 设定后 SpecDir = <dataRoot>/mowen-e2e/<runID>，使 E2E 测试资产落在项目数据根内、
-// 与产出同生命周期、可被排查与归档；未设定则回落 os.TempDir()，不污染工作区。
+// 与产出同生命周期、可被排查与归档；未设定则回落 common.TempRoot()（绑定过＝数据根 temp，
+// 否则系统临时目录），不污染工作区。
 func SetDataRoot(dir string) {
 	dataRootOnce.Do(func() {
 		dataRoot = dir
@@ -58,7 +60,7 @@ func SetDataRoot(dir string) {
 // 被 node 执行，因此需要先物化成 .js 文件（go:embed 的字节无法直接当可执行脚本传参）。
 func ensureRunner() (string, error) {
 	runnerOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "mowen-e2e-runner-")
+		dir, err := common.MkdirTemp("mowen-e2e-runner-")
 		if err != nil {
 			runnerErr = err
 			return
@@ -333,13 +335,14 @@ func firstLines(s string, n int) string {
 
 // SpecDir 返回某次运行的 spec 暂存目录（按 runID 隔离，重跑覆盖写）。
 // 基目录优先级：SetDataRoot 已设定 → <dataRoot>/mowen-e2e/<runID>（落在项目数据根内，
-// 例：./.mowen/mowen-e2e/<runID>）；未设定 → <os.TempDir>/mowen-e2e/<runID>（测试 / 独立场景）。
+// 例：./.mowen/mowen-e2e/<runID>）；未设定 → <common.TempRoot>/mowen-e2e/<runID>（测试 / 独立场景；
+// 进程绑定过暂存中枢时这也是一条数据根内的路，2026-10-27）。
 func SpecDir(runID string) (string, error) {
 	var base string
 	if dataRootSet && dataRoot != "" {
 		base = filepath.Join(dataRoot, "mowen-e2e", sanitize(runID))
 	} else {
-		base = filepath.Join(os.TempDir(), "mowen-e2e", sanitize(runID))
+		base = filepath.Join(common.TempRoot(), "mowen-e2e", sanitize(runID))
 	}
 	if err := os.MkdirAll(base, 0o755); err != nil {
 		return "", err

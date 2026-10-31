@@ -36,6 +36,10 @@ type PanelSpec struct {
 	Exe        string
 	URL        string
 	ProfileDir string
+	// ExtraArgs 是调用方追加在固定命令行之后的参数（主界面窗「居中」那一枚走在这一格）。
+	// 挂在 spec 而不是塞进 command：command 管「这张窗是什么」，这里管「这一次开在哪」——
+	// 复用既有窗口的那几趟根本不会用到它（不重起就没有位置可言）。
+	ExtraArgs []string
 }
 
 // Panel 管一张 app 模式窗口的生命周期：**这个管理器手里最多只有一个**。
@@ -72,6 +76,9 @@ func (p *Panel) Show(spec PanelSpec) error {
 	if err != nil {
 		return err
 	}
+	// 追加参数排在固定命令行之后：浏览器对同类旗子一般取最后一个，调用方追加的
+	// 「这一次开在哪」因此稳赢 command 里那份「这张窗是什么」。
+	args = append(args, spec.ExtraArgs...)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()

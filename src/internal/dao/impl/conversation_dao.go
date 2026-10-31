@@ -2,10 +2,49 @@ package impl
 
 import (
 	"database/sql"
+	"strings"
 
 	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
 )
+
+// uploadNamesFromAttachmentJSON 从一条 attachments_json（JSON 数组）里抽出 uploads 文件名。
+//
+// 只收 /uploads/<name> 形状，且 name 不带 / \ : 与 ..（防止清场时越权删到 uploads 目录之外的文件）。
+// 收不进去的（空串、非 uploads 路径、内联 data:、外部 http(s) 链接）一律放过——清场只动本端
+// 上传的那一批文件，工作区文件（/files/...）与外部资源不归这次清场管。
+// 返回去重后的文件名列表（不含目录，只有 up_xxx.ext 这一截）。
+func uploadNamesFromAttachmentJSON(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	arr := jsonx.ParseArray(raw)
+	if arr == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, o := range arr.Objects() {
+		u := o.Str("url")
+		if !strings.HasPrefix(u, "/uploads/") {
+			continue
+		}
+		name := u[len("/uploads/"):]
+		// 去掉查询串 / 片段（/uploads/up_1.pdf?x=1 → up_1.pdf），与 handler.uploadsNameOf 同一口径。
+		if i := strings.IndexAny(name, "?#"); i >= 0 {
+			name = name[:i]
+		}
+		if name == "" || strings.ContainsAny(name, `/\:`) || strings.Contains(name, "..") {
+			continue
+		}
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
 
 // convLog 包级日志（避免各处重复 LogOf）。
 var convLog = common.LogOf("SqliteConversationDao")
@@ -17,7 +56,7 @@ const chatLogCols = "id,session_id,task_id,role,content,rendered,seq,created_at,
 
 // traceRoleExclusion 聊天记录查询排除「执行轨迹行」的 SQL 片段。
 // chat_events 同时承载两类数据：聊天展示副本 + 执行轨迹行（trace_node/trace_output/trace_edge）。
-// 任何面向「聊天内容」的消费方（历史兜底、评审上下文等）都必须过滤轨迹行，否则轨迹会混进消息流。
+// 任何面向「聊天内容」的消费方（历史兜底等）都必须过滤轨迹行，否则轨迹会混进消息流。
 const traceRoleExclusion = " AND role NOT IN ('trace_node','trace_output','trace_edge')"
 
 // traceTraceRoleFilter 只取「执行轨迹行」的 SQL 片段（与 traceRoleExclusion 互补）。

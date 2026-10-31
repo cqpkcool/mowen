@@ -12,9 +12,9 @@ type MessageRow struct {
 	SessionID string `json:"sessionId"`
 	TaskID    string `json:"taskId"` // 关联的任务 id（tasks.id）
 	Role      string `json:"role"`
-	Source    string `json:"source"` // 消息来源：user=用户原始提交；reviewer=评审委员会反馈（需求第八节）
-	// SourceName 本条消息发起者的角色名（需求 8.2）：user 恒为「我」；reviewer 为具体评审员名
-	// （多委员合并反馈时用「、」连接）。与 Source 配套——Source 只说「是评审员」，SourceName 才说清「是哪一个」。
+	Source    string `json:"source"` // 消息来源：user=用户原始提交；wechat=微信客户消息
+	// SourceName 本条消息发起者的角色名：user 恒为「我」；wechat 为客户昵称。
+	// 与 Source 配套——Source 只说「从哪来」，SourceName 才说清「是谁」。
 	SourceName  string `json:"sourceName"`
 	Content     string `json:"content"`
 	Images      string `json:"images"`      // 随用户消息上传的图片引用 JSON 数组字符串（视觉模型使用）
@@ -52,7 +52,7 @@ type MessageRow struct {
 
 // 执行轨迹行角色（chat_events.role）：节点行 / 输出行 / 分支命中行。
 // 这三类行只服务于「执行轨迹」展示与回看，不属于聊天消息，
-// 所有既有聊天消费方（ListChatLog* / LoadChatLog / 评审上下文）都必须按 role 过滤掉它们。
+// 所有既有聊天消费方（ListChatLog* / LoadChatLog）都必须按 role 过滤掉它们。
 const (
 	RoleTraceNode   = "trace_node"   // 执行节点行：name + guid + status
 	RoleTraceOutput = "trace_output" // 节点输出行：parent_id = 执行节点 guid，content = 输出内容
@@ -466,6 +466,13 @@ type IConversationDao interface {
 	// ListHistory 全部消息（含 in_context=0），按 seq 升序。
 	// limit<=0 表示不限（返回全部）；offset>=0 用于展示分页。
 	ListHistory(sessionID string, limit, offset int) ([]*MessageRow, error)
+	// ListHistoryTailPage 取会话最新的一页（按 seq 升序返回），并告知页外是否还有更旧的消息。
+	// beforeSeq>0 时只往回取 seq<beforeSeq 的行。返回行数有硬天花板（<=limit），所以页边界**可以切在
+	// 一轮中间**；轨迹轮次归属靠时间锚点兜住切开的那一页（handler.roundBaseAt）。limit<=0 退化为整段历史。
+	ListHistoryTailPage(sessionID string, beforeSeq, limit int) ([]*MessageRow, bool, error)
+	// LastUserSeq 该会话最后一条 user 消息的 seq，没有 user 行时为 0。
+	// 热重连帧用它把窗口锚在「提问收尾」上，而不是先把在飞那轮的行读进页里再截掉。
+	LastUserSeq(sessionID string) int
 	// CountBySession 某会话消息条数（SELECT COUNT(*)）。
 	CountBySession(sessionID string) int
 	// CountContext 某会话「进入模型上下文」的消息条数（in_context=1）。
@@ -507,20 +514,26 @@ type IConversationDao interface {
 	LastContentByWorker(workerID string) string
 	ListChatLog(sessionID string) ([]*MessageRow, error)
 	// ListChatLogByTasks 按 session + 多个 task 过滤的聊天记录，按 seq 升序。
-	// 用于评审上下文按任务链聚合（根任务原始请求 + 各轮修订反馈与产出，需求第八节）。
+	// 用于按任务链聚合（根任务原始请求 + 派生任务产出）。
 	ListChatLogByTasks(sessionID string, taskIDs []string) ([]*MessageRow, error)
-	// SetMessageSource 更新单条消息的来源与角色名（user/reviewer + 具体评审员名），
-	// 用于把评审反馈子任务的用户消息标注为 reviewer（需求第八节 / 8.2）。
+	// SetMessageSource 更新单条消息的来源与角色名，
+	// 用于把外部渠道消息标注成真实来源（如 wechat + 客户昵称）。
 	SetMessageSource(id, source, sourceName string)
 	// ClearSession 清空某会话全部子数据，保留会话行本身。
 	ClearSession(sessionID string)
+	// SessionUploadFiles 收集某会话全部消息引用到的上传文件（/uploads/<name>）文件名，
+	// 供清空会话时一并删除磁盘上的孤儿附件。
+	SessionUploadFiles(sessionID string) []string
+	// UploadFilesByTask 收集某任务关联消息引用到的上传文件（/uploads/<name>）文件名，
+	// 供删除单条任务时一并删除磁盘上的孤儿附件。
+	UploadFilesByTask(taskID string) []string
 	// DeleteByTaskID 按 task_id 删除 messages 和 chat_events 中关联记录，返回 (messagesDeleted, chatLogDeleted)。
 	DeleteByTaskID(taskID string) (int, int)
 	// AppendRoundTrace 追加一条逐轮调用追踪记录（细粒度，始终记录）。
 	AppendRoundTrace(t *RoundTrace)
 	ListRoundTraces(sessionID, traceID, taskID string, limit int) ([]*RoundTrace, error)
 	// ListRoundTracesByTasks 按 session + 任务链（多个 task_id）过滤逐轮追踪，按 seq 升序。
-	// 用于任务行「明细」按 root_task_id 展开整链查看（根任务 + 评审修订子任务，需求 8.7）。
+	// 用于任务行「明细」按 root_task_id 展开整链查看（根任务 + 派生子任务）。
 	ListRoundTracesByTasks(sessionID, traceID string, taskIDs []string, limit int) ([]*RoundTrace, error)
 	MaxRoundTraceSeq(sessionID string) int
 	// ── 会话级「上下文用量」（messages_compactions，一行一个会话，供 /context-usage 面板）──

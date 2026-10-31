@@ -1,0 +1,9 @@
+classic	经典
+modern	现代
+left-right	左右分栏
+timeline	时间轴
+minimalist	极简
+elegant	优雅
+creative	创意
+editorial	杂志
+swiss	瑞士

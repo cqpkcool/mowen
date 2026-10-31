@@ -97,9 +97,9 @@ func TestStalledChildDoesNotBlockProcessExit(t *testing.T) {
 
 	mustAnswerWithin(t, 2*time.Second, "StdioTransport.Close()", tr.Close)
 
-	tr.mu.Lock()
+	tr.stateMu.Lock()
 	closed := tr.closed
-	tr.mu.Unlock()
+	tr.stateMu.Unlock()
 	if !closed {
 		t.Error("Close 没把自己记成已关：第二次进来还会再等一轮上限")
 	}

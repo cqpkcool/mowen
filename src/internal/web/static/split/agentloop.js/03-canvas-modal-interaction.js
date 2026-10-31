@@ -187,7 +187,7 @@
 
     // ---- DOM 事件绑定 ----
     viewport.addEventListener('mousedown', onDown);
-    // 单击节点左侧图标 = 打开本节点弹窗的「配置」Tab（压缩段就在这里，7 类调模型的节点共用同一入口）。
+    // 单击节点左侧图标 = 打开本节点弹窗的「配置」Tab（压缩段就在这里，8 类调模型的节点共用同一入口）。
     // 卡片本体仍是「双击开弹窗」，图标是「单击开弹窗」：两者不冲突，图标的双击会在第一次按下时
     // 已经把弹窗叠到光标上，第二次点击落到弹窗里，不会再开一层。
     viewport.addEventListener('click', function (e) {
@@ -240,7 +240,10 @@
     }
     document.addEventListener('keydown', onKeydown);
     viewport.addEventListener('wheel', function (e) { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1.1 : 1 / 1.1, e.clientX, e.clientY); }, { passive: false });
-    m.body.querySelector('.rf-cv-toolbar').addEventListener('click', function (e) {
+    // 工具组 2026-10-19 四轮起住在 .modal-head 里（原 .rf-cv-toolbar 那一行已删），仍走事件委托：
+    // 整组一颗监听，按下去的按钮用 data-cv 自证身份，与侧栏那三条同范式。
+    // 侧栏开关也在这组里（参考样式：贴在关闭钮左边），所以 side-toggle 分支归这里管。
+    m.overlay.querySelector('.rf-cv-tools').addEventListener('click', function (e) {
       var t = e.target.closest('[data-cv]'); if (!t) return;
       var act = t.getAttribute('data-cv');
       if (act === 'zoom-in') zoomBy(1.2);
@@ -257,7 +260,7 @@
       else if (act === 'redo') redo();
       else if (act === 'load-default') alLoadDefaultCanvas();
       else if (act === 'add-node') { alOpenPalette(null); }
-      else if (act === 'run') alOpenRunModal();
+      else if (act === 'run') { alOpenRunModal(); }
     });
     // 侧栏两枚 Tab：「节点」= 添加节点面板，「信息」= 画布统计/选中/校验结果。
     // 面板条目是搜索后重画的，所以事件走委托而不是逐个绑定。拖动仍保留（drop 建节点这条
@@ -309,6 +312,9 @@
     });
     // 面板默认就停在「节点」这一栏，所以名单必须在开窗时铺一次——
     // 以前是打开抽屉才现画，现在没有「打开」这个动作了。
+    // 接口清单同刻取：拖线拦截、「接口」页签、调色板灰态三处都读它，
+    // 等用户第一次按下去才拉就会先画出一张「全都可连」的假名单。
+    alLoadNodeInterfaces();
     renderPalList('');
     renderAll();
     fitView();
@@ -316,10 +322,10 @@
     // 暴露闭包上下文给顶层 alRunLoop/alPollRun（异步运行实时高亮用）。
     _alCtx = {
       cv: cv, world: world, side: side, m: m,
+      renderAll: renderAll, fitView: fitView, updateSelVisual: updateSelVisual,
       // autoLayout 也一并桥出去：02e 那片「加载默认画布」重置完要复用同一次拓扑铺开 + 居中，
       // 不在那边再抄一份布局算法（前后端共用 relayout 接口，见 02 的 autoLayout 注释）。
       autoLayout: autoLayout,
-      renderAll: renderAll, fitView: fitView, updateSelVisual: updateSelVisual,
       reloadCanvas: reloadCanvas, findNodeIn: findNodeIn,
       highlightRunNodes: highlightRunNodes, clearRunHighlight: clearRunHighlight,
       highlightRunEdges: highlightRunEdges, clearRunEdgeHighlight: clearRunEdgeHighlight,

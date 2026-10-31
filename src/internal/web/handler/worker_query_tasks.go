@@ -51,16 +51,8 @@ func (h *WorkerHandler) sessionTaskRows(workerID, sid string) jsonx.Array {
 		}
 		// 回退按钮只在「这条链真有基准快照可回」时出现。判据是数据侧的（快照在不在），
 		// 与本机有没有 git 无关 —— 后者由 /workspace 的 git 字段整类决定按钮画不画。
-		// 键取链根：评审修订子任务与根任务回退的是同一份基准，两行的取值必须一致。
+		// 键取链根：同一轮派生出的子任务与根任务回退的是同一份基准，两行的取值必须一致。
 		obj.Put("canRevert", revertible[revertRootOf(t)])
-		// 若该任务正被工作室评审，把评审周期状态透传给前端，任务列表可显示「审核中/修订中」而非「已完成」。
-		if h.cycles != nil {
-			cycle, err := h.cycles.FindByTask(t.ID)
-			if err == nil && cycle != nil {
-				obj.Put("reviewCycleStatus", cycle.Status)
-				obj.Put("reviewCycleRound", cycle.Round)
-			}
-		}
 		// failed 任务附带失败详情（最新一次 agentloop run 的 error_msg），供前端「失败」徽章点击展开。
 		attachFailReason(h.loopRuns, obj, t.ID, t.Status)
 		arr.Add(obj)
@@ -125,36 +117,17 @@ func (h *WorkerQueryHandler) deleteSessionTask(c *services.Ctx) error {
 		h.owner.tasks.MarkStoppedByID(taskId)
 		log.Info("已停止运行中任务 id=" + taskId + " worker=" + w.ID)
 	}
-	// 评审历史保护：已关联评审跑次（reviewer_runs）的任务属于审计/评审历史，
-	// 其根任务的 user_text 是 review-history 时间线「我发的消息」的来源，不可被发送时的清空逻辑误删。
-	// 故带评审跑次的任务拒绝删除，保留评审历史完整性（clear 会话走 DeleteBySession，不经此路径）。
-	//
-	// 这次读**判不掉就不删**（fail closed）：原先写成 `rerr == nil && len(runs) > 0`，读库失败会被
-	// 当成「没有评审跑次」直接往下走删除 —— 于是「保护历史」这条规则在 DB 抖动的瞬间正好失效，
-	// 而用户看到的是一次普通删除。
-	if h.owner.reviewerRuns != nil {
-		runs, rerr := h.owner.reviewerRuns.ListByTask(taskId)
-		if rerr != nil {
-			log.Error("删除任务前读取评审跑次失败 task=" + taskId + ": " + rerr.Error())
-			c.Fail(500, common.CodeInternal, "无法确认该任务的评审历史，已放弃删除以避免误删历史")
-			return nil
-		}
-		if len(runs) > 0 {
-			sidv := c.Str("sessionId", "session_id")
-			h.owner.PublishEvent(common.WebEvent{Type: common.EventSessionTasks, WorkerID: w.ID, SessionID: sidv})
-			log.Info("跳过删除带评审跑次的任务（保留评审历史） id=" + taskId + " worker=" + w.ID + " runs=" + itoa(len(runs)))
-			result := jsonx.NewObject()
-			result.Put("deleted", false)
-			result.Put("protected", true)
-			result.Put("task", 0)
-			result.Put("messages", 0)
-			result.Put("chatLog", 0)
-			result.Put("reason", "task has review runs")
-			c.Ok(result)
-			return nil
-		}
+	// 级联清理：删除任务时一并删除其引用的上传附件物理文件（任务行自身 attachments_json + 任务消息里的附件）。
+	// 必须在 DeleteByID 之前盘点：DeleteByID 会把任务行及其消息一并删掉，之后就盘不到附件名了。
+	uploadNames := map[string]bool{}
+	for _, n := range h.owner.tasks.UploadFiles(taskId) {
+		uploadNames[n] = true
+	}
+	for _, n := range h.owner.conversations.UploadFilesByTask(taskId) {
+		uploadNames[n] = true
 	}
 	tDel, mDel, cDel := h.owner.tasks.DeleteByID(taskId)
+	h.owner.deleteUploadFiles(uploadNames)
 	sid := c.Str("sessionId", "session_id")
 	// 级联清理：删除任务时一并删除其关联的 agentloop 运行记录（节点运行随外键级联）。
 	// derr 要分叉：`derr == nil && n > 0` 那个写法把「删失败」与「本来就没得删」画等号，
@@ -179,7 +152,7 @@ func (h *WorkerQueryHandler) deleteSessionTask(c *services.Ctx) error {
 }
 
 // taskArtifacts 返回某任务产生的文件产物清单（从 chat_events tool 结果解析）。
-// 与 reviewer.parseTaskArtifacts 使用同一正则逻辑：提取 write_file / search_replace 的文件路径。
+// 用同一正则逻辑提取 write_file / search_replace 的文件路径。
 func (h *WorkerQueryHandler) taskArtifacts(c *services.Ctx) error {
 	w := h.owner.mustWorker(c)
 	taskId := c.Param("taskId")
@@ -205,7 +178,7 @@ func (h *WorkerQueryHandler) taskArtifacts(c *services.Ctx) error {
 		c.Fail(404, common.CodeNotFound, "任务不存在")
 		return nil
 	}
-	// 产物按任务链聚合：子任务（评审修订）产出的文件同样归属本次任务视图，
+	// 产物按任务链聚合：派生任务产出的文件同样归属本次任务视图，
 	// 与节点执行明细的 root_task_id 链过滤口径一致。
 	chain := []string{taskId}
 	if root := h.owner.tasks.RootTaskID(taskId); root != "" {

@@ -28,9 +28,10 @@ const (
 	// **只有 builtin 档读它**（upstream 档一律不碰，见 trNotUsedNote 那条回显）。
 	// id→字节 由执行那一刻的 resolveResumeTemplate 解析（这一层既不读盘也拿不到数据根，判不了用户上传的那半）。
 	trThemeKey = "theme"
-	// trHTMLNameKey 网页简历落盘的文件名（留空＝trDefaultHTMLName）。
-	// 可写 `{点分路径}`（出厂默认 `{basic.name}/{basic.name}.html`）：落盘那一刻换成数据里那条路径的值，
-	// 于是四种交付都落在**同一层子目录**里（出厂那一枚解出来就是以姓名命名的目录；pdf / docx / pptx 与它同目录、同主干）。
+	// trHTMLNameKey 网页交付件落盘的文件名（留空＝trDefaultHTMLName）。
+	// 可写 `{点分路径}`（出厂默认 `{__fileStem__}/{__fileStem__}.html`）：落盘那一刻换成数据里那条路径的值，
+	// 于是四种交付都落在**同一层子目录**里（出厂那一枚解出来就是上游约束节点让模型起的那个名字；
+	// pdf / docx / pptx 与它同目录、同主干）。取不到时不报死，走与约束节点同一条回落链。
 	trHTMLNameKey = "htmlName"
 	// trFormatsKey 要出哪几种交付件，逗号分隔（pdf / docx / pptx）。
 	// 留空＝三种全出（export 那一侧的语义，节点不另立一套「默认勾哪几种」）。
@@ -60,9 +61,9 @@ const (
 	trDefaultTheme = mcDefaultTheme // 与约束节点同一枚缺省（classic）：两张画布不该各认一套默认主题
 	// trDefaultHTMLName 没配 htmlName 时的落盘文件名。
 	//
-	// **不带 {basic.name}**：这一枚是「配置那一格留空」的账面口径，出厂画布自己会把 `{basic.name}/{basic.name}.html`
+	// **不带占位符**：这一枚是「配置那一格留空」的账面口径，出厂画布自己会把 `{__fileStem__}/{__fileStem__}.html`
 	// 写进 workConfig（见 seedResumeTemplate）。两件事分开放，面板上才分得清
-	// 「留空＝本层一个通用名」与「画布默认＝按姓名分目录」。
+	// 「留空＝本层一个通用名」与「画布默认＝按这一次交付的名字分目录」。
 	trDefaultHTMLName = "resume.html"
 )
 

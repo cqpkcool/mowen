@@ -78,7 +78,7 @@ func TestFactorySmoke(t *testing.T) {
 	t.Logf("soft delete    -> status=%s, 在途落库仍成功=%v", after.Status, len(hist) == 2)
 
 	// --- task 任务表（生产者→消费者）---
-	tid := f.Tasks.Insert(created.ID, sid, "任务A", "[]", "agent")
+	tid := f.Tasks.Insert(created.ID, sid, "任务A", "[]", "[]", "agent")
 	if tid == "" {
 		t.Fatalf("task insert 返回空 id")
 	}

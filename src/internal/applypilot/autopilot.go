@@ -1,0 +1,206 @@
+package applypilot
+
+import (
+	"context"
+	"sort"
+	"sync"
+)
+
+// Repo 持久化接口（由 workflow 模块用 SQLite 实现；测试注入内存桩）。
+//
+// 解耦于具体存储，保证 AutoPilot 在不触数据库时也能被单测（与本项目 SQLite 单连接红线无关，
+// 因为调用方负责实现）。
+type Repo interface {
+	SaveJob(job JobPosting) error
+	SaveApplication(app Application) error
+	FindApplication(candidateID, jobID string) (Application, bool)
+	ListApplications() []Application
+	SaveCandidate(c *Candidate) error
+}
+
+// LLMRunner 可选的定制/撰写引擎（nil = 跳过 LLM 定制，仅记录决策）。
+type LLMRunner interface {
+	// Tailor 基于 JD 与候选人生成定制简历文本（返回空字符串表示跳过）。
+	Tailor(ctx context.Context, c *Candidate, j *JobPosting) (resumeText string, err error)
+}
+
+// Logger 极简日志接口（对齐 schedule 的 common.LogOf 形态）。
+type Logger interface {
+	Infof(format string, args ...any)
+	Warnf(format string, args ...any)
+}
+
+// AutoPilot 无任值守、自我迭代的运行器。
+//
+// 每跑一轮（Run）：发现职位 → 评分 → 决策 →（通过闸门则）投递 → 记录。多轮之间靠 Repo 去重与累计，
+// 天然「自我迭代」：上一轮投过的不再投、状态会随跟进轮次推进（stale/needs_human 会重新评估）。
+type AutoPilot struct {
+	registry *Registry
+	browser  BrowserEngine
+	strategy Strategy
+	repo     Repo
+	llm      LLMRunner
+	log      Logger
+	status   AutoPilotStatus
+	mu       sync.Mutex
+}
+
+// Deps AutoPilot 依赖装配。
+type Deps struct {
+	Registry *Registry
+	Browser  BrowserEngine
+	Strategy Strategy
+	Repo     Repo
+	LLM      LLMRunner
+	Log      Logger
+}
+
+// New 构造。
+func New(d Deps) *AutoPilot {
+	b := d.Browser
+	if b == nil {
+		b = StubBrowser{}
+	}
+	log := d.Log
+	if log == nil {
+		log = discardLogger{}
+	}
+	return &AutoPilot{
+		registry: d.Registry,
+		browser:  b,
+		strategy: d.Strategy,
+		repo:     d.Repo,
+		llm:      d.LLM,
+		log:      log,
+	}
+}
+
+// Run 跑一轮自动投递；返回本轮新产生的投递决策（含已记录的 Application）。
+func (a *AutoPilot) Run(ctx context.Context, c *Candidate, q Query) ([]Application, error) {
+	if c == nil {
+		return nil, nil
+	}
+	if a.repo != nil {
+		_ = a.repo.SaveCandidate(c)
+	}
+	jobs, err := a.registry.AutoApplying(ctx, nil, q)
+	if err != nil {
+		return nil, err
+	}
+	if a.repo != nil {
+		for i := range jobs {
+			_ = a.repo.SaveJob(jobs[i])
+		}
+	}
+
+	// 评分 → 排序（Top-N 取前 N 条高分）。
+	type scored struct {
+		job   JobPosting
+		score MatchScore
+	}
+	var ranked []scored
+	for _, j := range jobs {
+		ranked = append(ranked, scored{j, ScoreJob(c, &j)})
+	}
+	sort.SliceStable(ranked, func(i, k int) bool { return ranked[i].score.Final > ranked[k].score.Final })
+
+	const topN = 20
+	if len(ranked) > topN {
+		ranked = ranked[:topN]
+	}
+
+	var produced []Application
+	applied, human, skipped := 0, 0, 0
+	for _, r := range ranked {
+		// 去重：已存在该 (候选人, JD) 的投递则跳过（自我迭代不重复投）。
+		if a.repo != nil {
+			if _, exists := a.repo.FindApplication(c.ID, r.job.ID); exists {
+				continue
+			}
+		}
+		dec := a.strategy.Decide(r.score, r.job, c)
+		app := Application{
+			ID:          "app_" + c.ID + "_" + r.job.ID,
+			CandidateID: c.ID,
+			JobID:       r.job.ID,
+			Score:       r.score,
+			Channel:     a.registry.Detect(r.job.URL),
+			Notes:       dec.Reason,
+			CreatedAt:   nowMs(),
+		}
+		switch dec.Action {
+		case ActReview:
+			app.Status = AppPending
+			human++
+		case ActSkip:
+			app.Status = AppStale
+			skipped++
+		case ActAuto:
+			app.Status = AppApproved
+			// 真正投递：用浏览器引擎（桩或 Playwright）。
+			if err := a.deliver(ctx, r.job, c, &app); err == nil {
+				app.Status = AppApplied
+				app.AppliedAt = nowMs()
+				applied++
+			} else {
+				app.Status = AppNeedsHuman
+				app.Notes = "投递失败转人工：" + err.Error()
+				human++
+			}
+		default: // ActHuman
+			app.Status = AppNeedsHuman
+			human++
+		}
+		if a.repo != nil {
+			_ = a.repo.SaveApplication(app)
+		}
+		produced = append(produced, app)
+	}
+
+	a.mu.Lock()
+	a.status.Running = false
+	a.status.LastRunAt = nowMs()
+	a.status.JobsFetched = len(jobs)
+	a.status.AppliedCount += applied
+	a.status.HumanCount += human
+	a.status.SkippedCount += skipped
+	a.status.UpdatedAt = nowMs()
+	a.mu.Unlock()
+	a.log.Infof("[applypilot] 本轮：抓取 %d / 投递 %d / 人工 %d / 跳过 %d", len(jobs), applied, human, skipped)
+	return produced, nil
+}
+
+// deliver 真正执行一次投递（打开页 → 上传简历 → 提交）。
+func (a *AutoPilot) deliver(ctx context.Context, job JobPosting, c *Candidate, app *Application) error {
+	if err := a.browser.Open(ctx, job.ApplyURL); err != nil {
+		return err
+	}
+	fields := map[string]string{
+		"name":     c.Name,
+		"email":    c.Email,
+		"phone":    c.Phone,
+		"resume":   c.Title,
+	}
+	if err := a.browser.FillForm(ctx, fields); err != nil {
+		return err
+	}
+	if c.ResumePath != "" {
+		if err := a.browser.UploadFile(ctx, "input[type=file]", c.ResumePath); err != nil {
+			return err
+		}
+	}
+	return a.browser.Submit(ctx)
+}
+
+// Status 返回最近一次运行状态快照。
+func (a *AutoPilot) Status() AutoPilotStatus {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.status
+}
+
+// discardLogger 丢弃日志（默认）。
+type discardLogger struct{}
+
+func (discardLogger) Infof(string, ...any) {}
+func (discardLogger) Warnf(string, ...any) {}

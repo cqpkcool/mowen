@@ -45,7 +45,7 @@ type Config struct {
 	// 这条缺省链的兜底，也是默认工作目录的推导基准。
 	//
 	// 刻意不在 ai.kb.* 里配、也不由 ConfigFrom 从 properties 读：它是数据根派生量，
-	// 与配置里那 14 枚旋钮不同源，配一份就是给同一件事第二个出处
+	// 与配置里那批 ai.kb.* 旋钮不同源，配一份就是给同一件事第二个出处
 	// （用户改了 ai.kb.* 改不出工作区，改了工作区又不该动知识库旋钮）。
 	// 装配点从 ConfigService.Workspace() 递进来；留空＝这个进程给不出缺省目录，
 	// 调用方必须把它当「配置不全」报出去，不能让入库悄悄退回进程 cwd。
@@ -58,12 +58,21 @@ type Config struct {
 	// 留空＝这个进程给不出数据根，面板据此报「找不到本机 Qdrant 程序」并说出它该在哪儿，
 	// 而不是去猜进程 cwd 旁边那个 qdrant.exe（猜中过一次，下一次就是在别台机器上起错程序）。
 	DataRoot string
+
+	// AutoStart 启动时是否自动拉起本机向量库（配置键 ai.kb.autoStart，出厂为真）。
+	//
+	// 它判的只是「启动那一次要不要动手」：面板上那枚「启动/停止」按钮、节点检索与入库都不看它，
+	// 关掉旋钮不会让知识库变成只读——只是从此启动时不探测、不代起，第一次用到才报「连不上」。
+	// 生效范围另有两道闸，见 autostart.go 的 planAutoStart：地址为空（整域关闭）与地址不是本机
+	// 都不拉起，第二道是硬约束——本程序只会起 <DataRoot>/qdrant 下那一份本地程序，
+	// 配置指向别的机器时去起一个本地进程，等于在用户没提过的机器旁边凭空多一个 6333 监听者。
+	AutoStart bool
 }
 
 // DefaultConfig 出厂默认值。
 //
 // 它与 resources/ai-default-specs.properties 里的 ai.kb.* 必须逐项相同，
-// 由 config_kb_defaults_test.go 按默认值量住——两边漂移的症状是「改了配置不生效」，
+// 由 config_test.go 的 TestDefaultConfigMatchesFactoryProperties 按默认值量住——两边漂移的症状是「改了配置不生效」，
 // 而配置本身没写错，只有把两份默认值摆在一起比才抓得到。
 func DefaultConfig() Config {
 	return Config{
@@ -82,6 +91,7 @@ func DefaultConfig() Config {
 		IngestTimeout:     600,
 		ModelDir:          "",
 		ModelFile:         "model_q4.onnx",
+		AutoStart:         true,
 	}
 }
 
@@ -112,6 +122,9 @@ func ConfigFrom(c cfg.KBConfig) Config {
 		IngestTimeout:     pickInt(c.KbIngestTimeoutSec(), d.IngestTimeout),
 		ModelDir:          strings.TrimSpace(c.KbModelDir()),
 		ModelFile:         pickStr(c.KbModelFile(), d.ModelFile),
+		// 不过 pickBool：getter 已经把「键缺席 / 留空」折成默认值了（见 aimgmt_kb.go 那句注释），
+		// 而 false 本身是一个合法意图（用户显式关掉），再兜一次就等于关掉那一档永远配不出来。
+		AutoStart: c.KbAutoStart(),
 	}
 	return out
 }
@@ -151,8 +164,12 @@ func pickLong(v, def int64) int64 {
 //
 // 两边各写一份字面清单而不是合成一份：入库侧要按「是不是媒体」分两档大小上限
 // （见 Config.MaxMediaBytes 与 scan），合一份之后这个判定就得再抄一遍扩展名表。
+//
+// Excel 五形同批在列（xlsx + xlsm/xlt/xltm/xlam）：ingest 的正文只问 docproc.Default().Read，
+// 而那边这四形本来就挂在同一台 xlsx 引擎上（见 spi 那四条常量）。只收 .xlsx 的话，
+// 症状是「预览能看、知识库搜不到」，而这两句话在界面上没有任何地方会同时出现。
 func defaultTextExts() []string {
-	return []string{".md", ".txt", ".pdf", ".docx", ".xlsx", ".pptx"}
+	return []string{".md", ".txt", ".pdf", ".docx", ".xlsx", ".xlsm", ".xlt", ".xltm", ".xlam", ".pptx"}
 }
 
 func joinExts(exts []string) string { return strings.Join(exts, ",") }

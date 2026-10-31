@@ -17,7 +17,7 @@ import (
 //
 //	P0-3  producing 窗口打不开时，绝不能把「本会话有 drain 在跑」这个标记留在无人认领的状态。
 //	      原代码 `if !StartProducing { return }` 一句就够让会话到重启前再也不消费 —— 而它并非理论分支：
-//	      评审链过去在 flush/EndProducing **之前**就复位标志，那个空档里任何一条新提交都会撞上它。
+//	      早先的实现曾在 flush/EndProducing **之前**就复位标志，那个空档里任何一条新提交都会撞上它。
 //	P1-4  收口三件事（flush 被 hold 的 DONE / 关窗口 / 交还归属）必须无条件执行，panic 也不例外。
 //	      taskDoneCb 原本是裸调用，它一炸就同时留下孤儿窗口（evictIdle 不回收 producing 总线 → 内存不释放、
 //	      状态流恒报忙）与前端永远等不到的 DONE。
@@ -197,68 +197,6 @@ func TestTeardownGap_SubmitIsNotSwallowed(t *testing.T) {
 	// 收口之后窗口也必须关掉（前端才不会一直「生成中」）
 	if mgr.bus.IsProducing("w1", "s3") {
 		t.Errorf("任务全部消费完，producing 窗口却还开着")
-	}
-}
-
-// TestReviewPanic_StillClosesWindowAndReleases P1-4：评审钩子 panic 后三件收口都必须完成。
-func TestReviewPanic_StillClosesWindowAndReleases(t *testing.T) {
-	for _, async := range []bool{false, true} { // 同步（drain goroutine）与异步（评审池）两条路径同契约
-		t.Run(strconv.FormatBool(async), func(t *testing.T) {
-			mgr, agent, f, w, closeFn := poolFixture(t, 2)
-			defer closeFn()
-			mgr.SetReviewAsync(async)
-			sid := "s-rv" + strconv.FormatBool(async)
-			mustEnsureW(t, f, sid, "w1")
-			key := keyOf("w1", sid)
-			mgr.SetTaskDoneCallback(func(workerID, sessionID, taskID string) *ReviewOutcome {
-				panic("评审服务炸了")
-			})
-
-			var doneFrames int
-			done := make(chan struct{}, 4)
-			unsub := mgr.bus.Subscribe("w1", sid, func(e agentsvc.AgentEvent) {
-				if e.Name == agentsvc.DONE {
-					doneFrames++
-					select {
-					case done <- struct{}{}:
-					default:
-					}
-				}
-			})
-			defer unsub()
-
-			if code, _, _ := submitAsync(mgr, w, newReq(w, sid, "A")); code != SubmitOK {
-				t.Fatalf("提交失败：code=%d", code)
-			}
-			agent.runUntil("A", 3*time.Second)
-			agent.release()
-
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				t.Fatalf("评审 panic 后客户端再没收到 DONE：前端会永远停在「生成中」")
-			}
-			waitLeaseFree(t, mgr, key, 5*time.Second)
-			// 孤儿窗口的代价是双份的：evictIdle 只回收非 producing 总线（缓冲+订阅永不释放），
-			// 且 IsProducingAny 会让整个 worker 恒报忙碌。
-			deadline := time.Now().Add(5 * time.Second)
-			for mgr.bus.IsProducing("w1", sid) && time.Now().Before(deadline) {
-				time.Sleep(20 * time.Millisecond)
-			}
-			if mgr.bus.IsProducing("w1", sid) {
-				t.Fatalf("评审 panic 后 producing 窗口成为孤儿")
-			}
-			if n := mgr.bus.IsProducingAny("w1"); n {
-				t.Fatalf("该会话窗口已关，worker 级 IsProducingAny 仍报忙")
-			}
-			// 会话必须还能接活：再来一条要正常跑完
-			if code, _, _ := submitAsync(mgr, w, newReq(w, sid, "C")); code != SubmitOK {
-				t.Fatalf("panic 后提交应仍被接纳：code=%d", code)
-			}
-			agent.runUntil("C", 5*time.Second)
-			agent.release()
-			waitConsumed(t, mgr, agent, "w1", sid, 8*time.Second)
-		})
 	}
 }
 
@@ -454,11 +392,11 @@ func funcBody(t *testing.T, src, sig string) string {
 	return rest
 }
 
-// TestFence_FinishReviewClosesWindowBeforeReleasingLease 静态钉住收口顺序。
+// TestFence_FinishTurnClosesWindowBeforeReleasingLease 静态钉住收口顺序。
 // 行为用例（TestTeardownGap_*）要撞上时序才看得见，这条在读代码阶段就拦住「顺手把复位挪回前面」。
-func TestFence_FinishReviewClosesWindowBeforeReleasingLease(t *testing.T) {
+func TestFence_FinishTurnClosesWindowBeforeReleasingLease(t *testing.T) {
 	src := chatSessionSrc(t)
-	body := funcBody(t, src, "func (m *ChatSessionManager) finishReview(")
+	body := funcBody(t, src, "func (m *ChatSessionManager) finishTurn(")
 	open := strings.Index(body, "m.bus.EndProducing(")
 	give := strings.Index(body, "m.releaseLease(")
 	if open < 0 || give < 0 {
@@ -572,7 +510,7 @@ func TestFence_DrainWindowFailureReleasesLease(t *testing.T) {
 	}
 	release := strings.Index(wait[giveUp:], "m.releaseLease(")
 	if release < 0 {
-		t.Fatalf("等待预算到点后没有交还归属令牌：会话将永久标忙，Submit/ContinueTask/ResumeAll 全被挡")
+		t.Fatalf("等待预算到点后没有交还归属令牌：会话将永久标忙，Submit/ResumeAll 全被挡")
 	}
 	// 判「中间隔着什么」而不是「隔了多少个字符」：超时日志是一串很长的中文，按字符距离会误判，
 	// 而真正致命的变异是把 releaseLease 挪进下面的 select（那样它就只在有人关窗时才执行）。
@@ -588,7 +526,6 @@ func TestFence_DrainWindowFailureReleasesLease(t *testing.T) {
 	// 单飞的三个入口都必须经 takeLeaseIfFree 认领，不得再有裸置位
 	for _, sig := range []string{
 		"func (m *ChatSessionManager) Submit(",
-		"func (m *ChatSessionManager) ContinueTask(",
 		"func (m *ChatSessionManager) ResumeAll(",
 	} {
 		body := funcBody(t, src, sig)
@@ -616,8 +553,8 @@ func TestFence_DrainRecoversAfterWindowOpen(t *testing.T) {
 	if rec < open {
 		t.Errorf("recover defer 挂在开窗口之前（defer 是后注册先执行，窗口打开那一刻它必须已生效）")
 	}
-	if !strings.Contains(drain[rec:], "m.finishReview(") {
-		t.Errorf("recover 分支必须走同一条收口 finishReview（关窗 + 交还归属 + 续跑），不能只记日志")
+	if !strings.Contains(drain[rec:], "m.finishTurn(") {
+		t.Errorf("recover 分支必须走同一条收口 finishTurn（关窗 + 交还归属 + 续跑），不能只记日志")
 	}
 }
 

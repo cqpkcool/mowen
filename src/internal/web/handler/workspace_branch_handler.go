@@ -38,7 +38,7 @@ func (h *FileHandler) requireGitBin() *filesnap.Snapshooter {
 	return s
 }
 
-// workerBusy 该员工此刻是否有在飞轮次（含评审 producing 窗口），口径与状态流同源。
+// workerBusy 该员工此刻是否有在飞轮次（含 producing 窗口），口径与状态流同源。
 func (h *FileHandler) workerBusy(workerID string) bool {
 	if len(h.owner.dispatcher.RunningItems(workerID)) > 0 {
 		return true

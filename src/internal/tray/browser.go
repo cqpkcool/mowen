@@ -33,16 +33,33 @@ func DefaultBrowserCommand(goos, url string) (string, []string, error) {
 	}
 }
 
-// MainFlags 是主界面那一张 app 模式窗的固定参数。
-//
-// 尺寸与原生壳那张窗同源（app 包里的 windowWidth/windowHeight），这一条由 app 包那条围栏钉着：
-// 原生窗与浏览器窗两种尺寸的后果不是难看，是用户在原生窗与浏览器窗之间来回切时，同一个两栏界面
+// mainWindowWidth/Height 是主界面那张 app 模式窗的初始尺寸，与原生壳那张窗同源
+// （app 包里的 windowWidth/windowHeight），这一条由 app 包那条围栏钉着：原生窗与浏览器窗
+// 两种尺寸的后果不是难看，是用户在原生窗与浏览器窗之间来回切时，同一个两栏界面
 // 一次挤成一列一次摊开成两列 —— 而他不知道屏幕上有两种窗。
+// 尺寸只写这一处：MainFlags 的尺寸旗与「居中」那枚参数（MainWindowPositionFlag）都从
+// 这对常量算，两处各写一遍的话，改尺寸的人会忘掉居中那一份。
+const (
+	mainWindowWidth  = 1280
+	mainWindowHeight = 860
+)
+
+// MainFlags 是主界面那一张 app 模式窗的固定参数。
 var MainFlags = []string{
 	"--no-first-run",
 	"--no-default-browser-check",
 	"--disable-sync",
-	"--window-size=1280x860",
+	fmt.Sprintf("--window-size=%dx%d", mainWindowWidth, mainWindowHeight),
+}
+
+// MainWindowPositionFlag 返回把主界面窗居中放进主屏工作区的那一枚参数；读不到工作区
+// （非 Windows、或读数失败）回空串，调用方就不带这枚参数 —— 让浏览器用它自己的默认位，
+// 而不是按一个可能错得离谱的坐标把窗搬没了。
+//
+// 「弹出主界面 = 落在桌面中间」是 2026-10-19 按用户裁定加的：那扇窗此前开在浏览器自己
+// 挑的位置（常常叠着上次那扇的错位），与「一下直达、摆在眼前」的期待相反。
+func MainWindowPositionFlag() string {
+	return mainWindowPositionFlag(mainWindowWidth, mainWindowHeight)
 }
 
 // AppWindowCommand 构造「用浏览器起一张 app 模式窗」的命令行；主界面窗走这一段。

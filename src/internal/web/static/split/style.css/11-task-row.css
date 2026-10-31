@@ -1,8 +1,9 @@
 /* ============================================================ dock「任务列表」节的行视觉
  *
  * 为什么单独一个分片、且排在最后：
- *   03 分片里 `.msg-item .trace-btn`（原「评审跑次按钮」）与 `.task-row .pdel-btn` 同特异度、
- *   靠书写顺序决胜，前者没被覆盖到的属性（color / margin-left / padding）会漏进任务行；
+ *   03 分片里 `.task-row .pdel-btn` 是这一族按钮的基础规则；当年还有一条同特异度的
+ *   `.msg-item .trace-btn`（评审跑次那枚入口，已随该功能整块删除）靠书写顺序决胜，
+ *   `pdel-btn` 没被覆盖到的属性（color / margin-left / padding）会漏进任务行；
  *   03 又已经 900+ 行、离 1,000 行体量围栏只剩几十行。所以这里用 `#sessionTaskList` 前缀
  *   一次性收口（id 特异度高于两条旧规则），不再往 03 里堆补丁。
  */
@@ -36,8 +37,6 @@
 #sessionTaskList .task-row.st-done { --tk-st: rgba(154, 209, 127, .5); }
 #sessionTaskList .task-row.st-failed { --tk-st: #FF9C8F; }
 #sessionTaskList .task-row.st-queue { --tk-st: #E7B877; }
-#sessionTaskList .task-row.st-reviewing { --tk-st: #E7B877; }
-#sessionTaskList .task-row.st-revising { --tk-st: #8BBCE8; }
 #sessionTaskList .task-row.st-cancelled { --tk-st: rgba(255, 255, 255, .22); }
 #sessionTaskList .task-row.st-stopped { --tk-st: #E8A0A0; }
 /* 只有「执行中」这一种状态值得动：其余状态静止。 */

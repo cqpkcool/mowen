@@ -14,7 +14,10 @@ import (
 // 那张表的顺序就是回退顺序，别按字母序「整理」它。
 var (
 	factoryCaps = []spi.Capability{spi.CapRead, spi.CapPatch, spi.CapWrite}
-	factoryExts = []spi.Ext{spi.ExtDocx, spi.ExtPptx, spi.ExtXlsx, spi.ExtPdf}
+	// Excel 五形同批登记：少一行，注册表就在那四格上回「格式不支持」，而引擎其实读得动。
+	factoryExts = []spi.Ext{spi.ExtDocx, spi.ExtPptx,
+		spi.ExtXlsx, spi.ExtXlsm, spi.ExtXlt, spi.ExtXltm, spi.ExtXlam,
+		spi.ExtPdf, spi.ExtDoc}
 )
 
 // Engines 本模块的引擎清单，按回退优先级排列。
@@ -24,6 +27,7 @@ var (
 func Engines() []spi.Engine {
 	return []spi.Engine{
 		impl.NewDocxEngine(),
+		impl.NewDocEngine(),
 		impl.NewXlsxEngine(),
 		impl.NewPptxEngine(),
 		impl.NewPDFEngine(),

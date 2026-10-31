@@ -19,8 +19,8 @@ type ChatEngineOwner interface {
 	// 引擎在任务被 claim 时调用一次；返回的 id 由调用方关联到任务记录，以便重启续跑判定「用户消息是否已持久化」。
 	AppendUserMessage(sessionID, text string, images []model.ImageRef, attachments []jsonx.Object) string
 
-	// SetMessageSource 更新单条消息的来源与角色名（source=user/reviewer + 具体评审员名），
-	// 用于把评审反馈子任务的用户消息标注为 reviewer（需求第八节 / 8.2）。
+	// SetMessageSource 更新单条消息的来源与角色名（如 source=wechat + 客户昵称），
+	// 用于把外部渠道消息标注成真实来源，不伪装成用户手输。
 	SetMessageSource(id, source, sourceName string)
 
 	// Agent 执行对话的 agent 实例。

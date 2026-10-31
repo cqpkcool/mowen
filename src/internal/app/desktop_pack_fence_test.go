@@ -163,6 +163,10 @@ func TestPackReadmeSaysTheCostlyThings(t *testing.T) {
 			"要开机开窗只有「先把想要的那张脸写在命令行上」这一条写法；删掉它，用户设完自启永远开不出窗口，且没有任何一处报错"},
 		{"此刻开着的那几张脸", "托盘菜单上那一路记的是**现值**（#37 那条四层链的最后一环），与默认那三个字不是一回事；" +
 			"不说，用户会以为菜单上点一下登记的就是默认形状"},
+		{"PP-OCRv4", "包里带的本地 OCR 必须在说明里点名它的去处（.mowen\\models 与 .mowen\\onnxruntime\\lib）：" +
+			"只写「解压即用」的人，在认不出字时会先怀疑包坏了，然后把那两枚 dll 删掉重装"},
+		{"icon_available", "图标检测没有远程兜底，缺就是缺；说明必须给出这个读数长什么样，" +
+			"否则用户分不清「这个界面上没有图标」与「这台机器没装图标模型」—— 后者的解法是补文件，不是换界面"},
 	} {
 		if !strings.Contains(readme, tc.need) {
 			t.Errorf("README 少了「%s」这一格：%s", tc.need, tc.why)
@@ -222,7 +226,9 @@ func TestPackRefusesStrayStageBeforeBuilding(t *testing.T) {
 	for _, need := range []string{
 		`set "STRAY="`,
 		`for %%F in ("%STAGE%\*") do if /i not "%%~nxF"=="MowenAI.exe"`,
-		`for /d %%D in ("%STAGE%\*") do set "STRAY=`,
+		// .mowen 现在是交付面的一部分（模型与运行时住在里面），所以目录级白名单只认这一个名字；
+		// 「里面那坨是不是别人跑出来的数据」由 worker.db 那一格判，见新那条判据。
+		`for /d %%D in ("%STAGE%\*") do if /i not "%%~nxD"==".mowen" set "STRAY=`,
 		`if defined STRAY (`,
 	} {
 		i := strings.Index(bat, need)
@@ -249,6 +255,117 @@ func TestPackRefusesStrayStageBeforeBuilding(t *testing.T) {
 			t.Errorf("pack_desktop.bat 真在跑的行里删了 staging：%q —— 那里面可能是某人跑过包内 exe 留下的数据根，打包脚本没有删数据的职权", s)
 		}
 	}
+}
+
+// TestPackShipsLocalInferenceAndItsAssets 钉第 8 条：交付包那份 exe 必须带 CGO=1，
+// 而被它去找的那五份文件、连同那枚打印引擎，必须真在包里。两边各是一次独立的事故，且**本机都看不见**：
+//   - CGO 漂回 0：exe 里那两个引擎全是桩，包里的模型文件照旧躺着（体积也付了），
+//     症状是「装了带 OCR 的包却一个字都认不出来」，而开发机那份是 CGO=1，跑什么都对；
+//   - 只翻 CGO 不铺资产：本机的 onnxruntime.dll 在仓库根的 .mowen 里、模型在个人目录下，
+//     本机永远命中，别人机器上一个都不命中；
+//   - 少了打印引擎那一族：别人机器上打印掉到 htmlprint 那三档的第 3 档去用本机 Chrome，而**第一次打印会
+//     闪出一枚可见浏览器窗口**（那档的身份探针在 Windows 上把 --version 当启动参数用，2026-10-26 本机实测
+//     起 10 枚 chrome 进程带一张新标签页）—— 用户报的就是「上传 docx 为啥弹浏览器」；半份引擎（xcopy 搬漏
+//     locales）比没有更坏：它照样能被 ExecPath 指到，症状换成「PDF 出来了但中文全是方框」，所以包内条目数
+//     必须与源目录的递归文件数**现算对账**，不抄一个写死的数字。
+//
+// 两处先后比较才是判据的本体：gcc 与来源闸必须排在 go build 之前（否则是一分钟才红、
+// 且红的是构建输出里那句「C compiler "gcc" not found」），五句 copy 与那句 xcopy 必须排在
+// Compress-Archive 之前（压完再铺就进不了包，而条目数那道闸只说「少了两份」）。
+//
+// 模型文件名不抄进本测试：从 engine/onnx/consts.go 里**解析**出来再要求脚本用同一些名字 ——
+// 换模型时脚本与常量必分叉，而抄死的针只会把两边一起改绿。
+func TestPackShipsLocalInferenceAndItsAssets(t *testing.T) {
+	bat := readPackBat(t)
+	if !strings.Contains(bat, `set "CGO_ENABLED=1"`) {
+		t.Error(`pack_desktop.bat 不是 CGO=1：建出来的 exe 里本地 OCR 与图标检测全是桩，包里的模型一个都不跑`)
+	}
+	if strings.Contains(bat, `set "CGO_ENABLED=0"`) {
+		t.Error(`pack_desktop.bat 里还留着 CGO_ENABLED=0：两行并排时后写的那行生效，上面那条钉成了空话`)
+	}
+
+	build := strings.Index(bat, `go build -trimpath`)
+	zip := strings.Index(bat, "Compress-Archive")
+	if build < 0 || zip < 0 {
+		t.Fatalf("找不到构建或压缩那一句（%d / %d）：这两条先后比较没有分母了", build, zip)
+	}
+
+	// 三道闸各钉**整句**（连 if 与左括号一起）：只钉路径子串的话，把闸的目标改名（worker.db → worker.dbx）
+	// 仍然命中针，而那道闸已经永远不触发了 —— 台账里 P3 那格第一遍就是这么逃的。
+	for _, gate := range []struct{ need, why string }{
+		{`where gcc`, "cgo 要的 C 编译器：缺它时真正的报错埋在一大片构建输出里，必须在构建前说清装什么"},
+		{`if exist "%STAGE%\.mowen\worker.db" (`, "白名单放了 .mowen 这个目录名，里面是不是别人跑出来的数据根得单独拦"},
+		{`if not exist "%ORT_SRC%\onnxruntime.dll" (`, "运行时来源闸：CGO=1 只保证 exe 会去找 dll，找不到就整族退成桩，而本机有兜底看不出来"},
+		{`if not exist "%MODEL_SRC%\ch_PP-OCRv4_det.onnx" (`, "模型来源闸：不齐就别发「带本地 OCR」的包"},
+		{`if not exist "%HHS_SRC%\chrome-headless-shell.exe" (`, "打印引擎来源闸：少了它，别人机器上打印掉到第 3 档去用本机 Chrome，" +
+			"而第一次打印会闪出一枚可见浏览器窗口（那档的 --version 探针在 Windows 上等于启动浏览器）"},
+	} {
+		i := strings.Index(bat, gate.need)
+		switch {
+		case i < 0:
+			t.Errorf("pack_desktop.bat 少了这道前置闸：%s —— %s", gate.need, gate.why)
+		case i > build:
+			t.Errorf("这道闸排在构建之后（%d 对 %d）：%s", i, build, gate.need)
+		}
+	}
+
+	// 个人目录不许当来源：那等于把开发机的数据发出去（本仓那条硬规矩）。
+	for _, bad := range []string{"APPDATA", "Nuphus", "%USERPROFILE%"} {
+		if strings.Contains(bat, bad) {
+			t.Errorf("pack_desktop.bat 里出现了 %q：交付面的资产只能来自仓库根那份 .mowen，不许指个人目录", bad)
+		}
+	}
+
+	// 五份资产：两份 dll + 三件套，全部排在压缩之前。
+	constsSrc := readMustLF(t, "../engine/onnx/consts.go", "onnx 常量")
+	models := modelFileNames(t, constsSrc)
+	if len(models) != 3 {
+		t.Fatalf("从 consts.go 里解析出的 OCR 模型文件不是三枚（实际 %v）：consts.go 形状变了，本条判据失效", models)
+	}
+	var assets []string
+	for _, d := range []string{"onnxruntime.dll", "onnxruntime_providers_shared.dll"} {
+		assets = append(assets, `%ORT_SRC%\`+d)
+	}
+	for _, m := range models {
+		assets = append(assets, `%MODEL_SRC%\`+m)
+	}
+	for _, f := range assets {
+		need := `copy /y "` + f + `"`
+		i := strings.Index(bat, need)
+		switch {
+		case i < 0:
+			t.Errorf("pack_desktop.bat 没把 %s 铺进包（缺这句：%q）", f, need)
+		case i > zip:
+			t.Errorf("%s 是压缩之后才铺的（%d 对 %d）：那一枚进不了包，而条目数闸只会说「少了文件」", f, i, zip)
+		}
+	}
+
+	if i := strings.Index(bat, `xcopy "%HHS_SRC%\`); i < 0 {
+		t.Error(`pack_desktop.bat 没把 chrome-headless-shell 那一族整目录搬进包（缺那句 xcopy）：别人机器上打印会回退本机 Chrome`)
+	} else if i > zip {
+		t.Errorf("打印引擎是压缩之后才搬的（%d 对 %d）：它进不了包，而条目数闸只会说「少了文件」", i, zip)
+	}
+	// 包内打印引擎的条目数与源目录的递归文件数现算对账：写死一个数字会在补一枚 locale 文件时变成假话，
+	// 而 xcopy 搬漏一半仍然过「除它以外七枚」那道闸 —— 半份引擎照样能被指到，这条闸才是认「搬齐没搬齐」的。
+	if !strings.Contains(bat, "$h.Count -ne $want") {
+		t.Error(`pack_desktop.bat 的 zip 那道闸不再拿包内打印引擎条目数与源目录文件数对账（缺 "$h.Count -ne $want" 那句）`)
+	}
+	if !strings.Contains(bat, "$n -ne 7") {
+		t.Error(`pack_desktop.bat 的「除打印引擎外仍是七枚」那道闸变了：现在包里该有 exe、README、models 三份、lib 两枚，` +
+			`改了资产清单要同批改这道闸，否则它拦不住「少铺一份模型」`)
+	}
+}
+
+// modelFileNames 从 onnx/consts.go 的常量块里取出 PP-OCRv4 那三枚文件名（det/rec/字典）。
+// 只认 const 里那一行，不读脚本 —— 两边同源这件事得由第三者判。
+func modelFileNames(t *testing.T, src string) []string {
+	t.Helper()
+	re := regexp.MustCompile(`(?m)^\t(detModelFile|recModelFile|dictFile)\s*=\s*"([^"]+)"$`)
+	var out []string
+	for _, m := range re.FindAllStringSubmatch(src, -1) {
+		out = append(out, m[2])
+	}
+	return out
 }
 
 // TestDesktopBuildsAreGuiSubsystem 钉「双击不许闪一张黑控制台」：两个桌面构建入口都要带

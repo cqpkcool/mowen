@@ -125,12 +125,6 @@
 .task-row .mrole.stopped {
   background: rgba(199,84,80,.18); color: #e8a0a0;
 }
-.task-row .mrole.reviewing {
-  background: rgba(200,120,30,.22); color: #E7B877;
-}
-.task-row .mrole.revising {
-  background: rgba(70,120,180,.22); color: #8BBCE8;
-}
 .task-row .mpreview {
   font-size: 12px;
   color: var(--text);
@@ -176,7 +170,7 @@
 .phint { font-size: 11px; color: var(--text-dim); line-height: 1.4; }
 
 /* 消息队列条目徽章 */
-.mrole.queue { background: rgba(186,117,23,.22); color: #E7B877; }
+.mrole.queue { color: #E7B877; }
 
 /* ------------------------------------------------------------ 弹窗 */
 /* 这一层是**所有**弹窗的容器（透明、吃点击），它的上沿就是「弹窗与那条栏的分界线」。
@@ -200,6 +194,19 @@
    三张维护窗体现在都是 .modal.region（121，见 style.css/05），这一枚要再高一档才盖得住；
    它同时也是「叠在 worker 编辑窗之上」——那张仍是 .modal 的 50。 */
 #modalModelTable { z-index: 122; }
+
+/* 值表的新建/编辑表单：2026-10-12 从值表正文里那块内嵌卡片换成居中的弹式窗体，压在自己那张表上
+   （122 那一档），所以比覆盖区三张再高一档。它是 .modal 家族里最上面的那一张：Esc 一次全关，
+   与这一族其余各张同口径。 */
+#modalModelForm { z-index: 123; }
+
+/* 角色预设的两张录入窗体（AI 新建 / 编辑）：与上面那张同一档，各自压在自己那张覆盖区列表之上。
+   两枚钮（取消 / 保存或生成）住在卡片自己的 foot 里，收掉窗体就是回到列表。 */
+#modalRpCreate, #modalRpEdit { z-index: 123; }
+/* 编辑那张是「左人设 / 右默认工具」两列，右栏固定 340px（见 style.css/05 的 #rpForm）：
+   .modal-box.wide 那 820px 扣掉两列间距后左栏只剩 440px，提示词框与工具清单都挤。
+   这一档宽度只比 wide 宽 60px，仍远小于覆盖区，不会退回「表单横撑满整屏」那一种形状。 */
+#modalRpEdit .modal-box { width: 880px; max-width: 94vw; }
 
 .modal-box {
   background: var(--panel);
@@ -242,9 +249,6 @@
 .modal-foot .btn { margin-left: 0; }
 .modal-foot .btn + .btn { margin-left: 8px; }
 
-/* 通用确认弹窗（cmConfirm）：窄一点、正文留白多一点、危险操作按钮主题色 */
-#cmConfirm .modal-box { max-width: 460px; }
-#cmConfirm .confirm-body { padding: 18px 4px 4px; color: var(--text); line-height: 1.65; white-space: pre-line; font-size: 13px; }
 
 .modal-body label { display: flex;gap: 4px; font-size: 12px; color: var(--text-dim); }
 .modal-body label.switch { flex-direction: row; align-items: center; }
@@ -264,7 +268,6 @@
 }
 
 .modal-body textarea { resize: vertical; }
-.modal-body textarea.mono { font-family: var(--mono); font-size: 12px; }
 .modal-body input:focus, .modal-body select:focus, .modal-body textarea:focus { border-color: var(--accent); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .grid2.grid3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -272,8 +275,9 @@
 /* 推理强度 / Temperature / Max Tokens 三列同行 */
 .worker-form-grid2.grid-row3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
-/* ---- worker 弹窗：左侧分类录入 + 右侧表单 两栏 ---- */
-.worker-config-body.wm-two-col,
+/* ---- worker 弹窗：左侧分类录入 + 右侧表单 两栏 ----
+   2026-10-13 起 modalWorker 也换成了 .modal.region 覆盖区（与 #modalBasicInfo 同一族，
+   两栏皮肤见下面 .wm-config 那一段），这里只留两栏布局本身的公共骨架。 */
 .modal-body.wm-two-col {
   display: grid;
   grid-template-columns: 200px minmax(0, 1fr);
@@ -310,23 +314,12 @@
   text-overflow: ellipsis;
 }
 .wm-cat-item:hover { background: var(--hover-bg, #323232); }
-.wm-cat-item.active {
-  background: var(--tab-active, #2D3F5E);
-  border-color: var(--accent);
-  color: var(--text-strong);
-  font-weight: 600;
-}
+/* 2026-10-24 统一成 worker 那一档：只铺淡白底，不再吃 --tab-active 那支蓝、也不描 accent 边
+   （这一枚住在节点弹窗里时 --accent 是橙，旧写法会让「选中」在两张窗上长成两种颜色）。 */
+.wm-cat-item.active { background: var(--list-active-bg); }
 .wm-form { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-/* worker 弹窗内 .wm-form → form.worker-form → .worker-tab-panels 整条链打通为有界 flex 列，
-   最终由 .worker-tab-panels 统一滚动；全局配置弹窗(.modal-body.wm-two-col)不受影响。 */
-.worker-config-body > .wm-form { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.worker-config-modal .worker-form { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
-.worker-config-modal .worker-form > .worker-tab-bar { flex-shrink: 0; }
 .wm-pane { display: none; }
 .wm-pane.active { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-
-/* worker 弹窗录入字段：一行三列 */
-.worker-config-modal .worker-form-grid2 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
 /* 面板内标题：轻量、不抢左侧导航视觉 */
 .wm-pane-header {
@@ -339,23 +332,121 @@
   letter-spacing: .3px;
 }
 
-/* ---- 全局默认配置弹窗整体对齐「知识库管理」面板观感（2026-10-11 用户裁定「整体全部对齐」）----
-   基准是 .kbup-panel 那套（全部实测取自真机量尺，见 tmp/audit_style.*）：
-   正文零内缩通栏贴边、左栏 256px 卡片通高（KB 的 .wm-cats 皮本就同款，只是被
-   max-height:calc(90vh-120px) 钳得不通高）、右栏铺内容档底色 --editor-bg、
-   内容格 8/16 内缩、栏间一条 6px 缝（对位 KB 那根 6px 拖动条）。
-   全部规则 scope 在 #modalBasicInfo——modalWorker / reviewer 等同款两栏弹窗不连坐。 */
-#modalBasicInfo .modal-body.wm-two-col {
-  grid-template-columns: 256px minmax(0, 1fr);
-  gap: 0 6px;
+/* ---- 「全局默认配置」同款两栏皮肤（2026-10-13 起由 .wm-config 类标记的两张窗共用）----
+   基准是 .kbup-panel 那套（全部实测取自真机量尺，见 tmp/audit_style.*）：正文零内缩通栏贴边、
+   右栏铺内容档底色 --editor-bg、内容格 8/16 内缩。
+   2026-10-12 补齐剩下两半（用户对照两张截图裁定）：左栏底色从 --titlebar 换到 KB 那一档 --bg，
+   栏间那条 6px 缝换成真的 .col-resizer 一列（底色 --titlebar，与 KB 那根同值同宽），
+   面板内部的子分类从竖排导航换成 KB 顶栏那种页签（见下面 .cap-sub-nav 那一段）。
+   2026-10-13 用户裁定「worker 配置改成全局默认配置那种样式及布局」：scope 从 #modalBasicInfo
+   换成 .modal-body.wm-config —— 带这枚类的现有三张（#modalBasicInfo / #modalWorker /
+   #modalScheduledTasks 定时任务，末者是同日裁定「微信自动回复搬进定时任务」新增的），
+   它们不连坐。栏宽变量统一叫 --wm-rail-w，各窗只写自己 .modal-body 上的。 */
+.modal-body.wm-config {
+  /* 三列：栏宽只由 --wm-rail-w 一个变量说了算（拖动条只改它，前端不养第二份宽度账）。
+     横向 gap 收为 0：拖动条自己就是那条分隔，再留 6px 就是两条缝。 */
+  grid-template-columns: var(--wm-rail-w, 256px) 6px minmax(0, 1fr);
+  gap: 0;
   padding: 0;
 }
-#modalBasicInfo .wm-cats { max-height: none; }
-#modalBasicInfo .wm-form {
+.wm-config .wm-cats {
+  max-height: none;
+  background: var(--bg, #2B2B2B);
+}
+/* 拖动条：复用主框架那枚 .col-resizer（cursor + --titlebar 底 + hover/dragging 到 opacity .7
+   都在 01 那一份里），这里只抵消它的 absolute 几何——它是 grid 的一列，不是压在 .layout 上的浮条。
+   选择器必须带满 #modalBasicInfo / #modalWorker 的 id + .modal-body.wm-config 两层类：01 那条
+   `.layout:has(#colLeft.hidden) .col-resizer` 把 :has() 里的 #colLeft.hidden 也算进特异性
+   （1 id + 2 class），而 #modalWorker 就住在 .layout 里——少一层 id/类就会在「员工栏收起」时被那条规则
+   连同 visibility:hidden 一起收走，拖不动也看不见。id 是必须的（只写 .wm-config 那档特异性压不过 :has）。
+   .rf-node-modal 那一枚是 2026-10-21 节点弹窗改两栏时加的：它由 JS 动态建、挂在 body 下
+   （不在 .layout 里，:has() 那条够不着），但 .col-resizer 基础那条 position:absolute 会把它
+   拽到画布左上角，所以同样要静态化——四枚选择器同一族，各写自己窗的后半截。 */
+#modalBasicInfo .modal-body.wm-config .col-resizer,
+#modalWorker .modal-body.wm-config .col-resizer,
+#modalScheduledTasks .modal-body.wm-config .col-resizer,
+.rf-node-modal .modal-body.wm-config .col-resizer {
+  position: static;
+  left: auto;
+  top: auto;
+  bottom: auto;
+  width: 6px;
+  margin: 0;
+  align-self: stretch;
+  visibility: visible;
+  pointer-events: auto;
+}
+.wm-config .wm-form {
   background: var(--editor-bg, #1E1E1E);
   overflow-y: auto;
 }
-#modalBasicInfo .wm-pane.active { padding: 8px 16px; }
+.wm-config .wm-pane.active { padding: 8px 16px; }
+
+/* ---- 面板内部子分类：竖排导航 → 顶栏页签（2026-10-12 用户裁定「图三那种侧边 tab 改成
+   知识库管理那排 tab」）。形状照抄 .kbmp-tabs 那一族：页签从正文里长出来——条底 --bg、
+   一条 border-bottom，active 用正文档底色 --editor-bg 填充 + 描边 + 上圆角 + margin-bottom:-1px
+   压在条线上，与下面的内容连成一块。类名一律沿用 .cap-sub-*，不新造第二套皮。 ---- */
+.wm-config .cap-two-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-height: 0;
+}
+.wm-config .cap-sub-nav {
+  flex: 0 0 auto;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4px;
+  /* 通栏：页签条要贴着弹窗左右缘，而它外面那层 .wm-pane.active 有 16px 内缩——
+     负 margin 抵掉那 16px，再由自己的 padding 把第一枚页签推回同一列。 */
+  margin: 0 -16px;
+  padding: 6px 16px 0;
+  background: var(--bg, #2B2B2B);
+  border-bottom: 1px solid var(--border, #313335);
+}
+.wm-config .cap-sub-item {
+  padding: 6px 14px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--text-dim, #808080);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.wm-config .cap-sub-item:hover {
+  background: rgba(255, 255, 255, .05);
+  color: var(--text, #A9B7C6);
+}
+/* 这一枚是横排页签（tab），不是列表行：2026-10-24 那条「选中统一成 worker 那一档」明确不含页签条。
+   它必须与正文同底色（--editor-bg），否则 active 那枚跟下面的内容块就连不成一块
+   ——e2e/verify_maint_tables.js 的 T10f/T10g 量的就是这一条等式。 */
+.wm-config .cap-sub-item.active {
+  background: var(--editor-bg, #1E1E1E);
+  border-color: var(--border, #313335);
+  color: var(--text-strong, #FFFFFF);
+  font-weight: 600;
+}
+.wm-config .cap-sub-body { flex: 1 1 auto; }
+
+/* ---- 正文铺满覆盖区，列表盒跟着长到区域底边（2026-10-12 用户裁定「不要留那么多空位置」）。
+   五段链缺一环，量到的都是列表下面那条空带：.wm-pane 长满 → 这一格 min-height:0 →
+   .cap-sub-pane → 末格 .form-group → .cap-list 摘掉 max-height。
+   断链时那片空带实测 221px（1706×947：右栏 818、面板只占 597），窗口越高越长，量一次记在这。
+   min-height:0 只给能力这一格：它里面那条列表自己就是滚动容器（下限兜在 .cap-list 上）；
+   模型配置/运行参数那两格的正文是普通表单，缩下去等于裁掉，保持 min-height:auto 由 .wm-form 滚。
+   max-height:360px 那道顶在这一族里摘掉：两张窗里同一枚「列表该多高」只此一份账，不写第二份。 */
+.wm-config .wm-pane.active { flex: 1 1 auto; }
+.wm-config .wm-pane[data-panel="capabilities"].active { min-height: 0; }
+.wm-config .cap-sub-pane.active { flex: 1 1 auto; }
+.wm-config .cap-sub-pane.active > .form-group:last-child {
+  flex: 1 1 auto; min-height: 0;
+  display: flex; flex-direction: column;
+}
+.wm-config .cap-sub-pane.active .cap-list {
+  flex: 1 1 auto; min-height: 160px; max-height: none;
+}
 
 /* ---- 能力面板：内部子分类两栏 ---- */
 .cap-two-col {
@@ -380,6 +471,7 @@
   text-align: center;
 }
 .cap-sub-item:hover { background: var(--hover-bg, #323232); }
+/* 同上：非 .wm-config 那一支（能力面板顶部的横排子导航）也是页签条，不吃列表选中那一档。 */
 .cap-sub-item.active {
   background: var(--tab-active, #2D3F5E);
   border-color: var(--accent);
@@ -456,23 +548,16 @@
 /* ------------------------------------------------------------ 逐轮调用追踪（细粒度） */
 
 .rt-section { border-top: 1px solid rgba(255,255,255,.08);}
-.rt-section-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.rt-section-title { font-size: 14px; font-weight: 700; color: var(--text-primary, #e6e6e6); }
+.rt-section-head { flex-wrap: wrap; }
 .rt-section-sub { font-size: 11px; color: var(--text-dim, #808080); }
 .rt-section-store { font-size: 11px; color: var(--text-dim, #808080); margin: -4px 0 10px; line-height: 1.55; }
 .rt-section-store code { font-family: var(--mono, monospace); font-size: 10.5px; padding: 1px 5px; background: rgba(255,255,255,.06); border-radius: 4px; color: #c4aeff; }
 .round-trace-list { display: flex; flex-direction: column; gap: 0; position: relative; padding: 4px 12px 14px; }
 
-.rt-card { border: 1px solid rgba(255,255,255,.1); border-radius: 7px; background: rgba(255,255,255,.02); overflow: hidden; }
-.rt-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; cursor: pointer; background: rgba(255,255,255,.03); }
-.rt-card-head:hover { background: rgba(255,255,255,.06); }
-.rt-round-no { font-size: 13px; font-weight: 600; color: var(--text-primary, #d8d8d8); }
 .rt-round-meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .rt-chip { font-size: 10.5px; padding: 1px 7px; border-radius: 10px; background: rgba(255,255,255,.08); color: var(--text-dim, #aaa); font-family: var(--mono, monospace); }
 .rt-chip.tool { background: rgba(58,120,192,.18); color: #8fc0f0; }
 .rt-chip.loop { background: rgba(240,120,80,.2); color: #f5b098; font-weight: 600; }
-.rt-card-body { padding: 4px 12px 12px; display: none; }
-.rt-card:not(.collapsed) .rt-card-body { display: block; }
 
 .rt-sub { font-size: 11px; color: var(--text-dim, #9aa0a6); margin: 10px 0 4px; font-weight: 600; letter-spacing: .02em; }
 .rt-sub.sub2 { color: #8a9098; font-weight: 500; }
@@ -493,230 +578,11 @@
 
 .rt-returned { font-size: 12.5px; line-height: 1.6; color: var(--text-primary, #dcdcdc); white-space: pre-wrap; word-break: break-word; background: rgba(10,32,64,.25); border: 1px solid rgba(58,120,192,.25); padding: 8px 10px; border-radius: 5px; max-height: 260px; overflow-y: auto; }
 .rt-returned.reasoning { background: rgba(61,46,0,.18); border-color: rgba(212,148,26,.25); color: #d8c89a; font-size: 11.5px; max-height: 200px; }
-.rt-returned.task-text { background: rgba(0,0,0,.22); border-color: rgba(120,120,120,.25); max-height: 200px; }
 
-/* ========================= 可折叠 JSON 视图（jv-） ========================= */
-/* 套在 .rt-returned 上时去掉 pre-wrap，让树自行换行；同时让子树缩进可视 */
-.rt-returned.jv-wrap { white-space: normal; position: relative; padding: 6px 78px 6px 8px; }
-.jv-copy {
-  position: absolute; top: 6px; right: 8px;
-  font-family: inherit; font-size: 11px; line-height: 1;
-  padding: 4px 8px; border-radius: 4px;
-  background: rgba(74,134,232,.18); color: #8fc0f0;
-  border: 1px solid rgba(74,134,232,.35);
-  cursor: pointer; user-select: none;
-  transition: background .12s, color .12s, border-color .12s;
-}
-.jv-copy:hover { background: rgba(74,134,232,.32); color: #cfe1ff; border-color: rgba(74,134,232,.55); }
-.jv-copy:active { transform: translateY(1px); }
-.jv { font-family: var(--mono, ui-monospace, Consolas, monospace); font-size: 12px; line-height: 1.65; color: var(--text-primary, #dcdcdc); word-break: break-word; }
-.jv-punc { color: #8a93a6; }
-.jv-meta { color: #6a7388; font-size: 11px; padding: 0 4px; }
-.jv-key { color: #6CB6FF; }
-.jv-key.jv-idx { color: #f0c05a; font-style: normal; }
-.jv-colon { color: #8a93a6; padding: 0 4px; }
-.jv-str { color: #c3e88d; }
-.jv-num { color: #f78c6c; }
-.jv-bool { color: #c792ea; }
-.jv-null { color: #ec5f67; font-style: italic; }
-.jv-toggle { display: inline-flex; align-items: center; gap: 2px; color: inherit; text-decoration: none; cursor: pointer; user-select: none; padding: 1px 2px; border-radius: 3px; }
-.jv-toggle:hover { background: rgba(74,134,232,.16); }
-.jv-caret { display: inline-block; width: 12px; text-align: center; color: #f0c05a; font-size: 11px; line-height: 1; }
-.jv-children { margin: 2px 0 2px 14px; border-left: 1px dashed rgba(120,140,180,.28); padding-left: 8px; }
-.jv-row { margin: 1px 0; padding-left: 4px; }
-.jv-row.jv-arr .jv-key.jv-idx { padding-right: 2px; }
-.jv-row:not(.jv-arr) > .jv-key + .jv-colon + .jv-toggle,
-.jv-row:not(.jv-arr) > .jv-key + .jv-colon + .jv-str,
-.jv-row:not(.jv-arr) > .jv-key + .jv-colon + .jv-num,
-.jv-row:not(.jv-arr) > .jv-key + .jv-colon + .jv-bool,
-.jv-row:not(.jv-arr) > .jv-key + .jv-colon + .jv-null { display: inline; }
-
-/* ========================= 测试评审请求弹窗（testRunModal） ========================= */
-/* 内联按钮：「▶ 测试本次请求」，挂在 .rt-cfg 行尾（红框位置） */
+/* 节点明细里的「键 → 值」行（.rt-cfg / .rt-cfg-kv，见 app.js/09、10） */
 .rt-cfg { align-items: center; }
-.rt-cfg-btn {
-  margin-left: auto;
-  padding: 4px 10px; border-radius: 4px;
-  font-size: 11.5px; line-height: 1; cursor: pointer;
-  background: rgba(74,134,232,.18); color: #8fc0f0;
-  border: 1px solid rgba(74,134,232,.35);
-  font-family: inherit;
-  transition: background .12s, color .12s, border-color .12s;
-}
-.rt-cfg-btn:hover { background: rgba(74,134,232,.32); color: #cfe1ff; border-color: rgba(74,134,232,.55); }
-.rt-cfg-btn:active { transform: translateY(1px); }
-.rt-cfg-btn:disabled { opacity: .5; cursor: progress; }
 
-/* 弹窗内两栏（请求 / 响应）布局 */
-#testRunModal .modal-body { padding: 0; overflow: hidden; }
-#testRunModal .fm-sub { margin-left: 10px; font-size: 12px; font-weight: 400; color: var(--text-dim, #9aa0a6); max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#testRunModal .tr-panes {
-  display: flex; flex-direction: row;
-  width: 100%; height: 100%;
-  flex: 1 1 auto; min-height: 0; overflow: hidden;
-}
-#testRunModal .tr-pane {
-  flex: 1 1 50%; min-width: 0; min-height: 0;
-  display: flex; flex-direction: column;
-  padding: 12px 18px; gap: 8px;
-  border-right: 1px solid rgba(120,140,180,.18);
-  overflow: hidden;
-}
-#testRunModal .tr-pane:last-child { border-right: 0; }
-#testRunModal .tr-pane-head {
-  font-size: 13px; font-weight: 600;
-  color: var(--text-strong, #e5e5e5);
-  padding: 4px 0 8px;
-  border-bottom: 1px solid rgba(120,140,180,.18);
-  margin-bottom: 4px;
-}
-#testRunModal .tr-row { display: flex; align-items: center; gap: 8px; }
-#testRunModal .tr-row.tr-grow { flex: 1; min-height: 0; flex-direction: column; align-items: stretch; }
-#testRunModal .tr-k { width: 132px; font-size: 12px; color: var(--text-dim, #9aa0a6); flex-shrink: 0; }
-#testRunModal .tr-input {
-  flex: 1; min-width: 0;
-  background: rgba(0,0,0,.32); border: 1px solid rgba(120,140,180,.28);
-  color: var(--text, #dcdcdc); padding: 6px 10px; border-radius: 4px;
-  font-family: inherit; font-size: 12.5px;
-}
-#testRunModal .tr-input.mono { font-family: var(--mono, ui-monospace, Consolas, monospace); font-size: 12px; }
-#testRunModal .tr-input:focus { outline: 0; border-color: var(--accent, #4A86E8); }
-#testRunModal .tr-textarea {
-  flex: 1; min-height: 240px;
-  background: rgba(0,0,0,.40); border: 1px solid rgba(120,140,180,.28);
-  color: #c3e88d; padding: 8px 10px; border-radius: 5px;
-  font-family: var(--mono, ui-monospace, Consolas, monospace);
-  font-size: 12.5px; line-height: 1.55;
-  resize: vertical; tab-size: 2; white-space: pre;
-}
-#testRunModal .tr-textarea:focus { outline: 0; border-color: var(--accent, #4A86E8); }
-#testRunModal .tr-meta { font-size: 11.5px; color: var(--text-dim, #9aa0a6); padding: 4px 0 0; word-break: break-all; }
-#testRunModal .tr-meta.ok { color: #8fc88f; }
-#testRunModal .tr-meta.err { color: #f47b7b; }
-/* 「实际请求头」预览：apiKey 走 HTTP header 不在 body 里，这里显式摆出来（脱敏） */
-#testRunModal .tr-headers {
-  flex: 1; min-width: 0;
-  background: rgba(0,0,0,.26); border: 1px solid rgba(120,140,180,.18);
-  border-radius: 4px; padding: 5px 9px;
-  font-family: var(--mono, ui-monospace, Consolas, monospace);
-  font-size: 11px; line-height: 1.6; color: #9aa7bd;
-  word-break: break-all;
-}
-#testRunModal .tr-headers .tr-h-line:first-child { color: #8fc0f0; }
-#testRunModal .tr-headers.has-key .tr-h-line:last-child { color: #c3e88d; }
-#testRunModal .tr-headers .tr-h-line.warn { color: #f0a35a; font-style: italic; }
-#testRunModal .tr-actions { display: flex; gap: 8px; padding: 8px 0 0; }
-#testRunModal .tr-btn {
-  background: var(--panel-2, #3c3f41); border: 1px solid rgba(120,140,180,.22);
-  color: var(--text, #dcdcdc); padding: 6px 12px; border-radius: 4px; cursor: pointer;
-  font-size: 12px; font-family: inherit;
-}
-#testRunModal .tr-btn:hover { background: var(--panel, #45494b); }
-#testRunModal .tr-btn.primary { background: rgba(74,134,232,.22); border-color: rgba(74,134,232,.5); color: #cfe1ff; }
-#testRunModal .tr-btn.primary:hover { background: rgba(74,134,232,.34); }
-#testRunModal .tr-btn.primary:disabled { opacity: .5; cursor: progress; }
-#testRunModal .tr-empty {
-  color: var(--text-dim, #9aa0a6); font-size: 12px;
-  padding: 18px 12px; border: 1px dashed rgba(120,140,180,.22); border-radius: 5px;
-  flex: 1; min-height: 200px; overflow: auto;
-  display: flex; align-items: center; justify-content: center;
-}
-#testRunModal .tr-empty pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: var(--text, #dcdcdc); font-family: var(--mono, ui-monospace, monospace); font-size: 12px; line-height: 1.55; }
-/* 响应区：JSON → .jv-area（折叠树）；非 JSON / 等待中 → .tr-empty（原文 + 居中占位）。
-   高度自适应内容（不再 flex:1 + min-height:200px）：35B 的小响应不该被强行撑高，
-   但内容多时仍受 max-height:60vh 约束可滚动。 */
-#testRunModal #trResp {
-  align-self: stretch; max-height: 60vh;
-  overflow: auto; padding: 8px 10px;
-}
-#testRunModal #trResp.jv-area {
-  position: relative;   /* 给 .jv-copy 提供定位上下文（否则会飘到 .fullscreen-modal 右上角） */
-  padding-bottom: 38px; /* 给贴底的「复制」按钮留位置 */
-  border: 1px solid rgba(120,140,180,.22); border-radius: 5px;
-}
-#testRunModal #trResp.jv-area .jv { white-space: normal; }
-/* 复制按钮：从顶部右上角改到响应区底部右下角（用 absolute bottom 锚定，始终可见） */
-#testRunModal #trResp.jv-area > .jv-copy {
-  top: auto; bottom: 8px; right: 10px;
-}
-#testRunModal #trResp.jv-area > .tr-resp-banner { margin-bottom: 8px; }
-/* 4xx/5xx 响应：红边 + 顶部红色 banner 抽出错误信息 */
-#testRunModal #trResp.tr-resp-err {
-  border-color: rgba(228,96,96,.55);
-  background: rgba(228,96,96,.06);
-}
-#testRunModal .tr-resp-banner {
-  margin: 0 0 8px; padding: 8px 12px;
-  border: 1px solid rgba(228,96,96,.45);
-  background: rgba(228,96,96,.14);
-  color: #ffb4b4; border-radius: 5px;
-  font-size: 12.5px; line-height: 1.5;
-  word-break: break-word;
-}
-
-/* ========================= 全屏历史评审记录 · 时间线 ========================= */
-.rh-sub { font-size: 12px; color: var(--text-dim, #9aa0a6); margin-left: 10px; font-weight: 400; }
-.rh-loading, .rh-empty { padding: 40px; text-align: center; color: var(--text-dim, #9aa0a6); font-size: 13px; }
-
-.rh-timeline { position: relative; padding: 8px 4px 24px 26px; }
-/* 左侧贯穿轴线 */
-.rh-timeline::before { content: ''; position: absolute; left: 9px; top: 14px; bottom: 14px; width: 2px; background: linear-gradient(var(--blue, #4a86e8), rgba(74,134,232,.25)); }
-
-.rh-item { position: relative; margin: 0 0 22px 0; }
-/* 节点：target 样式（黄色外圈 + 红色中心点），与截图图标一致 */
-.rh-item::before {
-  content: ''; position: absolute; left: -23px; top: 2px; width: 16px; height: 16px;
-  border-radius: 50%; border: 3px solid #f0c040; background: transparent;
-  box-sizing: border-box; box-shadow: 0 0 0 2px rgba(240,192,64,.25);
-}
-.rh-item::after {
-  content: ''; position: absolute; left: -18px; top: 7px; width: 6px; height: 6px;
-  border-radius: 50%; background: #d23b3b;
-}
-.rh-round-head {
-  display: flex; align-items: center; gap: 8px;
-  margin-bottom: 8px; cursor: pointer; user-select: none;
-}
-.rh-round-head:hover .rh-round-no { color: var(--accent, #4A86E8); }
-.rh-chevron {
-  display: inline-flex; align-items: center;
-  color: var(--text-dim, #9aa0a6);
-  transform: rotate(90deg);   /* 展开态：朝下 */
-  transition: transform .2s ease;
-}
-.rh-item.collapsed .rh-chevron { transform: rotate(0); }   /* 收起态：朝右 */
-.rh-round-no { font-size: 14px; font-weight: 700; color: var(--text-strong, #fff); }
-.rh-round-time { font-size: 11.5px; color: var(--text-dim, #9aa0a6); margin-left: auto; }
-.rh-round-body { transition: opacity .15s ease; }
-.rh-item.collapsed .rh-round-body { display: none; }
-
-/* 三类区块通用底卡 */
-.rh-block { border: 1px solid rgba(255,255,255,.1); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; background: rgba(255,255,255,.02); }
-.rh-block-label { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
-.rh-block.user { border-color: rgba(74,134,232,.35); background: rgba(74,134,232,.07); }
-.rh-block.user .rh-block-label { color: #7fb0f5; }
-.rh-block.worker { border-color: rgba(106,135,89,.35); background: rgba(106,135,89,.06); }
-.rh-block.worker .rh-block-label { color: #8fbf7a; }
-.rh-block.revs { border-color: rgba(255,255,255,.12); background: rgba(255,255,255,.02); }
-.rh-block.revs .rh-block-label { color: #c9a8e0; }
-.rh-text { font-size: 13px; line-height: 1.62; color: var(--text-primary, #dcdcdc); white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow-y: auto; }
-.rh-text.empty { color: var(--text-dim, #9aa0a6); font-style: italic; }
-
-/* 评审员评语卡 */
-.rh-rev-card { border: 1px solid rgba(255,255,255,.1); border-radius: 7px; padding: 9px 11px; margin-bottom: 8px; background: rgba(0,0,0,.18); }
-.rh-rev-card:last-child { margin-bottom: 0; }
-.rh-rev-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
-.rh-rev-name { font-size: 12.5px; font-weight: 600; color: #d8c8ef; }
-.rh-rev-role { font-size: 11px; color: var(--text-dim, #9aa0a6); }
-.rh-rev-round { font-size: 11px; color: var(--text-dim, #9aa0a6); margin-left: auto; }
-.rh-rev-comment { font-size: 12.5px; line-height: 1.58; color: var(--text-primary, #dcdcdc); white-space: pre-wrap; word-break: break-word; }
-.rh-rev-ev { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
-.rh-rev-ev-item { font-size: 11.5px; color: var(--text-dim, #bcbcbc); font-family: var(--mono, monospace); white-space: pre-wrap; word-break: break-word; }
-.rh-rev-ev-item .ev-loc { color: #e0a86a; }
-
-/* 复用 mrole 配色的 verdict 徽标（pass=绿 / fail=红），不另造 */
-.rh-badge { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; }
-.rh-badge.mrole { color: #fff; }
+/* 状态 / 角色药丸的实心底色（dock 与任务行共用） */
 .mrole.assistant { background: rgba(106,135,89,.85); }
 .mrole.tool { background: rgba(200,90,80,.85); }
 .mrole.user { background: rgba(74,134,232,.85); }
@@ -892,4 +758,3 @@
 /* 悬停即展开：这一格是仪表盘，读一次不该改任何状态，所以它没有 .open 类
    （#runPillPop 自 2026-10-08 起也是悬停展开，两处同一套机制，都不挂 .open）。 */
 .ctx-gauge-wrap:hover .ctx-gauge-pop { display: block; }
-

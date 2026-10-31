@@ -22,6 +22,10 @@ import (
 // 交到子进程手里（chat 的 shutdownWaitBudget、托盘的 trayHandle.Shutdown 都是同一条）。
 var stdioCloseWait = 2 * time.Second
 
+// stdioExitTryWait 是 Close 为那句礼貌的 exit 通知愿意等写锁的上限，同样写成 var 只为测试可调小。
+// 生产取 300ms：Close 本来就是要杀进程，为一封未必有人收的信多等不划算。
+var stdioExitTryWait = 300 * time.Millisecond
+
 // StdioTransport 基于本地子进程的 stdio 传输（JSON-RPC 行协议），对应 Java StdioTransport。
 //
 // 启动由 McpServerDef 描述的命令，通过进程标准输入写请求、标准输出读响应；
@@ -33,7 +37,15 @@ type StdioTransport struct {
 	writer *bufio.Writer
 	reader *bufio.Reader
 
-	mu         sync.Mutex
+	// stateMu 只护状态字段（closed / pending / lastLog），**绝不**在持它期间做管道 I/O。
+	// 子进程不读 stdin 时那一次写会一直堵着，而唯一能把它解开的只有 Close 里的那次 Kill；
+	// 旧接线一把 mu 同时管状态与写，于是「一根满管道」就能把三件事一起吞掉：
+	// Close 取不到锁（记不了 closed、也走不到 Kill）、pump 派发响应取不到锁、EOF 时 failAll 取不到锁
+	// —— 父进程等子进程把 stdin 读空，子进程等父进程放行收尾，整条退出链死锁在半个写请求上。
+	stateMu sync.Mutex
+	// writeMu 只保证「一行 JSON 不被劈开」，持它的范围就是那一次写本身（见 writeFrame）。
+	writeMu sync.Mutex
+
 	closed     bool
 	idGen      atomic.Int64
 	pending    map[int64]chan jsonx.Object
@@ -109,30 +121,30 @@ func (t *StdioTransport) pump() {
 			if !ok {
 				continue
 			}
-			t.mu.Lock()
+			t.stateMu.Lock()
 			ch, exists := t.pending[id]
 			if exists {
 				delete(t.pending, id)
 			}
-			t.mu.Unlock()
+			t.stateMu.Unlock()
 			if exists {
 				ch <- msg
 			}
 		} else if msg.Has("method") {
 			// 通知（如 notifications/message）：记录日志，不关联
-			t.mu.Lock()
+			t.stateMu.Lock()
 			t.lastLog = msg.JSON()
-			t.mu.Unlock()
+			t.stateMu.Unlock()
 		}
 	}
 }
 
 // failAll EOF 时让所有挂起请求失败：关闭其 channel，request 端据此判定连接已关闭。
 func (t *StdioTransport) failAll() {
-	t.mu.Lock()
+	t.stateMu.Lock()
 	pending := t.pending
 	t.pending = map[int64]chan jsonx.Object{}
-	t.mu.Unlock()
+	t.stateMu.Unlock()
 	for _, ch := range pending {
 		close(ch)
 	}
@@ -145,29 +157,19 @@ func (t *StdioTransport) Request(req jsonx.Object, timeoutMs int64) (jsonx.Objec
 	req.Put("id", id)
 
 	ch := make(chan jsonx.Object, 1)
-	t.mu.Lock()
+	t.stateMu.Lock()
 	if t.closed {
-		t.mu.Unlock()
+		t.stateMu.Unlock()
 		return nil, mcp.NewMcpError("MCP 连接已关闭: " + t.def.ID())
 	}
 	t.pending[id] = ch
-	t.mu.Unlock()
+	t.stateMu.Unlock()
 
-	// 写请求（对齐 Java synchronized(writer)）
-	t.mu.Lock()
-	if t.writer != nil {
-		if _, werr := t.writer.WriteString(req.JSON() + "\n"); werr != nil {
-			t.mu.Unlock()
-			t.removePending(id)
-			return nil, mcp.NewMcpError("MCP 写入请求失败: " + t.def.ID() + ": " + werr.Error())
-		}
-		if werr := t.writer.Flush(); werr != nil {
-			t.mu.Unlock()
-			t.removePending(id)
-			return nil, mcp.NewMcpError("MCP 写入请求失败: " + t.def.ID() + ": " + werr.Error())
-		}
+	// 写请求：写锁只护住这一帧，状态锁此刻是放开着的（见结构体上那两条注释）。
+	if werr := t.writeFrame(req.JSON() + "\n"); werr != nil {
+		t.removePending(id)
+		return nil, mcp.NewMcpError("MCP 写入请求失败: " + t.def.ID() + ": " + werr.Error())
 	}
-	t.mu.Unlock()
 
 	select {
 	case msg := <-ch:
@@ -188,36 +190,27 @@ func (t *StdioTransport) Notify(note jsonx.Object) error {
 	if !note.Has("id") {
 		note.Remove("id")
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.writer == nil {
-		return nil
-	}
-	if _, err := t.writer.WriteString(note.JSON() + "\n"); err != nil {
+	if err := t.writeFrame(note.JSON() + "\n"); err != nil {
 		return mcp.NewMcpError("MCP(stdio) 写入通知失败: " + err.Error())
 	}
-	return t.writer.Flush()
+	return nil
 }
 
 // Close 发送 exit 通知、强杀进程并等待读取协程退出。
 func (t *StdioTransport) Close() {
-	t.mu.Lock()
+	t.stateMu.Lock()
 	if t.closed {
-		t.mu.Unlock()
+		t.stateMu.Unlock()
 		return
 	}
 	t.closed = true
-	t.mu.Unlock()
+	t.stateMu.Unlock()
 
-	// 尽力发送 exit 通知
-	t.mu.Lock()
-	if t.writer != nil {
-		_, _ = t.writer.WriteString(jsonx.NewObject().
-			Put("jsonrpc", "2.0").
-			Put("method", "exit").JSON() + "\n")
-		_ = t.writer.Flush()
+	// 尽力发送 exit 通知——但只给它 stdioExitTryWait：写锁被一次堵在满管道上的写占着时，
+	// 死等这把锁就是把「退出进程」交到子进程手里（与下面 stdioCloseWait 同一个死法、同一族教训）。
+	if !t.notifyExitWithin(stdioExitTryWait) {
+		common.LogOf("Mcp").Warnf("[mcp] %s 的 stdin 已满且没人读（还有一个写堵在里头），exit 通知不等了，直接结束子进程", t.def.ID())
 	}
-	t.mu.Unlock()
 
 	if t.cmd != nil && t.cmd.Process != nil {
 		_ = t.cmd.Process.Kill()
@@ -241,8 +234,57 @@ func (t *StdioTransport) Close() {
 	}
 }
 
+// writeFrame 把一整行 JSON 交给子进程 stdin：写锁只护住这一帧不被劈开。
+//
+// 子进程不读 stdin 时管道会满，这一步就一直堵着——那是子进程的事，可**状态锁必须放开**：
+// Close 记 closed、pump 派发响应、EOF 时的 failAll 都不许排在这次写后面（见结构体字段注释）。
+func (t *StdioTransport) writeFrame(line string) error {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	if t.writer == nil {
+		return nil // 还没 Open：与改造前一致，当作这条没发出去，不报错
+	}
+	if _, err := t.writer.WriteString(line); err != nil {
+		return err
+	}
+	return t.writer.Flush()
+}
+
+// notifyExitWithin 尽力把那句 exit 写出去，最多等 within，返回是否写完了。
+//
+// 为什么不直接在 Close 里拿写锁：正有一个写堵在满管道上时，那把锁要等 Kill 之后才放开，
+// 而 Close 自己就走不到 Kill —— 父进程等子进程读空 stdin，子进程等父进程放行收尾，互等成死锁。
+// 通知协程自己持有写锁并用 defer 归还（不把锁的归属交给调用方），所以弃权之后它什么时候写完
+// 都不影响 Close 往下杀进程；写完发现进程已经没了也无所谓，那本来就是一封礼貌信。
+func (t *StdioTransport) notifyExitWithin(within time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t.writeMu.Lock()
+		defer t.writeMu.Unlock()
+		t.sendExitNotice()
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(within):
+		return false
+	}
+}
+
+// sendExitNotice 写那句礼貌的 exit；调用方必须已持有 writeMu。失败不外传——Close 的正事是结束子进程。
+func (t *StdioTransport) sendExitNotice() {
+	if t.writer == nil {
+		return
+	}
+	_, _ = t.writer.WriteString(jsonx.NewObject().
+		Put("jsonrpc", "2.0").
+		Put("method", "exit").JSON() + "\n")
+	_ = t.writer.Flush()
+}
+
 func (t *StdioTransport) removePending(id int64) {
-	t.mu.Lock()
+	t.stateMu.Lock()
 	delete(t.pending, id)
-	t.mu.Unlock()
+	t.stateMu.Unlock()
 }

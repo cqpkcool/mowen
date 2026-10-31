@@ -3,7 +3,7 @@ package handler
 // 「AI 新建角色预设」：用户只给一个角色名，其余字段（角色定位 / 系统提示词 / 工作模式 /
 // 默认工具白名单）由一次 function calling 让模型自己写下来。人工只在「编辑」步出现。
 //
-// 与 review_auto_reviewers.go 的 autoGenerateReviewers 同构（单次 Chat + tool_choice=required
+// 与 tplimport 的多轮工具循环不同，这里走单次 Chat + tool_choice=required
 // + 处理器落库），但有两处刻意不同，改动前请先读完理由：
 //   1. 下发给模型的 tools 数组用的是注册表里那颗 create_role_preset **自己的 Spec()**，
 //      不是手抄一份 schema。手抄的那份和工具本体一定会分叉：分叉之后模型按抄本填的字段
@@ -23,6 +23,7 @@ import (
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
@@ -42,12 +43,18 @@ const (
 	presetToolDescRunes = 80
 	// presetPromptMinRunes 提示词短于这个数就是没生成出东西（存下来只会得到一个空壳角色）。
 	presetPromptMinRunes = 20
+	// presetLoopDescRunes 每类画布进 prompt 的那句职责说明的上界。
+	// 取 60 字：knowledge-qa / word-doc 那两条完整描述上百字，全量进来会把工具清单挤到
+	// 后面去（模型对长 prompt 尾部的注意力最低），而 60 字足够把「这张画布产出什么」说清。
+	presetLoopDescRunes = 60
 )
 
 // presetToolEntry 进 prompt 的一条候选工具。
 type presetToolEntry struct {
 	Name string
 	Desc string
+	// Domain 域标识（presetToolDomainOf 的返回），只用于把清单分节渲染进 prompt 与写围栏测试。
+	Domain string
 }
 
 // visiblePresetTools 注册表里「能被写进 default_tools、且在维护面板里勾得出来」的工具集，按名字排序。
@@ -67,6 +74,9 @@ func visiblePresetTools(reg tsvc.ToolRegistry) []presetToolEntry {
 		out = append(out, presetToolEntry{
 			Name: name,
 			Desc: truncateRunes(strings.Join(strings.Fields(tl.Description()), " "), presetToolDescRunes),
+			// 没登记的工具照样进清单（模型得看得见它），只是落进未分类节；
+			// 「该不该登记」是 role_preset_domain_fence_test.go 的判据，不是这里的。
+			Domain: presetToolDomainOf(name),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -154,11 +164,29 @@ func autoPresetSystemPrompt() string {
 		"· systemPrompt：该角色的系统提示词，长度 ≥ 80 字，用中文，按「职责 → 工作风格（3-5 条 bullet）→ 边界与约束」组织。" +
 		"它决定这个角色干活的样子，写空话等于没写。\n" +
 		"· mode：assistant（直接干活）/ plan（先出计划再执行）/ ask（只答不做），三选一。\n" +
+		"· loopType：这个角色该跑哪种 agentloop 画布，只能从下方「可选画布类型」清单里取一个字面值。" +
+		"按**产出形态**选，不要按角色名听起来像什么选：\n" +
+		"  - 产物要在浏览器里被验证（页面、前端交互）→ e2e-test；要出图/交付 PSD → ps-designer；" +
+		"要排版 .docx → word-doc\n" +
+		"  - 只回答、不碰任何东西（问答、写作、审稿）→ simple；要靠常驻内核跑代码 → codeact；" +
+		"多个角色互相挑刺达成共识 → peer-debate；只依据知识库资料作答 → knowledge-qa\n" +
+		"  - 剩下那些「想一步、调一次工具、再看结果」的通用干活角色 → standard；" +
+		"反复读大段命令输出改代码的角色 → react；要先拆步骤再逐步推进的 → plan-execute；" +
+		"职责混杂、需要先分诊的 → intent-router\n" +
+		"  - 拿不准就**整格留空**（不表态）。留空的意思是「套用它的员工沿用自己现有的画布」，" +
+		"这比替用户挑错一张画布要好；乱填一张则会让他新建的员工跑一条根本不是为这个角色铺的流程。\n" +
 		"· defaultTools：这个角色**真正用得上**的工具白名单，每项必须是下方清单里出现过的名字，一字不差。" +
 		"清单里没有合适的就返回空数组。绝不要自己发明工具名——写了不存在的名字等于没写。\n" +
-		"  参考判断：这个角色要产出什么，就得配上产出它所需的读写/检索/执行类工具；用不上的（比如纯文案角色不需要跑终端命令）不要塞进去。\n"
+		"  参考判断：这个角色要产出什么，就得配上产出它所需的读写/检索/执行类工具；用不上的（比如纯文案角色不需要跑终端命令）不要塞进去。\n" +
+		"  清单按域分了节，每节标题下那句「什么角色用得上」就是这一域的归属：**不属于这个角色的域就整域不要碰**，" +
+		"不要因为同族里有几枚名字眼熟就顺手带上。\n" +
+		"  与 loopType 一起想：你选了 ps-designer / e2e-test / word-doc / wechat-reply，" +
+		"这张画布的节点上另写了一份工具名单，运行期取的是两份名单的**交集**——" +
+		"所以那个角色要产出的东西所必需的工具（也就是那张画布自己放行的那些）必须出现在这里，" +
+		"否则这个角色一个工具都调不动。\n"
 }
 
+// autoPresetUserPrompt 拼这次生成的用户消息：角色名 + 补充说明 + 已有预设 + 按域分节的工具清单 + 画布类型清单。
 func autoPresetUserPrompt(name, hint string, catalog []presetToolEntry, existing []*daosvc.RolePreset) string {
 	var b strings.Builder
 	b.WriteString("## 角色名（必须原样使用）\n")
@@ -176,24 +204,97 @@ func autoPresetUserPrompt(name, hint string, catalog []presetToolEntry, existing
 	} else {
 		names := make([]string, 0, len(existing))
 		for _, p := range existing {
-			names = append(names, p.Name)
+			names = append(names, p.Name+"（画布="+presetLoopTypeOrUnset(p.LoopType)+"）")
 		}
 		b.WriteString(strings.Join(names, "、"))
 		b.WriteString("\n")
 	}
-	b.WriteString("\n## 可选工具清单（defaultTools 只能从这里选）\n")
-	for _, e := range catalog {
+	b.WriteString("\n## 可选画布类型（loopType 只能取冒号左边的字面值）\n")
+	b.WriteString(presetLoopTypeCatalogLines())
+	b.WriteString("\n## 可选工具清单（defaultTools 只能从这里选，共 ")
+	b.WriteString(strconv.Itoa(len(catalog)))
+	b.WriteString(" 项，按域分节）\n")
+	b.WriteString(presetGroupedToolLines(catalog))
+	b.WriteString("\n## 现在请调用 create_role_preset 补全这个角色。\n")
+	return b.String()
+}
+
+// presetLoopTypeOrUnset 把预设的画布类型渲染成一句人话，供「已有预设」那一节去雷同用。
+// 空串渲染成「未定」而不是留白：模型看到一串没有画布信息的旧卡，会以为这个系统不分画布。
+func presetLoopTypeOrUnset(t string) string {
+	if strings.TrimSpace(t) == "" {
+		return "未定"
+	}
+	return t
+}
+
+// presetLoopTypeCatalogLines 渲染 13 类画布：`type：label —— 一句职责`。
+//
+// 一句职责取 LoopTemplateTypes() 的 description 首句（按「。」切），不自己复述：
+// 那份描述是画布下拉框里用户看到的同一句话，复述一遍就会出现「模型按 A 选、用户按 B 看」的两套说法。
+func presetLoopTypeCatalogLines() string {
+	var b strings.Builder
+	for _, m := range loopdao.LoopTemplateTypes() {
 		b.WriteString("- ")
-		b.WriteString(e.Name)
-		if e.Desc != "" {
-			b.WriteString("：")
-			b.WriteString(e.Desc)
+		b.WriteString(m.Type)
+		b.WriteString("：")
+		b.WriteString(m.Label)
+		if s := firstSentence(m.Description); s != "" {
+			b.WriteString(" —— ")
+			b.WriteString(s)
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("\n## 现在请调用 create_role_preset 补全这个角色（共 ")
-	b.WriteString(strconv.Itoa(len(catalog)))
-	b.WriteString(" 项可选工具）。\n")
+	return b.String()
+}
+
+// firstSentence 取中文描述的第一句；没有句号时整句返回，但截到 presetLoopDescRunes 字为止
+// （knowledge-qa / word-doc 那两条描述有上百字，全量进 prompt 会把工具清单挤到后面去）。
+func firstSentence(s string) string {
+	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	if i := strings.Index(s, "。"); i > 0 {
+		s = s[:i]
+	}
+	return truncateRunes(s, presetLoopDescRunes)
+}
+
+// presetGroupedToolLines 按域分节渲染工具清单：每节一行标题 + 一行归属说明 + 该域的工具。
+//
+// 节序取 presetToolDomains 的声明序，未分类永远排最后；域内保持 visiblePresetTools 的名字序。
+// 空域整节跳过（注册表里没这一族工具时，不该在 prompt 里留一句「这一域什么都没有」占位）。
+func presetGroupedToolLines(catalog []presetToolEntry) string {
+	byDomain := map[string][]presetToolEntry{}
+	for _, e := range catalog {
+		byDomain[e.Domain] = append(byDomain[e.Domain], e)
+	}
+	order := make([]string, 0, len(presetToolDomains)+1)
+	for _, d := range presetToolDomains {
+		if len(byDomain[d.Key]) > 0 {
+			order = append(order, d.Key)
+		}
+	}
+	if len(byDomain[presetToolDomainUncategorized]) > 0 {
+		order = append(order, presetToolDomainUncategorized)
+	}
+	var b strings.Builder
+	for _, key := range order {
+		b.WriteString("### ")
+		b.WriteString(presetDomainTitle(key))
+		b.WriteString("（")
+		b.WriteString(strconv.Itoa(len(byDomain[key])))
+		b.WriteString(" 项）：")
+		b.WriteString(presetDomainFit(key))
+		b.WriteString("\n")
+		for _, e := range byDomain[key] {
+			b.WriteString("- ")
+			b.WriteString(e.Name)
+			if e.Desc != "" {
+				b.WriteString("：")
+				b.WriteString(e.Desc)
+			}
+			b.WriteString("\n")
+		}
+	}
 	return b.String()
 }
 
@@ -269,12 +370,18 @@ func (h *RolePresetHandler) autoGenerate(c *services.Ctx) error {
 	}
 	given, present := presetToolsArg(args)
 	kept, dropped := filterPresetTools(given, present, catalog)
+	loopType, rejectedLoop := parsePresetLoopTypeArg(args.Str("loopType"))
+	// 过闸。递给它的 present 刻意取 kept != nil 而不是上面那个 present：
+	// 模型给了一串全是编造的名字时，filterPresetTools 已经把它折成「不限制」（nil）存下来了，
+	// 这时替它写一份画布名单，等于把「AI 瞎编 → 按不限制存」这条既有口径悄悄改掉。
+	align := alignPresetToolsToCanvas(loopType, kept, kept != nil, catalog)
 	rp := &daosvc.RolePreset{
 		Name:         name,
 		Role:         truncateRunes(strings.TrimSpace(args.Str("role")), presetRoleMaxRunes),
 		SystemPrompt: prompt,
 		Mode:         normalizePresetMode(args.Str("mode")),
-		DefaultTools: kept,
+		DefaultTools: align.Tools,
+		LoopType:     loopType,
 		BuiltIn:      false,
 	}
 	created, err := h.presets.Create(rp)
@@ -286,6 +393,13 @@ func (h *RolePresetHandler) autoGenerate(c *services.Ctx) error {
 	c.Ok(jsonx.NewObject().
 		Put("preset", created.ToJSON()).
 		Put("droppedTools", jsonx.StrArray(dropped)).
+		// 画布↔工具这四格是「AI 替用户改了什么」的完整交代，前端逐格点名，不许合并成一句「已对齐」：
+		// addedTools=按画布节点名单补进来的；canvasUnmetTools=画布要但当前没注册的（这张画布跑不起来）；
+		// rejectedLoopType=AI 给了个不认识的画布类型（已按不表态存）；canvasDisabledTools=画布关了工具却还给了勾选。
+		Put("addedTools", jsonx.StrArray(align.Added)).
+		Put("canvasUnmetTools", jsonx.StrArray(align.Unmet)).
+		Put("rejectedLoopType", rejectedLoop).
+		Put("canvasDisabledTools", align.DisabledNote).
 		Put("model", mc.Provider+"/"+mc.Model))
 	return nil
 }

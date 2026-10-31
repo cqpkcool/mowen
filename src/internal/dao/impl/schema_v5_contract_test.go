@@ -29,7 +29,7 @@ const preV5DDLFixture = "testdata/pre_v5_live.sql"
 // schemaSnap 一份库结构快照，只取可比对的部分。
 //
 // 有意排除：列的默认值与顺序。默认值（如 model_configs.timeout_ms 的历史 120000）不影响任何读写
-// ——每张表的 INSERT 都显式列出全部列；列顺序在 ALTER ADD COLUMN 追加时天然与声明不同（如 reviewers）。
+// ——每张表的 INSERT 都显式列出全部列；列顺序在 ALTER ADD COLUMN 追加时天然与声明不同（如 role_presets）。
 // 二者都比进来只会制造假阳性，掩盖真问题。
 type schemaSnap struct {
 	tables  []string
@@ -168,7 +168,10 @@ func TestSchemaV5_DeclarationMatchesFreshDB(t *testing.T) {
 		{"workers", "config_json"}, {"workers", "user_memory"}, {"workers", "client_config"},
 		{"messages", "reasoning"}, {"messages", "images_json"}, {"messages", "attachments_json"},
 		{"chat_events", "round"}, {"tasks", "root_task_id"}, {"tasks", "source_name"},
-		{"reviewers", "max_revisions"}, {"agentloop_node_runs", "response_json"},
+		// v26：随任务走的附件。请求在 claim 之后由任务行重建，这一列漏在声明外就只剩补列迁移能拿到，
+		// 新库里 INSERT 的 17 个占位符直接报「no such column」。
+		{"tasks", "attachments_json"},
+		{"agentloop_node_runs", "response_json"},
 		{"agentloop_runs", "task_id"}, {"round_traces", "submitted_tools"},
 		// v11：逐轮的压缩读数。它同时靠 migrate 补列（老库升级），所以「声明能建出来」这一条
 		// 必须钉住——否则老库有新列而新库没有，逐轮追踪会在两种库上给出两种形状。
@@ -188,7 +191,10 @@ func TestSchemaV5_DeclarationMatchesFreshDB(t *testing.T) {
 		// v12 删的两张无人读写表：todos 从来没有读者，compression_snapshots 在 v9 接管后退役。
 		"todos", "compression_snapshots",
 		"chat_log", "round_trace", "context_compression", "global_default_model",
-		"studio_review_cycles", "studio_review_verdicts", "worker_agentloop"} {
+		"studio_review_cycles", "studio_review_verdicts", "worker_agentloop",
+		// v20 删的评审委员会六张表：功能整体退役，声明与实态都不该再出现。
+		"reviewers", "reviewer_runs", "reviewer_messages", "reviewer_decisions",
+		"task_review_cycles", "task_review_verdicts"} {
 		if ds.hasTable(gone) {
 			t.Errorf("新库仍存在已废弃的表/旧名表 %s", gone)
 		}
@@ -242,8 +248,6 @@ var preV5Renamed = map[string]string{
 	"chat_log": "chat_events", "round_trace": "round_traces",
 	"context_archive":        "context_archives",
 	"global_default_model":   "model_defaults",
-	"studio_review_cycles":   "task_review_cycles",
-	"studio_review_verdicts": "task_review_verdicts",
 	"worker_agentloop":       "agentloop_graphs",
 }
 
@@ -316,8 +320,8 @@ func TestSchemaV5_MigratedDBMatchesFreshDB(t *testing.T) {
 		}
 	}
 	for _, kept := range []string{"workers", "worker_sessions", "messages", "tasks",
-		"reviewers", "reviewer_runs", "reviewer_messages", "reviewer_decisions", "role_presets",
-		"model_configs", "agentloop_nodes", "agentloop_edges", "agentloop_runs", "agentloop_node_runs"} {
+		"role_presets", "model_configs", "agentloop_nodes", "agentloop_edges", "agentloop_runs",
+		"agentloop_node_runs"} {
 		if n := ds.countRows("SELECT COUNT(*) FROM " + kept); n != 1 {
 			t.Errorf("未改名表 %s 迁移后行数 = %d，期望 1", kept, n)
 		}
@@ -327,7 +331,10 @@ func TestSchemaV5_MigratedDBMatchesFreshDB(t *testing.T) {
 		// v12 删的两张无人读写表：todos 从来没有读者，compression_snapshots 在 v9 接管后退役。
 		"todos", "compression_snapshots",
 		"chat_log", "round_trace", "context_compression", "global_default_model",
-		"studio_review_cycles", "studio_review_verdicts", "worker_agentloop"} {
+		"studio_review_cycles", "studio_review_verdicts", "worker_agentloop",
+		// v20 删的评审委员会六张表（含由 v5 改过名的两张）。
+		"reviewers", "reviewer_runs", "reviewer_messages", "reviewer_decisions",
+		"task_review_cycles", "task_review_verdicts"} {
 		if ds.hasTable(gone) {
 			t.Errorf("旧表 %s 迁移后仍存在", gone)
 		}

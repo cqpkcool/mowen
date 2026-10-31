@@ -54,7 +54,23 @@ const (
 	// 带编号引用注入下一次模型生成。与 tools/repl/branch 同族——**自身一次 LLM 都不调**，
 	// 因此既不进「七类调 LLM」名单（nodes/compress_config.go），也不进前端 AL_COMPACT_TYPES。
 	LoopNodeKnowledge = "knowledge"
-	LoopNodeEnd       = "end" // 循环出口：产出最终答案并停止
+	// LoopNodeWordTemplate Word 样式加载节点（第 15 类）：把这份 .docx 的命名样式读成一张表，
+	// 连同文档默认值注入下一次模型生成，交付件因此按模板的样式排版。与 knowledge 同族——
+	// **自身一次 LLM 都不调**，因此既不进「七类调 LLM」名单（nodes/compress_config.go），也不进前端 AL_COMPACT_TYPES。
+	// 键名刻意用 word-template 而不是 word：画布上另有一枚 word_typeset 工具，两者不是一回事，
+	// 而面板、连线判定与功能地图都按这个键名认，同名就会同貌。
+	LoopNodeWordTemplate = "word-template"
+	// LoopNodeModelConstraint 模型调用约束节点（第 16 类）：自己跑那一次受约束的生成（单次调用 +
+	// 按简历数据契约校验 + 不合规就带着结论重问），把**校验过的 JSON** 与它所对应的 HTML 模板
+	// 一起交给下游。它调 LLM，因此进「调 LLM 那几类」名单（nodes/compress_config.go）与前端
+	// AL_COMPACT_TYPES——与 knowledge / word-template 两类的「自身不调模型」正好相反。
+	LoopNodeModelConstraint = "model-constraint"
+	// LoopNodeTemplateRender 渲染并导出节点（第 17 类）：拿上游那份 JSON + 一份 HTML 模板跑
+	// stdlib html/template 落盘网页简历，**并就地**把它转成 pdf / docx / pptx
+	// （2026-10-21 用户裁定：与「文档转换」合并成一枚节点，两者吃同一份数据、落在同一个目录）。
+	// **自身一次 LLM 都不调**（同 knowledge 族）。
+	LoopNodeTemplateRender = "template-render"
+	LoopNodeEnd            = "end" // 循环出口：产出最终答案并停止
 )
 
 // AgentLoop worker agent loop 画布实体，对应 agentloop_graphs 表（1:1，worker_id 主键）。
@@ -323,12 +339,25 @@ type AgentLoopDao interface {
 	ResetRunningToIdle() (int, error)
 }
 
+// NodePos 一个节点的新坐标，只服务批量存坐标那一条语句。
+// 为什么不带别的字段：批量写只该动 pos_x/pos_y —— 拿整条 LoopNode 来写就会把
+// 拖拽期间别人改过的提示词/模型配置一起覆盖掉（旧逐条 Update 正是这个形状）。
+type NodePos struct {
+	ID   string
+	PosX int
+	PosY int
+}
+
 // LoopNodeDao agentloop_nodes 表契约。
 type LoopNodeDao interface {
 	Create(n *LoopNode) (*LoopNode, error)
 	FindByID(id string) (*LoopNode, error)
 	ListByWorker(workerID string) ([]*LoopNode, error)
 	Update(n *LoopNode) (*LoopNode, error)
+	// UpdatePositions 一次写回多个节点的坐标：一条 CASE UPDATE，归属校验在 WHERE worker_id=? 上做。
+	// 返回真正被改到的行数（批次里不属于这个 worker 的 id 会被 WHERE 挡掉，不计入）。
+	// 入参里的空 id 与重复 id 由实现负责处理，重复时保留最后一条（与旧逐条写「后写的赢」一致）。
+	UpdatePositions(workerID string, positions []NodePos) (int, error)
 	Delete(id string) error
 	DeleteByWorker(workerID string) error
 }
@@ -363,6 +392,9 @@ type LoopRunDao interface {
 	// DeleteBySessionID 删除某会话关联的全部运行记录：按 node_runs.session_id 反查 run_id 后删除
 	// （节点运行随外键级联删除）。可覆盖「清空会话」中手动运行产生的 run（其无 task_id）。
 	DeleteBySessionID(sessionID string) (int, error)
+	// DeleteByWorker 删除某 worker 关联的全部运行记录（节点运行随外键级联删除）。
+	// 用于「删除员工」时彻底清理该 worker 的全部 agentloop 运行记录，避免孤儿数据残留。
+	DeleteByWorker(workerID string) (int, error)
 	// Prune 仅保留每 worker 最近 keep 次运行记录，超出按时间淘汰（节点运行随外键级联删除）。
 	Prune(workerID string, keep int) (int, error)
 }

@@ -33,17 +33,17 @@ func xlsxSheetParts(wbRaw, relsRaw []byte) ([]string, map[string]string, error) 
 		return nil, nil, fmt.Errorf("解析工作簿失败：%w", err)
 	}
 	targets := map[string]string{} // rId → part 路径（只收工作表）
-	if relRoot, err := ooxml.ParseTree(relsRaw); err == nil {
-		for _, r := range relRoot.All("Relationship") {
-			if !strings.HasSuffix(r.Attr("Type"), relTypeWorksheet) {
-				continue
-			}
-			targets[r.Attr("Id")] = ooxml.RelPart("xl", r.Attr("Target"))
+	// 表结构与折叠都走 ooxml 那一份（ParseRels / RelPart）：这一族现在有四个读者
+	// （docx 的链接、docx 的图片、pptx 的放映序、xlsx 的工作表），各写一遍必分叉。
+	for rid, r := range ooxml.ParseRels(relsRaw) {
+		if !strings.HasSuffix(r.Type, relTypeWorksheet) {
+			continue
 		}
+		targets[rid] = ooxml.RelPart("xl", r.Target)
 	}
 	sheets := root.FirstChild("sheets")
 	if sheets == nil {
-		return nil, nil, fmt.Errorf("工作簿里没有 <sheets>（不是有效的 .xlsx）")
+		return nil, nil, fmt.Errorf("工作簿里没有 <sheets>（不是有效的 Excel 包）")
 	}
 	var order []string
 	byName := map[string]string{}
@@ -86,7 +86,7 @@ func xlsxSheetPathsOf(file string) ([]string, map[string]string, error) {
 func xlsxSheetPathsOfArchive(a *ooxml.Archive) ([]string, map[string]string, error) {
 	wb, ok := a.Data(xlsxPartWorkbook)
 	if !ok {
-		return nil, nil, fmt.Errorf("包里缺少 %s（不是有效的 .xlsx）", xlsxPartWorkbook)
+		return nil, nil, fmt.Errorf("包里缺少 %s（不是有效的 Excel 包）", xlsxPartWorkbook)
 	}
 	rl, _ := a.Data(xlsxPartRels) // 关系表缺席时下面会报「没有可寻址的工作表」
 	return xlsxSheetParts(wb, rl)
@@ -99,7 +99,7 @@ func xlsxSheetPathsOfArchive(a *ooxml.Archive) ([]string, map[string]string, err
 func xlsxReadParts(file string, want []string) (map[string][]byte, error) {
 	zr, err := zip.OpenReader(file)
 	if err != nil {
-		return nil, fmt.Errorf("打开 Excel 包失败（不是有效的 .xlsx，或它是 .xls 旧二进制格式）：%w", err)
+		return nil, fmt.Errorf("打开 Excel 包失败（不是有效的 Excel 包 .xlsx/.xlsm/.xlt/.xltm/.xlam，或它是 .xls 旧二进制格式）：%w", err)
 	}
 	defer zr.Close()
 	need := make(map[string]bool, len(want))

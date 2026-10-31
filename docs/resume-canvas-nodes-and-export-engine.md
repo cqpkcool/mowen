@@ -39,7 +39,7 @@
 | `DefaultPaper = "a4"` | 留空时的纸张。**注意**：留空才回落缺省，填了不认的名字**不回落**（见下）。 |
 | `Print(htmlPath string, o Options) ([]byte, error)` | 输入必须是盘上真实存在的 HTML；返回 PDF 字节，落盘由调用方做（这样调用方能按自己的引擎名记账）。 |
 
-三条硬口径：
+四条硬口径（第 4 条于 2026-10-27 加，用户报「点生成 HTML 模板时弹黑窗体」）：
 
 1. **非法纸张必须报错，不能悄悄换 A4**。`Options.Paper` 填了不认的名字时 `Print` 直接失败，
    理由是「纸张 xx 不支持（可选 a4 / letter）」。这一条于 2026-10-21 改过：以前是回落 A4，
@@ -47,6 +47,17 @@
    改这条会让 `html_to_pdf` 工具的既有行为变严（同一个决定的两面，如实记在这里）。
 2. `renderSettle`（600ms）与 `printTimeout`（120s）是两件事：前者等排版稳定，后者是整条打印的天花板。
 3. 缺 Chrome 时的错误必须点名 Chrome，而不是「转换失败」——「失败」与「这台机器没装」是两个不同的下一步。
+
+4. **起浏览器那一手必须掐掉 Windows 给它配的控制台窗**。交付出去的 `server.exe` 是 GUI 子系统
+   （名下没有控制台），而随包捆绑的 `chrome-headless-shell.exe` 是 CONSOLE 子系统，
+   Windows 于是在起它那一刻现场新建一张**可见黑窗**——`--headless` 只管渲染，不管窗口。
+   chromedp v0.16.0 起手不设 `SysProcAttr`（`allocate.go:183` 只在 `modifyCmdFunc` 非空时才碰那把 cmd），
+   所以起手权要用 `chromedp.ModifyCmdFunc(subproc.NoConsole)` 收回来，且**只在 windows 挂**
+   （`ModifyCmdFunc` 是整份替换库默认那份，Linux 里面有 `Pdeathsig=SIGKILL`；
+   判据是 `consoleHookNeeded(goos)`，见 `htmlprint.go`）。
+   两格验证缺一不可：`noconsole_windows_test.go` 用 FreeConsole 复刻那张「名下没有控制台」的父进程，
+   量的是选项到 `CreateProcess` 这一段真不真（对照腿会真闪一张窗，那是被判的症状本身，不许跳）；
+   `htmlprint_test.go` 整行钉住产品链路上「到底挂不挂」。
 
 **改完跑什么**：`go test ./internal/htmlprint/`。
 

@@ -26,7 +26,9 @@
 .wp-mask {
   position: fixed; inset: var(--topbar-h) 0 0; background: rgba(0, 0, 0, .5);
   display: flex; align-items: center; justify-content: center;
-  z-index: 100;
+  /* 必须压过 .fullscreen-modal（9999）：工具测试那张全屏窗里的路径参数也要能开这颗选择器，
+     100 时代它会被宿主整张盖住，症状是「点了选择没反应」。仍低于桌面壳那层（10003）。 */
+  z-index: 10000;
 }
 .wp-mask[hidden] { display: none; }
 .wp-dialog {
@@ -57,20 +59,23 @@
 .wp-item { display: flex; align-items: center; gap: 8px; padding: 7px 12px; cursor: pointer; font-size: 12.5px; color: var(--text); }
 .wp-item:hover { background: var(--stroke); }
 .wp-item svg { width: 16px; height: 16px; flex: 0 0 16px; color: var(--yellow, #cc7832); }
+/* 文件模式：文件行与目录行同形不同色，选中行吃主题蓝（点一次选中、再点「选择」或双击确认）。 */
+.wp-item.wp-file svg { color: var(--text-dim, #6b707a); }
+.wp-item.sel, .wp-item.sel:hover { background: var(--accent); color: #fff; }
+.wp-item.sel svg { color: #fff; }
 .wp-empty { padding: 30px 12px; text-align: center; color: var(--text-dim); font-size: 12px; }
 .wp-foot { display: flex; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--border); justify-content: flex-end; }
 
-/* 底部操作栏 — n8n 风格 */
-.worker-config-footer {
-  height: 52px; flex: 0 0 52px;
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 0 18px;
-  border-top: 1px solid var(--contrast-border, rgba(255,255,255,.1));
-  background: var(--panel, #262626);
-  border-radius: 0 0 8px 8px;
-}
-.worker-config-footer-left { display: flex; gap: 10px; }
-.worker-config-footer-right { display: flex; gap: 10px; }
+/* 路径行：输入框 + 右侧「选择」按钮（画布知识库数据目录 / 开发环境工具链路径共用）。
+   与 06 的 .al-wt-pathrow 同口径：输入框吃满余量、按钮不缩且撑满行高（真机量过 .btn.tiny
+   比 .input 矮一截，写死像素会再漂开）。 */
+.path-row { display: flex; align-items: center; gap: 8px; }
+.path-row .input { flex: 1; min-width: 0; }
+.path-row .btn { flex-shrink: 0; align-self: stretch; }
+.path-pick { white-space: nowrap; }
+
+/* （worker 弹窗旧 n8n 卡片的底部操作栏 .worker-config-footer 三条已随卡片外壳退场，
+   2026-10-13 那张窗换成 .modal.region 覆盖区，底栏走通用 .modal-foot。） */
 .modal-btn {
   padding: 8px 20px;
   border: 1px solid var(--input-border, #36373a);
@@ -123,7 +128,6 @@
 .status { font-size: 11px; padding: 2px 8px; border-radius: 999px; }
 .status.idle { color: var(--text-dim); background: var(--panel-2); }
 .status.busy { color: #F0C08A; background: rgba(204, 120, 50, .18); }
-.status.reviewing { color: #C9A8F0; background: rgba(150, 100, 220, .20); }
 .status.err { color: #F0A8A5; background: rgba(199, 84, 80, .18); }
 /* 聊天头部「Agent Loop 画布」入口：复用 .status.idle 药丸样式，但 reset button 默认外观 */
 #btnOpenAgentLoopChatHead { border: none; cursor: pointer; margin-left: 8px; font-family: inherit; line-height: 1.5; }
@@ -230,17 +234,8 @@
 }
 .tmsg.user:hover > .msg-meta { opacity: 1; }
 
-/* 评审员反馈消息（需求 8.6）：与「我发的」用户气泡明显区分——
-   琥珀色描边 + 琥珀头像 + 「评审反馈」标签，避免被误读成用户自己说的。 */
-.tmsg.user.reviewer-msg .bubble {
-  background: rgba(217,119,6,.10);
-  border: 1px solid rgba(217,119,6,.42);
-  border-left: 3px solid rgba(217,119,6,.85);
-}
-.who-avatar.reviewer-avatar { background: #b45309; }
 /* 微信客户消息（微信自动回复，source=wechat）：客户发来的话落库为用户消息后，
-   用微信品牌绿与「我发的」「评审反馈」三方可辨——绿描边 + 绿头像 + 「微信客户」标签。 */
-.tmsg.user.wx-msg .bubble {
+   用微信品牌绿与「我发的」两方可辨——绿描边 + 绿头像 + 「微信客户」标签。 */
   background: rgba(22,163,74,.10);
   border: 1px solid rgba(22,163,74,.42);
   border-left: 3px solid rgba(22,163,74,.85);
@@ -583,13 +578,6 @@
 .tmsg.guard.warn .bubble { background: rgba(214, 150, 40, .16); border-color: rgba(214, 150, 40, .5); color: #F0C879; }
 .tmsg.guard.abort .bubble { background: rgba(199, 84, 80, .18); border-color: rgba(199, 84, 80, .55); color: #F0A8A5; font-weight: 600; }
 .tmsg.guard.paused .bubble { background: rgba(120, 140, 205, .16); border-color: rgba(120, 140, 205, .5); color: #B8C2E8; }
-/* 评审阶段级可见（P0-1）：评审「评审中 / 已通过 / 未通过 / 调用失败」系统气泡 */
-.tmsg.review { max-width: 100%; }
-.tmsg.review .bubble { font-size: 12px; white-space: pre-wrap; line-height: 1.5; }
-.tmsg.review.ok .bubble { background: rgba(80, 170, 110, .16); border-color: rgba(80, 170, 110, .5); color: #9FE0B4; }
-.tmsg.review.fail .bubble { background: rgba(214, 150, 40, .16); border-color: rgba(214, 150, 40, .5); color: #F0C879; }
-.tmsg.review.error .bubble { background: rgba(199, 84, 80, .14); border-color: rgba(199, 84, 80, .4); color: #F0A8A5; }
-
 .bubble pre {
   background: var(--code-bg);
   color: #E6EDF3;
@@ -790,3 +778,24 @@
 .cursor { display: inline-block; width: 7px; background: var(--accent); animation: blink 1s step-start infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   提交消息内容：多模态块 / 附件（2026-10-22）
+   背景：用户消息带图时后端交出的是 content 块数组，旧渲染 String(数组) 直接印成
+   「[object Object], [object Object]」。改为按块还原后，正文之外还要能预览这些块：
+   图片出真缩略图（点击就地放大，data: 地址开不了新窗）、文件出 chip（名称+体积+可点开）。
+   ───────────────────────────────────────────────────────────────────────────── */
+.rt-msg-imgwrap { display: flex; flex-direction: column; gap: 2px; margin: 4px 0; }
+.rt-msg-img { max-width: 100%; max-height: 120px; border-radius: 4px; border: 1px solid rgba(255,255,255,.14); cursor: zoom-in; background: rgba(0,0,0,.25); align-self: flex-start; }
+/* 放大态：data: 图片无法用 window.open 打开，就地撑满内容宽度还原 */
+.rt-msg-img-zoom { max-height: none; cursor: zoom-out; }
+.rt-msg-imgname { font-size: 10px; color: var(--text-dim, #777); font-family: var(--mono, monospace); word-break: break-all; }
+.rt-msg-files { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.rt-msg-file { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 6px; border-radius: 4px; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.12); font-size: 11px; }
+.rt-msg-file-ico { display: inline-flex; color: var(--text-dim, #999); }
+.rt-msg-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+.rt-msg-file-link { color: #8fc0f0; text-decoration: none; }
+.rt-msg-file-link:hover { text-decoration: underline; }
+.rt-msg-file-size { color: var(--text-dim, #777); font-family: var(--mono, monospace); font-size: 10px; }
+.rt-msg-parttype { font-size: 10px; color: #f0c05a; font-family: var(--mono, monospace); margin-top: 4px; }
+.rt-msg-pre { margin: 4px 0 0; padding: 6px 8px; border-radius: 4px; background: rgba(0,0,0,.3); max-height: 200px; overflow: auto; font-size: 11px; white-space: pre-wrap; word-break: break-word; }

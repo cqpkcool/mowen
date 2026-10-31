@@ -76,16 +76,17 @@ const (
 // 运维必须在关闭日志里读到这一行，否则下一次「托盘呢」的报障只能从零查起。
 var errLoopEnded = errors.New("托盘的消息循环提前结束（shell 注销或图标被系统摘掉），服务本身不受影响")
 
-// popupQueue 是「图标点击（左键或右键）」排队的长度。
+// popupQueue 是「右键点图标」排队的长度。
 //
-// 为什么要有队列而不是直接在回调里干活：systray 的 tappedLeft/tappedRight 是在**消息循环线程**
-// 上被调的（wndProc 里一句 `fn()`），在那里面做任何阻塞的事 —— 读注册表、起浏览器、画菜单 ——
+// 为什么要有队列而不是直接在回调里干活：systray 的 tappedRight 是在**消息循环线程**
+// 上被调的（wndProc 里一句 `fn()`），在那里面做任何阻塞的事 —— 读注册表、画菜单 ——
 // 都是把整个托盘冻住，连「退出」那一行都点不动（菜单行的点击之所以各有一条协程收，就是这个原因）。
 // 为什么发送不阻塞：阻塞发送在点击协程正忙时会把消息循环卡在那一下上，与上面那条同罪。
 //
-// 2026-10-08 起左键与右键共用同一张自绘菜单：左键点图标也弹出菜单，不再是「打开/隐藏主界面」。
-// 队列只需要一格：连点两下，第二下该由弹层自己 toggle（开着就收、没开就弹），而不是排进一条
-// 「等着再弹一次」的队 —— 原生在那一格的回答是「已经开着了，这一句不该再弹」。
+// 左键不走这条队：2026-10-08 那次「左键与右键共用同一张自绘菜单」试下来，用户要的还是
+// 「一下直达主窗体」—— 2026-10-19 起左键改回「打开/隐藏主界面」（见 queueIconClick），
+// 弹层只归右键。队列只需要一格：连点两下右键，第二下该由弹层自己收（开着就收、没开就弹），
+// 而不是排进一条「等着再弹一次」的队 —— 原生在那一格的回答是「已经开着了，这一句不该再弹」。
 const popupQueue = 1
 
 // Run 起托盘图标并阻塞，直到 ctx 被取消或用户点了「退出」。
@@ -105,7 +106,7 @@ func Run(ctx context.Context, deps Deps) error {
 	t := &fyneTray{deps: deps, ready: make(chan struct{}), loopDone: make(chan struct{}),
 		popups: make(chan struct{}, popupQueue)}
 
-	// 图标点击（左键或右键）的收件协程，也是**弹层自己的线程**。
+	// 右键点图标的收件协程，也是**弹层自己的线程**。
 	//
 	// LockOSThread 在这里不是照抄上面那条协程的样式，是硬要求：弹层要 RegisterClassEx +
 	// CreateWindowEx + 一段自己的 GetMessage 循环，而 Win32 的窗归**造它的那条线程**，
@@ -129,13 +130,13 @@ func Run(ctx context.Context, deps Deps) error {
 		// tappedRight 在库里都是**全局函数指针**，写在 systray.Run 之后就是两条线程无同步地
 		// 读写同一个指针。
 		//
-		// 2026-10-08 起左键与右键走同一条路：都弹出那张自绘菜单。右键会顶掉库里
-		// wt.showMenu() 那一步 —— 而那一步正是这一轮要换掉的东西：HMENU 那张菜单在系统手里，
-		// 样式接口只有主题、字体和所有者绘制，给不出我们要的那张同源弹层卡片（2026-10-10 起
-		// 是深色圆角，此前是 Win10 浅色 —— 两种都归不了 HMENU 那套样式接口）。
-		// 这条门是单向的（弹菜单的函数是私有的，从外面调不回来），所以「顶掉原生菜单」不再是
-		// 禁令，而是这一轮的**机制**：判据从「绝对不许注册」收窄成「注册了就必须自己把菜单画出来、
-		// 并且把失败报出来」，钉在 TestSecondaryHookReplacesTheNativeMenuAndReportsFailure 那一格里。
+		// 2026-10-08 起右键走我们自己的弹层，顶掉库里 wt.showMenu() 那一步 —— HMENU 那张菜单
+		// 在系统手里，样式接口只有主题、字体和所有者绘制，给不出我们要的那张同源弹层卡片
+		// （2026-10-10 起是深色圆角）。这条门是单向的（弹菜单的函数是私有的，从外面调不回来），
+		// 所以「顶掉原生菜单」不再是禁令，而是这一轮的**机制**：判据从「绝对不许注册」收窄成
+		// 「注册了就必须自己把菜单画出来、并且把失败报出来」，钉在
+		// TestSecondaryHookReplacesTheNativeMenuAndReportsFailure 那一格里。
+		// 左键那一个钩子不弹菜单：它是「打开/隐藏主界面」（见 queueIconClick）。
 		systray.SetOnTapped(t.queueIconClick)
 		systray.SetOnSecondaryTapped(t.queuePopupMenu)
 		// onExit 留空：循环真正结束的证据是上面那个 close，不是这个回调
@@ -371,12 +372,19 @@ func (t *fyneTray) edit(e ItemEdit) {
 	}
 }
 
-// queueIconClick 是 systray 在**消息循环线程**上调的那一句：左键点图标也弹出同一张自绘菜单。
+// queueIconClick 是 systray 在**消息循环线程**上调的那一句：左键点图标 = 打开主界面
+// （窗已经摆在屏幕上时把它收起），不再弹出菜单 —— 弹层只归右键（2026-10-19 起改回这一格）。
 //
-// 2026-10-08 起左键不再走「打开/隐藏主界面」那一条路，而是与右键共享弹层：
-// 开着就收起，没开就排队弹出。所有不阻塞与跨线程的规矩与 queuePopupMenu 相同。
+// 分派可能阻塞（读注册表、起窗），而这里是 systray 的消息循环线程：另起协程去 perform，
+// 与菜单行点击的收件协程同一条规矩。菜单正开着时只把菜单收起就收工 —— 那一下不该既收菜单
+// 又开窗（两件事互相抢现场：收起还没走完窗就弹出来）。跨线程递 wmAppDismiss 的理由与
+// queuePopupMenu 那一条相同。
 func (t *fyneTray) queueIconClick() {
-	t.queuePopupMenu()
+	if h := popupHWND.Load(); h != 0 {
+		procPostMessage.Call(uintptr(h), wmAppDismiss, 0, 0)
+		return
+	}
+	go t.perform(IDIconClick)
 }
 
 // queuePopupMenu 是 systray 在**消息循环线程**上调的那一句（库的 tappedRight 与左键那一个是同一个

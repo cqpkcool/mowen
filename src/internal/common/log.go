@@ -102,7 +102,7 @@ func SetLogDir(rootDir string) {
 	if rootDir == "" {
 		return
 	}
-	dir := filepath.Join(rootDir, "log")
+	dir := filepath.Join(rootDir, logDirName)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
 	}

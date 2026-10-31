@@ -15,6 +15,8 @@
 .qdrant-panel {
   display: none;
   position: absolute;
+  /* 2026-10-29 起这块面板以标签页打开；2026-10-30 标签条搬进顶栏之后，工作区只剩一行，
+     覆盖区于是从顶栏下沿一直铺到底（自带标题条与 ✕ 已在 10-29 退场，出口是顶栏标签的 ✕ 与 Esc）。 */
   grid-row: 1 / -1;
   grid-column: 2 / -1;
   inset: 0;
@@ -27,8 +29,16 @@
 }
 .qdrant-panel.active { display: flex; }
 
+/* 2026-10-12 起这块面板里装的不止四格读数：统计卡片、新建/清空两格表单、集合表与集合面
+   （详情 + 向量点翻页）都住在这里，而 .qp-body 是滚动容器——贴边画卡片会让描边被裁掉一半。
+   只给这一块加内距，不碰 .qp-body 本身：画布侧那张面板在 2026-10-11 被裁定「通栏贴边」，
+   改公共规则就会把那一刀抹回来。 */
+.qdrant-panel .qp-body { padding: 10px 12px; }
+
 /* 头部统一成主框架 .chat-head 那一条形状（2026-10-11 用户裁定「modal-head / qp-head 等头部统一成 chat-head」）：
-   6px 内距 + --titlebar 那档底 + 方角。维护面板那些 .modal-head.qp-head 一并变 chat-head（verify_maint_tables 只钉类名+方角无投影，不钉底）。 */
+   6px 内距 + --titlebar 那档底 + 方角。维护面板那些 .modal-head.qp-head 一并变 chat-head（verify_maint_tables 只钉类名+方角无投影，不钉底）。
+   2026-10-12 同一句裁定之后又改判了一次形状：这一条里只剩标题与关闭那枚钮——状态行与刷新/启动/停止
+   三枚钮从 header 退场，动作改挂到读数行自己身上（所以这里不再需要给状态那一行限宽折行）。 */
 .qp-head {
   display: flex;
   align-items: center;
@@ -40,36 +50,15 @@
   border-radius: 0;
 }
 .qp-title { font-weight: 600; font-size: 13px; }
-/* 一句话状态：读数只照抄回包的三个旗子，不在前端再拼一遍判据 */
-.qp-state {
-  font-size: 12px;
-  color: var(--text-secondary, #b0b0b0);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 46%;
-}
 .qp-body {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
 }
 
-/* 读数两列铺开：窄起来自然换行，不给它写死列数 */
-.qp-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 6px 18px;
-}
-.qp-cell { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
-.qp-k { flex: 0 0 72px; color: var(--text-secondary, #b0b0b0); font-size: 12px; }
-.qp-v {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-family: var(--mono);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
+/* 读数那三行（地址端口 / 向量服务 / 自动拉起）的排版全部复用画布侧那一套（.kbmp-info-row/-k/-v/-actions
+   与 .kbmp-info-note 住在 style.css/18），这里一份都不再写：两块面板同形状是 2026-10-12 那次改判的
+   全部内容，把同一套行式排法在这里再抄一遍（原来的 .qp-grid/.qp-cell/.qp-k/.qp-v）就是第二个出处。 */
 
 /* 一句人话（为什么连不上 / 刚退出是为什么）。:empty 直接消失，省掉一套 hidden 属性判据：
    display 类规则永远赢过 UA 的 [hidden]，那种「藏不住」是安静的。 */

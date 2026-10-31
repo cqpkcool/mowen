@@ -40,19 +40,11 @@ func NewByokVisionOcr() *ByokVisionOcr {
 			mt = n
 		}
 	}
-	provider := strings.ToLower(os.Getenv("NUPHUS_MCP_VISION_PROVIDER"))
-	if provider == "" || provider == "auto" {
-		if strings.Contains(strings.ToLower(base), "anthropic.com") {
-			provider = "anthropic"
-		} else {
-			provider = "openai"
-		}
-	}
 	return &ByokVisionOcr{
 		apiKey:    os.Getenv("NUPHUS_MCP_VISION_API_KEY"),
 		baseURL:   strings.TrimRight(base, "/"),
 		model:     os.Getenv("NUPHUS_MCP_VISION_MODEL"),
-		provider:  provider,
+		provider:  ResolveVisionProvider(os.Getenv("NUPHUS_MCP_VISION_PROVIDER"), base),
 		maxTokens: mt,
 	}
 }
@@ -81,7 +73,12 @@ func (b *ByokVisionOcr) Recognize(img image.Image) ([]TextBlock, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseTextBlocks(raw), nil
+	blocks, ok := parseOcrReply(raw)
+	if !ok {
+		return nil, errOcrReplyUnparsed("视觉模型 OCR", raw)
+	}
+	// 与远程档同一条换算：归一化坐标的判据与理由见 ocr_reply_rect.go。
+	return pixelRects(blocks, img), nil
 }
 
 // callVision 把图片 + prompt 发给视觉模型，返回模型文本。
@@ -187,41 +184,6 @@ func extractVisionText(provider string, raw []byte) string {
 		}
 	}
 	return string(raw)
-}
-
-// parseTextBlocks 从视觉模型回复中尽力提取文本块（kind=text 视为可读文字）。
-func parseTextBlocks(raw string) []TextBlock {
-	var arr []struct {
-		Kind string `json:"kind"`
-		Text string `json:"text"`
-		Rect struct {
-			X, Y, W, H int
-		} `json:"rect"`
-		Confidence float32 `json:"confidence"`
-	}
-	start := strings.Index(raw, "[")
-	end := strings.LastIndex(raw, "]")
-	if start < 0 || end <= start {
-		return nil
-	}
-	if err := json.Unmarshal([]byte(raw[start:end+1]), &arr); err != nil {
-		return nil
-	}
-	out := make([]TextBlock, 0, len(arr))
-	for _, e := range arr {
-		if e.Kind != "text" || e.Text == "" {
-			continue
-		}
-		out = append(out, TextBlock{
-			Text:       e.Text,
-			X:          e.Rect.X,
-			Y:          e.Rect.Y,
-			W:          e.Rect.W,
-			H:          e.Rect.H,
-			Confidence: e.Confidence,
-		})
-	}
-	return out
 }
 
 func orDefault(s, d string) string {

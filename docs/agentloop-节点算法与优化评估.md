@@ -276,7 +276,7 @@ mermaid 把自带样式表以 `#渲染id .node rect{…}` 内联进 SVG —— I
 | hermes-agent | 影子 git（`GIT_DIR`/`GIT_WORK_TREE` 指到自己的 store + 独立 index，比对基准是一个 **commit**） | `tools/checkpoint_manager.py:207,636,692` | 能 |
 | grok-build | hunk-tracker（工具流式产生 hunk）+ fs 监听做 agent/外部写入归因，另在真仓库上跑 `status --porcelain=v2` | `xai-hunk-tracker/src/session/…/queries.rs:118,127`；`xai-grok-workspace/src/session/git.rs:1327` | 能（靠 fsnotify） |
 | codex | 纯内存 `turn_diff_tracker`：只累计 `apply_patch` 的**净** delta | `codex-rs/core/src/turn_diff_tracker.rs:47,92` | **不能**（非精确 delta 时显式 `invalidate()`） |
-| cc-haha | `useTurnDiffs` 收集 FileEdit/FileWrite 的 `structuredPatch` | `src/hooks/useTurnDiffs.ts:36,79` | **不能**（服务端评审另走真仓库 `diff --numstat`） |
+| cc-haha | `useTurnDiffs` 收集 FileEdit/FileWrite 的 `structuredPatch` | `src/hooks/useTurnDiffs.ts:36,79` | **不能**（服务端另走真仓库 `diff --numstat`） |
 | SoL-Pi | 模型自报 `files_changed` 数组 | `extensions/online-context-compact/tools.ts:13` | 不能，且无行数 |
 | pi | 无（编辑 diff 只用于展示） | — | — |
 

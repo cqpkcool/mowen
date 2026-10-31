@@ -61,26 +61,41 @@
     return parts.length ? parts.join(' · ') : '未记参数快照';
   }
 
-  /** cxhShell 惰性建弹窗壳子。用仓库那一套满屏层（.fullscreen-modal），不再自建窄盒。 */
+  /** cxhShell 惰性建弹窗壳子。形状＝那三张维护窗体同一种（.modal.region + qp-head），
+   *  所以必须挂进 section.layout 而不是 body：覆盖范围由网格表达（grid-column: 2 / -1），
+   *  挂到 body 下面那三条几何就落不到那块地上，而 HTML 看起来一模一样。
+   *  建壳发生在首次点开，bindModals 那批监听早在启动时就绑完了，因此这一张自己接上同一条出口：
+   *  钮带 data-close + 这里补一个 closest 监听，写法与 bindModals 里那条逐字对齐。 */
   function cxhShell() {
     if (cxhEls) return cxhEls;
     var root = document.createElement('div');
-    root.className = 'fullscreen-modal';
+    root.className = 'modal region';
     root.id = 'ctxCompactionModal';
+    root.hidden = true;
     root.innerHTML =
-      '<div class="modal-header">' +
-      '<div class="header-left"><span class="fm-title">压缩前后对比</span>' +
-      '<span class="cxh-sub"></span></div>' +
-      '<div class="header-actions"><span class="close-btn" title="关闭">✕</span></div>' +
+      '<div class="modal-box">' +
+      '<div class="modal-head qp-head"><span class="qp-title">压缩前后对比</span>' +
+      '<span class="cxh-sub"></span><span class="spacer"></span>' +
+      '<button type="button" class="qp-close" data-close title="关闭（Esc）" aria-label="关闭">' + QP_CLOSE_SVG + '</button>' +
       '</div>' +
-      '<div class="modal-body source active">' +
+      '<div class="modal-body">' +
       '<div class="mowen-content"><div class="cxh-body"></div></div>' +
+      '</div>' +
       '</div>';
-    document.body.appendChild(root);
-    root.querySelector('.close-btn').addEventListener('click', function () { cxhClose(); });
-    document.addEventListener('keydown', function (e) {
-      if (root.classList.contains('active') && e.key === 'Escape') { e.preventDefault(); cxhClose(); }
+    $('.layout').appendChild(root);
+    root.addEventListener('click', function (e) {
+      if (e.target === root) { cxhClose(); return; }
+      if (e.target.closest && e.target.closest('[data-close]')) cxhClose();
     });
+    // Esc 走自己这条而不是 bindModals 那条「.modal 一次全关」：那张只置 hidden，
+    // 而 cxhClose 还要清 cxhOpen / cxhOnly —— 漏清就是下次打开时「只看这条」的筛选留在一份新名单上。
+    // 所以必须在**捕获**阶段截住冒泡那条（口径同 #ctxCompactionModal 那两层）。
+    document.addEventListener('keydown', function (e) {
+      if (root.hidden || e.key !== 'Escape') return;
+      e.stopPropagation();
+      e.preventDefault();
+      cxhClose();
+    }, true);
     cxhEls = {
       root: root,
       sub: root.querySelector('.cxh-sub'),
@@ -91,7 +106,7 @@
 
   function cxhClose() {
     var s = cxhShell();
-    s.root.classList.remove('active');
+    s.root.hidden = true;
     s.body.innerHTML = '';
     cxhRows = [];
     cxhOpen = {};
@@ -111,7 +126,7 @@
     cxhBusy = true;
     s.sub.textContent = '正在读取…';
     s.body.innerHTML = '';
-    s.root.classList.add('active');
+    s.root.hidden = false;
     var q = '?sessionId=' + encodeURIComponent(S.sessionId || '');
     var base = API + '/' + S.worker.id;
     Promise.all([

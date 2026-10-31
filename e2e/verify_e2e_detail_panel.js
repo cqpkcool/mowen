@@ -1,4 +1,5 @@
-// 断言：E2E 测试节点的「工具活动 / 为什么没测」在**真浏览器**里看得见。
+// 断言：E2E 测试节点的「工具活动 / 为什么没测」，以及它下游「测试收敛」分支节点的
+//       「为什么走这条边、其余规则为什么没走」，在**真浏览器**里看得见。
 //
 // 为什么必须有这一套（Go 侧已有两道围栏，仍然不够）：
 //   · nodes/e2e_test.go 只证明 recordE2E* 把键写进了 NodeRun.ResponseJSON；
@@ -8,17 +9,24 @@
 //
 // 跑的是最真实的一条路径：e2e-test 出厂画布 + 一轮纯对话任务（假模型不产 tool_calls）
 //   ⇒ model → branch(toolcalls:none) → e2e 节点 A 闸门：
-//        第 1 次命中「零可测产物」= fail 回炉（不发 LLM，把「先写文件再来测」投给下一次生成）
-//        ⇒ branch2(fail) → model → branch(none) → e2e 第 2 次命中 = skipped → end
-//   （2026-09-22 改判据前：第 1 次就直接 skip，于是「什么都没实现」被零成本吞掉、画布照样报完成。）
+//        命中「零可测产物」= 三态里的 **不适用**（skipped，归一 pass=true）→ branch2(skip) → end
+//        整轮只有 1 次模型执行、0 次工具执行——这是本套件守的工作量上界。
+//   （2026-09-22 曾一度改成「首次 fail 回炉 model、第二次才 skip」，同日撤回：一句 hello 因回炉文案
+//     被模型当成任务而烧掉 14 次模型执行 / 175.5s，且产物一旦出现闸门就永久不再命中。见 docs R-21。）
 //
 // 断言分三层：
-//   A 组（API）：本轮真的回炉过一次 —— 两个 e2e nodeRun、中间夹着 model，
-//               第 1 个 judge={pass:false, 非 skipped}+issues 带根因，第 2 个 judge.skipped=true；
-//               两者的 responseJson 都带 {skippedBeforeModel,skipReason,artifacts}，且 requestJson 恒空
+//   A 组（API）：e2e 只执行 1 次、model 只执行 1 次；judge={skipped:true, pass:true}、无 issues；
+//               responseJson 带 {skippedBeforeModel,skipReason,artifacts}，且 requestJson 恒空
 //               —— 闸门在发模型之前就 return，有请求体即说明「零成本」被写坏了。
-//   D 组（DOM） ：逐轮明细弹窗里「待测产物清单」小节、空态文案、「未发起测试」一行的值
-//               **逐字等于** API 的 skipReason；回炉那一轮的判定徽章是「✗ 不通过」+ issues 原文。
+//   D 组（DOM） ：节点执行明细弹窗里「待测产物清单」小节、空态文案、「未发起测试」一行的值
+//               **逐字等于** API 的 skipReason；判定徽章是「⚠ 不适用」而不是「✗ 不通过」。
+//   B 组（API）：「测试收敛」分支节点落库的路由决策——走向带**节点名**（不是裸 ID）、整张规则清单
+//               的求值状态（hit/miss/unreached）、输入信号快照，且理由不再写成 `e2e.pass=<bool>`
+//               （那种写法会把「不适用」渲染成「测试通过」）。
+//   E 组（DOM） ：分支节点行的「本节点不调用模型」自证一行、走向是节点名、「评估依据」小节把
+//               skip 那条渲染成「· 未轮到」，快照里判定是「不适用」。
+//               —— 这三条正是 2026-09-23 用户看截图问「分支节点是否调用模型，怎么没有提交信息 /
+//                  模型参数」的根因：面板只给「命中那一条」，剩下的都是空白。
 //
 // 退出码：0=全通过 · 1=断言失败 · 2=环境/脚本异常
 const path = require('path');
@@ -41,15 +49,18 @@ async function e2eRun(page) {
     const list = Array.isArray(runs) ? runs : [];
     let best = null;
     list.forEach(r => { if (r && (!best || (r.startedAt || 0) >= (best.startedAt || 0)) && r.id) best = r; });
-    if (!best) return { runs: list.length, runId: '', status: '', types: [], nr: null, first: null, e2eCount: 0 };
+    if (!best) return { runs: list.length, runId: '', status: '', types: [], nr: null, first: null, e2eCount: 0, branches: [] };
     const d = (await (await fetch(p + '/agentloop/runs/' + encodeURIComponent(best.id))).json()).data || {};
     const nrs = d.nodeRuns || [];
-    // nodeRuns 按执行顺序返回：两个 e2e 依次是「第 1 次命中闸门（fail 回炉）」与「第 2 次（skip 收尾）」。
+    // nodeRuns 按执行顺序返回：零产物那一轮只应有一个 e2e 行（不适用直接收口，不回炉重测）。
     const e2es = nrs.filter(x => x && x.nodeType === 'e2e');
     return {
       runs: list.length, runId: best.id, status: d.status || best.status || '',
       types: nrs.map(x => x.nodeType),
       first: e2es[0] || null, nr: e2es[e2es.length - 1] || null, e2eCount: e2es.length,
+      // 分支行按执行序带出（本轮有两个：[是否调用工具] 与 [测试收敛]）。谁是谁不靠下标猜——
+      // 靠 responseJson.rules 里的标签认，只有测试收敛会配 e2e 规则。
+      branches: nrs.filter(x => x && x.nodeType === 'branch'),
     };
   }, { base: BASE, wid: WID });
 }
@@ -107,12 +118,12 @@ async function expandNode(page, nrid) {
 
     // ── 1. 跑一轮纯对话：假模型不回 tool_calls ⇒ 画布必然走到 e2e 节点的 A 闸门
     await H.runRound(page, '帮我写一个 react 登录页面', 800);
-    // 同步点：等 run 进终态（落库是异步的，且回炉后还有第二次模型调用，半程读必然少一个 e2e 节点）。
+    // 同步点：等 run 进终态（落库是异步的，半程读会少节点，A7/A8 的次数断言必须在终态后读）。
     let found = { runs: 0, runId: '', status: '', types: [], nr: null, first: null, e2eCount: 0 };
     const settled = await waitRunSettled(page, BASE, WID, 90000);
     found = await e2eRun(page);
     const nr = found.nr;
-    // 前置条件本身也要断言：run 必须**跑到终态且正常收尾**（error/limit 说明回炉链条把任务打挂了；
+    // 前置条件本身也要断言：run 必须**跑到终态且正常收尾**（error/limit 说明链条把任务打挂了；
     // running = 90s 都没收尾）。没有 A0，后面整段会在无对象状态下报红，看不出根因。
     check('A0 本轮画布 run 已进终态且正常收尾', settled.status === 'done',
       'status=' + settled.status + ' run=' + settled.runId);
@@ -134,30 +145,68 @@ async function expandNode(page, nrid) {
     check('A6 闸门路径**没有**请求体（零成本跳过 = 一次 LLM 调用都没发）',
       Object.keys(req).length === 0, 'reqKeys=' + Object.keys(req).join(','));
 
-    // ── 2b. 回炉：本轮真的因为「什么都没实现」被退回 model 补做了一次
-    const first = found.first || {};
-    const fj = first.judge || {};
-    check('A7 一轮纯对话里 e2e 节点被执行 2 次（第 1 次 fail 回炉、第 2 次 skip 收尾）',
-      found.e2eCount === 2, 'e2eCount=' + found.e2eCount + ' types=' + found.types.join(','));
-    // fail 边指 model：两个 e2e 之间必须又跑过一次 model，否则回炉只是画布上的装饰线。
-    check('A8 fail→model 回炉边真的被走过（两个 e2e 之间有 model）',
-      found.types.lastIndexOf('model') > found.types.indexOf('e2e'), found.types.join(','));
-    check('A9 第 1 次闸门判 fail 且不是 skipped（无产物不再被零成本吞掉）',
-      fj.pass === false && !fj.skipped, JSON.stringify(fj));
-    check('A10 fail 的 issues 给出根因与动作（让模型知道该去写文件）',
-      (fj.issues || []).join(' ').indexOf('可测产物') >= 0
-      && (fj.issues || []).join(' ').indexOf('write_file') >= 0, JSON.stringify(fj.issues));
-    const sj = (found.nr && found.nr.judge) || {};
-    // 必须带上 e2eCount===2：只有 1 个 nodeRun 时 first 与 nr 是同一行，「第 2 次 skipped」会被同一行
-    // 的 skipped 判定蒙对（变异验证里 A11 就是这样假绿的）。
-    check('A11 第 2 次闸门仍是 skipped 收尾（纯问答任务最多被回炉一次）',
-      found.e2eCount === 2 && sj.skipped === true && sj.pass === true, JSON.stringify(sj));
+    // ── 2b. 三态里的「不适用」：零产物首轮即收口，不回炉、不伪装失败（守的是**工作量上界**）
+    const j = nr.judge || {};
+    check('A7 一轮纯对话里 e2e 节点只执行 1 次（不适用直接收口，不再重测）',
+      found.e2eCount === 1, 'e2eCount=' + found.e2eCount + ' types=' + found.types.join(','));
+    // 上界的真正含义：没有 fail→model 那条回炉边被点着。回炉曾把一句 hello 烧成 14 次模型执行。
+    check('A8 整轮 model 只执行 1 次（零产物问答不该触发任何修复回环）',
+      found.types.filter(t => t === 'model').length === 1, found.types.join(','));
+    check('A9 闸门判 skipped 且归一为 pass=true（不适用 ≠ 测试不通过，不该把画布推向 model）',
+      j.skipped === true && j.pass === true, JSON.stringify(j));
+    check('A10 判定里没有 issues（issues 是失败归因，会驱动修复回环；不适用没有归因）',
+      !(j.issues && j.issues.length), JSON.stringify(j.issues));
+    check('A11 节点产出如实写明「不适用」（该交付却零交付要被看见，而不是静默跳过）',
+      String(nr.output || '').indexOf('不适用') >= 0, JSON.stringify(String(nr.output || '').slice(0, 160)));
 
-    // ── 3. D 组：真浏览器里打开「逐轮明细」弹窗，量像素级的文本
+    // ── 2c. B 组：下游「测试收敛」分支节点落库的路由决策。
+    // 这一节是 2026-09-23 那张截图问出来的：面板只给「命中那一条」的 label + 理由 + 裸 ID 走向，
+    // 剩下的空白被读成了「分支节点是不是也调了模型，怎么没有提交信息与模型参数」。
+    const br = (found.branches || []).filter(b => {
+      const rs = (b.responseJson || {}).rules || [];
+      return rs.some(r => String((r && r.label) || '').indexOf('E2E') >= 0);
+    }).pop() || null;
+    const bdec = (br && br.responseJson) || {};
+    check('B0 本轮有带规则清单的「测试收敛」分支 nodeRun',
+      !!br && Array.isArray(bdec.rules) && bdec.rules.length > 0,
+      'branches=' + (found.branches || []).length + ' keys=' + Object.keys(bdec).join(','));
+    if (!br) throw new Error('前置条件不满足：没有带 rules 的分支 nodeRun（引擎未落库决策轨迹）');
+    check('B1 分支节点自证「没调模型」（noModel=true）', bdec.noModel === true, String(bdec.noModel));
+    // 截图里那条是「ln-mucty88y2576d5a节点（ln-mucty88y2576d5a）」——名字丢了，只剩裸 ID。
+    check('B2 走向带目标节点名与类型（不是裸 ID）',
+      typeof bdec.nextName === 'string' && bdec.nextName.length >= 2 && !/^ln-/.test(bdec.nextName) && !!bdec.nextType,
+      'nextName=' + JSON.stringify(bdec.nextName) + ' nextType=' + bdec.nextType);
+    const bstates = bdec.rules.map(r => r.state).join(',');
+    const blabels = bdec.rules.map(r => r.label).join(',');
+    check('B3 整张规则清单都在（4 条规则 + 默认，按出边 seq 求值序）',
+      bdec.rules.length === 5 && blabels === '有工具,E2E 测试:fail,E2E 测试:pass,E2E 测试:skip,默认',
+      'n=' + bdec.rules.length + ' labels=' + blabels);
+    check('B4 求值状态如实：首条命中即停，命中项之后的 skip 是「未轮到」，default 不算走兜底',
+      bstates === 'miss,miss,hit,unreached,miss', 'states=' + bstates);
+    check('B5 每条规则都带目标名 + 目标类型（前端不必拿 ID 去猜文案）',
+      bdec.rules.every(r => r.toName && r.toType),
+      JSON.stringify(bdec.rules.map(r => [r.label, r.toName, r.toType])));
+    const hitRule = bdec.rules.filter(r => r.state === 'hit')[0] || {};
+    // 两套数据（「命中那一条」与「整张清单」）各说各话的话，面板就会自相矛盾——这里钉死同源。
+    check('B6 命中的那条 == 实际走向（label 与 nextNode 对得上）',
+      hitRule.label === bdec.label && hitRule.to === bdec.nextNode,
+      'hit=' + JSON.stringify([hitRule.label, hitRule.to]) + ' dec=' + JSON.stringify([bdec.label, bdec.nextNode]));
+    const sig = bdec.signals || {};
+    check('B7 输入信号快照在：判定是三态的「不适用」，工具调用数 0',
+      !!sig.judge && sig.judge.verdict === '不适用' && sig.toolCalls === 0, JSON.stringify(sig));
+    check('B8 快照里的不适用原因 == 判定里的 skipReason（同一次判定，两处口径必须一致）',
+      !!sig.judge.skipReason && sig.judge.skipReason === j.skipReason,
+      'branch=' + JSON.stringify(sig.judge.skipReason) + ' judge=' + JSON.stringify(j.skipReason));
+    check('B9 命中理由已三态化：写明「不适用」，且不出现 .pass=<bool> 那种老写法',
+      String(bdec.reason).indexOf('不适用') >= 0 && !/\.pass=/.test(String(bdec.reason)),
+      JSON.stringify(bdec.reason));
+
+    // ── 3. D 组：真浏览器里打开「节点执行明细」弹窗，量像素级的文本
     const traceBtn = '#sessionTaskList .task-row .trace-btn';
     check('trace-btn 存在', (await page.locator(traceBtn).count()) === 1, 'count=' + await page.locator(traceBtn).count());
     await page.evaluate(sel => document.querySelector(sel).click(), traceBtn);
-    await page.waitForSelector('#traceModal.active', { timeout: 10000 });
+    // 2026-10-13 起这张是 .modal.region 覆盖区，开合看 hidden 属性，不再挂 .active 类。
+    await page.waitForSelector('#traceModal:not([hidden])', { timeout: 10000 });
     await page.waitForSelector('#roundTraceList .rt-node-tree-node', { timeout: 10000 });
     await page.waitForTimeout(400);
 
@@ -181,20 +230,38 @@ async function expandNode(page, nrid) {
     check('D5 闸门路径不渲染「模型请求 / 响应」小节（无数据即无小节）',
       txt.indexOf('模型请求 / 响应') < 0, txt.slice(0, 260));
 
-    // ── 4. 回炉那一轮在真浏览器里的样子：✗ 不通过 + 逐字 issues（否则用户只看到两个一样的跳过节点）
-    const expand1 = await expandNode(page, first.id);
-    check('D6 回炉轮的 e2e 行可展开（data-nrid 与 API 一致）', expand1 === 'ok', expand1);
-    const txt1 = await page.evaluate((id) => {
+    // ── 4. 三态徽章在真浏览器里的样子：「⚠ 不适用」而不是「✗ 不通过」，原因逐字给到面板。
+    // 不再二次 expandNode：本行 D1~D5 已展开，同一个头再点一次是**折叠**（会读出空文本，看着像断言失败）。
+    check('D6 判定徽章是「⚠ 不适用」（不是「✗ 不通过」——把不适用报成失败就会触发回炉）',
+      txt.indexOf('⚠ 不适用') >= 0 && txt.indexOf('✗ 不通过') < 0, txt.slice(0, 260));
+    check('D7 不适用原因逐字等于 API 的 skipReason（Go 写什么，面板就给什么）',
+      !!j.skipReason && txt.indexOf(j.skipReason) >= 0, 'api=' + JSON.stringify(j.skipReason));
+    check('D8 没有「发现的问题」小节（不适用不该留下失败归因）',
+      txt.indexOf('发现的问题') < 0, txt.slice(0, 260));
+
+    // ── 5. E 组：分支节点那一行的真 DOM。截图里红框那块空白就在这里。
+    const bexp = await expandNode(page, br.id);
+    check('分支节点行可展开（data-nrid 与 API 一致）', bexp === 'ok', bexp);
+    const btxt = await page.evaluate((id) => {
       const n = Array.from(document.querySelectorAll('#roundTraceList .rt-node-tree-node'))
         .filter(x => x.getAttribute('data-nrid') === id)[0];
       return n ? (n.innerText || '') : '';
-    }, first.id);
-    const issues1 = (fj.issues || []).map(s => String(s));
-    check('D7 回炉轮判定徽章是「✗ 不通过」（不是「不适用」）',
-      txt1.indexOf('✗ 不通过') >= 0 && txt1.indexOf('不适用') < 0, txt1.slice(0, 260));
-    check('D8 回炉轮的 issues 原文逐字渲染（Go 写什么，面板就给什么）',
-      issues1.length > 0 && issues1.every(s => txt1.indexOf(s) >= 0),
-      'issues=' + JSON.stringify(issues1) + ' domLen=' + txt1.length);
+    }, br.id);
+    check('E1 「本节点不调用模型」的自证一行真的渲染出来了',
+      btxt.indexOf('本节点不调用模型') >= 0 && btxt.indexOf('提交信息') >= 0, 'len=' + btxt.length);
+    // 裸 ID 文案是 nodeTypeLabel(id) 兜底出来的（'ln-xxx节点（ln-xxx）'），修前正是这个样子。
+    check('E2 走向显示目标节点名，不再出现「ln-…节点（ln-…）」裸 ID',
+      btxt.indexOf(bdec.nextName + '（') >= 0 && btxt.indexOf('节点（ln-') < 0,
+      'want=' + JSON.stringify(bdec.nextName + '（') + ' ' + btxt.slice(0, 300));
+    check('E3 「评估依据」小节在（修前这一节整块不存在）',
+      btxt.indexOf('评估依据') >= 0 && btxt.indexOf('求值时的输入快照') >= 0, btxt.slice(0, 260));
+    check('E4 五条规则逐条列出，命中标 ✓、未轮到的 skip 标「· 未轮到」',
+      btxt.indexOf('#3 E2E 测试:pass') >= 0 && btxt.indexOf('#4 E2E 测试:skip') >= 0 &&
+      btxt.indexOf('✓ 命中') >= 0 && btxt.indexOf('· 未轮到') >= 0 && btxt.indexOf('— 未命中') >= 0,
+      btxt.slice(0, 400));
+    check('E5 快照把「不适用」给到面板（Go 的三态文案，前端不自己拼）',
+      btxt.indexOf('不适用') >= 0 && btxt.indexOf('工具调用数') >= 0, btxt.slice(0, 400));
+    check('E6 没有退化到「无路由决策记录」空态', btxt.indexOf('无路由决策记录') < 0, '');
 
     check('console.error 为 0', h.errors.length === 0, h.errors.slice(0, 3).join(' | '));
     check('pageerror 为 0', h.pageErrors.length === 0, h.pageErrors.slice(0, 3).join(' | '));

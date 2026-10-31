@@ -2,7 +2,6 @@ package impl
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/mowen/mowen-go/src/internal/docproc/ooxml"
@@ -118,34 +117,9 @@ func planParagraphEdit(raw []byte, inSpan []ooxml.TextRun, ed spi.Edit, rep *spi
 }
 
 // parseDocxAnchor 解析锚点，返回 (段落号, run 号或 -1, 错误)。
-//
-// 解析失败必须报错而不是当 0 号处理：把 "p:3" 与 "p3" 混为一谈会改错段落，
-// 而改写是落盘的，用户不会收到第二次机会。
+// 规则住在 spi.ParseBlockAnchor——Read 编号、这里定位、wordproc 排版都调那一处。
 func parseDocxAnchor(a string) (int, int, error) {
-	a = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(a), "<!--"))
-	a = strings.TrimSuffix(a, "-->")
-	if !strings.HasPrefix(a, "p"+spi.SepBlock) {
-		return 0, -1, fmt.Errorf("锚点 %q 形状不对，期望 p:N 或 p:N.r:M", a)
-	}
-	head, runPart, hasRun := strings.Cut(a[len("p"+spi.SepBlock):], spi.SepRun)
-	pi, err := strconv.Atoi(strings.TrimSpace(head))
-	if err != nil {
-		return 0, -1, fmt.Errorf("锚点 %q 的段落号不是整数：%w", a, err)
-	}
-	if pi < 0 {
-		return 0, -1, fmt.Errorf("锚点 %q 的段落号不能为负", a)
-	}
-	if !hasRun {
-		return pi, -1, nil
-	}
-	ri, err := strconv.Atoi(strings.TrimSpace(runPart))
-	if err != nil {
-		return 0, -1, fmt.Errorf("锚点 %q 的 run 号不是整数：%w", a, err)
-	}
-	if ri < 0 {
-		return 0, -1, fmt.Errorf("锚点 %q 的 run 号不能为负", a)
-	}
-	return pi, ri, nil
+	return spi.ParseBlockAnchor(a)
 }
 
 func joinRunTexts(runs []ooxml.TextRun) string {

@@ -560,6 +560,120 @@ func (s *DocSchema) Skeleton() string {
 	return string(skeleton(s.root))
 }
 
+// ─────────────────────────────────────────────────────────── JSON Schema 写法
+//
+// 2026-10-26 用户裁定「每一个 html 模板页对应一个 json schema，每个 json schema 都由 html
+// 模板推导而来」。这一枚就是那份 JSON Schema 的**唯一出处**：它是 Skeleton() 那一次推导结果的
+// 另一种写法（同一棵 shape 树），不是第二把尺，也没有第二份账。
+//
+// ⚠ 刻意**不落盘**（不写 <id>.schema.json）：schema 由模板字节现推（带 sha256 缓存，见 DocSchemaOf），
+// 「模板」与「数据规则」因此永不脱钩——手改代码、按提示词改、整份覆盖之后，这一格读到的就是
+// 新版式那一版规则。落一份文件等于养第二份账：模板一动它就过期，而过期那一版在界面上看起来
+// 仍然是真的。
+
+// jsonSchemaDraft 这一份文档的方言。写在文档里是为了让它能被拿去外部校验器直接用，
+// 而不是靠「我们这儿的 schema 长这样」这种口头约定。
+const jsonSchemaDraft = "https://json-schema.org/draft/2020-12/schema"
+
+// jsNode JSON Schema 里的一个位置。
+//
+// 字段次序刻意按**人读的次序**排（type 在前、结构在后），不是按 map 的字典序：
+// 这一份要原样显示在面板「数据规则」那一页上，"items" 排在 "type" 前面会让人先把结构读一遍
+// 才知道这一格是什么。encoding/json 对结构体按声明次序编，这也是这里不住 map[string]any 的理由。
+type jsNode struct {
+	Type                 string             `json:"type"`
+	Description          string             `json:"description,omitempty"`
+	Properties           map[string]*jsNode `json:"properties,omitempty"`
+	Required             []string           `json:"required,omitempty"`
+	Items                *jsNode            `json:"items,omitempty"`
+	AdditionalProperties *jsNode            `json:"additionalProperties,omitempty"`
+}
+
+// jsDoc 整份文档。同样按人读的次序：方言 → 名字 → 顶层类型 → 有哪些栏 → 哪几栏必写。
+type jsDoc struct {
+	Schema     string             `json:"$schema"`
+	Title      string             `json:"title,omitempty"`
+	Type       string             `json:"type"`
+	Properties map[string]*jsNode `json:"properties"`
+	Required   []string           `json:"required,omitempty"`
+}
+
+// JSONSchema 把这份模板推出来的形状写成一份缩进两格的 JSON Schema 文档（title 用模板的显示名）。
+//
+// 三处刻意不说满：
+//  1. **只有顶层那一串栏目进 required**（＝模板引用到的栏目），嵌套字段一律不标。
+//     判据是「模板引用过」而不是「必须有内容」：ValidateDocData 只挑结构、不挑缺键，
+//     把每一层都标成必填，等于让这份 schema 说一条没人执行的规矩——而读它的人会照它改数据。
+//  2. loose（推导期出现过「上下文没建立就走进体里」）时**不写 required**：那样的顶层键清单
+//     本身可能就是错的，与 Unfilled() 在同一情形下闭嘴是同一个理由——假告一次，这一格就没人信了。
+//  3. 字典层（shapeMap，内置 9 套的 customData 那一型）只给出值的形状并点明「键自由」，
+//     不编一列 properties：栏目名是数据侧自己起的，模板读不到它们。
+//
+// 没有形状（模板一个引用都没有）时返回 "{}"，与 Skeleton() 同一手：空文档不该被读成
+// 「这份模板不要任何数据」——那一句由 hasShape 与界面上的空态话来说。
+func (s *DocSchema) JSONSchema(title string) string {
+	if s == nil || s.root == nil || !s.HasShape() {
+		return "{}"
+	}
+	doc := jsDoc{
+		Schema:     jsonSchemaDraft,
+		Title:      title,
+		Type:       "object",
+		Properties: jsProperties(s.root),
+	}
+	if !s.loose {
+		doc.Required = s.Roots()
+	}
+	b, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		// 形状是自己构造的树，编不坏；真坏了交一份空文档也好过让整个回包变成 500。
+		return "{}"
+	}
+	return string(b)
+}
+
+// jsProperties 一层对象形状 → properties 那一格；没有字段时返回 nil（不画空对象）。
+//
+// 「引用到 .X 但没往里走过」的那一型落 `{"type":"object"}` 而没有 properties：
+// 那表示这里是个对象、里头写什么都收，比编一份空 properties 诚实（后者会被读成「这里不许有键」）。
+func jsProperties(s *shape) map[string]*jsNode {
+	if s == nil || len(s.fields) == 0 {
+		return nil
+	}
+	out := make(map[string]*jsNode, len(s.fields))
+	for _, f := range s.fields {
+		out[f.name] = jsNodeOf(f.shape)
+	}
+	return out
+}
+
+// jsNodeOf 一枚 shape → JSON Schema 的那一格。自由层（shapeFree）落 `{}`＝「这里什么形状都收」。
+func jsNodeOf(s *shape) *jsNode {
+	if s == nil {
+		return &jsNode{Type: "string"}
+	}
+	switch s.kind {
+	case shapeObject:
+		n := &jsNode{Type: "object"}
+		if p := jsProperties(s); p != nil {
+			n.Properties = p
+		}
+		return n
+	case shapeString:
+		return &jsNode{Type: "string"}
+	case shapeSlice:
+		return &jsNode{Type: "array", Items: jsNodeOf(s.elem)}
+	case shapeMap:
+		return &jsNode{
+			Type:                 "object",
+			Description:          "键自由（栏目名由数据自己起），值按下面这一枚形状",
+			AdditionalProperties: jsNodeOf(s.elem),
+		}
+	default:
+		return &jsNode{}
+	}
+}
+
 // Roots 模板引用到的顶层栏目键（字典序）。这一枚是面板「必须写出内容的栏目」那一格的取值域。
 func (s *DocSchema) Roots() []string {
 	if s == nil {

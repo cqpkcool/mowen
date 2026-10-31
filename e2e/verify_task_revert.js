@@ -183,7 +183,7 @@ function modalState(page) {
     H.check(results, 'R3 刷新后两行任务各自仍有一枚 ↩（canRevert 由库里重建，不是内存读数）',
       rr.length >= 2 && rr.every(x => x.revert), JSON.stringify(rr));
     H.check(results, 'R3b ↩ 的 title 说清「回退到开工之前」与链范围（按钮上读得出会撤掉哪一段）',
-      rr.every(x => /开工之前/.test(x.title) && /评审修订/.test(x.title)),
+      rr.every(x => /开工之前/.test(x.title) && /派生任务/.test(x.title)),
       JSON.stringify(rr.map(x => x.title)));
 
     // ── 点开任务 A 那一行（列表按 seq 排：首行 = 轮 A）─────────────────

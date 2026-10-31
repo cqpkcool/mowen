@@ -60,7 +60,7 @@ func sepAt(t *testing.T, items []Item, n int) int {
 	return -1
 }
 
-// TestBuildMenuShapeIsFixed 钉住 BuildMenu 的输出形状：九行、下标与 id 一一对应，
+// TestBuildMenuShapeIsFixed 钉住 BuildMenu 的输出形状：行序固定、下标与 id 一一对应，
 // 而且**与现值无关**（不管服务起没起来、登录项四种态哪一种）。
 //
 // 为什么形状要单独钉、而不满足于上面那条「行序」测试：那一条只看 ready 态，
@@ -71,9 +71,13 @@ func sepAt(t *testing.T, items []Item, n int) int {
 // 第二行（在浏览器中打开）是 2026-09-29 补的那一张脸：窗口现在启动就建（托盘态先藏着），
 // 但「开不出来」那几种（没带壳的构建、本机没有 WebView2 Runtime）仍然要有一条能走的退路，
 // 而这一族的形状判据要求它**恒在** —— 只在没窗时才画那一行，等于每次换现值都要重建菜单。
+//
+// 【2026-10-12：这一段里原来有两个连着的 "-"】那是用户报的「空隙太宽」的真身，不是行距。
+// want 现在只留一条 —— 而「别写成两条」这条规矩不能只靠这一格：它管的是**样本 0**，
+// 换一种现值就漏的 bug 得由 TestBuildMenuNeverEmitsAdjacentSeparators 去扫所有现值。
 func TestBuildMenuShapeIsFixed(t *testing.T) {
 	want := strings.Join([]string{
-		IDOpenMain, IDOpenBrowser, "-", "-", IDAutostart, "-", IDQuit,
+		IDOpenMain, IDOpenBrowser, "-", IDAutostart, "-", IDQuit,
 	}, "|")
 	states := []State{}
 	base := readyState()

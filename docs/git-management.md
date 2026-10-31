@@ -105,7 +105,7 @@
 任务行上的 ↩：把这个任务动过的那些文件换回**它开工之前**的样子。四条口径：
 
 - **基准 = 影子快照**（`messages.snap_from`），不是用户仓库的提交。于是没建仓也能回退、回退不会往用户历史里塞提交、也不碰他的 `.git`（读的是 `<数据根>/shadow/<哈希>` 那棵对象库）。
-- **范围 = 该任务链的 `files_json` 路径并集**，任务之后用户自己改的其它文件一个字节不动。整条链（根任务 + 评审修订子任务）一起算：只回根任务那一遍，用户看到的是「点了没反应」。
+- **范围 = 该任务链的 `files_json` 路径并集**，任务之后用户自己改的其它文件一个字节不动。整条链（根任务 + 派生子任务）一起算：只回根任务那一遍，用户看到的是「点了没反应」。
 - **基准取链里最早那一轮的 `snap_from`**（`rounds[0]`，按 seq 升序）——即「这个任务开工前」。
 - **处置由裁判定，不由调用方定**：`PlanRestore` 拿基准 tree 整棵 `ls-tree -r -l -z`，命中路径 ⇒ 写回（临时文件 + rename，保留原权限位），未命中 ⇒ 删除（说明它那时不存在）。软链/子模块/gitlink 一律不写（`Reason` 记原因、跳过），因为那一种「恢复」会把用户的符号链接换成普通文件。
 
@@ -137,7 +137,7 @@
 - `cleanGitignore` 按「块」摘取 markdown 围栏（前言/尾注/裸 ``` 一并丢弃，闭合栏缺失时内容照收），统一换行与尾空白；并摘掉「整行恰好是 `.gitignore` / `/.gitignore`」的**自废规则**——清单无视自己时 `add -A` 颗粒无收，首次提交必死 `nothing to commit`（git 2.39 实测），重入弹窗会永远补不上这一脚；`mergeGitignore` 追加时跳过与原文逐行同义的条目。
 - apply 里 init 成功但首次提交失败 → 分开报（「仓库已初始化，但首次提交失败」500），不把半成功说成全失败。
 
-模型来源与「评审员自动生成」同惯例：worker 的 modelConfig 优先、缺配回退默认；没配模型 409 `MODEL_NOT_CONFIGURED`，报错带 provider/model。
+模型来源与其它 AI 生成入口同一惯例：worker 的 modelConfig 优先、缺配回退默认；没配模型 409 `MODEL_NOT_CONFIGURED`，报错带 provider/model。
 
 ## 7. 分支名校验（validBranchName）
 
@@ -203,7 +203,7 @@
 | `PlanRestore`/`Restore`：命中写回、未命中删除、软链与 gitlink/子模块只跳过不改类型、字节上界拒整批、`cat-file` 断流不写半份账、权限位保留、中文路径、无 git 降级 | `filesnap/restore_test.go` |
 | `ListRoundSnaps`：只取带 `snap_from` 的 assistant 轮、按 seq 升序、别的会话读不到 | `dao/impl/conversation_dao_roundsnap_test.go` |
 | 回退六道闸门的顺序与说法（归属 404 / 缺参 400 / 无 git `GIT_UNAVAILABLE` / 在飞 409 且**磁盘没动** / 无快照与基准失效各一句）、整链并集、基准是链里最早那张、POST 自己重算清单（客户端回传的路径不参与）、预览与执行同一份 plan、`laterTouched` 只标本链之后 | `handler/workspace_revert_handler_test.go` |
-| `canRevert` 按链根判定（根与评审修订子任务同一个值、有快照但无路径 ⇒ false），且 REST 与 SSE 两处**同一份构造** | `handler/workspace_revert_handler_test.go`（`TestSessionTasksCanRevertFollowsChain` / `TestSessionTaskRowsSingleProducer`） |
+| `canRevert` 按链根判定（根与派生子任务同一个值、有快照但无路径 ⇒ false），且 REST 与 SSE 两处**同一份构造** | `handler/workspace_revert_handler_test.go`（`TestSessionTasksCanRevertFollowsChain` / `TestSessionTaskRowsSingleProducer`） |
 | `git` 与 `repo` 正交：同一目录两次问，只让 `git` 翻面，`repo`/`dir`/`name` 一字不变 | `handler/workspace_handler_test.go`（`TestWorkspaceInfoGitKeyIndependentFromRepo`） |
 | 落库与回读：`files_json` 与两张 tree 同一条 UPDATE 写、`MessageSnap` 只认成对的两个哈希（缺一个即「读不出来」而不是空 diff） | `dao/impl/conversation_dao_test.go`、`dao/impl/migrate_v*` 的列断言 |
 | 芯片前端契约（明细行开的是逐行改动而非整份预览、删除行可点、ref 带 mid、patch 只从后端来、行号只从 `@@` 头取、CRLF 行尾剥除、类名→样式接线）| `web/static_workspace_contract_test.go` |

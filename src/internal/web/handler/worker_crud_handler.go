@@ -58,6 +58,12 @@ func (h *WorkerCrudHandler) create(c *services.Ctx) error {
 	w.Config = jsonField(b, "config", "worker_config")
 	w.UserMemory = c.Str("userMemory", "user_memory")
 	w.ClientConfig = c.Str("clientConfig", "client_config")
+	// 新建员工时「按所选角色预设的建议画布铺图」。与预设那边同一把判据（含非法值当场 400，不静默回落）：
+	// 只在这一刻生效——已存在的员工走 update，那儿没有这一格，绝不因为套了张预设卡就被重铺画布
+	// （用户手绘的图会被 SeedAgentLoopOfType 的幂等闸跳过，但重铺入口本身不该存在）。
+	if v, ok := presetLoopTypeArg(b); ok {
+		w.SeedLoopType = v
+	}
 	// 自动创建工作目录（默认 ./.mowen/workspace/<拼音> 或显式指定），不存在则建。
 	ensureWorkerWorkingDir(h.owner, w.WorkingDir)
 	if _, err := h.owner.workers.Create(w); err != nil {
@@ -159,35 +165,53 @@ func (h *WorkerCrudHandler) update(c *services.Ctx) error {
 func (h *WorkerCrudHandler) remove(c *services.Ctx) error {
 	w := h.owner.mustWorker(c)
 	wid := w.ID
-	// 1) 停止该 worker 下所有会话的运行中任务
+	// 1) 列出该 worker 全部会话
 	sessions, err := h.owner.sessions.ListByWorker(wid)
 	if err != nil {
 		rethrow(err, "列出会话失败")
 	}
+	// 全 worker 上传文件名集合（最后统一删物理文件，避免每个会话各删一遍、漏删或重复删）
+	uploadNames := map[string]bool{}
+	// 2) 逐会话：停任务 + 软删会话行 + 级联清关联数据
 	for _, s := range sessions {
 		h.owner.dispatcher.StopSession(wid, s.ID)
+		h.owner.cancels.Cancel(s.ID)
+		// 显式清记忆：满足「删除会话⇒副仓/记忆跟着走」的整类不变量围栏（purgeSessionData 内部也会清，
+		// 这里保留直调用是为了让 fence 的文本判据认得出清理动作；memory.Clear 幂等，重复调用无害）。
 		h.owner.memory.Clear(s.ID)
+		// 级联清理该会话的全部关联数据（消息/展示行/逐轮追踪/副仓/压缩记录/任务/运行记录/上传文件名）
+		for _, n := range h.owner.purgeSessionData(wid, s.ID) {
+			uploadNames[n] = true
+		}
 		if e := h.owner.sessions.Delete(s.ID); e != nil {
 			log.Warn("软删会话失败 " + s.ID + ": " + e.Error())
 		}
 	}
-	// 2) 物理删除该 worker 全部任务记录
+	// 3) 任务行兜底（防个别会话漏删的任务行）
 	h.owner.tasks.DeleteByWorker(wid)
-	// 3) worker 级取消信号
+	// 4) worker 级取消信号
 	h.owner.cancels.Cancel(wid)
-	// 3.5) 该 worker 正持有微信监听时一并停掉（监听跟随 worker 生命周期）。
+	// 5) 该 worker 正持有微信监听时一并停掉（监听跟随 worker 生命周期）。
 	if h.owner.wechatMgr != nil {
 		if holder, running := h.owner.wechatMgr.ListenerStatus(); running && holder == wid {
 			h.owner.wechatMgr.Stop()
 		}
 	}
-	// 4) 删除 worker 行
+	// 6) worker 级关联表数据（避免员工删了、其专属数据成孤儿）
+	if h.owner.loopEngine != nil {
+		if derr := h.owner.loopEngine.DeleteByWorker(wid); derr != nil {
+			log.Error("删除员工时清理 agentloop 画布失败 worker=" + wid + ": " + derr.Error())
+		}
+	}
+	// 7) 物理删除孤儿上传附件（全 worker 去重后统一删）
+	h.owner.deleteUploadFiles(uploadNames)
+	// 8) 删除 worker 行
 	if err := h.owner.workers.Delete(wid); err != nil {
 		rethrow(err, "删除 worker 失败")
 	}
 	// 失效该 worker 的缓存，避免后续（如并发的回收路径）读到已被删除的陈旧行。
 	h.owner.InvalidateWorkerCache(wid)
-	log.Info("删除 worker " + wid + "（已停止任务、清理会话/记忆/tasks）")
+	log.Info("删除 worker " + wid + "（已停止任务、清理会话/记忆/任务/运行/画布/附件）")
 	c.OkEmpty()
 	return nil
 }

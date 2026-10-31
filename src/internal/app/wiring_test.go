@@ -105,14 +105,72 @@ func TestBuildWiresKnowledgeDomain(t *testing.T) {
 		}
 	}
 	// Close 必须排在关库之前，且在 cleanup 那一段里（写在别处等于没退出处）。
-	at := strings.Index(src, "kbSvc.Close()")
+	// 钉的是**那一整条语句**而不是方法名：本文件现在还有第二处「kbSvc.Close()」出现在解释
+	// 退出语义的注释里，只判方法名会把第一条判据（「在 cleanup 之前」）读到一个注释行上。
+	at := strings.Index(src, "_ = kbSvc.Close()")
 	if at < 0 {
 		t.Fatal("kbSvc.Close() 缺失：知识域的向量库连接池没人收，退出只能靠进程被杀")
 	}
-	if db := strings.Index(src, "factory.Close()"); db < 0 || at > db {
+	if db := strings.Index(src, "_ = factory.Close()"); db < 0 || at > db {
 		t.Fatal("kbSvc.Close() 排在 factory.Close() 之后：库句柄先归还，知识域收尾就没有确定的运行环境")
 	}
 	if !strings.Contains(src[:at], "cleanup := func()") {
 		t.Fatal("kbSvc.Close() 不在 cleanup 里：那条调用点在退出路径上跑不到")
+	}
+}
+
+// TestBuildAutoStartsQdrantOffTheBootPath 静态围栏：启动时那一次「检测＋按需拉起向量库」必须
+// 真的被接上，而且必须接在后台。
+//
+// 为什么只能静态判（同上面知识域那条的理由）：kb.AutoStartLocal 与它里面那三条闸在 kb 包里
+// 全都有单测，替身管理器跑得过每一条分支——**唯独量不到装配点有没有调它**。漏这一句的症状不是
+// 报错，是「行为回到本批之前」：向量库不再开机自起，用户第一次点知识库节点拿到一句「连不上」，
+// 而 ai.kb.autoStart 那一行在配置里明明写着 true。
+//
+// 四条各自有后果的判据：
+//   - 必须跑在 `go func(){` 里：等就绪最长 20 秒，而 Build() 一路跑到 runServe 才 net.Listen，
+//     就地调用就是「进程起来了、端口二十秒不建」——与 MCP 那条围栏测的同一形状；
+//   - 调用点只许一处：多一处就是多一个会自己起进程的地方（第二处没人知道它在跑）；
+//   - 必须排在 DataRoot 递进去**之后**：那一格是「本机那份程序在哪儿」的唯一出处，
+//     顺序倒了 ⇒ 管理器退化成 unavailableLocal，日志会说一句与配置无关的「未装配」；
+//   - 失败那一路必须有 Warnf、成功那一路必须有 Infof：吞掉 error 的话，「启动时到底试没试过」
+//     在日志里没有痕迹，而这是用户排查时唯一能问的东西；只留失败那一路则变成「面板看得见、日志看不见」。
+func TestBuildAutoStartsQdrantOffTheBootPath(t *testing.T) {
+	raw, err := os.ReadFile("impl.go")
+	if err != nil {
+		t.Fatalf("读取 impl.go 失败: %v", err)
+	}
+	src := string(raw)
+	// 一整行逐字钉：那个 `go` 与那句调用是一件事的两半，合在一支里才既拦得住「整段没接上」，
+	// 也拦得住「接上了但挪回开机路径」——后者比不改更坏（启动多等二十秒且端口还没建）。
+	at := strings.Index(src, "go func() { autoStartKbLocal(kbSvc) }()")
+	if at < 0 {
+		t.Fatal("装配缺失：启动那一次的向量库自动拉起没接在后台协程上（整条能力静默失效，配置里那行 true 白写）")
+	}
+	// 调用点只许有一处，且必须在 2.6) 那一段的装配成功分支里。
+	if n := strings.Count(src, "autoStartKbLocal("); n != 2 {
+		t.Fatalf("autoStartKbLocal 出现 %d 次，期望 2（定义一次 + 调用一次）：多一处就是多一个会自己起进程的地方", n)
+	}
+	if root := strings.Index(src, "kbConf.DataRoot = config.RootDir()"); root < 0 || root > at {
+		t.Fatal("自动拉起排在 DataRoot 递进去之前：那份配置里还没有数据根，管理器只会答「未装配」")
+	}
+	if shared := strings.Index(src, "kb.SetShared(kbSvc)"); shared < 0 || shared > at {
+		t.Fatal("自动拉起排在 SetShared 之前：那一刻还没有对外可用的知识服务，面板读到的状态与刚起的孩子对不上")
+	}
+	body := funcBody(t, src, "autoStartKbLocal")
+	for _, want := range []string{
+		"kb.AutoStartBudget",
+		"svc.AutoStartLocal(ctx)",
+		`Warnf("[kb] %s", msg)`,
+		`Infof("[kb] %s", msg)`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("自动拉起那一段少了 %s：\n%s", want, body)
+		}
+	}
+	// 到点必须有人管：没有 WithTimeout 的那一版会在退出时还卡在探测/等就绪上，
+	// 而 cleanup 里 kbSvc.Close() 那 5 秒收回上限正是发给「孩子可能正在起」那种状态的。
+	if !strings.Contains(body, "context.WithTimeout(context.Background(), kb.AutoStartBudget)") {
+		t.Fatal("ctx 不是带 kb.AutoStartBudget 上限的：等就绪那一段没人拿住，退出时这段还挂着")
 	}
 }

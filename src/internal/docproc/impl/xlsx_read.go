@@ -11,10 +11,14 @@ import (
 
 type xlsxEngine struct{ *spi.BaseEngine }
 
-// NewXlsxEngine 原生 xlsx 引擎：读走 excelize 的显示值，改写走字节级 splice。
+// NewXlsxEngine 原生 Excel 引擎：读走 excelize 的显示值，改写走字节级 splice。
+//
+// 一台引擎占五形（xlsx/xlsm/xlt/xltm/xlam）：它们是同一套 OOXML 包，读侧与 splice 侧走的
+// 是那两条完全相同的路（部件名 xl/workbook.xml、xl/sharedStrings.xml 在宏与模板里一字不差），
+// 而 vbaProject.bin 由字节级 splice 原样带着走——excelize 的整包重写才会掉宏，这里不重写。
 func NewXlsxEngine() spi.Engine {
 	return &xlsxEngine{spi.NewBaseEngine("native-xlsx",
-		[]spi.Ext{spi.ExtXlsx},
+		[]spi.Ext{spi.ExtXlsx, spi.ExtXlsm, spi.ExtXlt, spi.ExtXltm, spi.ExtXlam},
 		[]spi.Capability{spi.CapRead, spi.CapPatch},
 		nil)}
 }
@@ -32,7 +36,7 @@ func (e *xlsxEngine) Write(md, dstAbs string, o spi.WriteOptions) error {
 func (e *xlsxEngine) Read(inAbs string, o spi.ReadOptions) (*spi.ReadResult, error) {
 	f, err := excelize.OpenFile(inAbs)
 	if err != nil {
-		return nil, fmt.Errorf("打开 Excel 失败（不是有效的 .xlsx，或它是 .xls 旧二进制格式）：%w", err)
+		return nil, fmt.Errorf("打开 Excel 失败（不是有效的 Excel 包 .xlsx/.xlsm/.xlt/.xltm/.xlam，或它是 .xls 旧二进制格式）：%w", err)
 	}
 	defer f.Close()
 

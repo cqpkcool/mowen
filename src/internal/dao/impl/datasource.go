@@ -1,4 +1,4 @@
-﻿// Package impl 持久化层实现：SQLite 连接 / schema 管理 / 行映射器 / 各 DAO 实现。
+// Package impl 持久化层实现：SQLite 连接 / schema 管理 / 行映射器 / 各 DAO 实现。
 package impl
 
 import (
@@ -30,7 +30,19 @@ import (
 // v17：新增知识库台账两表 knowledge_bases / knowledge_docs（见 schema-unified.sql 的 kb 域段）。
 // 同样没有独立迁移文件：两张全新表由 ensureSchema 的 CREATE TABLE IF NOT EXISTS 在存量库上直接建出，
 // 无旧名可改、无数据可搬。存量库升级后这两张表是空的（用户还没建过库），这是事实而非缺陷。
-const schemaVersion = "17"
+// v18：role_presets 加 loop_type 一列（这张角色卡建议跑哪种默认画布，空串 = 不表态）。
+// 补列走 .sql 声明 + 下面 ensureColumn，与 v13/v16 同形。
+// 唯一的数据动作是把两张**非内置**存量预设按名字对齐到它们本来就该配的类型（见 migrate_v18.go）——
+// 内置那三张不走这里，由 RolePresetDao.EnsureBuiltIns 的对齐式播种补，两条路不能混。
+// v19：出厂画布「简历模板助手」换形（交付那一串改成 模型调用约束 → 模板渲染 → 文档转换 三枚工程侧节点）。
+// 同样没有 DDL：三张 agentloop 表早就在了，这一轮只换数据。
+// 唯一的数据动作是把**签名仍是旧出厂形状**的那几张重播种成新形状（见 migrate_v19.go）——
+// 判据是节点多重集 + 边数逐条相同，用户动过一个字节（改名/加节点/删节点）就原样留着：
+// 播种不变量不许删用户画布，这条比「让存量库立刻用上新节点」优先。
+// v20：删评审委员会六张表（reviewers / reviewer_runs / reviewer_messages / reviewer_decisions /
+// task_review_cycles / task_review_verdicts）。评审功能整体退役，这些表已无任何读者与写者；
+// 存量库由 migrate_v20.go 按「先子后父」逐个 DROP（见该文件里的顺序理由）。
+const schemaVersion = "20"
 
 // metaLegacyPassScoreZeroed 是「死字段时代留下的 pass_score 已经回填过一次」的记号，
 // 落在 schema_meta 里（见 backfillAgentLoopPassScore 为什么必须只跑一次）。
@@ -86,6 +98,15 @@ func NewDataStore(dbPath string) (*DataStore, error) {
 	ds.migrateV10()
 	// v12 删表，必须排在 v9 之后：v9 是 compression_snapshots 最后一个读者，先删就跑不掉历史。
 	ds.migrateV12()
+	// v18 补数据，必须排在 ensureSchema 之后：它写的 loop_type 列由 .sql 声明 + ensureColumn 补出，
+	// 两步没跑完就 UPDATE 会撞「no such column」。
+	ds.migrateV18()
+	// v19 换数据，同样排在 ensureSchema 之后：它读写的 agentloop_graphs / _nodes / _edges 由 .sql 建出，
+	// 且新形状里那三枚节点类型必须由此刻已经编译进包的执行器注册表认得（否则播种出一条画布上跑不了的节点）。
+	ds.migrateV19()
+	// v20 删评审委员会六张表，排在 ensureSchema 之后：新库由 .sql 不再建它们（DROP IF EXISTS 零操作），
+	// 存量库在这里按「先子后父」逐个删；migrate() 里的补列步骤也不再碰这些表。
+	ds.migrateV20()
 	if err = ds.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -227,42 +248,28 @@ func (ds *DataStore) migrate() error {
 	// 手动压缩这一次移出了哪几行（v16）：CompactSessionNow 配对出来的 id 名单。
 	// 没有它，「撤销这一次压缩」无从谈起——名单算完就扔，库里只剩一份按内容截断的前后快照。
 	ds.ensureColumn("context_compactions", "folded_ids_json", "TEXT NOT NULL DEFAULT ''")
-	// 裁决所属轮次（v13）：委员会面板按轮次独立展示
-	ds.ensureColumn("task_review_verdicts", "round", "INTEGER NOT NULL DEFAULT 0")
 	// 角色预设的默认工具白名单（v13）：JSON 字符串数组；空串 = 该预设不表态，
 	// worker 保持原有勾选。注意与 "[]"（限制但零工具）不同，两者不能合并。
 	ds.ensureColumn("role_presets", "default_tools", "TEXT NOT NULL DEFAULT ''")
+	// 角色预设建议的默认画布类型（v18）：13 选 1 的字面值，空串 = 不表态（员工沿用当前画布）。
+	// 缺省必须是空串而不是 'standard'：那张卡没表达过的意思，不能被读成「把这张画布重铺一遍」。
+	ds.ensureColumn("role_presets", "loop_type", "TEXT NOT NULL DEFAULT ''")
 	// 画布「默认类型」（v-agentloop-type）：切换类型即重 seeds 对应流程，引擎只读图、不读类型
 	ds.ensureColumn("agentloop_graphs", "loop_type", "TEXT NOT NULL DEFAULT 'standard'")
-	// 评审员节点明细（v16 / v22）：模型配置 / 工具规格 / token 用量 / 请求端点 URL
-	ds.ensureColumn("reviewer_runs", "model_config_json", "TEXT NOT NULL DEFAULT '{}'")
-	ds.ensureColumn("reviewer_runs", "tool_specs_json", "TEXT NOT NULL DEFAULT '[]'")
-	ds.ensureColumn("reviewer_runs", "token_usage_json", "TEXT NOT NULL DEFAULT '{}'")
-	ds.ensureColumn("reviewer_runs", "request_url", "TEXT NOT NULL DEFAULT ''")
 	// agentloop_runs.task_id（v23）：使「删除任务 / 清空会话」能精确级联清理运行记录
 	ds.ensureColumn("agentloop_runs", "task_id", "TEXT NOT NULL DEFAULT ''")
-	// 需求第八节「评审内容模型」（v17 / v18）：任务链 + 来源区分
+	// 需求第八节（v17 / v18）：任务链 + 来源区分（任务行与链聚合都按这四列）
 	ds.ensureColumn("tasks", "parent_task_id", "TEXT NOT NULL DEFAULT ''")
 	ds.ensureColumn("tasks", "root_task_id", "TEXT NOT NULL DEFAULT ''")
 	ds.ensureColumn("tasks", "source", "TEXT NOT NULL DEFAULT 'user'")
 	ds.ensureColumn("tasks", "source_name", "TEXT NOT NULL DEFAULT ''")
+	// 附件随任务走（v26）：请求在 claim 之后由任务行重建，落不到这一列就等于附件在排队时丢了。
+	ds.ensureColumn("tasks", "attachments_json", "TEXT NOT NULL DEFAULT '[]'")
 	ds.ensureColumn("messages", "source", "TEXT NOT NULL DEFAULT 'user'")
 	ds.ensureColumn("messages", "source_name", "TEXT NOT NULL DEFAULT ''")
 	// 历史数据回填：v18 之前建的任务没有 root_task_id，统一回填为「自身 id」（即把自己当作链头）。
-	// 这些任务本身就是用户原始提交（评审子任务是 v17 才有的），把自己当根在语义上是正确的。
+	// 这些任务本身就是用户原始提交，把自己当根在语义上是正确的。
 	ds.backfillTaskRootID()
-	// 无工作室化（v19）：评审员与评审记录直接按 worker_id 归属
-	ds.ensureColumn("reviewers", "worker_id", "TEXT NOT NULL DEFAULT ''")
-	ds.ensureColumn("reviewers", "order_no", "INTEGER NOT NULL DEFAULT 0")
-	ds.ensureColumn("reviewers", "max_revisions", "INTEGER NOT NULL DEFAULT 3")
-	ds.ensureColumn("reviewer_runs", "worker_id", "TEXT NOT NULL DEFAULT ''")
-	ds.ensureColumn("reviewer_decisions", "worker_id", "TEXT NOT NULL DEFAULT ''")
-	ds.ensureColumn("task_review_cycles", "worker_id", "TEXT NOT NULL DEFAULT ''")
-	// 评审周期进度持久化（P1-5，R-7）：reviewer_idx / reviewer_round 为串行阶段式进度（DB 为真相源，
-	// sync.Map 仅作热缓存）；updated_at 为最后活动时间戳，供启动时扫描「滞留周期」置 errored。
-	ds.ensureColumn("task_review_cycles", "reviewer_idx", "INTEGER NOT NULL DEFAULT 0")
-	ds.ensureColumn("task_review_cycles", "reviewer_round", "INTEGER NOT NULL DEFAULT 0")
-	ds.ensureColumn("task_review_cycles", "updated_at", "INTEGER NOT NULL DEFAULT 0")
 	// agentloop 判定节点的 pass_score 语义落地（v23）、请求/响应留档（v26 / v28）
 	ds.ensureColumn("agentloop_node_runs", "request_json", "TEXT NOT NULL DEFAULT '{}'")
 	ds.ensureColumn("agentloop_node_runs", "response_json", "TEXT NOT NULL DEFAULT '{}'")
@@ -329,8 +336,8 @@ func (ds *DataStore) ensureColumn(table, column, ddlType string) {
 
 // backfillTaskRootID 回填历史任务的 root_task_id（v18 新增列，存量行默认为空串）。
 //
-// 规则：空 root_task_id 的行一律把「自身 id」当作链头。这是安全的——v17 之前不存在评审子任务，
-// 所有任务都是用户原始提交，本就是各自链的根。评审子任务自 v18 起由 insertTask 在插入时
+// 规则：空 root_task_id 的行一律把「自身 id」当作链头。这是安全的——v17 之前不存在派生子任务，
+// 所有任务都是用户原始提交，本就是各自链的根。派生子任务自 v18 起由 insertTask 在插入时
 // 直接算出正确的 root（父任务的 root，父任务无 root 则父任务自身），不会落到这里。
 //
 // 幂等：重复执行时「空」已被填过，第二次影响 0 行。
@@ -542,7 +549,7 @@ func (ds *DataStore) hasColumn(table, column string) bool {
 	return ds.tableColumns(table)[strings.ToLower(column)]
 }
 
-// DB 暴露底层连接，供独立数据层包（如 src/internal/reviewer/dao）注入使用。
+// DB 暴露底层连接，供独立数据层包（如 src/internal/loop/dao）注入使用。
 func (ds *DataStore) DB() *sql.DB {
 	return ds.db
 }

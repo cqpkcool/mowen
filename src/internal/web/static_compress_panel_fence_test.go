@@ -120,7 +120,8 @@ func TestStaticCompressKnobNumbersMatchGoConsts(t *testing.T) {
 		{"配置 Tab 段数兜底", tab, "cfg.maxChunks > 0 ? cfg.maxChunks : " + iCap},
 		{"配置 Tab 归并长度兜底", tab, "cfg.maxChars > 0 ? cfg.maxChars : " + iMax},
 		// min 属性也得对上：面板允许填进去的最小数就是后端那个下限，否则「面板填得进、后端吃不下」。
-		{"配置 Tab 段预算的 min 属性", tab, ", " + iFloor + ", 500)"},
+		// 2026-10-31：调用多了一枚占位符实参（缺省提示进了输入框），这里只把尾部从 `)` 放宽成 `, `。
+		{"配置 Tab 段预算的 min 属性", tab, ", " + iFloor + ", 500,"},
 		{"读回落回默认（段预算）", read, "num('alCfgDistillChunk', " + iChunk + ")"},
 		{"读回落回默认（段数）", read, "num('alCfgDistillCap', " + iCap + ")"},
 		{"读回落回默认（归并长度）", read, "num('alCfgDistillMax', " + iMax + ")"},

@@ -1,15 +1,23 @@
-  // ============================================================ 维护：角色预设（列表 / AI 新建 / 编辑 三步）
+  // ============================================================ 维护：角色预设（列表 + 两张弹式录入窗体）
   //
   // 为什么从 13-capability-selftest.js 拆出来：那个分片装的是能力自检/工具测试，
   // 加上本弹窗就撞破 1,000 行体量围栏（repo_size_fence_test.go）。
   //
-  // 三步互斥显示（#rpListView ↔ #rpCreateView ↔ #rpForm）取代「表单内嵌在长列表下方」：
-  // 旧版点「编辑」只是把 #rpForm 的 hidden 置 false，表单出现在 320px 列表之后的折叠线以下，
-  // 界面看着像没反应，用户会再点一次「新建」把表单叠成第二层。
+  // 形状（2026-10-12 裁定，与值表那张 #modalModelForm 同形）：覆盖区 #modalRolePresets 只剩列表，
+  // 新建与编辑各是一张叠在它之上的居中窗体（#modalRpCreate / #modalRpEdit）。
+  // 再往前一版是「三步同弹窗互斥显示」：点「新建」或「编辑」把整块覆盖区的正文换掉，
+  // 于是两张只填几个字的小表单摊在 2300px 宽的地皮上，看着像没填完的表格。
+  // 换形后旧那枚「← 返回列表」与覆盖区底部的「关闭」一起没了读者（收掉窗体就是回到列表）。
   //
-  // 新建走 AI：用户只给角色名，role / systemPrompt / mode / defaultTools 由服务端一次
+  // 新建走 AI：用户只给角色名，role / systemPrompt / mode / defaultTools / loopType 由服务端一次
   // function calling（强制 create_role_preset）生成后直接落库（POST /auto-generate）。
   // 手工填整张表的路径在这里被取消，人工修正只出现在「编辑」。
+  //
+  // 建议画布（loopType）三态，与默认工具同一套口径：
+  //   空串   → 不表态，套用它的员工沿用当前画布；
+  //   字面值 → 新建员工时按这一类模板铺画布（只对「新建」生效，见 03 分片的 applyRolePreset）。
+  // 清单文案只有一个出处：GET /api/ai/role-presets/loop-types（后端 LoopTemplateTypes 那份）。
+  // 这里刻意不抄 13 类中文 label——抄了就有第二份文案，改一处另一处不会红。
   //
   // 默认工具口径（与后端 role_presets.default_tools 一一对应，两者不能合并）：
   //   不勾选「限制默认工具」→ 下发 null：该预设不表态，套用它的员工保持原有勾选；
@@ -28,21 +36,21 @@
     };
   }
 
-  /** 三步互斥切换（'list' | 'create' | 'edit'）；footer 按钮随视图换，避免「关闭」和「返回列表」同时可点。 */
-  function rpSetView(mode) {
-    $('#rpListView').hidden = mode !== 'list';
-    $('#rpCreateView').hidden = mode !== 'create';
-    $('#rpForm').hidden = mode !== 'edit';
-    $('#rpSave').hidden = mode !== 'edit';
-    $('#rpBack').hidden = mode === 'list';
-    $('#rpCancel').hidden = mode !== 'list';
+  /** 两张窗体各只有一个开合出口（与值表的 mtFormOpen 同形）：谁都能改 hidden 的话，
+   *  「收掉编辑却把新建也关了」这类错就没有第二个读者能发现。 */
+  function rpCreateOpen(on) {
+    $('#modalRpCreate').hidden = !on;
+  }
+
+  function rpEditOpen(on) {
+    $('#modalRpEdit').hidden = !on;
     rpUpdateFootHint();
   }
 
   function showRolePresetList() {
     rpEditingId = null;
     $('#rpFormErr').textContent = '';
-    rpSetView('list');
+    rpEditOpen(false);
   }
 
   function openRolePresetsModal() {
@@ -53,16 +61,65 @@
     $('#rpCreateErr').textContent = '';
     $('#rpSearch').value = '';
     $('#rpFCapOn').checked = false;
-    rpSetView('list');
+    rpCreateOpen(false);
+    rpEditOpen(false);
     loadRolePresetsTable().catch(fail);
-    show('#modalRolePresets');
+    workTabOpen('rp');
   }
 
   function loadRolePresetsTable() {
     return api('GET', ROLE_PRESET_API).then(function (list) {
       S.rolePresets = list || [];
       renderRolePresetsTable($('#rpSearch').value);
+      // 画布那一格显示中文 label，label 只有一份出处（后端 LoopTemplateTypes）。
+      // 清单晚于列表到达也没关系：拿回来后整表重画一次，第一帧先落字面值。
+      return ensureLoopTypes().then(function () {
+        if (S.loopTypes && S.loopTypes.length) renderRolePresetsTable($('#rpSearch').value);
+      });
     });
+  }
+
+  /** 画布类型清单（幂等）：/loop-types 是唯一出处，前端不抄 13 类文案。 */
+  function ensureLoopTypes() {
+    if (S.loopTypes && S.loopTypes.length) return Promise.resolve(S.loopTypes);
+    return api('GET', ROLE_PRESET_API + '/loop-types').then(function (list) {
+      S.loopTypes = list || [];
+      return S.loopTypes;
+    }).catch(function () { S.loopTypes = []; return []; });
+  }
+
+  /** rpLoopLabel 把类型字面值翻成面板上的中文；清单没到或值不认识时回字面值本身。
+   *  不认识的值是库里存的存量脏值，宁可让它以原文显形，也不要显示成「不表态」骗人。 */
+  function rpLoopLabel(type) {
+    if (!type) return '不表态';
+    var hit = (S.loopTypes || []).filter(function (m) { return m.type === type; })[0];
+    return hit ? hit.label : type;
+  }
+
+  /** rpFillLoopTypeSelect 填「建议画布」下拉：首项是不表态，其余按后端顺序。 */
+  function rpFillLoopTypeSelect(current) {
+    var sel = $('#rpFLoopType'); if (!sel) return;
+    sel.innerHTML = '';
+    var opt0 = document.createElement('option');
+    opt0.value = '';
+    opt0.textContent = '不表态（沿用员工当前画布）';
+    sel.appendChild(opt0);
+    (S.loopTypes || []).forEach(function (m) {
+      var o = document.createElement('option');
+      o.value = m.type;
+      o.textContent = m.label;
+      o.title = m.description || '';
+      sel.appendChild(o);
+    });
+    // 值不在清单里（存量脏值）也必须能显形：先按清单选，选不上就追加一项原文。
+    sel.value = current || '';
+    if (current && sel.value !== current) {
+      var extra = document.createElement('option');
+      extra.value = current;
+      extra.textContent = current + '（不在当前支持的类型里）';
+      sel.appendChild(extra);
+      sel.value = current;
+    }
   }
 
   /** 列表里的「默认工具」格：不限制 / 零工具 / N 个（悬停看全名单）。 */
@@ -89,6 +146,7 @@
         '<td class="cell-sub">' + escHtml(p.role || '—') + '</td>' +
         '<td>' + escHtml(p.mode || 'assistant') + '</td>' +
         '<td class="cell-sub"' + tip + '>' + escHtml(cell) + '</td>' +
+        '<td class="cell-sub">' + escHtml(rpLoopLabel(p.loopType)) + '</td>' +
         '<td>' + (p.builtIn ? '<span class="tag tag-builtin">内置</span>' : '') + '</td>' +
         '<td class="col-act"><span class="row-act">' +
           '<button class="btn link" data-act="edit">编辑</button>' +
@@ -101,10 +159,12 @@
     });
   }
 
-  /** 底部读数：编辑态下实时显示这份预设会把工具收成什么样。 */
+  /** 编辑窗体底部那行读数：实时显示这份预设会把工具收成什么样。
+   *  它跟着表单搬进了 #modalRpEdit，所以判「表单在不在眼前」要问那张窗体而不是 #rpForm ——
+   *  后者现在常驻显形，问它就等于读数永远不清零。 */
   function rpUpdateFootHint() {
     var hint = $('#rpFootHint'); if (!hint) return;
-    if (!$('#rpForm') || $('#rpForm').hidden) { hint.textContent = ''; return; }
+    if ($('#modalRpEdit').hidden) { hint.textContent = ''; return; }
     if (!$('#rpFCapOn').checked || !S_rpCapEdit) { hint.textContent = '默认工具：不限制'; return; }
     var sel = S_rpCapEdit.tools.selected;
     hint.textContent = '默认工具：已勾 ' + (Array.isArray(sel) ? sel.length : 0) + ' 个';
@@ -123,23 +183,24 @@
     $('#rpFRole').value = p.role || '';
     $('#rpFPrompt').value = p.systemPrompt || '';
     setModePick('#rpFModeRow', p.mode || 'assistant');
+    rpFillLoopTypeSelect(p.loopType || '');
     $('#rpFCapOn').checked = Array.isArray(p.defaultTools);
     S_rpCapEdit = rpCapEditNew(p.defaultTools);
     $('#rpFormErr').textContent = '';
     rpSyncPrompt();
     rpRenderTools();
-    rpSetView('edit');
+    rpEditOpen(true);
     $('#rpFName').focus();
   }
 
-  /** 「+ AI 新建预设」：进极简录入步，只要一个角色名。 */
+  /** 「+ AI 新建预设」：开一张只问角色名的小窗。 */
   function openRolePresetCreate() {
     rpEditingId = null;
     $('#rpFormErr').textContent = '';
     $('#rpCreateErr').textContent = '';
     $('#rpCName').value = '';
     $('#rpCHint').value = '';
-    rpSetView('create');
+    rpCreateOpen(true);
     $('#rpCName').focus();
   }
 
@@ -171,18 +232,35 @@
     api('POST', ROLE_PRESET_API + '/auto-generate', { name: name, hint: $('#rpCHint').value.trim() })
       .then(function (d) {
         var dropped = (d && d.droppedTools) || [];
+        var added = (d && d.addedTools) || [];
+        var unmet = (d && d.canvasUnmetTools) || [];
         var p = d && d.preset;
         // 生成结果里用户最关心的一栏是「默认工具」，就地读回来给他看：
         // 列表那一格也显示同一个值，两处口径必须一致，否则他会以为toast在骗人。
         var toolPart = Array.isArray(p && p.defaultTools)
           ? ('默认工具 ' + p.defaultTools.length + ' 项') : '默认工具不限制';
-        var msg = '已生成角色预设「' + (p && p.name ? p.name : name) + '」，' + toolPart;
+        var msg = '已生成角色预设「' + (p && p.name ? p.name : name) + '」，' + toolPart +
+          '，建议画布 ' + rpLoopLabel(p && p.loopType);
         if (dropped.length) {
-          msg += '\nAI 给的这些工具名不存在，已忽略：' + dropped.join('、') + '（要改的话去「编辑」）';
+          msg += '\nAI 给的这些工具名不存在，已忽略：' + dropped.join('、');
+        }
+        // 下面四句是「AI 替用户改了什么/做不到什么」的逐格交代，不许合并成一句「已对齐」：
+        // 补了哪几枚、缺哪个引擎、类型认不出、这张画布压根关着工具——四种后果各不相同。
+        if (added.length) {
+          msg += '\n按画布补齐了 ' + added.length + ' 枚工具：' + added.join('、');
+        }
+        if (unmet.length) {
+          msg += '\n这张画布还要这些工具，但本机没注册（跑不起来）：' + unmet.join('、');
+        }
+        if (d && d.rejectedLoopType) {
+          msg += '\nAI 给的画布类型「' + d.rejectedLoopType + '」不认识，已按不表态保存';
+        }
+        if (d && d.canvasDisabledTools) {
+          msg += '\n这张画布关掉了工具调用，那 ' + d.canvasDisabledTools + ' 项勾选在这一轮不会生效';
         }
         if (d && d.model) msg += '\n（模型：' + d.model + '）';
-        toast(msg, dropped.length ? 'warn' : 'ok');
-        return loadRolePresetsTable().then(function () { rpSetView('list'); });
+        toast(msg, (dropped.length || unmet.length || (d && d.rejectedLoopType)) ? 'warn' : 'ok');
+        return loadRolePresetsTable().then(function () { rpCreateOpen(false); });
       })
       .catch(function (e) {
         if (e && e.code === 'DUPLICATE_NAME') {
@@ -241,7 +319,9 @@
       role: $('#rpFRole').value.trim(),
       systemPrompt: $('#rpFPrompt').value,
       mode: mode,
-      defaultTools: tools
+      defaultTools: tools,
+      // 空串是「不表态」这一态，必须原样发出去（缺键 = 后端保留原值，清不掉）。
+      loopType: ($('#rpFLoopType') && $('#rpFLoopType').value) || ''
     };
     var p = rpEditingId
       ? api('PUT', ROLE_PRESET_API + '/' + rpEditingId, body)

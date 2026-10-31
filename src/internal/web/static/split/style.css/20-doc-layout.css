@@ -1,0 +1,127 @@
+/* ═══════════════════════════════════════════════════════════════
+   20-doc-layout.css — 版式纸面（后端 wordproc 发的那棵 .wp-doc）
+
+   这一族的形状由两件事定死：
+   1) 纸面里的每一条排版样式都由后端以 inline style 发出（见 impl/docx_html.go 顶部那条裁定：
+      不为这几枚元素往全局 CSS 加选择子）。所以本文件一处 font-size / margin / padding 都不许
+      写进 .wp-sec 或它的子元素——写了就是第二个出处，同一份文档在预览与 Word 里会长得不一样，
+      而没人会怀疑到全局样式头上。
+   2) 本文件只管「桌面 + 这张纸的身份 + 警告条」，且全部挂在 .doc-layout-desk 这一枚宿主类上。
+      该宿主类目前只有一个读者：文件弹窗的「版式」那一格（index.html 03 片，id 即 #fmBodyLayout）。
+      桌面底色写死成中性灰、不跟主题变量走：纸面天生白底黑字，深色主题下让白页直接贴深底会刺眼、
+      浅色主题下白页会和面板糊成一片——两个方向都读不出「这是一张纸」。
+   ═══════════════════════════════════════════════════════════════ */
+
+/* 版面骨架（大纲栏 / 主区 / 纸面 / 状态栏）住在 23-doc-nav.css——那一片是本族的**外框**。
+   这一片只管「纸」本身：桌面底色、纸的身份、页眉页脚、警告条。
+   两片挂在同一个宿主上（.doc-layout-desk ＝ #fmBodyLayout），别在这里再写一遍 flex。 */
+
+.doc-layout-desk {
+  background: #525659;
+}
+.doc-layout-desk .wp-doc { padding: 16px 12px 24px; }
+
+/* 一节＝一张纸：尺寸、内边距（页边距＋装订线）与分栏全在 inline style 里，这里只补「纸」这个身份。
+   白底黑字必须写在这一层：纸面里的颜色只有文档显式设过才落地（见 runHTML 那侧），
+   没设过的文字默认继承页面——不接管就会在深灰桌面上变成「白底白字」，看不见的那句话最容易被当成 bug。 */
+.doc-layout-desk .wp-sec {
+  background: #fff;
+  color: #000;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .35);
+  margin: 0 auto 16px;
+  /* 定位宿主：页边距角标那层伪元素要贴着一张纸定位。08e 在排翻页时也会写这一条 inline
+     （它必须先有这根轴才量得准 offsetTop），这里补一份是为了**排完页之前**那段时间——
+     没有它，刚挂进来的纸会把角标画到整个可视区的四个角上。 */
+  position: relative;
+}
+
+/* 页边距角标：版心四角各一道 L，标出「页边距围出来的书写区」在哪（Word 那四枚裁剪标记）。
+   它必须跟着这一节的页边距走而不是钉一个固定位置——用户拿它判断的正是「这条线是不是页边距」。
+   四条 --pad-* 由 08e 的 docMarginVars 从这张纸**自己的** computed padding 原样抄下来：
+   页边距的唯一出处仍是后端写的 inline padding（本文件顶部那条纪律没破），这里只是搬，
+   不重算一遍——再算就是第二把尺子，两把尺子分叉时角标会离版心差几像素，
+   而它存在的意义恰恰是告诉你版心的边界在哪。
+   画法用八层 linear-gradient 叠四条短边（横竖 × 四角），不画四个 div：
+   翻页那一步遍历的是 childNodes，多出来的 div 会被当成正文块搬来搬去。
+   pointer-events:none：角标不是控件，不许挡住段面上的点击与选区——工具栏那两条都靠它们。 */
+.doc-layout-desk .wp-sec::before {
+  content: '';
+  position: absolute;
+  top: var(--pad-t, 0px);
+  right: var(--pad-r, 0px);
+  bottom: var(--pad-b, 0px);
+  left: var(--pad-l, 0px);
+  pointer-events: none;
+  color: rgba(120, 132, 150, .9);
+  background-image:
+    linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor);
+  /* 长短两两一组：先横后竖，四角同一形状。 */
+  background-size: 14px 1px, 1px 14px, 14px 1px, 1px 14px, 14px 1px, 1px 14px, 14px 1px, 1px 14px;
+  background-position: 0 0, 0 0, 100% 0, 100% 0, 0 100%, 0 100%, 100% 100%, 100% 100%;
+  background-repeat: no-repeat;
+}
+
+/* 页眉页脚：绝对定位在纸张上/下边距区，不参与正文翻页流（overlow 判定在 08e 里跳过这一块）。
+   定位只写在这里，字号/字体/对齐全交给每段 inline style（与正文同一套读数），不另开第二个出处。
+   左右内边距在 Go 侧按本节页边距套好，这里不再写——写了就会和版心对不齐。 */
+.doc-layout-desk .wp-sec .wp-hf {
+  position: absolute;
+  left: 0;
+  right: 0;
+  color: #000;
+  font-size: 9pt;
+  box-sizing: border-box;
+}
+.doc-layout-desk .wp-sec .wp-hf.wp-header { top: 0; }
+.doc-layout-desk .wp-sec .wp-hf.wp-footer { bottom: 0; }
+
+/* 上限截断与「表格摊平」那几条：警告必须看得见，收起来就等于让用户自己猜这一版版式准不准。
+   形状是**折叠条**而不是一块面板：钉在纸面上沿那一格（.fm-doc-main 里、纸面之前），
+   高度只有一行，点标题那行展开逐条。展开态才带下边框——折叠时它与纸面之间靠
+   纸面自己的空隙分开就够了，多一道线反而像正文的一部分。 */
+.doc-layout-desk .fm-layout-warn {
+  flex: 0 0 auto;
+  margin: 0 auto;
+  width: 100%;
+  max-width: 720pt;
+  background: rgba(204, 120, 50, .14);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.doc-layout-desk .fm-warn-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 12px;
+  color: var(--warning, #cc7832);
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+.doc-layout-desk .fm-warn-head:hover { background: rgba(204, 120, 50, .18); }
+.doc-layout-desk .fm-warn-chev { font-size: 10px; }
+/* 折叠行里那半句抬头：正则句首那段字，长了就截断——它是「值不值得展开」的线索，
+   不是内容本体（本体在展开后的 .fm-warn-body 里）。 */
+.doc-layout-desk .fm-warn-first {
+  min-width: 0;
+  color: var(--text-dim);
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.doc-layout-desk .fm-warn-body {
+  padding: 0 12px 8px 26px;
+  color: var(--text-dim);
+}
+/* [hidden] 兜底：上面按 flex 给 .fm-warn-head 写了 display，展开体也走同一族——
+   自己写了 display 的元素，hidden 属性就不再自动生效（`display:flex` 会盖住它）。 */
+.doc-layout-desk .fm-warn-body[hidden] { display: none; }

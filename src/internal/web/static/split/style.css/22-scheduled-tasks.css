@@ -1,0 +1,250 @@
+/* ============================================================ 定时任务面板（通用任务画布）
+   2026-10-14 泛化裁定：从「微信自动回复」面板升级为通用定时任务。左栏任务列表 + 右栏
+   「画布为主」编辑器：42px 任务标题带（右端一枚关闭 ×）+ 名称/操作表单行 + 画布/运行记录两页签。
+   节点属性不常驻——**双击节点**弹出属性配置（.st-node-pop）。全部复用主题 CSS 变量。 */
+
+/* 本窗住 .modal.region（覆盖区模式，同知识库面板）：.modal.region > .modal-box 已把
+   几何钉成 100%/100%，这里不另写宽高（写了也会被那条 0,2,0 选择器盖掉）。
+   ⚠ 本 app 无全局 [hidden] 兜底：凡自己写了 display 的元素必须配一条 X[hidden]{display:none}，
+   否则 hidden 属性被 author display 压过、「藏不住」（16-qdrant-panel.css 有同款教训）。 */
+
+/* 画布视觉 token：与 agentloop 画布（.rf-canvas-modal / .rf-node-modal，见 style.css/06）
+   同值复制一份——节点卡片 .rf-cnode / 端口 / 侧栏条目那套 CSS 是全局的，但色 token 只定义在
+   .rf-canvas-modal 上，本窗不是那个类名，不自带一份则 --nc 全部失效、图标变透明。
+   只定义 --cv-* 与 --c-* 两组新名：绝不覆写全局 --text/--border/--accent。 */
+#modalScheduledTasks {
+  /* 2026-10-31 用户裁定（对齐工作台截图）：整块底色从 .modal.region 的 --editor-bg(#1E1E1E)
+     换成 --panel(#2B2B2B)——工作台左栏与右侧空区都是这一枚灰。 */
+  background: var(--panel);
+  --cv-bg-0: #161719; --cv-bg-1: #1e1f22; --cv-bg-2: #27282c; --cv-bg-3: #303136;
+  --cv-canvas: #1a1b1e; --cv-dot: #35363b; --cv-line: #34353b; --cv-line-2: #44454c;
+  --cv-text: #e8e8ea; --cv-muted: #9a9ba3; --cv-faint: #6d6e76;
+  --cv-ok: #2fb585; --cv-err: #f0524f; --cv-warn: #e9a23b; --cv-info: #5b8def;
+  --c-trigger: #ff7a45; --c-env: #5b8def; --c-chat: #2fb9a5;
+  --c-action: #a078f0; --c-control: #e9a23b; --c-ext: #e56aa5;
+}
+
+/* gap 与 padding 都必须显式归零：.modal-body（04）挂了 10px 行距 + 3px 内距——
+   行距会让拖动条两侧各多出 10px 空档，内距则在左栏头部上方/左侧留出两条细灰边
+   （2026-10-31 用户圈出：面板内不许留这种缝，头部要贴着上沿/左沿）。编辑器自带内距，
+   归零后画布与工具条仍不会贴住右沿/下沿。 */
+.st-body { display: flex; flex-direction: row; flex: 1; min-height: 0; overflow: hidden; gap: 0; padding: 0; }
+
+/* 左：任务列表（2026-10-31 换形：头部换成工作台 .session-header 那一套，栏宽改读 --st-rail-w）。
+   栏宽只有一处出处：拖动条（16e 的 bindStRailResizer）写 CSS 变量，这里与 grid 无关。 */
+.st-list-pane { flex: 0 0 var(--st-rail-w, 248px); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+/* 头部搜索框：04 的 .modal-body input[type=text]（同特异性、在源序里更靠后）会把工作台
+   那枚 24px 小框撑成 36px 表单框，这里多一层 .st-list-pane 压回去（值同 01 的 session-header-search）。 */
+.st-list-pane .session-header-search input { height: 24px; padding: 0 8px; border: 1px solid transparent; border-radius: 4px; font-size: 12px; }
+/* 左栏与编辑器之间的 6px 拖动条：形状照工作台 .col-resizer（--titlebar 底，悬停/拖动只降不透明度）。
+   它是 .st-body 的 flex 子项而不是绝对定位浮条——本窗没有 .layout 那套 grid 列可压。 */
+.st-resizer { flex: 0 0 6px; width: 6px; background: var(--titlebar); cursor: col-resize; transition: opacity .15s; }
+.st-resizer:hover,
+.st-resizer.dragging { opacity: .7; }
+.st-list { flex: 1; overflow-y: auto; padding: 8px; }
+.st-task-item { padding: 9px 10px; border-radius: var(--radius); cursor: pointer; border: 1px solid transparent; margin-bottom: 6px; background: var(--panel-2); }
+.st-task-item:hover { background: var(--hover-bg); }
+/* 2026-10-24 统一成 worker 那一档：淡白底、不描 accent 边（旧写法是 accent-light 底 + accent 边框，
+   与 .kbmp-doc / .ct-list-item 各写一份，同一个「选中」三张窗三种长相）。 */
+.st-task-item.active { background: var(--list-active-bg); border-color: transparent; }
+.st-task-name { font-weight: 600; color: var(--text-strong); margin-bottom: 2px; display: flex; align-items: center; gap: 6px; }
+.st-task-cron { font-family: var(--mono); font-size: 11px; color: var(--text-dim); }
+.st-task-meta { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
+.st-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.st-dot.on { background: var(--success); }
+.st-dot.off { background: var(--text-dim); opacity: .5; }
+
+/* 右：画布为主编辑器。内距全部归零：上沿交给 42px 标题带自己铺满（方案 A 起它与左栏头部
+   同高同色、窗顶连成一条横带），左右与下沿的内距下移到两个内容格身上——标题带要通到窗右沿，
+   画布却仍要离窗沿 18px，两件事只能分开写。空态仍是灰底空区、无提示文字（2026-10-31 裁定）。 */
+.st-edit-pane { flex: 1; min-width: 0; overflow-y: auto; padding: 0; display: flex; flex-direction: column; }
+/* 右栏空态（2026-10-31 用户裁定）：未选任务时就是一块灰底空区，**不要提示文字**。
+   本节点不作视觉元素，只作 #stEmpty 状态标记——16e 与 e2e 都靠它的 hidden 判「空/非空」。 */
+.st-empty { margin: auto; }
+/* 本 app 无全局 [hidden] 兜底：写了 display 的元素必须自配 hidden 生效规则。 */
+.st-empty[hidden] { display: none; }
+/* 编辑区：页签与内容直接相连，行距交给各段自己（.st-form / .st-save-hint 自带外边距）。 */
+.st-edit { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.st-edit[hidden] { display: none; }
+
+/* 任务标题带（2026-10-31 方案 B，用户改判）：42px、--titlebar 底、下沿 1px --stroke，与左栏
+   .session-header（01）同高同色——窗顶两条横带连成一条。带里只留右端一枚关闭 ×：名称与
+   全部操作下移到 .st-form 那一行；「取消」已整颗删除，× 是关掉编辑器的唯一出口（直接回
+   灰底空态、丢弃未保存改动）。左内距仍为 0：带里已没有左贴边的元素；右内距 10px 让 ×
+   与内容右沿同距。 */
+.st-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 0 0 42px; height: 42px; padding: 0 10px 0 0; background: var(--titlebar); border-bottom: 1px solid var(--stroke); }
+/* 表单行（标题带正下方、页签正上方）：名称 → 启用 → 删除/立即运行/保存。
+   2026-10-31 用户裁定（照截图再改一版）：名称框**定宽 320**、不再吃满中段空档；
+   行首留 24px 空隙（内容从这条空隙之后开始，右侧余下的空区就是留白），启用与按钮
+   紧跟在名称框后。上下各 12px 内距（量自用户给的参考图：控件 36px + 上下各 12px =
+   60px 行高）；右内距 18px 与 .st-pane 的内容右沿对齐。删除/立即运行随是否已落库
+   二态显隐。 */
+.st-form { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; padding: 12px 18px 12px 24px; }
+/* 名称（2026-10-31 方案 C，照用户给的样子）：这里是**真输入框**，不再是隐形标题文字——
+   --input-bg 底 + 1px --border-strong 描边 + 6px 圆角，常态就看得见框（「这是哪个任务」的
+   语境已由标题带给出，录入行要能一眼认出是能打字的地方）。高 36px 与右侧按钮同高；
+   flex-basis 320 且不伸缩：320 是从参考图量的宽，右侧动作紧跟着它排。 */
+.st-form #stName { flex: 0 0 320px; height: 36px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--input-bg); color: var(--text); font-size: 13px; font-weight: 400; outline: none; text-overflow: ellipsis; transition: border-color .15s, box-shadow .15s; }
+.st-form #stName::placeholder { color: var(--text-dim); }
+.st-form #stName:hover { border-color: var(--text-dim); }
+.st-form #stName:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(74, 134, 232, .22); }
+/* 缺名称的错误态（2026-10-31 用户裁定：不出文字，只描红 + 聚焦）。规则必须排在 :focus 与
+   :hover 之后 —— 与它们同特异性（1 id + 2 class/pseudo），源序靠后才能赢；否则保存时刚聚焦
+   的蓝框会把红框盖掉，用户看不见错在哪个框。 */
+.st-form #stName.err { border-color: var(--cv-err, #f0524f); box-shadow: 0 0 0 2px rgba(240, 82, 79, .18); }
+/* 操作钮统一成 36px 高（与输入框同高、同行基线）：.btn 默认是 4px 内距的小钮，放这行里
+   会比输入框矮一头（参考图里几颗钮等高）。ghost（删除/立即运行）也跟着变高，但仍是弱文字。 */
+.st-form .btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; height: 36px; box-sizing: border-box; padding: 0 18px; font-size: 13px; white-space: nowrap; }
+/* 启用（2026-10-31 方案 C，照用户给的样子）：从勾选框换成**开关药丸**——38×22 轨道
+   （选中填 --accent、未选 --panel-3）+ 18px 白点，文字 13px 正文色跟在右侧。
+   appearance:none 之后 ::after 就是那枚白点：左 2px 起、开态右移 16px，两侧各留 2px。 */
+.st-form .st-enabled-chk { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; margin-left: 8px; color: var(--text); font-size: 13px; white-space: nowrap; }
+.st-form .st-enabled-chk input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none;
+  position: relative; flex: 0 0 auto; width: 38px; height: 22px; margin: 0;
+  border: none; border-radius: 999px; background: var(--panel-3);
+  cursor: pointer; transition: background-color .18s;
+}
+.st-form .st-enabled-chk input[type="checkbox"]::after {
+  content: ""; position: absolute; top: 2px; left: 2px;
+  width: 18px; height: 18px; border-radius: 50%; background: #fff;
+  transition: transform .18s;
+}
+.st-form .st-enabled-chk input[type="checkbox"]:checked { background: var(--accent); }
+.st-form .st-enabled-chk input[type="checkbox"]:checked::after { transform: translateX(16px); }
+.st-form .st-enabled-chk input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgba(74, 134, 232, .35); }
+/* .btn 自带 display，hidden 属性须自配生效规则（本 app 无 [hidden] 兜底）。 */
+.st-form .btn[hidden] { display: none; }
+/* 删除/立即运行留在 ghost（dim 弱文字），删除悬停转红；保存是唯一主操作（蓝底），
+   与前两枚多留 8px 间距——三颗并列时靠这点空隙把「辅助」与「主」分开。 */
+.st-form #stDelete:hover:not(:disabled) { color: var(--error); }
+.st-form #stSave { margin-left: 8px; }
+
+/* 保存校验提示（内联红字：toast 容易错过 → 用户会以为「保存没反应」）；紧贴表单行下方、
+   页签上方，只在出错时占一行（隐藏时不占位，页签条上移 6px）。 */
+.st-save-hint { font-size: 12px; color: var(--cv-err, #f0524f); padding: 0 10px 6px; }
+.st-save-hint[hidden] { display: none; }
+
+/* 编辑区页签（2026-10-31 用户裁定：运行记录改成页签，形状照知识库管理面板的 .kbmp-tabs 那套，
+   见 style.css/18）：条底是面板灰，活动页签用 --editor-bg 填充 + 描边 + 上圆角，靠 margin-bottom:-1px
+   压过条底那根 1px 边线、与下面的内容格连成一块。左内距为 0：本窗编辑器左沿已归零（见 .st-edit-pane），
+   页签左沿与表单行里的名称框对齐。 */
+.st-tabs { display: flex; gap: 4px; padding: 6px 0 0; background: var(--panel); border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+.st-tab {
+  padding: 6px 14px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+.st-tab:hover { color: var(--text); background: rgba(255, 255, 255, .05); }
+.st-tab.active { background: var(--editor-bg); border-color: var(--border); color: var(--text-strong); font-weight: 600; }
+
+/* 内容两格：默认全隐藏，只有 .active 那格显形（互斥由 16e 的 stSwitchTab 切换）。
+   画布格要 flex 列才能让画布吃掉余高；两格都铺 --editor-bg，才和上方活动页签连成一片。
+   右 18px / 下 16px 的内距从 .st-edit-pane 移到这两格身上（标题带要通到窗右沿）；
+   运行记录格另带内距与滚条（记录多了在本格内滚，不把标题带顶出视口）。 */
+.st-pane { display: none; flex: 1; min-height: 0; }
+.st-pane.active { display: flex; flex-direction: column; }
+.st-pane[data-stpane="canvas"], .st-pane[data-stpane="runs"] { background: var(--editor-bg); padding: 12px 18px 16px 0; }
+.st-pane[data-stpane="runs"] { gap: 10px; overflow-y: auto; }
+/* 本格是 flex 列，.btn 默认会被拉满整行——刷新钮按自身宽度靠左。 */
+.st-pane[data-stpane="runs"] .btn { align-self: flex-start; }
+
+/* 画布区：左画布（可滚动世界层）+ 右常驻节点面板（与 agentloop 画布同构）。
+   属性弹窗（.st-node-pop）盖在画布上，故 .st-cv-main 是它的定位父级。 */
+.st-canvas-wrap { position: relative; flex: 1; min-height: 340px; display: flex; flex-direction: row; }
+.st-cv-main { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+/* 画布：新建时为空（.st-cv-empty 引导）；节点多了可滚动（.st-cv-world 撑出真实尺寸）。
+   着 agentloop 画布那一套底色与网格线（--cv-canvas / --cv-line，同日同款：n8n 式 1px 方格）。 */
+.st-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 300px;
+  overflow: auto;
+  background-color: var(--cv-canvas);
+  background-image: linear-gradient(to right, var(--cv-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--cv-line) 1px, transparent 1px);
+  background-size: 22px 22px;
+  border: 1px solid var(--cv-line);
+  border-radius: var(--radius);
+}
+.st-cv-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--cv-faint); font-size: 13px; text-align: center; padding: 0 24px; }
+.st-cv-world { position: relative; min-width: 100%; min-height: 100%; }
+/* ⚠ 连线层整块必须 pointer-events:none：它 z-index 5 > 卡片 3，且 <svg> 的盒子覆盖整个世界层，
+   只要它还吃事件，双击卡片就永远被「svg intercepts pointer events」挡掉（e2e 第 62 次重试才看出来）。
+   只有下面那条加粗透明的「命中层」把事件开回来（pointer-events:stroke = 只认描边几何，不认填充）。 */
+.st-canvas .st-cv-edges { position: absolute; top: 0; left: 0; overflow: visible; z-index: 5; pointer-events: none; }
+.st-canvas .st-cv-edge { fill: none; stroke: var(--cv-line-2); stroke-width: 2; stroke-linecap: round; pointer-events: none; }
+.st-canvas .st-cv-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; pointer-events: stroke; }
+.st-canvas .st-cv-hit:hover { stroke: rgba(240,82,79,.35); }
+.st-canvas .st-cv-arrow { fill: var(--cv-line-2); }
+.st-canvas .st-cv-tmp { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; pointer-events: none; }
+
+/* 右：节点面板（复用 agentloop 的 .rf-cpal 词汇：点击加入画布 / 拖到画布落点） */
+.st-cpal { width: 220px; flex: none; display: flex; flex-direction: column; gap: 8px;
+  border-left: 1px solid var(--cv-line); background: var(--cv-bg-1); padding: 10px; overflow-y: auto; }
+.st-cpal-head { font-size: 12px; font-weight: 600; color: var(--cv-text); }
+.st-cpal-hint { font-size: 11px; line-height: 1.5; color: var(--cv-faint); }
+.st-cpal .rf-cpal-item[hidden] { display: none; }
+
+/* 节点卡片本体直接复用 agentloop 的 .rf-cnode / .rf-cbody / .rf-cicon / .rf-ctext / .rf-cport
+   （CSS 在 style.css/06，全局可用）——**本片不再另画一套卡片**，避免「与 agentloop 不匹配」。
+   这里只补两条本窗才有的东西：卡片右上角的移除 ×，以及布局用的卡片尺寸常量（JS 同值）。 */
+.st-cnode-x { position: absolute; top: -8px; right: -8px; width: 18px; height: 18px; border-radius: 50%;
+  border: 1px solid var(--cv-line-2); background: var(--cv-bg-3); color: var(--cv-muted);
+  font-size: 12px; line-height: 1; display: flex; align-items: center; justify-content: center;
+  cursor: pointer; opacity: 0; transition: opacity .12s; z-index: 4; padding: 0; }
+.rf-cnode:hover .st-cnode-x { opacity: 1; }
+.st-cnode-x:hover { color: var(--cv-err); border-color: var(--cv-err); }
+
+/* 节点属性弹窗：双击节点弹出，盖在画布上方（不遮工具条与运行记录之外整屏）。 */
+.st-node-pop {
+  position: absolute; z-index: 6;
+  top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 460px; max-width: calc(100% - 32px);
+  max-height: calc(100% - 24px); overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius);
+  box-shadow: 0 8px 28px rgba(0,0,0,.35);
+  display: flex; flex-direction: column;
+}
+/* 写了 display 就必须自配 hidden 生效（否则弹窗永远挂在画布上）。 */
+.st-node-pop[hidden] { display: none; }
+.st-np-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--border); font-weight: 600; color: var(--text-strong); }
+.st-np-x { border: none; background: transparent; color: var(--text-dim); cursor: pointer; font-size: 17px; line-height: 1; padding: 2px 6px; border-radius: 4px; }
+.st-np-x:hover { color: var(--error); background: var(--hover-bg); }
+.st-np-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.st-np-foot { padding: 10px 14px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; }
+.st-np-body .form-group { display: flex; flex-direction: column; gap: 4px; }
+.st-np-body .form-group > label { font-size: 12px; color: var(--text-dim); }
+.st-np-body textarea { width: 100%; resize: vertical; font-family: var(--mono); font-size: 13px; }
+.st-cron-hint { font-size: 11px; color: var(--text-dim); margin-top: 4px; line-height: 1.5; }
+
+/* 弹窗正文复用的说明 / 备注 / worker 多选样式 */
+.st-nc-head { font-weight: 600; color: var(--text-strong); margin-bottom: 6px; }
+.st-nc-body { font-size: 13px; color: var(--text); line-height: 1.6; }
+.st-nc-note { font-size: 11px; color: var(--text-dim); margin-top: 6px; line-height: 1.5; }
+.st-nc-body code, .st-nc-note code { font-family: var(--mono); background: var(--editor-bg); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; color: var(--accent); }
+.st-worker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 6px; }
+/* 双类压过全局 .form-group label 的 display:block / margin-bottom（否则勾选项竖排错乱）；
+   checkbox 必须显式收回 16px，否则被 .form-group input 的 width:100%/height:36px 撑成大方块。 */
+.st-worker-grid .st-worker-chk { display: flex; align-items: center; gap: 6px; margin-bottom: 0; font-size: 13px; color: var(--text); padding: 4px 6px; border-radius: 4px; cursor: pointer; }
+.st-worker-grid .st-worker-chk:hover { background: var(--hover-bg); }
+.st-np-body input[type="checkbox"] { width: 16px; height: 16px; padding: 0; flex: 0 0 auto; accent-color: var(--accent); cursor: pointer; }
+
+/* 运行记录 */
+.st-runs { overflow-x: auto; }.st-runs-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.st-runs-table th, .st-runs-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); color: var(--text); white-space: nowrap; }
+.st-runs-table th { color: var(--text-dim); font-weight: 600; }
+.st-runs-table td:last-child { white-space: normal; max-width: 360px; color: var(--text-dim); }
+.st-run-ok { color: var(--success); }
+.st-run-skip { color: var(--warning); }
+.st-run-fail { color: var(--error); }

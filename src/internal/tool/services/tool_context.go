@@ -14,12 +14,21 @@ import (
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 )
 
+// SandboxRejectPrefix 越权拒绝消息的固定开头。
+//
+// 工具出口的分类器（tool/impl.registry）按这段字样认出「这是沙箱拦的」并换成给模型看的人话，
+// 所以它必须与 Resolve 里的措辞同一只手：改了字样不改分类器，越权提示会静默退化成原始错误串，
+// 模型收到的就不再是「只能访问圈内文件」这条可执行的纠正指令。
+const SandboxRejectPrefix = "拒绝访问沙箱之外的路径"
+
 // ToolContext 一次工具执行的上下文。
 //
 // 核心职责是把文件操作锁在工作目录内。worker 的 working_dir 为空时退回全局 workspace，
 // 任何解析结果越界一律拒绝。
 type ToolContext struct {
 	workingDir string // 绝对、规范化后的工作目录
+	workRoot   string // 沙箱第二圈：<数据根>/work；空＝这一圈不存在（独立跑的工具链、单测夹具）
+	uploadsDir string // 上传附件目录（<数据根>/work/uploads）；空 = 不可解析附件，ResolveUpload 一律回错
 	workerID   string
 	sessionID  string
 	convDao    daosvc.IConversationDao
@@ -85,6 +94,57 @@ func (c *ToolContext) WorkingDir() string { return c.workingDir }
 // 仅 best-effort 归一化，不改变其他字段（会话 / DAO / 取消信号）。
 func (c *ToolContext) SetWorkingDir(dir string) { c.workingDir = resolveWorkingDir(dir) }
 
+// SetUploadsDir 设置上传附件目录（<数据根>/work/uploads）。由 agent 主循环在构造 ToolContext 时填入，
+// 工具据此把附件 id 解析回磁盘上的真实文件。空值表示不可用，ResolveUpload 一律回错。
+func (c *ToolContext) SetUploadsDir(dir string) {
+	if dir == "" {
+		c.uploadsDir = ""
+		return
+	}
+	c.uploadsDir = resolveWorkingDir(dir)
+}
+
+// UploadsDir 已配置的上传附件目录（可能为 ""）。
+func (c *ToolContext) UploadsDir() string { return c.uploadsDir }
+
+// WorkRoot 已配置的沙箱第二圈 `<数据根>/work`（可能为 ""，命中危险目录判据时也是 ""）。
+func (c *ToolContext) WorkRoot() string { return c.workRoot }
+
+// SetWorkRoot 设置公共工作目录 `<数据根>/work`（暂存 / 模板库 / 上传附件三棵树的共同父目录）。
+//
+// 它是沙箱的第二圈：模型 function calling 建文件、读写文件，落在员工工作目录或这一圈内都合法。
+// 圈取 work 而不是数据根本身——根下还躺着 worker.db 与 config.properties（里面有模型 API Key），
+// 一只 write_file 就能把库写成半截。装配处（agent/impl/loop_session）负责给出真经过
+// IsForbiddenWorkingDir 校验的那一枚；这里再判一次是防「装配传错」，不是防模型。
+func (c *ToolContext) SetWorkRoot(dir string) {
+	if dir == "" {
+		c.workRoot = ""
+		return
+	}
+	if forbidden, _ := common.IsForbiddenWorkingDir(dir); forbidden {
+		c.workRoot = ""
+		return
+	}
+	c.workRoot = resolveWorkingDir(dir)
+}
+
+// ResolveUpload 把附件 id 解析回 uploads 目录下的绝对路径；越界（含 .. / 分隔符 / 空）返回错误。
+//
+// 与 Resolve 同一条纪律：附件 id 直接拼路径，路径穿越必须挡在门外（uploadAbsOf 那套校验）。
+func (c *ToolContext) ResolveUpload(id string) (string, error) {
+	if c.uploadsDir == "" {
+		return "", errors.New("上传目录不可用")
+	}
+	if id == "" || strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
+		return "", errors.New("非法的附件 id")
+	}
+	abs := filepath.Join(c.uploadsDir, id)
+	if !strings.HasPrefix(abs, filepath.Clean(c.uploadsDir)+string(os.PathSeparator)) {
+		return "", errors.New("非法的附件 id")
+	}
+	return abs, nil
+}
+
 // WorkerID worker id。
 func (c *ToolContext) WorkerID() string { return c.workerID }
 
@@ -100,7 +160,7 @@ func (c *ToolContext) Bg() bgsvc.IBackgroundStore { return c.bg }
 // Cancelled 用户是否已点「停止」。长耗时工具应轮询。
 func (c *ToolContext) Cancelled() bool { return c.cancel() }
 
-// Resolve 解析路径并校验必须落在工作目录内。
+// Resolve 解析路径并校验必须落在沙箱内：员工工作目录，或公共工作目录 `<数据根>/work` 那一圈。
 //
 // 会先做一次「模型输入清洗」（common.CleanUserPath）：去引号、去 file:// 前缀、
 // 反斜杠转正斜杠、折叠/去除末尾分隔符；再剥离模型常见的重复前缀：
@@ -123,43 +183,72 @@ func (c *ToolContext) Resolve(raw string) (string, error) {
 		abs = filepath.Join(c.workingDir, norm)
 	}
 	abs = filepath.Clean(abs)
-	if !c.withinExact(abs) && !c.withinLoose(abs) {
-		return "", fmt.Errorf("拒绝访问工作目录之外的路径: %s（工作目录 %s）", abs, c.workingDir)
+	if !c.withinAny(abs) {
+		return "", fmt.Errorf("%s: %s（圈子 %s）", SandboxRejectPrefix, abs, strings.Join(c.roots(), " | "))
 	}
 	// 【安全】符号链接逃逸防护：上面的前缀比较只作用于「未解析链接」的路径文本。
 	// 工作区内一个指向 /etc 或 ~/.ssh 的软链，即可让 read_file / write_file / search_replace
 	// 读写沙箱外任意文件。这里对已解析路径再做一次包含性校验。
 	if resolved, err := resolveExisting(abs); err == nil && resolved != "" {
-		if !common.IsWithin(c.workingDir, resolved) {
-			return "", fmt.Errorf("拒绝通过符号链接访问工作目录之外的路径: %s（实际指向 %s）", abs, resolved)
+		if !c.anyRootContains(resolved) {
+			return "", fmt.Errorf("拒绝通过符号链接访问沙箱之外的路径: %s（实际指向 %s）", abs, resolved)
 		}
 	}
 	return abs, nil
 }
 
-// withinExact 严格包含性判断：路径文本必须以工作目录（含分隔符）为前缀。
-func (c *ToolContext) withinExact(abs string) bool {
-	if abs == c.workingDir {
+// roots 沙箱的候选圈。员工工作目录恒在第一位（相对路径就是按它解析的）；
+// 公共工作目录 work 装了才算第二圈，没装（独立跑的工具链、单测夹具）就退回原来那一条。
+func (c *ToolContext) roots() []string {
+	if c.workRoot == "" {
+		return []string{c.workingDir}
+	}
+	return []string{c.workingDir, c.workRoot}
+}
+
+// withinAny 任一圈内含住这条路径（严格前缀，或「仅大小写不同且真实路径仍在圈内」的宽松分支）。
+func (c *ToolContext) withinAny(abs string) bool {
+	for _, root := range c.roots() {
+		if withinExact(root, abs) || withinLoose(root, abs) {
+			return true
+		}
+	}
+	return false
+}
+
+// anyRootContains 已解析过符号链接的真实路径是否仍落在任一圈内。
+func (c *ToolContext) anyRootContains(resolved string) bool {
+	for _, root := range c.roots() {
+		if common.IsWithin(root, resolved) {
+			return true
+		}
+	}
+	return false
+}
+
+// withinExact 严格包含性判断：路径文本必须以该圈（含分隔符）为前缀。
+func withinExact(root, abs string) bool {
+	if abs == root {
 		return true
 	}
-	return strings.HasPrefix(abs, c.workingDir+string(os.PathSeparator))
+	return strings.HasPrefix(abs, root+string(os.PathSeparator))
 }
 
 // withinLoose 宽松包含性判断：仅大小写 / 分隔符写法不同时放行。
 //
-// 必须额外满足「真实路径仍在工作区内」——由 resolveExisting 解析到磁盘上实际存在的
+// 必须额外满足「真实路径仍在该圈内」——由 resolveExisting 解析到磁盘上实际存在的
 // 最近祖先并用 common.IsWithin 判定。整条路径都不存在（无法自证在沙箱内）时拒绝，
 // 因此 Linux 区分大小写的文件系统上不会出现 /HOME/x 混入 /home/x 的逃逸。
-func (c *ToolContext) withinLoose(abs string) bool {
-	lowerAbs, lowerWd := strings.ToLower(abs), strings.ToLower(c.workingDir)
-	if lowerAbs != lowerWd && !strings.HasPrefix(lowerAbs, lowerWd+string(os.PathSeparator)) {
+func withinLoose(root, abs string) bool {
+	lowerAbs, lowerRoot := strings.ToLower(abs), strings.ToLower(root)
+	if lowerAbs != lowerRoot && !strings.HasPrefix(lowerAbs, lowerRoot+string(os.PathSeparator)) {
 		return false
 	}
 	resolved, err := resolveExisting(abs)
 	if err != nil || resolved == "" {
 		return false
 	}
-	return common.IsWithin(c.workingDir, resolved)
+	return common.IsWithin(root, resolved)
 }
 
 // resolveExisting 解析路径上已存在部分的符号链接；路径尚不存在时解析到最近的存在祖先。

@@ -1,307 +1,310 @@
-<!-- ========================= 弹窗：worker（左侧分类导航 + 右侧面板） ========================= -->
-<div class="worker-config-modal" id="modalWorker" role="dialog" aria-modal="true" hidden>
-    <div class="worker-config-header">
-        <div class="worker-config-title" id="workerModalTitle">新建 AI worker</div>
-        <button class="worker-config-close" id="workerClose" type="button" aria-label="关闭">×</button>
+<!-- ========================= 覆盖区：worker 编辑窗（左侧分类导航 + 右侧面板） =========================
+     2026-10-13 裁定「worker 配置改成全局默认配置那种样式及布局」：这张从居中的 n8n 深色卡片
+     （.worker-config-modal，920×82vh + 顶部八枚横页签）换成 #modalBasicInfo 那一种覆盖区 ——
+     图标条右侧、顶栏以下那一整块，左边一枚「配置分类」栏（可拖宽）+ 右边一栏面板。
+     四件外壳一个都不新造：几何走 .modal.region（style.css/05），两栏皮肤走 .modal-body.wm-config
+     （同文件，与 #modalBasicInfo 共用一份），头部走 .modal-head.qp-head + .qp-close，底部走 .modal-foot。
+     于是这张窗不再有自己的配色：n8n 那一整组局部令牌随卡片外壳一起退场，字色/底色/描边回到 :root 的 Darcula。
+
+     页签从八枚收成六枚：工具 / 技能 / MCP 合成一枚「能力」，里面三枚子页签切换 —— 与全局默认配置
+     那格「能力」完全同形（那格就是这三枚）。运行参数那格的四枚子页签同此。
+
+     节点住在 .layout 的网格里（不是 body 下面），为的是用网格表达覆盖范围（grid-column: 2 / -1），
+     不把图标条那 42px 抄第二遍 —— 判据在 style.css/05 的 .modal.region 那一段，
+     与它同族的边界围栏在 static_maint_region_fence_test.go。因此 .layout 与 .main-area 的收尾
+     跟着这张窗一起搬到了下面：#modalModel 及其后的各张仍在这块地皮之外，位置一字未变。 -->
+<div class="modal region" id="modalWorker" hidden>
+  <div class="modal-box">
+    <div class="modal-head qp-head">
+      <span class="qp-title" id="workerModalTitle">新建 AI worker</span>
+      <span class="spacer"></span>
+      <button class="qp-close" id="workerClose" data-close type="button" title="关闭（Esc）" aria-label="关闭">
+        <svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+      </button>
     </div>
-    <div class="worker-config-body">
-        <div class="wm-form">
-            <form class="worker-form" id="workerForm" autocomplete="off">
-                <div class="worker-tab-bar">
-                    <div class="worker-tab active" data-wtab="basic" onclick="switchWorkerTab('basic')">基本信息</div>
-                    <div class="worker-tab" data-wtab="memory" onclick="switchWorkerTab('memory')">用户信息</div>
-                    <div class="worker-tab" data-wtab="runtime" onclick="switchWorkerTab('runtime')">运行参数</div>
-                    <div class="worker-tab" data-wtab="model" onclick="switchWorkerTab('model')">模型配置</div>
-                    <div class="worker-tab" data-wtab="tools" onclick="switchWorkerTab('tools')">工具</div>
-                    <div class="worker-tab" data-wtab="skills" onclick="switchWorkerTab('skills')">技能</div>
-                    <div class="worker-tab" data-wtab="mcp" onclick="switchWorkerTab('mcp')">MCP</div>
-                    <div class="worker-tab" data-wtab="wechat" onclick="switchWorkerTab('wechat')">微信</div>
-                </div>
-                <div class="worker-tab-panels">
-
-                <!-- ═══ 面板：基本信息 ═══ -->
-                <div class="worker-tab-content active" data-wtab-panel="basic">
-                    <div class="worker-form-grid2">
-                        <div class="form-group">
-                            <label for="fName">名称 *</label>
-                            <div class="worker-input-row">
-                                <input id="fName" type="text" placeholder="例如：开发员" maxlength="40" />
-                                <button class="role-preset-btn" id="btnRolePreset" type="button" title="选择预设角色">+</button>
-                            </div>
-                            <!-- 角色预设选择弹窗（点击 + 按钮弹出） -->
-                            <div class="modal" id="modalRolePicker" hidden>
-                              <div class="modal-box role-picker-box">
-                                <div class="modal-head">
-                                    <span>选择角色预设</span>
-                                    <button class="x" id="rpPickClose" type="button">×</button>
-                                </div>
-                                <div class="modal-body">
-                                    <div class="role-preset-search">
-                                        <input id="rolePresetSearch" type="text" placeholder="搜索名称…" aria-label="搜索角色预设（按名称过滤）" />
-                                    </div>
-                                    <div class="role-preset-list" id="rolePresetList"></div>
-                                </div>
-                                <div class="modal-foot">
-                                    <div class="spacer"></div>
-                                    <button class="btn ghost" id="rpPickCancel" type="button">取消</button>
-                                </div>
-                              </div>
-                            </div>
-                        </div>
-                        <div class="form-group">
-                            <label for="fRole">角色</label>
-                            <div class="worker-input-row">
-                                <input id="fRole" type="text" placeholder="例如：代码审查 / 质量保障" maxlength="40" />
-                            </div>
-                        </div>
-                        <div class="form-group">
-                            <label for="fMode">默认工作模式</label>
-                            <select id="fMode">
-                                <option value="assistant">助理（直接干）</option>
-                                <option value="plan">计划（先规划）</option>
-                                <option value="ask">问答（只回答）</option>
-                            </select>
-                        </div>
-                    </div>
-                    <div class="worker-form-hint">决定该 worker 默认的协作风格；具体对话里仍可临时切换。</div>
-                    <div class="form-group">
-                        <label for="fPrompt">人设 / 系统提示词</label>
-                        <div class="worker-input-row">
-                            <textarea id="fPrompt" placeholder="描述该 worker 的职责、语气与约束…" class="dock-textarea"></textarea>
-                        </div>
-                        <div class="worker-form-hint">留空将使用默认助手人设。</div>
-                    </div>
-                    <div class="form-group">
-                        <label for="fWorkingDir">工作目录</label>
-                        <div class="wdir-wrap">
-                            <div id="fWorkingDirDisplay" class="wdir-display empty" title="">留空使用默认 &lt;应用数据目录&gt;/workspace/&lt;worker名称拼音大写&gt;</div>
-                            <button type="button" class="btn" id="btnPickWorkingDir">选择目录</button>
-                            <button type="button" class="btn ghost" id="btnClearWorkingDir" title="清除" disabled>清除</button>
-                        </div>
-                        <input id="fWorkingDir" type="hidden" />
-                        <div class="worker-form-hint">worker 执行文件操作、读写工作区时的默认路径。留空时系统自动分配 &lt;应用数据目录&gt;/workspace/&lt;worker名称拼音大写&gt;，位置不随启动方式（含开机自启）改变。</div>
-                    </div>
-                </div>
-
-                <!-- ═══ 面板：用户信息（原"记忆"子面板的两个未绑定字段已删除） ═══ -->
-                <div class="worker-tab-content" data-wtab-panel="memory">
-                    <div class="form-group">
-                        <label for="fUserMemory">用户记忆</label>
-                        <textarea id="fUserMemory" class="dock-textarea" placeholder="记录关于该用户的长期记忆，例如偏好、背景、约定…"></textarea>
-                        <div class="worker-form-hint">保存后该 worker 在对话中可引用此记忆。</div>
-                    </div>
-                    <div class="form-group">
-                        <label for="fClientConfig">客户配置</label>
-                        <textarea id="fClientConfig" class="dock-textarea" placeholder="记录该 worker 服务的客户配置，例如客户名称、对接人、业务约定…"></textarea>
-                        <div class="worker-form-hint">保存后该 worker 在对话中可引用此客户配置。</div>
-                    </div>
-                </div>
-
-                <!-- ═══ 面板：运行参数 ═══ -->
-                <div class="worker-tab-content" data-wtab-panel="runtime">
-                    <div class="cap-two-col">
-                        <nav class="cap-sub-nav">
-                            <div class="cap-sub-item active" data-sub="schedule" onclick="switchWorkerRuntimeSub('schedule')">调度与连接</div>
-                            <div class="cap-sub-item" data-sub="chatmode" onclick="switchWorkerRuntimeSub('chatmode')">对话模式</div>
-                            <div class="cap-sub-item" data-sub="context" onclick="switchWorkerRuntimeSub('context')">上下文与工具</div>
-                            <div class="cap-sub-item" data-sub="guard" onclick="switchWorkerRuntimeSub('guard')">护栏与安全</div>
-                        </nav>
-                        <div class="cap-sub-body">
-                            <div class="cap-sub-pane active" data-sub="schedule">
-                                <div class="maint-form-subtitle">调度与连接参数</div>
-                                <div id="workerCfgFieldsSchedule" class="cfg-fields"></div>
-                            </div>
-                            <div class="cap-sub-pane" data-sub="chatmode">
-                                <div class="maint-form-subtitle">对话模式配置</div>
-                                <div id="workerCfgFieldsChatmode" class="cfg-fields"></div>
-                            </div>
-                            <div class="cap-sub-pane" data-sub="context">
-                                <div class="maint-form-subtitle">上下文与工具配置</div>
-                                <div id="workerCfgFieldsContext" class="cfg-fields"></div>
-                            </div>
-                            <div class="cap-sub-pane" data-sub="guard">
-                                <div class="maint-form-subtitle">死循环 / 停滞防护与输出截断</div>
-                                <div id="workerCfgFieldsGuard" class="cfg-fields"></div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- ═══ 面板：模型配置 ═══ -->
-                <div class="worker-tab-content" data-wtab-panel="model">
-                    <div class="form-group">
-                        <div class="form-group-label">模型配置</div>
-                        <div class="worker-form-hint">新建 worker 时以「默认配置」全量填充，每个 worker 独立保存、互不干扰。</div>
-                    </div>
-                    <div>
-                        <div class="form-group" id="modelPresetRow" style="display:none">
-                        <div class="form-group-label">预设选择</div>
-                            <button type="button" id="btnPickModelPreset" class="btn small">从模型配置值表中选择</button>
-                        </div>
-                        <div class="worker-form-grid2">
-                            <div class="form-group">
-                                <label for="fProvider">Provider</label>
-                                <select id="fProvider" class="worker-select"></select>
-                            </div>
-                            <div class="form-group">
-                                <label for="fModel">Model</label>
-                                <input id="fModel" type="text" placeholder="例如：Qwen3.6-35B-A3B-8bit" />
-                            </div>
-                            <div class="form-group">
-                                <label for="fBaseUrl">Base URL</label>
-                                <input id="fBaseUrl" type="text" placeholder="http://host:port/v1" />
-                            </div>
-                        </div>
-                        <div class="form-group">
-                            <label for="fApiKey">API Key</label>
-                            <input id="fApiKey" type="text" placeholder="留空表示不修改" />
-                        </div>
-                        <div class="worker-form-grid2">
-                            <div class="form-group">
-                                <label for="fTemp">Temperature</label>
-                                <input id="fTemp" type="number" step="0.1" min="0" max="2" value="0.7" />
-                            </div>
-                            <div class="form-group">
-                                <label for="fMaxTokens">Max Tokens</label>
-                                <input id="fMaxTokens" type="number" min="1" value="8192" />
-                            </div>
-                        </div>
-                        <div class="form-group">
-                            <label class="worker-check">
-                                <input type="checkbox" id="fThinking" />
-                                <span>Thinking（推理模式 / chain-of-thought）</span>
-                            </label>
-                        </div>
-                        <div class="form-group">
-                            <label class="worker-check">
-                                <input type="checkbox" id="fVision" />
-                                <span>支持视觉（图片输入）</span>
-                            </label>
-                        </div>
-                        <div class="form-group">
-                            <label for="fReasoning" class="worker-check">
-                                <span>推理强度（留空继承全局）</span>
-                                <select id="fReasoning" class="cfg-select">
-                                    <option value="">（不指定）</option>
-                                    <option value="minimal">最小</option>
-                                    <option value="low">低</option>
-                                    <option value="medium">中</option>
-                                    <option value="high">高</option>
-                                    <option value="maximum">最高</option>
-                                </select>
-                            </label>
-                        </div>
-                        <!-- 超时参数：界面统一以「秒」为单位（后端仍按毫秒存储，读写时由 JS 换算）。
-                             此前这两个参数只能通过「模型配置值表」配、且那里写的是毫秒，
-                             员工 / 评审员编辑界面根本找不到，导致「模型调用失败」报错让用户去调
-                             一个无从下手的 timeoutMs。 -->
-                        <div class="worker-form-grid2 grid-row3">
-                            <div class="form-group">
-                                <label for="fTimeout">超时（秒）</label>
-                                <input id="fTimeout" type="number" min="1" step="1" placeholder="600" />
-                            </div>
-                            <div class="form-group">
-                                <label for="fConn">连接超时（秒）</label>
-                                <input id="fConn" type="number" min="1" step="1" placeholder="8" />
-                            </div>
-                            <div class="form-group">
-                                <label for="fRetries">失败重试次数</label>
-                                <input id="fRetries" type="number" min="0" max="5" step="1" placeholder="1" />
-                            </div>
-                        </div>
-                        <div class="form-group">
-                            <div class="worker-form-hint">留空则继承全局默认。模型响应慢或偶发超时可适当调大「超时（秒）」。</div>
-                        </div>
-                        <div class="form-group">
-                            <label class="worker-check">
-                                <input type="checkbox" id="fWorkerStream" checked />
-                                <span>流式输出（SSE 逐 token 返回）</span>
-                            </label>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- ═══ 面板：工具 ═══ -->
-                <div class="worker-tab-content cap-tab-panel" data-wtab-panel="tools">
-                    <div class="form-group">
-                        <label class="worker-check">
-                            <input type="checkbox" id="cap_tools_enabled" checked />
-                            <span>启用工具（function calling）</span>
-                        </label>
-                        <div class="worker-form-hint">默认开启。关闭后该 worker 不调用任何 function 工具；下列工具可单独取消勾选以停用。</div>
-                    </div>
-                    <div class="form-group cap-tooltest-row">
-                        <button type="button" class="btn" id="btnWorkerToolTest" title="实测工具 / 技能 / MCP 是否正常运行（以该 worker 的工作目录执行）">工具测试…</button>
-                        <span class="worker-form-hint">实测某个工具 / 技能 / MCP 是否正常运行；测试以该 worker 的工作目录执行。</span>
-                    </div>
-                    <div class="form-group">
-                        <div class="form-group-label">可用工具（取消勾选可单独停用）</div>
-                        <div class="cap-tools-bar">
-                            <input type="text" class="cap-tools-search" name="cap_tools_search" placeholder="搜索工具…">
-                            <button type="button" class="cap-tools-expand-all">全部展开</button>
-                        </div>
-                        <div id="toolsList" class="cap-list" data-tools-list="1"></div>
-                    </div>
-                </div>
-
-                <!-- ═══ 面板：技能 ═══ -->
-                <div class="worker-tab-content cap-tab-panel" data-wtab-panel="skills">
-                    <div class="form-group">
-                        <label class="worker-check">
-                            <input type="checkbox" id="cap_skills_enabled" checked />
-                            <span>启用技能（skill）</span>
-                        </label>
-                        <div class="worker-form-hint">默认开启。关闭后该 worker 不加载任何技能；下列技能可单独取消勾选以停用。</div>
-                    </div>
-                    <div class="form-group">
-                        <div class="form-group-label">可用技能（取消勾选可单独停用）</div>
-                        <div id="skillsList" class="cap-list"></div>
-                    </div>
-                </div>
-
-                <!-- ═══ 面板：MCP ═══ -->
-                <div class="worker-tab-content cap-tab-panel" data-wtab-panel="mcp">
-                    <div class="form-group">
-                        <label class="worker-check">
-                            <input type="checkbox" id="cap_mcp_enabled" checked />
-                            <span>启用 MCP</span>
-                        </label>
-                        <div class="worker-form-hint">默认开启。关闭后该 worker 不连接任何 MCP 服务器；下列服务器可单独取消勾选以停用。</div>
-                    </div>
-                    <div class="form-group">
-                        <div class="form-group-label">已注册 MCP 服务器（取消勾选可单独停用）</div>
-                        <div id="mcpList" class="cap-list"></div>
-                    </div>
-                </div>
-
-                <!-- ═══ 面板：微信（独立页签：监听启停 + 微信自动回复配置） ═══ -->
-                <div class="worker-tab-content" data-wtab-panel="wechat">
-                    <div class="form-group" id="wechatListenerRow">
-                        <div class="form-group-label">监听状态</div>
-                        <div class="wdir-wrap">
-                            <span class="worker-form-hint" id="wechatListenerStatus">查询监听状态…</span>
-                            <button type="button" class="btn" id="btnWechatToggle">启动监听</button>
-                        </div>
-                        <div class="worker-form-hint">点「启动监听」以本页配置轮询微信 1:1 消息并驱动画布自动回复（「承接回复的 worker」默认即当前 worker）；再点一次停止。在其它 worker 上启动会自动接管监听（单微信窗口，同时只有一个监听）。改动本页配置后需先点「保存」，再启动才生效。</div>
-                    </div>
-                    <div id="workerCfgFieldsWechat"></div>
-                </div>
-
-                </div>
-            </form>
+    <div class="modal-body wm-two-col wm-config">
+      <!-- 左侧：分类导航 -->
+      <nav class="wm-cats" id="workerSidebar">
+        <div class="wm-cats-title">配置分类</div>
+        <div class="wm-cat-list">
+          <div class="wm-cat-item active" data-cat="basic" onclick="switchWorkerCat('basic')">基本信息</div>
+          <div class="wm-cat-item" data-cat="memory" onclick="switchWorkerCat('memory')">用户信息</div>
+          <div class="wm-cat-item" data-cat="runtime" onclick="switchWorkerCat('runtime')">运行参数</div>
+          <div class="wm-cat-item" data-cat="model" onclick="switchWorkerCat('model')">模型配置</div>
+          <div class="wm-cat-item" data-cat="capabilities" onclick="switchWorkerCat('capabilities')">能　　力</div>
         </div>
+      </nav>
+      <!-- 分类栏宽度拖动条：与「全局默认配置」那根同族，各自只写自己 .modal-body 上的 --wm-rail-w。 -->
+      <div class="col-resizer" id="workerRailResizer" title="拖动调整分类栏宽度"></div>
+      <!-- 右侧：面板内容。form 自己就是那一栏正文（.wm-form），Enter 隐式提交仍走 #workerForm。 -->
+      <form class="wm-form worker-form" id="workerForm" autocomplete="off">
+
+        <!-- ═══ 面板：基本信息 ═══ -->
+        <div class="wm-pane active" data-panel="basic">
+          <div class="wm-pane-header">基本信息</div>
+          <div class="worker-form-grid2">
+            <div class="form-group">
+              <label for="fName">名称 *</label>
+              <div class="worker-input-row">
+                <input id="fName" type="text" placeholder="例如：开发员" maxlength="40" />
+                <button class="role-preset-btn" id="btnRolePreset" type="button" title="选择预设角色">+</button>
+              </div>
+              <!-- 角色预设选择弹窗（点击 + 按钮弹出） -->
+              <div class="modal" id="modalRolePicker" hidden>
+                <div class="modal-box role-picker-box">
+                  <div class="modal-head">
+                      <span>选择角色预设</span>
+                      <button class="x" id="rpPickClose" type="button">×</button>
+                  </div>
+                  <div class="modal-body">
+                      <div class="role-preset-search">
+                          <input id="rolePresetSearch" type="text" placeholder="搜索名称…" aria-label="搜索角色预设（按名称过滤）" />
+                      </div>
+                      <div class="role-preset-list" id="rolePresetList"></div>
+                  </div>
+                  <div class="modal-foot">
+                      <div class="spacer"></div>
+                      <button class="btn ghost" id="rpPickCancel" type="button">取消</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="fRole">角色</label>
+              <div class="worker-input-row">
+                <input id="fRole" type="text" placeholder="例如：代码审查 / 质量保障" maxlength="40" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="fMode">默认工作模式</label>
+              <select id="fMode">
+                <option value="assistant">助理（直接干）</option>
+                <option value="plan">计划（先规划）</option>
+                <option value="ask">问答（只回答）</option>
+              </select>
+            </div>
+          </div>
+          <div class="worker-form-hint">决定该 worker 默认的协作风格；具体对话里仍可临时切换。</div>
+          <div class="form-group">
+            <label for="fPrompt">人设 / 系统提示词</label>
+            <div class="worker-input-row">
+              <textarea id="fPrompt" placeholder="描述该 worker 的职责、语气与约束…（留空使用默认助手人设）" class="dock-textarea"></textarea>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="fWorkingDir">工作目录</label>
+            <div class="wdir-wrap">
+              <div id="fWorkingDirDisplay" class="wdir-display empty" title="">留空时系统自动分配 &lt;应用数据目录&gt;/workspace/&lt;worker名称拼音大写&gt;（不随启动方式改变）</div>
+              <button type="button" class="btn" id="btnPickWorkingDir">选择目录</button>
+              <button type="button" class="btn ghost" id="btnClearWorkingDir" title="清除" disabled>清除</button>
+            </div>
+            <input id="fWorkingDir" type="hidden" />
+          </div>
+        </div>
+
+        <!-- ═══ 面板：用户信息（原"记忆"子面板的两个未绑定字段已删除） ═══ -->
+        <div class="wm-pane" data-panel="memory">
+          <div class="wm-pane-header">用户信息</div>
+          <div class="form-group">
+            <label for="fUserMemory">用户记忆</label>
+            <textarea id="fUserMemory" class="dock-textarea" placeholder="记录关于该用户的长期记忆，例如偏好、背景、约定…（保存后本 worker 可引用）"></textarea>
+          </div>
+          <div class="form-group">
+            <label for="fClientConfig">客户配置</label>
+            <textarea id="fClientConfig" class="dock-textarea" placeholder="记录该 worker 服务的客户配置，例如客户名称、对接人、业务约定…（保存后本 worker 可引用）"></textarea>
+          </div>
+        </div>
+
+        <!-- ═══ 面板：运行参数（四枚子页签，与全局默认配置那格同形） ═══ -->
+        <div class="wm-pane" data-panel="runtime">
+          <div class="wm-pane-header">运行参数</div>
+          <div class="cap-two-col">
+            <nav class="cap-sub-nav">
+              <div class="cap-sub-item active" data-sub="schedule" onclick="switchWorkerRuntimeSub('schedule')">调度与连接</div>
+              <div class="cap-sub-item" data-sub="chatmode" onclick="switchWorkerRuntimeSub('chatmode')">对话模式</div>
+              <div class="cap-sub-item" data-sub="context" onclick="switchWorkerRuntimeSub('context')">上下文与工具</div>
+              <div class="cap-sub-item" data-sub="guard" onclick="switchWorkerRuntimeSub('guard')">护栏与安全</div>
+            </nav>
+            <div class="cap-sub-body">
+              <div class="cap-sub-pane active" data-sub="schedule">
+                <div class="maint-form-subtitle">调度与连接参数</div>
+                <div id="workerCfgFieldsSchedule" class="cfg-fields"></div>
+              </div>
+              <div class="cap-sub-pane" data-sub="chatmode">
+                <div class="maint-form-subtitle">对话模式配置</div>
+                <div id="workerCfgFieldsChatmode" class="cfg-fields"></div>
+              </div>
+              <div class="cap-sub-pane" data-sub="context">
+                <div class="maint-form-subtitle">上下文与工具配置</div>
+                <div id="workerCfgFieldsContext" class="cfg-fields"></div>
+              </div>
+              <div class="cap-sub-pane" data-sub="guard">
+                <div class="maint-form-subtitle">死循环 / 停滞防护与输出截断</div>
+                <div id="workerCfgFieldsGuard" class="cfg-fields"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ═══ 面板：模型配置 ═══ -->
+        <div class="wm-pane" data-panel="model">
+          <div class="wm-pane-header">模型配置</div>
+          <div class="maint-form-subtitle">本 worker 的模型（新建时以「全局默认配置」全量填充，每个 worker 独立保存、互不干扰）</div>
+          <div class="form-group" id="modelPresetRow" style="display:none">
+            <div class="form-group-label">预设选择</div>
+            <button type="button" id="btnPickModelPreset" class="btn small">从模型配置值表中选择</button>
+          </div>
+          <div class="worker-form-grid2">
+            <div class="form-group">
+              <label for="fProvider">Provider</label>
+              <select id="fProvider" class="worker-select"></select>
+            </div>
+            <div class="form-group">
+              <label for="fModel">Model</label>
+              <input id="fModel" type="text" placeholder="例如：Qwen3.6-35B-A3B-8bit" />
+            </div>
+            <div class="form-group">
+              <label for="fBaseUrl">Base URL</label>
+              <input id="fBaseUrl" type="text" placeholder="http://host:port/v1" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="fApiKey">API Key</label>
+            <input id="fApiKey" type="text" placeholder="留空表示不修改" />
+          </div>
+          <div class="worker-form-grid2">
+            <div class="form-group">
+              <label for="fTemp">Temperature</label>
+              <input id="fTemp" type="number" step="0.1" min="0" max="2" value="0.7" />
+            </div>
+            <div class="form-group">
+              <label for="fMaxTokens">Max Tokens</label>
+              <input id="fMaxTokens" type="number" min="1" value="8192" />
+            </div>
+          </div>
+          <div class="global-check-stack">
+            <label class="worker-check">
+              <input type="checkbox" id="fThinking" />
+              <span>Thinking（推理模式 / chain-of-thought）</span>
+            </label>
+            <label class="worker-check">
+              <input type="checkbox" id="fVision" />
+              <span>支持视觉（图片输入）</span>
+            </label>
+            <label class="worker-check">
+              <input type="checkbox" id="fWorkerStream" checked />
+              <span>流式输出（SSE 逐 token 返回）</span>
+            </label>
+          </div>
+          <div class="form-group">
+            <label for="fReasoning">推理强度（留空继承全局）</label>
+            <select id="fReasoning" class="cfg-select">
+              <option value="">（不指定）</option>
+              <option value="minimal">最小</option>
+              <option value="low">低</option>
+              <option value="medium">中</option>
+              <option value="high">高</option>
+              <option value="maximum">最高</option>
+            </select>
+          </div>
+          <!-- 超时参数：界面统一以「秒」为单位（后端仍按毫秒存储，读写时由 JS 换算）。
+               此前这两个参数只能通过「模型配置值表」配、且那里写的是毫秒，
+               员工编辑界面根本找不到，导致「模型调用失败」报错让用户去调
+               一个无从下手的 timeoutMs。 -->
+          <div class="worker-form-grid2 grid-row3">
+            <div class="form-group">
+              <label for="fTimeout">超时（秒）</label>
+              <input id="fTimeout" type="number" min="1" step="1" placeholder="600（留空继承全局）" />
+            </div>
+            <div class="form-group">
+              <label for="fConn">连接超时（秒）</label>
+              <input id="fConn" type="number" min="1" step="1" placeholder="8（留空继承全局）" />
+            </div>
+            <div class="form-group">
+              <label for="fRetries">失败重试次数</label>
+              <input id="fRetries" type="number" min="0" max="5" step="1" placeholder="1（留空继承全局）" />
+            </div>
+          </div>
+        </div>
+
+        <!-- ═══ 面板：能力（工具 / 技能 / MCP 三枚子页签，与全局默认配置那格同形） ═══ -->
+        <div class="wm-pane" data-panel="capabilities">
+          <div class="wm-pane-header">能力</div>
+          <div class="cap-two-col">
+            <nav class="cap-sub-nav">
+              <div class="cap-sub-item active" data-sub="tools" onclick="switchWorkerCapSub('tools')">工具</div>
+              <div class="cap-sub-item" data-sub="skills" onclick="switchWorkerCapSub('skills')">技能</div>
+              <div class="cap-sub-item" data-sub="mcp" onclick="switchWorkerCapSub('mcp')">MCP</div>
+            </nav>
+            <div class="cap-sub-body">
+              <div class="cap-sub-pane active" data-sub="tools">
+                <div class="form-group">
+                  <label class="worker-check">
+                    <input type="checkbox" id="cap_tools_enabled" checked />
+                    <span>启用工具（function calling）</span>
+                  </label>
+                  <div class="worker-form-hint">默认开启。关闭后该 worker 不调用任何 function 工具；下列工具可单独取消勾选以停用。</div>
+                </div>
+                <div class="form-group cap-tooltest-row">
+                  <button type="button" class="btn" id="btnWorkerToolTest" title="实测工具 / 技能 / MCP 是否正常运行（以该 worker 的工作目录执行）">工具测试…</button>
+                </div>
+                <div class="form-group">
+                  <div class="form-group-label">可用工具（取消勾选可单独停用）</div>
+                  <div class="cap-tools-bar">
+                    <input type="text" class="cap-tools-search" name="cap_tools_search" placeholder="搜索工具…">
+                    <button type="button" class="cap-tools-expand-all">全部展开</button>
+                  </div>
+                  <div id="toolsList" class="cap-list" data-tools-list="1"></div>
+                </div>
+              </div>
+              <div class="cap-sub-pane" data-sub="skills">
+                <div class="form-group">
+                  <label class="worker-check">
+                    <input type="checkbox" id="cap_skills_enabled" checked />
+                    <span>启用技能（skill）</span>
+                  </label>
+                  <div class="worker-form-hint">默认开启。关闭后该 worker 不加载任何技能；下列技能可单独取消勾选以停用。</div>
+                </div>
+                <div class="form-group">
+                  <div class="form-group-label">可用技能（取消勾选可单独停用）</div>
+                  <div id="skillsList" class="cap-list"></div>
+                </div>
+              </div>
+              <div class="cap-sub-pane" data-sub="mcp">
+                <div class="form-group">
+                  <label class="worker-check">
+                    <input type="checkbox" id="cap_mcp_enabled" checked />
+                    <span>启用 MCP</span>
+                  </label>
+                  <div class="worker-form-hint">默认开启。关闭后该 worker 不连接任何 MCP 服务器；下列服务器可单独取消勾选以停用。</div>
+                </div>
+                <div class="form-group">
+                  <div class="form-group-label">已注册 MCP 服务器（取消勾选可单独停用）</div>
+                  <div id="mcpList" class="cap-list"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 「微信」页签已于 2026-10-13 整体搬进「定时任务」面板（更多菜单 → 定时任务，
+             #modalScheduledTasks）：微信自动回复是全局后台轮询任务，不再按 worker 配置。 -->
+
+        <div class="maint-form-err" id="workerFormErr"></div>
+      </form>
     </div>
-    <div class="worker-config-footer">
-        <div class="worker-config-footer-left">
-            <button class="modal-btn" id="btnWorkerResetGlobal" type="button" title="清空本 worker 的全部运行参数与能力覆盖，使其完全继承全局默认配置">一键继承全局</button>
-        </div>
-        <span class="worker-form-err" id="workerFormErr"></span>
-        <div class="worker-config-footer-right">
-            <button class="modal-btn" id="createCancel" type="button">取消</button>
-            <button class="modal-btn modal-btn-primary" id="createOk" type="button">保存</button>
-        </div>
+    <div class="modal-foot">
+      <button class="btn ghost" id="btnWorkerResetGlobal" type="button" title="清空本 worker 的全部运行参数与能力覆盖，使其完全继承全局默认配置">一键继承全局</button>
+      <div class="spacer"></div>
+      <button class="btn ghost" id="createCancel" type="button">取消</button>
+      <button class="btn primary" id="createOk" type="button">保存</button>
     </div>
+  </div>
 </div>
+
+  </section><!-- /layout -->
+  </div>
+</main>
 
 <!-- ========================= 弹窗：模型设置 ========================= -->
 <div class="modal" id="modalModel" hidden>

@@ -46,6 +46,7 @@ const wailsWindowClass = "wailsWindow"
 
 var (
 	user32                       = syscall.NewLazyDLL("user32.dll")
+	gdi32                        = syscall.NewLazyDLL("gdi32.dll")
 	procGetSystemMetrics         = user32.NewProc("GetSystemMetrics")
 	procFindWindowExW            = user32.NewProc("FindWindowExW")
 	procGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
@@ -56,13 +57,21 @@ var (
 	procMonitorFromWindow        = user32.NewProc("MonitorFromWindow")
 	procMonitorFromPoint         = user32.NewProc("MonitorFromPoint")
 	procGetMonitorInfoW          = user32.NewProc("GetMonitorInfoW")
+	procGetDC                    = user32.NewProc("GetDC")
+	procReleaseDC                = user32.NewProc("ReleaseDC")
+	procGetDeviceCaps            = gdi32.NewProc("GetDeviceCaps")
 )
+
+// logPixelsX 是 GetDeviceCaps 那个「水平方向每英寸像素数」的索引。
+const logPixelsX = 88
 
 // 这一族自己动的那几条 user32 调用（找窗、问那张窗「放下时」的矩形、搬窗、问工作区：按桌面
 // 窗口问主屏那一条、
 // 按一个点问就近那块屏那一条）全都是 NT 时代
 // 就在的函数，没有「老系统上这条 API 还没有」那一档风险 —— 那是 GetDpiForSystem（Win10 1607
-// 起）才有的问题，而这一版根本不再问 DPI：见 currentGeometry 那一段。
+// 起）才有的问题。DPI 自 2026-10-23 起要问了（见 systemDPI），走的仍是 NT 时代那一条
+// GetDC+GetDeviceCaps，不是 GetDpiForSystem；「不再问 DPI」那一句指的是**抄形状**那一条
+// （见 currentGeometry：读回来就是物理像素，不需要换算），不是整族。
 
 // selfWindow 找本进程那张主窗的句柄，找不到回 0（这一刻还没有窗，或者窗已经销毁）。
 //
@@ -223,6 +232,35 @@ func workAreaOfMonitor(hmon uintptr) VirtualScreen {
 	}
 }
 
+// systemDPI 交回**本进程实际生效**的每英寸像素数（96 = 100%），读不到回 96。
+//
+// 为什么开窗之前要问这一次：初始尺寸那一夹的两端是两套货币 —— Spec 的宽高是逻辑像素，
+// 工作区读数是物理像素（见 fitToWorkArea 那段），把它们对齐的系数只能问操作系统。而且必须
+// **在开窗之前**问：那一刻还没有句柄，Wails 之后用的那条 GetDpiForWindow 够不着。
+//
+// 为什么用 GetDC(NULL)+GetDeviceCaps(LOGPIXELSX) 而不是 GetDpiForSystem：与 internal/tray
+// 那一份 popupDPI 同一个理由（那一条读过源码也量过），一是 NT 时代就在、不需要 Win10 1607 的
+// 可用性判据；二是它自动跟着进程的 DPI 姿态走。带壳构建里 wails 的 init 调过 SetProcessDPIAware，
+// 于是这里读到 144 这类真值，而 Wails 在 SetSize 里从窗口句柄问到的也是同一个数 —— 两半同值这一条
+// 是这次换算成立的前提，本机实测过（scratch/areaprobe/probe.exe，aware 姿态下
+// GetDeviceCaps(LOGPIXELSX)=144 且 GetDpiForWindow(桌面)=144；无感知姿态下前一条回 96，
+// 那一刻两套货币本来就重合，不换算就是正确行为）。
+//
+// 退到 96 的方向 = 「不做换算」，也就是 2026-10-23 之前那个上限。宁留旧行为，也不要因为一次
+// 失败的探测把窗缩成看不见的尺寸 —— 与本族其它读数同一个方向。
+func systemDPI() int {
+	hdc, _, _ := procGetDC.Call(0)
+	if hdc == 0 {
+		return 96
+	}
+	defer procReleaseDC.Call(0, hdc)
+	r, _, _ := procGetDeviceCaps.Call(hdc, logPixelsX)
+	if int32(r) <= 0 {
+		return 96
+	}
+	return int(int32(r))
+}
+
 // primaryWorkArea 读主显示器**去掉任务栏**之后那块可用矩形的宽高（物理像素）。
 //
 // 为什么不能用上面那份 virtualScreen：那一对量的是所有显示器拼出来的外接矩形，**含**任务栏
@@ -248,6 +286,19 @@ func primaryWorkArea() (int, int) {
 	return area.W, area.H
 }
 
+// primaryWorkAreaScreen 是那一对宽高配上主屏自己的原点，也就是「一块矩形」的形状 ——
+// 初始形状那一步（InitialGeometry）要算居中，吃的是矩形而不是两个数。
+//
+// 原点写死 0,0 不是省事：Windows 里主显示器的左上角恒为整个虚拟屏幕坐标系的原点，
+// 所以主屏工作区的 X/Y 只可能是 0。不再调一次 workAreaOfMonitor 的理由写在它那条上：
+// MONITORINFO 的 cbSize 那个坑只许有一个生产者，多一处调用就是多一处会被抄错的地方。
+//
+// 读数拿不到时它回一份零值矩形，InitialGeometry 据此回 ok=false ⇒ 一个字都不动。
+func primaryWorkAreaScreen() VirtualScreen {
+	w, h := primaryWorkArea()
+	return VirtualScreen{X: 0, Y: 0, W: w, H: h}
+}
+
 // workAreaNear 报**那个点所在（或最近）那块屏**去掉任务栏之后的矩形，绝对坐标、物理像素 ——
 // 与 normalRect 量那张窗、与盘上那份 JSON 是同一套货币（见 fitRememberedInto 里那段实测比值）。
 //
@@ -259,7 +310,12 @@ func workAreaNear(x, y int) VirtualScreen {
 	return workAreaOfMonitor(hmon)
 }
 
-// applyGeometry 把记住的那份形状贴到刚建好的窗口上，回「贴成功时那份形状」。
+// applyGeometry 把这张窗第一次露面前的形状定下来，回「真的摆上去的那一份」。
+//
+// 两支：盘上有可用记忆就回到用户放下的地方，没有就按主屏工作区的九成居中摆一份
+// （applyInitialGeometry）。2026-10-23 之前第二支是「一个字都不动、让 Wails 那份固定尺寸生效」，
+// 而那张窗在 4K 上是桌面上的一小块、在 1366×768 上又几乎顶到边 —— 用户那句「双击打开程序应该
+// 根据屏幕大小显示合适的主界面」说的就是这一格。
 //
 // 形状这一头自己动（一次 SetWindowPos 到位），状态那一头仍然问 Wails（最大化那一位）：
 // Wails 自己维护着一份「现在是不是最大化/全屏」的标记，页面那三枚钮与它同步，我们替它改
@@ -271,20 +327,22 @@ func workAreaNear(x, y int) VirtualScreen {
 // 搬不动的时候（找不到那张窗）只说一句日志、把窗口留在 Wails 的居中位：这一族的全部价值是
 // 「回到我放下的地方」，而「回到默认地方」与「搬到一个错地方」的区别就是这一句要不要硬试。
 func (s *shell) applyGeometry(ctx context.Context) (WindowGeometry, bool) {
-	if s.spec.GeometryFile == "" {
-		return WindowGeometry{}, false
+	log := common.LogOf("Desktop")
+	// 账本没接线（数据根为空）只跳过读盘，不跳过下面那一次摆放：初始形状与账本无关，
+	// 而「没有 rootDir 所以这张窗永远按兜底尺寸开」会是一次没人说得清的静默退化。
+	saved, found := WindowGeometry{}, false
+	if s.spec.GeometryFile != "" {
+		saved, found = LoadGeometry(s.spec.GeometryFile)
 	}
-	saved, found := LoadGeometry(s.spec.GeometryFile)
 	plan := planRestore(saved, found, virtualScreen())
 	if !plan.Apply {
 		if found {
 			// 有一份文件却没用上，只在日志里说一次：那是「记住了但没回来」唯一的线索。
-			common.LogOf("Desktop").Infof("[desktop] 记住的窗口形状这次不可用（屏幕变了或文件被改过），用默认位置")
+			log.Infof("[desktop] 记住的窗口形状这次不可用（屏幕变了或文件被改过），按工作区摆一份")
 		}
-		return WindowGeometry{}, false
+		return s.applyInitialGeometry(log)
 	}
 	g := plan.Geometry
-	log := common.LogOf("Desktop")
 	if g.Maximised {
 		wailsruntime.WindowMaximise(ctx)
 		// 最大化那一份盘上记的四个数字自 #81 起是「还原之后该落在哪」（见 placementRectFor），
@@ -321,6 +379,33 @@ func (s *shell) applyGeometry(ctx context.Context) (WindowGeometry, bool) {
 		return WindowGeometry{}, false
 	}
 	return g, true
+}
+
+// applyInitialGeometry 把「没有可用记忆」的那一次摆成主屏工作区的九成、居中。
+//
+// 判据（九成、居中、什么时候放弃）全在纯函数 InitialGeometry 里，本函数只做翻译：读那块屏、
+// 找那张窗、一次 SetWindowPos 贴上去。三条退路各自都不硬试 —— 搬错地方比不搬糟糕得多，
+// 而「不搬」的结果是窗口停在 Wails 自己那份兜底尺寸的居中位上，那本来就说得过去。
+//
+// 这一步排在窗口第一次 Show 之前（OnStartup 那条协程里，而 Show 要等 WebView2 导航完成），
+// 所以用户看不见「先按兜底尺寸闪一下、再跳到九成」那一帧；它也排在抄录协程起来之前，
+// 于是这一摆**不会被记账** —— 协程第一帧读到的就是摆好的那一份，last 与它相等，
+// 没动过窗口就一个字都不写盘（那一份默认位不该被钉成永久记忆）。
+func (s *shell) applyInitialGeometry(log *common.Log) (WindowGeometry, bool) {
+	ini, ok := InitialGeometry(primaryWorkAreaScreen())
+	if !ok {
+		return WindowGeometry{}, false
+	}
+	hwnd := selfWindow()
+	if hwnd == 0 {
+		log.Infof("[desktop] 没找到这张窗，初始形状没摆（用默认位置）")
+		return WindowGeometry{}, false
+	}
+	if !setWindowRect(hwnd, ini.X, ini.Y, ini.W, ini.H) {
+		log.Infof("[desktop] 初始形状那一次搬窗被系统拒了（用默认位置）")
+		return WindowGeometry{}, false
+	}
+	return ini, true
 }
 
 // trackGeometry 抄窗口形状回盘上：静止时一秒一次，记下最后一笔之后按 200ms 追打两秒

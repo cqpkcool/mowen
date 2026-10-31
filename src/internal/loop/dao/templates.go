@@ -6,7 +6,6 @@ import (
 )
 
 // AgentLoop 默认类型（不同「类型」= 一份规范画布模板 = 不同的 agentloop 执行语义）。
-//
 // 核心约束：引擎（engine.go）只认画布图、不认类型，因此「切换默认类型」本质是
 // 「重 seeds 一份不同结构的节点/边图」——runGraph 遍历出不同节点序列即得到不同 agentloop，
 // 引擎零改动。所有类型都必须满足 ValidateForRun（见 services/validate.go）。
@@ -22,6 +21,8 @@ const (
 	LoopTypeRouter      = "intent-router" // Router：意图识别节点先分类，再按类别整条切换架构（问答/工具循环/代码执行）
 	LoopTypeWechatReply = "wechat-reply"  // 微信 1:1 自动回复：起草→安全闸门→(通过→调用 wechat_send_message 发送 / 不通过→改写 / 高风险→转人工)
 	LoopTypeKnowledgeQA = "knowledge-qa"  // 知识库问答（RAG）：检索节点召回带编号的资料块 → 模型只用资料作答并标注引用
+	LoopTypePSDesigner  = "ps-designer"   // PS 设计师：图片工具白名单出图 → 交付验收按「文件真落盘/图层真在/warnings 真处理」判负回炉
+	LoopTypeWordDoc     = "word-doc"      // Word 文档助理：把用户给定的提问与回答按指定命名样式排成 .docx → 交付验收按「文件真落盘/问答分块且样式走命名样式/skipped 清零」判负回炉
 )
 
 // LoopTypeMeta 单个默认类型的展示元信息（前端下拉使用）。
@@ -48,6 +49,9 @@ func LoopTemplateTypes() []LoopTypeMeta {
 		{Type: LoopTypeRouter, Label: "意图路由（按意图选架构）", Description: "先用意图节点把任务分成三类，再整条切换架构：问答→单步直答（不调工具）、任务→思考↔工具循环、代码→写代码交常驻内核执行。未识别意图回落到直答。适合职责混杂的 worker，代价是每轮多一次分类调用。"},
 		{Type: LoopTypeWechatReply, Label: "微信 1:1 自动回复", Description: "读取微信 1:1 客户消息后起草回复，经安全闸门审查，通过则调用 wechat_send_message 自动发送；不通过回炉改写，高风险转人工。需配合微信 Companion（进程内 Go 包）使用。"},
 		{Type: LoopTypeKnowledgeQA, Label: "知识库问答（检索→带引用生成）", Description: "知识库检索节点按任务在向量库里召回带编号的资料块并注入上下文，模型只依据资料作答并标注 [#编号] 引用，不调工具。前置：本机 Qdrant 与 EmbeddingGemma 2 已就绪。数据目录与库名两格都有缺省（留空＝这个 worker 的工作目录 / 那份目录本身），首次运行会整目录建索引。"},
+		{Type: LoopTypePSDesigner, Label: "PS 设计师（出图→交付验收）", Description: "设计执行节点只拿图片工具（psd_edit/psd_read/image_resize…），产出必须落盘；交付验收节点按「文件真的写出来了、尺寸格式对得上、交付含一份 .psd 且图层名可读、工具 warnings 逐条处理了」四条判负，判负带 issues 回炉，连败 3 轮交出当前最好结果。适合横幅/图标/ PSD 交付。"},
+		{Type: LoopTypeWordDoc, Label: "Word 文档助理（写文档→按模板排版→校验）", Description: "两个循环：前一环「思考 ↔ 工具(写 word 文档)」只把任务里给定的「用户提问」与「回答内容」写进工作目录里的 .docx（不碰样式，写满 3 轮也会收手交给下一环）；中间那枚 word 样式加载节点把节点里内嵌的那份 .docx 样式快照（在节点配置的「上传 Word 样式」那块传一份 .docx 并点「保存」即可，原文档不保留）连同文档默认值投进上下文（还没有快照时这一格跳过并如实告知一句「本轮没有模板」，不判死；执行时不做任何文件查找）；后一环「思考 → 工具(按照模板排版) → 校验排版」照那份样式排版，两枚思考节点都拿到文档工具（doc_read/doc_write/word_edit/word_format/word_typeset）。校验排版按「文件真的落盘且读得回来、提问与回答分块明确且样式走命名样式而不是逐段硬设字号、回执 skipped/warnings 逐条处理」判负，判负带 issues 回炉重排，连败 3 轮交出当前最好结果。表格样式、页眉页脚内容、全文页码统计这几项写侧做不到，会被判 fail 而不是含糊过去；目录有出口：doc_write 里单独一行 [TOC] 落成 Word 真目录域，页码交给 Word 刷新时填。适合把一段问答/对话归档成带样式的 Word 文档。"},
+		{Type: LoopTypeResumeTpl, Label: "模板文档（整理成稿-渲染输出）", Description: "两个环节，没有验收：前一环「思考 ↔ 工具(读素材)」只把散在对话与工作目录里的素材（旧 .docx/.pdf/.md）读全、照**素材自己的章节与条目**把整理结果写进回复正文——它不写任何文件，也不预设栏目清单；后一环「约束生成 → 渲染并导出」：[模型调用约束] 在独立评估会话上只准模型交一份合模板契约的数据 JSON（键名与层级从**你选中的那一份模板**里现推——把模板文本里的 {{.某栏.某字段}} 引用反推成骨架，内置 9 套主题与你自己上传的模板都一样，不合格带逐条原因重问，合格才落盘并把与之对应的模板同批交出）、[渲染并导出] 用 stdlib html/template 把那份数据渲进网页（单文件、样式内联、@page A4、零外链，离线打开不白页，模板渲染保证版式稳定），并**就地**按勾选产出 pdf / docx / pptx（逐格式独立成单：没装 Chrome 只让 pdf 那一条失败并点名 Chrome，docx/pptx 照出，不整批失败）；Word 与 PPT 的正文不吃 HTML，吃的是同一份数据按同一串栏目次序摊出来的段落，所以网页上看得见的栏目在文档里也在。交付物的目录与文件名主干由 [约束生成] 那一格在整理成稿这一刻**让模型起好**（保留键 `__fileStem__`，回落链：姓名 → 文档名称 → 上传文档的原文件名 → 据内容起一个，永远起得出、不判失败），落盘名那一格写的是 `{点分路径}` 占位符、出厂三格都写保留键 `{__fileStem__}` 就用模型起的那个名：`<名字>/<名字>.json · <名字>-template.html · <名字>.html · <名字>.pdf · <名字>.docx · <名字>.pptx` 分目录落在同一层，一份交付一个目录）。模型在这张画布上不手写 HTML、也不自己拼 JSON：排版与数据契约都由工程侧负责。**没有验收环节**：渲染并导出那一颗节点导出完即结束，不回炉。适合「照这份模板把素材排成一份稳定的文档」这类需求——简历、接口文档、季度纪要都走这一张。"},
 	}
 }
 
@@ -70,7 +74,7 @@ func IsValidLoopType(t string) bool {
 	switch t {
 	case LoopTypeStandard, LoopTypeSimple, LoopTypeReflection, LoopTypePlanExec, LoopTypeE2ETest,
 		LoopTypeReact, LoopTypePeer, LoopTypeCodeAct, LoopTypeRouter, LoopTypeWechatReply,
-		LoopTypeKnowledgeQA:
+		LoopTypeKnowledgeQA, LoopTypePSDesigner, LoopTypeWordDoc, LoopTypeResumeTpl:
 		return true
 	}
 	return false
@@ -211,6 +215,12 @@ func SeedTemplateGraph(nodes LoopNodeDao, edges LoopEdgeDao, workerID, loopType 
 		return seedWechatReply(nodes, edges, workerID, wc)
 	case LoopTypeKnowledgeQA:
 		return seedKnowledgeQA(nodes, edges, workerID, wc)
+	case LoopTypePSDesigner:
+		return seedPSDesigner(nodes, edges, workerID, wc)
+	case LoopTypeWordDoc:
+		return seedWordDoc(nodes, edges, workerID, wc)
+	case LoopTypeResumeTpl:
+		return seedResumeTemplate(nodes, edges, workerID, wc)
 	default:
 		return seedStandard(nodes, edges, workerID, wc)
 	}
@@ -912,9 +922,10 @@ func seedE2ETest(nodes LoopNodeDao, edges LoopEdgeDao, workerID string, wc Worke
 }
 
 // wechat-reply（微信 1:1 自动回复）：
-// start→model(起草)→judge(安全闸门)→branch(分流){
-//   通过→model(发送：调用 wechat_send_message)→branch(是否发送){有工具调用→tools(执行发送)→end / 无→end}
-//   / 不通过且未达改写上限→model(起草) 回环改写 / 不通过且达上限→end(转人工) }。
+//
+//	start→model(起草)→judge(安全闸门)→branch(分流){
+//	  通过→model(发送：调用 wechat_send_message)→branch(是否发送){有工具调用→tools(执行发送)→end / 无→end}
+//	  / 不通过且未达改写上限→model(起草) 回环改写 / 不通过且达上限→end(转人工) }。
 //
 // 设计要点（见 docs/wechat-auto-reply-design.md §5）：
 //   - 「模型自主发送」：发送由独立的「发送」model 节点调用 wechat_send_message 工具完成，

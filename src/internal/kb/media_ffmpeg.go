@@ -19,7 +19,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/mowen/mowen-go/src/internal/common"
+	"github.com/mowen/mowen-go/src/internal/subproc"
 )
+
+// ffmpegDrainWait 是两处 ffmpeg 调用的收尾上限：直接子进程已退、
+// 但它派生的东西还握着 stdout/stderr 那两根管道时，cmd.Run() 等不到 EOF，
+// ctx 的超时替不了这一等 —— 到点就带着已经收到的输出收场。
+var ffmpegDrainWait = 3 * time.Second
 
 // 媒体分段的口径。
 //
@@ -87,21 +96,30 @@ func ExtractVideoFrames(ctx context.Context, path string) ([][]byte, error) {
 	if err != nil {
 		return nil, errNoFFmpeg("视频")
 	}
-	dir, err := os.MkdirTemp("", "mowen-frames-")
+	dir, err := common.MkdirTemp("mowen-frames-")
 	if err != nil {
 		return nil, fmt.Errorf("建临时目录失败: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 
 	pattern := filepath.Join(dir, "f%05d.png")
-	cmd := exec.CommandContext(ctx, bin,
+	// 参数表单独成行、spawn 与 NoConsole 挨着：整类围栏的挂载窗口只看构造点后三行，
+	// 把 exec.CommandContext 摊成多行就等于没挂（那条窗口是刻意收紧的，别让中间的 return 绕过挂载）。
+	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
 		"-i", path,
-		"-vf", "fps="+strconv.Itoa(mediaFrameRate),
+		"-vf", "fps=" + strconv.Itoa(mediaFrameRate),
 		"-frames:v", strconv.Itoa(mediaMaxFrames),
-		"-f", "image2", pattern)
+		"-f", "image2", pattern,
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	subproc.NoConsole(cmd) // 交付出去的 exe 是 GUI 子系统：孩子没有控制台可继承，也别新建一张
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
+	// WaitDelay 必须赋在 Run 之前，否则那一次运行读不到它（整类围栏 TestFenceEveryCommandContextCarriesWaitDelay）。
+	// 缺它的路径长这样：ffmpeg 那个直接子进程退了，而它派生的东西还握着 stderr 管道，
+	// cmd.Run() 就等不到 EOF —— ctx 到点也替不掉这一等，入库那一格就此永远转圈。
+	cmd.WaitDelay = ffmpegDrainWait
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("ffmpeg 抽帧失败（%v）：%s", err, strings.TrimSpace(stderr.String()))
 	}
@@ -136,13 +154,19 @@ func ExtractAudioPCM(ctx context.Context, path string) ([]float32, error) {
 	if err != nil {
 		return nil, errNoFFmpeg("音频（wav 之外的格式）")
 	}
-	cmd := exec.CommandContext(ctx, bin,
+	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
 		"-i", path,
-		"-ar", "16000", "-ac", "1", "-f", "f32le", "-")
+		"-ar", "16000", "-ac", "1", "-f", "f32le", "-",
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	subproc.NoConsole(cmd) // 同上：GUI 子系统下别给孩子新开一张控制台
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	// 这一处的 stdout 是 PCM 字节流，比抽帧那处更容易「子进程已退、管道还没人写」；
+	// 兜底同 ffmpegDrainWait，口径见 ExtractVideoFrames 里那一段。
+	cmd.WaitDelay = ffmpegDrainWait
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("ffmpeg 解码音频失败（%v）：%s", err, strings.TrimSpace(stderr.String()))
 	}

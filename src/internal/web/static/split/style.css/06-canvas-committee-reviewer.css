@@ -1,50 +1,3 @@
-/* 委员会「委员」tab：评审员管理（深抽：独立实体）。编辑器复用 .cap-sub-* / .form-group / .input，仅保留以下 dock 通用外壳 */
-.committee-view .members-toolbar {
-  display: flex; align-items: center; gap: 8px; padding: 6px 8px;
-  border-bottom: 1px solid var(--border);
-  flex: 0 0 auto;   /* 固定不随列表滚动 */
-}
-.committee-view .members { padding: 4px 6px; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-.committee-view .members .empty { padding: 16px 8px; }
-.committee-view .history { padding: 4px 6px; max-height: 440px; overflow-y: auto; }
-/* 审批记录：挂到每个评审员卡片下，点击单条复用 reviewerRunModal 看完整调用过程 */
-.committee-view .rv-records { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
-.committee-view .rv-records-head { font-size: 11px; color: var(--text-dim); margin-bottom: 4px; }
-.committee-view .rv-run-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.committee-view .rv-run-item {
-  display: flex; align-items: center; gap: 6px; padding: 4px 6px;
-  border: 1px solid var(--border); border-radius: 6px; cursor: pointer;
-  background: var(--surface-2, rgba(255,255,255,.03));
-}
-.committee-view .rv-run-item:hover { background: var(--surface-3, rgba(255,255,255,.07)); }
-.committee-view .rv-run-item .mtime { font-size: 11px; }
-.committee-view .rv-run-go { margin-left: auto; color: var(--accent, #4f8cff); font-size: 11px; }
-.committee-view .rv-records .empty { padding: 4px 0; }
-
-/* 添加评审员弹窗：让 form-group 在大弹窗中保留垂直呼吸，标签与控件对齐。
-   弹窗采用左侧分类导航 + 右侧表单（参考 modalWorker），rvmBody 加 .wm-two-col 横排。 */
-#modalReviewerAdd .modal-body { padding: 14px 18px; }
-#modalReviewerAdd .wm-two-col {
-  /* 与 worker modal 同尺寸；sidebar sticky + 表单独立滚动 */
-  display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
-  gap: 16px;
-  align-items: stretch;
-  min-height: 0;
-}
-#modalReviewerAdd .rv-sidebar { align-self: stretch; max-height: calc(88vh - 130px); }
-#modalReviewerAdd .rv-form {
-  max-height: calc(88vh - 130px);
-  overflow-y: auto;
-  padding-right: 4px;
-}
-#modalReviewerAdd .wm-pane { gap: 12px; }
-#modalReviewerAdd .form-group > label { display: block; margin-bottom: 4px; }
-#modalReviewerAdd .form-group label.row { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-#modalReviewerAdd .form-group label.row input[type="checkbox"] { width: auto; }
-/* 兼容旧横向 nav（cmOpenReviewerEditor 内嵌时仍走 cap-sub-*） */
-#modalReviewerAdd .cap-sub-pane { gap: 12px; }
-
 /* ============ Agent Loop 画布与运行详情（agentloop.js） ============ */
 .rf-badge { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 999px; background: var(--panel-2); color: var(--text-dim); margin: 1px 2px; }
 .rf-badge.st-ok { background: rgba(80,135,60,.22); color: #9AD17F; }
@@ -72,27 +25,41 @@
   border-top: 1px solid #3A3C40;
   padding: 14px 18px;
 }
-/* 节点编辑弹窗：左分类右表单（复用 worker 编辑器 wm-two-col/wm-cats/wm-pane 体系），替代旧 <details> 折叠分区 */
-.rf-node-modal .modal-box { width: min(980px, 94vw); height: min(84vh, 820px); }
+/* 节点编辑弹窗（2026-10-21 用户裁定「弹窗框样式改成全局配置那种样式」）：从「居中的 n8n 深色
+   卡片 + 顶部横页签」换成「全局默认配置」那一族的形状 —— .modal-head.qp-head 头部 +
+   .modal-body.wm-two-col.wm-config 两栏：左「配置分类」栏（可拖宽）+ 右栏各 .wm-pane 独立滚动。
+   外壳、两栏皮肤、分类项 / 面板 / 面板头整套复用 04 分片给 #modalBasicInfo 那一份
+   （.modal-body.wm-config 的注释在那儿），这里只写节点弹窗自己的几何与开关，不新造第二套皮。 */
+/* 2026-10-21 续：用户要「覆盖模式」——节点编辑弹窗不再居中浮在 .modal 里，而是盖满整张画布
+   （本弹窗是独立 .modal.rf-modal 叠层，用 inset:0 把整块 .modal-box 撑满，视觉上即「盖住画布」），
+   底色走 --bg 那一档，与画布同一套暗色 token。
+   选择器用 .rf-modal.rf-node-modal 抬到与 64 行 .rf-modal:not(.rf-canvas-modal) 同特异度、且靠后，
+   才能盖掉那枚的 border / box-shadow。
+   原先这里还写着「与简历模板浮层的 inset:0 同形」：那枚浮层已随 2026-10-21 的裁定整族删掉
+   （模板库搬进了本弹窗的「模板」那一栏，见 style.css/27），参照物没了，别再留一个不存在的同族。 */
+.rf-modal.rf-node-modal .modal-box {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%; max-width: none; max-height: none;
+  border: none; border-radius: 0; box-shadow: none;
+  background: var(--bg, #2B2B2B);
+}
+/* 头部沿用 .modal-head（qp-head 那一档）：内距 10px 14px 与标题条底色（--titlebar）都写在这里，
+   是这一档弹窗头部自己的几何，不跟着别的面板走。2026-10-22 起「保存」也住在这里
+   （qp-close 左边），底部 .modal-foot 整条裁掉——旧的那条 foot 规则随行删除。 */
+.rf-modal.rf-node-modal .modal-head {
+  padding: 10px 14px; gap: 8px;
+  background: var(--titlebar, #3C3F41);
+  border-bottom: 1px solid var(--border, #313335);
+}
+/* 两栏外壳自己管滚动：右栏 .wm-form 滚（04 的 .wm-config .wm-form overflow-y:auto），
+   外层 .modal-body 再滚就会拖出第二条滚动条；高度上限由 .modal-box 的 max-height 把着。 */
 .rf-node-modal .modal-body.wm-two-col { max-height: none; overflow: hidden; }
 .rf-node-modal .wm-cats, .rf-node-modal .wm-form { max-height: none; }
-/* Agent Loop 节点编辑弹窗：让 Tab 内容区占满剩余高度并独立滚动，避免长表单被截断 */
-.rf-node-modal .modal-body { display: flex; flex-direction: column; max-height: calc(min(84vh, 820px) - 130px); overflow: hidden; }
+/* 左栏分类按节点类型开关（04b 的 updateTabs 写 .hidden）：.wm-cat-item 没有自带 display 规则，
+   不写这一条隐藏不了——与旧 .al-tab.hidden 同一条口径。 */
+.rf-node-modal .wm-cat-item.hidden { display: none; }
 /* 节点配置表单较长，模态体可滚动 */
 .rf-modal .modal-body { max-height: 76vh; overflow-y: auto; }
-/* Agent Loop 节点编辑弹窗：外层 modal-body 不滚动，由内部 .al-tab-panels 独立滚动 */
-.rf-node-modal .modal-body { overflow: hidden; max-height: none; }
-
-/* Agent Loop 节点编辑弹窗：Tab 分类配置 */
-.al-tabs { display: flex; flex-direction: column; height: 100%; }
-.al-tab-bar { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--border); margin: -4px -14px 12px; padding: 0 14px; flex-shrink: 0; }
-.al-tab { padding: 8px 14px; font-size: 13px; color: var(--text-dim); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; user-select: none; transition: color .12s, border-color .12s; }
-.al-tab:hover { color: var(--text); }
-.al-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
-.al-tab.hidden { display: none; }
-.al-tab-panels { flex: 1; min-height: 0; overflow-y: auto; padding-right: 2px; }
-.al-tab-content { display: none; }
-.al-tab-content.active { display: block; }
 .al-section-title { font-size: 12px; font-weight: 600; color: var(--text-strong); margin: 10px 0 6px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
 .al-section-title:first-child { margin-top: 0; }
 .al-rule-list { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
@@ -112,6 +79,144 @@
 .al-compact-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
 .al-compact-grid .form-group { min-width: 0; }
 
+/* 「上传模板」那一格的选文件 dropzone（2026-10-19 用户裁定：原生 file input 那枚系统白底
+   「选择文件」按钮压在深色面板上是两套风格各说各话，换成知识库那块同款 —— 形状出处是
+   17 分片的 .kbup-dropzone，2026-10-11 用户指定）。原生 input 本体不出场：display 写死
+   而不靠 hidden 属性，别赌 UA 默认那条的优先级（.input 一族有自带盒模型的前科）。 */
+input[data-wt="pick"] { display: none; }
+/* 「模板路径」那一格：输入框与「选择目录」按钮同行等高（口径同 02 分片的 #btnPickWorkingDir），
+   输入框吃满余量、按钮不缩——绝对路径动辄六十多个字符，换行挤成两行反而看不清选中了哪。 */
+.al-wt-pathrow { display: flex; align-items: center; gap: 8px; }
+.al-wt-pathrow .input { flex: 1; min-width: 0; }
+/* .btn.tiny 自带的紧凑内边距让它比 .input 矮一截（真机量过 21 vs 36）：
+   stretch 撑满行高，不写死像素——行高随输入框走，两边哪天改字号也不会再漂开。 */
+.al-wt-pathrow .btn { flex-shrink: 0; align-self: stretch; }
+.al-wt-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 16px 12px;
+  text-align: center;
+  border: 1.5px dashed rgba(74, 134, 232, .55);
+  border-radius: 8px;
+  background: rgba(74, 134, 232, .05);
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  margin-bottom: 8px;
+  transition: border-color .15s, background .15s;
+}
+.al-wt-drop:hover,
+.al-wt-drop:focus-visible,
+.al-wt-drop.dragover {
+  border-color: var(--accent, #4A86E8);
+  background: rgba(74, 134, 232, .12);
+}
+.al-wt-drop .al-wt-icon { color: var(--accent, #4A86E8); }
+.al-wt-drop .al-wt-title { font-size: 12.5px; font-weight: 600; color: var(--text-strong); }
+.al-wt-drop .al-wt-sub { font-size: 11px; color: var(--text-dim); }
+/* 选过之后：大图标与两行大字收起，换成一整块「文件行 + 样式清单」。
+   框身从居中改为左上对齐，并把文字选择打开——清单要能滚动、能选字（点清单不再触发选文件）。 */
+.al-wt-drop.has-files {
+  padding: 8px 10px;
+  align-items: stretch;
+  text-align: left;
+  cursor: default;
+  user-select: text;
+}
+.al-wt-drop.has-files .al-wt-icon,
+.al-wt-drop.has-files .al-wt-title,
+.al-wt-drop.has-files .al-wt-sub { display: none; }
+
+/* 文件那一行：名字 · 条数 · 大小 · 状态徽标 · 更换/清除。
+   2026-10-20 用户裁定：上一版「框 + 回执一句 + 状态一句 + 单独一块清单」四段在说同一件事，
+   现在这一行就是那四段的全部信息量，下面只留清单。 */
+.al-wt-file { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; width: 100%; }
+.al-wt-file[hidden] { display: none; }
+.al-wt-fname { font-size: 12px; font-weight: 600; color: var(--text-strong); word-break: break-all; }
+.al-wt-meta { font-size: 11px; color: var(--text-dim); }
+.al-wt-state {
+  font-size: 10.5px;
+  line-height: 1.7;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+.al-wt-state[hidden] { display: none; }
+/* 「待保存」必须比「已保存」显眼一眼：它正是「上传了但没点保存」那个老坑的现场标记。 */
+.al-wt-state.is-pending {
+  color: #E8A33D;
+  border-color: rgba(232, 163, 61, .55);
+  background: rgba(232, 163, 61, .12);
+}
+/* 「已保存」比「待保存」安静一档：用收敛的绿表示「落库了、安全」，不抢 pending 的橙。 */
+.al-wt-state.is-saved {
+  color: #3FA66A;
+  border-color: rgba(63, 166, 106, .5);
+  background: rgba(63, 166, 106, .12);
+}
+.al-wt-acts { display: flex; gap: 4px; margin-left: auto; flex-shrink: 0; }
+.al-wt-act {
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.7;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.al-wt-act:hover { color: var(--accent, #4A86E8); border-color: var(--accent, #4A86E8); }
+
+/* 框里的样式清单（2026-10-20 用户裁定「把样式显示到上传框里」）：框内滚动、行内三段
+   （名字 / 段落·字符族 / 简写属性）。不再单开卡片、不再自带标题行——「哪一份、几条」
+   已经由上面那行说了，这里只回答「每条长什么样」。 */
+.al-wt-styles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  max-height: 176px;
+  overflow-y: auto;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.al-wt-styles[hidden] { display: none; }
+.al-wt-style {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--panel-2);
+  line-height: 1.45;
+}
+.al-wt-style-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent, #4A86E8);
+  word-break: break-all;
+  flex-shrink: 0;
+  max-width: 34%;
+}
+.al-wt-style-kind {
+  font-size: 10px;
+  color: var(--text-dim);
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, .16);
+}
+.al-wt-style-attrs { font-size: 11px; color: var(--text); flex: 1; min-width: 0; word-break: break-word; }
+/* 回执位空着时不占高：名字/条数/大小都已在文件行上，成功之后这里不再重复一遍。 */
+[data-wt="out"]:empty { display: none; }
+
 /* Agent Loop 节点编辑弹窗：帮助 Tab */
 .al-help-doc { font-size: 12.5px; line-height: 1.65; }
 .al-help-desc { background: var(--panel-2); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; color: var(--text); }
@@ -119,6 +224,25 @@
 .al-help-sec-title { font-size: 12px; font-weight: 600; color: var(--text-strong); padding: 7px 10px; background: var(--panel-2); border-bottom: 1px solid var(--border); }
 .al-help-sec-body { padding: 8px 10px; color: var(--text-dim); white-space: pre-wrap; word-break: break-word; }
 .al-help-sec-body code, .al-help-sec-body .code { font-family: var(--mono, ui-monospace, monospace); font-size: 11.5px; background: var(--panel-2); border-radius: 4px; padding: 1px 4px; color: var(--text); }
+
+/* Agent Loop 节点编辑弹窗：「接口」Tab（表体由 split/agentloop.js/01b-node-ifaces.js 现算，
+   数据整份来自 dao/node_iface.go，所以这里只管排版，不许出现第二份判据）。 */
+.al-iface { font-size: 12.5px; }
+.al-iface-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.al-iface-table th { text-align: left; font-size: 11px; font-weight: 600; color: var(--text-dim); padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.al-iface-table td { font-size: 11.5px; color: var(--text); padding: 6px; border-bottom: 1px solid var(--border); vertical-align: top; line-height: 1.5; word-break: break-word; }
+.al-iface-table tr:last-child td { border-bottom: 0; }
+/* 通道名两行：中文标签 + 落库用的英文键（用户要的是「接口变量」，键名才是能对代码说话的那半）。 */
+.al-iface-name { font-weight: 600; color: var(--text-strong); }
+.al-iface-key { display: block; margin-top: 2px; font-family: var(--mono, ui-monospace, monospace); font-size: 10.5px; font-weight: 400; color: var(--cv-faint); }
+.al-iface-mode { white-space: nowrap; }
+.al-iface-req { color: var(--warn, #e0a34a); font-weight: 600; }
+.al-iface-giver { color: var(--accent); }
+.al-iface-code { font-family: var(--mono, ui-monospace, monospace); font-size: 10.5px; color: var(--text-dim); word-break: break-all; }
+.al-iface-chip { display: inline-block; margin: 2px 4px 2px 0; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--text-dim); background: var(--panel-2); }
+/* 「没有」也要占一格说句话：空表格会被读成「这块还没画完」，而不是「本节点确实不读任何通道」。 */
+.al-iface-none { font-size: 11.5px; color: var(--cv-faint); padding: 2px 0; }
+.al-iface-warn { font-size: 12px; line-height: 1.6; color: var(--text-dim); background: var(--panel-2); border: 1px dashed var(--border); border-radius: 6px; padding: 10px; }
 
 /* Agent Loop 节点编辑弹窗：测试 Tab */
 .al-test-box { font-size: 12.5px; }
@@ -147,7 +271,7 @@
 .al-number-btn { flex: 1; display: flex; align-items: center; justify-content: center; background: var(--input-bg, #1d1f21); color: var(--text-dim, #9aa0a6); border: 0; cursor: pointer; font-size: 7px; line-height: 1; padding: 0; transition: background .12s, color .12s; }
 .al-number-btn + .al-number-btn { border-top: 1px solid var(--input-border, #3a3c3f); }
 .al-number-btn:hover { background: var(--bg-2, #2d2f31); color: var(--text, #c8c8c8); }
-.al-number-btn:active { background: var(--panel-3, #45494B); color: var(--text-strong, #e8eaed); }
+.al-number-btn:active { background: var(--panel-3); color: var(--text-strong, #e8eaed); }
 
 /* Agent Loop 参数 Tab：禁用工具复选框 UI（简化列表，带说明） */
 .al-tools-list { display: flex; flex-direction: column; gap: 16px; overflow-y: auto; padding-right: 4px; }
@@ -171,6 +295,10 @@
 .al-tool-desc { font-size: 11px; line-height: 1.45; color: var(--text-dim); max-height: 2.9em; overflow: hidden; }
 .al-cap-section { margin-top: 18px; }
 .al-cap-section:first-child { margin-top: 0; }
+/* IDEA 风格：小集合勾选项水平排布、可换行（如「导出的格式」三枚、「必须写出内容的栏目」一组）。
+   根因：.modal-body label 是 display:flex 的块级盒，不包进 flex 行容器就整列竖排；
+   给这组加 al-cap-chk-row 即并排成一行（flex 行容器，子项自动水平、超出换行）。 */
+.al-cap-chk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-top: 10px; }
 .al-cap-subtitle { font-size: 13px; font-weight: 600; color: var(--text-strong); margin-bottom: 8px; }
 
 /* ---------- 画布视图（R-75~R-78）---------- */
@@ -197,12 +325,23 @@
   --c-trigger: #ff7a45; --c-env: #5b8def; --c-chat: #2fb9a5;
   --c-action: #a078f0; --c-control: #e9a23b; --c-ext: #e56aa5;
 }
-.rf-cv-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,.10); flex-wrap: wrap; background: var(--cv-bg-1); }
-.rf-cv-toolbar .spacer { flex: 1; }
-.rf-cv-toolbar .rf-cv-zoom { color: var(--text-dim); font-size: 12px; min-width: 46px; text-align: center; }
-.rf-cv-toolbar .rf-sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; display: inline-block; }
-/* 侧栏显示/隐藏开关：推到 toolbar 最右端 */
-.rf-cv-toolbar .rf-side-toggle { margin-left: auto; }
+/* 工具组（2026-10-19 四轮裁定：按钮改 IDEA 默认款后整组搬进 .modal-head，原 .rf-cv-toolbar 那一行删除）。
+   标题栏按用户给的参考样式布局：标题钉左（.rf-mtitle flex:none 防挤缩），控件组整体靠右
+   （margin-left:auto），侧栏开关图标 + 关闭 × 贴在控件组右端。
+   ⚠ .x 的 margin-left:auto 必须收回（见下）：两个 auto 会把空隙对半平分，控件组漂到中间、
+   关闭钮贴右，参考样式要的是「控件组与关闭钮连成一体贴右」。 */
+.rf-canvas-modal .modal-head { flex-wrap: wrap; row-gap: 6px; padding: 6px 10px; }
+.rf-canvas-modal .modal-head .rf-mtitle { flex: none; }
+.rf-cv-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; margin-left: auto; }
+.rf-cv-tools .rf-cv-zoom { color: var(--text-dim); font-size: 12px; min-width: 46px; text-align: center; }
+.rf-cv-tools .rf-sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; display: inline-block; }
+/* 运行态指示：工具组内联显示（spinner + 文案 + 停止钮），隐藏由 JS 写 display:none。 */
+.rf-cv-tools .rf-run-status { margin-left: 8px; }
+/* 侧栏开关（参考样式里贴在关闭钮左边那颗图标钮）：幽灵款，外观由 .btn.tiny.ghost 承担；
+   这条规则让它作为「标题栏开关」这一语义存在（前端死类围栏要求类名必须有规则）。 */
+.rf-canvas-modal .modal-head .rf-side-toggle { display: inline-flex; align-items: center; }
+/* 参考样式要「控件组与关闭钮连成一体贴右」：auto 只许工具组那一把，.x 收回。 */
+.rf-canvas-modal .modal-head .x { margin-left: 0; }
 .rf-cv-body { display: flex; flex: 1; min-height: 0; }
 /* 侧栏两枚 Tab（2026-10-05 二次裁定：节点面板从盖在画布上的 340px 抽屉搬进常驻侧栏）。
    Tab 头不参与滚动，滚动交给面板自己——不然搜索框会跟着名单划走。
@@ -234,11 +373,20 @@
 .rf-cpal-txt b { font-size: 12.5px; font-weight: 600; color: var(--cv-text); }
 .rf-cpal-txt small { font-size: 11px; line-height: 1.35; color: var(--cv-faint); }
 .rf-cpal-empty { padding: 18px 10px; font-size: 12px; color: var(--cv-faint); text-align: center; }
+/* 接不起的调色板条目只**压暗**，绝不 pointer-events:none：点它要走到 alAddFromPalette 那条
+   拒绝分支、把服务端给的理由 toast 出来，悬停也要能读到 title——压成灰而吃掉事件，用户只会
+   以为这一类节点坏了。拖到画布空白处仍照旧单独建节点（那一格没有父节点，判据本就不适用）。 */
+.rf-cpal-item.rf-cpal-off { opacity: .38; }
+.rf-cpal-item.rf-cpal-off:hover { background: transparent; }
 .rf-cv-viewport.rf-dropping { outline: 2px dashed var(--accent); outline-offset: -4px; }
-/* 点阵背景（wxbot 形状）：24px 一粒的径向点。格距与偏移由 applyTransform 按 scale/tx/ty 换算，
-   所以缩放平移时点和节点一起动——少那两行赋值就是「节点动、点不动」。 */
+/* 网格线背景（n8n 式方格，2026-10-19 用户裁定弃点阵）：1px 细线织成 24px 方格。
+   线色用 --cv-line（与连线同一族灰），亮暗两档都压得住、不抢节点的戏。
+   格距与偏移由 applyTransform 按 scale/tx/ty 换算，所以缩放平移时格线和节点一起动
+   ——少那两行赋值就是「节点动、格线不动」。 */
 .rf-cv-viewport { position: relative; flex: 1; overflow: hidden; background-color: var(--cv-canvas);
-  background-image: radial-gradient(var(--cv-dot) 1.2px, transparent 1.2px); background-size: 24px 24px; cursor: grab; }
+  background-image: linear-gradient(to right, var(--cv-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--cv-line) 1px, transparent 1px);
+  background-size: 24px 24px; cursor: grab; }
 .rf-cv-viewport.rf-panning { cursor: grabbing; }
 .rf-cv-viewport.rf-edging { cursor: crosshair; }
 .rf-cv-viewport.rf-edging.rf-edge-ok { cursor: copy; }
@@ -383,11 +531,11 @@
   z-index: 3; color: var(--nc); }
 /* 六分类色是节点配色的唯一出处（与 01 的 AL_NODE_CAT 逐类同值）：卡片图标、卡片文字、
    侧栏条目（--nc 由 JS 内联给）、小地图色块四处读这一张表。
-   14 类必须全部落进某一格，漏一类那一格的 --nc 就是无效值 ⇒ 图标变透明，由围栏盯住。 */
+   18 类必须全部落进某一格，漏一类那一格的 --nc 就是无效值 ⇒ 图标变透明，由围栏盯住。 */
 .rf-cnode.rf-start, .rf-cnode.rf-end { --nc: var(--c-trigger); }
 .rf-cnode.rf-tools, .rf-cnode.rf-repl { --nc: var(--c-env); }
-.rf-cnode.rf-model, .rf-cnode.rf-summarize, .rf-cnode.rf-compress, .rf-cnode.rf-knowledge { --nc: var(--c-chat); }
-.rf-cnode.rf-e2e, .rf-cnode.rf-validate { --nc: var(--c-action); }
+.rf-cnode.rf-model, .rf-cnode.rf-summarize, .rf-cnode.rf-compress, .rf-cnode.rf-knowledge, .rf-cnode.rf-word-template, .rf-cnode.rf-model-constraint { --nc: var(--c-chat); }
+.rf-cnode.rf-e2e, .rf-cnode.rf-validate, .rf-cnode.rf-template-render { --nc: var(--c-action); }
 .rf-cnode.rf-judge, .rf-cnode.rf-branch, .rf-cnode.rf-intent { --nc: var(--c-control); }
 .rf-cnode.rf-plan { --nc: var(--c-ext); }
 /* 起止是流程的两个端口，外侧圆到底做成胶囊边，不看图也分得清方向。 */
@@ -457,11 +605,11 @@
 
 /* ───────────────────────── Agent Loop 画布（扩展控制流节点类型） ───────────────────────── */
 /* 信息栏列表里的类型徽标（卡片里那一枚已被上面的 .rf-cnode .rf-badge 压平）。
-   配色与 --nc 同一张表：13 类归到六分类，逐类对应关系由 01 的 AL_NODE_CAT 给。 */
+   配色与 --nc 同一张表：18 类归到六分类，逐类对应关系由 01 的 AL_NODE_CAT 给。 */
 .rf-badge.rf-b-start, .rf-badge.rf-b-end { background: rgba(255,122,69,.16); color: var(--c-trigger); }
 .rf-badge.rf-b-tools, .rf-badge.rf-b-repl { background: rgba(91,141,239,.16); color: var(--c-env); }
-.rf-badge.rf-b-model, .rf-badge.rf-b-summarize, .rf-badge.rf-b-compress, .rf-badge.rf-b-knowledge { background: rgba(47,185,165,.16); color: var(--c-chat); }
-.rf-badge.rf-b-e2e, .rf-badge.rf-b-validate { background: rgba(160,120,240,.16); color: var(--c-action); }
+.rf-badge.rf-b-model, .rf-badge.rf-b-summarize, .rf-badge.rf-b-compress, .rf-badge.rf-b-knowledge, .rf-badge.rf-b-word-template, .rf-badge.rf-b-model-constraint { background: rgba(47,185,165,.16); color: var(--c-chat); }
+.rf-badge.rf-b-e2e, .rf-badge.rf-b-validate, .rf-badge.rf-b-template-render { background: rgba(160,120,240,.16); color: var(--c-action); }
 .rf-badge.rf-b-judge, .rf-badge.rf-b-branch, .rf-badge.rf-b-intent { background: rgba(233,162,59,.16); color: var(--c-control); }
 .rf-badge.rf-b-plan { background: rgba(229,106,165,.16); color: var(--c-ext); }
 /* 配置入口 = 节点左侧图标本身（2026-09-24 裁定：删掉卡片左下角那枚压缩芯片，改成单击图标开「配置」Tab，
@@ -477,14 +625,14 @@
 .rf-looptype-card:hover { border-color: var(--accent); background: var(--panel-3); transform: translateY(-1px); }
 .rf-looptype-title { font-size: 14px; font-weight: 600; color: var(--text-strong); }
 /* 模板卡片的详细说明改成「悬浮时才出现、贴在那张卡片正下方的浮层」（2026-10-23 用户裁定，推翻这里曾钉的
-   「备注必须常驻可见」；同日第三刀定形状：字改白 --text-strong，位置＝那张卡片的下沿、横向铺满弹窗内宽）。
-   两条不能省：position:fixed（占位的说明条一显形就把整排卡片从指针底下挪走，实测悬浮抖到读不完）、
-   pointer-events:none（吃事件则浮层抢走 hover，卡片立刻 mouseleave 就把它收掉）。几何在 02e 里算。 */
+   「备注必须常驻可见」；第三刀字改白 --text-strong；第四刀定宽度＝鼠标底下那枚卡片的宽、左沿对齐——横向不出列就
+   盖不到同排那枚邻居，也不翻到上方盖掉刚比过的上面几排。几何与夹高在 02e 里算。两条不能省：position:fixed
+   （占位说明条一显形就把整排卡片从指针底下挪走，实测抖到读不完）、pointer-events:none（吃事件浮层抢走 hover）。 */
 .rf-looptype-tip {
-  position: fixed; display: none; z-index: 6; padding: 10px 12px;
-  border: 1px solid var(--border-strong); border-radius: 8px; background: var(--panel-2);
-  box-shadow: var(--shadow); color: var(--text-strong); font-size: 12px; line-height: 1.6;
-  white-space: pre-wrap; pointer-events: none;
+  position: fixed; display: none; z-index: 6; padding: 10px 12px; overflow: hidden;
+  border: 1px solid var(--border-strong); border-radius: 8px;
+  background: rgba(50, 50, 50, .78); backdrop-filter: blur(6px); /* #323232=--panel-2 的半透明版：压住的下面几排要透得出来 */
+  box-shadow: var(--shadow); color: var(--text-strong); font-size: 12px; line-height: 1.6; white-space: pre-wrap; pointer-events: none;
 }
 @media (max-width: 560px) {
   .rf-looptype-grid { grid-template-columns: 1fr; }
@@ -507,7 +655,7 @@
 .al-tree-head:hover { background: var(--panel-2); }
 .al-tree-arrow { font-size: 10px; width: 12px; color: var(--text-dim); flex-shrink: 0; }
 .al-tree-title { font-weight: 600; font-size: 13px; flex: 1; }
-.al-tree-body { display: none; padding: 8px 12px; border-top: 1px solid var(--border); background: var(--panel-0); }
+.al-tree-body { display: none; padding: 8px 12px; border-top: 1px solid var(--border); background: var(--panel); }
 .al-tree-node.open .al-tree-body { display: block; }
 
 .al-tree-section { margin: 4px 0 4px 16px; }
@@ -582,11 +730,10 @@
 .rt-route-label-row { padding: 3px 0; font-size: 12px; color: var(--text); }
 .rt-route-reason-row { padding: 3px 0; font-size: 12px; color: var(--text-dim); }
 .rt-route-next-row { padding: 3px 0; font-size: 12px; }
-.rt-route-target { font-weight: 600; color: #0066cc; }
 .rt-node-tree-body {
   padding: 8px 16px;
   border-top: 1px solid var(--border);
-  background: var(--panel-0);
+  background: var(--panel);
 }
 
 /* 状态徽章 */
@@ -655,7 +802,7 @@
 }
 .rt-node-subsection-title {
   font-size: 12px;
-  color: var(--text-2);
+  color: var(--text-secondary);
 }
 .rt-node-subsection-body {
   margin: 4px 0 4px 24px;
@@ -705,7 +852,7 @@
 }
 .rt-judge-score {
   font-size: 12px;
-  color: var(--text-2);
+  color: var(--text-secondary);
   font-weight: 500;
 }
 .rt-judge-reason {
@@ -753,7 +900,7 @@
 }
 .rt-tool-name {
   font-weight: 500;
-  color: var(--text-1);
+  color: var(--text-primary);
 }
 /* 工具调用条目的目标文件路径（E2E 详情面板：write_file → 具体文件） */
 .rt-tool-args {
@@ -787,7 +934,7 @@
   background: rgba(255, 255, 255, .06);
   border: 1px solid var(--border);
   border-radius: 4px;
-  color: var(--text-2);
+  color: var(--text-secondary);
   font-size: 12px;
   padding: 2px 10px;
 }

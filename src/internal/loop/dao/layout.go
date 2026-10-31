@@ -34,9 +34,9 @@ import "sort"
 // 上一行的摘要会盖到下一行的方块上。若前端改了节点尺寸，这里必须同步，否则自动布局的
 // 层间距会与真实节点尺寸错开、出现漂移。
 const (
-	loopLayoutNodeW   = 96
-	loopLayoutNodeH   = 80
-	loopLayoutHGap    = 80
+	loopLayoutNodeW = 96
+	loopLayoutNodeH = 80
+	loopLayoutHGap  = 80
 	// 行距 = 方块高 80 + 方块下方那两三行文字（名称 + 摘要两行 + 配置读数）的空间。
 	loopLayoutVGap    = 88
 	loopLayoutMarginX = 80

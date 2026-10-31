@@ -31,10 +31,14 @@ func (c rgb) String() string { return fmt.Sprintf("#%02X%02X%02X", c.r, c.g, c.b
 // 按分量比而不是比一个整数），不许由注释作证。
 func (c rgb) gdi() uint32 { return uint32(c.b)<<16 | uint32(c.g)<<8 | uint32(c.r) }
 
-// 弹层用到的八枚颜色。名字跟着 CSS 变量走，读的人能在 style.css 里搜到同一枚。
+// 弹层用到的七枚颜色。名字跟着 CSS 变量走，读的人能在 style.css 里搜到同一枚。
 // 自 2026-10-10 起整族换成页面 #ctxGaugePop 那张深色卡片（.chip-pop 一套）：此前两版分别是
 // 跟随深色主题、以及 2026-10-08 的 Windows 10 浅色右键菜单，现都归到 --popup-* 这一组深色值。
 // 半透明对应值（.chip-pop 的边框、悬停底）按压在 #2B2B2B 上取实心，GDI 这边只吃实心刷。
+//
+// 【2026-10-12：第八枚 --popup-accent 随那枚勾一起退场】它以前只被 drawCheck 用（勾的笔色），
+// 换形后弹层没有任何东西是强调色，于是这一格连同围栏里那一行都删了 —— 留着一枚没人画的
+// 颜色、再让那条八行对照表替它作证「弹层用到它」，比删掉它更坏。
 var (
 	popupPanel       = rgb{0x2B, 0x2B, 0x2B} // --popup-panel：菜单底（= --panel-1）
 	popupBorder      = rgb{0x5A, 0x5A, 0x5A} // --popup-border：那圈 1px 描边
@@ -42,46 +46,43 @@ var (
 	popupTextStrong  = rgb{0xFF, 0xFF, 0xFF} // --popup-text-strong：悬停时的字色
 	popupTextDim     = rgb{0x9A, 0xA0, 0xA6} // --popup-text-dim：灰掉的那一行
 	popupHover       = rgb{0x35, 0x40, 0x50} // --popup-hover-bg：悬停那一条的底
-	popupAccent      = rgb{0x4A, 0x86, 0xE8} // --popup-accent：勾选记号（= --accent）
 	popupStrokeColor = rgb{0x3D, 0x3D, 0x3D} // --popup-stroke：分隔线
 )
 
 // popupMetrics 是弹层的尺寸口径，单位一律是 **CSS 像素**（96dpi 下的一个像素）。
 //
-// 为什么不自创一套「托盘菜单专用尺寸」：这张菜单和页面里那张下拉是同一个控件的两副脸，
-// 行高与内衬一旦各写一份，用户在两处看到的是两种密度 —— 而这一族要修的正是「两张脸」。
+// 【2026-10-12 起这一族不再整表同源】用户拿微信托盘那张菜单定了新形状：**纯文字左对齐、
+// 方角、行距收紧**，而页面里那张 `.tool-menu-popup` 保持原样（它每一行前面带一枚 .i-svg、
+// 外框仍是 8px 圆角）。于是五格从 web 包那条同源围栏里退了出去：
+// radius 与 itemRadius（**整族删掉**，见下面那段）、itemPadV（7→4）、
+// 以及整条图标栏（iconSize 14 + iconGap 8 那 22px 不再留，字段直接删）。
+// 摘法与下面 sepV 同一形状 —— 明说「这一格没有出处」，而不是留一行假对照。
+// #97 那条裁定管的是「同一个应用别长两张脸」，这里被改判的是它其中五格；色板七枚与
+// pad / border / minWidth / itemPadH / fontPx / lineMul 仍然逐格同源、仍然由那条围栏钉着。
 //
-// 每一格都指得出 CSS 里的出处，除非下面明说：pad / border / minWidth / radius 来自
-// `.tool-menu-popup`，itemPadV / itemPadH / fontPx / iconSize / iconGap 来自 `.ctx-item`
-// 与 `.ctx-item .i-svg`，lineMul 是 body 那条 `font: 13px/1.6` 的分母。
+// 【为什么圆角是「删」而不是「留着填 0」】radius=0 之后，绘制侧那两条 RoundRect 与
+// CreateRoundRectRgn 全都只剩一条走得到的路，而「另一条路」是**读代码的人**判断不了的
+// 那一种备用分支 —— 变异台账抓不到它（没有输入能走到），围栏替它作证的是空气。
+// 同一条口径本仓库已经用过一次：「调用方契约已排除的 guard 就是死码，删掉而不是为它写测试」。
+//
+// 每一格指得出 CSS 出处的：pad / border / minWidth 来自 `.tool-menu-popup`，
+// itemPadH / fontPx 来自 `.ctx-item`，lineMul 是 body 那条 `font: 13px/1.6` 的分母。
+// 没有出处的两格：itemPadV（托盘自己收小的）、sepV（页面那张根本没有分隔线，见 separatorHeight）。
 type popupMetrics struct {
 	pad      int // .tool-menu-popup 的 padding
 	border   int // 那圈描边的宽度
-	itemPadV int // .ctx-item 的上下内衬
-	itemPadH int // .ctx-item 的左右内衬
+	itemPadV int // .ctx-item 的上下内衬。**托盘侧自己收小的一格**（页面仍是 7），见上面那段
+	itemPadH int // .ctx-item 的左右内衬。文字就顶到这一格之后 —— 图标栏已经不要了
 	sepV     int // 分隔线上下各留的空（页面那张菜单没有分隔线，这一格是新造的，见 separatorHeight）
-	// iconSize + iconGap 就是页面里「文字前那一栏」的宽度：`.i-svg` 的 14px 加 `.ctx-item`
-	// 的 `gap: 8px`。**为什么存两个数而不是一个 22**：合起来存就把出处弄丢了，日后页面把
-	// 图标改成 16px 时，这一格不会有任何东西提醒人来对 —— 而文字起点对不齐是画出来才看得见的。
-	iconSize int
-	iconGap  int
-	// itemRadius 是悬停那一条自己的圆角，与外框的 radius 是两枚数：外框 8（.chip-pop）、行 0
-	// （页面 .ctx-item 那条被 popup_palette_fence 钉在 0）。合成一枚的表现是「行条贴着外框转」。
-	itemRadius int
-	minWidth   int // .tool-menu-popup 的 min-width
-	radius     int // .tool-menu-popup 的 border-radius（= .chip-pop 的 8px）
-	fontPx     int // .ctx-item 的 font-size
-	lineMul    int // 行高倍数 ×10（body 的 line-height: 1.6 → 16）
+	minWidth int // .tool-menu-popup 的 min-width
+	fontPx   int // .ctx-item 的 font-size
+	lineMul  int // 行高倍数 ×10（body 的 line-height: 1.6 → 16）
 }
 
 var popupMetricsCSS = popupMetrics{
-	pad: 4, border: 1, itemPadV: 7, itemPadH: 10, sepV: 4,
-	iconSize: 14, iconGap: 8, itemRadius: 0,
-	minWidth: 150, radius: 8, fontPx: 12, lineMul: 16,
+	pad: 4, border: 1, itemPadV: 4, itemPadH: 10, sepV: 2,
+	minWidth: 150, fontPx: 12, lineMul: 16,
 }
-
-// gutter 是文字前那一栏占的宽（图标 + gap），单位 CSS 像素。
-func (m popupMetrics) gutter() int { return m.iconSize + m.iconGap }
 
 // itemHeight 是一行文字的高度：上下内衬 + 行高。
 //
@@ -95,9 +96,9 @@ func (m popupMetrics) itemHeight() int {
 // separatorHeight 是一条分隔线占的高度。
 //
 // 页面那张菜单**没有**分隔线，所以这一格没有可抄的出处 —— 它是照 `.ctx-item` 的比例新造的：
-// 上下各留 itemPadV 的一半以上（取 sepV=4，与 pad 同数），中间一条 1px 线。
+// 上下各留一小条（sepV=2），中间一条 1px 线，整格 5px。
 // 为什么要留这一格而不是把分隔线当成「高度 0 的一行」：托盘那张菜单里分隔线是**结构**
-// （把「界面」「服务地址」「开机自启」「退出」分成四组），画成零高就等于没有分组。
+// （2026-10-12 换形后是「界面」「开机自启」「退出」三组），画成零高就等于没有分组。
 func (m popupMetrics) separatorHeight() int { return 2*m.sepV + 1 }
 
 // scalePx 把一枚 CSS 像素的数换算成物理像素。

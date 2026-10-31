@@ -37,7 +37,7 @@ const (
 
 // kbDefaultContextChars 没配 maxContextChars 时，注入块的字数上限。
 //
-// 与 ai.kb.* 那 14 项无关，刻意不加配置键：它是「一次检索最多往上下文里塞多少字」的单节点护栏，
+// 与 ai.kb.* 那批机器级键无关，刻意不加配置键：它是「一次检索最多往上下文里塞多少字」的单节点护栏，
 // 全局再配一份就多一个出处，而画布上要调的人本来就在这个节点上填。
 const kbDefaultContextChars = 4000
 

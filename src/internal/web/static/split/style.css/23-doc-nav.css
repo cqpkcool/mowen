@@ -1,0 +1,195 @@
+/* ═══════════════════════════════════════════════════════════════
+   23-doc-nav.css — 版式预览的导航外框（大纲栏 / 状态栏 / 缩放）
+
+   与另两片的分工：20 管「纸」本身，21 管工具栏与提示条，这一片管**纸外面的框**——
+   左边那条大纲栏、底下那条状态栏、右下那组缩放。三片都挂在 #fmBodyLayout 这一格上
+   （20 用的是 .doc-layout-desk，同一个宿主的两枚名字），互不越界。
+
+   版面骨架（本片定死，改动前先读这一段）：
+     #fmBodyLayout            横排：大纲栏 | 主区          ← 自己**不滚**，滚的是纸面
+       .fm-outline            左栏，固定宽，自己滚
+       .fm-doc-main           竖排：工具栏 / 提示条 / 纸面 / 状态栏
+         .fm-fmt-paper        唯一滚动容器（flex:1 + overflow:auto）
+           .fm-doc-pages      缩放挂在这一层（--doc-zoom），宽度取 max-content
+
+   为什么纸面那一层要包一层 .fm-doc-pages 再缩放，而不是直接 zoom #fmFormatPaper：
+   纸面是 flex 子项，给它加 zoom 会把**它自己的盒子**也放大，于是纸一放大就把主区撑破、
+   状态栏被顶出屏幕。包一层之后被放大的只有一个不参与父布局尺寸计算的块，
+   主区的宽度不变、放大时横向滚动条按预期出现。
+
+   为什么 .fm-doc-pages 用 width:max-content + margin:auto 而不居中 flex：
+   与 20 那一份顶部同一条理由——内容比容器宽时，flex 居中会把左半边裁到可视区外，
+   横向滚动条滚不回去。max-content 让「比容器窄就居中、比容器宽就从左端起可滚」。
+   ═══════════════════════════════════════════════════════════════ */
+
+/* 这一格自己滚的年代结束了：滚的是纸面。overflow 收成 hidden，否则大纲栏跟着纸一起滚走。
+   gap 必须显式写 0：04 那条通用 .modal-body 带着 gap:10px，改横排后它就成了
+   「大纲栏右边界」与「主区左边界」之间那道 10px 的灰缝——两栏的分隔线本来就是
+   大纲栏自己的 border-right，再来一道缝，纸的左边缘就离大纲远了一截。 */
+.fullscreen-modal .modal-body.layout.active {
+  display: flex;
+  flex-direction: row;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+#fmBodyLayout .fm-doc-main {
+  flex: 1;
+  min-width: 0; /* flex 子项默认 min-width:auto——纸宽超过窗口时会把左栏挤没 */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 纸面：这一格**唯一**的滚动容器。 */
+#fmBodyLayout .fm-fmt-paper {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* 缩放层。--doc-zoom 由 08g 写在 #fmFormatPaper 上（自定义属性沿树继承下来）。
+   默认值必须写 1：变量缺席时 zoom 不写＝1，但显式写出来才能让「回 100%」与「从没缩过」
+   落在同一个状态上（否则 0 会被当成合法值，纸面直接消失）。 */
+#fmBodyLayout .fm-doc-pages {
+  width: max-content;
+  min-width: 100%;
+  margin: 0 auto;
+  zoom: var(--doc-zoom, 1);
+}
+
+/* ──── 左边那条大纲栏 ──── */
+
+#fmBodyLayout .fm-outline {
+  flex: 0 0 208px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+  background: var(--bg-2, rgba(255, 255, 255, .03));
+  color: var(--text);
+}
+/* 收起态：只留一条竖边（头部那枚箭头还在，点一下就展开）。 */
+#fmBodyLayout .fm-outline.collapsed { flex-basis: 26px; }
+#fmBodyLayout .fm-outline.collapsed .fm-outline-title,
+#fmBodyLayout .fm-outline.collapsed .fm-outline-body { display: none; }
+
+#fmBodyLayout .fm-outline-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+#fmBodyLayout .fm-outline-head:hover { color: var(--text-strong); }
+#fmBodyLayout .fm-outline-chev { font-size: 10px; }
+
+#fmBodyLayout .fm-outline-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 0 10px;
+}
+
+/* 一条大纲。缩进由 08g 写在 inline 的 padding-left 上（层级来自后端读数）——
+   这里只给「一行、可点、当前这条亮」。 */
+#fmBodyLayout .fm-outline-item {
+  margin: 1px 4px;
+  padding: 3px 6px;
+  border-radius: 3px;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.5;
+  /* 长标题一行截断：不截断的话一条占三行，一屏看不到几条，跳转就失去意义。 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+#fmBodyLayout .fm-outline-item:hover { background: var(--hover-bg); color: var(--text-strong); }
+/* 当前读到的那一条：底色取强调色、白字，与工具栏的按下态同一套语义（「这条正生效」）。 */
+#fmBodyLayout .fm-outline-item.on {
+  background: var(--accent);
+  color: #fff;
+}
+/* 层级越深字越小一档。用 data-level 而不是 nth-child：缩进是 inline 的，这里只补一档字号。 */
+#fmBodyLayout .fm-outline-item[data-level="2"] { font-size: 11.5px; }
+#fmBodyLayout .fm-outline-item[data-level="3"],
+#fmBodyLayout .fm-outline-item[data-level="4"] { font-size: 11px; }
+#fmBodyLayout .fm-outline-item[data-level="5"],
+#fmBodyLayout .fm-outline-item[data-level="6"],
+#fmBodyLayout .fm-outline-item[data-level="7"],
+#fmBodyLayout .fm-outline-item[data-level="8"] { font-size: 10.5px; }
+
+/* 没有大纲时的说明。这一句是「空面板」与「这份文档没有标题」的唯一区别，
+   所以它不能长得像正文，也不能小到看不见。 */
+#fmBodyLayout .fm-outline-empty {
+  margin: 6px 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  background: rgba(204, 120, 50, .14);
+  border: 1px solid rgba(204, 120, 50, .35);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+/* ──── 底下那条状态栏 ──── */
+
+#fmBodyLayout .fm-doc-status {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--titlebar);
+  color: var(--titlebar-text);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+#fmBodyLayout .fm-doc-page { color: var(--text); }
+#fmBodyLayout .fm-doc-words { color: var(--text-dim); }
+#fmBodyLayout .fm-doc-zoom { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
+
+#fmBodyLayout .fm-zoom-btn,
+#fmBodyLayout .fm-zoom-val {
+  height: 20px;
+  min-width: 20px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--titlebar-text);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+#fmBodyLayout .fm-zoom-val { min-width: 44px; font-size: 11.5px; }
+#fmBodyLayout .fm-zoom-btn:hover,
+#fmBodyLayout .fm-zoom-val:hover { background: var(--hover-bg); color: var(--text-strong); }
+
+/* ──── 查找命中 ────
+   一层描痕，不改任何版式量：底色只盖在文字盒上，字距、行高、缩进一律不动——
+   与 21 那一片给段落加 hover 描边同一条纪律（纸面里每一条排版样式都是 inline 的，
+   全局样式插一脚就会让玩家以为「搜索把文档改了」）。
+   纸面永远是白底黑字（20 那一片定的），所以这里用暖黄而不是主题色：深色主题下
+   --accent 那类蓝压在白纸上看不清字，而命中高亮要的是「一眼看到那几个字」。
+   .on 是当前跳到的那一条：一份文档可能有四十处黄块，没有这一枚就分不清「这次找到的是哪一个」。 */
+#fmBodyLayout .fm-doc-pages mark.fm-find-hit {
+  background: rgba(255, 214, 90, .6);
+  color: inherit;
+  border-radius: 1px;
+}
+#fmBodyLayout .fm-doc-pages mark.fm-find-hit.on {
+  background: rgba(255, 152, 0, .85);
+  outline: 1px solid rgba(204, 120, 50, .9);
+}

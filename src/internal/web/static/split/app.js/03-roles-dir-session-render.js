@@ -51,6 +51,9 @@
       if (master) master.checked = true;
       renderCapLists();
     }
+    // 建议画布：只暂存，不在这里动员工的图。已有员工套用绝不重铺（用户手绘的图只有一个主人），
+    // 这个值只会被 saveWorker 在「新建」那一条分支上带给后端，由它 seeds 对应模板。
+    $('#modalWorker').setAttribute('data-seed-loop', p.loopType || '');
     // 关闭选择弹窗
     closeRolePickerModal();
     // 聚焦到名称输入框以便用户微调
@@ -96,6 +99,9 @@
   function openWorkerModal(w) {
     $('#workerModalTitle').textContent = w ? ('\u7f16\u8f91 AI worker \u00b7 ' + (w.name || w.id)) : '\u65b0\u5efa AI worker';
     $('#modalWorker').setAttribute('data-id', w ? w.id : '');
+    // 每次开表单都清掉「待铺画布」：它只能来自本次会话里刚套的那张预设卡，
+    // 留着上一次的会让一个什么都没选的普通新建拿到别人的画布。
+    $('#modalWorker').setAttribute('data-seed-loop', '');
     // 确保模型数据（S.model / S.kinds / S.modelConfigs）已加载，否则 Provider 下拉为空
     var fillForm = function () {
     // 员工身份
@@ -116,9 +122,7 @@
     // 运行参数面板（员工配置）：全局默认基座 + 本 worker 覆盖
     renderWorkerConfig(w);
 
-    // 微信监控行（基本信息面板尾部）：仅「启用微信自动回复」对本 worker 生效时显示
-    renderWechatListener(w);
-    bindWechatListenerToggle();
+    // 微信监控行已随「微信」页签迁往「定时任务」面板（2026-10-13），worker 弹窗不再管监听。
 
     // 能力面板（工具 / 技能 / MCP）：主开关 + 逐项开关，默认开启
     initCapEdit(w);
@@ -152,8 +156,8 @@
     $('#fConn').value = (src.connectTimeoutMs > 0) ? Math.round(src.connectTimeoutMs / 1000) : '';
     $('#fRetries').value = (src.maxRetries != null) ? src.maxRetries : '';
 
-    // 默认显示「基本信息」tab
-    switchWorkerTab('basic');
+    // 默认显示「基本信息」面板
+    switchWorkerCat('basic');
     $('#modalWorker').removeAttribute('hidden');
     // 注入存储键小字（worker 模型配置 / workers.client_config JSON）
     applyCfgKeyHints(document.getElementById('modalWorker'), CFG_KEY_HINTS_WORKER);
@@ -229,6 +233,12 @@
       userMemory: overrideText($('#fUserMemory').value, (S.workerDefaults || {}).userMemory),
       clientConfig: overrideText($('#fClientConfig').value, (S.workerDefaults || {}).clientConfig)
     };
+    // 画布类型只走「新建」这一条分支：workers 表没有这一列，它唯一的作用是决定创建时 seeds 哪张模板。
+    // 更新不发它，是「已有员工套用预设不重铺画布」这条裁定的前端那一半。
+    if (!id) {
+      var seedLoop = $('#modalWorker').getAttribute('data-seed-loop') || '';
+      if (seedLoop) payload.loopType = seedLoop;
+    }
     var p = id ? api('PUT', API + '/' + id, payload) : api('POST', API, payload);
     p.then(function (w) {
       $('#modalWorker').setAttribute('hidden', '');
@@ -237,143 +247,19 @@
     }).catch(fail);
   }
 
-  // ============================================================ 目录选择器（工作目录）
+  // ============================================================ 工作目录显示（选择器本体在 03b 分片）
 
   /** 更新工作目录显示区与隐藏输入框。 */
   function setWorkingDir(path) {
     var input = $('#fWorkingDir'), display = $('#fWorkingDirDisplay'), clearBtn = $('#btnClearWorkingDir');
     if (input) input.value = path || '';
     if (display) {
-      display.textContent = path || '留空使用默认 <应用数据目录>/workspace/<worker名称拼音大写>';
+      display.textContent = path || '留空时系统自动分配 <应用数据目录>/workspace/<worker名称拼音大写>（不随启动方式改变）';
       display.classList.toggle('empty', !path);
       display.title = path || '';
     }
     if (clearBtn) clearBtn.disabled = !path;
   }
-
-  var DirPicker = {
-    mask: null,
-    onSelect: null,
-    state: { path: null, parent: '', drives: [], entries: [] },
-    open: function (initialPath, onSelect) {
-      if (this.mask) return;
-      this.onSelect = onSelect || null;
-      this.state = { path: null, parent: '', drives: [], entries: [] };
-      var mask = el('div', 'wp-mask');
-      mask.innerHTML =
-        '<div class="wp-dialog">' +
-          '<div class="wp-head"><span>选择工作目录</span><button class="x" id="wpClose">×</button></div>' +
-          '<div class="wp-body">' +
-            '<div class="wp-sidebar"><div class="wp-title">驱动器</div><div class="wp-drives" id="wpDrives"></div></div>' +
-            '<div class="wp-main">' +
-              '<div class="wp-pathbar"><button class="btn" id="wpUp">↑ 上级目录</button><div class="wp-spacer"></div><button class="btn" id="wpRefresh">↻ 刷新</button></div>' +
-              '<div class="wp-current" id="wpCurrent"></div>' +
-              '<div class="wp-list" id="wpList"></div>' +
-            '</div>' +
-          '</div>' +
-          '<div class="wp-foot"><button class="modal-btn" id="wpCancel">取消</button><button class="modal-btn modal-btn-primary" id="wpOk">选择</button></div>' +
-        '</div>';
-      document.body.appendChild(mask);
-      this.mask = mask;
-      this.bind(mask);
-      this.load(initialPath);
-    },
-    close: function () {
-      if (this.mask) { this.mask.remove(); this.mask = null; }
-      this.onSelect = null;
-    },
-    bind: function (mask) {
-      var self = this;
-      mask.addEventListener('mousedown', function (e) { if (e.target === mask) self.close(); });
-      mask.querySelector('#wpClose').onclick = function () { self.close(); };
-      mask.querySelector('#wpCancel').onclick = function () { self.close(); };
-      mask.querySelector('#wpOk').onclick = function () {
-        if (!self.state.path) { toast('请先选择一个目录', 'err'); return; }
-        if (self.onSelect) self.onSelect(self.state.path);
-        self.close();
-      };
-      mask.querySelector('#wpUp').onclick = function () {
-        if (self.state.parent) self.browse(self.state.parent);
-      };
-      mask.querySelector('#wpRefresh').onclick = function () {
-        if (self.state.path) self.browse(self.state.path);
-      };
-    },
-    load: function (initialPath) {
-      var self = this;
-      return this.loadDrives().then(function () {
-        var start = initialPath;
-        if (!start) {
-          return api('GET', '/api/fs/workspace').then(function (ws) {
-            start = ws && ws.workspace;
-            if (!start && self.state.drives.length) start = self.state.drives[0].path;
-            if (start) return self.browse(start);
-          }).catch(function () {
-            if (self.state.drives.length) return self.browse(self.state.drives[0].path);
-          });
-        }
-        return self.browse(start);
-      });
-    },
-    loadDrives: function () {
-      var self = this;
-      return api('GET', '/api/fs/drives').then(function (r) {
-        self.state.drives = (r && r.drives) || [];
-      }).catch(function () {
-        self.state.drives = [];
-      }).then(function () {
-        self.renderDrives();
-      });
-    },
-    browse: function (path) {
-      var self = this;
-      if (!path) return Promise.resolve();
-      return api('GET', '/api/fs/browse?path=' + encodeURIComponent(path)).then(function (r) {
-        if (r && r.path !== undefined) {
-          self.state.path = r.path || path;
-          self.state.parent = r.parent || '';
-          self.state.entries = (r.entries || []).filter(function (it) { return it.isDir || it.is_dir; });
-        } else {
-          toast('浏览失败', 'err');
-          self.state.path = path; self.state.parent = ''; self.state.entries = [];
-        }
-      }).catch(function (e) {
-        toast('浏览失败：' + (e && e.message ? e.message : e), 'err');
-        self.state.path = path; self.state.parent = ''; self.state.entries = [];
-      }).then(function () {
-        self.renderDrives();
-        self.renderBrowse();
-      });
-    },
-    renderDrives: function () {
-      var box = $('#wpDrives');
-      if (!box) return;
-      box.innerHTML = '';
-      var self = this;
-      this.state.drives.forEach(function (d) {
-        var active = self.state.path && (self.state.path === d.path || self.state.path.toLowerCase().startsWith(d.path.toLowerCase()));
-        var row = el('div', 'wp-drive' + (active ? ' active' : ''));
-        row.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>' + escHtml(d.name) + '</span>';
-        row.onclick = function () { self.browse(d.path); };
-        box.appendChild(row);
-      });
-    },
-    renderBrowse: function () {
-      var pathEl = $('#wpCurrent'), list = $('#wpList'), up = $('#wpUp');
-      if (pathEl) pathEl.textContent = this.state.path || '';
-      if (up) up.disabled = !this.state.parent;
-      if (!list) return;
-      list.innerHTML = '';
-      if (!this.state.entries.length) { list.innerHTML = '<div class="wp-empty">该目录为空</div>'; return; }
-      var self = this;
-      this.state.entries.forEach(function (it) {
-        var row = el('div', 'wp-item');
-        row.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>' + escHtml(it.name) + '</span>';
-        row.onclick = function () { self.browse(it.path); };
-        list.appendChild(row);
-      });
-    }
-  };
 
   // ============================================================ 会话
 
@@ -484,21 +370,13 @@
       var showMid = !!S.worker;
       mid.style.display = showMid ? 'flex' : 'none';
     }
-    // workbench.module-* 类控制 .worker-only-dock / .studio-only-dock 显隐。
-    // 所有 S.worker/S.currentStudio 改变后自动同步（下沉到 renderChatHeader）。
-    // has-review-team 由 S.currentStudio 是否绑定决定（无工作室=空态）。
-    //       selectWorker(studio.executorWorkerId, {committee:true})，因此 S.worker 必然同时有值。
-    //       这里绝不能加 `&& !S.worker`，否则工作室分支永假 → .studio-only-dock（委员会）永不显示。
-    //   · _module==='studios'  → 工作室视图（用户点了工作室 tab、尚未选具体 studio；
-    //       即便此时仍有 worker 被选中也要让工作室列表/dock 可见，否则点了 tab 像没反应）
-    //   · S.worker 有值        → 员工视图
-    //   · 都没有               → 都不显（dashboard：仅左员工栏）
+    // workbench.module-* 类控制 .worker-only-dock 显隐；所有 S.worker 改变后自动同步
+    // （下沉到 renderChatHeader）。
+    //   · S.worker 有值 → 员工视图
+    //   · 都没有        → 都不显（dashboard：仅左员工栏）
     var wb = document.querySelector('.workbench');
     if (wb) {
-      // 合并后只有「员工」模块；has-review-team 由 S.currentStudio 是否绑定决定
       wb.classList.toggle('module-workers', true);
-      wb.classList.toggle('module-studios', false);
-      wb.classList.toggle('has-review-team', !!S.currentStudio);
     }
     $('#chatWorkerName').textContent = S.worker ? (S.worker.name || S.worker.id) : '未选择 worker';
     // 聊天头部「Agent Loop 画布」入口：仅当选中 worker 时显示，并绑定当前 worker id
@@ -541,19 +419,15 @@
     $('#btnClearChat').disabled = !on || S.busy;
     $('#btnNewSession').disabled = !on;
     $('#btnReloadSessions').disabled = !on;
-    $('#btnReloadFiles').disabled = !on;
-    $('#btnSwitchDir').disabled = !on;
-    $('#btnNewFile').disabled = !on;
-    $('#btnNewDir').disabled = !on;
-    $('#btnOpenDir').disabled = !on;
+    // dock「文件」面板那五颗钮（新建文件/新建目录/打开/刷新/切换目录）2026-10-24 整排撤掉，
+    // 动作改走列表右键菜单（app.js/07 的 bindFilePanelMenu），所以这里不再有它们的 disabled 行。
+    // 没 worker 时菜单自己会不呼出（bindFilePanelMenu 里那一条 S.worker 判据）。
     // 调用追踪面板、dock 的「上下文用量」面板都已删除，它们专用的那两枚刷新按钮不再存在
     $('#btnReloadPending').disabled = !on;
     $('#btnEditEmployee').disabled = !on;
-    // chatStatus 细粒度：空闲 / 生成中…（worker 自身产出） / 审核中…（存在进行中的评审跑次）。
-    // S.reviewing 仅 busy 时生效。
+    // chatStatus：空闲 / 生成中…
     var cls, txt;
     if (!busy) { cls = 'idle'; txt = '空闲'; }
-    else if (S.reviewing) { cls = 'reviewing'; txt = '审核中…'; }
     else { cls = 'busy'; txt = '生成中…'; }
     $('#chatStatus').className = 'status ' + cls;
     $('#chatStatus').textContent = txt;
@@ -562,8 +436,6 @@
   /** 进入/退出「任务运行中」态：联动输入框冻结与「停止」按钮激活态 + worker 列表动画。 */
   function setBusy(on) {
     S.busy = !!on;
-    // 退出忙态时同步清掉「审核中」标记，避免陈旧状态在下次进入 busy 时误显示。
-    if (!on) { S.reviewing = false; }
     // 维护 per-worker 运行状态映射（跨切换不丢失）
     if (S.worker) {
       if (on) _runningWorkerIds[S.worker.id] = true;
@@ -575,12 +447,6 @@
       var wid = items[i].getAttribute('data-id');
       var isRunning = !!_runningWorkerIds[wid];
       items[i].classList.toggle('running', isRunning);
-      // 切换状态点：busy ↔ on
-      var dot = items[i].querySelector('.wx-online');
-      if (dot) {
-        dot.classList.toggle('busy', isRunning);
-        dot.classList.toggle('on', !isRunning);
-      }
     }
     setChatEnabled(true);
     // 队列行的「插话」按钮可用性随 busy 变（空闲时无处可插），这里统一刷一次视图
@@ -622,11 +488,10 @@
 
   // ---------------------------------------------------------- 内容流假死看门狗
   // 内容流（/chat/stream）用 fetch SSE，无 EventSource 自带的指数退避重连，也无心跳探活。
-  // 评审阶段是静默的（评审员 Review() 直接 client.Chat，不出任何业务帧，仅服务端每 5s 一条 keepalive 注释），
-  // 此时若连接因标签页后台节流 / 网络抖动而「假死」（reader.read() 挂起且无错误），
-  // 评审结束后下发的 user_msg 帧会被漏收，只能刷新页面走 reset+history 从 DB 重建才出现 —— 即「反馈刷新后才出来」。
+  // 长时间静默（模型思考 / 工具执行）时若连接因标签页后台节流 / 网络抖动而「假死」
+  // （reader.read() 挂起且无错误），后续帧会被漏收，只能刷新页面走 reset+history 从 DB 重建才出现。
   // 看门狗：记录最近一次收到分块的时间；仅当内容流正订阅且处于 producing(busy) 态、且超过阈值无任何分块时，
-  // 主动 abortTail + resumeStream 重连；重连后 reset+history（DB 权威源，runOne 落库后才发帧）即把漏掉的评审气泡补出。
+  // 主动 abortTail + resumeStream 重连；重连后 reset+history（DB 权威源，落库后才发帧）即把漏掉的内容补出。
   var _tailLastChunk = 0;        // 内容流最近一次收到分块的时间戳（看门狗判活依据）
   var _tailWatchdogStarted = false;
   var TAIL_WATCHDOG_MS = 20000;  // 假死阈值：>4× 服务端 5s keepalive 未收到任何分块即判定假死并重连
@@ -678,7 +543,6 @@
   var DONE_COOLDOWN_MS = 1500; // done 帧后冷却窗：此期内状态流的 busy 推送被降级为 idle
   var _lastStopTs = 0;        // 用户最近一次点「停止」的时间戳（防止状态流旧快照把按钮拉回停止态）
   var STOP_COOLDOWN_MS = 3000; // 停止后冷却窗：此期内状态流的 busy 推送被降级为 idle
-  var _committeePrevBusy = false; // 上一帧当前员工是否 busy（用于检测忙→闲跳变，触发委员会刷新）
   function ensureStatusStream() {
     if (_statusStream && _statusStream.readyState !== 2 /* CLOSED */) return;
     if (typeof EventSource === 'undefined') return;
@@ -692,8 +556,9 @@
         catch (e) { log('err', 'net', 'status 帧解析/应用失败:', e && e.message, 'raw=', String(ev.data || '').slice(0, 200)); }
       });
       // 事件驱动：服务端仅在相关数据变化时经 SSE 推送同名事件，前端据此刷新对应面板，
-      // 替代原先对 reviewers / reviewer-runs / session-tasks / background-tasks 的前端定时轮询。
-      ['reviewers', 'reviewer_runs', 'session_tasks', 'background_tasks', 'agent_loops', 'role_presets', 'session_messages'].forEach(function (name) {
+      // 替代原先对 session-tasks / background-tasks 的前端定时轮询。
+      ['session_tasks', 'background_tasks', 'agent_loops', 'role_presets', 'session_messages']
+        .forEach(function (name) {
         es.addEventListener(name, onStatusDataEvent);
       });
       // EventSource 内置指数退避重连，无需手动重建；错误仅静默记录。
@@ -714,17 +579,7 @@
       var wid = d.workerId || '';
       if (wid && S.worker && wid !== S.worker.id) return;
       var payload = d.payload;
-      if (type === 'reviewers' || type === 'reviewer_runs') {
-        // 仅委员会 dock 段展开时刷新；cmApplyCommitteeData 复用 cmLoadReviewers 的渲染逻辑。
-        var csec = document.querySelector('.dock-acc-section[data-acc="committee"]');
-        if (csec && !csec.classList.contains('collapsed') && _committeeWorkerId) {
-          if (payload && payload.reviewers && payload.runsView) {
-            cmApplyCommitteeData(payload.reviewers, payload.runsView);
-          } else {
-            cmLoadReviewers();
-          }
-        }
-      } else if (type === 'agent_loops') {
+      if (type === 'agent_loops') {
         if (typeof window.onAgentLoopsEvent === 'function') window.onAgentLoopsEvent(wid);
       } else if (type === 'session_messages') {
         // 服务端侧的运行（微信自动回复、异步画布运行）产生的会话消息：它们没有客户端 SSE
@@ -799,38 +654,26 @@
     for (var rid in _runningWorkerIds) {
       if (!liveIds[rid]) delete _runningWorkerIds[rid];
     }
-    // 全量刷新所有 worker 项圆点（覆盖 w.busy 与旧 _runningWorkerIds 残留）
+    // 全量刷新所有 worker 项 running 类（覆盖 w.busy 与旧 _runningWorkerIds 残留）
     var items = document.querySelectorAll('#workerList .wx-item');
     for (var i = 0; i < items.length; i++) {
       var wid = items[i].getAttribute('data-id');
       var isRunning = !!_runningWorkerIds[wid];
       items[i].classList.toggle('running', isRunning);
-      var dot = items[i].querySelector('.wx-online');
-      if (dot) {
-        dot.classList.toggle('busy', isRunning);
-        dot.classList.toggle('on', !isRunning);
-      }
     }
     // 用 canonical setBusy 统一 chatStatus / btnSend
     var cur = S.worker && _statusById[S.worker.id];
     var effectiveBusy = !!(cur && cur.busy);
-    // reviewing 仅当 busy 时有效：空闲员工不可能在审核；同时写入全局态供 setChatEnabled 渲染「审核中…」。
-    var effectiveReviewing = !!(effectiveBusy && cur && cur.reviewing);
     // 只要前端还在等待内容流 done/error 帧（S.pending>0），就不允许状态流把 busy 覆盖成 false。
-    // 否则员工任务刚完成、评审/续改间隙的 700ms 轮询窗口会把按钮恢复成「空闲」，
-    // 而串行评审实际仍在同一 agent loop 内运行（需求：按钮保持处理中直到审核结束）。
+    // 否则任务刚完成、后续派生间隙的 700ms 轮询窗口会把按钮恢复成「空闲」。
     if (!effectiveBusy && (S.pending || 0) > 0) effectiveBusy = true;
     // 冷却期内且服务端说 busy → 强制 idle（done 帧优先）；但 pending 等待期间不适用冷却覆盖。
     if (effectiveBusy && inCooldown && (S.pending || 0) === 0) effectiveBusy = false;
-    // 当前员工本轮由「忙」转「闲」：评审/任务结束时会由服务端下发 reviewer_runs / session_tasks
-    // 事件并携带 payload 刷新对应面板，这里不再额外发 GET。
-    _committeePrevBusy = effectiveBusy;
     // setBusy 只在状态**沿**上调用：它整段重绘待发队列 / 进度条 / worker 列表，
     // 而状态流约 700ms 推一帧——从前每一帧都无条件跑一遍，长队列 + 长流式输出时
     // 把「一次渲染」放大成了主线程周期性卡顿（2026-09-26 插话卡死诊断）。
     // 圆点与 chatStatus 在沿之外没有别的会漂移的真相源，跳过重刷是安全的。
-    var changed = (effectiveBusy !== !!S.busy) || (effectiveBusy && effectiveReviewing !== !!S.reviewing);
-    S.reviewing = effectiveReviewing;
+    var changed = (effectiveBusy !== !!S.busy);
     if (changed) setBusy(effectiveBusy);
     else if (!effectiveBusy) scheduleQueueFlush();  // 空闲平帧：跳过重绘但保留队列推送的唤醒（flush 自带全部守卫，空转即返回）
   }
@@ -932,6 +775,15 @@
    */
   function resetChatState() {
     abortTail();
+    // 切走那一刻就把这一屏清空：它属于**上一个 (worker, 会话)**，留着就等于把别人的会话画在当前
+    // 会话的聊天区里（用户点名的现象）。渲染侧还有一道同源的判据（historyWindowIsForeign：外来会话
+    // 的一页进来时整屏换掉），但那一处要等新回包到了才生效 —— 两个都得在：这里管「别继续挂着」，
+    // 那里管「回包再乱也不许和上一屏拼在一起」。
+    // 游标必须跟着作废，而且要走唯一写入者：直接改 S._hist* 会留下「屏空着、游标还指着上一个会话」
+    // 的形状，下一次上翻就拿错 before。
+    var chatBody = document.getElementById('chatBody');
+    if (chatBody) chatBody.innerHTML = '';
+    noteHistoryWindow([], null, false);
     _stopRequested = false;  // 切换会话/员工：清除停止标记
     _streamDropCount = 0;
     _historyReplaceAllowed = false;  // 切走/清空时不允许任何历史帧覆盖 DOM
@@ -964,6 +816,10 @@
     pendingToolCards = {};
     pendingToolFrames = [];  // 会话/worker 切换：缓冲的工具帧一并作废
     _msgDomIdx = 0;  // 重置消息 DOM 索引（清空后重建，ID 从 1 开始）
+    // DOM 已清空 ⇒ 历史分页窗口一并作废：游标留着，上翻就会把上一个会话的行插进新会话
+    // （04c 那三条丢弃闸门是兜底，这里才是让游标与屏上内容同生同灭的地方）。
+    // 下一次 loadHistory 由 noteHistoryWindow 按新会话那一页重新记。
+    noteHistoryWindow(null, null);
     ChatScroll.userLocked = false;  // 内容重建，解除锁定
   }
 

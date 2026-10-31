@@ -108,6 +108,27 @@ type Engine struct {
 	factory *loopnodes.Factory
 }
 
+// workspaceRoot 数据根下的工作区；deps.Config 未接（测试桩）时返回空串。
+// 刻意不在这里编一个缺省目录：编出来的目录会让「没接数据根」这一态看起来像真有一个工作区。
+func (e *Engine) workspaceRoot() string {
+	if e.deps.Config == nil {
+		return ""
+	}
+	return e.deps.Config.Workspace()
+}
+
+// dataRoot 数据根本身（<rootDir>）；deps.Config 未接（测试桩）时返回空串。
+//
+// 与 workspaceRoot 差一级：workspaceRoot 是 <rootDir>/workspace（员工工作目录的父目录），
+// 而**全局简历模板库**在数据根下（<rootDir>/template/），不在工作区里——
+// 两侧（面板上传 / 节点执行）必须都按这一只手解，见 nodes.resumeLibraryDir。
+func (e *Engine) dataRoot() string {
+	if e.deps.Config == nil {
+		return ""
+	}
+	return e.deps.Config.RootDir()
+}
+
 // EnsureRunSession 导出 ensureSession：供「先落库再运行」的外部链路（微信自动回复）在触发
 // run **之前**把会话行建好。记忆层对「会话行不存在」的消息是记 Warn 就跳过（不落库），
 // 若不在落库用户消息前建会话，首条微信消息的用户气泡会静默丢失（第二消息起会话已被
@@ -130,6 +151,44 @@ func (e *Engine) Nodes() loopdao.LoopNodeDao {
 // Runs 返回运行记录 DAO（供外部按任务链查询运行及节点运行用）。
 func (e *Engine) Runs() loopdao.LoopRunDao {
 	return e.deps.Runs
+}
+
+// DeleteByWorker 删除某 worker 的全部 agent loop 画布数据（画布元信息 + 节点 + 连线 + 运行记录）。
+//
+// 供「删除员工」整 worker 级联清理使用：画布是 worker 级数据，员工没了它就成了孤儿表行。
+// 四个 DeleteByWorker 各自独立调用、逐个记错，单张表失败不影响其余表清理——
+// 与「删除会话」逐表清理同口径（一张失败不应让整次删除回滚，也不该静默吞掉）。
+// deps 中任一 DAO 为 nil 时跳过对应清理（降级不阻断），但本方法正常装配下不应为 nil。
+func (e *Engine) DeleteByWorker(workerID string) error {
+	if workerID == "" {
+		return nil
+	}
+	var firstErr error
+	record := func(err error, what string) {
+		if err != nil {
+			common.LogOf("Engine").Errorf("删除员工时清理 agentloop %s 失败 worker=%s: %v", what, workerID, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if e.deps.Loops != nil {
+		record(e.deps.Loops.DeleteByWorker(workerID), "画布")
+	}
+	if e.deps.Nodes != nil {
+		record(e.deps.Nodes.DeleteByWorker(workerID), "节点")
+	}
+	if e.deps.Edges != nil {
+		record(e.deps.Edges.DeleteByWorker(workerID), "连线")
+	}
+	if e.deps.Runs != nil {
+		if n, err := e.deps.Runs.DeleteByWorker(workerID); err != nil {
+			record(err, "运行记录")
+		} else if n > 0 {
+			common.LogOf("Engine").Infof("删除员工时清理 agentloop 运行记录 worker=%s runs=%d", workerID, n)
+		}
+	}
+	return firstErr
 }
 
 // NewEngine 构造。

@@ -22,6 +22,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -115,7 +116,8 @@ func firstLineOf(s string) string {
 //
 // 每一步反了都有一种确定的难看现场：
 //   - ShowWindow 先于 SetWindowPos：菜单在默认位置（0,0）闪一下再跳过去；
-//   - ShowWindow 先于 SetWindowRgn：看得见一次方角→圆角的跳变；
+//   - ShowWindow 先于 SetWindowRgn：看得见一次「没裁 → 裁上」的跳变（方角那一张菜单上是边缘
+//     那一圈底色闪一下，圆角时代是角上闪一下，形状换了而这一格管的事没换）；
 //   - SetCapture 排在 ShowWindow 之前：拿不到捕获，「点了菜单外面」那条收起路径就此失效，
 //     只剩失焦那一格兜底（远程桌面里连那一格都不一定来）。
 func TestPopupPositionsBeforeItShows(t *testing.T) {
@@ -126,7 +128,7 @@ func TestPopupPositionsBeforeItShows(t *testing.T) {
 		label  string
 	}{
 		{"procSetWindowPos.Call", "定位置"},
-		{"procCreateRoundRectRgn.Call", "造区域"},
+		{"procCreateRectRgn.Call", "造区域"},
 		{"showWindow(hwnd, swShow)", "露面"},
 		{"procSetCapture.Call", "捕获鼠标"},
 	}
@@ -151,7 +153,9 @@ func TestPopupPositionsBeforeItShows(t *testing.T) {
 // 宽度与高度**可以**读（那是相对量），所以这里点名的只有那两条绝对沿。
 func TestPopupPaintNeverUsesAbsoluteCoordinates(t *testing.T) {
 	code := codeTextOf(t, popupWindowsFile)
-	for _, name := range []string{"(p *popupState) draw", "(p *popupState) drawCheck", "(p *popupState) drawText"} {
+	// 名单跟着绘制侧的函数走：drawCheck 随那枚勾一起删了（2026-10-12，微信形状），
+	// 补上 paint —— 它现在只是转发，但「把偏移量算进 paint 里」正是这一格要拦的那一手。
+	for _, name := range []string{"(p *popupState) draw", "(p *popupState) drawText", "(p *popupState) paint"} {
 		fn := popupFuncBody(t, code, name)
 		for _, banned := range []string{"Bounds.Top", "Bounds.Left"} {
 			if strings.Contains(fn, banned) {
@@ -161,17 +165,22 @@ func TestPopupPaintNeverUsesAbsoluteCoordinates(t *testing.T) {
 	}
 }
 
-// TestPopupGDIObjectsAreBuiltOncePerPopup 钉住那六枚对象的生命周期。
+// TestPopupGDIObjectsAreBuiltOncePerPopup 钉住那四枚对象的生命周期。
 //
 // 一次鼠标移动就是一次整窗重画，一秒几十次。把 CreateSolidBrush/CreatePen 挪进 draw 的话，
 // 漏删哪一格没人能发现，而发现的时候是「桌面画不出东西了」这种整台机器级别的故障 ——
-// 用户正在看的那张菜单只是最后一个症状。所以：造在 newGDI、删在 freeGDI，画的那三帧只 select。
+// 用户正在看的那张菜单只是最后一个症状。所以：造在 newGDI、删在 freeGDI，画的那两帧只 select。
 //
 // 禁的两串都要：`procCreate*` 是直接调，`create*(` 是这一族自己的薄封装 —— 只禁前者的话，
 // 「在 draw 里调用 createSolidBrush(...)」这一刀照样绿，而它造成的泄漏与直接调完全相同。
+//
+// 【造/删那两条为什么按「名字配对」数，而不是钉一个总数】2026-10-12 那张菜单换成微信形状时
+// 勾两枚（一支笔 + 一枚笔刷）整删，表里从六枚掉到四枚。钉死「应为 6」的那一格当时只能跟着改数，
+// 而改数正是它最坏的失效方式：有人**漏接**一枚新对象时，把 6 改成 5 就绿了，泄漏照旧。
+// 现在钉的是「newGDI 里每一枚 p.xxx = create…() 都必须在 freeGDI 里被点名」，数量只当下限闸。
 func TestPopupGDIObjectsAreBuiltOncePerPopup(t *testing.T) {
 	code := codeTextOf(t, popupWindowsFile)
-	for _, name := range []string{"(p *popupState) draw", "(p *popupState) drawCheck", "(p *popupState) drawText", "(p *popupState) paint"} {
+	for _, name := range []string{"(p *popupState) draw", "(p *popupState) drawText", "(p *popupState) paint"} {
 		fn := popupFuncBody(t, code, name)
 		for _, banned := range []string{
 			"procCreateSolidBrush", "procCreatePen", "procCreateFont",
@@ -183,14 +192,25 @@ func TestPopupGDIObjectsAreBuiltOncePerPopup(t *testing.T) {
 		}
 	}
 	newGDI := popupFuncBody(t, code, "(p *popupState) newGDI")
-	if n := strings.Count(newGDI, "createSolidBrush(") + strings.Count(newGDI, "createPen("); n != 6 {
-		t.Errorf("newGDI 造了 %d 枚笔刷/画笔（应为 6：底、悬停、分隔线、描边、勾两枚）：少一枚就是画的时候拿到 0 句柄", n)
-	}
 	freeGDI := popupFuncBody(t, code, "(p *popupState) freeGDI")
-	if !strings.Contains(freeGDI, "p.brPanel") || !strings.Contains(freeGDI, "p.pencs[1]") {
-		t.Error("freeGDI 没把 newGDI 那几枚都删掉：漏的那一枚每次右键漏一个 GDI 对象")
+	var made []string
+	for _, line := range splitLines(newGDI) {
+		m := gdiAssign.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		made = append(made, m[1])
+		if !strings.Contains(freeGDI, "p."+m[1]) {
+			t.Errorf("newGDI 造了 p.%s 而 freeGDI 没删它：一次右键漏一枚 GDI 对象，攒到的是整机绘制失败", m[1])
+		}
+	}
+	if len(made) < 4 { // 微信形状那四枚：底、悬停、分隔线、描边。少一枚 = 这一格在检空集合
+		t.Fatalf("newGDI 只认出 %d 枚 GDI 对象（弹层至少要 4 枚）：配对那条规矩自己失效了", len(made))
 	}
 }
+
+// gdiAssign 认 newGDI 里「p.名字 = createSolidBrush(...)/createPen(...)」那一行，取出字段名。
+var gdiAssign = regexp.MustCompile(`p\.([a-zA-Z]+)\s*=\s*create(SolidBrush|Pen)\(`)
 
 // TestPopupMeasurementSkipsSeparatorText 钉住量字那一侧**不替分隔线量宽**。
 //
@@ -340,9 +360,11 @@ var win32ConstTable = []struct {
 
 // popupConstNotFromWinuser 是本文件里**不来自系统头文件**的那几枚整数常量，各自另有出处。
 // 空着也比「干脆不做反向检查」强：反向那一半管的是「新加一枚标志位而没人对过文档」。
-var popupConstNotFromWinuser = map[string]string{
-	"popupCheckWidthCSS": "一枚 CSS 像素的决定，出处与 popup_style.go 那张度量表同一族",
-}
+//
+// 2026-10-12 这张表清空：里面原来只有 popupCheckWidthCSS（勾的笔宽），它随那枚勾一起退场了。
+// 留着空表而不是删掉整段：删了表，反向那一半就变成「每一枚都得进 Winuser 对照表」，
+// 而将来必然会有自己定的数（行高倍数、度量档）落进这个文件。
+var popupConstNotFromWinuser = map[string]string{}
 
 // popupIntConsts 用 AST 读出本文件里所有「一枚名字 = 一个整数字面量」的包级常量。
 //
@@ -418,16 +440,19 @@ func TestPopupWin32ConstantsMatchWinuser(t *testing.T) {
 	}
 }
 
-// TestPopupTextRectStartsAtTheMeasuredGutter 钉住「量出来的文字起点真的被用上」。
+// TestPopupTextRectStartsAtTheMeasuredTextX 钉住「量出来的文字起点真的被用上」。
 //
-// 纯判据侧有两条钉 TextX（图标栏之后那一格，其中一条还专门扫了非整数 DPI），但它们管不到执行侧：
-// drawText 把矩形左边写成 `l.Bounds.Left` 或 `l.itemLeft()`，那两条照样全绿，而屏幕上文字压回
-// 图标栏那一栏。#100 那一格（值写着居中）撞的就是同一根线：**决定与执行之间没人接线，
+// 纯判据侧有两条钉 TextX（其中一条还专门扫了非整档 DPI），但它们管不到执行侧：
+// drawText 把矩形左边写成 `l.Bounds.Left` 或 `l.itemLeft()`，那两条照样全绿，而屏幕上文字
+// 顶回了描边那一格。#100 那一格（值写着居中）撞的就是同一根线：**决定与执行之间没人接线，
 // 判据层再准也只是装饰**。所以这里钉矩形两端与那一次调用的对齐标志。
+//
+// 名字里原来那枚「Gutter」是文字前那一栏图标留的宽，2026-10-12 微信形状之后它整族删了 ——
+// 判据本身一个字没改：它钉的从来就是「左边等于 l.TextX 这个已算好的数」，而不是那个数的构成。
 //
 // dtVCenter 也在这一格里钉：它是**非零**标志，删掉就退成 DT_TOP（文字贴行顶），
 // 与页面 `.ctx-item` 的 `align-items: center` 分家 —— 那条与 dtLeft 不同，不是等价变异。
-func TestPopupTextRectStartsAtTheMeasuredGutter(t *testing.T) {
+func TestPopupTextRectStartsAtTheMeasuredTextX(t *testing.T) {
 	code := codeTextOf(t, popupWindowsFile)
 	fn := popupFuncBody(t, code, "(p *popupState) drawText")
 	rect := fn[strings.Index(fn, "winRect{"):]

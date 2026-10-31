@@ -1,0 +1,96 @@
+/* ═══════════════════════════════════════════════════════════════
+   24-doc-grid.css — 版式那格的 xlsx 渲染器（后端 sheetproc 发的那棵 .ws-doc）
+
+   分工与 20-doc-layout.css 同一条：文件里读出来的数（列宽、行高、字号、底色、边框、对齐、
+   合并、冻结的 left/top）一律住在后端写下的 inline style 里；本文件只管两样——
+   ① 「这是一张表」的身份（白底黑字、外框、表与表之间的空隙），
+   ② Excel 的**界面 chrome**（行列坐标那两道灰槽、格线、缺省内距），它们本来就不属于文件内容。
+   这里一处 font-size / width 都不许落到数据格上去——写了就有了第二个出处，
+   同一份工作簿在预览与 Excel 里会长得不一样，而没人会怀疑到全局样式头上。
+
+   例外只有三样，每一条都是「文件里根本没有这一列数，只能由 chrome 承担」：
+   .ws-cell 的 padding：Excel 每格左右留约 2px，而 xlsx 里没有这一列数；上下必须是 0，
+     否则缺省内距自己就把行高顶高（本机量的坏法：15 磅的行画成 26.47px）。缺省格线同一理由。
+   .ws-sheet 的 line-height：版式这一格外头套的是本站排正文的量（.modal-body 那一条 1.6），
+     它继承进来同样吃掉行高；退回 1.2 是让「一行字要多高」由字体自己的尺度定，而 1.2 刻意低于
+     「缺省行高 15 磅 ÷ 缺省字号 11 磅 = 1.36」，于是文件里那一个数总是先到的那个。
+   .ws-cell 的 vertical-align：Excel 的缺省是贴下沿，浏览器表格的缺省是居中；文件没写对齐时
+     该按前者。写了的由后端发 inline，两条不会同时生效，所以这里只是补那个缺省。
+
+   工作表那一列名字不在这里：它复用大纲那一列的壳（.fm-outline-item，23-doc-nav.css），
+   由 08i 填。这一族「一次把全部表画上纸」，标签切换那套显示/隐藏因此没有存在的理由。
+   ═══════════════════════════════════════════════════════════════ */
+
+/* 骨架：#fmFormatPaper 是唯一滚动容器（23-doc-nav.css），.fm-doc-pages 是缩放层（08e 三条分支共用）。
+   所以这里**不**给 .ws-wrap 再开一层 overflow——开了就变成「滚动区里再套滚动区」，
+   而 sticky 的参照也会从整格变成那一个小窗，冻结行会停在半路。 */
+#fmBodyLayout .ws-doc { padding: 14px 12px 24px; }
+
+/* 一张表＝桌面上的一块白板。底色必须写在这一层：格子里的颜色只有文件显式设过才落地，
+   没设过的继承页面——不接管就会在深灰桌面上变成「白底白字」，看不见的那句话最容易被当成 bug。
+   line-height 也写在这一层而不是格子上：整张表只有一个值，写一处就够，而它存在的唯一理由是
+   别让外面那套排正文的行距替文件决定行高（理由与量出来的坏法都在文件头那三条例外里的第二条）。 */
+#fmBodyLayout .ws-sheet {
+  background: #fff;
+  line-height: 1.2;
+  color: #000;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .35);
+  margin: 0 auto 18px;
+  width: max-content;
+  max-width: none;
+}
+
+/* 文件里被隐藏的那张表照样能点开看（预览的职责是「照文件里的样子给」，不是替用户守门），
+   但身份要说得出：左边那一列里那条灰字由 08i 写，这里补一道虚线框，扫一眼就知道这张不该出现在纸上。 */
+#fmBodyLayout .ws-sheet[data-sheet-hidden] { border: 1px dashed #b6595c; }
+
+/* 缺省格线与内距：Excel 无布线的格子也有这两样，而它们都是界面量（见文件头那三条例外）。
+   border-collapse 用 separate 而不是 collapse：collapse 时 sticky 的表头会把边框一起留在原地，
+   冻结行滚过一半线就断了——症状是「冻结窗格画错」，而读侧的数一条都没错。 */
+#fmBodyLayout .ws-tbl {
+  border-collapse: separate;
+  border-spacing: 0;
+  /* 表格外缘那一道是 Excel 那张表的边界，不是任何一格的边框。 */
+  border-top: 1px solid #c9ccd2;
+  border-left: 1px solid #c9ccd2;
+}
+#fmBodyLayout .ws-row-head,
+#fmBodyLayout .ws-col-head,
+#fmBodyLayout .ws-corner {
+  box-sizing: border-box;
+  padding: 1px 4px;
+  border-right: 1px solid #e1e4e8;
+  border-bottom: 1px solid #e1e4e8;
+}
+/* 数据格自己那一支：内距左右 2px、上下 0，缺省贴下沿（三条理由见文件头）。
+   与上面那一支共用格线，但不共用内距——坐标槽那三枚是 Excel 的界面，数据格是文件的地面。 */
+#fmBodyLayout .ws-cell {
+  box-sizing: border-box;
+  padding: 0 2px;
+  vertical-align: bottom;
+  border-right: 1px solid #e1e4e8;
+  border-bottom: 1px solid #e1e4e8;
+}
+
+/* 行列坐标那两道槽：灰底、居中、字号比正文小半号——它们是 Excel 的界面，不是文件里的衣服，
+   所以这一处「改字号」不算第二个出处（数据格的字号只住在 inline 里）。 */
+#fmBodyLayout .ws-row-head,
+#fmBodyLayout .ws-col-head,
+#fmBodyLayout .ws-corner {
+  background: #f1f2f4;
+  color: #5a5f68;
+  font-size: 11px;
+  font-weight: 400;
+  text-align: center;
+  border-color: #c9ccd2;
+  user-select: none;
+}
+/* 列字母那一行钉在整格顶上。sticky 的 top 归这里（界面量），而**冻结行**那些格的 top 由后端
+   按 18 磅的列头高写进 inline——两边的刻度必须接得上，所以这一条只能钉 top:0，不许加空隙。 */
+#fmBodyLayout .ws-head .ws-col-head { position: sticky; top: 0; z-index: 2; }
+/* 左上角那个交叉格：两个方向都要钉，层级压过行号槽（它只钉 left）与列头（只钉 top）。 */
+#fmBodyLayout .ws-corner { position: sticky; top: 0; left: 0; z-index: 4; }
+
+/* 点一下就知道自己抄的坐标是哪一格：data-ref 是改写锚点的唯一出处（Sheet1!B3 那一族），
+   hover 时把它浮出来。纯 CSS 的 title 靠 attr()，不另写一份读数。 */
+#fmBodyLayout .ws-cell:hover { outline: 1px solid #7aa2d9; outline-offset: -1px; }

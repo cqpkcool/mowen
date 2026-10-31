@@ -11,7 +11,7 @@ import "github.com/mowen/mowen-go/src/internal/client/model"
 // 对话主链路必须始终有明确终态。
 //
 // 单一执行路径（2026-09-12 重构）：内置 Run 主循环（DefaultAgent.runAgentLoop）已彻底删除，
-// 所有对话（聊天主链路 / 团队编排 / 评审 / 手动运行）统一由 agentloop 画布引擎驱动，
+// 所有对话（聊天主链路 / 团队编排 / 手动运行）统一由 agentloop 画布引擎驱动，
 // 底层能力只通过 NewLoopSession 暴露。
 //
 // 这条约束的价值：此前「内置 loop」与「画布 loop」两套实现并存，工具注册/能力配置/运行参数等
@@ -114,7 +114,7 @@ type ContextMsgResult struct {
 	Changed int `json:"changed"`
 	// Kept 操作之后进入模型上下文的条数。
 	Kept int `json:"kept"`
-	// Blocked 没动手的原因（row_not_in_context / row_not_found / bad_role / add_failed）。动手了为空。
+	// Blocked 没动手的原因（row_not_in_context / row_not_found / bad_role / add_failed / nothing_to_trim）。动手了为空。
 	Blocked        string `json:"blocked,omitempty"`
 	EstBefore      int    `json:"estBefore"`
 	EstAfter       int    `json:"estAfter"`
@@ -122,7 +122,7 @@ type ContextMsgResult struct {
 }
 
 // ContextMessageManager 可选能力：对某个会话**当前在上下文里的消息行**做逐条管理——
-// 编辑原文、新增一条自定义消息、点名软移出、彻底删除，并在动了上下文之后同批重算读数。
+// 编辑原文、新增一条自定义消息、点名软移出、彻底删除、整表去首尾空白，并在动了上下文之后同批重算读数。
 //
 // 它与压缩 / 放回那两条能力共用两条铁律，实现必须照抄不许另起炉灶：
 //  1. 只要在落库层面改了上下文的组成，就必须走 refreshManualReading 同一条漏斗换读数——
@@ -141,6 +141,10 @@ type ContextMessageManager interface {
 	// DeleteContextRows 彻底删除点名的那些在上下文里的消息行（真 DELETE，界面侧负责二次确认）。
 	// 单条与多选共用这一个方法：多的那几条不是新语义，只是同一件事做 N 次。
 	DeleteContextRows(req *AgentRequest, ids []string) (*ContextMsgResult, error)
+	// TrimContextMessages 把这个会话当前在上下文里的每一行正文**首尾**空白（空格 / 制表 / 空行）去掉。
+	// 不点名：判据是「trim 前后不相等」一条，与界面侧那枚「去首尾空白」的可用态同一把尺。
+	// 整行都是空白的不在这一族手里 —— 那是「清空空正文」那枚要删的东西，去空它只会留下一条空行。
+	TrimContextMessages(req *AgentRequest) (*ContextMsgResult, error)
 }
 
 // LoopSession 一次画布可控的 agent 运行会话。由 worker agent loop 引擎创建并按画布节点逐步驱动。

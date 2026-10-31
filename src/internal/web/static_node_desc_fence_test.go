@@ -123,25 +123,45 @@ func TestStaticNodeHelpCodePathsResolve(t *testing.T) {
 			}
 		}
 	}
-	// 自证扫描真的吃到了东西：12 类节点的 help 一共抄了 ~20 个符号、~15 条路径。
-	// 数量掉下来意味着解析式与文案形状脱节——那会让整条围栏静默通过（最常见的假绿）。
-	if syms < 15 || files < 10 {
-		t.Fatalf("解析结果异常：只核对到 %d 个符号 / %d 条路径，围栏可能已静默失效", syms, files)
+	t.Logf("NODE_HELP 切出 %d 类节点，逐条核对到 %d 个符号 / %d 条路径落点", len(entries), syms, files)
+	// 自证扫描真的吃到了东西。2026-10-26 实测（-v 打点见上一行）：NODE_HELP 切出 17 类节点，
+	// 逐条核对到 109 个符号、51 条路径落点。放开引号键之前只有 13 类 / 52 个符号 / 32 条落点——
+	// word-template / model-constraint / template-render / e2e 四枚整段没被扫到。
+	// 数量掉下来意味着解析式与文案形状脱节，那会让整条围栏静默通过（最常见的假绿）；
+	// 条目下限 15 是第二道闸：万一上面那条「按收尾数对账」被改坏，切分漏掉那四枚时这里也会红。
+	// 两道闸各自的牙口都验过（2026-10-26 变异：切分退回旧正则→分母闸红；分母闸再中性化→条目下限红）。
+	if len(entries) < 15 || syms < 80 || files < 40 {
+		t.Fatalf("解析结果异常：%d 类节点 / %d 个符号 / %d 条路径落点，围栏可能已静默失效", len(entries), syms, files)
 	}
 }
 
 // jsObjectEntries 把 `var NAME = { ... }` 按「缩进 4 空格的 `k: {`」切成条目。
 // 不做花括号计数：分片拼接后的 NODE_HELP 就是这个固定形状，切法跟着形状走，
 // 才不会因为某条描述里多一个引号就整段错位（那种错位表现为「后面每个节点都查错了包」）。
+//
+// 键名必须**两种写法都认**：`start: {` 与 `'word-template': {`。带连字符的类型名只能以引号形态
+// 出现（JS 里裸的 `word-template` 会被读成减法），而早先这一行只写 `[a-z]+`，于是
+// `word-template` / `model-constraint` / `template-render`（带连字符，得加引号）与 `e2e`（键名带数字）
+// 四枚节点整段被静默跳过——本围栏唯一的牙口（help 里的 `src/… → 符号`）对它们从来没生效过，
+// 2026-10-25 那轮文案同步就是在这块盲区里做的。实测对账：旧切法 13 类 / 52 个符号 / 32 条落点，
+// 放开之后 17 类 / 109 个符号 / 51 条落点。
+// 光改切法仍然会漂：下一次出现第三种键名形状（双引号、大写、下划线）照样静默。所以这里另加一条
+// **与切法无关的分母**——按条目收尾那一行（`    },` 加上最后一条的 `    }`）数出条目数，
+// 切出来的条数对不上就判红：宁可红在「切分与形状脱节」上，也不让它绿着漏掉一整类节点。
 func jsObjectEntries(t *testing.T, src, name string) map[string]string {
 	t.Helper()
 	region := regexp.MustCompile(`(?s)var\s+` + regexp.QuoteMeta(name) + `\s*=\s*\{(.*?)\n  \};`).FindStringSubmatch(src)
 	if region == nil {
 		t.Fatalf("未定位到前端对象 %s", name)
 	}
-	locs := regexp.MustCompile(`(?m)^    ([a-z]+): \{`).FindAllStringSubmatchIndex(region[1], -1)
+	locs := regexp.MustCompile(`(?m)^    '?([a-z][a-z0-9-]*)'?: \{`).FindAllStringSubmatchIndex(region[1], -1)
 	if len(locs) == 0 {
 		t.Fatalf("对象 %s 里没切出任何条目", name)
+	}
+	closings := len(regexp.MustCompile(`(?m)^    \},$`).FindAllString(region[1], -1)) + 1 // 最后一条收尾不带逗号
+	if len(locs) != closings {
+		t.Fatalf("对象 %s 按收尾数有 %d 条条目，切分只切出 %d 条——有条目的键名形状这条正则认不得，"+
+			"整段围栏对它静默跳过（认引号形态的连字符键是这一行的职责）", name, closings, len(locs))
 	}
 	out := map[string]string{}
 	for i, l := range locs {
@@ -166,14 +186,29 @@ var fileTokenRe = regexp.MustCompile(`src/[A-Za-z0-9_./-]+|[A-Za-z0-9_-]+\.(?:go
 // 才按整包查（那是明确在说「这个包」）。
 // lastDir 由调用方跨分句带入带出，只用于给裸文件名（「判定复用 judge.go → runEval」）定目录。
 // 返回核对的符号数与「本句是否有路径」，供调用方自证扫描没有静默脱节。
+//
+// 一枚箭头只归**它左边最近的那枚落点**，承诺的符号取到下一枚落点为止。这一条不是可有可无的宽松：
+// help 里一句分句常常连写两三对「路径 → 符号」（model-constraint 的 code 字段原文：
+// 「结构级判据 src/internal/template/render/docdata.go → ValidateDocData、形状与骨架
+// src/internal/template/render/contract.go → SchemaHelp / BuiltinSections、出厂模板字节
+// src/internal/template/render/render.go → BuiltinBytes」）。早先的实现拿
+// 「第一个箭头」配「最后一个落点」，于是第一对符号被拿去查最后一个文件——查不到就判死。
+// 2026-10-25 放开引号键之前，那四枚键名不合旧切法的节点从没被这条围栏扫到，这个错配因此一直没现形。
 func checkCodeSegment(t *testing.T, typ, seg string, lastDir *string, cache map[string]string) (int, bool) {
 	t.Helper()
-	tokens := fileTokenRe.FindAllString(seg, -1)
-	if len(tokens) == 0 {
+	hits := fileTokenRe.FindAllStringIndex(seg, -1)
+	if len(hits) == 0 {
 		return 0, false // 纯中文引导词（「底层」「内核」这类），没有可核对的出处
 	}
-	scope := "" // 箭头之前最后一个落点：文件路径或包目录
-	for _, tk := range tokens {
+	// scope 是一枚「落点」：文案里指到的那个文件或包目录，以及它在句中的字节区间。
+	type scope struct {
+		start, end int
+		path       string
+		dir        bool
+	}
+	var scopes []scope
+	for _, h := range hits {
+		tk := seg[h[0]:h[1]]
 		p := tk
 		if strings.HasPrefix(tk, "src/") {
 			p = moduleFile(tk)
@@ -187,46 +222,66 @@ func checkCodeSegment(t *testing.T, typ, seg string, lastDir *string, cache map[
 		if err != nil {
 			t.Fatalf("节点 %s 的帮助指向 %s，但该路径不存在（%v）——文件搬家或改名后文案没跟上", typ, tk, err)
 		}
-		scope = p
+		scopes = append(scopes, scope{h[0], h[1], p, st.IsDir()})
 		if st.IsDir() {
 			*lastDir = p
 		} else {
 			*lastDir = p[:strings.LastIndex(p, "/")]
 		}
 	}
-	i := strings.Index(seg, "→")
-	if i < 0 || scope == "" {
-		return 0, true // 只列文件、没承诺符号
-	}
-	st, err := os.Stat(scope)
-	if err != nil {
-		t.Fatalf("符号落点 %s 不可读：%v", scope, err)
-	}
-	src, ok := cache[scope]
-	if !ok {
-		if st.IsDir() {
-			src = pkgSources(t, scope)
-		} else {
-			src = readGo(t, scope)
+	// scopeAt 给出「箭头之前最后一枚落点」的下标（-1 = 这一句里箭头前面根本没有落点，那句没承诺可查）。
+	scopeAt := func(arrow int) int {
+		at := -1
+		for k, s := range scopes {
+			if s.end <= arrow {
+				at = k
+				continue
+			}
+			break
 		}
-		cache[scope] = src
+		return at
 	}
 	checked := 0
-	for _, piece := range regexp.MustCompile(`[/、+，]`).Split(seg[i+len("→"):], -1) {
-		id := regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*`).FindString(strings.TrimSpace(piece))
-		if id == "" {
+	// 逐枚箭头一次拿全再遍历：不用「Index 结果加偏移」那种迭代式——找不到时 -1 加回去会落回旧位置，
+	// 把循环变成死循环。
+	for _, a := range regexp.MustCompile(`→`).FindAllStringIndex(seg, -1) {
+		arrow, after := a[0], a[1]
+		k := scopeAt(arrow)
+		if k < 0 {
+			continue // 这一枚箭头之前没有落点（句首就写「→ 某符号」），没有可核对的出处
+		}
+		tailEnd := len(seg) // 承诺只属于这一对：后面再出现落点，那句归下一枚
+		if k+1 < len(scopes) && scopes[k+1].start > arrow {
+			tailEnd = scopes[k+1].start
+		}
+		if tailEnd <= after {
 			continue
 		}
-		name := id
-		if j := strings.LastIndex(name, "."); j >= 0 {
-			name = name[j+1:] // ReplExecutor.Execute → Execute（方法名不是顶层标识符）
+		src, ok := cache[scopes[k].path]
+		if !ok {
+			if scopes[k].dir {
+				src = pkgSources(t, scopes[k].path)
+			} else {
+				src = readGo(t, scopes[k].path)
+			}
+			cache[scopes[k].path] = src
 		}
-		checked++
-		if !strings.Contains(src, name) {
-			t.Fatalf("节点 %s 的承诺「…→ %s」落空：%s 里找不到符号 %s", typ, id, scope, name)
+		for _, piece := range regexp.MustCompile(`[/、+，]`).Split(seg[after:tailEnd], -1) {
+			id := regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*`).FindString(strings.TrimSpace(piece))
+			if id == "" {
+				continue // 「（与工具 render_resume 同一台」这类尾注：不是标识符，不归这一格查
+			}
+			name := id
+			if j := strings.LastIndex(name, "."); j >= 0 {
+				name = name[j+1:] // ReplExecutor.Execute → Execute（方法名不是顶层标识符）
+			}
+			checked++
+			if !strings.Contains(src, name) {
+				t.Fatalf("节点 %s 的承诺「…→ %s」落空：%s 里找不到符号 %s", typ, id, scopes[k].path, name)
+			}
 		}
 	}
-	return checked, true
+	return checked, len(scopes) > 0
 }
 
 // TestStaticBranchCopyCoversEngineRuleTypes 分支卡片说明与面板提示必须列全引擎认得的规则类型。

@@ -36,7 +36,7 @@
       // 值只在 paint 时从 DOM 现读，不落 _kbup，免得和真正的读请求回包混成两套货币。
       // total 抄的是 listDocs 回包里那一份 base.chunkCount（唯一的块数出处），不在这栏自己求和。
       // picks 是「这一篇里勾掉了哪几块」的纯前端一层（键＝块 idx），全选/批量删靠它，切篇即清。
-      docs:   { kbId: '', list: [], sel: '', chunks: [], error: '', busy: false, total: 0, picks: {}, page: 1, pageSize: 8, totalDocs: 0, unavail: false },
+      docs:   { kbId: '', list: [], sel: '', chunks: [], error: '', busy: false, total: 0, picks: {}, page: 1, pageSize: 8, totalDocs: 0, unavail: false, refined: '', refinedBusy: false, refinedOpen: false },
       // drawer：编辑抽屉那一格的一次性会话。editing=null＝新增，非 null＝编辑那一条；origText 只为
       // 把提示分成「改了正文」与「只改标签」两档（真正是否重嵌由后端比 payload 判）。
       drawer: { open: false, editing: null, origText: '' },
@@ -44,9 +44,24 @@
       // qd：「库信息」格里那枚向量服务读数（2026-10-11）。info 是最近一次 /api/ai/qdrant/status
       // 回包（与主框架 12e 那份读数同源同端点，但各读各的——两格开合时机不同，共用一份只会
       // 互相画出对方的中间态）；busy 是在飞的那一次起/停，期间不接第二下。
-      qd:     { info: null, busy: false, error: '' },
-      // 集合样例面板（02c alKbManageCol*）：name 非空＝面板开着，盖在库信息格上。
-      qcol:   { name: '', q: '', list: [], error: '', busy: false }
+      // 2026-10-12 同一格里开出三条一次性通道，各带自己的 busy（它们互不阻塞：探测不该挡住启停）：
+      //   probe  只读连通性测试的回执（一个字都不写）；create 新建集合那张可展开表单；
+      //   clear  清空确认那一格，name 非空＝这一格开着、正指着那一个集合。
+      qd:     { info: null, busy: false, error: '',
+                probe: { busy: false, data: null, error: '' },
+                create: { open: false, busy: false, error: '' },
+                clear: { name: '', busy: false, error: '' } },
+      // 集合面（02d alKbManageCol*）：name 非空＝面板开着，盖在库信息格上。
+      // 2026-10-12 这一面同时是「集合详情 + 向量点翻页浏览器」：
+      //   detail/detailError/detailBusy  GET collection-detail 那一屏；
+      //   offsets 是**游标栈**（第 N 项＝第 N 页要递的 offset，空串＝从头扫）——Qdrant 的游标是
+      //   「看过的那一枚点 id」，不能由界面自己按 limit 算，算出来的那一发会整页跳过点；
+      //   sel 勾选的那几枚点 id；payload 展开载荷的那几枚；size 每页条数（后端上限 50）；
+      //   done 上一次删点的回执（只在勾选那一格说一次，动过勾选/翻页就退场）。
+      qcol:   { name: '', q: '', list: [], error: '', busy: false,
+                detail: null, detailError: '', detailBusy: false,
+                nextOffset: '', scanned: 0, truncated: false,
+                size: 20, offsets: [''], page: 0, sel: {}, payload: {}, done: '' }
     };
 
     function alKbUploadEl(name) {
@@ -111,7 +126,7 @@
       alKbUploadBindDropzone();
       // 委托而非逐个绑定：钮比上传那一族多了 Tab / 挑篇 / 删除 / 预览 / 检索 / 块级写侧，一套生命周期比 N 套省心。
       p.addEventListener('click', function (e) {
-        var t = e.target.closest ? e.target.closest('[data-kbup],[data-kbup-tab],[data-kbup-src],[data-kbup-doc],[data-kbup-del],[data-kbup-edit],[data-kbup-delchunk],[data-kbup-more],[data-kbup-thumb],[data-kbup-preview],[data-kbup-page],[data-kbup-file-rm],[data-kbup-qcol]') : null;
+        var t = e.target.closest ? e.target.closest('[data-kbup],[data-kbup-tab],[data-kbup-src],[data-kbup-doc],[data-kbup-del],[data-kbup-edit],[data-kbup-delchunk],[data-kbup-more],[data-kbup-refined],[data-kbup-thumb],[data-kbup-preview],[data-kbup-page],[data-kbup-file-rm],[data-kbup-qcol]') : null;
         if (!t) return;
         if (t.hasAttribute('data-kbup-tab')) { alKbUploadSwitchTab(t.getAttribute('data-kbup-tab')); return; }
         if (t.hasAttribute('data-kbup-qcol')) { alKbManageColOpen(t.getAttribute('data-kbup-qcol')); return; }
@@ -119,6 +134,8 @@
         if (t.hasAttribute('data-kbup-thumb')) { alKbManageOpenLightbox(t.getAttribute('data-kbup-thumb')); return; }
         if (t.hasAttribute('data-kbup-preview')) { alKbManageOpenLightbox(t.getAttribute('data-kbup-preview'), _kbup.docs.kbId); return; }
         if (t.hasAttribute('data-kbup-more')) { alKbManageToggleExpand(t.getAttribute('data-kbup-more')); return; }
+        // 「知识点整理」那一块的展开/收起：状态只有一枚布尔（同一时刻只预览一篇，没有按块的 idx 维度）。
+        if (t.hasAttribute('data-kbup-refined')) { _kbup.docs.refinedOpen = !_kbup.docs.refinedOpen; alKbUploadPaintDocs(); return; }
         if (t.hasAttribute('data-kbup-doc')) { alKbManageDocsPick(t.getAttribute('data-kbup-doc')); return; }
         if (t.hasAttribute('data-kbup-file-rm')) { alKbUploadRemoveFile(Number(t.getAttribute('data-kbup-file-rm'))); return; }
         if (t.hasAttribute('data-kbup-del')) {
@@ -126,8 +143,9 @@
           var delName = '';
           var delRow = _kbup.docs.list.filter(function (x) { return x.id === delId; })[0];
           if (delRow) delName = delRow.name || '';
-          if (!confirm('确定删除「' + (delName || delId) + '」？\n这会一并删掉它的向量块、台账行与盘上源文件（如存在）。此操作不可恢复。')) return;
-          alKbManageDocsDelete(delId);
+          // 确认走页面内 confirmDialog（原生 confirm 会把 \n 之外的排版交给系统窗，与这套深色壳不同源）
+          confirmDialog('确定删除「' + (delName || delId) + '」？\n这会一并删掉它的向量块、台账行与盘上源文件（如存在）。此操作不可恢复。')
+            .then(function (ok) { if (ok) alKbManageDocsDelete(delId); });
           return;
         }
         if (t.hasAttribute('data-kbup-page')) {
@@ -152,8 +170,21 @@
         else if (act === 'qd-toggle') alKbManageQdrantToggle();
         else if (act === 'qd-refresh') alKbManageQdrantAsk();
         else if (act === 'qd-delcol') alKbManageQdrantDelCol(t.getAttribute('data-kbup-col'));
+        else if (act === 'qd-copy') alKbManageQdrantCopy(t.getAttribute('data-kbup-copy'), t);
+        else if (act === 'qd-probe') alKbManageQdrantProbe();
+        else if (act === 'qd-newcol') alKbManageCreateToggle();
+        else if (act === 'qd-create') alKbManageCreateSubmit();
+        else if (act === 'qd-create-cancel') alKbManageCreateToggle(false);
+        else if (act === 'qd-clear') alKbManageClearToggle(t.getAttribute('data-kbup-col'));
+        else if (act === 'qd-clear-yes') alKbManageClearSubmit();
+        else if (act === 'qd-clear-no') alKbManageClearToggle('');
         else if (act === 'col-back') alKbManageColBack();
         else if (act === 'col-search') alKbManageColSearch();
+        else if (act === 'col-prev') alKbManageColPrev();
+        else if (act === 'col-next') alKbManageColNext();
+        else if (act === 'col-delpts') alKbManageColDelPoints();
+        else if (act === 'col-payload') alKbManageColPayloadToggle(t.getAttribute('data-kbup-id'));
+        else if (act === 'col-copyid') alKbManageColCopyId(t.getAttribute('data-kbup-id'), t);
       });
       // select 的 change 不走 click 委托：挑库、全选、逐块勾选得单独接一次；滑块 input 在 seed 里绑。
       p.addEventListener('change', function (e) {
@@ -162,6 +193,9 @@
         if (t.getAttribute('data-kbup-docsk') === 'kb') { _kbup.docs.kbId = t.value; alKbManageDocsAsk(); }
         else if (t.getAttribute('data-kbup-searchk') === 'kb') { _kbup.search.kbId = t.value; alKbUploadPaintSearch(); }
         else if (t.getAttribute('data-kbup') === 'docs-all') { alKbManageToggleAll(!!t.checked); }
+        else if (t.getAttribute('data-kbup') === 'col-all') { alKbManageColPickAll(!!t.checked); }
+        else if (t.getAttribute('data-kbup-csize') === 'size') { alKbManageColSizeApply(); }
+        else if (t.hasAttribute('data-kbup-ppick')) { alKbManageColPick(t.getAttribute('data-kbup-ppick'), !!t.checked, t); }
         else if (t.hasAttribute('data-kbup-pick')) { alKbManageTogglePick(t.getAttribute('data-kbup-pick'), !!t.checked); }
         else if (t.getAttribute('data-kbup') === 'files') { alKbUploadAddFilesFromInput(); }
       });
@@ -176,12 +210,22 @@
         else if (t.getAttribute('data-kbup-drawer') === 'text' || t.getAttribute('data-kbup-drawer') === 'tags') alKbManageUpdateHint();
       });
       // 样例面板的过滤框回车即搜（与点「搜索」同一入口）；keydown 不走 click/input 委托，单独接。
+      // 新建集合与清空确认那两格同理回车即提交：它们都是「填完那一格就该走」的一次性表单，
+      // 逼用户把视线挪回右上角去摸那枚钮，比少一次回车更费事。
       p.addEventListener('keydown', function (e) {
         var t = e.target;
         if (!t || !t.getAttribute) return;
         if (t.getAttribute('data-kbup-colq') === 'q' && e.key === 'Enter') {
           e.preventDefault();
           alKbManageColSearch();
+        }
+        if (e.key !== 'Enter') return;
+        if (t.getAttribute('data-kbup-newcol') === 'name' || t.getAttribute('data-kbup-newcol') === 'dim') {
+          e.preventDefault();
+          alKbManageCreateSubmit();
+        } else if (t.getAttribute('data-kbup-clear') === 'name') {
+          e.preventDefault();
+          alKbManageClearSubmit();
         }
       });
       return p;
@@ -260,10 +304,9 @@
         + '      <input class="input" type="text" data-kbup="title" placeholder="这一篇落盘的文件名，没扩展名会补 .md" />'
         + '      <div class="al-hint" data-kbup="title-hint"></div></div>'
         + '    <div class="form-group"><label>正文</label>'
-        + '      <textarea class="input" rows="7" data-kbup="text" placeholder="把一段内容粘在这里——它会落成一篇，文件名用上面的标题"></textarea></div>'
+        + '      <textarea class="input" rows="7" data-kbup="text" placeholder="把一段内容粘在这里——它会落成一篇，文件名用上面的标题；「预览切块」只切这一格给你看，不写盘、不嵌入"></textarea></div>'
         + '    <div class="kbmp-row kbmp-row-inline">'
         + '      <button class="qp-btn" type="button" data-kbup="preview" title="只切「正文」那一格，不落盘、不嵌入、不连向量库">预览切块</button>'
-        + '      <span class="kbmp-note">只切上面这一格的形状给你看，不写盘、不嵌入</span>'
         + '    </div>'
         + '  </div>'
         + '  <div class="kbmp-sliders">'
@@ -313,7 +356,7 @@
       // 文档块与检索两格是「独立会话」：初值清空，用户切过去自己挑库；不抄三格那份目录，
       // 因为「节点上写的目录」与「此刻想查的那个库」是两码事——抄了就是让面板替用户猜。
       // expanded＝「点开了全文」那几块的 idx 集合（2026-10-10 末轮：默认两行摘要，一屏能扫十几块）。
-      _kbup.docs = { kbId: '', list: [], sel: '', chunks: [], error: '', busy: false, total: 0, picks: {}, expanded: {}, unavail: false };
+      _kbup.docs = { kbId: '', list: [], sel: '', chunks: [], error: '', busy: false, total: 0, picks: {}, expanded: {}, unavail: false, refined: '', refinedBusy: false, refinedOpen: false };
       _kbup.drawer = { open: false, editing: null, origText: '' };
       _kbup.search = { kbId: '', query: '', hits: [], total: 0, error: '', busy: false };
       // 样例面板也复位：DOM 是复用的（上面 build 命中就直接返回那张旧面板），上一趟点开集合时

@@ -1,124 +1,108 @@
-  function openFile(path) {
+  /** 打开一份文件。enter 只给「已经决定了打开哪一份」的入口用（08k 的最近文件那一族）：
+   *  省略时 docx / xlsx 五形 / pptx 先落在那张 roe-office 白底页上，再点卡片进正文。 */
+  function openFile(path, enter) {
     if (!S.worker) return;
     if (isImageFile(path)) { FileModal.openImage(path); return; }
-    if (isOfficeFile(path)) { openDocument(path); return; }
+    if (isDocFile(path)) { openDocMarkdown(path, enter); return; }
+    if (isPdfFile(path)) { openDocument(path); return; }
     api('GET', API + '/' + S.worker.id + '/files/read?path=' + encodeURIComponent(path)).then(function (d) {
       FileModal.open(d.path, d.content || '', d.path, true);
     }).catch(fail);
   }
 
-  // 文档预览：Office / RTF 等经服务端 LibreOffice→PDF，前端 PDF.js 渲染（见 renderPdf / ensurePdfJs）。
-  var OFFICE_EXT_RE = /\.(docx?|xlsx?|pptx?|odt|ods|odp|rtf)$/i;
-  function isOfficeFile(name) { return OFFICE_EXT_RE.test(name || ''); }
+  // 文档预览两条路：docx/xlsx/pptx/doc 与新版 Excel 的另外四形由后端纯 Go 读成结构化 Markdown
+  // （files/doc → 这里 md() 渲染）；
+  // PDF 走 files/pdf 直传 + 浏览器侧 PDF.js（见 openDocument / fillDocPdf / ensurePdfJs）。
+  // 服务端不再需要任何外部程序——原先那族「起 soffice 转 PDF」的依赖已整条退场。
+  // 这些格式在此之上多一枚「版式」页签（见 08e-doc-layout.js 那张渲染器表）：Markdown 装不下
+  // 字号、页边距、表格的列宽、幻灯片的版面框，也装不下一份 PDF 真实的分页——
+  // 那一格按扩展名换读者（docx/xlsx/pptx 各一棵后端发的 DOM，PDF 由浏览器自己画）。
+  //
+  // Excel 那四形（xlsm/xlt/xltm/xlam）与 xlsx 是同一套包，读侧与版式侧都走 xlsx 那一条，
+  // 清单的唯一出处是后端 sheetproc.Family()；这一行只负责「在请求发出之前把这扇门开着」。
+  //
+  // .xls 也在这扇门里，但它只到得了「版式」那一格：旧版二进制的网格由 sheetproc 自己那一路
+  // BIFF8 读者画（08e 那张表里 xls→xlsx 那一行别名），而**正文**那一路（files/doc → docproc）
+  // 至今没有 BIFF 读者，所以点开一份 .xls 时，Markdown 那一格会老实写一句不支持，
+  // 切到「版式」才看得见表格。这一句不是漏了一半的功能：两路读者各自报自己的清单
+  // （sheetproc.Family() 不含 xls，LegacyFamily() 才含），谁画得出谁说话。
+  var DOC_EXT_RE = /\.(docx|xlsx|xlsm|xlt|xltm|xlam|xls|pptx|doc)$/i;
+  var PDF_EXT_RE = /\.pdf$/i;
+  function isDocFile(name) { return DOC_EXT_RE.test(name || ''); }
+  function isPdfFile(name) { return PDF_EXT_RE.test(name || ''); }
 
-  /** 文档预览入口：把 worker 工作区里的 Office/RTF 文件经后端转 PDF 后交给 PDF.js 渲染。 */
-  function openDocument(path) {
+  // 旧版 .doc 的判据（isLegacyDocFile）与那句能力说明（fmDocLegacyNote）住在 08e（与版式页签的
+  // 显隐判据 layoutReaderByName 同族）：这一格已贴着千行围栏。（docMarkdownBody 必须留在这一格——契约围栏按分片读它。）
+
+  /** 把后端 warnings 并成正文末尾的引用块：截断位置、样式无法识别、纯图片页没有文字层——
+   *  这几条决定「这份预览能不能当准」，画出来而不是藏在响应字段里。 */
+  function docMarkdownBody(d) {
+    var body = d.markdown || '';
+    var ws = d.warnings || [];
+    if (!ws.length) return body;
+    var lines = ['\n\n解析提示：\n\n'];
+    for (var i = 0; i < ws.length; i++) { lines.push('> ' + ws[i] + '\n'); }
+    return body + lines.join('');
+  }
+
+  /** 文档预览（Markdown 路）：点开即弹窗；正文什么时候取，见下面那两句。
+   *  enter 那一参只有「最近文件」那一族会传 true：那时用户点的就是「打开这一份」，
+   *  不该再在它前面盖一张白底页（白底页是「打开文件」的入口，不是「我已经决定了」的入口）。 */
+  function openDocMarkdown(path, enter) {
     if (!S.worker) return;
     var name = String(path || '').split('/').pop();
-    document.getElementById('fmName').textContent = name;
+    $('#fmName').textContent = name;
     FileModal.state = { name: name, path: path, editable: false, binary: true, doc: true };
-    var preview = document.getElementById('fmBodyPreview');
+    var preview = $('#fmBodyPreview');
+    preview.innerHTML = '';
+    fmRoLandingExit();
+    var ta = $('#fmTextarea');
+    ta.value = '';
+    ta.readOnly = true;
+    FileModal.updateLineNumbers();
+    $('#fmSave').style.display = 'none';
+    FileModal.switchTab('preview');
+    $('#fileModal').classList.add('active');
+    // 白底落地页只盖在「正文读者与版式读者都在」的那三族上（判据见 08k 的 roLandingKind）：
+    // 旧版 .doc 直接进正文，.xls 与 PDF 本来就不走这一条。
+    var kind = roLandingKind(path);
+    if (kind && !enter) { fmRoLandingMount(preview, path); return; }
+    if (kind) roRecentRemember(path); // 「最近文件」点进来的那一份也要挪到最前
+    fmDocMarkdownLoad(path);
+  }
+
+  /** 取正文那一段（落地页点「打开文件...」也落到这里）。守卫按 path 比而不是按 state 对象：
+   *  白底页上连点两份最近文件时，先发的那一条响应可能后到——画到新文件上就是「点 A 打开的是 B」。 */
+  function fmDocMarkdownLoad(path) {
+    var preview = $('#fmBodyPreview');
     preview.innerHTML = '';
     var loading = document.createElement('div');
     loading.className = 'fm-pdf-loading';
-    loading.textContent = '正在转换并加载文档…';
+    loading.textContent = '正在解析文档…';
     preview.appendChild(loading);
     preview.classList.remove('empty');
-    fetch(API + '/' + S.worker.id + '/files/pdf?path=' + encodeURIComponent(path))
-      .then(function (resp) {
-        var ct = resp.headers.get('Content-Type') || '';
-        if (resp.status === 200 && ct.indexOf('application/pdf') >= 0) {
-          return resp.arrayBuffer().then(function (buf) { renderPdf(buf); });
-        }
-        return resp.json().catch(function () { return {}; }).then(function (j) {
-          throw new Error((j && j.message) || ('文档加载失败（HTTP ' + resp.status + '）'));
-        });
-      })
-      .catch(function (e) {
-        preview.innerHTML = '<div class="fm-pdf-err"></div>';
-        preview.querySelector('.fm-pdf-err').textContent = (e && e.message) || String(e);
-        preview.classList.add('empty');
-      });
-    var ta = document.getElementById('fmTextarea');
-    ta.value = '（文档文件，不支持文本查看与编辑）';
+    var ta = $('#fmTextarea');
+    ta.value = '';
     ta.readOnly = true;
     FileModal.updateLineNumbers();
-    document.getElementById('fmSave').style.display = 'none';
-    FileModal.switchTab('preview');
-    document.getElementById('fileModal').classList.add('active');
-  }
-
-  /** 懒加载 vendor/pdfjs（UMD → window.pdfjsLib），并设置 worker 路径。 */
-  function ensurePdfJs() {
-    return new Promise(function (resolve, reject) {
-      if (window.pdfjsLib) { resolve(window.pdfjsLib); return; }
-      var s = document.createElement('script');
-      s.src = 'vendor/pdfjs/pdf.min.js?v=20261009v4';
-      s.onload = function () {
-        if (!window.pdfjsLib) { reject(new Error('pdf.min.js 已加载但不含 pdfjsLib')); return; }
-        window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdfjs/pdf.worker.min.js?v=20261009v4';
-        resolve(window.pdfjsLib);
-      };
-      s.onerror = function () { reject(new Error('pdf.min.js 加载失败')); };
-      document.head.appendChild(s);
-    });
-  }
-
-  /** 把 PDF 字节渲染成可翻页 / 缩放的 canvas 页（放进 #fmBodyPreview）。 */
-  function renderPdf(bytes) {
-    ensurePdfJs().then(function (pdfjsLib) {
-      var preview = document.getElementById('fmBodyPreview');
-      preview.innerHTML = '';
+    api('GET', API + '/' + S.worker.id + '/files/doc?path=' + encodeURIComponent(path)).then(function (d) {
+      if (!FileModal.state || FileModal.state.path !== path) return;
+      preview.innerHTML = '<div class="mowen-content md-preview">' + md(docMarkdownBody(d)) + '</div>';
+      // .doc 的能力说明插在正文前（不进 ta，见 fmDocLegacyNote 那条注释）。
+      if (isLegacyDocFile(path)) preview.insertBefore(fmDocLegacyNote(), preview.firstChild);
       preview.classList.remove('empty');
-      var wrap = document.createElement('div'); wrap.className = 'fm-pdf';
-      var bar = document.createElement('div'); bar.className = 'fm-pdf-bar';
-      var prev = document.createElement('button'); prev.className = 'btn tiny'; prev.textContent = '上一页';
-      var next = document.createElement('button'); next.className = 'btn tiny'; next.textContent = '下一页';
-      var zoomOut = document.createElement('button'); zoomOut.className = 'btn tiny'; zoomOut.textContent = '缩小';
-      var zoomIn = document.createElement('button'); zoomIn.className = 'btn tiny'; zoomIn.textContent = '放大';
-      var label = document.createElement('span'); label.className = 'fm-pdf-page'; label.textContent = '加载中…';
-      bar.appendChild(prev); bar.appendChild(next); bar.appendChild(zoomOut); bar.appendChild(zoomIn); bar.appendChild(label);
-      var pages = document.createElement('div'); pages.className = 'fm-pdf-pages';
-      wrap.appendChild(bar); wrap.appendChild(pages);
-      preview.appendChild(wrap);
-      pdfjsLib.getDocument({ data: bytes }).promise.then(function (pdf) {
-        var pageNum = 1, scale = 1.2;
-        function renderPage(n) {
-          pdf.getPage(n).then(function (page) {
-            var dpr = window.devicePixelRatio || 1;
-            var viewport = page.getViewport({ scale: scale * dpr });
-            var canvas = document.createElement('canvas');
-            canvas.className = 'fm-pdf-canvas';
-            canvas.width = Math.floor(viewport.width);
-            canvas.height = Math.floor(viewport.height);
-            canvas.style.width = Math.floor(viewport.width / dpr) + 'px';
-            canvas.style.height = Math.floor(viewport.height / dpr) + 'px';
-            pages.innerHTML = '';
-            pages.appendChild(canvas);
-            var ctx = canvas.getContext('2d');
-            page.render({ canvasContext: ctx, viewport: viewport }).promise.catch(function (e) {
-              label.textContent = '第 ' + n + ' 页渲染失败：' + ((e && e.message) || e);
-            });
-            label.textContent = n + ' / ' + pdf.numPages;
-          }).catch(function (e) {
-            label.textContent = '第 ' + n + ' 页加载失败：' + ((e && e.message) || e);
-          });
-        }
-        renderPage(pageNum);
-        prev.onclick = function () { if (pageNum > 1) { pageNum--; renderPage(pageNum); } };
-        next.onclick = function () { if (pageNum < pdf.numPages) { pageNum++; renderPage(pageNum); } };
-        zoomOut.onclick = function () { scale = Math.max(0.5, scale - 0.2); renderPage(pageNum); };
-        zoomIn.onclick = function () { scale = Math.min(3, scale + 0.2); renderPage(pageNum); };
-      }).catch(function (e) {
-        preview.innerHTML = '<div class="fm-pdf-err">PDF 解析失败：' + ((e && e.message) || e) + '</div>';
-        preview.classList.add('empty');
-      });
+      ta.value = d.markdown || '';
+      FileModal.updateLineNumbers();
     }).catch(function (e) {
-      var preview = document.getElementById('fmBodyPreview');
-      preview.innerHTML = '<div class="fm-pdf-err">PDF.js 加载失败：' + ((e && e.message) || e) + '</div>';
+      if (!FileModal.state || FileModal.state.path !== path) return;
+      preview.innerHTML = '<div class="fm-pdf-err"></div>';
+      preview.querySelector('.fm-pdf-err').textContent = (e && e.message) || String(e);
       preview.classList.add('empty');
     });
   }
+
+  // PDF 那一族（openDocument / fillDocPdf / fmPdfBar / ensurePdfJs）住在 08a-doc-pdf.js：
+  // 这一格装着文件弹窗与调用追踪两族，已经顶到千行围栏，不再往里堆。
 
   /* ========================= 全屏文件编辑弹窗（FileModal） ========================= */
   var FileModal = {
@@ -141,7 +125,9 @@
       if (isHtml) {
         preview.innerHTML = '';
         var iframe = document.createElement('iframe');
-        iframe.srcdoc = src;
+        // 带上深色滚条那一段（01 分片 mowenWithIframeScrollbar）：iframe 是另一份文档，
+        // 宿主页的 CSS 管不到它，不给就是一条系统白滚条横在深色界面里。
+        iframe.srcdoc = mowenWithIframeScrollbar(src);
         preview.appendChild(iframe);
         preview.classList.remove('empty');
       } else if (isMd) {
@@ -200,12 +186,31 @@
       fm.classList.remove('active');
       var preview = $('#fmBodyPreview');
       preview.innerHTML = ''; preview.classList.add('empty');
+      fmRoLandingExit(); // 白底落地页那个宿主类跟着这一格走，关窗必须一起摘（见 08k 顶部第 ④ 条）
       $('#fmTextarea').value = '';
       $('#fmLineNumbers').textContent = '';
       $('#fmBodyPreview').classList.remove('active');
       $('#fmBodySource').classList.remove('active');
+      // 版式那格清干净：下一次打开别的 docx 时，残留的上一份纸面会在请求回来前先画出一眼旧内容。
+      // 只清纸面与提示条，不动工具栏外壳——它是常驻的静态骨架（见 08f-doc-edit.js），
+      // 清掉它反而要重建一次、并把挂在按钮上的绑定一起丢掉。
+      var lay = $('#fmBodyLayout');
+      var paper = $('#fmFormatPaper');
+      if (paper) paper.innerHTML = '';
+      var note = $('#fmFormatNote');
+      if (note) { note.hidden = true; note.innerHTML = ''; }
+      if (typeof fmFmtReset === 'function') fmFmtReset();
+      // 导航那一族一起复位：大纲、页码、缩放都是「这一份文件」的东西，
+      // 留到下一份上就是一条点了会跳错地方的大纲，和一条说着 150% 却已经回到 100% 的状态栏。
+      if (typeof fmNavReset === 'function') fmNavReset();
+      // PDF 那一族的家当（观察器、每一页的像素缓冲、PDF.js 的 worker）单独交还：
+      // 上面那两句只拆得掉 DOM，拆不掉一个 121 页的文档对象与几百 MB 的画布。
+      if (typeof fmPdfReset === 'function') fmPdfReset();
+      lay.classList.remove('active');
+      lay.classList.remove('empty');
       $('#fmTabPreview').classList.add('active');
       $('#fmTabSource').classList.remove('active');
+      $('#fmTabLayout').classList.remove('active');
       this.state = null;
     },
 
@@ -237,12 +242,24 @@
     },
 
     switchTab: function(tab) {
-      var isSrc = (tab === 'source');
-      $('#fmTabPreview').classList.toggle('active', !isSrc);
-      $('#fmTabSource').classList.toggle('active', isSrc);
-      $('#fmBodyPreview').classList.toggle('active', !isSrc);
-      $('#fmBodySource').classList.toggle('active', isSrc);
-      if (isSrc) { this.updateLineNumbers(); this.syncScroll(); }
+      // 三个页签一个出口：未知值一律回「预览」，否则会出现三格全灭的中间态。
+      // 「版式」只在**这一格有读者的那四种**上存在（docx / xlsx / pptx 由后端画，PDF 由浏览器画；
+      // 判据住在 08e 那张表），其余格式收到 layout 同样回预览，不画一枚必然报错的格子。
+      var st = this.state;
+      if (tab !== 'source' && !(tab === 'layout' && st && st.path && layoutReaderByName(st.path))) tab = 'preview';
+      fmSyncLayoutTab();
+      var pairs = [
+        ['preview', 'fmTabPreview', 'fmBodyPreview'],
+        ['layout', 'fmTabLayout', 'fmBodyLayout'],
+        ['source', 'fmTabSource', 'fmBodySource']
+      ];
+      for (var i = 0; i < pairs.length; i++) {
+        var on = pairs[i][0] === tab;
+        $('#' + pairs[i][1]).classList.toggle('active', on);
+        $('#' + pairs[i][2]).classList.toggle('active', on);
+      }
+      if (tab === 'source') { this.updateLineNumbers(); this.syncScroll(); }
+      if (tab === 'layout') openDocLayout();
     },
 
     updateLineNumbers: function() {
@@ -281,6 +298,7 @@
       $('#fmClose').addEventListener('click', function() { self.close(); });
       $('#fileModal').addEventListener('click', function(e) { if (e.target.id === 'fileModal') self.close(); });
       $('#fmTabPreview').addEventListener('click', function() { self.switchTab('preview'); });
+      $('#fmTabLayout').addEventListener('click', function() { self.switchTab('layout'); });
       $('#fmTabSource').addEventListener('click', function() { self.switchTab('source'); });
       $('#fmSave').addEventListener('click', function() { self.save(); });
       $('#fmTextarea').addEventListener('input', function() { self.onInput(); });
@@ -292,46 +310,27 @@
     }
   };
 
-  // ============================================================ 调用追踪全屏弹窗
-  function initTraceModal() {
-    function closeTraceModal() {
-      $('#traceModal').classList.remove('active');
-      S._rtSessionId = '';
-      S._rtTraceId = '';
-      S._rtTaskId = '';
-      S._rtOpenState = null;
-    }
-    $('#traceClose').addEventListener('click', function () { closeTraceModal(); });
-    var rtBtn = $('#traceRefresh');
-    if (rtBtn) rtBtn.addEventListener('click', function () { manualTraceRefresh(); });
-    $('#traceModal').addEventListener('click', function (e) {
-      if (e.target.id === 'traceModal') closeTraceModal();
-    });
-    document.addEventListener('keydown', function (e) {
-      if (!$('#traceModal').classList.contains('active')) return;
-      if (e.key === 'Escape') { e.preventDefault(); closeTraceModal(); }
-    });
-  }
-
-  function newEntry(isDir) {
+  /**
+   * 新建文件或目录。
+   * dir 契约：省略＝建在当前浏览目录（S.fileDir）；给值＝建在**那个目录里**——右键菜单点在某个
+   * 目录行上时传的就是那一行的路径，此时当前目录还没进去，不传参就会把文件建到上一层。
+   */
+  function newEntry(isDir, dir) {
     if (!S.worker) return;
     promptDialog(isDir ? '新目录名称' : '新文件名称（如 note.txt）', '').then(function (name) {
       if (name === null) return;
       name = name.trim();
       if (!name) return;
-      var base = (S.fileDir && S.fileDir !== '.') ? S.fileDir + '/' + name : name;
+      var where = (dir === undefined ? S.fileDir : dir) || '';
+      var base = (where && where !== '.') ? where + '/' + name : name;
       api('POST', API + '/' + S.worker.id + '/files', { path: base, isDir: isDir, content: '' })
         .then(function () { toast('已创建', 'ok'); return loadFiles(S.fileDir); })
         .catch(fail);
     });
   }
 
-  function fileUp() {
-    var cur = S.fileDir || '.';
-    if (cur === '.' || cur === '') return;
-    var i = cur.lastIndexOf('/');
-    loadFiles(i > 0 ? cur.slice(0, i) : '.').catch(fail);
-  }
+  // fileUp（「返回上级目录」那一枚）已随 2026-10-25 的树形改判整条撤掉：树一次列全、就地开合，
+  // 不再有「站在某一层、退到上一层」这个动作，也没有 `..` 那一行可退。
 
   // ============================================================ 调用追踪
 
@@ -382,15 +381,14 @@
     }
     list.forEach(function (t) {
       // 状态徽章
-      var statusMap = { pending: '排队中', running: '执行中', done: '已完成', failed: '失败', cancelled: '已取消', stopped: '已停止', reviewing: '审核中', revising: '修订中' };
-      var statusCls = { pending: 'queue', running: 'running', done: 'done', failed: 'failed', cancelled: 'cancelled', stopped: 'stopped', reviewing: 'reviewing', revising: 'revising' };
-      // 若任务已被工作室接审，优先显示评审周期状态，避免员工任务「已完成」被误解为整个流程结束。
-      var effectiveStatus = (t.reviewCycleStatus === 'reviewing' || t.reviewCycleStatus === 'revising') ? t.reviewCycleStatus : t.status;
+      var statusMap = { pending: '排队中', running: '执行中', done: '已完成', failed: '失败', cancelled: '已取消', stopped: '已停止' };
+      var statusCls = { pending: 'queue', running: 'running', done: 'done', failed: 'failed', cancelled: 'cancelled', stopped: 'stopped' };
+      var effectiveStatus = t.status;
       var scls = statusCls[effectiveStatus] || 'queue';
       // 行上的状态类：左侧那条状态色竖条靠它上色（光看第二行的药丸扫不出哪条在跑）。
       var li = el('li', 'msg-item task-row st-' + scls);
       li.setAttribute('data-task-id', t.id || '');
-      // 任务链层级缩进：子任务相对父任务右移，直观呈现「评审反馈 → 修订」的串链关系（需求 8.6.3）。
+      // 任务链层级缩进：派生任务相对父任务右移，直观呈现串链关系（需求 8.6.3）。
       var depth = depthOfTask(t);
       if (depth > 0) {
         li.style.marginLeft = (depth * 18) + 'px';
@@ -445,7 +443,7 @@
       if (t.canRevert === true && gitUiOn()) {
         var revBtn = el('button', 'pdel-btn revert-btn', '');
         revBtn.innerHTML = TK_REVERT_SVG;
-        revBtn.title = '把这个任务（连同评审修订那一环）改过的文件恢复到它开工之前';
+        revBtn.title = '把这个任务（连同派生任务那一环）改过的文件恢复到它开工之前';
         revBtn.addEventListener('click', function (e) {
           e.stopPropagation();
           openTaskRevert(t);
@@ -466,10 +464,8 @@
       var bottom = el('div', 'mbottom');
       // 状态标签放在时间前面
       bottom.appendChild(statusTag);
-      // 发起者标记（需求 8.6.3：每一环标着是谁发起的 —— 用户原始提交标「我」、评审委员会反馈标「评审员 XXX」）。
-      if (t.source === 'reviewer') {
-        bottom.appendChild(el('span', 'msg-src-tag', '评审员 ' + (t.sourceName || '委员会')));
-      } else if (t.source === 'user' || !t.source) {
+      // 发起者标记（需求 8.6.3）：目前任务只有用户发起这一种来源，统一标「我」。
+      if (t.source === 'user' || !t.source) {
         bottom.appendChild(el('span', 'mrole user', '我'));
       }
       if (t.createdAt) bottom.appendChild(el('span', 'mtime', fmtTime(t.createdAt)));
@@ -583,7 +579,7 @@
     }
 
     // 本任务链的 nodeRuns 里挑「最近一次真正提交给下游 LLM 的请求」：
-    // 只认本任务（taskId 精确匹配，链上评审/修订任务的请求不算）、model 节点、requestJson 带 model。
+    // 只认本任务（taskId 精确匹配，链上派生任务的请求不算）、model 节点、requestJson 带 model。
     function pickLatestModelRequest(j) {
       var runs = (j && j.nodeRuns) || [];
       var best = null;
@@ -771,7 +767,7 @@
       });
       if (m.content) {
         var at = el('div', 'n8n-debug-text');
-        at.textContent = m.content;
+        at.textContent = rtMsgText(m);
         content.appendChild(at);
       }
     } else {
@@ -923,7 +919,7 @@
         files.forEach(function (f) {
           var item = el('li', 'art-file-item');
           var icon = el('span', 'art-file-icon', '');
-          icon.innerHTML = SVG_FILE;
+          icon.innerHTML = mowenRowIcon(f, false);
           var name = el('span', 'art-file-name', f);
           item.appendChild(icon);
           item.appendChild(name);

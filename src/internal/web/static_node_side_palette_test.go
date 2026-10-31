@@ -41,6 +41,8 @@ import (
 // 刻意不复用 jsObjectEntries：那张读的是嵌套对象（条目自己带花括号），而这三张分类表里
 // AL_NODE_CATS 是单行写法，^    key: { 那种切法一行都切不出来。
 // 这里切到第一个 }; 为止 —— 三张表的值里都不含花括号，所以不会切早。
+// 键名允许连字符：类型键 word-template 带一个杠，前端按 JS 语法必须把它写成 'word-template'，
+// 所以这里除了剥引号还得把杠收进字符类——漏一处的表现都是「表里有这一格，切出来却没有」。
 func jsFlatTable(t *testing.T, src, name string) map[string]string {
 	t.Helper()
 	region := regexp.MustCompile(`(?s)var\s+` + regexp.QuoteMeta(name) + `\s*=\s*\{(.*?)\};`).FindStringSubmatch(src)
@@ -48,7 +50,7 @@ func jsFlatTable(t *testing.T, src, name string) map[string]string {
 		t.Fatalf("未定位到前端扁平表 var %s = {…};（改名或换成非字面量构造需同步本围栏）", name)
 	}
 	out := map[string]string{}
-	for _, kv := range regexp.MustCompile(`([a-z0-9_]+)\s*:\s*'([^']*)'`).FindAllStringSubmatch(region[1], -1) {
+	for _, kv := range regexp.MustCompile(`'?([a-z0-9_-]+)'?\s*:\s*'([^']*)'`).FindAllStringSubmatch(region[1], -1) {
 		out[kv[1]] = kv[2]
 	}
 	if len(out) == 0 {
@@ -103,11 +105,13 @@ func TestStaticNodeSidePaletteShapeAndCatColors(t *testing.T) {
 	eqSet(t, "AL_NODE_CATS ↔ CSS 的 --c-* 色 token", tableKeys(cats), tableKeys(cssCats))
 
 	// ③ 卡片配色只从 --nc 来：每一类恰好被某一格 --nc 规则覆盖，且分类与 ① 的表一致。
-	//    这条同时把「按类型各刷一遍色」的 13 条老写法挡在外面。
+	//    这条同时把「按类型各刷一遍色」的老写法挡在外面。
+	//    选择器名允许连字符：类型键 word-template 直接拼进 class（'rf-' + type），
+	//    字符类里没有杠的话这一类就从表里消失，eqSet 会报「CSS 少一格配色」——那才是真该修的尺子。
 	typeColor := map[string]string{}
-	for _, blk := range regexp.MustCompile(`(?s)([^{}]+)\{([^}]*--nc:\s*var\(--c-([a-z]+)\)[^}]*)\}`).FindAllStringSubmatch(css, -1) {
+	for _, blk := range regexp.MustCompile(`(?s)([^{}]+)\{([^}]*--nc:\s*var\(--c-([a-z0-9-]+)\)[^}]*)\}`).FindAllStringSubmatch(css, -1) {
 		for _, sel := range strings.Split(blk[1], ",") {
-			m := regexp.MustCompile(`\.rf-cnode\.rf-([a-z0-9]+)\s*$`).FindStringSubmatch(strings.TrimSpace(sel))
+			m := regexp.MustCompile(`\.rf-cnode\.rf-([a-z0-9-]+)\s*$`).FindStringSubmatch(strings.TrimSpace(sel))
 			if m == nil {
 				continue
 			}

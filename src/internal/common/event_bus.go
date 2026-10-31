@@ -13,10 +13,6 @@ type WebEventType string
 const (
 	// EventStatus worker 状态圆点 / chatStatus 有变化。
 	EventStatus WebEventType = "status"
-	// EventReviewers 评审员列表（/api/ai/workers/:id/reviewers）有变化。
-	EventReviewers WebEventType = "reviewers"
-	// EventReviewerRuns 评审跑次（/api/ai/workers/:id/reviewer-runs）有变化。
-	EventReviewerRuns WebEventType = "reviewer_runs"
 	// EventSessionTasks 会话任务列表（/session-tasks）有变化。
 	EventSessionTasks WebEventType = "session_tasks"
 	// EventBackgroundTasks 后台任务列表有变化。
@@ -47,7 +43,7 @@ type WebEvent struct {
 
 // WebEventBus 服务端内部事件总线（生产-消费模型）。
 //
-// 用途：把「评审员/跑次/任务/后台任务」等数据变更通知转成事件，
+// 用途：把「跑次/任务/后台任务」等数据变更通知转成事件，
 // 由唯一 SSE 长连接（/status-stream）消费并即时推送给浏览器，从而替代前端定时轮询。
 //
 // 设计约束：

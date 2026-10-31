@@ -24,6 +24,8 @@
 #   e2e_require_bin
 #   e2e_start_fake  "$HERE/fake_llm.js" "$FPORT" "$RUNDIR/fake.log"
 #   e2e_start_server "$RUNDIR/.mowen-suite" "$PORT" "$RUNDIR/server.log"
+#       ↑ 那份 server.log 是**拼出来的**：子进程自己的 stdout/stderr（只剩 panic）+ 产品日志的
+#         现值。为什么不是重定向那一份，见 e2e_pull_log；要更新的现值就再 pull 一次。
 #   WID="$(e2e_create_worker "$PORT" "$FPORT" "e2e-suite")"
 #   e2e_run_verify "$HERE/verify_x.js" "$WID"   # 内部会 trap 后自检端口
 #
@@ -43,7 +45,7 @@ E2E_HERE="$(cd "$_E2E_LIB_DIR/.." && _winpwd)"
 E2E_ROOT="$(cd "$E2E_HERE/.." && _winpwd)"
 E2E_RUNDIR="$E2E_HERE/.run"
 
-E2E_NODE_BIN="${NODE_BIN:-C:/Users/alen/.workbuddy/binaries/node/versions/22.22.2-3/node.exe}"
+E2E_NODE_BIN="${NODE_BIN:-C:/Users/alen/.workbuddy/binaries/node/versions/22.22.2-6/node.exe}"
 E2E_NODE_MODULES="${NODE_MODULES:-C:/Users/alen/.workbuddy/binaries/node/workspace/node_modules}"
 E2E_BIN="${MOWEN_E2E_BIN:-$E2E_ROOT/server.exe}"
 
@@ -75,6 +77,34 @@ e2e_tail_log() {
     "$E2E_NODE_BIN" -e "const fs=require('fs');const L=fs.readFileSync(process.argv[1],'utf8').trimEnd().split(/\r?\n/);console.log(L.slice(-Number(process.argv[2])).join('\n'))" "$f" "$n"
   fi
 }
+# e2e_prod_log <dataDir> [启动参数...] → 产品自己那份日志的路径。
+#
+# 2026-10-07 起日志只有这一个出口：交付的 exe 是 GUI 子系统（双击起来名下压根没有控制台），
+# 而 stdout/stderr 那半份拷贝随「藏控制台」整族一起删了（理由见 src/internal/common/log.go 顶注）。
+# 子进程的 stdout 上从此只剩 panic 与 Go 运行时那几句 —— 判据要读的是这份文件，不是重定向那一份。
+# 数据根取命令行上写的那一份（--rootDir=…），没写就是 harness 自己会补的 <dataDir>/.mowen。
+e2e_prod_log() {
+  local dir="$1"; shift
+  local a root=""
+  for a in "$@"; do
+    case "$a" in --rootDir=*) root="${a#--rootDir=}" ;; esac
+  done
+  [ -n "$root" ] || root="$dir/.mowen"
+  printf '%s\n' "$root/log/server.log"
+}
+
+# e2e_pull_log <产品日志> <抓取文件> [console 那半]
+#   把两半拼进抓取文件：先是子进程自己的 stdout/stderr（panic 归它，缺省名 <抓取文件>.console），
+#   再是产品日志的**现值**。判据因此照旧读那一个抓取文件，不用管这两半分别从哪来。
+#
+#   重复调用是安全的：每次都从这两半**重建**，而本仓的日志判据全是 grep -q（快照重复不影响判决）。
+#   要按进程切分（同一数据根上两个实例写同一份文件）时别用这一格，见 run_instance_lock.sh 的 B 段。
+e2e_pull_log() {
+  local prod="$1" log="$2" con="${3:-$2.console}"
+  { cat "$con" 2>/dev/null; echo; cat "$prod" 2>/dev/null; } > "$log"
+  return 0
+}
+
 # e2e_listeners <port> → 该端口 LISTENING 行（纯 bash 解析 netstat，不依赖 grep/sed）
 e2e_listeners() {
   local port="$1"
@@ -271,7 +301,7 @@ e2e_start_server() {
   # 当成命令名），且 env 外部命令在精简 Git Bash 里可能缺失；export+exec 仍保证
   # $! 就是服务进程本体（R1）。
   ( cd "$dir" && export NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" MOWEN_PORT="$port" \
-      && exec "$E2E_BIN" "$@" > "$log" 2>&1 ) &
+      && exec "$E2E_BIN" "$@" > "$log.console" 2>&1 ) &
   local pid=$!
   e2e_register "$pid" "$port"
   local i
@@ -279,6 +309,9 @@ e2e_start_server() {
     curl -s -m 2 --noproxy '*' "http://127.0.0.1:$port/api/ai/workers" >/dev/null 2>&1 && break
     e2e_sleep_ms 500
   done
+  # 抓取文件在这里拼一次：起了没起都要有内容可读（失败时下面那句 tail 靠它，
+  # 成功时套件紧接着的日志判据也靠它 —— 之后要现值就自己再 pull 一次）。
+  e2e_pull_log "$(e2e_prod_log "$dir" "$@")" "$log"
   if ! curl -s -m 3 --noproxy '*' "http://127.0.0.1:$port/api/ai/workers" >/dev/null; then
     echo "[e2e] 服务未就绪（端口 $port）"
     e2e_tail_log "$log" 15

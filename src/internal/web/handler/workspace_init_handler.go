@@ -8,7 +8,7 @@ package handler
 //   ④ 量级闸门（3,000 文件 / 200 MB 以上不自动提议）—— 系统从不自动提议（入口永远是
 //      用户点说明芯片），plan 把真实量级报出来，越线时弹层要显式警告后用户再确认。
 //
-// 模型来源与「评审员自动生成」同一惯例：worker 的 modelConfig 优先，缺配回退默认；
+// 模型来源与其它 AI 生成入口同一惯例：worker 的 modelConfig 优先，缺配回退默认；
 // 没配模型时 409 MODEL_NOT_CONFIGURED，报错里带 provider/model，让用户知道去哪儿配。
 
 import (

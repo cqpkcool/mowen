@@ -267,37 +267,71 @@ func TestStaticCtxRestoreAllIsBackendsJob(t *testing.T) {
 	}
 }
 
-// TestStaticCtxCompactionDialogIsFullscreenLayer 这一族用的是仓库那张满屏层，不是自建窄盒。
+// TestStaticCtxCompactionDialogIsRegionOverlay 这一族的两张（压缩前后对比 / 上下文消息管理）用的是
+// 仓库那张覆盖区，不是自建窄盒，也不再是满屏层。
 //
 // 为什么值得钉：明细一摊开（十几颗旋钮 + 逐条名单），760px 的窄盒就把内容撑成横向滚动，
 // 而「压掉的是哪几条」恰恰是要逐字读的东西。换层的动作没有行为测试量得到（接口一字未改），
 // 只能钉形状 —— 于是这里同时钉 CSS 那一侧：类名改了而样式没跟，界面上就是一张没样式的裸层。
-func TestStaticCtxCompactionDialogIsFullscreenLayer(t *testing.T) {
+//
+// 2026-10-13 那次裁定把它从 .fullscreen-modal 换到 .modal.region：那张满屏层的标题画成了一枚
+// **选中状态的页签**（2px 下划线 + 抬到行底），而页签说的是「同一块地皮上有几份可切换」，这一族
+// 一份都不切。换形之后的三条承重各自有后果，所以三条都钉：
+//   · 宿主是 section.layout（`$('.layout').appendChild`）—— grid-column: 2 / -1 只有当它是那块
+//     网格的子节点才落得下，挂回 body 下面图标条那 42px 会被整块盖住，而 HTML 看起来一模一样；
+//   · 开合走 hidden —— .modal 家族的显示闸门是 [hidden]，再写 classList.add('active') 等于没打开；
+//   · Esc 在**捕获**阶段自己截住 —— bindModals 那条「Esc 把 .modal 一次全关」只置 hidden，
+//     而这两张的 close 还要清各自的筛选态（cxhOpen/cxhOnly、cmmSel/cmmExpanded），漏清就是
+//     下一次打开时旧筛选留在一份新名单上。
+func TestStaticCtxCompactionDialogIsRegionOverlay(t *testing.T) {
 	app := readStatic(t, "app.js")
-	shell := jsTopFunc(t, app, "function cxhShell() {")
-	open := jsTopFunc(t, app, "function openCtxCompactionDialog() {")
-	closeFn := jsTopFunc(t, app, "function cxhClose() {")
-
-	for _, want := range []string{"'fullscreen-modal'", `class="modal-header"`, `class="fm-title"`,
-		`class="close-btn"`, `class="modal-body source active"`, `class="mowen-content"`} {
-		if !strings.Contains(shell, want) {
-			t.Fatalf("cxhShell 不再含 %q：这一族要靠回那张自建窄盒，明细一摊开就成了横向滚动", want)
+	for _, sh := range []struct {
+		build, open, closeFn, id, title string
+	}{
+		{"function cxhShell() {", "function openCtxCompactionDialog() {", "function cxhClose() {",
+			"ctxCompactionModal", "压缩前后对比"},
+		{"function cmmShell() {", "function openCtxMessagesDialog() {", "function cmmClose() {",
+			"ctxMsgsModal", "上下文消息管理"},
+	} {
+		shell := jsTopFunc(t, app, sh.build)
+		for _, want := range []string{"'modal region'", sh.id, `class="modal-box"`,
+			`class="modal-head qp-head"`, `class="qp-title">` + sh.title,
+			`class="qp-close" data-close`, "QP_CLOSE_SVG", `class="mowen-content"`,
+			`$('.layout').appendChild(root);`} {
+			if !strings.Contains(shell, want) {
+				t.Fatalf("%s 不再含 %q：这一张要靠回满屏层或自建窄盒 —— 单页的东西画成一枚页签，挂回 body 又会让图标条那块地皮失去主人",
+					sh.build, want)
+			}
+		}
+		for _, banned := range []string{"'fullscreen-modal'", `class="fm-title"`, `class="modal-header"`,
+			"document.body.appendChild"} {
+			if strings.Contains(shell, banned) {
+				t.Fatalf("%s 里又出现了 %q：满屏层与覆盖区不能同时是这张弹窗的壳", sh.build, banned)
+			}
+		}
+		if !strings.Contains(jsTopFunc(t, app, sh.open), "s.root.hidden = false;") {
+			t.Fatalf("%s 不再置 hidden=false：.modal 家族的显示闸门就是 [hidden]，写别的等于没打开", sh.open)
+		}
+		closeBody := jsTopFunc(t, app, sh.closeFn)
+		if !strings.Contains(closeBody, "s.root.hidden = true;") {
+			t.Fatalf("%s 不再置 hidden=true：这张层盖住整块工作区，关不掉等于把那片界面锁死", sh.closeFn)
+		}
+		esc := regexp.MustCompile(`(?s)document\.addEventListener\('keydown', function \(e\) \{.*?Escape.*?\}, true\);`).FindString(shell)
+		if esc == "" || !strings.Contains(esc, "e.stopPropagation()") {
+			t.Fatalf("%s 的 Esc 不再是捕获阶段且截住冒泡：bindModals 那条「一次全关」只置 hidden，" +
+				"这一族的筛选态就没人清了", sh.build)
 		}
 	}
-	for _, banned := range []string{"cxh-box", `"modal"`, `class="modal-box`} {
-		if strings.Contains(shell, banned) {
-			t.Fatalf("cxhShell 里又出现了 %q：满屏层与旧窄盒不能同时是这张弹窗的壳", banned)
-		}
-	}
-	// 开合走 .active（那套 CSS 的显示闸门就是它），不是 hidden。
-	if !strings.Contains(open, "classList.add('active')") {
-		t.Fatal("打开不再加 .active：.fullscreen-modal 的 display 只认这一枚，加了别的类名等于没打开")
-	}
-	if !strings.Contains(closeFn, "classList.remove('active')") {
-		t.Fatal("关闭不再摘 .active：这张层盖在整屏之上，关不掉等于把整个界面锁死")
-	}
-	for _, sel := range []string{".cxh-sub", ".cxh-detail-box", ".cxh-kv", ".cxh-mini-row", ".cxh-filter"} {
+	for _, sel := range []string{".cxh-detail-box", ".cxh-kv", ".cxh-mini-row", ".cxh-filter"} {
 		cssRule(t, sel)
+	}
+	// 那两条从 .fullscreen-modal 里搬出来的规则：前缀留着就是拿旧层的名字圈已经不在那层里的节点，
+	// 静默失明的正是「状态行没字号」这种看得见的错。
+	if r := cssRule(t, ".qp-head .cxh-sub"); !strings.Contains(r, "font-size") {
+		t.Error(".qp-head .cxh-sub 没有字号：那条状态行会按继承的 13px 粗体长，读起来像第二个标题")
+	}
+	if r := cssRule(t, ".cxh-body"); !strings.Contains(r, "font:") {
+		t.Error(".cxh-body 不再换回界面字体：正文会落在 .mowen-content 那套等宽字体上读对话原文")
 	}
 }
 

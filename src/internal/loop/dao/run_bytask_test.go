@@ -141,3 +141,65 @@ func TestLoopRunDao_ListByWorker(t *testing.T) {
 		t.Fatalf("task_id 列未完整扫出，got %v", seen)
 	}
 }
+
+// TestLoopRunDao_DeleteByWorker 锁定 DeleteByWorker 契约：只删目标 worker 的运行记录，
+// 另一个 worker 的记录原样保留（删除员工时按 worker_id 整批清，不能误伤他人）。
+func TestLoopRunDao_DeleteByWorker(t *testing.T) {
+	dir := t.TempDir()
+	ds, err := impl.NewDataStore(dir + "/app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	db := ds.DB()
+	db.SetMaxOpenConns(4)
+
+	const (
+		widA = "w-del-a"
+		widB = "w-del-b"
+		now  = int64(1789041000000)
+	)
+	// workers.name 有唯一约束，两个 worker 必须用不同 name，否则第二条 INSERT 直接 UNIQUE 冲突。
+	wname := map[string]string{widA: "del-worker-a", widB: "del-worker-b"}
+	for _, wid := range []string{widA, widB} {
+		if _, err := db.Exec(
+			`INSERT INTO workers(id,name,role,system_prompt,enabled,model_config_json,mode,created_at,updated_at)
+			 VALUES(?,?,?,?,?,?,?,?,?)`,
+			wid, wname[wid], "assistant", "sys", 1, "{}", "agent", now, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(
+			`INSERT INTO agentloop_graphs(worker_id, enabled, mode, max_iterations, status, layout_version, loop_type, updated_at)
+			 VALUES(?,?,?,?,?,?,?,?)`,
+			wid, 1, "strict", 0, "idle", 0, "standard", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, _, _, runs, _ := loopdao.NewSqliteLoopDaos(db)
+	mk := func(wid, taskID string) {
+		if _, err := runs.Create(&loopdao.LoopRun{
+			WorkerID: wid, Task: "任务", Mode: "strict", Status: "done",
+			StartedAt: now, EndedAt: now + 10, TotalCalls: 1,
+			CreatedAt: now, TaskID: taskID,
+		}); err != nil {
+			t.Fatalf("create run wid=%s task=%s: %v", wid, taskID, err)
+		}
+	}
+	mk(widA, "ta-1")
+	mk(widA, "ta-2")
+	mk(widB, "tb-1")
+
+	if n, err := runs.DeleteByWorker(widA); err != nil {
+		t.Fatalf("DeleteByWorker: %v", err)
+	} else if n != 2 {
+		t.Fatalf("DeleteByWorker 应删 2 条，got %d", n)
+	}
+	// widA 全空，widB 仍在
+	if list, err := runs.ListByWorker(widA); err != nil || len(list) != 0 {
+		t.Fatalf("widA 应剩 0 条 run，got %d err=%v", len(list), err)
+	}
+	if list, err := runs.ListByWorker(widB); err != nil || len(list) != 1 {
+		t.Fatalf("widB 应剩 1 条 run，got %d err=%v", len(list), err)
+	}
+}

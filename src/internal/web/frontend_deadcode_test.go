@@ -8,9 +8,11 @@ package web
 // 所以把判死口径固化成测试：允许名单默认为空，新增死码即红。
 //
 // 判死口径（与清理时用的审计脚本一致，宁可漏报也不误报）：
-//  1. 语料 = 三个 JS + index.html + e2e/** + internal/web/*.go（后端拼 HTML 的兜底通道）；
+//  1. 语料 = 三个 JS + index.html + e2e/** + internal/web/*.go（后端拼 HTML 的兜底通道）
+//     + 版式三族各自的 HTML 出口（见下面 layoutHTMLProducers 那一条）；
 //  2. 注释不剥（字符串里的 class 是真调用点，宁可放过）；
 //  3. 拼接家族豁免：源码里出现形如 'rf-b-' + x 的前缀时，rf-b-* 全族视为活；
+//     Go 产出侧那一种 `class="ws-sh ws-sh-%s"`（Fprintf 把类型名拼进类名）同一条口径；
 //  4. 映射表豁免：形如 `key: 'compress'` 的字面量值，其所有前缀族视为活。
 
 import (
@@ -31,6 +33,11 @@ var (
 	reJSFunc   = regexp.MustCompile(`(?m)^  (?:async )?function ([A-Za-z_$][\w$]*)\s*\(`)
 	reJSVar    = regexp.MustCompile(`(?m)^  (?:var|let|const) ([A-Za-z_$][\w$]*)\s*=`)
 	reCSSBlock = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	// Go 那三族产出 HTML 的文件里，class 名可以由 Fprintf 的 %s 现拼（slideproc 的
+	// `class="ws-sh ws-sh-%s"`，形状类型落进类名）。静态扫只会切出 "ws-sh-" 这一段，
+	// 于是 CSS 里那条 .ws-sh-hole 规则会被判成没有生产者——与 JS 的 'rf-b-' + x 同一个形状，
+	// 所以同一条豁免口径也要覆盖它。见下面 feTokens 里 reClsFmt 那一段。
+	reClsFmt   = regexp.MustCompile(`class="([^"]*)%[a-z]`)
 	reTagSpan  = regexp.MustCompile(`(?s)<[A-Za-z/][^>]*>`)
 	reAttrName = regexp.MustCompile(`([A-Za-z][A-Za-z0-9-]*)\s*=\s*["']`)
 )
@@ -96,6 +103,30 @@ func TestAttributeNameIsNotAClassProducer(t *testing.T) {
 	}
 }
 
+// TestFormatStringClassFamilyIsRecognised 阳性对照：Go 的 Fprintf 拼出来的 class 族算生产者，
+// 而「整段类名都来自变量」那一种不算——它要是也放行，正向围栏就从此判不出死码。
+// 钉的是 feTokens 里 reClsFmt 那一段的边界：只改判据不配反例，下次谁放宽或收紧都不会有人知道。
+func TestFormatStringClassFamilyIsRecognised(t *testing.T) {
+	cases := []struct {
+		name   string
+		corpus string
+		class  string
+		want   bool
+	}{
+		{"拼出来的族", `<div class="ws-sh ws-sh-%s">`, "ws-sh-hole", true},
+		{"同族另一枚", `<div class="ws-sh ws-sh-%s">`, "ws-sh-table", true},
+		{"基类自己不算族", `<div class="ws-sh ws-sh-%s">`, "ws-sh", false},
+		{"整段来自变量不开族", `<div class="wp-hf %s">`, "wp-hf-header", false},
+		{"没有拼接", `<div class="ws-sh">`, "ws-sh-hole", false},
+	}
+	for _, tc := range cases {
+		_, frags := feTokens(tc.corpus)
+		if got := dynFamily(tc.class, frags, map[string]bool{}); got != tc.want {
+			t.Errorf("%s：%s 判定 got=%v want=%v（前缀族=%v）", tc.name, tc.class, got, tc.want, frags)
+		}
+	}
+}
+
 // feCorpus 读出判死语料：前端四件套 + e2e 全部脚本 + web 包 Go 源码。
 func feCorpus(t *testing.T) string {
 	t.Helper()
@@ -152,7 +183,52 @@ func feCorpus(t *testing.T) string {
 			}
 		}
 	}
+	// 版式 HTML 的产出侧：三个读者各直接发一棵 DOM 给版式那一格（docx 的 .wp-doc、
+	// xlsx 的 .ws-doc、pptx 的 .ws-deck）。与 vendor 同一类情形——这些 class 的生产者就是产出它们的
+	// Go 文件本身，它不在上面那几个语料里。
+	// 只读这三枚画 HTML 的文件：它们是版式 DOM 的唯一出处，读整个包等于把无关的 Go 标识符
+	// 全放进语料，那会让「class 没有生产者」从此判不出来。
+	// 新增读者就往下加一条；加错一枚（比如把 reader 的入口文件放进来）会把整族的判据放宽，
+	// 所以下面那条测试盯着枚数与文件名。
+	for _, f := range layoutHTMLProducers {
+		if s, er := os.ReadFile(filepath.Join("..", f)); er == nil {
+			b.WriteString(lf(string(s)))
+			b.WriteByte('\n')
+		}
+	}
 	return b.String()
+}
+
+// layoutHTMLProducers 版式 DOM 的产出文件（相对 internal/web 的路径），语料只读这几枚。
+var layoutHTMLProducers = []string{
+	"wordproc/impl/docx_html.go",
+	"sheetproc/html.go",
+	"slideproc/html.go",
+}
+
+// TestLayoutHTMLProducerCorpusIsTheThreeReaders 语料里那三枚产出侧必须正好是三个读者的 HTML 出口。
+// 这条钉的是判据本身：漏一枚，那一族 CSS 全被判死；多一枚（比如把读侧模型文件算进来），
+// 「class 没有生产者」就再也判不出来——两种偏法都不会让别的测试响。
+func TestLayoutHTMLProducerCorpusIsTheThreeReaders(t *testing.T) {
+	if len(layoutHTMLProducers) != 3 {
+		t.Fatalf("版式 HTML 产出侧语料有 %d 枚，期望 3 枚（docx/xlsx/pptx 各一）：%v",
+			len(layoutHTMLProducers), layoutHTMLProducers)
+	}
+	pkgs := map[string]bool{}
+	for _, f := range layoutHTMLProducers {
+		if !strings.HasSuffix(f, ".go") {
+			t.Errorf("产出侧语料 %s 不是 Go 文件：class 的生产者只能来自拼 HTML 的那一侧", f)
+		}
+		pkgs[strings.Split(f, "/")[0]] = true
+	}
+	for _, p := range []string{"wordproc", "sheetproc", "slideproc"} {
+		if !pkgs[p] {
+			t.Errorf("产出侧语料缺 %s 那一族——它的 CSS 分片会被判成死码：%v", p, layoutHTMLProducers)
+		}
+	}
+	if len(pkgs) != 3 {
+		t.Errorf("产出侧语料覆盖 %d 个包，期望 3 个（每族一枚，多一族就放宽判据）：%v", len(pkgs), layoutHTMLProducers)
+	}
 }
 
 func isDir(p string) bool {
@@ -183,16 +259,28 @@ func feTokens(corpus string) (map[string]int, map[string]bool) {
 				body = corpus[m[g]:m[g+1]]
 			}
 		}
-		tail := strings.Fields(strings.TrimRight(body, " "))
-		if len(tail) == 0 {
-			continue
-		}
-		last := tail[len(tail)-1]
-		if strings.HasSuffix(last, "-") {
-			frags[last] = true
-		}
+		addFamilyTail(frags, body)
+	}
+	// Go 那一侧的产出把类型名拼进 class（slideproc 的 `class="ws-sh ws-sh-%s"`）：
+	// 静态扫只能切出 "ws-sh-" 这一段，于是 CSS 里那条 .ws-sh-hole 会被判成没有生产者。
+	// 与上面 'rf-b-' + x 是同一种形状，所以同一条豁免口径也要盖住它。
+	// 口径仍是「只认最后一个以 - 结尾的段」，所以 `class="wp-hf %s"`（整段类名都来自变量）
+	// 不会误开一族——那一种要是也算活，正向围栏就废了。
+	for _, m := range reClsFmt.FindAllStringSubmatch(corpus, -1) {
+		addFamilyTail(frags, m[1])
 	}
 	return count, frags
+}
+
+// addFamilyTail 把 body 里最后一个以 - 结尾的段登记成拼接前缀族。
+func addFamilyTail(frags map[string]bool, body string) {
+	tail := strings.Fields(strings.TrimRight(body, " "))
+	if len(tail) == 0 {
+		return
+	}
+	if last := tail[len(tail)-1]; strings.HasSuffix(last, "-") {
+		frags[last] = true
+	}
 }
 
 // dynFamily 判定 class 是否属于某个拼接/映射表家族（前缀逐段比对：foo-bar-baz 试 foo- / foo-bar-）。
@@ -299,10 +387,14 @@ func TestNoDeadJSDeclarations(t *testing.T) {
 // ----------------------------------------------------------------------------------
 
 var (
-	reElCls   = regexp.MustCompile(`(?s)\bel\(\s*['"][A-Za-z][\w-]*['"]\s*,\s*'([^'\n]*)'`)
-	reAttrCls = regexp.MustCompile(`class="([^"\n]*)"`)
-	reNameCls = regexp.MustCompile(`className\s*=\s*'([^'\n]*)'`)
-	reListCls = regexp.MustCompile(`classList\.(?:add|remove|toggle)\(([^)\n]*)\)`)
+	reElCls = regexp.MustCompile(`(?s)\bel\(\s*['"][A-Za-z][\w-]*['"]\s*,\s*'([^'\n]*)'`)
+	// reElClsFull 吃 el() 第二参**整段**表达式（停在第一个右括号前）。
+	// reElCls 只截到加号前的那一段，所以条件拼接（三元里那枚 `' file-parent'`）的第二段落在它外面；
+	// 它只给下面 claimedClassTokens 用（反向判据），不进正向的 usedClassTokens。
+	reElClsFull = regexp.MustCompile(`(?s)\bel\(\s*['"][A-Za-z][\w-]*['"]\s*,\s*([^)\n]*)`)
+	reAttrCls   = regexp.MustCompile(`class="([^"\n]*)"`)
+	reNameCls   = regexp.MustCompile(`className\s*=\s*'([^'\n]*)'`)
+	reListCls   = regexp.MustCompile(`classList\.(?:add|remove|toggle)\(([^)\n]*)\)`)
 )
 
 // styleClsSet style.css 里定义过的 class 全集（含注释里的 —— 宁松不紧）。
@@ -347,6 +439,40 @@ func usedClassTokens(t *testing.T) map[string]bool {
 	return out
 }
 
+// reAnyQuote 吃一段文本里所有单引号字面量（el 第二参被拆开用它）。
+var reAnyQuote = regexp.MustCompile(`'([^'\n]*)'`)
+
+// claimedClassTokens 豁免表**反向**判据的认领面：class 位置写出的 token，
+// 再加上 el() 第二参里被条件拼接出去的那几段。
+//
+// 为什么不能直接复用 usedClassTokens：碰到 `+` 就整段放过，是正向判据要的精确
+// （大半的 class 是拼出来的，逐段收进来会把正常代码全判成「缺样式」）。
+// 但反向判据问的是另一件事——「这张表里还有没有人认领的条目」。
+// dock 文件行那枚条件拼接（三元里那一段 `' file-parent'`）写的就是 class，
+// 那是认领，没道理因为中间那个加号而被读成死条目
+// （2026-10-24 实测：dock 文件行把 parent 那一段改成条件拼接之后，file-parent 就这么红了）。
+// ⚠ 那一行（`..` 返回上级）已于 2026-10-25 随「改成图三那种树」整条撤掉，条目也跟着删了——
+//    留着它，这张表就又多一枚「没人认领、却说不出口」的死条目（reElClsFull 那条注释里的实测案例
+//    换成了别的拼接，这一条理由因此只作史记，不再有对应代码）。
+// 只补 el() 第二参这一处，不放宽到「任意字符串」：反向判据从此判的是「还没人写在 class 位置上」，
+// 而不是「前端源码里还剩没剩这串字」——后者会让 querySelector 里的钩子名替一张死表续命。
+func claimedClassTokens(t *testing.T) map[string]bool {
+	t.Helper()
+	out := usedClassTokens(t)
+	for _, f := range []string{"app.js", "agentloop.js", "trace.js", "index.html"} {
+		for _, m := range reElClsFull.FindAllStringSubmatch(readStatic(t, f), -1) {
+			for _, lit := range reAnyQuote.FindAllStringSubmatch(m[1], -1) {
+				for _, tk := range strings.Fields(lit[1]) {
+					if tk != "" && !strings.HasSuffix(tk, "-") {
+						out[tk] = true
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
 // clsNoStyleExempt 刻意/已知无 CSS 规则的类名 → 理由。
 //
 // 三类理由，新增必须落进其一并在末尾标 site：
@@ -368,7 +494,6 @@ var clsNoStyleExempt = map[string]string{
 	"al-tool-group-toggle":   "① 同元素有 .al-tool-group-title",
 	"ctx-popup-close":        "① 同元素有 .x",
 	"modal-btn-ghost":        "① 同元素有 .modal-btn（ghost = 默认外观）",
-	"file-parent":            "① 同元素有 .file-item",
 	"ctx-menu":               "① 同元素有 .tool-menu-popup",
 	"cap-tooltest-row":       "① 同元素有 .form-group",
 	"md-pre":                 "① 排版由 .md-preview 容器 + UA 默认 pre 承担",
@@ -381,7 +506,6 @@ var clsNoStyleExempt = map[string]string{
 	"n8n-debug-sec-child": "② 嵌套层级标记",
 	"has":                 "② 徽章计数态标记",
 	"worker-only-head":    "② 员工视图头部标记（样式走 .wx-avatar 基类）",
-	"has-review-team":     "② workbench 态标记",
 	// 卡片那一行配置读数的类型标记：同元素必带 .rf-cbranch/.rf-cjudge（配色与排版都由它承担），
 	// 六分类配色只有一条出处（.rf-cnode 上的 --nc → 名字行），不再按类型各刷一遍色。
 	"rf-cintent":    "① 同元素有 .rf-cbranch",
@@ -390,6 +514,9 @@ var clsNoStyleExempt = map[string]string{
 	"rf-ccompress":  "① 同元素有 .rf-cbranch",
 	"rf-cknowledge": "① 同元素有 .rf-cbranch",
 	"rf-crepl":      "① 同元素有 .rf-cbranch",
+	// 简历成稿那两枚卡片的同一形状：只多一个类型标记，配色与排版仍由 .rf-cbranch 承担。
+	"rf-cmconstraint": "① 同元素有 .rf-cbranch",
+	"rf-ctrender":     "① 同元素有 .rf-cbranch",
 	// ③ 登记欠账（有排版影响，本轮未改）
 	"rt-error-box":   "③ 报错文本框无红底/红字，与 .rt-diff 不一致",
 	"rt-error-group": "③ 包裹层，子元素 .rt-empty/.rt-err 各自成块",
@@ -397,10 +524,13 @@ var clsNoStyleExempt = map[string]string{
 	"rt-tool-files":  "③ 包裹层，子元素 .rt-sub/.rt-file-link 已上色",
 	"tl-round-body":  "③ 轨迹主体包裹层，靠子分组 .rt-tree-group 排版",
 	"rf-warn":        "③ 画布空转警告条无配色",
+	// st 窗壳标记：与 .modal-box 同元素，仅作定时任务窗体作用域钩子，无独有样式（无 JS 引用）。
+	"st-box": "① 同元素有 .modal-box（st 窗壳标记，无独有样式）",
 }
 
 // TestNoUnstyledClassTokens 生产者写出的 class 必须在样式表里有规则（或登记豁免）。
 // 同时反向检查豁免表：表里的类必须仍在被写出，避免留下无人认领的旧条目。
+// 两面的「写出」不是同一把尺子，见上面 claimedClassTokens 那段。
 func TestNoUnstyledClassTokens(t *testing.T) {
 	defined := styleClsSet(readStatic(t, "style.css"))
 	used := usedClassTokens(t)
@@ -416,8 +546,9 @@ func TestNoUnstyledClassTokens(t *testing.T) {
 		t.Fatalf("前端写出 %d 个 style.css 里没有规则的 class：%s", len(miss), strings.Join(miss, ", "))
 	}
 	var stale []string
+	claimed := claimedClassTokens(t)
 	for c := range clsNoStyleExempt {
-		if !used[c] {
+		if !claimed[c] {
 			stale = append(stale, c)
 		}
 	}

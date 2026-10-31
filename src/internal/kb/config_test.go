@@ -2,7 +2,9 @@ package kb
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -20,11 +22,32 @@ func TestDefaultConfigMatchesFactoryProperties(t *testing.T) {
 	base := cfg.NewAiManagementConfig(t.TempDir())
 	kc, ok := base.(cfg.KBConfig)
 	if !ok {
-		t.Fatal("出厂配置类不满足 KBConfig：kb.ConfigFrom 拿不到键，知识库十四个参数会永远停在代码字面量上")
+		t.Fatal("出厂配置类不满足 KBConfig：kb.ConfigFrom 拿不到键，知识库那批机器级参数会永远停在代码字面量上")
 	}
 	if got := ConfigFrom(kc); !reflect.DeepEqual(got, DefaultConfig()) {
 		t.Errorf("出厂配置读出来的 kb.Config 与 DefaultConfig() 分叉：\n出厂=%+v\n代码=%+v", got, DefaultConfig())
 	}
+}
+
+// kbUserFileKeys 知识域那批机器级键的账目本身：getter、出厂默认行、userFileKeys 清单三处都跟它对。
+// 加一枚旋钮只改这一处，三处各配一条红。
+func kbUserFileKeys() []string {
+	return []string{
+		"ai.kb.qdrantBaseUrl", "ai.kb.qdrantApiKey", "ai.kb.collection",
+		"ai.kb.modelDir", "ai.kb.modelFile", "ai.kb.maxTokens", "ai.kb.embedBatchSize",
+		"ai.kb.chunkChars", "ai.kb.chunkOverlapChars", "ai.kb.defaultTopK", "ai.kb.defaultMinScore",
+		"ai.kb.maxFileBytes", "ai.kb.maxMediaBytes", "ai.kb.includeExts", "ai.kb.ingestTimeoutSec",
+		"ai.kb.autoStart",
+	}
+}
+
+func readFileForFence(t *testing.T, rel string) string {
+	t.Helper()
+	src, err := os.ReadFile(rel)
+	if err != nil {
+		t.Fatalf("读 %s 失败: %v", rel, err)
+	}
+	return string(src)
 }
 
 // TestEveryKbKeyIsUserFileKey ai.kb.* 的每一个键都要登记进 userFileKeys。
@@ -32,11 +55,7 @@ func TestDefaultConfigMatchesFactoryProperties(t *testing.T) {
 // 没登记的后果不是读不到，而是「读得到但存不住」：renderUserFile 在用户保存任一设置时会把
 // 未登记的键从 config.properties 里抹掉，症状是「手改的配置重启就回到默认值」。
 func TestEveryKbKeyIsUserFileKey(t *testing.T) {
-	src, err := os.ReadFile("../config/aimgmt.go")
-	if err != nil {
-		t.Fatalf("读配置实现失败: %v", err)
-	}
-	text := string(src)
+	text := readFileForFence(t, "../config/aimgmt.go")
 	i := strings.Index(text, "var userFileKeys = []string{")
 	if i < 0 {
 		t.Fatal("找不到 userFileKeys 声明：那份清单改名了，本围栏要跟着改而不是删掉")
@@ -45,18 +64,102 @@ func TestEveryKbKeyIsUserFileKey(t *testing.T) {
 	if j := strings.Index(list, "\n}"); j > 0 {
 		list = list[:j]
 	}
-	for _, key := range []string{
-		"ai.kb.qdrantBaseUrl", "ai.kb.qdrantApiKey", "ai.kb.collection",
-		"ai.kb.modelDir", "ai.kb.modelFile", "ai.kb.maxTokens", "ai.kb.embedBatchSize",
-		"ai.kb.chunkChars", "ai.kb.chunkOverlapChars", "ai.kb.defaultTopK", "ai.kb.defaultMinScore",
-		"ai.kb.maxFileBytes", "ai.kb.includeExts", "ai.kb.ingestTimeoutSec",
-	} {
-		if !strings.Contains(list, `"`+key+`"`) {
-			t.Errorf("键 %s 没登记进 userFileKeys：用户手改的那一行会在下一次保存设置时被抹掉", key)
+	// 这份逐枚清单是「知识域有哪些机器级旋钮」的账目本身，正反两个方向都跟它对：
+	// 正向漏一枚＝那枚旋钮存不住；反向多一枚＝有人加了键却没记账（getter、默认值两处没人管）。
+	kbKeys := kbUserFileKeys()
+	quoted := make(map[string]bool, len(kbKeys))
+	for _, k := range kbKeys {
+		quoted[`"`+k+`"`] = true
+		if !strings.Contains(list, `"`+k+`"`) {
+			t.Errorf("键 %s 没登记进 userFileKeys：用户手改的那一行会在下一次保存设置时被抹掉", k)
 		}
 	}
-	if n := strings.Count(list, `"ai.kb.`); n < 14 {
-		t.Errorf("userFileKeys 里只认出 %d 个 ai.kb.* 键，少于本测试点名的 14 个 —— 清单被截断了", n)
+	if n := strings.Count(list, `"ai.kb.`); n < len(kbKeys) {
+		t.Errorf("userFileKeys 里只认出 %d 个 ai.kb.* 键，少于本测试点名的 %d 个 —— 清单被截断了", n, len(kbKeys))
+	}
+	for _, m := range regexp.MustCompile(`"ai\.kb\.[A-Za-z]+"`).FindAllStringSubmatch(list, -1) {
+		if !quoted[m[0]] {
+			t.Errorf("%s 登记进了 userFileKeys 却没被本测试点名：清单与判据分叉了，新增的键没人管它有没有 getter 与默认值", m[0])
+		}
+	}
+}
+
+// TestEveryKbKeyHasGetterAndFactoryDefault 一枚机器级旋钮必须同时有 getter 与出厂默认行。
+//
+// 三处各写一遍是这一族的既有形状（properties 的默认值 ⇔ getter ⇔ userFileKeys 清单），
+// 少任何一处的症状都不是报错：
+//   - 只进清单、没有 getter → 用户改得动、程序读不到，「改了不生效」；
+//   - 只有 getter、properties 没那行 → defaultOf 给空串，布尔那类会读成 false，
+//     于是「出厂默认」这件事在两份文件里不是同一个值（本测试把两半都量上）。
+func TestEveryKbKeyHasGetterAndFactoryDefault(t *testing.T) {
+	getterSrc := readFileForFence(t, "../config/aimgmt_kb.go")
+	specs := readFileForFence(t, "../config/resources/ai-default-specs.properties")
+	lines := map[string]bool{}
+	for _, ln := range strings.Split(specs, "\n") {
+		if v := strings.TrimRight(ln, "\r"); strings.Contains(v, "=") && !strings.HasPrefix(strings.TrimSpace(v), "#") {
+			lines[strings.TrimSpace(strings.SplitN(v, "=", 2)[0])] = true
+		}
+	}
+	for _, key := range kbUserFileKeys() {
+		if !strings.Contains(getterSrc, `"`+key+`"`) {
+			t.Errorf("%s 没有对应的 getter：它登记进了用户文件清单，程序却一个字都读不到（改了不生效）", key)
+		}
+		if !lines[key] {
+			t.Errorf("%s 在 ai-default-specs.properties 里没有出厂默认行：defaultOf 给空串，布尔那类会读成 false", key)
+		}
+	}
+}
+
+// TestAutoStartFactoryDefaultIsOn 这一枚旋钮的默认必须是「开」，而且要由真正的出厂加载器量出来。
+//
+// 上面那条 DeepEqual 结构上已经含它（两边都是整份 Config），但那份红了只会说「两边分叉」，
+// 说不出该往哪边修。这一枚值得单独点名：默认从开变关的症状是「启动不再拉起向量库」，
+// 而没人会怀疑到自己没配的那一行上。
+func TestAutoStartFactoryDefaultIsOn(t *testing.T) {
+	base := cfg.NewAiManagementConfig(t.TempDir())
+	kc, ok := base.(cfg.KBConfig)
+	if !ok {
+		t.Fatal("出厂配置类不满足 KBConfig")
+	}
+	if !kc.KbAutoStart() {
+		t.Error("出厂读出的 ai.kb.autoStart = false，期望 true（默认开：装上就该能用）")
+	}
+	if !DefaultConfig().AutoStart {
+		t.Error("DefaultConfig().AutoStart = false，与出厂 properties 分叉")
+	}
+}
+
+// TestAutoStartReadsWhatTheUserFileSays 「关掉那一档」必须在**真加载器**上量到，不能在替身上量。
+//
+// 上面两条各量一头：出厂默认那一条量「没写的时候是开」，ConfigFrom 那一条量「原样透传」。
+// 两头都放行同一种坏法：getter 写成 `return true`，或者键名少抄一个字母——出厂那一眼照样 true、
+// 替身照样给 false，全绿；而用户在 config.properties 里逐字写下 false 却一字都不生效，
+// 症状是「文件里明明写着 false，界面上那一格却说开」，而这枚旋钮唯一的用途就是被写成 false。
+//
+// 最后那一发顺带量「文件还在不在」：renderUserFile 会把没登记进 userFileKeys 的键整个抹掉，
+// 那种漏登记的形状在读取侧完全看不出来（读的那一次是对的，用户下一次保存任何设置时才把行抹掉）。
+func TestAutoStartReadsWhatTheUserFileSays(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.properties")
+	if err := os.WriteFile(file, []byte("ai.kb.autoStart=false\n"), 0o644); err != nil {
+		t.Fatalf("写用户文件失败：%v", err)
+	}
+	kc, ok := cfg.NewAiManagementConfig(dir).(cfg.KBConfig)
+	if !ok {
+		t.Fatal("出厂配置类不满足 KBConfig")
+	}
+	if kc.KbAutoStart() {
+		t.Error("用户文件里写着 false，KbAutoStart() 却答 true（getter 没读那把键，或键名拼错一个字母）")
+	}
+	if ConfigFrom(kc).AutoStart {
+		t.Error("ConfigFrom 没把那句 false 递进 kb.Config：整域行为照旧是「开」，界面却说真话")
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("回读用户文件失败：%v", err)
+	}
+	if !strings.Contains(string(raw), "ai.kb.autoStart=false") {
+		t.Error("加载一遍之后那一行不在了 ⇒ 这把键没登记进 userFileKeys，用户下一次保存设置会把它抹掉")
 	}
 }
 
@@ -67,6 +170,7 @@ type fakeKB struct {
 	ints   map[string]int
 	floats map[string]float64
 	longs  map[string]int64
+	bools  map[string]bool
 }
 
 func (f *fakeKB) s(k string) string { return f.str[k] }
@@ -84,6 +188,17 @@ func (f *fakeKB) lo(k string) int64 {
 	return f.longs[k]
 }
 
+// bo 量的是真 getter 的形状：props.boolean 对「键缺席」与「留空」都回落到传进去的默认值，
+// 而 ai.kb.autoStart 的默认是开。零值夹具如果按 map 零值给 false，就等于替身自己造出一个
+// 「用户关掉了自动拉起」的事实——那条分支必须由显式 bools{"autoStart": false} 来量，不能白送。
+func (f *fakeKB) bo(k string, def bool) bool {
+	v, ok := f.bools[k]
+	if !ok {
+		return def
+	}
+	return v
+}
+
 func (f *fakeKB) KbQdrantBaseUrl() string    { return f.s("qdrantBaseUrl") }
 func (f *fakeKB) KbQdrantApiKey() string     { return f.s("qdrantApiKey") }
 func (f *fakeKB) KbCollection() string       { return f.s("collection") }
@@ -99,6 +214,7 @@ func (f *fakeKB) KbMaxFileBytes() int64      { return f.lo("maxFileBytes") }
 func (f *fakeKB) KbMaxMediaBytes() int64     { return f.lo("maxMediaBytes") }
 func (f *fakeKB) KbIncludeExts() string      { return f.s("includeExts") }
 func (f *fakeKB) KbIngestTimeoutSec() int    { return f.i("ingestTimeoutSec") }
+func (f *fakeKB) KbAutoStart() bool          { return f.bo("autoStart", true) }
 
 // TestConfigFromNilKeepsDefaults 传 nil（配置服务缺失）必须原样落到出厂默认而不是零值。
 //
@@ -106,6 +222,22 @@ func (f *fakeKB) KbIngestTimeoutSec() int    { return f.i("ingestTimeoutSec") }
 func TestConfigFromNilKeepsDefaults(t *testing.T) {
 	if got := ConfigFrom(nil); !reflect.DeepEqual(got, DefaultConfig()) {
 		t.Errorf("nil 配置没落到默认值：%+v", got)
+	}
+}
+
+// TestConfigFromAutoStartPassthrough 自动拉起那枚旋钮的透传：没配＝开，显式关＝关。
+//
+// 两半都要量，因为这一枚的失败形状是「静默不做」：
+//   - 只测「显式关」而默认读成关 → 出厂那次启动再也不会拉起向量库，而配置里一个字都没改过；
+//   - 只测「没配」而显式关读成开 → 用户明确说了别起（向量库归别人管、另一个终端里那份），
+//     程序照样抢端口，且面板那枚「停止」从此报的是「不是本程序起的」。
+func TestConfigFromAutoStartPassthrough(t *testing.T) {
+	if got := ConfigFrom(&fakeKB{}); !got.AutoStart {
+		t.Error("没配 ai.kb.autoStart 时读成关：出厂默认（开）在这条路上失效了")
+	}
+	off := &fakeKB{bools: map[string]bool{"autoStart": false}}
+	if got := ConfigFrom(off); got.AutoStart {
+		t.Error("显式关掉却没透传：用户那份「别动我的向量库」被程序读成了开")
 	}
 }
 

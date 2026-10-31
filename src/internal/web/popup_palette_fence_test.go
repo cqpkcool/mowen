@@ -7,8 +7,16 @@ package web
 // 色板与那一组度量。用户在 #97 报的就是这两样分叉的现场：同一个应用从托盘里打开是一张白底
 // 系统菜单，从页面里打开是一张深色卡片，两边看着都「没坏」，谁也不会去查。
 //
-// 于是这里钉的是**值相等**：tray 包里那八枚颜色和那十个数，逐个对到 style.css 里它声称抄自
-// 的那一处。任一侧改动都撞：改 CSS 而忘了改弹层 ⇒ 两张脸回来了；改弹层而忘了改 CSS ⇒ 同样。
+// 于是这里钉的是**值相等**：tray 包里那七枚颜色和那五个有出处的数，逐个对到 style.css 里它
+// 声称抄自的那一处。任一侧改动都撞：改 CSS 而忘了改弹层 ⇒ 两张脸回来了；改弹层而忘了改 CSS ⇒ 同样。
+//
+// 【2026-10-12：五格被明说改判，退出了这张表】用户拿微信托盘那张菜单定了托盘的新形状
+// （纯文字左对齐、方角、行距收紧），而页面那张 `.tool-menu-popup` 按裁定**一个字不改**。
+// 退出去的是 radius、itemRadius、iconSize、iconGap（四格在 Go 侧连字段都没了）与 itemPadV
+// （7→4，Go 侧还在）。它们不是漏了，是明说的偏差 —— 与下面 box-shadow 同一处理方式：
+// 「没有出处」不许伪装成「有出处」，那一格会假绿。
+// 这五格由 popupMetricsFieldSet 那条**反向闸**登记：托盘侧再想加一枚没出处的数，必须在这里
+// 点名并给理由，否则判红（口径同 #100 那张常量表的正反两查）。
 //
 // 【为什么写死映射而不是读 Go 侧的注释】popup_style.go 每条颜色后面都注了它对应的 CSS 变量名，
 // 但那一句是人写的、不会随值一起改。判据若拿注释当表，把 popupBorder 挪去对 --border 也照样绿。
@@ -35,9 +43,13 @@ const (
 	popupImplFile  = "../tray/popup_windows.go" // 执行：调 CreateFont 与 SetCursor 的那一侧
 )
 
-// popupColorParity 是八枚颜色：Go 侧的名字 → CSS 变量名。
+// popupColorParity 是七枚颜色：Go 侧的名字 → CSS 变量名。
 // 自 2026-10-10 起 --popup-* 整组换成页面 #ctxGaugePop（.chip-pop）那套深色卡片值，
 // 托盘弹层与页面菜单同源改深色；:root 里的 --panel/--text 等变量仍供全局深色主题使用。
+//
+// 原来第八枚 popupAccent / --popup-accent 2026-10-12 随那枚勾整删：页面上它还在
+// （--popup-accent 仍是 :root 的一条），但托盘侧没有任何东西再画它，留一行「Go 侧找不到」的
+// 对照只会让这条围栏在 Fatal 上红，而不是在真正的分叉上红。
 var popupColorParity = []struct{ goName, cssVar string }{
 	{"popupPanel", "--popup-panel"},
 	{"popupBorder", "--popup-border"},
@@ -45,7 +57,6 @@ var popupColorParity = []struct{ goName, cssVar string }{
 	{"popupTextStrong", "--popup-text-strong"},
 	{"popupTextDim", "--popup-text-dim"},
 	{"popupHover", "--popup-hover-bg"},
-	{"popupAccent", "--popup-accent"},
 	{"popupStrokeColor", "--popup-stroke"},
 }
 
@@ -56,9 +67,10 @@ var popupColorParity = []struct{ goName, cssVar string }{
 // tray 侧那条按分量比的判据管的是 COLORREF，管不到「存的时候 r 与 g 写反」。
 func TestTrayPopupColorsMatchTheTheme(t *testing.T) {
 	// 下限闸：这张表自己就是靶子清单，而它最省事的坏法不是写错一行，是**删掉一行** ——
-	// 剩下七枚照样逐一对齐，围栏照绿，第八枚从此没人比（口径同 #89 那一批的清单闸门）。
-	if len(popupColorParity) < 8 {
-		t.Fatalf("色板对照表只有 %d 行，弹层用的颜色有 8 枚：清单被删短了，这条同源就漏了那几枚", len(popupColorParity))
+	// 剩下六枚照样逐一对齐，围栏照绿，第七枚从此没人比（口径同 #89 那一批的清单闸门）。
+	// 2026-10-12 这一档从 8 降到 7：那是弹层**实际画出来的**颜色数，不是 CSS 里那组变量的数。
+	if len(popupColorParity) < 7 {
+		t.Fatalf("色板对照表只有 %d 行，弹层画的颜色有 7 枚：清单被删短了，这条同源就漏了那几枚", len(popupColorParity))
 	}
 	popupGo := readGo(t, popupStyleFile)
 	css := readStatic(t, "style.css")
@@ -96,20 +108,31 @@ func TestTrayPopupColorsMatchTheTheme(t *testing.T) {
 	}
 }
 
+// popupMetricsSourced 是**有 CSS 出处**的那几格字段名，正面那张对照表与下面那条字段集闸共读它。
+//
+// 为什么单独列一份而不是让字段闸直接读对照表：对照表那一段要在块里解析 CSS 才知道 have 值，
+// 而字段闸只想知道「哪些名字算有出处」。两份清单一旦靠人手抄对齐，就会漂移成
+// 「对照表删了一格而字段闸还认它有出处」——那正好是最省事的绕过方式，所以这里用一条
+// 集合相等的断言把它们焊死（见 TestTrayPopupMetricsMatchTheStylesheet 末尾那一格）。
+var popupMetricsSourced = []string{"pad", "border", "itemPadH", "minWidth", "fontPx", "lineMul"}
+
 // TestTrayPopupMetricsMatchTheStylesheet 逐个比尺寸。
 //
-// sepV（分隔线上下留白）刻意不在这张表里：页面那张菜单**没有**分隔线，它没有可对的出处，
-// 是 tray 侧照 .ctx-item 的比例新造的一格（见 popup_style.go 的 separatorHeight）。
-// 把「没有出处」伪装成「有出处」会让这张表下面那一格假绿。
+// 这张表只留**指得出 CSS 出处**的那五格。刻意不在表里的：
+//   - sepV：页面那张菜单**没有**分隔线，它没有可对的出处，是 tray 侧照 .ctx-item 的比例新造的
+//     一格（见 popup_style.go 的 separatorHeight）。把「没有出处」伪装成「有出处」会让下面
+//     那条字段集闸假绿；
+//   - itemPadV：2026-10-12 用户裁定托盘行距收紧（7→4），页面仍是 7 —— 这是明说的偏差，不是漏；
+//   - radius / itemRadius / iconSize / iconGap：同一批裁定里整族退场（方角、纯文字左对齐），
+//     Go 侧连字段都删了，见下面 popupMetricsRetired 那一段。
 func TestTrayPopupMetricsMatchTheStylesheet(t *testing.T) {
 	popupGo := readGo(t, popupStyleFile)
 	css := readStatic(t, "style.css")
 	popup := cssBlock(t, css, ".tool-menu-popup")
 	item := cssBlock(t, css, ".tool-menu-popup .ctx-item")
-	svg := cssBlock(t, css, ".tool-menu-popup .ctx-item .i-svg")
 	body := cssBlock(t, css, "body")
 
-	itemPadV, itemPadH := cssPaddingPair(t, item)
+	_, itemPadH := cssPaddingPair(t, item)
 	cases := []struct {
 		goField string
 		have    int
@@ -119,18 +142,13 @@ func TestTrayPopupMetricsMatchTheStylesheet(t *testing.T) {
 		{"pad", cssPx(t, popup, "padding"), `padding: 4px`, ".tool-menu-popup"},
 		{"border", cssBorderWidth(t, popup), `border: 1px solid`, ".tool-menu-popup"},
 		{"minWidth", cssPx(t, popup, "min-width"), `min-width: 150px`, ".tool-menu-popup"},
-		{"radius", cssPx(t, popup, "border-radius"), `border-radius: 8px`, ".tool-menu-popup"},
-		{"itemPadV", itemPadV, `padding: 7px 10px`, ".tool-menu-popup .ctx-item 的第一段"},
 		{"itemPadH", itemPadH, `padding: 7px 10px`, ".tool-menu-popup .ctx-item 的第二段"},
-		{"itemRadius", cssPx(t, item, "border-radius"), `border-radius: 0px`, ".tool-menu-popup .ctx-item"},
 		{"fontPx", cssPx(t, item, "font-size"), `font-size: 12px`, ".tool-menu-popup .ctx-item"},
-		{"iconSize", cssPx(t, svg, "width"), `width: 14px`, ".i-svg"},
-		{"iconGap", cssPx(t, item, "gap"), `gap: 8px`, ".tool-menu-popup .ctx-item"},
 	}
-	// 同一条下限闸：这十格是弹层全部有出处的度量（sepV 刻意不在内，见上面那段），
-	// 清单少一格就等于那一格度量重新变成「托盘自己发明的数」。
-	if len(cases) < 10 {
-		t.Fatalf("度量对照表只有 %d 行（应为 10 行）：清单被删短了，剩下来的照样逐一对齐", len(cases))
+	// 同一条下限闸：这五格是弹层全部有出处的度量，清单少一格就等于那一格度量重新变成
+	// 「托盘自己发明的数」。
+	if len(cases) < 5 {
+		t.Fatalf("度量对照表只有 %d 行（应为 5 行）：清单被删短了，剩下来的照样逐一对齐", len(cases))
 	}
 	for _, c := range cases {
 		got := goFieldInt(t, popupGo, c.goField)
@@ -145,6 +163,88 @@ func TestTrayPopupMetricsMatchTheStylesheet(t *testing.T) {
 	}
 	if m := regexp.MustCompile(`font:\s*13px/([0-9.]+)`).FindStringSubmatch(body); m == nil || m[1] != "1.6" {
 		t.Errorf("body 那条 font 里的行高不再是 1.6（读到 %v）：改页面行高的人不会想到托盘也照着它算", m)
+	}
+
+	// 两份清单焊死：下面那条字段集闸认得「哪些格子算有出处」，靠的就是 popupMetricsSourced 这一份。
+	// 它若和上面的 cases 漂移（最常见的漂法是 cases 删了一格而这份还留着名字），字段闸就会把
+	// 那一格当「有出处」放行，而实际上再没有任何东西比过它 —— 于是「删一格」在两道闸上都绿。
+	pinned := map[string]bool{"lineMul": true} // lineMul 不在 cases 里，由上面那两格单独钉
+	for _, c := range cases {
+		pinned[c.goField] = true
+	}
+	var missing []string
+	for _, name := range popupMetricsSourced {
+		if !pinned[name] {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		t.Errorf("popupMetricsSourced 里这些格子已经不在对照表上了：%s —— 字段集闸会把它们当有出处放行，"+
+			"要么把格子加回 cases，要么把它挪进 popupMetricsRetired 并写清为什么", strings.Join(missing, ", "))
+	}
+}
+
+// popupMetricsUnsourced 是 struct 里**现在还在、但没有 CSS 出处**的那两格，各自写明为什么。
+var popupMetricsUnsourced = map[string]string{
+	"itemPadV": "2026-10-12 裁定：托盘行距收小（页面 .ctx-item 仍是 7），这是明说的偏差",
+	"sepV":     "页面那张菜单没有分隔线，这一格是照 .ctx-item 比例新造的（见 separatorHeight）",
+}
+
+// popupMetricsRetired 记的是 2026-10-12 换微信形状时整族退场、Go 侧**连字段都删掉**的那四格。
+//
+// 它不是历史备注，是一条**禁令**：下面那格闸认得这些名字，它们在 popupMetrics 里重新出现就判红。
+// 为什么不留进上面那张 unsourced 表（那样最省事）：一旦留了，「把 radius 加回来」这道改动
+// 就能拿一份现成的清单当通行证，而那张菜单到底是方角还是圆角 —— 用户 2026-10-12 拍的那一件事 ——
+// 就再没有任何东西看守。改判要改的是这张表本身，不是偷偷往 struct 里加一格。
+var popupMetricsRetired = map[string]string{
+	"radius":     "方角是裁定（页面 .tool-menu-popup 仍是 8px）",
+	"itemRadius": "悬停条同样方角",
+	"iconSize":   "纯文字左对齐，不再留图标栏",
+	"iconGap":    "同上",
+}
+
+// TestTrayPopupMetricFieldsAreAllAccountedFor 反着查一遍：popupMetrics 这个 struct 里
+// 每一格都必须要么「有出处」（在对照表上）、要么「明说没有出处」（在 unsourced 表上），
+// 而已经改判删掉的那四格不许回来。
+//
+// 为什么两面都要钉（口径同本仓库 procsByDLL 那一条）：上面那格只保证「列出的都对得上」，
+// 它读不到 struct 声明，于是新加一枚字段而忘记进表 —— 恰好是这道围栏唯一真正的失效方式 ——
+// 它一声不响，表现是托盘里多了一个页面里根本没有的数，而 #97 那批「两张脸」量的就是这个形状。
+func TestTrayPopupMetricFieldsAreAllAccountedFor(t *testing.T) {
+	src := goStripLineComments(readGo(t, popupStyleFile))
+	blk := regexp.MustCompile(`(?s)type popupMetrics struct \{(.*?)\n\}`).FindStringSubmatch(src)
+	if blk == nil {
+		t.Fatal("找不到 popupMetrics 的 struct 声明：度量换了存法（拆成多个类型/改成常量），这条闸没有落点")
+	}
+	sourced := map[string]bool{}
+	for _, name := range popupMetricsSourced {
+		sourced[name] = true
+	}
+	var unknown, resurrected []string
+	seen := 0
+	for _, line := range strings.Split(blk[1], "\n") {
+		m := regexp.MustCompile(`^\s*([a-zA-Z]\w*)\s+int\b`).FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		seen++
+		f := m[1]
+		if popupMetricsRetired[f] != "" {
+			resurrected = append(resurrected, f+"（"+popupMetricsRetired[f]+"）")
+		} else if !sourced[f] && popupMetricsUnsourced[f] == "" {
+			unknown = append(unknown, f)
+		}
+	}
+	if seen < 7 { // 正对照：换形后 struct 里至少还有 pad/border/itemPadV/itemPadH/sepV/minWidth/fontPx/lineMul
+		t.Fatalf("从 popupMetrics 只认出 %d 格 int 字段：读法失效了，这一格正在检一个空集合", seen)
+	}
+	if len(resurrected) > 0 {
+		t.Errorf("这些格子 2026-10-12 已经整删又回来了：%s —— 要恢复先改那张禁令表，别绕过当天那条裁定",
+			strings.Join(resurrected, ", "))
+	}
+	if len(unknown) > 0 {
+		t.Errorf("popupMetrics 里这些字段既不在同源表、也不在「没有出处」表：%s —— 托盘里出现了一枚没人对过 CSS 的数，"+
+			"要么补进对照表，要么进 popupMetricsUnsourced 并写清为什么", strings.Join(unknown, ", "))
 	}
 }
 

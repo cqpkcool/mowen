@@ -53,7 +53,20 @@ func enumVisibleWindows() []windowInfo {
 	return out
 }
 
-func findWindow(hwnd int, title string) windows.HWND {
+// FindWindow 按 hwnd 或 title 定位一张可见窗口的句柄；返回 0 表示没找到。
+//
+// 契约：hwnd 非 0 直接透传（不查表）；否则走 enumWindows + getWindowText 取第一枚 title 子串
+// 命中的可见窗口。子串匹配是区分大小写的 UTF-8 字节比较（中文不受影响；英文大小写不一致会漏，
+// 这是既有口径，uia 族复用时在 schema 描述里如实告诉模型，别在这一层偷偷放宽）。
+//
+// 已知遗留：hwnd==0 且 title=="" 时，`bytes.Contains(x, []byte(""))` 恒真，会返回「第一枚可见窗口」
+// 而不是 0（本仓 desktop_window_screenshot 那条路径上早就存在，本次不改——调用方要自己在门口拦
+// 「两者皆空」，uia.resolveHwnd 就是这么处理的）。
+//
+// 导出这条而不是让别的包各自再开一份 EnumWindows：全仓此前已有四条平行的可见窗口枚举链
+// （这里、tray、wechat、desktop/geometry），模型看到的「窗口清单」口径必须唯一。
+// 源对照：本文件历史版本 line 56（原本叫 findWindow）。
+func FindWindow(hwnd int, title string) windows.HWND {
 	if hwnd != 0 {
 		return windows.HWND(hwnd)
 	}
@@ -258,7 +271,7 @@ func desktopWindowActivate(args jsonx.Object, ctx *services.ToolContext) (string
 }
 
 func desktopWindowScreenshot(args jsonx.Object, ctx *services.ToolContext) (string, error) {
-	hwnd := findWindow(args.Int("hwnd"), args.Str("title"))
+	hwnd := FindWindow(args.Int("hwnd"), args.Str("title"))
 	if hwnd == 0 {
 		return "", fmt.Errorf("未找到窗口（需提供 title 或 hwnd）")
 	}

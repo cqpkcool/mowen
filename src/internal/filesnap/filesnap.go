@@ -144,7 +144,7 @@ func (s *Snapshooter) lockOf(worktree string) *sync.Mutex {
 // gitDirOf 工作区对应的影子 gitdir 路径（在影子根下，按绝对路径哈希命名）。
 func (s *Snapshooter) gitDirOf(worktree string) string {
 	sum := sha1.Sum([]byte(strings.ToLower(filepath.Clean(worktree))))
-	return filepath.Join(s.shadowRoot, "shadow", hex.EncodeToString(sum[:]))
+	return filepath.Join(s.shadowRoot, common.ShadowDirName, hex.EncodeToString(sum[:]))
 }
 
 // Capture 给工作区当前状态拍一张快照，返回 tree 哈希（后续 Diff 的两个端点之一）。

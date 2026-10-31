@@ -25,114 +25,12 @@
     if (ev === 'stagnation_abort') { appendGuard('abort', data.message || '工具停滞已终止'); return; }
     if (ev === 'stagnation_paused') { appendGuard('paused', data.message || '工具已暂停'); return; }
     // user_msg 帧：服务端在「开始处理某任务」时下发的提交信息（需求 8.6）。
-    //   - source=user（我发的）：点击发送时已本地渲染过，这里跳过，避免重复气泡；
-    //   - source=reviewer（评审员反馈）：本地从未渲染过，必须靠本帧出现。
-    //     早期实现把整类 user_msg 帧一律丢弃，导致评审反馈在消息流里凭空消失——
-    //     用户看到的正是「我发的那条消息被评审内容顶掉了」。
+    //   source=user（我发的）：点击发送时已本地渲染过，这里按去重规则跳过，避免重复气泡。
     if (ev === 'user_msg') { onUserMsgFrame(data); return; }
     // tool_delta 等暂不渲染
     //    // trace_ready 事件不再发出（一级调用追踪面板已删除）。
     // round_ready：节点执行明细 modal 改为纯手动刷新，这里只消费事件不拉取。
     if (ev === 'round_ready') { return; }
-    // 评审阶段级可见（P0-1）：review_start 渲染「正在审查」气泡，review_done/review_error 把它原地
-    // 更新为结束态。评审过程（评审员思考 / 工具调用）一律不下发、不渲染；审查结论也不写
-    // 「通过 / 未通过」判定——有改进意见时，意见本身会作为评审员消息出现在下方。
-    if (ev === 'review_start') { onReviewStartFrame(data); return; }
-    if (ev === 'review_done' || ev === 'review_error') { onReviewDoneFrame(data, ev); return; }
-  }
-
-  // 评审阶段级可见：渲染「正在审查…」系统气泡（放大镜线性图标 + 文案，按 taskId 标记，供 review_done 原地更新）。
-  // 评审过程（评审员的思考 / 工具调用）一律不下发、不渲染，聊天区在审查期间只有这一条状态消息。
-  function onReviewStartFrame(data) {
-    var taskId = (data && data.taskId) || '';
-    var body = $('#chatBody');
-    if (!body) return;
-    var wrap = el('div', 'tmsg review');
-    if (taskId) wrap.setAttribute('data-review-task', taskId);
-    var bub = el('div', 'bubble', '');
-    bub.innerHTML = ICO_SEARCH_SVG + ' 正在审查…';
-    wrap.appendChild(bub);
-    body.appendChild(wrap);
-    S.live = null;
-    ChatScroll.scroll();
-  }
-
-  // 评审阶段级可见：处理 review_done / review_error。
-  //
-  // 【形态红线】聊天区只渲染「正在审查」这一条状态消息，绝不下发「通过 / 未通过」这类判定套话：
-  //   - 调用失败（error）才是真正需人介入的，保留告警并指向委员会面板；
-  //   - 其余终态（approved / exhausted）与「发回续改（revising）」一律只把「正在审查」气泡从
-  //     聊天区移除——结论对聊天区没有信息量：有改进意见 → 意见本身作为评审员消息出现在下方，
-  //     无改进意见 → 什么都不该说。
-  function onReviewDoneFrame(data, ev) {
-    var taskId = (data && data.taskId) || '';
-    var decision = (data && data.decision) || '';
-    var body = $('#chatBody');
-    if (!body) return;
-    if (decision === 'error') {
-      // 仅调用失败保留聊天区告警（需人介入）。
-      var text = '⚠ 审查调用失败，详见委员会面板';
-      var cls = 'tmsg review error';
-      var existing = null;
-      if (taskId) {
-        var nodes = body.querySelectorAll('.tmsg.review');
-        for (var i = 0; i < nodes.length; i++) {
-          if (nodes[i].getAttribute('data-review-task') === taskId) { existing = nodes[i]; break; }
-        }
-      }
-      if (existing) {
-        var b = existing.querySelector('.bubble');
-        if (b) b.textContent = text;
-        existing.className = cls;
-        ChatScroll.scroll();
-        return;
-      }
-      var wrap = el('div', cls);
-      if (taskId) wrap.setAttribute('data-review-task', taskId);
-      wrap.appendChild(el('div', 'bubble', text));
-      body.appendChild(wrap);
-      S.live = null;
-      ChatScroll.scroll();
-      return;
-    }
-    // 非 error：把本 task 的「正在审查」气泡从聊天区移除（若存在），不写任何结论。
-    if (taskId) {
-      var ns = body.querySelectorAll('.tmsg.review');
-      for (var j = 0; j < ns.length; j++) {
-        if (ns[j].getAttribute('data-review-task') === taskId) {
-          if (ns[j].parentNode) ns[j].parentNode.removeChild(ns[j]);
-          break;
-        }
-      }
-    }
-  }
-
-  // 已渲染过的评审员反馈任务（taskId → true），供 user_msg 帧幂等去重：
-  // 断线重连或重复下发时同一子任务只渲染一次气泡。历史重建时随 renderHistory 清空。
-  var _renderedReviewerTasks = {};
-  // 同源+同内容去重表（sourceName + 归一化内容 → true）：DB 历史不含 task_id 列，
-  // 看门狗重连后 reset+history 已从 DB 重建含本评审气泡，缓冲重放会再发一次 user_msg 帧，
-  // 用「同源+同内容」兜底去重，避免重复气泡（taskId 去重覆盖同连接内场景，本表覆盖跨重连场景）。
-  var _renderedReviewerContent = {};
-
-  /**
-   * 处理服务端下发的 user_msg 帧（需求 8.6）。
-   * 只渲染评审员反馈（source=reviewer）；我发的消息在点击发送时已本地渲染，此处跳过避免重复。
-   */
-  // 跨重连兜底去重：renderHistory（history 帧）会重置 _renderedReviewerContent / _renderedReviewerTasks，
-  // 但 history 帧已把评审反馈气泡渲染进 DOM。若此时缓冲重放又下发同一 user_msg 帧，仅靠内存表无法去重，
-  // 故用「DOM 中是否已存在同 taskId / 同内容同源的评审反馈气泡」兜底，避免重连出现重复反馈气泡（P1-1）。
-  // 比对用「首行(结论)」而非全文：renderMessage 会把 "- 文件:行" findings 渲染掉项目符号，
-  // 导致缓冲帧原始内容(含 "\n- ")与已渲染 textContent(无 "- ")无法做整串子串匹配；首行结论渲染前后一致，稳定。
-  function domHasReviewerFeedback(taskId, norm) {
-    var nodes = document.querySelectorAll('#chatBody .tmsg');
-    var firstLine = norm ? norm.split('\n')[0].replace(/\s+/g, '') : '';
-    for (var i = 0; i < nodes.length; i++) {
-      if (taskId && nodes[i].getAttribute('data-task-id') === taskId) return true;
-      if (firstLine && (nodes[i].textContent || '').replace(/\s+/g, '').indexOf(firstLine) >= 0 &&
-          nodes[i].querySelector && nodes[i].querySelector('.msg-src-tag')) return true;
-    }
-    return false;
   }
 
   /** 当前 DOM 中是否已存在与给定文本相同的用户气泡（用于去重，避免重复渲染）。 */
@@ -199,54 +97,28 @@
     ChatScroll.scroll();
   }
 
+  /**
+   * 处理服务端下发的 user_msg 帧（需求 8.6）。
+   * 我发的消息在点击发送时已本地渲染，此处按去重规则跳过重复气泡。
+   */
   function onUserMsgFrame(data) {
     var m = data && data.message ? data.message : null;
     if (!m) return;
-    var isReviewer = (m.source || 'user') === 'reviewer';
     var content = normalizeContent(m.content || '');
 
     // 我发的消息：本地点击发送（send 路径）通常已渲染。
     // 若 S._pendingSubmit 存在说明本地刚发过，由 renderHistory/maybeRestorePendingSubmit 接管，
     // 本帧不再渲染（避免与历史重建/恢复路径产生重复气泡）。
-    if (!isReviewer) {
-      // 我发的消息：本地点击发送（send 路径）通常已渲染；以下按优先级去重，避免重复气泡：
-      // 0) 本地乐观渲染暂存（S._pendingSubmit）——必须与本帧内容一致才算命中：
-      //    插话帧带着同一 sessionId 在流式中到达，而暂存里还是本轮最初的原文，按会话粗判会把插话漏掉；
-      // 1) taskId 级：history 重建或已渲染气泡已带 data-task-id（覆盖图片/附件等 content 为空场景）；
-      // 2) 文本兜底：content 子串匹配（taskId 缺失时的最后防线）。
-      if (S._pendingSubmit && S._pendingSubmit.sessionId === S.sessionId &&
-          samePendingSubmit(S._pendingSubmit, m)) return;
-      if (m.taskId && domHasUserBubbleByTaskId(m.taskId)) return;
-      if (content && domHasUserBubble(content)) return;
-      renderUserBubble(m, false);
-      return;
-    }
-
-    var taskId = m.taskId || '';
-    if (taskId && _renderedReviewerTasks[taskId]) return;
-    // 同源+同内容兜底去重：看门狗重连后 reset+history 已重建本气泡，缓冲重放再发时按内容跳过。
-    var contentKey = (m.sourceName || '') + '\u0001' + content;
-    if (_renderedReviewerContent[contentKey]) return;
-    // 跨重连 DOM 兜底：history 帧已渲染同内容气泡（且重置了内存去重表），重放再发时按 DOM 存在性跳过。
-    if (domHasReviewerFeedback(taskId, content)) return;
-    if (taskId) _renderedReviewerTasks[taskId] = true;
-    _renderedReviewerContent[contentKey] = true;
-    var body = $('#chatBody');
-    if (!body) return;
-    var wrap = renderMessage({
-      role: 'user',
-      content: m.content || '',
-      source: 'reviewer',
-      sourceName: m.sourceName || '',
-      createdAt: m.createdAt || Date.now(),
-      kind: 'submit'
-    });
-    wrap.classList.add('msg-submit');
-    wrap.setAttribute('data-kind', 'submit');
-    if (taskId) wrap.setAttribute('data-task-id', taskId);
-    body.appendChild(wrap);
-    S.live = null;   // 评审反馈自成一笔，不并入助手 live 气泡
-    ChatScroll.scroll();
+    // 以下按优先级去重，避免重复气泡：
+    // 0) 本地乐观渲染暂存（S._pendingSubmit）——必须与本帧内容一致才算命中：
+    //    插话帧带着同一 sessionId 在流式中到达，而暂存里还是本轮最初的原文，按会话粗判会把插话漏掉；
+    // 1) taskId 级：history 重建或已渲染气泡已带 data-task-id（覆盖图片/附件等 content 为空场景）；
+    // 2) 文本兜底：content 子串匹配（taskId 缺失时的最后防线）。
+    if (S._pendingSubmit && S._pendingSubmit.sessionId === S.sessionId &&
+        samePendingSubmit(S._pendingSubmit, m)) return;
+    if (m.taskId && domHasUserBubbleByTaskId(m.taskId)) return;
+    if (content && domHasUserBubble(content)) return;
+    renderUserBubble(m, false);
   }
 
   function toolStart(d) {
@@ -287,6 +159,13 @@
   }
 
   function toolEnd(d) {
+    // 一次工具收尾，盘上多半已经变了：让 dock 那一列树自己追平（07a 的 scheduleFileTreeRefresh，
+    // 那里带 800ms 合并与「这一节收着就不刷」两道闸）。
+    // 刻意**不按工具名过滤**：前端再抄一份 Go 那份 isArtifactTool 名单就是第二套口径，加工具时
+    // 两边静默漂移；而 run_terminal_cmd 这类「名字看不出有没有写盘」的工具本来也不在那张表里，
+    // 它恰恰是最常见的一条写盘路（echo/重定向、脚本自己落盘）。
+    // 只跳过明确失败的收尾：那次调用没走完，盘上落到哪一步说不清，这一趟刷新是白花的钱。
+    if (d.ok !== false) scheduleFileTreeRefresh();
     var key = d.id || d.name;
     // 对应的 tool_start 还在缓冲队列里（未 flush、无卡片）：把 end 一并入队，flush 时按序配对。
     for (var qi = 0; qi < pendingToolFrames.length; qi++) {
@@ -345,7 +224,7 @@
 
   // 判断 trace modal 是否处于打开状态且有查询条件
   function _rtSessionId() {
-    return $('#traceModal') && $('#traceModal').classList.contains('active') ? (S._rtSessionId || '') : '';
+    return $('#traceModal') && !$('#traceModal').hidden ? (S._rtSessionId || '') : '';
   }
 
   // 手动刷新节点执行明细：先记录当前折叠态，拉取后原样恢复（刷新不再冲掉手动折叠）。
@@ -436,7 +315,7 @@
     S._rtSessionId = sessionId;
     S._rtTraceId = '';
     S._rtTaskId = taskId || '';
-    $('#traceModal').classList.add('active');
+    $('#traceModal').hidden = false;
     loadRoundTraces(sessionId, '', S._rtTaskId);
   }
 
@@ -579,19 +458,19 @@
       S.sessionId = d.sessionId;
       localStorage.setItem(LS_SESSION, d.sessionId);
     }
-    // 以服务端 history 为准重渲染，保证刷新前后一致。
-    // 安全网：若 history 未覆盖 DOM 中已有的用户消息（典型为 DONE 帧按错误/过期 sessionId 取数，
-    // 或流式过程中被截断），整帧重渲染会 innerHTML='' 把更早会话消息清空——而 DB 里还在（刷新可恢复）。
-    // 此时拒绝覆盖，保留当前 DOM（流式气泡已是正确结果），避免「以前的消息被清空」。
-    if (d && d.history && d.history.length) {
-      if (historyCoversDom(d.history)) {
-        renderHistory(d.history);
-      } else {
-        log('warn', 'render', 'finishLive 跳过整帧重渲染：服务端 history 未覆盖 DOM 已有用户消息，防止丢消息（点 worker 刷新可恢复）');
+    // 以服务端这一页历史为准重建窗口，保证刷新前后一致。
+    // 帧里带的是尾页信封（不是整段）：一轮收尾若整块重画，会把用户上翻前插进来的更旧行一起抹掉，
+    // 也白白重画一遍几十行。renderHistory 只替换窗口，窗口以上不动。
+    // 判据见 historyPageUsable：会话归属对不上（DONE 按错误/过期 sessionId 取数）
+    // 或这页比屏上更旧（乱序帧）都拒绝重建，保留当前 DOM（流式气泡已是正确结果）。
+    var hp = d && d.history;
+    if (hp && hp.items && hp.items.length) {
+      if (historyPageUsable(hp)) {
+        renderHistory(hp.items, hp);
       }
     }
     // 本轮结束：实时清单作废（收据芯片由上面的历史重建按 stampTurnSteps 盖出来；
-    // 走「history 不覆盖 DOM 所以跳过重渲染」那条兜底路时本轮不留收据，刷新即恢复）。
+    // 走「这一页不可用所以跳过重建」那条兜底路时本轮不留收据，刷新即恢复）。
     // 输入框上方的进度条随 setBusy(false) 收掉，不在这里结算。
     liveStepsTodos = null;
     // 运行失败：把错误明确渲染到聊天区。DONE 帧的 renderHistory 会把 onError 已加的错误气泡冲掉，
@@ -751,78 +630,6 @@
         })
         .then(function () { if (S.worker) loadCtxUsage(); })
         .catch(fail);
-    });
-  }
-
-  // ============================================================ 文件面板
-
-  function loadFiles(path) {
-    if (!S.worker) return Promise.resolve();
-    var p = path === undefined ? S.fileDir : path;
-    return api('GET', API + '/' + S.worker.id + '/files?path=' + encodeURIComponent(p || '.')).then(function (d) {
-      S.fileDir = d.path || '.';
-      renderFiles(d.entries || []);
-    }).catch(function (e) {
-      renderFiles([]);
-      if (e && e.code !== 'NOT_FOUND') throw e;
-    });
-  }
-
-  // ---- 文件/目录 SVG 图标模板 ----
-  var SVG_FOLDER = '<svg class="i-svg ic-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4a1 1 0 011-1h3.586a1 1 0 01.707.293l1 1A1 1 0 009 4.5V12a1 1 0 01-1 1H3a1 1 0 01-1-1V4z"/></svg>';
-  var SVG_FILE   = '<svg class="i-svg ic-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13 5H8l-1-2H3a1 1 0 00-1 1v9a1 1 0 001 1h10a1 1 0 001-1V6a1 1 0 00-1-1z"/></svg>';
-
-  function renderFiles(entries) {
-    var ul = $('#fileList');
-    ul.innerHTML = '';
-    var cur = S.fileDir || '.';
-    var hasParent = cur !== '.' && cur !== '' && cur !== '/';
-    var total = hasParent ? entries.length + 1 : entries.length;
-    $('#fileEmpty').style.display = total ? 'none' : 'block';
-
-    // ---- 上级目录 ".." 条目（与普通目录行样式一致，仅名称用 ".."） ----
-    if (hasParent) {
-      var pli = el('li', 'file-item file-parent');
-      var prow = el('div', 'frow');
-      var pnm = el('div', 'fname');
-      pnm.innerHTML = SVG_FILE + '<span>..</span>';
-      prow.appendChild(pnm);
-      prow.appendChild(el('div', 'fmeta', '目录'));
-      pli.appendChild(prow);
-      pli.addEventListener('dblclick', function () { fileUp(); });
-      ul.appendChild(pli);
-    }
-
-    // ---- 普通条目 ----
-    entries.forEach(function (f) {
-      var li = el('li', 'file-item');
-      var row = el('div', 'frow');           /* 横向行：图标+名称 | 元信息 | 删除 */
-      var nm = el('div', 'fname');
-      nm.innerHTML = (f.isDir ? SVG_FILE : SVG_FOLDER) + '<span>' + escHtml(f.name) + '</span>';
-      row.appendChild(nm);
-      row.appendChild(el('div', 'fmeta', (f.isDir ? '目录' : fmtSize(f.size)) + (f.modifiedAt ? ' · ' + fmtTime(f.modifiedAt) : '')));
-
-      /* 删除按钮（右侧） */
-      var delBtn = el('button', 'btn-del', '');
-      delBtn.innerHTML = '<svg class="i-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h10M5 4V3a1 1 0 011-1h4a1 1 0 011 1v1M6 7v5M10 7v5M4 4l1 9h6l1-9"/></svg>';
-      delBtn.title = '删除' + (f.isDir ? '目录' : '文件');
-      delBtn.addEventListener('click', function (ev) {
-        ev.stopPropagation();
-        confirmDialog('删除' + (f.isDir ? '目录' : '文件') + ' ' + f.name + '？').then(function (ok) {
-          if (!ok) return;
-          api('POST', API + '/' + S.worker.id + '/files/delete', { path: f.path })
-            .then(function () { toast('已删除', 'ok'); return loadFiles(S.fileDir); }).catch(fail);
-        });
-      });
-      row.appendChild(delBtn);
-      li.appendChild(row);
-
-      /* 双击：目录进入 / 文件打开 */
-      li.addEventListener('dblclick', function () {
-        if (f.isDir) { loadFiles(f.path).catch(fail); }
-        else { openFile(f.path); }
-      });
-      ul.appendChild(li);
     });
   }
 

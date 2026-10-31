@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -17,9 +19,10 @@ import (
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	msvc "github.com/mowen/mowen-go/src/internal/memory/services"
-	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
+	"github.com/mowen/mowen-go/src/internal/schedule"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 	"github.com/mowen/mowen-go/src/internal/wechat"
+	"github.com/mowen/mowen-go/src/internal/workflow"
 )
 
 // PREFIXES worker 路由前缀（历史别名 /api/ai/employees 已废弃移除）。
@@ -38,10 +41,6 @@ type WorkerHandler struct {
 	agent             agentsvc.Agent
 	cancels           *chat.CancelRegistry
 	tasks             daosvc.ITaskDao
-	cycles            daosvc.IReviewCycleDao
-	reviewerRuns      revdao.ReviewerRunDao
-	reviewerDecisions revdao.ReviewerDecisionDao
-	reviewerDao       revdao.ReviewerDao
 
 	bus        *chat.SessionOutputBus
 	dispatcher *chat.ChatSessionManager
@@ -70,6 +69,16 @@ type WorkerHandler struct {
 	// 为 nil 时 wechat start/stop 路由统一返回「未装配」（降级不阻断）。
 	wechatMgr *wechat.Manager
 
+	// schedStore / scheduler 通用定时任务（任务画布）的存储与调度器。
+	// 为 nil 时定时任务路由返回「未装配」降级（不影响其它模块）。
+	schedStore *schedule.Store
+	scheduler  *schedule.Scheduler
+
+	// wfStore / wfScheduler 工作流模块的存储与调度器（无任值守）。
+	// 为 nil 时工作流路由返回「未装配」降级（不影响其它模块）。
+	wfStore    *workflow.Store
+	wfScheduler *workflow.Scheduler
+
 	// snapLive 在飞轮次的开工快照：sessionID -> liveSnap{dir, fromTree}。
 	// 只服务 workspace-diff（运行中的进度芯片）；轮次收尾即摘除，见 captureWorkspaceBefore。
 	snapLive sync.Map
@@ -86,6 +95,95 @@ type WorkerHandler struct {
 // SetLoopRunDao 注入 agentloop 运行记录 DAO，供任务列表给 failed 任务附带失败详情。
 // 由 factory 在装配点调用；不调用时失败徽章点击显示兜底文案。
 func (h *WorkerHandler) SetLoopRunDao(d loopdao.LoopRunDao) { h.loopRuns = d }
+
+// deleteUploadFiles 删除指定孤儿上传附件（位于数据根 uploads/ 下）。供「清空会话 / 删除会话 / 删除员工」
+// 在级联清完关联表数据之后统一调用，把磁盘上的孤儿物理文件收掉。
+//
+// names 已是去重后的文件名（up_xxx.ext），不含目录。每个文件单独删，失败只记日志、不影响清场主流程——
+// 与级联删 agentloop 运行记录同一口径：清场是为了把「已删会话/员工」留下的尾巴收干净，
+// 不该因为某个文件删不掉就让整次删除回滚。names 来自受信任的解析（uploadNamesFromAttachmentJSON
+// 已拒绝 / \ : ..），这里再上一道路径兜底，防止越权删到 uploads 目录之外。
+func (h *WorkerHandler) deleteUploadFiles(names map[string]bool) {
+	if len(names) == 0 || h.config == nil {
+		return
+	}
+	dir := h.config.UploadsDir()
+	clean := filepath.Clean(dir)
+	for n := range names {
+		if n == "" || strings.ContainsAny(n, `/\:`) || strings.Contains(n, "..") {
+			log.Warn("删除会话/员工：跳过一个非法附件文件名，拒绝删除: " + n)
+			continue
+		}
+		p := filepath.Join(dir, n)
+		if !strings.HasPrefix(p, clean+string(os.PathSeparator)) {
+			log.Warn("删除会话/员工：附件路径越界，拒绝删除: " + p)
+			continue
+		}
+		if err := os.Remove(p); err != nil {
+			if os.IsNotExist(err) {
+				continue // 已不在盘上，正常（例如曾被手动清掉）
+			}
+			log.Error("删除会话/员工：删除附件文件失败 " + p + ": " + err.Error())
+			continue
+		}
+		log.Info("删除会话/员工：删除附件文件 " + p)
+	}
+}
+
+// purgeSessionData 删除某会话的全部关联数据（**不含**会话行本身——行由调用方决定软删/硬删），
+// 并返回盘点到的上传附件文件名（供调用方在最后统一删物理文件）。
+//
+// 清场顺序（与「清空会话」同口径，但本方法额外清消息等子表，因为删除会话要「连聊天记录一起没」）：
+//  1. 先盘点上传文件名（删 messages/tasks 之前必须盘，否则 attachments_json 已读不到）；
+//  2. 记忆 Clear；
+//  3. agentloop 运行记录（按任务 + 按会话，手动运行产生的 run 无 task_id）；
+//  4. ClearSession 一次性清掉 messages/chat_events/round_traces/context_archives/context_compactions/messages_compactions；
+//  5. tasks.DeleteBySession 删任务行；
+//  6. 返回上传文件名。
+//
+// 每一步失败只记日志、不回滚整次删除——与「删除会话」「删除员工」的口径一致：清场是为了把
+// 已删会话/员工的尾巴收干净，不该因某张表/某个文件删不动就让整次删除回滚或谎报成功。
+// 之所以把「删物理文件」留在调用方而不是这里：删除员工要对全 worker 的所有会话做一次去重后统一删，
+// 避免每个会话各删一遍、漏删或重复删。
+func (h *WorkerHandler) purgeSessionData(wid, sid string) []string {
+	// 1) 盘点上传文件名（先于删数据）
+	uploadNames := map[string]bool{}
+	for _, n := range h.conversations.SessionUploadFiles(sid) {
+		uploadNames[n] = true
+	}
+	for _, n := range h.tasks.SessionUploadFiles(wid, sid) {
+		uploadNames[n] = true
+	}
+	// 2) 记忆（memory 在测试夹具里可能为 nil，与 loopEngine 同口径做空值守卫，避免删除路径炸 500）
+	if h.memory != nil {
+		h.memory.Clear(sid)
+	}
+	// 3) agentloop 运行记录
+	if h.loopEngine != nil {
+		for _, t := range h.tasks.ListBySession(wid, sid) {
+			if n, derr := h.loopEngine.DeleteRunsByTaskID(t.ID); derr != nil {
+				log.Error("级联删除 agentloop 运行记录失败 task=" + t.ID + ": " + derr.Error())
+			} else if n > 0 {
+				log.Info("级联删除 agentloop 运行记录 task=" + t.ID + " runs=" + itoa(n))
+			}
+		}
+		if n, derr := h.loopEngine.DeleteRunsBySessionID(sid); derr != nil {
+			log.Error("级联删除 agentloop 运行记录(按会话)失败 sid=" + sid + ": " + derr.Error())
+		} else if n > 0 {
+			log.Info("级联删除 agentloop 运行记录(按会话) sid=" + sid + " runs=" + itoa(n))
+		}
+	}
+	// 4) 子表全清（消息/展示行/逐轮追踪/副仓/压缩记录）
+	h.conversations.ClearSession(sid)
+	// 5) 任务行
+	h.tasks.DeleteBySession(wid, sid)
+	// 6) 回传上传文件名
+	out := make([]string, 0, len(uploadNames))
+	for n := range uploadNames {
+		out = append(out, n)
+	}
+	return out
+}
 
 // attachFailReason 给任务 JSON 附上失败详情：最新一次 agentloop run 的 error_msg。
 // 仅 failed 任务查库（N+1 可接受：单会话 failed 任务通常个位数；ListBySession 已物化切片，不在 rows.Next 内查库，
@@ -117,7 +215,7 @@ func attachFailReason(runs loopdao.LoopRunDao, obj jsonx.Object, taskID, status 
 var _ chat.ChatEngineOwner = (*WorkerHandler)(nil)
 
 // NewWorkerHandler 构造并装配生产-消费引擎（bus / cancels / dispatcher）。
-// bus 由 cmd/server 装配点创建并注入（与 ReviewerRunService 共用同一实例），为 nil 时内部新建（兼容测试）。
+// bus 由 cmd/server 装配点创建并注入，为 nil 时内部新建（兼容测试）。
 func NewWorkerHandler(bus *chat.SessionOutputBus,
 	config cfg.ConfigService,
 	modelConfigs daosvc.IModelConfigDao,
@@ -127,10 +225,6 @@ func NewWorkerHandler(bus *chat.SessionOutputBus,
 	memory msvc.MemoryStore,
 	agent agentsvc.Agent,
 	tasks daosvc.ITaskDao,
-	cycles daosvc.IReviewCycleDao,
-	reviewerRuns revdao.ReviewerRunDao,
-	reviewerDecisions revdao.ReviewerDecisionDao,
-	reviewerDao revdao.ReviewerDao,
 	events *common.WebEventBus) *WorkerHandler {
 	if bus == nil {
 		bus = &chat.SessionOutputBus{}
@@ -144,10 +238,6 @@ func NewWorkerHandler(bus *chat.SessionOutputBus,
 		memory:            memory,
 		agent:             agent,
 		tasks:             tasks,
-		cycles:            cycles,
-		reviewerRuns:      reviewerRuns,
-		reviewerDecisions: reviewerDecisions,
-		reviewerDao:       reviewerDao,
 		events:            events,
 	}
 	h.bus = bus
@@ -330,9 +420,6 @@ func (h *WorkerHandler) RunChat(workerID, sid string, req *agentsvc.AgentRequest
 
 func (h *WorkerHandler) ChatHandler() *ChatHandler { return h.chatHandler }
 
-// ReviewerDao 暴露评审员 DAO（供 StatusStreamHandler 组装 SSE 数据推送）。
-func (h *WorkerHandler) ReviewerDao() revdao.ReviewerDao { return h.reviewerDao }
-
 // WorkersDao workers 表 DAO 访问器（agent loop 画布新建节点时复制 worker 配置用）。
 func (h *WorkerHandler) WorkersDao() daosvc.IWorkersDao { return h.workers }
 
@@ -367,6 +454,12 @@ func (h *WorkerHandler) ResumeAll() { h.dispatcher.ResumeAll() }
 func (h *WorkerHandler) Shutdown() {
 	h.dispatcher.Shutdown()
 	h.bus.ClearAll()
+	if h.scheduler != nil {
+		h.scheduler.Stop()
+	}
+	if h.wfScheduler != nil {
+		h.wfScheduler.Stop()
+	}
 	log.Info("WorkerHandler 已关闭任务线程池")
 }
 
@@ -383,12 +476,27 @@ func (h *WorkerHandler) Register(r *services.Router) {
 	NewSessionHandler(h).register(r)
 	NewFileHandler(h).register(r)
 	NewBackgroundTaskHandler(h).register(r)
-	NewWorkerWechatHandler(h).register(r)
+	NewScheduledTaskHandler(h.schedStore, h.scheduler).register(r)
+	NewWorkflowHandler(h.wfStore, h.wfScheduler).register(r)
 }
 
 // SetWechatManager 注入微信监听管理器。由 factory 在装配点调用；不调用时
 // wechat start/stop/status 路由统一返回「未装配」（降级不阻断启动）。
 func (h *WorkerHandler) SetWechatManager(m *wechat.Manager) { h.wechatMgr = m }
+
+// SetScheduler 注入通用定时任务的存储与调度器。由 factory 在装配点调用；不调用时
+// 定时任务路由统一返回「未装配」（降级不阻断启动）。
+func (h *WorkerHandler) SetScheduler(store *schedule.Store, scheduler *schedule.Scheduler) {
+	h.schedStore = store
+	h.scheduler = scheduler
+}
+
+// SetWorkflow 注入工作流模块的存储与调度器。由 factory 在装配点调用；不调用时
+// 工作流路由统一返回「未装配」（降级不阻断启动）。
+func (h *WorkerHandler) SetWorkflow(store *workflow.Store, scheduler *workflow.Scheduler) {
+	h.wfStore = store
+	h.wfScheduler = scheduler
+}
 
 // ------------------------------------------------------------ ChatEngineOwner
 
@@ -403,14 +511,6 @@ func (h *WorkerHandler) SetMessageSource(id, source, sourceName string) {
 func (h *WorkerHandler) Agent() agentsvc.Agent { return h.agent }
 
 func (h *WorkerHandler) Cancels() *chat.CancelRegistry { return h.cancels }
-
-// SetReviewAsync 注入评审调度是否异步剥离 drain（P1-4）。由 main 在 web.Create 后按 config.ReviewAsync() 调用，
-// 转发到 dispatcher（ChatSessionManager），决定评审链在 drain 内同步跑还是交给独立评审池。
-func (h *WorkerHandler) SetReviewAsync(on bool) {
-	if h.dispatcher != nil {
-		h.dispatcher.SetReviewAsync(on)
-	}
-}
 
 func (h *WorkerHandler) Tasks() daosvc.ITaskDao { return h.tasks }
 
@@ -482,10 +582,14 @@ func (h *WorkerHandler) RequestFromTask(task *daosvc.TaskRow) *agentsvc.AgentReq
 		Session:  s,
 		UserText: task.UserText,
 		Images:   parseImagesJSON(task.ImagesJS),
-		Model:    modelCfg,
-		Mode:     firstNonBlank(task.Mode, firstNonBlank(s.Mode, w.Mode, h.workerConfig(w).DefaultMode())),
-		Stream:   true,
-		TaskID:   task.ID,
+		// 附件必须从任务行重建：这条路的请求不是提交时那份对象，而是这一行重新拼出来的，
+		// 少这一句就等于「排队/流式提交的附件在跑起来时不存在」（症状：传了 PDF 模型说读不到）。
+		// 这一行存的是提交那一刻的附件，可能是「只有 url 没有正文」的老壳，所以同样要补。
+		Attachments: h.hydratedAttachments(parseAttachmentsJSON(task.AttachmentsJS)),
+		Model:       modelCfg,
+		Mode:        firstNonBlank(task.Mode, firstNonBlank(s.Mode, w.Mode, h.workerConfig(w).DefaultMode())),
+		Stream:      true,
+		TaskID:      task.ID,
 	}
 	return req
 }
@@ -553,6 +657,31 @@ func (h *WorkerHandler) mustOwnedSession(c *services.Ctx, w *daosvc.Worker, sid 
 		panic(common.ErrForbidden("会话不属于该 worker: " + sid))
 	}
 	return s
+}
+
+// historySessionVisible 读侧查询（刷新 / 翻页取历史）的会话归属闸：sid 这个会话的行能不能进本 worker 的响应。
+//
+// 【安全】messages 表没有 worker_id 列（只有 worker_sessions 带），归属只能经会话行推出来。
+// history 端点过去把请求里的 sessionId 直接交给 DAO 取数，拿 A 的 workerId 配 B 的 sid 就能把 B 的对话
+// 读出来画进 A 的聊天区；同文件的 clear 早就走 mustOwnedSession，读侧一直是漏的那半边。
+// 三条分支各有各的理由，别把它们并成一条：
+//   · 行属于本 worker ⇒ true；
+//   · 行属于别的 worker ⇒ 403（与 clear 同一口径的 panic）：越权读必须可见地拒绝，
+//     不许伪装成「这个会话没有历史」——那样调用方会以为自己把数据读对了；
+//   · 行不存在或已软删 ⇒ false（调用方回空页）：不给 404 是因为「刷新一个刚被清掉的会话」是正常操作，
+//     404 会让整块聊天区空白，而前端无从区分「没有历史」和「取历史失败」。
+func (h *WorkerHandler) historySessionVisible(w *daosvc.Worker, sid string) bool {
+	s, err := h.sessions.FindByID(sid)
+	if err != nil {
+		rethrow(err, "查询会话失败")
+	}
+	if s == nil || s.Deleted() {
+		return false
+	}
+	if w != nil && s.WorkerID != w.ID {
+		panic(common.ErrForbidden("会话不属于该 worker: " + sid))
+	}
+	return true
 }
 
 // mustOwnedPendingTask 在**当前 worker 的**待处理队列里定位任务。
@@ -661,7 +790,12 @@ func (h *WorkerHandler) buildRequest(c *services.Ctx, w *daosvc.Worker, stream b
 		panic(common.ErrBadRequest("当前模型未开启「视觉 / 图片」能力，无法上传或发送图片。请在模型配置中开启「视觉」后重试。"))
 	}
 
+	// 附件正文在上传那一跳就取好了（PDF 与 doc/docx/pptx/xlsx 同路，见 upload_doc.go）。
+	// 这里再补一道是为那些**没带正文**的附件对象兜底：老版本上传的那一份、重新生成时
+	// 从库里还原的那一份、或从文件面板直接挂上来的那一份，形状都是「只有 url、content 空着」。
+	// 不补的话模型手上只有一行文件名，只能如实说「读不到」——而文件就在盘上。
 	attachments := parseAttachments(c.Arr("attachments"))
+	h.hydrateAttachmentContents(attachments)
 	if len(attachments) > 0 && !modelCfg.ImageURLEnabled {
 		hasImage := false
 		for _, a := range attachments {
@@ -691,11 +825,27 @@ func (h *WorkerHandler) buildRequest(c *services.Ctx, w *daosvc.Worker, stream b
 	return req
 }
 
+// hydratedAttachments 把一批附件里缺正文的那些补上，原样回传（便于直接塞进请求字段）。
+func (h *WorkerHandler) hydratedAttachments(items []jsonx.Object) []jsonx.Object {
+	h.hydrateAttachmentContents(items)
+	return items
+}
+
+// hydrateAttachmentContents 按数据根目录下的 uploads 给文档附件补正文。
+//
+// 配置缺席时 RootDir 为空 → 那一层自己会整批放过（不猜目录），所以这里不必再判一次。
+func (h *WorkerHandler) hydrateAttachmentContents(items []jsonx.Object) {
+	if h.config == nil || len(items) == 0 {
+		return
+	}
+	hydrateAttachmentContents(items, h.config.UploadsDir(), h.config.AttachTextCap())
+}
+
 // historyJson 会话历史（前端 renderHistory / 热重连 history 帧共用）的 JSON 数组。
 //
 // 走「messages 表行」直接序列化（而非 memory.LoadChatLog → model.ChatMessage）：
 // model.ChatMessage 是送给模型的消息结构，没有 source / sourceName 字段，
-// 经它中转会把「我发的 / 评审员 XXX 发的」角色标识全部丢掉——刷新页面后评审员反馈气泡
+// 经它中转会把「我发的 / 角色 XXX 发的」角色标识全部丢掉——刷新页面后角色气泡
 // 退化成一条看不出来源的普通用户消息（需求 8.6：刷新后仍必须能区分角色）。
 func (h *WorkerHandler) historyJson(sid string, limit, offset int) jsonx.Array {
 	arr := jsonx.NewArray()
@@ -714,6 +864,50 @@ func (h *WorkerHandler) historyJson(sid string, limit, offset int) jsonx.Array {
 }
 
 
+// historyJsonPage 刷新分页版历史：最新 limit 行（硬天花板，页边界可切在一轮中间）+ 页外是否还有更旧的。
+//
+// 装配口径与 historyJson 完全一致（同一套 ToJSON + attachTraceRows），只多一个游标 ——
+// 两条路径若各装一遍，「刷新看到的」和「实时看到的」就会分叉（那是 render 一致性那一整族的老账）。
+// DAO 出错时退回整段历史（与 historyJson 的兜底同一个形状）：宁可这一屏多画点，也不能画空。
+func (h *WorkerHandler) historyJsonPage(sid string, before, limit int) (jsonx.Array, bool) {
+	rows, hasOlder, err := h.conversations.ListHistoryTailPage(sid, before, limit)
+	if err != nil {
+		return h.historyJson(sid, 0, 0), false
+	}
+	arr := jsonx.NewArray()
+	for _, r := range rows {
+		arr.Add(r.ToJSON())
+	}
+	h.attachTraceRows(sid, rows, arr)
+	return arr, hasOlder
+}
+
+// historyPageEnvelope 刷新历史的对外信封：{items, olderThan, hasOlder, sessionId}。
+//
+// 为什么不再是裸数组：前端要凭 hasOlder 决定「上翻还发不发下一次请求」，而这个判据只有服务端数得准
+// —— 一页的行数虽有硬天花板，但前端不必、也不该去猜服务端那一页取的是哪个数：判据只认信封这一格。
+// olderThan 是下一页的游标（本页最小 seq）；没有更旧的一页时为 0。
+func historyPageEnvelope(items jsonx.Array, hasOlder bool, sid string) jsonx.Object {
+	olderThan := 0
+	for _, o := range items.Objects() {
+		if s := o.Int("seq"); s > 0 && (olderThan == 0 || s < olderThan) {
+			olderThan = s
+		}
+	}
+	if !hasOlder {
+		olderThan = 0
+	}
+	out := jsonx.NewObject()
+	out.Put("items", items)
+	out.Put("olderThan", olderThan)
+	out.Put("hasOlder", hasOlder)
+	// sessionId 只有这一个装配点：三处出口（刷新查询、内嵌帧、热重连帧）全走本函数。
+	// 两处内嵌帧各自再 Put 一次就是第二个出处 —— 后写会覆盖前写，而「漏盖一处」不报错，
+	// 只是那条路径静默失去前端的会话归属判据（见前端 historyPageIsMine）。
+	out.Put("sessionId", sid)
+	return out
+}
+
 // historyJsonByWorker 当 sessionId 为空时，回退到按 worker 查全部会话消息（跨会话历史）。
 // 解决「切换 worker 后 sessionId 为空导致聊天区空白」的问题。
 func (h *WorkerHandler) historyJsonByWorker(workerID string) jsonx.Array {
@@ -726,24 +920,37 @@ func (h *WorkerHandler) historyJsonByWorker(workerID string) jsonx.Array {
 	return arr
 }
 
-// historyForReconnect 热重连历史帧：含历史轮次 + 本轮 user，截断本轮 user 之后的 assistant/tool。
-func (h *WorkerHandler) historyForReconnect(sid string) jsonx.Array {
-	all := h.historyJson(sid, 0, 0)
-	if all.Size() == 0 {
-		return all
+// historyTailPage 内嵌在对话响应 / SSE 帧里那一页历史的行数，与前端 HIST_PAGE 同值。
+//
+// 为什么服务端也要钉一个数：这三处（同步 /chat 的回包、DONE 帧、泵尾合成帧）过去下发的是**整段**历史，
+// 前端据此整块重画。刷新那一侧改成尾页之后，若这几处不动，一轮结束时的 DONE 重建就会把
+// 「刷新不一次画完」整条策略原地退化成整段重画 —— 用户看到的还是每次收尾全闪一遍。
+const historyTailPage = 13
+
+// historyPageFrame 内嵌历史帧的统一装配：最新一页 + 游标 + 这页属于哪个会话。
+//
+// sessionId 必须带：前端原来靠「页里有没有 DOM 上那几句用户话」的正文子串比对来拦陈旧帧
+// （historyCoversDom），而分页后「页里没有」不再等于「这帧是错的」——更旧的行本来就不该在尾页里，
+// 那条判据会天天误拦。换成两个真判据：这页点名属于哪个会话（拦「按错误/过期 sessionId 取数」，
+// 正是老注释点名的那类事故），以及这页够不够新（见前端 historyPageUsable 的第二条）。
+func (h *WorkerHandler) historyPageFrame(sid string) jsonx.Object {
+	items, hasOlder := h.historyJsonPage(sid, 0, historyTailPage)
+	return historyPageEnvelope(items, hasOlder, sid)
+}
+
+// historyForReconnect 热重连历史帧：**以会话最后一条 user 提问收尾**的一页。
+//
+// 在飞那一轮的 assistant/tool 不进这一帧（留给随后的 delta 帧重建，否则同一轮画两串气泡）。
+// 过去靠「取最新一页 → 页内找最后一条 user → 砍掉它之后的行」实现；页有硬天花板后那条路会静默失效：
+// 一轮的行多到装不进最新那一页时，页里可能一条 user 都没有 ⇒ lastUser=-1 ⇒ 一格都不截，
+// 在飞那轮的行被整帧下发。现在把窗口直接锚在那条提问上（beforeSeq=LastUserSeq+1：探针那条 SQL
+// 写的是 seq<beforeSeq，+1 才把这条本身留在页内），在飞那轮天然落在页外，不需要截断。
+// 会话里一条 user 都没有时（异常数据）退回最新一页，形状与 historyPageFrame 一致。
+func (h *WorkerHandler) historyForReconnect(sid string) jsonx.Object {
+	before := 0
+	if lastUser := h.conversations.LastUserSeq(sid); lastUser > 0 {
+		before = lastUser + 1
 	}
-	lastUser := -1
-	for i := 0; i < all.Size(); i++ {
-		if all.Obj(i).Str("role") == "user" {
-			lastUser = i
-		}
-	}
-	if lastUser >= 0 {
-		out := jsonx.NewArray()
-		for i := 0; i <= lastUser; i++ {
-			out.Add(all.Obj(i))
-		}
-		return out
-	}
-	return all
+	items, hasOlder := h.historyJsonPage(sid, before, historyTailPage)
+	return historyPageEnvelope(items, hasOlder, sid)
 }

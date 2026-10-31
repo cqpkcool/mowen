@@ -11,10 +11,10 @@ import (
 
 // vocab 是词表：token 文本 → id。
 type vocab struct {
-	m    map[string]int
-	unk  int
-	cls  int
-	sep  int
+	m   map[string]int
+	unk int
+	cls int
+	sep int
 }
 
 // loadVocab 从 vocab.txt（每行一个 token）加载 BERT 风格词表。

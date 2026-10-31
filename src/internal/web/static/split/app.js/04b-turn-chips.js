@@ -63,22 +63,29 @@
   /** stampTurnSteps 给每一轮（以用户消息切分）最后一条可见助手消息盖上 _steps，供脚部芯片渲染。
    *  返回值是**尾组**（= 此刻在飞的那一轮，或刚刚结束的那一轮）的清单，喂给 historyStepsTodos。
    *  返回的是尾组而不是「最后一张找到的清单」：新一轮还没有 todo_write 时必须交出 null，
-   *  否则上一轮的清单会顺着这条链活到新一轮的进度条上。 */
-  function stampTurnSteps(list) {
+   *  否则上一轮的清单会顺着这条链活到新一轮的进度条上。
+   *  @param {Array} list 消息行（服务端按 seq 升序，带 taskId）
+   *  @param {string} [openTailTask] 屏上最旧一行的 taskId —— 上翻前插专用。给了它、且本段**尾组**首行
+   *         的 taskId 与它相同，就说明这半截属于已经上了屏的那一轮：那一轮的真收尾在更新的一页里，
+   *         这里不许盖芯片（否则同一轮挂出两枚步骤收据，点数还停在半截进度上），尾组交回 null。
+   *         不填（刷新整屏重画那条路）= 不判，与分页前的行为逐字一致。 */
+  function stampTurnSteps(list, openTailTask) {
     var msgs = [];
     var tail = null;
-    var close = function () {
+    var close = function (isTail) {
+      // 只判尾组：中间每一组都在「下一条 user」处封口，那一定是完整的一轮，半截无从谈起。
+      var halfOpen = isTail && !!openTailTask && msgs.length > 0 && msgs[0].taskId === openTailTask;
       var todos = msgs.length ? lastTurnTodos(msgs) : null;
-      if (todos) msgs[msgs.length - 1]._steps = todos;
-      tail = todos;
+      if (todos && !halfOpen) msgs[msgs.length - 1]._steps = todos;
+      tail = halfOpen ? null : todos;
       msgs = [];
     };
     (list || []).forEach(function (m) {
       if (!m || m.bundled) return;
-      if (m.role === 'user') { close(); return; }
+      if (m.role === 'user') { close(false); return; }
       if (m.role === 'assistant') msgs.push(m);
     });
-    close();
+    close(true);
     return tail;
   }
 

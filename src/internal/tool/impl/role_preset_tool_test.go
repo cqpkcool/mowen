@@ -8,6 +8,7 @@ import (
 	daoimpl "github.com/mowen/mowen-go/src/internal/dao/impl"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 )
 
 // inMemoryRolePresetDAO 内存版 IRolePresetDao，仅满足 create_role_preset 工具测试所需。
@@ -42,7 +43,7 @@ func (m *inMemoryRolePresetDAO) Update(p *daosvc.RolePreset) (*daosvc.RolePreset
 	return p, nil
 }
 func (m *inMemoryRolePresetDAO) Delete(id string) error { return nil }
-func (m *inMemoryRolePresetDAO) EnsureBuiltIns()         {}
+func (m *inMemoryRolePresetDAO) EnsureBuiltIns()        {}
 
 // TestCreateRolePresetTool_MissingName 验证未给 name 时给出可纠偏提示，不创建。
 func TestCreateRolePresetTool_MissingName(t *testing.T) {
@@ -175,6 +176,100 @@ func contains(s, sub string) bool {
 	return false
 }
 
+// TestCreateRolePresetTool_LoopTypeThreeStates loopType 的三态与回落：
+// 没给这一列 = 不表态（空串，套用它的员工沿用当前画布）；给合法值 = 原样落库并在回执里点名；
+// 给编造的值 = 整颗工具报错且不落库——绝不静默落成 standard，那等于替用户选了一张他没点过的画布。
+func TestCreateRolePresetTool_LoopTypeThreeStates(t *testing.T) {
+	dir := t.TempDir()
+	ds, err := daoimpl.NewDataStore(dir + "/app.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	dao := daoimpl.NewRolePresetDao(ds)
+	tool := NewCreateRolePresetTool(dao)
+
+	out, err := tool.Execute(jsonx.NewObject().Put("name", "不设画布"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contains(out, "建议画布") {
+		t.Errorf("不表态时回执不该出现「建议画布」那句：%q", out)
+	}
+	if p := presetOf(t, dao, "不设画布"); p.LoopType != "" {
+		t.Errorf("没给 loopType 时必须保持不表态（空串），实际=%q", p.LoopType)
+	}
+
+	out, err = tool.Execute(jsonx.NewObject().
+		Put("name", "图片设计师").Put("loopType", loopdao.LoopTypePSDesigner), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(out, loopdao.LoopTypePSDesigner) {
+		t.Errorf("回执应点名建议画布，让用户看得见这次生成到底选了哪张：%q", out)
+	}
+	if p := presetOf(t, dao, "图片设计师"); p.LoopType != loopdao.LoopTypePSDesigner {
+		t.Errorf("合法 loopType 应原样落库，实际=%q", p.LoopType)
+	}
+
+	out, err = tool.Execute(jsonx.NewObject().
+		Put("name", "画布写错的角色").Put("loopType", "photoshop-loop"), nil)
+	if err == nil {
+		t.Fatalf("非法 loopType 应报错，实际 out=%q", out)
+	}
+	if !contains(err.Error(), "不是受支持的画布类型") {
+		t.Errorf("报错要点名是画布类型的问题，实际=%q", err.Error())
+	}
+	if presetOf(t, dao, "画布写错的角色") != nil {
+		t.Error("非法 loopType 时这一行不该落库")
+	}
+}
+
+// presetOf 按名字取一条预设，不存在返回 nil（DAO 没有按名查询的方法，这里只走 List）。
+func presetOf(t *testing.T, dao daosvc.IRolePresetDao, name string) *daosvc.RolePreset {
+	t.Helper()
+	list, err := dao.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	for _, p := range list {
+		if p.Name == name {
+			return p
+		}
+	}
+	return nil
+}
+
+// TestCreateRolePresetTool_SpecCarriesLoopTypeEnum 「AI 新建预设」那条 HTTP 路径把这颗工具
+// 自己的 Spec() 原样下发（不是手抄一份 schema），所以 enum 里没有的类型对 AI 就是不存在。
+// 这条钉住两件事：参数里有 loopType、取值域与 LoopTemplateTypes() 逐枚一致。
+func TestCreateRolePresetTool_SpecCarriesLoopTypeEnum(t *testing.T) {
+	spec := NewCreateRolePresetTool(&inMemoryRolePresetDAO{}).Spec()
+	loop := spec.Obj("function").Obj("parameters").Obj("properties").Obj("loopType")
+	if loop == nil {
+		t.Fatalf("Spec 里没有 loopType 参数（AI 路径收不到这一格）：%v", spec)
+	}
+	enum := loop.Arr("enum")
+	if enum.Size() == 0 {
+		t.Fatalf("loopType 没有 enum（模型只能猜字面值）：%v", loop)
+	}
+	got := map[string]bool{}
+	for i := 0; i < enum.Size(); i++ {
+		got[enum.Str(i)] = true
+	}
+	if !got[""] {
+		t.Error("enum 必须含空串：那是「不表态」这一态，缺它模型就没法表达「这张卡不建议画布」")
+	}
+	for _, m := range loopdao.LoopTemplateTypes() {
+		if !got[m.Type] {
+			t.Errorf("画布类型 %s 没进 enum（AI 路径选不到它）", m.Type)
+		}
+	}
+	if len(got) != len(loopdao.LoopTemplateTypes())+1 {
+		t.Errorf("enum 比「13 类模板 + 空串」多出了东西：%v", got)
+	}
+}
+
 // TestCreateRolePresetTool_RegistryInvoke 端到端：经由工具注册表 Invoke（与 agent 循环调用工具的
 // 同一入口）调用 create_role_preset，验证函数调用确实把角色持久化到 role_presets 表。
 func TestCreateRolePresetTool_RegistryInvoke(t *testing.T) {
@@ -223,4 +318,3 @@ func TestCreateRolePresetTool_RegistryInvoke(t *testing.T) {
 		t.Fatal("未知工具应返回 ok=false")
 	}
 }
-

@@ -21,7 +21,13 @@ import (
 // 明显不对」）。
 //
 // 一次 loop 每轮模型调用 = 一条 assistant 消息（loop_session.ModelStep 每轮 AppendAssistant），
-// 故切出的第 k 轮轨迹挂到该 task 第 k 条 assistant；assistant 少于轮次说明最后一轮仍在执行中
+// 故切出的第 k 轮轨迹挂到该 task 第 k 条 assistant。
+//
+// 刷新分页后传进来的 rows 只是**一页**，而这一页的行数有硬天花板（DAO ListHistoryTailPage），
+// 一轮的行多到装不进一页时页边界就从中间把它切开。于是「第 k 轮」不再等于「页内该 task 的第 k 条
+// assistant」，要平移到本段窗口的第 k-r0+1 条：r0 = 窗口第一条 assistant 全局是第几轮，
+// 由 roundBaseAt 按时间锚定算出。整轮都在页内时 r0 恒为 1，归属与对齐整轮时代逐字相同。
+// assistant 少于轮次说明最后一轮仍在执行中
 // （其 assistant 要等该轮模型调用完成才落库），该轮轨迹行直接舍弃不挂——溢出并入最后一条会让
 // 进行中轮次的 running 节点错挂到上一轮消息末尾（刷新后多出灰色「模型思考」）。
 //
@@ -112,6 +118,14 @@ func (h *WorkerHandler) attachTraceRows(sid string, rows []*daosvc.MessageRow, a
 			win := idxs[pi:next]
 			pi = next
 			rounds := traceRounds(seg.rows) // 段内轮次（与 seg.rows 同序、1 起）
+			// r0 = 本段窗口第一条 assistant 在本 run 里的轮号（页从一轮中间切开时 >1）。
+			// 窗口为空时不必算：下面每个 k 都 >= len(win)=0，整段照旧全部舍弃。
+			r0 := 1
+			if len(win) > 0 {
+				if base := roundBaseAt(seg.rows, rounds, rows[win[0]].CreatedAt); base > r0 {
+					r0 = base
+				}
+			}
 			// 轮次 → 目标 assistant；targetRound 记该消息承载的首轮号。
 			// 段内进行中的轮次（k 超出本段窗口）直接舍弃、**不再溢出并入最后一条**：任务的
 			// assistant 在 ModelStep 完成模型调用后才落库（AppendAssistant），正在执行的第 N 轮
@@ -124,7 +138,10 @@ func (h *WorkerHandler) attachTraceRows(sid string, rows []*daosvc.MessageRow, a
 				if rounds[i] > total {
 					total = rounds[i]
 				}
-				k := rounds[i] - 1
+				k := rounds[i] - r0
+				if k < 0 {
+					continue // 该轮那条 assistant 在更旧的一页里：由那一页挂，这里挂不上也不该挂
+				}
 				if k >= len(win) {
 					continue // 本段进行中/未落库轮次：舍弃，防错挂上一轮
 				}
@@ -204,6 +221,32 @@ func runOfTraceRow(r *daosvc.MessageRow) string {
 		return g[:i]
 	}
 	return g
+}
+
+// roundBaseAt 返回「窗口第一条 assistant 是本 run 的第几轮」，即映射要平移的量 r0。
+//
+// 锚点用时间，因为只有时间能跨过页边界：一条 assistant 在它那轮的模型调用之后才落库，而下一轮
+// 的首枚轨迹行又在它之后 —— 于是 a_1 < c_1 <= c_1、 a_2 < c_2 …（a=轮首轨迹行、c=assistant）
+// ⇒ 严格早于 win[0] 那条 assistant 的轮数，恰好就是 win[0] 自己的轮号。
+//
+// 比较刻意用**严格小于**：同一毫秒里更常见的是「上一条 assistant 刚落库、下一轮就开跑」（c_r 与 a_{r+1}
+// 同毫秒），用 <= 会把 win[0] 多算一轮，轨迹整体往后串一格。反方向（a_r 与 c_r 同毫秒 = 一轮跑完不足
+// 1ms）要求那一轮的模型调用在 1ms 内返回，真机上不成立；测试夹具要覆盖切开的那一页时必须自己写入
+// 互不相同的 CreatedAt，别拿 tight loop 里的同一个毫秒值当证据。
+// 返回 0（锚点全不早于 win[0]）由调用方兜成 1，即退回对齐整轮时代的归属。
+func roundBaseAt(segRows []*daosvc.MessageRow, rounds []int, assistantCreatedAt int64) int {
+	seen := map[int]bool{}
+	n := 0
+	for i, r := range segRows {
+		if i >= len(rounds) || seen[rounds[i]] {
+			continue // 只认每轮的首枚轨迹行：它就是那一轮的起点时间
+		}
+		seen[rounds[i]] = true
+		if r.CreatedAt > 0 && r.CreatedAt < assistantCreatedAt {
+			n++
+		}
+	}
+	return n
 }
 
 // traceRounds 给一段轨迹行切轮（返回与入参同序、1 起的轮次）。

@@ -1,0 +1,112 @@
+/* ═══════════════════════════════════════════════════════════════
+   26-doc-pdf.css — 版式那格的 PDF 读者（08a-doc-pdf.js 自己造的那两棵）
+
+   分工与 24 / 25 同一条，但**更严**：那两族的数来自后端按文件读的样式，写成 inline style；
+   这一族的数来自 PDF.js 自己算的版面——每一页的宽高、每一条文字的 left/top/font-size 都是它
+   落在 inline 上的（文字层那一条还带一个 --scale-factor，必须与递给它的 viewport.scale 同值）。
+   所以本文件只管四样，一条排版量都不碰：
+     ① 「一页＝一张白纸」的身份：白底、投影、页与页之间的空隙；
+     ② 画布与文字层叠在同一个盒子上（两块都是绝对定位，盒子由 JS 按文件尺寸定）；
+     ③ 文字层「看得见选、看不见字」的形状——字是透明的，屏幕上看到的字来自下面那张画布；
+     ④ 左边名单里那一枚缩略图，以及它带出来的那一行形状（图在左、页号在右）。
+
+   为什么不给 .wp-pdf-page 写 width/height：那两枚数是文件里的 MediaBox 换算出来的，
+   写进全局样式就有了第二个出处——同一份 PDF 在预览里与在真阅读器里长得不一样，
+   而没人会怀疑到 CSS 头上（24-doc-grid.css 顶部量出来的那条坑，在这里一模一样）。
+
+   深色桌面（.doc-layout-desk 的 #525659）下白底必须写在这一层：画布还没出像素的那几页
+   是纯白的纸，不接管就会在懒画的瞬间变成一块深灰的空洞。
+   ═══════════════════════════════════════════════════════════════ */
+
+/* 一列竖排，页与页之间留空隙；宽度由最宽的那一页定（.fm-doc-pages 已经是 max-content）。
+   这一份内距会被 08a 的 fmPdfFit **量**出来（getComputedStyle），不在 JS 里抄数——
+   抄了就有第二个出处，改这里而不改那儿，100% 档上会凭空多出一条横向滚动条。 */
+#fmBodyLayout .wp-pdf-doc {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 12px 24px;
+}
+
+/* 一页＝一张纸。width/height/--scale-factor 由 JS 按文件里的页面尺寸写 inline。
+   flex:0 0 auto：不写的话这一列里的纸会被 flex 压扁/拉长。 */
+#fmBodyLayout .wp-pdf-page {
+  position: relative;
+  flex: 0 0 auto;
+  background: #fff;
+  color: #000;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .35);
+}
+
+/* 画布的位：样式尺寸永远等于那张纸（100%），像素缓冲却按 fit×zoom×dpr 出（见 08a 的 fmPdfDraw）。
+   于是放大只让位图更细，不让布局重排——翻页判据读的还是 100% 时那批数。 */
+#fmBodyLayout .wp-pdf-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* 文字层：PDF.js 把每条文字造成一个绝对定位的 span（left/top 是那页的百分比，font-size 走
+   calc(var(--scale-factor)*Npx)）。这套形状抄自 PDF.js 自带的 text_layer.css——
+   不抄的话每个 span 会按行盒排队，选中框与纸上的字彻底对不上。
+   line-height 必须是 1：默认的 1.5 会把每一条的盒子撑高，跨行拖选时选区会盖住上下半行。 */
+#fmBodyLayout .textLayer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  overflow: hidden;
+  line-height: 1;
+  white-space: pre;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+}
+/* 字是透明的：屏幕上看到的字来自下面那张画布。这一层的存在只为了「可选中、可复制」，
+   以及让 08g 的查找与字数读得到真文本节点（08a 口径 ③）。 */
+#fmBodyLayout .textLayer span {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  transform-origin: 0% 0%;
+}
+/* 选中的那一段画成半透明蓝：压在画布的字上，与真阅读器的选择高亮同一读法。 */
+#fmBodyLayout .textLayer span::selection { background: rgba(0, 110, 255, .35); }
+
+/* 名单里那一枚缩略图。用 box-shadow 而不是 border 描边：全站 `* { box-sizing: border-box }`，
+   border 会从 inline 的那 54px 里抠走两像素，缩略图就被拉伸得和页面比例不一样。 */
+#fmBodyLayout .fm-pdf-thumb {
+  display: block;
+  background: #fff;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--border, rgba(255, 255, 255, .16));
+}
+
+/* 带缩略图的那一行：图在左、页号在右，还是一行。
+   文字必须自己带 nowrap/ellipsis——基类那两条是打在「整行只有一个文本节点」的假设上的，
+   这里整行是 flex，省略号要算在 label 那一格上（见 08g 的 fmNavItem）。 */
+#fmBodyLayout .fm-outline-with-thumb {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+#fmBodyLayout .fm-outline-thumb { flex: 0 0 auto; }
+#fmBodyLayout .fm-outline-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

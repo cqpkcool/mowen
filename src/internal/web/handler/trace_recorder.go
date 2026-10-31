@@ -24,7 +24,7 @@ import (
 //   - 模型节点的流式产出按节流窗口增量写入其输出子行（status 仍为 1），节点完成时补齐尾段并置 0；
 //   - 非模型节点（判定/分支/校验/结束）在完成时一次性写入输出子行。
 //
-// 轨迹行仅供展示与回看，既有聊天消费方（ListChatLog* / LoadChatLog / 评审上下文）按 role 过滤，
+// 轨迹行仅供展示与回看，既有聊天消费方（ListChatLog* / LoadChatLog）按 role 过滤，
 // 不会被这些行污染。
 type traceRecorder struct {
 	conv       daosvc.IConversationDao

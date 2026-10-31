@@ -21,7 +21,7 @@ func NewDocxEngine() spi.Engine {
 }
 
 // docPart 正文所在 part。锚点全部相对它算；页眉页脚是别的 part，本模块 v1 不碰。
-const docPart = "word/document.xml"
+const docPart = ooxml.PartDocument
 
 // docxDoc 装载好的文档：正文树 + 三份旁证 part + 规范段落序列。
 type docxDoc struct {
@@ -29,7 +29,7 @@ type docxDoc struct {
 	body     *ooxml.Node
 	styles   styles
 	numb     numbering
-	rels     rels
+	rels     ooxml.Rels
 	paras    []ooxml.Element // 规范锚点序列：p:N 就是这里的第 N 项
 	warnings []string
 }
@@ -57,7 +57,7 @@ func loadDocx(path string) (*docxDoc, *ooxml.Archive, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	d := &docxDoc{root: root, body: root.FirstChild("body"), paras: paras, styles: styles{}, rels: rels{}}
+	d := &docxDoc{root: root, body: root.FirstChild("body"), paras: paras, styles: styles{}, rels: ooxml.Rels{}}
 	if s, ok := a.Data("word/styles.xml"); ok {
 		d.styles = parseStyles(s)
 	} else {
@@ -66,8 +66,8 @@ func loadDocx(path string) (*docxDoc, *ooxml.Archive, error) {
 	if n, ok := a.Data("word/numbering.xml"); ok {
 		d.numb = parseNumbering(n)
 	}
-	if r, ok := a.Data("word/_rels/document.xml.rels"); ok {
-		d.rels = parseRels(r)
+	if r, ok := a.Data(ooxml.RelPartPath(docPart)); ok {
+		d.rels = ooxml.ParseRels(r)
 	} else {
 		d.warn("缺 word/_rels/document.xml.rels：超链接与图片只留文字，不产出目标地址")
 	}
@@ -78,20 +78,14 @@ func loadDocx(path string) (*docxDoc, *ooxml.Archive, error) {
 }
 
 // docxParagraphs 规范锚点序列：**文档顺序的每一个 w:p，含表格单元格与嵌套控件里的段落**。
-//
-// reader 与 patcher 必须共用这一个出处。两处各自枚举时，只要有一处对
-// 「跳不跳空段落」「进不进 sdt」的判断不同，锚点就整体错位——
-// 而错位后的改写照样成功落盘、照样不报错，用户只看到「改错了另一段」。
+// reader 与 patcher 必须共用这一个出处，而这个出处现在是 ooxml.WordBlocks——
+// wordproc 的排版定位也走它，三处不会分叉。
 func docxParagraphs(raw []byte) ([]ooxml.Element, []ooxml.TextRun, error) {
-	elems, runs, err := ooxml.Scan(raw, ooxml.LocalNames("t"))
-	if err != nil {
-		return nil, nil, err
-	}
-	return ooxml.Filter(elems, "p"), runs, nil
+	return ooxml.WordBlocks(raw)
 }
 
 // docxAnchor 段落锚点串；run 级锚点在它后面接 .r:M。
-func docxAnchor(idx int) string { return fmt.Sprintf("p:%d", idx) }
+// （定义在 md_sink.go：两族共用同一个形状。）
 
 // Read docx → Markdown。
 func (e *docxEngine) Read(path string, o spi.ReadOptions) (*spi.ReadResult, error) {
@@ -99,7 +93,11 @@ func (e *docxEngine) Read(path string, o spi.ReadOptions) (*spi.ReadResult, erro
 	if err != nil {
 		return nil, err
 	}
-	r := &docxRenderer{doc: d, arc: a, opt: o}
+	r := &docxRenderer{
+		doc:    d,
+		arc:    a,
+		mdSink: mdSink{opt: o, onWarn: func(msg string) { d.warnings = append(d.warnings, msg) }},
+	}
 	r.run()
 	if got, want := r.paraIdx, len(d.paras); got != want {
 		// 两条枚举一旦不等长，锚点就从某一处开始全体错位。这里不许静默：
@@ -119,21 +117,15 @@ func (e *docxEngine) Read(path string, o spi.ReadOptions) (*spi.ReadResult, erro
 }
 
 // docxRenderer body 块序列 → Markdown，同时推进锚点计数与列表计数器。
-// docxRenderer 只有一个段落计数器 paraIdx：所有路径（正文块、表格单元格、
-// 认不出来的兜底块、被 max_blocks 截断的段落）都经 takeAnchor 领号。
+//
+// Markdown 的形状（块、锚点、围栏、上限）全在嵌进来的 mdSink 里，本类型只管 docx 的树：
+// 谁领号、块从哪个 w:p 来、样式判据。
 type docxRenderer struct {
+	mdSink
 	doc       *docxDoc
 	arc       *ooxml.Archive
-	opt       spi.ReadOptions
-	b         strings.Builder
-	blocks    int
-	media     []string
 	listCount map[int]int
 	curNumID  int // 当前列表实例：换 numId 才重新计数（见 listItem）
-	inCode    bool
-	afterList bool
-	paraIdx   int // 已走过的 w:p 个数＝下一个段落的锚点号
-	stopped   bool
 }
 
 func (r *docxRenderer) run() {
@@ -199,11 +191,7 @@ func (r *docxRenderer) textFallback(n *ooxml.Node) {
 // 上限触发时锚点号**照样已经领走**——退回它会让后续 p:N 全体错位一位。
 func (r *docxRenderer) paragraph(n *ooxml.Node) {
 	idx := r.takeAnchor()
-	if r.opt.MaxBlocks > 0 && r.blocks >= r.opt.MaxBlocks {
-		if !r.stopped {
-			r.doc.warn("已达 max_blocks=%d 上限，自 %s 起后续内容未输出", r.opt.MaxBlocks, docxAnchor(idx))
-			r.stopped = true
-		}
+	if r.overMax(idx) {
 		return
 	}
 	r.renderParagraph(n, r.inlineRuns(n), idx)
@@ -220,9 +208,7 @@ func (r *docxRenderer) renderParagraph(n *ooxml.Node, inline string, idx int) {
 		}
 	}
 	if lvl, ok := r.doc.styles.HeadingLevel(styleID, 0); ok {
-		r.openBlock()
-		r.anchor(idx)
-		r.b.WriteString(strings.Repeat("#", clampLevel(lvl)) + " " + inline + "\n\n")
+		r.heading(idx, lvl, inline)
 		r.sectionBreak(pPr)
 		return
 	}
@@ -233,26 +219,13 @@ func (r *docxRenderer) renderParagraph(n *ooxml.Node, inline string, idx int) {
 			return
 		}
 	}
-	if r.doc.styles.StyleKind(styleID) == KindCode {
-		r.codeLine(idx, inline)
-		return
-	}
-	r.openBlock()
-	r.anchor(idx)
 	switch r.doc.styles.StyleKind(styleID) {
+	case KindCode:
+		r.codeLine(idx, inline)
 	case KindQuote:
-		for _, line := range strings.Split(inline, "\n") {
-			r.b.WriteString("> " + line + "\n")
-		}
-		r.b.WriteString("\n")
+		r.quote(idx, inline)
 	default:
-		if strings.TrimSpace(inline) == "" {
-			// 空段落也要落锚点并占一行：省掉它会让其后所有 p:N 全体前移一位。
-			r.b.WriteString("\n\n")
-			r.sectionBreak(pPr)
-			return
-		}
-		r.b.WriteString(inline + "\n\n")
+		r.plain(idx, inline)
 	}
 	r.sectionBreak(pPr)
 }
@@ -264,65 +237,6 @@ func (r *docxRenderer) sectionBreak(pPr *ooxml.Node) {
 		return
 	}
 	r.b.WriteString("\n---\n\n")
-}
-
-// openBlock 非列表项、非代码行的块开始前必须过这里：
-// 关掉还开着的代码围栏，并补上列表后面那个必须存在的空行
-// （列表项行与下一块之间不空行时，下一块会被 Markdown 认成上一个列表项的延续内容）。
-func (r *docxRenderer) openBlock() {
-	r.endCode()
-	r.breakList()
-}
-
-func (r *docxRenderer) endCode() {
-	if !r.inCode {
-		return
-	}
-	r.b.WriteString("```\n\n")
-	r.inCode = false
-}
-
-func (r *docxRenderer) breakList() {
-	if !r.afterList {
-		return
-	}
-	r.b.WriteString("\n")
-	r.afterList = false
-}
-
-// codeLine 代码样式段落并入当前围栏。
-//
-// 一段一围栏会让一份十行代码在 Markdown 里变成十个围栏，读的人会以为那份代码本来
-// 就被切得七零八落。围栏一直开到第一个非代码块为止。
-func (r *docxRenderer) codeLine(idx int, inline string) {
-	r.breakList()
-	if !r.inCode {
-		r.b.WriteString("```\n")
-		r.inCode = true
-	}
-	r.anchor(idx)
-	r.b.WriteString(inline + "\n")
-}
-
-// takeAnchor 领下一个段落号。表格与兜底路径都走这里，保证只有一个计数器。
-func (r *docxRenderer) takeAnchor() int {
-	i := r.paraIdx
-	r.paraIdx++
-	return i
-}
-
-func (r *docxRenderer) anchor(idx int) {
-	if r.opt.Anchors {
-		fmt.Fprintf(&r.b, "<!--%s-->", docxAnchor(idx))
-	}
-}
-
-// anchorText 给表格单元格用的锚点前缀（块级直接写进 builder，单元格只能拼进文本）。
-func (r *docxRenderer) anchorText(idx int) string {
-	if !r.opt.Anchors {
-		return ""
-	}
-	return "<!--" + docxAnchor(idx) + "-->"
 }
 
 func (r *docxRenderer) listItem(numPr *ooxml.Node, inline string, idx int) {
@@ -370,7 +284,7 @@ func (r *docxRenderer) resetList() { r.listCount = map[int]int{} }
 
 const maxListDepth = 8
 
-// table 一张表 → pipe table，首行为表头。
+// table 一张表 → pipe table（画法在 mdSink.table，与 .doc 同一个出口），首行为表头。
 //
 // 单元格里的段落照样领锚点（拼在单元格文本前缀），这样表格里的一段也能被 p:N 定点改到。
 //
@@ -379,8 +293,12 @@ const maxListDepth = 8
 // 而改写照样落盘、照样不报错。嵌套表格里的段落仍然出现（经单元格的 docParagraphNodes
 // 一次遍历收进来），一个都不丢。TestDocxNestedTableAnchorInvariant 钉的就是这两头。
 func (r *docxRenderer) table(tn *ooxml.Node) {
+	// 一张表只记一块（mdSink.table 里那一次），段内不再判上限，所以闸在这里收一次：
+	// 不收到的话，一张千行的表会整张越过 max_blocks 落进预览页。与 .doc 那一路同形。
+	if r.overMax(r.paraIdx) {
+		return
+	}
 	var rows [][]string
-	width := 0
 	for _, tr := range tn.All("tr") {
 		var cells []string
 		for _, tc := range tr.All("tc") {
@@ -392,26 +310,9 @@ func (r *docxRenderer) table(tn *ooxml.Node) {
 			}
 			cells = append(cells, escapePipe(strings.Join(parts, "<br>")))
 		}
-		if len(cells) > width {
-			width = len(cells)
-		}
 		rows = append(rows, cells)
 	}
-	if len(rows) == 0 || width == 0 {
-		return
-	}
-	for i := range rows {
-		for len(rows[i]) < width {
-			rows[i] = append(rows[i], "")
-		}
-	}
-	r.blocks++
-	r.b.WriteString("| " + strings.Join(rows[0], " | ") + " |\n")
-	r.b.WriteString("|" + strings.Repeat(" --- |", width) + "\n")
-	for _, row := range rows[1:] {
-		r.b.WriteString("| " + strings.Join(row, " | ") + " |\n")
-	}
-	r.b.WriteString("\n")
+	r.mdSink.table(rows)
 }
 
 // docParagraphNodes 一个子树里全部 w:p（文档顺序，含直接子级与任意深度）。

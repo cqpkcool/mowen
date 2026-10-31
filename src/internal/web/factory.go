@@ -1,9 +1,11 @@
 package web
 
 import (
+	"database/sql"
 	"strings"
 	"time"
 
+	"github.com/mowen/mowen-go/src/internal/applypilot"
 	agentimpl "github.com/mowen/mowen-go/src/internal/agent/impl"
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	"github.com/mowen/mowen-go/src/internal/chat"
@@ -16,11 +18,10 @@ import (
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	mcp "github.com/mowen/mowen-go/src/internal/mcp"
 	msvc "github.com/mowen/mowen-go/src/internal/memory/services"
-	reviewimpl "github.com/mowen/mowen-go/src/internal/review/impl"
-	revdao "github.com/mowen/mowen-go/src/internal/reviewer/dao"
-	revsvc "github.com/mowen/mowen-go/src/internal/reviewer/services"
 	skillspi "github.com/mowen/mowen-go/src/internal/skill/spi"
+	"github.com/mowen/mowen-go/src/internal/schedule"
 	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
+	"github.com/mowen/mowen-go/src/internal/workflow"
 	"github.com/mowen/mowen-go/src/internal/web/handler"
 	"github.com/mowen/mowen-go/src/internal/web/impl"
 	"github.com/mowen/mowen-go/src/internal/web/services"
@@ -32,6 +33,37 @@ func nowMs() int64 { return time.Now().UnixMilli() }
 
 // log web 装配日志（Java 侧用 Log.out() 直接 println）。
 var log = common.LogOf("WebFactory")
+
+// wechatReaderAdapter 把 wechat.Manager 适配成 schedule.WechatReader（wechat_read 节点的数据源）。
+// Manager 为 nil 时两个方法都安全返回「未就绪 / 无消息」，让 wechat_read 节点优雅跳过。
+type wechatReaderAdapter struct{ m *wechat.Manager }
+
+func (a wechatReaderAdapter) Status() (bool, string, error) {
+	if a.m == nil {
+		return false, "未装配微信管理器", nil
+	}
+	return a.m.Status()
+}
+
+func (a wechatReaderAdapter) ReadNew(sinceTS int64) ([]schedule.WechatMessage, error) {
+	if a.m == nil {
+		return nil, nil
+	}
+	msgs, err := a.m.ReadNew(sinceTS)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]schedule.WechatMessage, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, schedule.WechatMessage{
+			PeerID:   m.PeerID,
+			PeerName: m.PeerName,
+			Content:  m.Content,
+			TS:       m.TS,
+		})
+	}
+	return out, nil
+}
 
 // Extensions web 层可选扩展的参数聚合体，对应 Java com.mowen.chatroom.web.WebExtensions。
 //
@@ -79,20 +111,6 @@ type Deps struct {
 	RolePresets daosvc.IRolePresetDao
 	// Tasks 任务 DAO，队列与续跑依赖它。
 	Tasks daosvc.ITaskDao
-	// Cycles 评审周期 DAO。
-	Cycles daosvc.IReviewCycleDao
-	// Verdicts 评审裁决 DAO。
-	Verdicts daosvc.IReviewVerdictDao
-	// Reviewers 评审员本体 DAO（深抽：独立包 src/internal/reviewer，委员会面板用）。
-	Reviewers revdao.ReviewerDao
-	// ReviewerRuns 评审跑次 DAO（委员会「历史」面板用）。
-	ReviewerRuns revdao.ReviewerRunDao
-	// ReviewerMessages 评审独立对话流 DAO（委员会「历史」明细用）。
-	ReviewerMessages revdao.ReviewerMessageDao
-	// ReviewerDecisions 评审决策 DAO（委员会「历史」明细用）。
-	ReviewerDecisions revdao.ReviewerDecisionDao
-	// ReviewerRunService 评审调度服务（worker 完成 task 后串行调度各评审员）。
-	ReviewerRunService revsvc.ReviewerRunService
 	// worker agent loop 画布（worker 自身的一对一属性，复用 worker 的 agent loop 驱动）。
 	// 任一 DAO 或引擎为 nil 时，agent loop 路由不挂载（降级不阻断启动）。
 	LoopAgentLoops loopdao.AgentLoopDao
@@ -101,11 +119,10 @@ type Deps struct {
 	LoopRuns       loopdao.LoopRunDao
 	LoopNodeRuns   loopdao.LoopNodeRunDao
 	LoopEngine     *loopsvc.Engine
-	// Bus 输出总线（chat.SessionOutputBus）：由 cmd/server 在装配点创建并同时注入 ReviewerRunService 与
-	// WorkerHandler，确保评审过程 review_round 事件与 worker 内容流共用同一总线，SSE 消费端能实时收到。
-	// 为 nil 时退化为内部新建（兼容测试 / 老路径）。
+	// Bus 输出总线（chat.SessionOutputBus）：由 cmd/server 在装配点创建并注入 WorkerHandler，
+	// 使内容流由同一总线承载，SSE 消费端能实时收到。为 nil 时退化为内部新建（兼容测试 / 老路径）。
 	Bus *chat.SessionOutputBus
-	// EventBus web 层事件总线：把评审员/跑次/任务/后台任务等数据变更通知转成事件，
+	// EventBus web 层事件总线：把任务/后台任务等数据变更通知转成事件，
 	// 由 StatusStreamHandler 消费后通过 SSE 即时推送给浏览器，替代前端定时轮询。
 	// 为 nil 时退化为内部新建（兼容测试 / 老路径）。
 	EventBus *common.WebEventBus
@@ -119,10 +136,13 @@ type Deps struct {
 	// 拿它的长度当「开没开桌面脸」用，恰好会把最该判掉的那一种（无头服务）判成开着。
 	// reveal 那道闸门读的是下面那个 DesktopOn，不是这一份。
 	DesktopFlags []string
+	// DB 全局单连接底层库（与所有模块共用同一 *sql.DB）。定时任务模块直接在其上建表与读写
+	// （建表走 IF NOT EXISTS，存量库安全）。为 nil 时定时任务模块降级不可用。
+	DB *sql.DB
 	// DesktopOn 是本进程**真的开着至少一张桌面脸**（托盘或窗口）的现值，由 app 侧从
 	// desktopFaces 的结果算好递进来。装配层只搬运：重新解析一遍会得到第二套判据。
 	DesktopOn bool
-	// WechatMgr 微信监听管理器（「worker 编辑窗 → 点启动」的落点）。为 nil 时
+	// WechatMgr 微信监听管理器（「定时任务面板 → 微信自动回复 → 点启动」的落点）。为 nil 时
 	// wechat/start|stop|status 三条路由仍注册，但统一返回「未装配」错误（降级不阻断）。
 	WechatMgr *wechat.Manager
 }
@@ -144,7 +164,7 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 
 	// WorkerHandler: worker 相关 API 的入口与协调器（同时是 chat.ChatEngineOwner 实现）
 	// cancels / bus / dispatcher 由它内部自建并持有，故不像 Java 那样从外部传入 CancelRegistry
-	// 总线：优先用装配点注入的同一实例（保证评审事件与内容流共用），否则内部新建（兼容测试）。
+	// 总线：优先用装配点注入的同一实例，否则内部新建（兼容测试）。
 	bus := d.Bus
 	if bus == nil {
 		bus = &chat.SessionOutputBus{}
@@ -154,11 +174,70 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		events = common.NewWebEventBus()
 	}
 	workerHandler := handler.NewWorkerHandler(bus, d.Config, d.ModelConfigs, d.Workers, d.Sessions,
-		d.Conversations, d.Memory, d.Agent, d.Tasks, d.Cycles, d.ReviewerRuns, d.ReviewerDecisions, d.Reviewers, events)
+		d.Conversations, d.Memory, d.Agent, d.Tasks, events)
 	// 注入 agentloop 运行 DAO：任务列表给 failed 任务附带失败详情（点「失败」徽章展开）。
 	workerHandler.SetLoopRunDao(d.LoopRuns)
 	// 注入微信监听管理器：wechat start/stop/status 三条路由的落点（nil 时路由降级返回未装配）。
 	workerHandler.SetWechatManager(d.WechatMgr)
+
+	// 通用定时任务（任务画布）：store + 执行器 + 进程级调度器。
+	// 执行器的 Runner 复用 worker agent loop 引擎（与微信自动回复同一条触发入口）；
+	// WechatReader 把微信管理器适配进 schedule 包（wechat_read 节点按需拉取新消息）。
+	schedStore := schedule.NewStore(d.DB)
+	if err := schedStore.EnsureSchema(); err != nil {
+		log.Warnf("[schedule] 建表失败，定时任务模块不可用：%v", err)
+	} else {
+		exec := schedule.NewExecutor(schedule.ExecutorDeps{
+			Runner:  d.LoopEngine,
+			Wechat:  wechatReaderAdapter{d.WechatMgr},
+		})
+		sched := schedule.NewScheduler(schedStore, exec)
+		sched.Start(15 * time.Second)
+		workerHandler.SetScheduler(schedStore, sched)
+	}
+
+	// 工作流模块（模仿定时任务）：store + 执行器 + 进程级调度器（无任值守）。
+	// 执行器的 Runner 由 applypilot 引擎驱动（自动投简历等内置工作流真正跑一轮投递）；
+	// 用户自建工作流走通用图遍历记录执行。首次启动 SeedBuiltins 写入「默认工作流 / 自动投简历」。
+	wfStore := workflow.NewStore(d.DB)
+	if err := wfStore.EnsureSchema(); err != nil {
+		log.Warnf("[workflow] 建表失败，工作流模块不可用：%v", err)
+	} else {
+		if seedErr := wfStore.SeedBuiltins(); seedErr != nil {
+			log.Warnf("[workflow] 播种内置工作流失败：%v", seedErr)
+		}
+		// 工作流执行体：把 applypilot 引擎接到 Executor，使「自动投简历」等内置工作流真正跑一轮。
+		// 安全默认：浏览器用 StubBrowser（绝不 headless 裸提交），策略用 DefaultStrategy（AutoSubmit=false，
+		// 一切值得投的职位先进人工审核闸门）；真正投递由用户显式开启 autoSubmit 或经审核确认触发。
+		wfRegistry := applypilot.NewRegistry()
+		wfStrategy := applypilot.DefaultStrategy()
+		wfBrowser := applypilot.StubBrowser{}
+		wfRepo := workflow.NewMemRepo()
+		wfCandidate := loadApplyCandidate(d.Config.RootDir())
+		wfAP := applypilot.New(applypilot.Deps{
+			Registry: wfRegistry,
+			Browser:  wfBrowser,
+			Strategy: wfStrategy,
+			Repo:     wfRepo,
+			LLM:      nil, // v1 不做 LLM 定制；接入 LLMRunner 后自动启用简历定制
+			Log:      common.LogOf("ApplyPilot"),
+		})
+		wfRunner := workflow.NewApplyPilotRunner(workflow.ApplyPilotRunnerDeps{
+			AutoPilot: wfAP,
+			Candidate: wfCandidate,
+			Query: applypilot.Query{
+				Keywords: strings.Join(wfCandidate.Preferences.TargetRoles, " "),
+				Location: strings.Join(wfCandidate.Preferences.Locations, " "),
+				Remote:   wfCandidate.Preferences.RemoteOK,
+				Limit:    50,
+			},
+			Log: common.LogOf("WorkflowRunner"),
+		})
+		wfExec := workflow.NewExecutor(wfRunner).SetLogger(common.LogOf("WorkflowExecutor"))
+		wfSched := workflow.NewScheduler(wfStore, wfExec)
+		wfSched.Start(15 * time.Second)
+		workerHandler.SetWorkflow(wfStore, wfSched)
+	}
 	// 注入 worker 配置刷新器：使运行中 agent loop 每轮重新拉取最新 worker 配置（读穿缓存 + 保存失效），
 	// worker 保存后立即生效，无需新会话/重启。
 	if da, ok := d.Agent.(*agentimpl.DefaultAgent); ok {
@@ -168,8 +247,6 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 
 	// ConfigHandler: AI 配置相关 API（Provider 列表、模型配置 CRUD、连通性探测）
 	handler.NewConfigHandler(d.ModelConfigs, d.Workers).Register(router)
-	// TestRequestHandler: 调试代理（评审跑次「▶ 测试本次请求」弹窗用，服务端代发 HTTP 请求）
-	handler.NewTestRequestHandler().Register(router)
 	// BasicInfoHandler: 系统基础信息（运行参数维护）API
 	handler.NewBasicInfoHandler(d.Config).Register(router)
 	// FsHandler: 文件系统浏览 API（盘符、目录、工作区）
@@ -189,44 +266,15 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		handler.DesktopHomeURL(d.Config.Host(), d.Port),
 		d.DesktopOn,
 	).Register(router)
-	// UploadHandler: 图片上传 + 回看（/api/ai/uploads、/uploads/:file）
+	// UploadHandler: 文件上传 + 回看（/api/ai/uploads、/uploads/:file）
+	// PDF 转 Markdown 已改为 function calling（pdf_to_markdown 工具，见 tool/factory.go）：
+	// 上传侧只做本地文本层提取，不再调大模型。
 	handler.NewUploadHandler(d.Config).Register(router)
 	// RolePresetHandler: 角色预设 CRUD API
 	if d.RolePresets != nil {
 		// Ext.Tools 是「AI 新建预设」的可选工具清单来源与幻觉工具名筛子；未装配时该路由自己报可见错误。
 		handler.NewRolePresetHandler(d.RolePresets, workerHandler, d.Ext.Tools).Register(router)
 	}
-
-	// ReviewHandler: 评审委员会 API（CRUD + 委员会监控 + 手动触发）。
-	// 评审编排层复用 WorkerHandler 的 dispatcher（生产-消费调度器）作为评审流水线的承载。
-	reviewService := reviewimpl.NewReviewService(reviewimpl.Deps{
-		Dispatcher: workerHandler.Dispatcher(),
-		Memory:     d.Memory,
-		Config:     d.Config,
-		Cycles:     d.Cycles,
-		Verdicts:   d.Verdicts,
-		Tasks:      d.Tasks,
-		Workers:    d.Workers,
-		// 评审调度服务（深抽：独立包 src/internal/reviewer）：worker 完成 task 后由其串行调度评审员。
-		ReviewerRun: d.ReviewerRunService,
-		ReviewerDao: d.Reviewers,
-		// 评审跑次与决策明细 DAO（委员会「历史」tab 一键清空用）。
-		ReviewerRuns:      d.ReviewerRuns,
-		ReviewerDecisions: d.ReviewerDecisions,
-		// 评审阶段级事件（review_start / review_done(revising)）经总线下发到员工会话，
-		// 使「正在审查」气泡在评审真正开始时即出现（与 worker handler 共用同一总线实例）。
-		Bus: bus,
-		// EventBus：评审员/跑次数据变更事件总线，StatusStreamHandler 消费后经 SSE 推给浏览器，
-		// 替代前端对 /reviewers、/reviewer-runs 的定时轮询。
-		EventBus: events,
-	})
-	// 嵌 agent loop 的串行评审：桥接引擎「任务完成」钩子到 reviewService.ReviewAfterTask。
-	// ReviewAfterTask 在 worker drain 收尾时由 ChatSessionManager.postDrain 同步调用，
-	// 作为一段同步串行步骤嵌在 worker agent loop 内（取代旧版独立异步 goroutine / 补审队列）。
-	// 评审员按 order_no 串行上场，每人独占一整个闭环阶段（A 整轮 → B 整轮 → C 整轮），
-	// FAIL 时通过 ContinueTask 把反馈作为修订子任务发回员工、由 postDrain 自动续跑当前 loop。
-	workerHandler.Dispatcher().SetTaskDoneCallback(reviewService.ReviewAfterTask)
-	handler.NewReviewHandler(reviewService, workerHandler, d.Reviewers, d.ReviewerRuns, d.ReviewerDecisions, d.ReviewerMessages).Register(router)
 
 	// AgentLoopHandler: worker agent loop 画布 API（画布 1:1 挂在 worker 下，节点/连线 CRUD + 运行触发与详情）。
 	// 画布样式与反思图一致，但多出判断/分支节点（judge/branch/validate）用于控制流程；
@@ -236,7 +284,9 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		// 注入聊天主链路：worker 有启用的 agent loop 画布时，对话按画布驱动（RunChat 内分发）。
 		workerHandler.SetLoopEngine(d.LoopEngine)
 		handler.NewAgentLoopHandler(d.LoopEngine, workerHandler,
-			d.LoopAgentLoops, d.LoopNodes, d.LoopEdges, d.LoopRuns, d.LoopNodeRuns, d.Conversations).Register(router)
+			d.LoopAgentLoops, d.LoopNodes, d.LoopEdges, d.LoopRuns, d.LoopNodeRuns, d.Conversations,
+			// 工具注册表：上传整理那一趟唯一真调用工具的入口（其余路由不碰）。
+			d.Ext.Tools).Register(router)
 	}
 
 	// KnowledgeHandler: 知识库 HTTP 出口（库清单与可用性读数 + 把一个本机目录灌进库）。
@@ -250,7 +300,7 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	handler.NewQdrantHandler().Register(router)
 
 	// 可选扩展路由：mcp / skill / tools / debug（注册表由 cmd/server 装配后传入，未装配则跳过）
-	registerExtensions(router, d.Config, d.Workers, d.Ext)
+	registerExtensions(router, d.Config, d.Workers, d.ModelConfigs, d.Ext)
 
 	// 健康检查接口：GET /api/health，返回服务状态、worker 数量、根目录与当前时间戳
 	router.Get("/api/health", func(c *services.Ctx) error {
@@ -293,7 +343,8 @@ func Start(d Deps) (services.WebServer, *handler.WorkerHandler, error) {
 // 四者互相独立：任一注册表未装配（nil）时只跳过它自己，不影响其余路由。
 // mcp / skill 的重载接口需要往全局 ToolRegistry 里替换工具分组，
 // 因此 tools 为空时这两组路由也不挂载（否则 reload 必然空指针）。
-func registerExtensions(router *services.Router, config cfg.ConfigService, workers daosvc.IWorkersDao, ext Extensions) {
+func registerExtensions(router *services.Router, config cfg.ConfigService, workers daosvc.IWorkersDao,
+	modelConfigs daosvc.IModelConfigDao, ext Extensions) {
 	tools := ext.Tools
 
 	if tools != nil && ext.Mcp != nil {
@@ -349,6 +400,15 @@ func registerExtensions(router *services.Router, config cfg.ConfigService, worke
 			return nil
 		})
 		log.Infof("已挂载 /api/tools + /api/tools/execute（工具 %d 个）", len(tools.List()))
+		// 「工具调用」自检：真发一轮带工具的模型请求，判的是 function calling 协议现场
+		// （出站 tools / parallel_tool_calls、finish_reason、tool_calls 执行、提醒判据），
+		// 与上面那条只跑工具、模型不参与的分开。模型配置值表未装配时这页没有可选模型，不挂。
+		if modelConfigs != nil {
+			handler.NewToolCallProbeHandler(tools, modelConfigs, config, func(workerID string) string {
+				return resolveToolExecuteWorkdir(config, workers, workerID)
+			}).Register(router)
+			log.Infof("已挂载 /api/tools/call-protocol")
+		}
 	}
 	if ext.Debug != nil {
 		handler.NewDebugHandler(ext.Debug).Register(router)

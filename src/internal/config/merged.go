@@ -89,8 +89,14 @@ func (m *mergedConfig) DBPath() string    { return m.base.DBPath() }
 func (m *mergedConfig) McpDir() string    { return m.base.McpDir() }
 func (m *mergedConfig) SkillsDir() string { return m.base.SkillsDir() }
 func (m *mergedConfig) Workspace() string { return m.base.Workspace() }
-func (m *mergedConfig) Host() string      { return m.base.Host() }
-func (m *mergedConfig) Port() int         { return m.base.Port() }
+
+// WorkDir / UploadsDir 与 RootDir 同一只手（都从 base 的数据根推出来）：
+// 这里若自己拼一遍，覆盖层与全局层就会解出两棵不同的 uploads —— 上传看得见、读附件读不到。
+func (m *mergedConfig) WorkDir() string { return m.base.WorkDir() }
+
+func (m *mergedConfig) UploadsDir() string { return m.base.UploadsDir() }
+func (m *mergedConfig) Host() string       { return m.base.Host() }
+func (m *mergedConfig) Port() int          { return m.base.Port() }
 
 func (m *mergedConfig) DebugLogEnabled() bool { return m.base.DebugLogEnabled() }
 
@@ -246,20 +252,11 @@ func (m *mergedConfig) DevEnvPaths() map[string]string {
 	return m.base.DevEnvPaths()
 }
 
-// ReviewerTimeoutMs 评审级独立超时（毫秒），默认 120s。直接复用 base 实现（评审配置不随员工覆盖）。
-func (m *mergedConfig) ReviewerTimeoutMs() int {
-	return m.base.ReviewerTimeoutMs()
-}
-
-// ReviewerMaxLoopRounds 评审员内部 agent loop 最大轮数，默认 8。直接复用 base 实现。
-func (m *mergedConfig) ReviewerMaxLoopRounds() int {
-	return m.base.ReviewerMaxLoopRounds()
-}
-
-// ReviewAsync 评审调度是否异步剥离 drain（P1-4）。直接复用 base 实现（全局开关，不随员工覆盖）。
-func (m *mergedConfig) ReviewAsync() bool {
-	return m.base.ReviewAsync()
-}
+// OCR 三格（引擎档位 / 远程模型配置 id / 任务提示词）是机器级选择：这台机器有没有本地 ONNX、
+// 连的是哪台推理服务，都跟具体员工无关，故一律回落基底，不开 worker 覆盖口。
+func (m *mergedConfig) OcrEngineKind() string     { return m.base.OcrEngineKind() }
+func (m *mergedConfig) OcrModelConfigId() string  { return m.base.OcrModelConfigId() }
+func (m *mergedConfig) OcrTaskPrompt() string     { return m.base.OcrTaskPrompt() }
 
 func (m *mergedConfig) ResumeMaxWaitMs() int {
 	return m.oi("resumeMaxWaitMs", m.base.ResumeMaxWaitMs())

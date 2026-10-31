@@ -6,9 +6,9 @@
 // github.com/yalue/onnxruntime_go（ONNX Runtime 的 Go/CGO 绑定，运行时通过
 // SetSharedLibraryPath 手动加载 onnxruntime.dll，无需编译期链接）。
 //
-// 与 nuphus 的 src/desktop/paddle_ocr.rs 保持同一套预处理/推理/后处理管线，
-// 是其在 Go 侧的忠实移植。模型三件套（det/rec ONNX + 字符字典）由 download.go 下载，
-// 目录由 resolveModelsDir 解析（与 nuphus 同优先级）。
+// 与 nuphus 的 crates/desktop-api/src/vision/paddle_ocr.rs 保持同一套预处理/推理/后处理管线，
+// 是其在 Go 侧的忠实移植。模型三件套（det/rec ONNX + 字符字典）本仓不下载、由人工放进
+// 模型目录；目录由 resolveModelsDir 解析（与 nuphus 同优先级）。
 package onnx
 
 import (
@@ -25,11 +25,16 @@ import (
 	ort "github.com/yalue/onnxruntime_go"
 )
 
-// PP-OCRv4 的模型文件名与张量名常量见 consts.go（与 download.go 共享）。
+// PP-OCRv4 的模型文件名与张量名常量见 consts.go（那是这两枚名字的唯一出处，
+// 交付包围栏也从那里解析它们，所以换模型只改 consts.go）。
 // 注意：ONNX 的 输入/输出张量名（detOutName / recOutName）取决于你的导出，
 // 需用 netron 或 onnx 核对后修改 consts.go 中的对应常量。
 
-// PaddleOcrOnnx 是 engine.OcrEngine 的本地实现类（PP-OCRv4，ONNX Runtime 推理）。
+// PaddleOcrOnnx 是 engine.OcrEngine 的本地实现类（PP-OCR 系，ONNX Runtime 推理）。
+//
+// 一本模型对应一个实例：所有「这一本与那一本不一样」的读数都在 bundle 里（文件名、
+// 张量名、det 阈值与外扩、宽高上限），本文件的推理链对它们只读不猜。加一档就是
+// paddle_bundle.go 多一行 + 工厂多一个 case，链子本身不动。
 type PaddleOcrOnnx struct {
 	detSession *ort.DynamicAdvancedSession
 	recSession *ort.DynamicAdvancedSession
@@ -39,37 +44,53 @@ type PaddleOcrOnnx struct {
 	recClassCount int
 	charList      []string
 	modelsDir     string
+	// bundle 这一本模型的差异点清单（见 paddle_bundle.go），构造期定死、之后只读。
+	bundle paddleBundle
 }
 
-// NewPaddleOcrOnnx 构建本地 OCR 引擎：加载检测/识别模型与字符字典。
+// NewPaddleOcrOnnx 构建出厂那一本（PP-OCRv4）的引擎：加载检测/识别模型与字符字典。
 // 模型缺失时返回明确错误（含缺失路径）。
+//
+// 它是 local 档那条兜底链的第一位（见 engine.NewOcrEngine 与 register.go），
+// 所以签名与名字（"paddle-ocr-onnx"）都是历史合同，别顺手改名——
+// nuphus 那三条工具的 engine 字段读数与 vision_engine_test.go 的判据都认它。
 func NewPaddleOcrOnnx() (*PaddleOcrOnnx, error) {
+	return newPaddleOcrOnnx(paddleV4Bundle)
+}
+
+// newPaddleOcrOnnx 按给定的一本模型建两枚会话、读字典、探类别数。
+//
+// 失败一律返回原话（缺文件 / 建会话失败 / 读维度失败），调用方把它登记成档位的
+// 「不可用原因」，最终由 misconfiguredOcr 回灌给模型与面板 —— 这条链上没有任何一处
+// 允许把「这一本起不来」解释成「那就换一本」。
+func newPaddleOcrOnnx(b paddleBundle) (*PaddleOcrOnnx, error) {
 	if err := setupOrt(); err != nil {
 		return nil, err
 	}
-	dir, err := resolveModelsDir()
+	root, err := resolveModelsDir()
 	if err != nil {
 		return nil, err
 	}
-	if err := validateOcrModels(dir); err != nil {
+	dir := b.dir(root)
+	if err := b.validate(dir); err != nil {
 		return nil, err
 	}
 
-	det, err := ort.NewDynamicAdvancedSession(filepath.Join(dir, detModelFile), []string{detInName}, []string{detOutName}, nil)
+	det, err := ort.NewDynamicAdvancedSession(filepath.Join(dir, b.detFile), []string{detInName}, []string{b.detOut}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("加载检测模型失败: %w", err)
 	}
-	rec, err := ort.NewDynamicAdvancedSession(filepath.Join(dir, recModelFile), []string{recInName}, []string{recOutName}, nil)
+	rec, err := ort.NewDynamicAdvancedSession(filepath.Join(dir, b.recFile), []string{recInName}, []string{b.recOut}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("加载识别模型失败: %w", err)
 	}
-	dict, err := loadDict(filepath.Join(dir, dictFile))
+	dict, err := loadDict(filepath.Join(dir, b.dictFile))
 	if err != nil {
 		return nil, err
 	}
 	// 探测识别模型真实输出类别数，并据此构造与训练一致的解码字符表。
 	// PP-OCRv4 rec 输出类别数 = len(dict)+2（首位空格 + 末位 blank）或 len(dict)+1。
-	recClasses, err := recOutputClasses(filepath.Join(dir, recModelFile))
+	recClasses, err := recOutputClasses(filepath.Join(dir, b.recFile))
 	if err != nil {
 		return nil, fmt.Errorf("读取识别模型输出维度失败: %w", err)
 	}
@@ -81,25 +102,27 @@ func NewPaddleOcrOnnx() (*PaddleOcrOnnx, error) {
 		recClassCount: recClasses,
 		charList:      charList,
 		modelsDir:     dir,
+		bundle:        b,
 	}, nil
 }
 
-// Name 实现 engine.OcrEngine。
-func (p *PaddleOcrOnnx) Name() string { return "paddle-ocr-onnx" }
+// Name 实现 engine.OcrEngine：报的是**这一本**模型的名字，不是实现类的名字。
+// 结果里的 engine 字段是「这台机器实际跑了哪一本」唯一的可见证据，两档必须不同名。
+func (p *PaddleOcrOnnx) Name() string { return p.bundle.engineName }
 
-// Available 实现 engine.OcrEngine：模型三件套齐备即可用。
+// Available 实现 engine.OcrEngine：这一本的三件套齐备即可用。
 func (p *PaddleOcrOnnx) Available() bool {
-	dir, err := resolveModelsDir()
+	root, err := resolveModelsDir()
 	if err != nil {
 		return false
 	}
-	return validateOcrModels(dir) == nil
+	return p.bundle.validate(p.bundle.dir(root)) == nil
 }
 
 // Recognize 实现 engine.OcrEngine：检测 → 逐框识别 → CTC 解码。
 func (p *PaddleOcrOnnx) Recognize(img image.Image) ([]engine.TextBlock, error) {
 	rgb := toRGBA(img)
-	boxes, err := p.detect(rgb)
+	boxes, err := p.detect(rgb, p.bundle.detMaxSide)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +132,7 @@ func (p *PaddleOcrOnnx) Recognize(img image.Image) ([]engine.TextBlock, error) {
 	var out []engine.TextBlock
 	for _, b := range boxes {
 		crop := cropImage(rgb, b.x1, b.y1, b.x2, b.y2)
-		text, conf, err := p.recognize(crop)
+		text, conf, err := p.recognize(crop, p.bundle.recMaxW)
 		if err != nil {
 			return nil, err
 		}
@@ -136,8 +159,8 @@ func (p *PaddleOcrOnnx) Recognize(img image.Image) ([]engine.TextBlock, error) {
 
 // ───────────────────────── 检测 ─────────────────────────
 
-func (p *PaddleOcrOnnx) detect(img *image.RGBA) ([]box, error) {
-	data, _, scale, outW, outH := preprocessDet(img)
+func (p *PaddleOcrOnnx) detect(img *image.RGBA, maxSide int) ([]box, error) {
+	data, _, scale, outW, outH := preprocessDet(img, maxSide)
 	inputT, err := ort.NewTensor[float32](ort.NewShape(1, 3, int64(outH), int64(outW)), data)
 	if err != nil {
 		return nil, fmt.Errorf("创建检测输入失败: %w", err)
@@ -157,16 +180,17 @@ func (p *PaddleOcrOnnx) detect(img *image.RGBA) ([]box, error) {
 	if len(dims) != 4 {
 		return nil, fmt.Errorf("不支持的检测输出维度: %v", dims)
 	}
-	return postprocessDet(raw, dims, scale, outW, outH), nil
+	return postprocessDet(raw, dims, scale, outW, outH, p.bundle.detThresh, p.bundle.detUnclip), nil
 }
 
 // preprocessDet 返回 NCHW f32 张量（已归一化）、维度、缩放比与 padding 后的尺寸。
-func preprocessDet(img *image.RGBA) ([]float32, []int64, float32, int, int) {
+// maxSide 是最长边上限：它决定「多小的字还检得出来」，所以由调用方给（Recognize 传 detMaxSide），
+// 判据才能在同一个进程里拿两档值对量同一张图的检出行数。
+func preprocessDet(img *image.RGBA, maxSide int) ([]float32, []int64, float32, int, int) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	maxSide := 960.0
-	limit := maxSide
-	if float64(max(w, h)) <= maxSide {
+	limit := float64(maxSide)
+	if float64(max(w, h)) <= limit {
 		limit = float64(max(w, h))
 	}
 	ratio := limit / float64(max(w, h))
@@ -202,7 +226,10 @@ func preprocessDet(img *image.RGBA) ([]float32, []int64, float32, int, int) {
 
 // postprocessDet 从检测输出提取文本框。
 // 支持两种导出格式：(N,6) 直接给 [cls,score,x1,y1,x2,y2]；或 (1,1,H,W) 概率图（阈值+连通域）。
-func postprocessDet(data []float32, shape []int64, scale float32, outW, outH int) []box {
+//
+// thresh 与 unclip 由调用方从 bundle 里给：这两枚是模型侧的读数（v4 本机量出 0.3/2.0，
+// v6 的 inference.yml 写 0.2/1.4），写死在其中一档都会让另一档静默改变检出的框。
+func postprocessDet(data []float32, shape []int64, scale float32, outW, outH int, thresh float32, unclip float64) []box {
 	ndim := len(shape)
 	if ndim == 2 && shape[1] == 6 {
 		n := int(shape[0])
@@ -227,14 +254,50 @@ func postprocessDet(data []float32, shape []int64, scale float32, outW, outH int
 		w := int(shape[3])
 		bitmap := make([]bool, h*w)
 		for i := 0; i < h*w; i++ {
-			if data[i] > 0.3 {
+			if data[i] > thresh {
 				bitmap[i] = true
 			}
 		}
-		return boxesFromBitmap(bitmap, w, h, scale)
+		return expandDetBoxes(boxesFromBitmap(bitmap, w, h, scale), unclip)
 	}
 	return nil
 }
+
+// expandDetBoxes 按 DB 后处理的 unclip 那一步把每枚框向外铺开 dist。
+//
+// 为什么必须有：概率图上是**字形核心**亮着（笔画那几行），字的上伸部/下伸部与行间留白在图上就是背景。
+// 本包过去的做法是「连通域轴对齐外接框」直接交给识别，等于把一行 24px 的字裁成 12px 薄片，
+// 再被 preprocessRec 等比拉伸到 recImgH —— 拉伸后笔画粗、字距畸变，识别吐出的是「居斤T台」这种
+// 一本正经的胡说（实测置信度还有 0.92，所以整条链一个错都不报）。
+// 本机 1920 宽夹具实测：检出来的框高 6~12px，而真值字形盒高 16~31px。
+//
+// dist 用 PaddleOCR 的同一个式子：面积 × ratio / 周长。长行（w>>h）时它趋近 ratio*h/2，
+// 也就是「框高放大到 1+ratio 倍」，行越长不会无限胖；短方块（比如一枚图标旁的单个字）则近似各边
+// 等量外扩，这正是希望的行为。
+func expandDetBoxes(boxes []box, ratio float64) []box {
+	out := make([]box, 0, len(boxes))
+	for _, b := range boxes {
+		d := int(math.Round(dbUnclipDistance(b, ratio)))
+		out = append(out, box{b.x1 - d, b.y1 - d, b.x2 + d, b.y2 + d})
+	}
+	return out
+}
+
+// dbUnclipDistance 返回一枚框的外扩像素数（面积 × ratio / 周长），退化框（宽或高为 0）给 0。
+func dbUnclipDistance(b box, ratio float64) float64 {
+	w, h := float64(b.x2-b.x1), float64(b.y2-b.y1)
+	peri := 2 * (w + h)
+	if peri <= 0 {
+		return 0
+	}
+	return w * h * ratio / peri
+}
+
+// detUnclipRatio 是 unclip 外扩系数，与 PaddleOCR 的 det_db_unclip_ratio 同一个量纲。
+// 2.0 是在真夹具上量的：核心高 6~12px 的四行外扩后为 18~34px，对应真值 16~31px；
+// 判据是「按外扩框裁出来的端到端字准」，改小它会直接掉（见 ocr_pipeline_ab_test.go 那条 e2e）。
+// 现在它是 paddleV4Bundle 那一行的取值（v6 用它自己 yml 里的 1.4，见 paddle_bundle.go）。
+const detUnclipRatio = 2.0
 
 // boxesFromBitmap 从二值位图做连通域得到文本框（简化版）。
 func boxesFromBitmap(bitmap []bool, w, h int, scale float32) []box {
@@ -295,8 +358,8 @@ func boxesFromBitmap(bitmap []bool, w, h int, scale float32) []box {
 
 // ───────────────────────── 识别 ─────────────────────────
 
-func (p *PaddleOcrOnnx) recognize(img *image.RGBA) (string, float32, error) {
-	data, outW, outH := preprocessRec(img)
+func (p *PaddleOcrOnnx) recognize(img *image.RGBA, maxW int) (string, float32, error) {
+	data, outW, outH := preprocessRec(img, maxW)
 	inputT, err := ort.NewTensor[float32](ort.NewShape(1, 3, int64(outH), int64(outW)), data)
 	if err != nil {
 		return "", 0, fmt.Errorf("创建识别输入失败: %w", err)
@@ -324,11 +387,15 @@ func (p *PaddleOcrOnnx) recognize(img *image.RGBA) (string, float32, error) {
 	return text, conf, nil
 }
 
-// preprocessRec 返回 NCHW f32 张量（高 48、宽 320，右侧补 0）。
-func preprocessRec(img *image.RGBA) ([]float32, int, int) {
+// preprocessRec 返回 NCHW f32 张量（高 recImgH、宽不超过 maxW，右侧补 0）。
+//
+// maxW 是唯一的宽度闸：裁图按高等比放大到 recImgH 后，宽超过它就**整体横向压扁**到 maxW
+// （模型输入那两维是动态的 [-1,3,-1,-1]，所以这是本包自己挑的上限，不是模型的约束）。
+// 桌面 UI 一行中英混排的长宽比实测到 21，压在 320 上就是 3 倍横向形变。
+func preprocessRec(img *image.RGBA, maxW int) ([]float32, int, int) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	targetH, targetW := 48, 320
+	targetH, targetW := recImgH, maxW
 	ratio := float64(targetH) / float64(h)
 	nw := int(float64(w) * ratio)
 	if nw > targetW {
@@ -362,6 +429,7 @@ func preprocessRec(img *image.RGBA) ([]float32, int, int) {
 //   - blank（空白）位于 index 0（get_ignored_tokens 返回 [0]），推理时跳过；
 //   - 若模型类别数 = len(dict)+2，则末位 index 为空格（use_space_char 插入），
 //     index 1..len(dict) 为 dict 字符（bestIdx=1 → dict[0]）。
+//
 // 因此 bestIdx 直接索引 charList 即可得到对应字符：0→跳过，末位→空格。
 func (p *PaddleOcrOnnx) ctcDecode(logits []float32, seqLen, nClass int, charList []string) (string, float32) {
 	blank := 0
@@ -437,6 +505,7 @@ func recOutputClasses(modelPath string) (int, error) {
 //     index 1..len(dict) 为字典字符，末位 index = len(dict)+1 为空格；
 //   - 类别数 = len(dict)+1：index 0 为 blank，其后为字典字符，无独立空格；
 //   - 其它：尽量对齐，index 0 留空作为 blank。
+//
 // 这样 bestIdx 直接索引 charList 即可得到训练时对应的字符：
 // 0→blank(跳过)，1..len(dict)→dict，末位→空格（可选）。
 func buildCharList(dict []string, classCount int) []string {
@@ -458,6 +527,14 @@ func buildCharList(dict []string, classCount int) []string {
 
 // ───────────────────────── 工具 ─────────────────────────
 
+// loadDict 按行读字符字典，并**丢掉末尾的空行**。
+//
+// 为什么这条是承重墙而不是卫生：识别模型的类别数是固定的（本机实测 6625），
+// buildCharList 拿 len(dict) 与它做差来决定空格落在哪一格。同一本字典在两台机器上可以
+// 只差一个结尾换行（本机仓库根那份 6623 行、用户数据目录那份带尾换行 = 6624 项），
+// 于是差出来的那一格会把「末位空格」挤成空串 —— 症状是英文单词全黏在一起，且不报任何错。
+// 本机那两份实测：仓库根 6623 行且无内部空行、用户数据目录同一本多一个结尾换行（6624 项）。
+// 因此只收敛**尾部**空行，内部一行都不动（动了就是改字符表下标，比尾换行严重得多）。
 func loadDict(path string) ([]string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -468,8 +545,13 @@ func loadDict(path string) ([]string, error) {
 	for _, l := range lines {
 		out = append(out, strings.TrimRight(l, "\r"))
 	}
+	for len(out) > 0 && out[len(out)-1] == "" {
+		out = out[:len(out)-1]
+	}
 	if len(out) < 100 {
-		return nil, fmt.Errorf("字典内容异常: 仅 %d 个字符 (预期 ~6623)", len(out))
+		// 文案里不写「预期 ~6623」：那是 v4 那本字典的枚数，v6 那本是 18708。
+		// 一本被截断的字典照样会走到这一句，把另一本的数量写在报错上只会把人往错的方向引。
+		return nil, fmt.Errorf("字典内容异常: 只解出 %d 个字符（PP-OCR 系的字典以千计，这个数说明文件被截断或编码不对）", len(out))
 	}
 	return out, nil
 }

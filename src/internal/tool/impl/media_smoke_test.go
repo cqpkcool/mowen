@@ -185,10 +185,6 @@ func TestMediaToolsSmoke(t *testing.T) {
 	if int(pm["pages"].(float64)) != 2 {
 		t.Fatalf("merged pdf page_count want 2 got %v", pm["pages"])
 	}
-	ext := runTool(t, NewPdfExtractTextTool(), jsonx.NewObject().Put("path", "out1.pdf"), ctx)
-	if _, ok := ext["text"]; !ok {
-		t.Fatalf("pdf_extract_text missing text field: %v", ext)
-	}
 
 	// ── Doc (OOXML) ──
 	docr := runTool(t, NewDocExtractTextTool(), jsonx.NewObject().Put("path", "test.docx"), ctx)

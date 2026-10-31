@@ -188,7 +188,6 @@ type popupState struct {
 	dpi       int
 	layout    popupLayout
 	font      uintptr
-	pencs     [2]uintptr // 勾那两笔的画笔：可选的那枚与灰掉的那枚
 	brPanel   uintptr
 	brHover   uintptr
 	brStroke  uintptr
@@ -433,8 +432,9 @@ func showPopupWindow(hwnd windows.Handle, l *popupLayout) {
 	procSetWindowPos.Call(uintptr(hwnd), topmostHWND(),
 		uintptr(b.Left), uintptr(b.Top), uintptr(b.width()), uintptr(b.height()), 0)
 
-	d := uintptr(2 * l.Radius)
-	rgnRaw, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(b.width()), uintptr(b.height()), d, d+1)
+	// 一张方角菜单的裁剪区域就是矩形 —— 圆角那一族（CreateRoundRectRgn）随 radius 一起退场了，
+	// 理由写在 popup_style.go 顶上那段「为什么圆角是删不是留着填 0」。
+	rgnRaw, _, _ := procCreateRectRgn.Call(0, 0, uintptr(b.width()), uintptr(b.height()))
 	if rgnRaw != 0 {
 		if ret, _, _ := procSetWindowRgn.Call(uintptr(hwnd), rgnRaw, 1); ret == 0 {
 			deleteObject(rgnRaw) // 失败：区域还归我们，不删就是每次右键漏一枚
@@ -585,36 +585,29 @@ func textWidth(hdc, font uintptr, s string) int {
 // newGDI 一次造好这一轮反复要用的那几枚对象。
 //
 // 【为什么不在每次 WM_PAINT 里现造现删】一次鼠标移动就是一次重画，一秒几十次。
-// 每次画都造删六个 GDI 对象的话，漏删一格谁也不会发现，而发现时是「桌面画不出东西了」
+// 每次画都造删四枚 GDI 对象的话，漏删哪一格谁也不会发现，而发现时是「桌面画不出东西了」
 // 这种整台机器级别的故障 —— 用户此刻正在看的那张菜单只是最后一个症状。
 func (p *popupState) newGDI() {
 	p.brPanel = createSolidBrush(popupPanel)
 	p.brHover = createSolidBrush(popupHover)
 	p.brStroke = createSolidBrush(popupStrokeColor)
 	p.penBorder = createPen(p.dpi, 1, popupBorder)
-	p.pencs[0] = createPen(p.dpi, popupCheckWidthCSS, popupAccent)
-	p.pencs[1] = createPen(p.dpi, popupCheckWidthCSS, popupTextDim)
 }
 
 func (p *popupState) freeGDI() {
-	for _, o := range []uintptr{p.brPanel, p.brHover, p.brStroke, p.penBorder, p.pencs[0], p.pencs[1]} {
+	for _, o := range []uintptr{p.brPanel, p.brHover, p.brStroke, p.penBorder} {
 		deleteObject(o)
 	}
 }
-
-// popupCheckWidthCSS 是勾那两笔的粗细，单位 CSS 像素。
-//
-// 出处不是拍的：页面里那一批线性 SVG（ICO_* / TK_*_SVG）用的都是 `stroke-width="2"`，
-// 勾也是同一类记号，所以它跟着那一枚数。
-const popupCheckWidthCSS = 2
 
 func createSolidBrush(c rgb) uintptr {
 	r, _, _ := procCreateSolidBrush.Call(uintptr(c.gdi()))
 	return r
 }
 
-// createPen 造一枚宽度为 cssWidth 的实线笔。宽度在这里就换算成**物理像素**：
-// CSS 那 2px 在 150% 上是 3px，不换算的话勾在缩放机器上比页面的细一档。
+// createPen 造一枚宽度为 cssWidth 的实线笔，现在只剩外面那一圈描边用它。
+// 宽度在这里就换算成**物理像素**：CSS 那 1px 在 150% 上是 2px，不换算的话高 DPI 机器上
+// 那圈边会比页面里的细一档 —— 单位口径与 popup_style.go 同一条（CSS 数只活在那一份里）。
 func createPen(dpi, cssWidth int, c rgb) uintptr {
 	w := scalePx(cssWidth, dpi)
 	if w < 1 {
@@ -622,6 +615,18 @@ func createPen(dpi, cssWidth int, c rgb) uintptr {
 	}
 	r, _, _ := procCreatePen.Call(uintptr(psSolid), uintptr(w), uintptr(c.gdi()))
 	return r
+}
+
+// fillRect 用当前笔刷填满 [left..right-1] × [top..bot-1]，坐标口径与 layout 一致（右下都不含）。
+// 调用方必须先挂 NULL_PEN，否则那一圈由笔描出来。
+//
+// 【那两个 +1 是本族实测出来的，不是凑数】GDI 的 Rectangle 挂 NULL_PEN 时**不画最后一列与
+// 最后一行**：离屏画布 GetPixel（2026-10-12，本包的 popup_pixels_windows_test.go）量到
+// Rectangle(5,32,145,60) 只落到 x=143、y=58 —— 悬停条比它那一行矮一像素、右沿短两像素；
+// 而一条 1 高的分隔线矩形是**一个像素都不着墨**，表现是托盘菜单里分组之间那道线整条不见了。
+// 挂着真笔（底框那一条）时那一圈本来就要由笔描，所以那里直接用 procRectangle 而不是这里。
+func fillRect(hdc, left, top, right, bot uintptr) {
+	procRectangle.Call(hdc, left, top, right+1, bot+1)
 }
 
 func (p *popupState) paint(hwnd windows.Handle) {
@@ -647,9 +652,12 @@ func (p *popupState) draw(hdc uintptr) {
 
 	oldBrush := selectObject(hdc, p.brPanel)
 	oldPen := selectObject(hdc, p.penBorder)
-	// 底：一块圆角矩形，填充 = --panel，描边 = --border-strong。
-	// 圆角的**裁剪**归 SetWindowRgn（那之外系统根本不画），这里的 RoundRect 管的是颜色。
-	procRoundRect.Call(hdc, 0, 0, uintptr(w), uintptr(l.Bounds.height()), uintptr(2*l.Radius), uintptr(2*l.Radius))
+	// 底：一块方角矩形，填充 = --popup-panel，描边 = --popup-border。
+	// 外沿的**裁剪**归 SetWindowRgn（那之外系统根本不画），这里的 Rectangle 管的是颜色。
+	// 这一格**不走 fillRect**：挂的是真笔，右、下那两条沿由笔描出来（实测四角回到的都是
+	// --popup-border）。改成 +1 就把那两条沿推到客户端外面一像素、被窗口区域裁掉，
+	// 表现是右边和下边没有描边。
+	procRectangle.Call(hdc, 0, 0, uintptr(w), uintptr(l.Bounds.height()))
 
 	procSetBkMode.Call(hdc, uintptr(transparent))
 	oldFont := selectObject(hdc, p.font)
@@ -658,11 +666,13 @@ func (p *popupState) draw(hdc uintptr) {
 		top := row.Top
 		bot := row.Top + row.Height
 		if row.Item.Separator {
-			// 分隔线走**填充**而不是一条线笔：宽度天然是 1 物理像素，且不需要为它单独换算一枚笔宽。
+			// 分隔线走**填充**而不是一条线笔：高度天然是 1 物理像素，且不需要为它单独换算一枚笔宽。
+			// 横跨整块内容（left..right，不再各让出一个 itemPadH）：2026-10-12 换形时照的
+			// 是微信托盘那张 —— 它的线是从左沿拉到右沿的。
 			oldSepBrush := selectObject(hdc, p.brStroke)
 			oldSepPen := selectObject(hdc, getStock(nullPen))
 			mid := top + row.Height/2
-			procRectangle.Call(hdc, left+uintptr(l.ItemPadH), uintptr(mid), right-uintptr(l.ItemPadH), uintptr(mid+1))
+			fillRect(hdc, left, uintptr(mid), right, uintptr(mid+1))
 			selectObject(hdc, oldSepPen)
 			selectObject(hdc, oldSepBrush)
 			continue
@@ -671,11 +681,12 @@ func (p *popupState) draw(hdc uintptr) {
 		if hovered {
 			oldHB := selectObject(hdc, p.brHover)
 			oldHP := selectObject(hdc, getStock(nullPen))
-			procRoundRect.Call(hdc, left, uintptr(top), right, uintptr(bot), uintptr(2*l.ItemRadius), uintptr(2*l.ItemRadius))
+			// 与分隔线同一条路：整行的**填充**。走 procRectangle 会少掉最后一列与最后一行，
+			// 于是高亮条比它那一行矮一像素 —— 而这条差在 96dpi 下是「底下露出一道深色细缝」。
+			fillRect(hdc, left, uintptr(top), right, uintptr(bot))
 			selectObject(hdc, oldHP)
 			selectObject(hdc, oldHB)
 		}
-		p.drawCheck(hdc, row, top+row.Height/2)
 		p.drawText(hdc, row, top, bot, hovered)
 	}
 
@@ -684,29 +695,10 @@ func (p *popupState) draw(hdc uintptr) {
 	selectObject(hdc, oldBrush)
 }
 
-// drawCheck 在文字前那一栏里画一枚勾（两笔折线，不用字形）：
-// 用字形的话「勾」在别台机器的字体里长得不一样，而这正是这一族要修的那件事。
-func (p *popupState) drawCheck(hdc uintptr, row popupRow, midY int) {
-	if !row.Item.Checked {
-		return
-	}
-	l := p.layout
-	box := l.IconBox
-	if box < 4 {
-		return // 小到画不出折线时**不画**，也不硬凑一枚糊在一起的勾
-	}
-	pen := p.pencs[0]
-	if !row.Selectable {
-		pen = p.pencs[1]
-	}
-	old := selectObject(hdc, pen)
-	x := l.checkX()
-	// 一笔到底：起笔左中、折点右下、收笔右上 —— 与页面里那枚勾同向。
-	procMoveToEx.Call(hdc, uintptr(x), uintptr(midY), 0)
-	procLineTo.Call(hdc, uintptr(x+box*2/5), uintptr(midY+box/3))
-	procLineTo.Call(hdc, uintptr(x+box*4/5), uintptr(midY-box/2))
-	selectObject(hdc, old)
-}
+// drawCheck 已经整删（2026-10-12）：那张菜单换成微信托盘的形状之后，文字前不再留任何一栏，
+// 而「开机自启」的态本来就写在标签里（「（已开启）」/「（未开启）」，见 autostartItem，
+// 每种现值各有说法那条判据仍然逐条钉着它）。Item.Checked 留着：它是菜单模型的一部分
+// （与 Win32 的 MF_CHECKED 对应，也是 PlanMenu 增量改行的比较项之一），只是不再单独画。
 
 func (p *popupState) drawText(hdc uintptr, row popupRow, top, bot int, hovered bool) {
 	if row.Item.Label == "" {

@@ -6,7 +6,7 @@
 #   run_desktop_autostart.sh   HTTP 面：GET 纯读 / 端口取监听口 / 漂移态如实报
 #   本套件                     托盘面：带 --tray 的进程还活着、面板页这一族发得出来、读得到现值
 #
-# 为什么这一族非得有一套 e2e（Go 侧已有 tray_cli_test.go 17 格 + 面板三层围栏）：
+# 为什么这一族非得有一套 e2e（Go 侧已有 tray_cli_test.go 与 tray_cli_faces_test.go 两组接线围栏 + 面板三层围栏）：
 #   1) 「降级不致命」只有在真进程里才算数 —— tray.Run 在测试里是**假的**（真机上它会挂一枚
 #      图标、进消息循环，那是无界的）。这里跑真的那一条：图标真挂上、循环真跑起来。
 #   2) 前端是 go:embed 进二进制的：/tray.html 能不能从**这一族的进程**里发出来，只有重构建
@@ -15,8 +15,9 @@
 #
 # ⚠️ 本套件会在 Windows 上**真的**挂一枚 mowen 托盘图标，持续到有服务退干净为止。
 #    这是 --tray 的设计行为，也是它唯一可验的形态；图标随进程消失（硬杀留下的残影由
-#    资源管理器在下次划过时收掉）。控制台只在**图标确实挂上之后**才藏，而 mintty / Windows
-#    Terminal / ConPTY 下 GetConsoleWindow() 返回 0（没有窗口可藏），所以跑本套件不会弄丢终端。
+#    资源管理器在下次划过时收掉）。跑本套件不会弄丢终端：待验的 exe 是 GUI 子系统，名下压根
+#    没有控制台（2026-10-07 之前靠 GetConsoleWindow() 在 mintty / ConPTY 下返回 0 才没弄丢，
+#    那套「藏控制台」的判据与动作已经整族删掉）。
 #
 # ⚠️ 写入段是**有条件执行**的：只在 TRAY_UI=1 且本机原本没有登记项时，才让面板页真点一次
 #    （点完自己撤销）。那条已有的登记可能是用户自己启用的，测试无权覆盖。
@@ -24,9 +25,9 @@
 # 自 #68 起托盘是「不写就开着」的，所以本套件的判据面要划清一条界限 —— 这条界限是实测出来的，
 # 不是我挑的省事说法：
 #   ✅ 判得出：这一族的进程真起得来、降级与故障那几句真话有没有说谎、面板页发得出来、读得到现值。
-#   ❌ 判不出：「没写开关的那一次**真的**多出来一枚图标」—— 图标挂上时产品**一行日志都不写**
-#      （OnReady 只去藏控制台，而 Git Bash 下没有控制台可藏），优雅收尾那条「托盘已随宿主收尾」
-#      也到不了：e2e 只能按端口 taskkill /T /F（R2），拿不到 SIGTERM。
+#   ❌ 判不出：「没写开关的那一次**真的**多出来一枚图标」—— 图标挂上时产品**一行日志都不写**，
+#      优雅收尾那条「托盘已随宿主收尾」也到不了：e2e 只能按端口 taskkill /T /F（R2），
+#      拿不到 SIGTERM。
 #      ⇒ 少一枚图标与多一枚图标在这套件的输出里是同一个形状，写一条「没有『托盘不可用』」
 #      去当默认的判据是一条**永远绿**的围栏（把默认改回关也照样绿）。那一格归 drive66 真机段。
 #
@@ -45,6 +46,13 @@ PORT="${MOWEN_E2E_PORT:-8475}"
 PORT2="${MOWEN_E2E_PORT2:-8476}"
 DATA_DIR="$E2E_RUNDIR/.mowen-tray"
 ROOT_ARG="$DATA_DIR/.mowen"
+# PROD_LOG —— 产品自己那份日志。2026-10-07 起它是日志的**唯一**出口（exe 是 GUI 子系统，
+# stdout 上只剩 panic），所以下面每一格日志判据读的都是它的一份快照，由 e2e_pull_log 拼进
+# 各步自己的抓取文件里。本套件几次启动共用同一个数据根 ⇒ 也共用这一份文件；判据因此按
+# 「谁该说这句话」而不是「谁写的这一行」来读，正面的那几句各步互不相同，负面的那几句
+# （「本平台没有托盘形态」「托盘不可用」）在 Windows 上一步都不许出现，串味也只会把真失败
+# 多报一次，不会把失败变成通过。
+PROD_LOG="$ROOT_ARG/log/server.log"
 DEFAULT_PORT=8080   # 出现在登记项里就是端口取错了（钉的必须是真正监听的那个）
 
 e2e_init "tray" || exit 2
@@ -89,8 +97,9 @@ field() {
   "$E2E_NODE_BIN" -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{let v=JSON.parse(s);for(const k of String(process.argv[1]).split('.')){if(v==null)break;v=v[k]}console.log(v==null?'':v)}catch(e){console.log('')}})" "$1" < "$BODY"
 }
 
-# log_has <pattern> → 0 命中 / 1 命中（-F：这些都是含方括号的固定串，别当正则）
-log_has() { grep -qF -- "$1" "$2" 2>/dev/null; }
+# log_has <pattern> <抓取文件> → 0 命中 / 1 不命中（-F：这些都是含方括号的固定串，别当正则）
+# 判之前先把产品日志的现值拼进那个抓取文件：判据读的是**这一刻**的日志，而不是起进程那一刻的。
+log_has() { e2e_pull_log "$PROD_LOG" "$2"; grep -qF -- "$1" "$2" 2>/dev/null; }
 
 # start_on <port> <log> <额外参数...> —— 漂移段的第二个实例（e2e_start_server 的口是写死的那个）
 #
@@ -102,12 +111,16 @@ start_on() {
   local i
   e2e_require_free_port "$port" || return 2
   ( cd "$DATA_DIR" && export NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" MOWEN_PORT="$port" \
-      && exec "$E2E_BIN" --rootDir="$ROOT_ARG" "$@" > "$log" 2>&1 ) &
+      && exec "$E2E_BIN" --rootDir="$ROOT_ARG" "$@" > "$log.console" 2>&1 ) &
   e2e_register "$!" "$port"
   for i in {1..40}; do
-    curl -s -m 2 --noproxy '*' "http://127.0.0.1:$port/api/health" >/dev/null 2>&1 && return 0
+    if curl -s -m 2 --noproxy '*' "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; then
+      e2e_pull_log "$PROD_LOG" "$log"
+      return 0
+    fi
     e2e_sleep_ms 500
   done
+  e2e_pull_log "$PROD_LOG" "$log"   # 起不来时那一份 tail 靠它
   return 1
 }
 
@@ -132,10 +145,10 @@ guard_exit() {
 trap guard_exit EXIT
 
 # ── 0. 参数面：非法取值必须**在起服务之前**就停住
-# 这一格便宜，但它守的是「说错一个字母就把服务起起来」—— 而 --tray 起来之后是会动控制台
-# 和登录项的那一族，宁可在参数上就挡住。
+# 这一格便宜，但它守的是「说错一个字母就把服务起起来」—— 而 --tray 起来之后是会挂图标、
+# 会动登录项的那一族，宁可在参数上就挡住。
 ( cd "$DATA_DIR" && NO_PROXY="127.0.0.1,localhost" "$E2E_BIN" --tray=maybe --rootDir="$ROOT_ARG" ) \
-  > "$E2E_RUNDIR/tray-badarg.log" 2>&1
+  > "$E2E_RUNDIR/tray-badarg.log.console" 2>&1
 BADRC=$?
 if [ "$BADRC" != "0" ] && log_has "启动失败" "$E2E_RUNDIR/tray-badarg.log"; then
   note PASS "--tray=maybe 被拒（退出码 $BADRC，且说了为什么）"
@@ -150,7 +163,7 @@ fi
 
 # ── 0b. 冒烟模式下 --tray 明说「不生效」：冒烟跑完就退，没有可驻留的图标
 ( cd "$DATA_DIR" && NO_PROXY="127.0.0.1,localhost" MOWEN_PORT="$PORT" \
-    "$E2E_BIN" --smoke --tray --rootDir="$ROOT_ARG" ) > "$E2E_RUNDIR/tray-smoke.log" 2>&1
+    "$E2E_BIN" --smoke --tray --rootDir="$ROOT_ARG" ) > "$E2E_RUNDIR/tray-smoke.log.console" 2>&1
 SMRC=$?
 if log_has "--tray 在冒烟模式下不生效" "$E2E_RUNDIR/tray-smoke.log"; then
   note PASS "冒烟模式下明说 --tray 不生效（退出码 $SMRC 不在本格判定内）"
@@ -203,9 +216,6 @@ if log_has "托盘不可用" "$LOG1"; then
   grep -F "托盘" "$LOG1" | tail -4 | sed 's/^/[tray]   /'
 else
   note PASS "没有「托盘不可用」：消息循环真跑起来了"
-fi
-if log_has "控制台没能藏起来" "$LOG1"; then
-  note FAIL "控制台没能藏起来（--tray 的一半承诺没兑现）"
 fi
 if log_has "状态面板暂时起不来" "$LOG1"; then
   note FAIL "面板窗口起不来：这台机器上找不出浏览器，托盘那一行「状态面板」是死的"

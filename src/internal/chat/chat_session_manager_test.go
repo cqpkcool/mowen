@@ -180,7 +180,7 @@ func TestChatSessionManager_BusyResendQueues(t *testing.T) {
 	w := &daosvc.Worker{ID: "w1", Name: "w", SystemPrompt: "x", WorkingDir: t.TempDir()}
 
 	// 预置一条 pending 任务（模拟 worker 正忙/已排队），status=pending
-	oldID := f.Tasks.Insert("w1", "s1", "hello", "[]", "agent")
+	oldID := f.Tasks.Insert("w1", "s1", "hello", "[]", "[]", "agent")
 
 	var mu sync.Mutex
 	var userMsgs int

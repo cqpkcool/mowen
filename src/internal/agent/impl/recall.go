@@ -650,7 +650,7 @@ func visibleBlob(messages []model.ChatMessage) string {
 }
 
 // lastUserText 取最后一条 user 消息正文（作为「本轮意图」）。
-// 多轮会话里模型看到的内容也可能被 user 消息包起来（如评审反馈），这里一视同仁。
+// 多轮会话里模型看到的内容也可能被 user 消息包起来（如微信客户消息），这里一视同仁。
 func lastUserText(messages []model.ChatMessage) string {
 	for i := len(messages) - 1; i >= 0; i-- {
 		if messages[i].Role == model.RoleUser {

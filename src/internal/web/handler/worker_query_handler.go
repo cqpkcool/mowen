@@ -39,6 +39,7 @@ func (h *WorkerQueryHandler) register(r *services.Router) {
 		r.Post(p+"/:id/context-message-add", h.contextMessageAdd)
 		r.Post(p+"/:id/context-message-remove", h.contextMessageRemove)
 		r.Post(p+"/:id/context-message-delete", h.contextMessageDelete)
+		r.Post(p+"/:id/context-message-trim", h.contextMessageTrim)
 	}
 }
 
@@ -83,23 +84,42 @@ func (h *WorkerQueryHandler) running(c *services.Ctx) error {
 	return nil
 }
 
+// history 刷新/切会话时聊天区的唯一历史读口。对外信封见 historyPageEnvelope。
+//
+// 分页口径：limit>0 只取最新一页（硬天花板 limit 行，页边界可切在一轮中间），before 是上一次返回的 olderThan 游标
+// （上翻取更旧的一页）。limit<=0 保持旧口径 = 整段历史，供不带 limit 的调用方与兜底路径使用。
+// 会话为空时回退到按 worker 查跨会话消息 —— 那条路没有 seq 游标语义（它是按 created_at 排的），
+// 因此一律报 hasOlder=false，前端因此不会在它上面循环上翻。
+//
+// 【安全】请求点名了 sessionId 就必须过 historySessionVisible 这道归属闸：本端点是「刷新 + 翻页」
+// 唯一的读口，而消息行不带 worker_id，闸门只能落在会话行上（三分支的理由见那道闸的注释）。
 func (h *WorkerQueryHandler) history(c *services.Ctx) error {
 	w := h.owner.mustWorker(c)
 	sid := c.QOr("sessionId", c.Q("session_id"))
-	if isBlank(sid) {
+	// explicit 要单独记下来：没点名会话时走的是「按 worker 查跨会话消息」那条兜底路，它天生
+	// 没有归属可判（默认会话是惰性创建的，首次对话前那一行根本不存在）。给这条也上闸 =
+	// 新建的 worker 一进页面就拿到空历史。
+	explicit := !isBlank(sid)
+	if !explicit {
 		sid = h.owner.defaultSessionId(w)
 	}
-	// 展示分页：limit<=0 表示返回全部（与旧行为一致）；offset>=0 跳过前 N 条。
 	limit := c.QInt("limit", 0)
-	offset := c.QInt("offset", 0)
-	var data interface{}
-	if isBlank(sid) {
-		// sessionId 仍为空时：回退到按 worker 查全部消息（跨会话历史）
-		data = h.owner.historyJsonByWorker(w.ID)
-	} else {
-		data = h.owner.historyJson(sid, limit, offset)
+	before := c.QInt("before", 0)
+	var items jsonx.Array
+	hasOlder := false
+	switch {
+	case isBlank(sid):
+		items = h.owner.historyJsonByWorker(w.ID)
+	case explicit && !h.owner.historySessionVisible(w, sid):
+		// 点名了会话却取不到可见的行（已被清掉 / 软删）⇒ 空页。越权那一半在闸里直接 403，
+		// 走不到这里；两条都不许把别人的或已消失的会话内容画进当前 worker 的聊天区。
+		items = jsonx.NewArray()
+	case limit > 0:
+		items, hasOlder = h.owner.historyJsonPage(sid, before, limit)
+	default:
+		items = h.owner.historyJson(sid, 0, 0)
 	}
-	c.Ok(data)
+	c.Ok(historyPageEnvelope(items, hasOlder, sid))
 	return nil
 }
 
@@ -114,6 +134,16 @@ func (h *WorkerQueryHandler) clear(c *services.Ctx) error {
 	h.owner.mustOwnedSession(c, w, sid)
 	h.owner.cancels.Cancel(sid)
 	h.owner.tasks.CancelPending(w.ID, sid)
+	// 收集本会话关联的上传附件文件名，清空消息/任务之前先盘点（删完就查不到引用了）。
+	// 跨 messages 与 tasks 一并去重，清场时把磁盘上的孤儿文件一并删掉。
+	uploadNames := map[string]bool{}
+	for _, n := range h.owner.conversations.SessionUploadFiles(sid) {
+		uploadNames[n] = true
+	}
+	for _, n := range h.owner.tasks.SessionUploadFiles(w.ID, sid) {
+		uploadNames[n] = true
+	}
+	h.owner.deleteUploadFiles(uploadNames)
 	h.owner.memory.Clear(sid)
 	// 级联清理：清空会话时一并删除关联的 agentloop 运行记录。
 	// 任务产生的 run 按 task_id 逐个删除；手动运行产生的 run（task_id 为空）按 node_runs.session_id 删除。
@@ -138,28 +168,6 @@ func (h *WorkerQueryHandler) clear(c *services.Ctx) error {
 		}
 	}
 	h.owner.tasks.DeleteBySession(w.ID, sid)
-	// 联动清理该会话关联的审批历史（reviewer_runs / reviewer_decisions），
-	// 避免会话已清空后时间线仍残留本轮评审记录。
-	if h.owner.reviewerRuns != nil {
-		runs, rerr := h.owner.reviewerRuns.ListByWorker(w.ID)
-		if rerr != nil {
-			log.Error("清空会话时读取评审运行列表失败 worker=" + w.ID + " sid=" + sid + ": " + rerr.Error())
-		}
-		var runIDs []string
-		for _, r := range runs {
-			if r.SessionID == sid {
-				runIDs = append(runIDs, r.ID)
-			}
-		}
-		if len(runIDs) > 0 && h.owner.reviewerDecisions != nil {
-			if derr := h.owner.reviewerDecisions.DeleteByRunIDs(runIDs); derr != nil {
-				log.Error("删除评审决策明细失败 sid=" + sid + " runs=" + itoa(len(runIDs)) + ": " + derr.Error())
-			}
-		}
-		if derr := h.owner.reviewerRuns.ClearBySession(w.ID, sid); derr != nil {
-			log.Error("清空评审运行记录失败 worker=" + w.ID + " sid=" + sid + ": " + derr.Error())
-		}
-	}
 	log.Info("清空会话 " + sid)
 	c.OkEmpty()
 	return nil

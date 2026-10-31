@@ -294,7 +294,7 @@ func (s *DialogState) TurnsOf() int {
 //
 // 文档对 ReAct/Peer/Reflexion 共同的第一条工程要点都是「硬性轮次上限」：
 // 此前画布唯一的兜底是全局 nodeCap 熔断（撞了就把整轮判 limit，已完成的工作全丢）。
-// 有了按节点的计数，画布可以配「同一评审节点被走过 3 次就走降级边」这种**收敛**语义。
+// 有了按节点的计数，画布可以配「同一节点被走过 3 次就走降级边」这种**收敛**语义。
 type CountState struct {
 	Exec map[string]int
 }

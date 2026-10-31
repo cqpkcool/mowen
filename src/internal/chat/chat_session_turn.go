@@ -1,0 +1,146 @@
+// 会话轮次生命周期：drain 主循环 → 收口（flush DONE / 关 producing 窗 / 交还归属）。
+//
+// 从 chat_session_manager.go 拆出（同包，纯搬运）。
+
+package chat
+
+import (
+	"fmt"
+	"time"
+
+	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
+)
+
+// drain 消费端主循环（运行在独立消费 goroutine 上）：按任务表顺序 claim 并跑完该会话所有 pending 任务。
+// 整个 drain 共用同一个 producing 窗口，使订阅总线的连接能一次性收到整批输出。
+// 本批任务的 DONE 一律 hold 到收口末次统一 flush：中途只跑任务，不下发 DONE，
+// 保证整批结束前前端不提前恢复空闲。
+func (m *ChatSessionManager) drain(key, workerID, sid string, lease uint64) {
+	if !m.openProducingWindow(key, workerID, sid, lease) {
+		return // 归属已在其中交还/或由他人接管，这里绝不能复位别人的令牌
+	}
+	// 从 openProducingWindow 成功那一刻起，本 goroutine 就是 producing 窗口的持有者：
+	// 跑任务时 panic 也必须有收口（关窗 + 交还令牌 + 有待处理就续跑），否则窗口成为孤儿 ——
+	// evictIdle 只回收非 producing 的总线，这条会话的缓冲与订阅永不释放，状态流还恒报「忙碌」。
+	// 所以 recover 与正常返回走同一条 finishTurn。
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error("drain 执行异常，兜底收口 worker=" + workerID + " session=" + sid + ": " + fmt.Sprintf("%v", r))
+		}
+		m.finishTurn(key, workerID, sid, lease)
+	}()
+	for {
+		task := m.owner.Tasks().ClaimOldest(workerID, sid)
+		if task == nil {
+			break // 无 pending → 本批结束
+		}
+		m.runOne(workerID, sid, task)
+	}
+}
+
+// finishTurn 收口（顺序承重）：末次 flush 被 hold 的 DONE → 关 producing 窗口 → **才**交还归属
+// 令牌 → 最后补看一眼有没有新任务落进来。
+//
+// 原来这三步是反的：循环里先 `dispatching = false`，循环外才 flush + EndProducing。中间隔着一次
+// DB 落库和若干帧下发，那段时间会话已经算「空闲」而窗口仍开着 —— 任何一条新提交都会在这空档里
+// 起一个必然 StartProducing 失败的 drain，撞上 openProducingWindow 之前那句 `return`，
+// 把新一次的归属永久留在无主状态（= 该会话到重启前不再消费）。所以「先关窗、后交还」不是洁癖，
+// 是让 StartProducing 在单飞成立时**不可能**失败。
+//
+// 但只 reorder 会把问题从「卡死」变成「吞消息」：关窗到交还令牌这段路上，新提交发现令牌还在本轮手上，
+// 于是只落库不起 drain（它以为有人顺带消费），而本轮循环早就跑完了。所以交还之后必须再查一次
+// pending —— 有货就自己重新认领、重新排队。这条补看同时兜住了 panic 提前收尾时剩下的 pending。
+func (m *ChatSessionManager) finishTurn(key, workerID, sid string, lease uint64) {
+	if ib := m.getInbox(key); ib != nil {
+		m.flushHeldDone(workerID, sid, ib)
+	}
+	m.bus.EndProducing(workerID, sid)
+	if !m.releaseLease(m.getInbox(key), lease) {
+		return // 令牌已不属于本轮（极罕见：期间被他人接手）—— 收尾由那一轮负责，这里不碰
+	}
+	m.evictIdleInbox(key, workerID)
+	if m.owner.Tasks().PendingCount(workerID, sid) == 0 {
+		return
+	}
+	ib := m.getInbox(key)
+	ib.mu.Lock()
+	next := m.takeLeaseIfFree(ib)
+	ib.mu.Unlock()
+	if next != 0 {
+		log.Warn("收口后仍有待处理任务，重新排队续跑 worker=" + workerID + " session=" + sid)
+		m.dispatch(key, workerID, sid, next)
+	}
+}
+
+// evictIdleInbox 长时间空闲的会话回收（收口重排后独立出来）。
+// 驱逐阈值下限保护：QueueEvictIdleMs <= 0 时退化为「立即驱逐」（而非无界保留），这里再夹一道下限防误配。
+// 配置以「秒」存放，消费侧 ×1000 换算成毫秒。
+func (m *ChatSessionManager) evictIdleInbox(key, workerID string) {
+	ib := m.getInbox(key)
+	if ib == nil {
+		return
+	}
+	evictSec := m.owner.EffectiveConfig(workerID).QueueEvictIdleMs()
+	if evictSec <= 0 {
+		evictSec = 300 // 退化下限保护：30 秒
+	}
+	evictMs := evictSec * 1000
+	ib.mu.Lock()
+	idle := time.Now().UnixMilli()-ib.lastActiveAt > evictMs
+	ib.mu.Unlock()
+	if idle {
+		m.inboxes.Delete(key) // 长时间空闲 → 回收
+	}
+}
+
+// flushHeldDone 收口被 hold 的 DONE 帧：按提交顺序一次性下发后清空，前端 pending 在整批任务
+// 真正结束时才归零。
+func (m *ChatSessionManager) flushHeldDone(workerID, sid string, ib *inbox) {
+	if ib == nil {
+		return
+	}
+	for _, data := range ib.takeHeldDone() {
+		m.bus.Publish(workerID, sid, agentsvc.NewAgentEvent(agentsvc.DONE, normalizeDoneFrame(data, sid, "")))
+	}
+}
+
+// normalizeDoneFrame 归一化 DONE 帧载荷：补齐 sessionId / taskId，并剥掉正文——
+// 正文已由 delta 流式下发、客户端以 DONE 帧内的 history 权威重建，此处再带一份只会成倍放大帧体积。
+func normalizeDoneFrame(data jsonx.Object, sid, taskID string) jsonx.Object {
+	// 必须先浅拷贝再改。本函数有两侧读者：发布侧在 Publish 之前调它（改的是还没进缓冲的新对象），
+	// 而 chat_session_manager 的订阅回调拿到的是总线上那份 **共享** 的 e.Data——它同时还留在重放缓冲里，
+	// 也已被别的订阅者排进各自连接的泵队列、在那儿被序列化。原地 Put/Remove 与泵侧读同一张 map，
+	// 撞上就是 fatal error: concurrent map read and map write ——fatal 不是 panic，recover 拦不住，整个进程直接没。
+	if data == nil {
+		data = jsonx.NewObject()
+	} else {
+		data = data.Copy()
+	}
+	if data.Str("sessionId") == "" {
+		data.Put("sessionId", sid)
+	}
+	if data.Str("taskId") == "" && taskID != "" {
+		data.Put("taskId", taskID)
+	}
+	data.Remove("content")
+	data.Remove("reasoning")
+	return data
+}
+
+// doneFallbackPayload agent 未显式下发 DONE 时的兜底载荷：至少让客户端拿到 sessionId / taskId 与真实成败态。
+// success 必须如实反映本任务结局——写死 true 会让失败轮次在前端彻底静默：
+// finishLive 既不重建错误气泡也不弹 toast，用户只看到「转圈结束但什么都没发生」。
+func doneFallbackPayload(sid, taskID string, success bool) jsonx.Object {
+	o := jsonx.NewObject()
+	o.Put("sessionId", sid)
+	o.Put("taskId", taskID)
+	o.Put("success", success)
+	if success {
+		o.Put("exitCondition", agentsvc.EXIT_STOP)
+		return o
+	}
+	o.Put("exitCondition", agentsvc.EXIT_ERROR)
+	o.Put("error", "任务未正常结束")
+	return o
+}

@@ -49,7 +49,7 @@ func (h *ChatHandler) chat(c *services.Ctx) error {
 	return nil
 }
 
-// runSyncChat 在 producing 窗口内直接跑 agent，结束后返回完整 history。
+// runSyncChat 在 producing 窗口内直接跑 agent，结束后返回最新一页历史（信封，非整段）。
 func (h *ChatHandler) runSyncChat(w *daosvc.Worker, req *agentsvc.AgentRequest) jsonx.Object {
 	sid := req.SessionID()
 	h.persistSyncUserMessage(req)
@@ -65,7 +65,7 @@ func (h *ChatHandler) runSyncChat(w *daosvc.Worker, req *agentsvc.AgentRequest) 
 	}
 	r := h.owner.RunChat(w.ID, sid, req, listener)
 	data := r.ToJSON()
-	data.Put("history", h.owner.historyJson(sid, 0, 0))
+	data.Put("history", h.owner.historyPageFrame(sid))
 	if !r.Success {
 		log.Warn("同步对话未成功 session=" + r.SessionID + " error=" + r.Error)
 	}
@@ -137,7 +137,7 @@ func (h *ChatHandler) consumeStream(c *services.Ctx, w *daosvc.Worker) {
 		sse.Send("history", hist)
 	}
 	// P1-1 修 R-1：热重连只重放「未 finalized 任务」的事件，跳过历史帧已含的已完成任务 delta，
-	// 避免「历史已展示 + 缓冲重放又流一遍」造成的重复气泡（评审子任务窗口内主任务已 done 但仍 producing）。
+	// 避免「历史已展示 + 缓冲重放又流一遍」造成的重复气泡。
 	sub := h.owner.bus.SubscribeAndReplayFrom(w.ID, sid, func(e agentsvc.AgentEvent) {
 		if e.Name == agentsvc.DONE {
 			doneReceived.Store(true)
@@ -149,7 +149,7 @@ func (h *ChatHandler) consumeStream(c *services.Ctx, w *daosvc.Worker) {
 		if !sse.Broken() && !h.owner.bus.IsProducing(w.ID, sid) && !doneReceived.Load() {
 			done := jsonx.NewObject()
 			done.Put("sessionId", sid)
-			done.Put("history", h.owner.historyJson(sid, 0, 0))
+			done.Put("history", h.owner.historyPageFrame(sid))
 			sse.Send(agentsvc.DONE, done)
 		}
 	}()
@@ -271,10 +271,10 @@ func (h *ChatHandler) emit(sse *services.Sse, e agentsvc.AgentEvent) {
 	case agentsvc.DELTA, agentsvc.REASONING, agentsvc.ERROR:
 		sse.Send(e.Name, e.Data)
 	case agentsvc.DONE:
-		data := e.Data
-		if data == nil {
-			data = jsonx.NewObject()
-		}
+		// 浅拷贝后再写键：e.Data 是总线上的共享对象（同一份还在重放缓冲里、也被别的订阅者
+		// 排进了各自连接的泵队列，在那儿被序列化）。原地 Put 与泵侧读同一张 map，
+		// 撞上就是 fatal error: concurrent map read and map write，recover 拦不住。
+		data := e.Data.Copy()
 		sid := data.Str("sessionId")
 		history, err := safeHistory(h.owner, sid)
 		if err == nil {
@@ -282,10 +282,8 @@ func (h *ChatHandler) emit(sse *services.Sse, e agentsvc.AgentEvent) {
 		}
 		sse.Send(agentsvc.DONE, data)
 	default:
-		data := e.Data
-		if data == nil {
-			data = jsonx.NewObject()
-		}
+		// 同 DONE 那一支：先浅拷贝再写键，否则与泵侧的序列化并发读写同一张 map。
+		data := e.Data.Copy()
 		data.Put("event", e.Name)
 		if e.Name == agentsvc.TOOL_END {
 			data.Put("ms", data.Get("durationMs"))
@@ -295,15 +293,15 @@ func (h *ChatHandler) emit(sse *services.Sse, e agentsvc.AgentEvent) {
 	}
 }
 
-// safeHistory 加载会话历史；historyJson 万一 panic 时不返回 (nil,nil) 静默吞错，
-// 而是置 err 使调用方跳过 history 注入，由 pump 结束后的 loadHistory() 兜底对账。
-func safeHistory(owner *WorkerHandler, sid string) (arr jsonx.Array, err error) {
+// safeHistory 加载会话历史的尾页信封；historyJsonPage 万一 panic 时不返回 (nil,nil) 静默吞错，
+// 而是置 err 使调用方跳过 history 注入，由泵结束后的 loadHistory() 兜底对账。
+func safeHistory(owner *WorkerHandler, sid string) (frame jsonx.Object, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			err = common.ErrInternal("加载历史异常", nil)
-			arr = nil
+			frame = nil
 		}
 	}()
-	arr = owner.historyJson(sid, 0, 0)
+	frame = owner.historyPageFrame(sid)
 	return
 }

@@ -1,0 +1,100 @@
+/* 「模板」栏「改模板」那一页（2026-10-24 用户裁定新增：第一 tab 用来通过提示词改选中的模板，
+   也可手动调整模板代码）。骨架在 04a，三趟动作在 04c。
+   住独立分片而不塞进 27 那一片：那一片已 322 行、且讲的是「列表 + 预览 + 数据」那一套，
+   这一页（提示词条 + 代码格）是另一块排版，混进去那一族会越改越难找。
+   ⚠ 颜色一律走主题 token（带降级值）以吃明暗两套主题；本族类名一律 rtp-edit- 前缀。
+
+   2026-10-25 版面改版（用户截图「优化这个界面布局」）：三条形状——
+     ① 提示词一行高（不再是一枚三行的框，那点高度让给代码）；
+     ② 标题条与代码同住一张卡（.rtp-edit-box）：两条路改的是同一份，得看得出来是一体的；
+     ③ 底部说明压成一行，不再是一坨贴着底边的灰字。
+   这一页的垂直节奏统一由 .rtp-pane[data-rtp-pane="edit"] 那条 gap 给（原来靠三处各自的
+   padding，改一处就要跟着改另外两处）。 */
+
+/* 这一页三块之间的间距（2026-10-25）：原来散在 .rtp-edit-bar 的 padding-bottom、
+   .rtp-edit-code-head 的 padding、页面底部说明的 padding-top 里，三把尺子凑不成一条节奏。
+   ⚠ 页面底部那行说明已按 2026-10-31 用户要求移入代码格占位符，这里只剩前两块；
+   .rtp-pane.active 已给 display:flex + flex-direction:column，这里只补 gap，不重复写那两条。 */
+.resume-tpl-panel .rtp-pane[data-rtp-pane="edit"] { gap: 8px; }
+
+/* 上半那条「提示词 + 按提示词改」：横排一行，提示词那一格吃满剩下的宽度。
+   原来两带子之间那道 border-bottom 随改版一起退场：代码那一块自己有描边卡围住，
+   卡的外沿就是分隔，再画一条线是两个框挨着的旧长相。 */
+.resume-tpl-panel .rtp-edit-bar {
+  display: flex; align-items: stretch; gap: 8px;
+  flex: 0 0 auto;
+}
+/* 提示词那一格：**一行**（2026-10-25 改版）。原来 62px 高的 textarea 是在替一句「要怎么改」
+   预留三行，而这一页的主角是下面那格代码——那 30px 是从它身上挪走的。
+   ⚠ 它是 <input> 不是 <textarea>：一句话不需要折行，折行框只会把这一格撑成「要写一段」的样子。 */
+/* ⚠ 选择器必须带 `input.`：这一族住在节点弹窗的 .modal-body 里，而 04 那一片有一条
+   `.modal-body input[type=text]`（padding:7px 9px + font:inherit + width:100%），
+   特异性 (0,2,1) 比裸类名 (0,2,0) 高——不带前缀时内距与字号全被它顶掉，
+   量出来的就是「写了 32px 高却仍是弹窗那一档的胖输入框」（2026-10-25 真机量到）。
+   带上 input. 才是 (0,2,1) 打平、靠 27b 在后赢；与 27 那片 input.rtp-name 同一手。 */
+.resume-tpl-panel input.rtp-edit-prompt {
+  flex: 1 1 auto; min-width: 0; box-sizing: border-box;
+  height: 32px; padding: 0 10px;
+  border: 1px solid var(--border-strong, #4E5254); border-radius: 6px;
+  background: var(--input-bg, #1F1F1F); color: var(--text, #A9B7C6);
+  font: inherit; font-size: 12px; line-height: 1.6;
+}
+.resume-tpl-panel input.rtp-edit-prompt:focus { outline: none; border-color: var(--accent, #4A86E8); }
+/* 那颗「按提示词改」：与上传那颗同族（.rtp-go 给转圈与文案并排居中），
+   这里只补两样：① align-self:stretch 让它跟提示词一格一样高（不被挤扁也不比它高）；
+   ② padding 的上下归零——原来那 6px 会把它撑到 33px，而输入框是 32px，
+   一排里两枚控件差 1px 就是「输入框底下空一条缝」那种说不清的别扭（真机量到 33 vs 32）。
+   高度交给 stretch，文案由 .rtp-go 那句居中。 */
+.resume-tpl-panel .rtp-edit-go { align-self: stretch; flex: 0 0 auto; padding: 0 14px; white-space: nowrap; }
+
+/* 代码那一块（2026-10-25 改版）：标题条与代码同住一张带描边的卡。
+   原来标题行浮在框外面、框自己还有一道描边——两道线之间那一行看着像第二个表单的标题，
+   而它管的正是框里那一格。合成一张卡之后「两颗钮是管这一格的」不用再靠间距猜。
+   ⚠ overflow:hidden 只为让代码那格跟着卡的上圆角走（它自己那条 border-radius 已随描边撤掉）。 */
+.resume-tpl-panel .rtp-edit-box {
+  display: flex; flex-direction: column;
+  flex: 1 1 auto; min-height: 0;
+  border: 1px solid var(--border, #313335); border-radius: 6px;
+  background: var(--input-bg, #1F1F1F);
+  overflow: hidden;
+}
+/* 焦点落在卡上而不是某一格上（代码那格已无描边，:focus 没地方显形）。 */
+.resume-tpl-panel .rtp-edit-box:focus-within { border-color: var(--accent, #4A86E8); }
+
+/* 卡顶那条：标签 + 来源说明 + 两颗钮（放弃改动 / 保存代码）。
+   来源说明（.rtp-edit-src）是这一排的重心：它把「保存会覆盖哪一份、重启会不会被冲掉」说在动手之前。
+   它必须能折行（内置那句很长），所以是 flex:1 1 auto + min-width:0，两颗钮不许被挤走。
+   两颗钮在这一排里收一档（padding 4px 10px）：整条是卡的标题条，不是一条工具栏，
+   原尺寸那两颗会把条撑到 40px，又把代码往下压 6px。 */
+.resume-tpl-panel .rtp-edit-code-head {
+  display: flex; align-items: center; gap: 8px;
+  flex: 0 0 auto;
+  padding: 5px 8px 5px 10px;
+  border-bottom: 1px solid var(--border, #313335);
+  font-size: 12px; color: var(--text-dim, #808080);
+}
+.resume-tpl-panel .rtp-edit-title { flex: 0 0 auto; font-weight: 600; color: var(--text, #A9B7C6); }
+.resume-tpl-panel .rtp-edit-src {
+  flex: 1 1 auto; min-width: 0;
+  font-size: 11px; color: var(--text-dim, #808080);
+}
+.resume-tpl-panel .rtp-edit-code-head .rtp-btn { padding: 4px 10px; font-size: 12px; }
+/* 代码格：这一页的主角，吃满剩下的高度。
+   等宽字体 + 不自动换行（横向滚）：模板是 HTML，自动折行会把一行 `<div class="x">` 断成两截，
+   那种形状看不出标签配对，而「改一处 CSS」要的正是能一眼扫到那一处。
+   描边与圆角已由外面那张卡给，这一格只留内距（两层描边叠在一起就是「框里套框」）。 */
+.resume-tpl-panel .rtp-edit-code {
+  flex: 1 1 auto; min-height: 0; box-sizing: border-box; width: 100%;
+  padding: 8px 10px;
+  border: 0; border-radius: 0;
+  background: transparent; color: var(--text, #A9B7C6);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px; line-height: 1.55;
+  white-space: pre; overflow: auto; resize: none;
+}
+.resume-tpl-panel .rtp-edit-code:focus { outline: none; }
+
+/* 「另存为」那一行（.rtp-edit-foot / .rtp-edit-tag / .rtp-edit-as）已按 2026-10-24
+   用户裁定「去掉下面另存功能」整块撤掉，连同 04a 的骨架与 04c 的请求字段一起。
+   页面底部那行说明（.rtp-edit-hint）也已撤：2026-10-31 用户要求备注一律进录入框，
+   它那三条信息压进代码格占位符，有内容时随占位符一起隐去。 */

@@ -1,69 +1,250 @@
 package handler
 
 import (
-	"bytes"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/mowen/mowen-go/src/internal/common"
-	"github.com/mowen/mowen-go/src/internal/subproc"
+	"github.com/mowen/mowen-go/src/internal/docproc"
+	dpi "github.com/mowen/mowen-go/src/internal/docproc/spi"
+	"github.com/mowen/mowen-go/src/internal/jsonx"
+	"github.com/mowen/mowen-go/src/internal/sheetproc"
+	"github.com/mowen/mowen-go/src/internal/slideproc"
+	"github.com/mowen/mowen-go/src/internal/tool/impl"
 	"github.com/mowen/mowen-go/src/internal/web/services"
+	"github.com/mowen/mowen-go/src/internal/wordproc"
+	wspi "github.com/mowen/mowen-go/src/internal/wordproc/spi"
 )
 
-// 文档预览：把 worker 工作区里的 Office / 富文本文档经 LibreOffice 转成 PDF，再交由前端 PDF.js 渲染。
-// 已是 PDF 的直接流式返回；soffice 缺失时给明确错误，前端据此提示安装。
-// 路径解析复用 FileHandler 的 fileCtxFor 沙箱（见 filesRaw），越权在 HTTP 层映射为 400。
+// 文档预览：docx/xlsx/pptx 用纯 Go 读成结构化 Markdown（前端既有 md() 渲染），
+// PDF 原样流式返回（浏览器侧 PDF.js 画页面）。路径解析复用 FileHandler 的沙箱（fileCtxFor），
+// 越权在 HTTP 层映射为 400。
+//
+// 这一族以前是「起一个外部转换器把文档转成 PDF 再渲染」，于是看一眼 word 里写了什么
+// 变成整台服务端的外部程序前置条件（装没装、路径在哪、单实例画像锁、超时、转换产物落盘）。
+// 现在复用的是工具层 doc_read 那同一个注册表（docproc.Default()），进程内调用、零前置条件。
+//
+// 代价说清楚：读侧能覆盖的是 OOXML 新格式，加一份 Word 97-2003 的 .doc（docproc/docbin 只读正文）。
+// 旧二进制 .ppt/.xls、OpenDocument .odt/.ods/.odp 与 .rtf 一律没有读者，
+// 现在明确回 400 说不支持，而不是等一次必然失败的转换再报内部错误。
+// .doc 读得出正文，读不出页眉页脚、图片与注的正文——那几条由引擎写进 warnings，前端原样画出来。
+//
+// 读侧的注册表并存是有意的：docproc 管「写了什么字」（三种格式共用的 Markdown），
+// 版式那一格管「长什么样」——三个读者按扩展名分（见下面 layoutReaders 那一条）：
+// wordproc 排 docx 的页，sheetproc 画 xlsx 的网格，slideproc 画 pptx 的画布。
+// 把版式塞进 docproc 会让它内部三台机器各挂四档「不支持」；把三个读者塞进 wordproc
+// 又得为 xlsx/pptx 各造一台永远回「不支持」的 Edit/Format/Type/Measure。两边都是同一件事。
 
-// convertibleExts 可由 LibreOffice 转成 PDF 的源格式（小写、不含点）。
-var convertibleExts = map[string]bool{
-	"doc": true, "docx": true, "odt": true,
-	"xls": true, "xlsx": true, "ods": true,
-	"ppt": true, "pptx": true, "odp": true,
-	"rtf": true,
+// docPreviewMaxBlocks 单次预览的块数上限（xlsx 按行计、pptx 按段计、pdf 按页计）。
+// 超限由 docproc 在 warnings 里记「自哪一块起未输出」，前端原样画出来。
+// 没有这道闸，一份千页 word 会把整篇 Markdown 塞进一次同步渲染。
+const docPreviewMaxBlocks = 3000
+
+// filesPdf PDF 直传端点：GET /:id/files/pdf?path=<相对工作区路径>。
+// 只做「是 PDF 就原样吐字节」；非 PDF 回 400 并指一条能用的路——转换已经不在这儿了。
+func (h *FileHandler) filesPdf(c *services.Ctx) error {
+	abs, rel, info := h.docTarget(c)
+	if strings.ToLower(strings.TrimPrefix(filepath.Ext(abs), ".")) != "pdf" {
+		panic(common.ErrBadRequest("本端点只输出 PDF 原文件，Office 文档请走 files/doc: " + rel))
+	}
+	if info.Size() > maxRawFileBytes {
+		panic(common.ErrBadRequest("PDF 过大，不支持预览（上限 30MB）: " + rel))
+	}
+	content, rerr := os.ReadFile(abs)
+	if rerr != nil {
+		rethrow(rerr, "读取文件失败")
+	}
+	c.W.Header().Set("Cache-Control", "no-store")
+	c.Write(200, "application/pdf", content)
+	return nil
 }
 
-// pdfConvertMu 串行化 LibreOffice 调用：LibreOffice 单用户画像锁在并发时互相打架，
-// 一次只允许一个转换进程，避免 "profile locked" 报错。转换本身仅数秒，串行代价可接受。
-var pdfConvertMu sync.Mutex
+// filesDoc 文档 → Markdown 端点：GET /:id/files/doc?path=<相对工作区路径>。
+// 这条链没有任何外部程序可缺，所以「转换程序没装」那一族错误也一起退场了。
+func (h *FileHandler) filesDoc(c *services.Ctx) error {
+	abs, rel, info := h.docTarget(c)
+	if info.Size() > maxFileReadBytes {
+		panic(common.ErrBadRequest("文档过大，不支持预览（上限 8MB）: " + rel))
+	}
+	// 支不支持交给注册表判：这一把闸和 doc_read 用的是同一个 Pick。
+	// 在这儿再抄一份扩展名清单，就多一次「工具能读而预览说不支持」的分叉机会。
+	if _, err := docproc.Default().Pick(dpi.CapRead, dpi.ExtOf(abs)); err != nil {
+		panic(common.ErrBadRequest(err.Error() + ": " + rel))
+	}
+	res, rerr := docproc.Default().Read(abs, dpi.ReadOptions{MaxBlocks: docPreviewMaxBlocks})
+	if rerr != nil {
+		panic(common.ErrInternal("文档解析失败: "+rerr.Error(), rerr))
+	}
+	data := jsonx.NewObject()
+	data.Put("path", rel)
+	// Anchors 不给（默认 false）⇒ 产出里没有 <!--p:12--> 这类锚点注释。
+	// 预览不需要定位键，而注释留在正文里会被 md() 当 HTML 原样吐到用户眼前。
+	data.Put("markdown", res.Markdown)
+	data.Put("engine", res.Engine)
+	data.Put("format", res.Meta.Format)
+	data.Put("blocks", res.Meta.Blocks)
+	data.Put("slides", res.Meta.Slides)
+	data.Put("sheets", res.Meta.Sheets)
+	// warnings 必须原样递出去，与 doc_read 同口径：样式无法识别、表格文字改不到、
+	// 纯图片页没有文字层——收起来就等于让前端替用户猜。
+	data.Put("warnings", res.Meta.Warnings)
+	c.Ok(data)
+	return nil
+}
 
-// detectLibreOffice 定位 soffice 可执行文件。优先环境变量，其次常见默认路径，最后 PATH 查找。
-// 返回空串表示未安装。
-func detectLibreOffice() string {
-	if p := os.Getenv("MOWEN_LIBREOFFICE_BIN"); p != "" && existsPath(p) {
-		return p
-	}
-	cands := []string{
-		`C:\Program Files\LibreOffice\program\soffice.exe`,
-		`C:\Program Files (x86)\LibreOffice\program\soffice.exe`,
-		`/usr/bin/soffice`, `/usr/bin/libreoffice`,
-		`/opt/libreoffice/program/soffice`,
-	}
-	for _, c := range cands {
-		if existsPath(c) {
-			return c
+// layoutReaders 版式那格的三个读者：一个扩展名归一个包画，路由只在这张表上做一次。
+//
+// 为什么是一张表而不是三个 if：这张表同时供两处——分发，和「这个格式没有版式读数」那句拒绝语。
+// 抄两份的代价是点开出 400 却说不出为什么，而后端明明有另外两个读者能画它。
+//
+// docx 那一条问 wordproc 自己（Supported 走注册表），不在这里写死 `.docx`：旧版 .doc
+// 在 docproc 那边能读正文、在这一格没有读者，那把闸只有 wordproc 说得清。
+//
+// family 那一列是「这一位读者实际吃哪几枚扩展名」，只有拒绝语用它：Excel 那位吃两路共六形
+// （OOXML 五形 + 旧版二进制的 .xls），清单由 sheetproc 自己报（Family() 与 LegacyFamily()），
+// 在这一格再抄一遍字面就开了第二个出处——
+// 抄错的形状是页面上说「只画 .xlsx」，而 .xlsm 其实点开就画得出。空＝就按 kind 那一枚。
+//
+// 两路都要列：只报 Family() 的那五形，手里那份 .xls 收到一句「没有版式读数」，
+// 而它现在恰恰有读者（sheetproc 自己写的那一路 BIFF8）。
+var layoutReaders = []struct {
+	kind   string
+	family []string
+	owns   func(string) bool
+}{
+	{"docx", nil, func(p string) bool { return wordproc.Default().Supported(p) == nil }},
+	{"xlsx", append(sheetproc.Family(), sheetproc.LegacyFamily()...), sheetproc.Owns},
+	{"pptx", nil, slideproc.Owns},
+}
+
+// layoutKind 这份文件归哪个读者画；没有读者回空串。
+func layoutKind(abs string) string {
+	for _, r := range layoutReaders {
+		if r.owns(abs) {
+			return r.kind
 		}
-	}
-	if p, err := exec.LookPath("soffice"); err == nil {
-		return p
-	}
-	if p, err := exec.LookPath("libreoffice"); err == nil {
-		return p
 	}
 	return ""
 }
 
-// filesPdf 文档预览端点：GET /:id/files/pdf?path=<相对工作区路径>。
-// 已是 PDF → 直传；Office/RTF → 经 LibreOffice 转 PDF（带缓存）；其余 → 400；soffice 缺失 → 501。
-func (h *FileHandler) filesPdf(c *services.Ctx) error {
+// filesDocLayout 版式 HTML 端点：GET /:id/files/doc-layout?path=<相对工作区路径>。
+//
+// 这条是给预览页那枚「版式」用的：Markdown 天生表达不了字号、字体、边距、对齐与行距，
+// 而 word_edit / word_format / word_typeset 改的正是这些属性——只给 Markdown，
+// 用户改完看不见自己改了什么。xlsx 与 pptx 同一条理由：网格的列宽/合并/冻结、
+// 幻灯片的绝对定位与主题色，Markdown 里一个都表达不出来。
+//
+// 为什么单独一个端点、不并进 files/doc：版式读数要把文档再解析一遍（读侧的第二趟），
+// 而绝大多数点开是来看文字的。并进去等于让每次预览都付两趟解析的代价，
+// 换来的是没人看的那一半响应体。
+//
+// 三条分支共用响应里那四个键（kind / path / html / warnings），各自的结构字段只在自己那一条上出现：
+// paraStyles 与 canUndo/canRedo 是 docx 编辑那一族的（xlsx/pptx 这一格只画不改，没有快照可撤），
+// sheets 只在 xlsx、slides 只在 pptx。前端按 kind 选渲染器，不去猜字段缺了什么。
+func (h *FileHandler) filesDocLayout(c *services.Ctx) error {
+	abs, rel, info := h.docTarget(c)
+	if info.Size() > maxFileReadBytes {
+		panic(common.ErrBadRequest("文档过大，不支持版式预览（上限 8MB）: " + rel))
+	}
+	switch layoutKind(abs) {
+	case "xlsx":
+		h.layoutGrid(c, abs, rel)
+		return nil
+	case "pptx":
+		h.layoutDeck(c, abs, rel)
+		return nil
+	case "":
+		// 拒绝语把清单全列出来，而不是只说「不支持」：用户要的是「换成哪种格式能看」。
+		// 列的是各读者自报的 family，不是 kind——Excel 那五形只报 .xlsx 会让人把手里那份
+		// .xlsm 另存一遍，而它本来就能直接看。
+		var exts []string
+		for _, r := range layoutReaders {
+			list := r.family
+			if len(list) == 0 {
+				list = []string{r.kind}
+			}
+			for _, e := range list {
+				exts = append(exts, "."+e)
+			}
+		}
+		panic(common.ErrBadRequest("."+strings.TrimPrefix(filepath.Ext(abs), ".")+
+			" 没有版式读数（这一格只画 " + strings.Join(exts, " / ") + "）: " + rel))
+	}
+
+	// ──── docx ────
+	// MaxParagraphs 留 0＝用 spi.DefaultRenderMax（800 段）。上限的判决与「从哪一段起没画」
+	// 都由实现记在 Warnings 里，下面原样递出去——这里再抄一个数就成了第二把尺子。
+	got, rerr := wordproc.Default().RenderHTML(abs, wspi.RenderOptions{})
+	if rerr != nil {
+		panic(common.ErrBadRequest("版式预览不可用: "+rerr.Error()+" : "+rel))
+	}
+	data := h.layoutEnvelope("docx", rel, got.HTML, got.Warnings)
+	data.Put("blocks", got.Blocks)
+	data.Put("sections", got.Sections)
+	// 本文档的段落样式清单：预览页那枚「段落样式」下拉的选项。中文模板里 id 是 a3/1 这种
+	// 代号，用户在 Word 里看到的名字住在 w:name 里，所以名字必须由读数一起递出来——
+	// 前端自己去解 styles.xml 就成了第二把尺子。
+	data.Put("paraStyles", appendStyles(nil, got.ParaStyles))
+	// 两条历史快照是不是还在盘上，随版式一起回：预览页据此决定「撤销/重做」两枚钮亮不亮。
+	// 不回的话，上一次会话留下的快照仍在，而按钮全灰——用户只能重开一次文件去碰运气，
+	// 而「明明能撤却点不动」与「真的没得撤」在界面上长得一模一样。
+	data.Put("canUndo", fileExists(docUndoPath(abs)))
+	data.Put("canRedo", fileExists(docRedoPath(abs)))
+	c.Ok(data)
+	return nil
+}
+
+// layoutGrid xlsx 那一条：整份工作簿一次画全（用户拍的那一档，不做虚拟滚动）。
+// 行/列上限与「自哪一行起没画」由 sheetproc 记在 Warnings 与各张表的 Trunc 字段里，这里原样递出。
+func (h *FileHandler) layoutGrid(c *services.Ctx, abs, rel string) {
+	got, rerr := sheetproc.Render(abs, sheetproc.Options{})
+	if rerr != nil {
+		// 读不出是文件自己的事实（不是有效的 .xlsx，或它是旧 .xls 二进制），
+		// 回 400 带引擎原话：500 只会让用户以为预览坏了，而这里没有任何东西可修。
+		panic(common.ErrBadRequest("表格版式预览不可用: "+rerr.Error()+" : "+rel))
+	}
+	data := h.layoutEnvelope("xlsx", rel, got.HTML, got.Warnings)
+	data.Put("cells", got.Cells)
+	// 每张表一行：前端左边那一列的工作表名单照它画（含读失败、因而没画上纸的那些），
+	// Truncated/TruncRow/TruncCol 让它能说清「这一张只画到第 N 行」，
+	// 而不是把没画的那几千行当成文件里没有。
+	data.Put("sheets", appendSheetBriefs(nil, got.Sheets))
+	c.Ok(data)
+}
+
+// layoutDeck pptx 那一条：按放映序一次画全，每张是画布上的一组绝对定位元素。
+func (h *FileHandler) layoutDeck(c *services.Ctx, abs, rel string) {
+	got, rerr := slideproc.Render(abs, slideproc.Options{})
+	if rerr != nil {
+		panic(common.ErrBadRequest("幻灯片版式预览不可用: "+rerr.Error()+" : "+rel))
+	}
+	data := h.layoutEnvelope("pptx", rel, got.HTML, got.Warnings)
+	data.Put("shapes", got.Shapes)
+	// 只递张的清单，不递画布尺寸：那一对磅已经烘在 HTML 里每一张的 width/height 上，
+	// 而前端那档缩放是固定的六档、不按画布算——多递一遍就多一个没人读的字段，
+	// 还会让人以为「改了它页面会跟着变」。
+	data.Put("slides", appendSlideBriefs(nil, got.Slides))
+	c.Ok(data)
+}
+
+// layoutEnvelope 三条分支共用的那四个键。收一处是为了让「kind 与 html/warnings 一定同在」
+// 成为结构事实——前端那格先按 kind 选渲染器，渲染器再读 warnings，少一个键就是整格空掉。
+func (h *FileHandler) layoutEnvelope(kind, rel, html string, warnings []string) jsonx.Object {
+	data := jsonx.NewObject()
+	data.Put("kind", kind)
+	data.Put("path", rel)
+	data.Put("html", html)
+	data.Put("warnings", warnings)
+	return data
+}
+
+// docTarget 解析预览请求里的路径并做存在性校验，回绝对路径、相对路径与 stat。
+// 越界 400、不存在或是目录 404——两个端点共用，别让体积闸之外的判据在两侧分叉。
+func (h *FileHandler) docTarget(c *services.Ctx) (string, string, os.FileInfo) {
 	w := h.owner.mustWorker(c)
 	ctx := h.fileCtxFor(w)
-	rel := c.Require("path", "path")
-	abs, err := ctx.Resolve(rel)
+	abs, err := ctx.Resolve(c.Require("path", "path"))
 	if err != nil {
 		panic(common.ErrBadRequest(err.Error()))
 	}
@@ -71,105 +252,266 @@ func (h *FileHandler) filesPdf(c *services.Ctx) error {
 	if statErr != nil || info.IsDir() {
 		panic(common.ErrNotFound("文件不存在: " + ctx.Rel(abs)))
 	}
-	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(abs), "."))
+	return abs, ctx.Rel(abs), info
+}
 
-	if ext == "pdf" {
-		if info.Size() > maxRawFileBytes {
-			panic(common.ErrBadRequest("PDF 过大，不支持预览（上限 30MB）: " + ctx.Rel(abs)))
+// filesDocFormat 版式预览页的编辑落盘端点：POST /:id/files/doc-format。
+//
+// 为什么要有这条（而不是让预览页去调 word_format 那枚工具）：工具层那条链是给模型用的，
+// 走的是 agentloop 的工具调用——用户在预览里点一下「加粗」，不该变成一次 LLM 往返。
+// 这条是同一份 wordproc 能力的 HTTP 直连：参数记法与 word_format / word_typeset 完全同源
+// （共用 tool/impl 那两张字段表与校验，见 ParseFormatRequest 的注释），
+// 于是「模型能改的记法，工具栏写了却被拒」这种分叉在结构上就没有出口。
+//
+// 一条请求里可以同时给 chars / paras / page：三族各自独立，但共用一次装载与落盘——
+// 分三次发就是把同一份文件装载三遍，中途任一次失败会让前两次的改动留在半路上。
+//
+// 体：{path, chars:[{anchor,char:{…}}], paras:[{anchor,through,para:{…}}],
+//      page:{…}, default_char:{…}, default_para:{…}, section:-1, undo:bool, redo:bool}
+// 只有 chars/paras 走 Format，page/default_* 走 Type；两族各判各的「一条都没给」。
+// undo:true / redo:true 是**另一件事**：在两条字节快照之间倒一步（各只留一步，见下面那一段）。
+func (h *FileHandler) filesDocFormat(c *services.Ctx) error {
+	abs, rel, info := h.docTarget(c)
+	if info.Size() > maxFileReadBytes {
+		panic(common.ErrBadRequest("文档过大，不支持编辑（上限 8MB）: " + rel))
+	}
+	args := c.Body()
+	// 先判格式：扩展名不归 wordproc 管（比如 .doc）在这儿一次性说清，
+	// 免得下面两条分支各报一次「不支持」而在调用方看来像两种错。
+	if _, err := wordproc.Default().Pick(dpi.ExtOf(abs)); err != nil {
+		panic(common.ErrBadRequest(err.Error() + ": " + rel))
+	}
+
+	// 撤销/重做：在两个快照之间倒一步。它们不装载文档、不走 wordproc——纯粹一次字节回写。
+	// 与下面那条「改」互斥（同一次请求里又给 undo 又给补丁没有意义），所以先处理并直接返回。
+	// 两个都给也一样拒：先撤再重做＝回到原地，而请求里表达不出「原地」这个意图。
+	wantUndo, wantRedo := args.Bool("undo"), args.Bool("redo")
+	if wantUndo || wantRedo {
+		if wantUndo && wantRedo {
+			panic(common.ErrBadRequest("undo 与 redo 不能同时给：它们各是「往哪边倒一步」，一起给没有含义"))
 		}
-		content, rerr := os.ReadFile(abs)
-		if rerr != nil {
-			rethrow(rerr, "读取文件失败")
+		return h.docFormatUndoRedo(c, abs, rel, wantRedo)
+	}
+
+	// 改动前留一份快照：撤销只有一步，所以每次改都把上一次快照覆盖掉——
+	// 「连撤多步」属于任务回退（08c）那一族，不该在预览里另起一套版本管理。
+	// 留不下就继续改（改是主职责），只是这一次撤不回去：canUndo 如实回 false。
+	canUndo := fmtSnapshot(abs, docUndoPath(abs)) == nil
+	// 新的一步改动把之前那条「重做」的路作废：文件已经不是撤销前的那一份了，
+	// 留着那份快照，重做会把你带到一个从未存在过的版本上。
+	_ = os.Remove(docRedoPath(abs))
+
+	data := jsonx.NewObject()
+	data.Put("path", rel)
+	data.Put("canUndo", canUndo)
+	data.Put("canRedo", false)
+	var allWarnings, allApplied, allSkipped, allNotes []any
+
+	// 字符/段落两族 → Format。空集不调（Format 的「一条都没给」是给工具层的拒法，
+	// 这里 page 那一路单独成立时不该被它拦下）。
+	if len(args.Arr("chars")) > 0 || len(args.Arr("paras")) > 0 {
+		req, bad := impl.ParseFormatRequest(args)
+		if len(bad) > 0 {
+			panic(common.ErrBadRequest(strings.Join(bad, "；")))
 		}
-		c.W.Header().Set("Cache-Control", "no-store")
-		c.Write(200, "application/pdf", content)
-		return nil
+		rep, ferr := wordproc.Default().Format(abs, req)
+		if ferr != nil {
+			panic(common.ErrInternal("格式改动失败: "+ferr.Error(), ferr))
+		}
+		allWarnings = appendReport(allWarnings, rep.Warnings)
+		allApplied = appendStrings(allApplied, rep.Applied)
+		allSkipped = appendSkipped(allSkipped, rep.Skipped)
+		allNotes = appendStrings(allNotes, rep.Notes)
 	}
 
-	if !convertibleExts[ext] {
-		panic(common.ErrBadRequest("不支持的文档格式，无法预览: " + ctx.Rel(abs)))
+	// 页面设置 / 文档默认值 → Type。判据是「这一族里有没有一个字段真给了」，
+	// 而不是「键在不在」——键在而值是空对象时，ParseTypesetRequest 会自己拒。
+	if args.Has("page") || args.Has("default_char") || args.Has("default_para") {
+		req, bad := impl.ParseTypesetRequest(args)
+		if len(bad) > 0 {
+			panic(common.ErrBadRequest(strings.Join(bad, "；")))
+		}
+		rep, terr := wordproc.Default().Type(abs, req)
+		if terr != nil {
+			panic(common.ErrInternal("排版失败: "+terr.Error(), terr))
+		}
+		allWarnings = appendReport(allWarnings, rep.Warnings)
+		allApplied = appendStrings(allApplied, rep.Applied)
+		allSkipped = appendSkipped(allSkipped, rep.Skipped)
+		allNotes = appendStrings(allNotes, rep.Notes)
 	}
 
-	lo := detectLibreOffice()
-	if lo == "" {
-		// 后端没装 LibreOffice：给明确错误，前端据此提示用户在服务端机器安装。
-		c.Fail(501, "LO_MISSING", "未检测到 LibreOffice，无法将文档转换为 PDF。请在服务端所在机器安装 LibreOffice（https://www.libreoffice.org）后重试。")
-		return nil
+	if len(allApplied) == 0 && len(allSkipped) == 0 {
+		panic(common.ErrBadRequest("这次编辑一个字段都没给：chars / paras / page / default_char / default_para 至少要有一项"))
 	}
-
-	pdfBytes, perr := convertToPDF(lo, abs, info, h.owner.config.RootDir())
-	if perr != nil {
-		panic(common.ErrInternal("文档转 PDF 失败: "+perr.Error(), perr))
+	data.Put("applied", allApplied)
+	data.Put("skipped", allSkipped)
+	data.Put("warnings", allWarnings)
+	data.Put("notes", allNotes)
+	if st, serr := os.Stat(abs); serr == nil {
+		data.Put("mtime", st.ModTime().UnixMilli())
 	}
-	c.W.Header().Set("Cache-Control", "no-store")
-	c.Write(200, "application/pdf", pdfBytes)
+	c.Ok(data)
 	return nil
 }
 
-// convertToPDF 调用 LibreOffice headless 把 src 转成 PDF。带缓存：缓存键含源文件 size+mtime，
-// 命中且存在则直接返回；否则转换并写回缓存（best-effort）。
-func convertToPDF(lo, src string, srcInfo os.FileInfo, rootDir string) ([]byte, error) {
-	cacheDir := filepath.Join(rootDir, "pdfcache")
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-		return nil, err
+// appendStrings 把 []string 追加成 []any（jsonx 的数组元素是 any）。
+func appendStrings(dst []any, src []string) []any {
+	for _, s := range src {
+		dst = append(dst, s)
 	}
-	base := strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
-	cacheKey := fmt.Sprintf("%s__%d__%d.pdf", base, srcInfo.Size(), srcInfo.ModTime().UnixNano())
-	cachePath := filepath.Join(cacheDir, cacheKey)
+	return dst
+}
 
-	if b, err := os.ReadFile(cachePath); err == nil {
-		return b, nil
-	}
+// ──── 撤销 / 重做：各留一步的字节快照 ────
+//
+// 快照落在文件**旁边**（<name>.docx.mowen-undo 与 .mowen-redo），不是内存里：
+// 预览页与后端是两个进程，后端重启一次内存快照就没了，而用户点了撤销却发现「按钮灰着」会以为坏了。
+// 落盘还顺手解决了「多份文件同时开着」——每份文件自己带一份快照，互不串。
+//
+// 为什么只留一步：再多就是版本管理，那属于任务回退（08c）那一族，而预览该做的是
+// 「啊点错了，退回去」这一种最轻的后悔。一步够用，且栈不会无限长。
+//
+// 两条快照的语义（各存「另一边的文件长什么样」）：
+//   .mowen-undo  = 上一次改动**之前**的字节
+//   .mowen-redo  = 上一次撤销**之前**的字节
+// 于是 undo/redo 是同一件事的两个方向：把当前字节存进对面那条快照，再把这边这条写回文件。
+// 写成两个函数会让「当前字节该进哪条」这件事出现两个出口，而这一处写反的症状是
+// 「重做之后又回到改动后」——按钮亮着、文件不变，最难查的一种。
+//
+// 快照文件本身会不会被预览列出来：filesList 不过滤，但它以 .mowen-undo/.mowen-redo 结尾，
+// 不在任何预览/编辑的扩展名白名单里，点开只会说「不支持预览」——与其它杂文件同一个待遇。
 
-	pdfConvertMu.Lock()
-	defer pdfConvertMu.Unlock()
-	// 持锁后二次检查：避免并发两条都落入转换。
-	if b, err := os.ReadFile(cachePath); err == nil {
-		return b, nil
-	}
+// 快照文件的扩展名后缀（挂在原文件名之后）。
+const (
+	docUndoSuffix = ".mowen-undo"
+	docRedoSuffix = ".mowen-redo"
+)
 
-	outDir, err := os.MkdirTemp("", "mowen-lo-")
+func docUndoPath(abs string) string { return abs + docUndoSuffix }
+func docRedoPath(abs string) string { return abs + docRedoSuffix }
+
+// fmtSnapshot 把文件当前字节写进 dst（覆盖旧的）。写不成就回 err，调用方据此关掉那一侧的按钮。
+func fmtSnapshot(abs, dst string) error {
+	raw, err := os.ReadFile(abs)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer os.RemoveAll(outDir)
+	return os.WriteFile(dst, raw, 0o644)
+}
 
-	// 独立 user profile：避免触碰 / 锁定用户默认画像，也隔离并发互相锁。
-	// UserInstallation 必须是 file:/// 三段式 URI（Windows 下 file:///C:/...），否则 soffice 启动失败。
-	profile := filepath.Join(outDir, "profile")
-	cmd := exec.Command(lo,
-		"--headless", "--norestore", "--nofirststartwizard",
-		"-env:UserInstallation=file:///"+filepath.ToSlash(profile),
-		"--convert-to", "pdf", "--outdir", outDir, src)
-	// 把工作目录切到 soffice 所在目录，消除 "Could not find platform independent libraries" 警告与启动不确定性。
-	cmd.Dir = filepath.Dir(lo)
-	subproc.NoConsole(cmd)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+// readSnapshot 读一条快照。读不出来时给的话术由调用方拼（撤销与重做各说各的）。
+func readSnapshot(src string) ([]byte, error) { return os.ReadFile(src) }
 
-	done := make(chan error, 1)
-	go func() { done <- cmd.Run() }()
-	select {
-	case err := <-done:
-		if err != nil {
-			return nil, fmt.Errorf("soffice 退出错误: %v；stderr=%s", err, stderr.String())
-		}
-	case <-time.After(90 * time.Second):
-		_ = cmd.Process.Kill()
-		return nil, fmt.Errorf("soffice 转换超时（>90s）")
+// docFormatUndoRedo 在两条快照之间倒一步。
+//
+// 两边共用一个实现（dir 只决定「哪条是源、哪条是目标」）：撤销与重做在字节层面完全是同一件事，
+// 各写一遍的话，「当前字节该进哪条快照」就有两个出口——那正是这一个函数唯一能写错的地方。
+func (h *FileHandler) docFormatUndoRedo(c *services.Ctx, abs, rel string, redo bool) error {
+	src, dst := docUndoPath(abs), docRedoPath(abs)
+	if redo {
+		src, dst = dst, src
 	}
-
-	// LibreOffice 通常输出 <basename>.pdf；个别版本会带原扩展名 <src>.pdf。
-	outPDF := filepath.Join(outDir, base+".pdf")
-	b, err := os.ReadFile(outPDF)
+	raw, err := readSnapshot(src)
 	if err != nil {
-		if b2, err2 := os.ReadFile(filepath.Join(outDir, filepath.Base(src)+".pdf")); err2 == nil {
-			b = b2
-		} else {
-			return nil, fmt.Errorf("找不到转换产物 %s；stderr=%s", outPDF, stderr.String())
+		if redo {
+			panic(common.ErrBadRequest("没有可重做的改动（重做快照不在）: " + rel))
 		}
+		panic(common.ErrBadRequest("没有可撤销的上一步改动（快照不在）: " + rel))
 	}
-	// 写缓存（best-effort，失败不影响本次返回）。
-	_ = os.WriteFile(cachePath, b, 0o644)
-	return b, nil
+	// 先把当前字节存进对面那条快照：这一步失败就整个中止——快照没留住而文件已经变了，
+	// 那一步就再也退不回来。留快照是这一趟唯一的「不可逆」前提。
+	if serr := fmtSnapshot(abs, dst); serr != nil {
+		rethrow(serr, "留快照失败")
+	}
+	if werr := os.WriteFile(abs, raw, 0o644); werr != nil {
+		rethrow(werr, "写回失败")
+	}
+	// 源快照用掉就删：它描述的那个版本现在已经落在文件里了，留着会让「同一步能倒两次」。
+	_ = os.Remove(src)
+
+	data := jsonx.NewObject()
+	data.Put("path", rel)
+	// 倒一步之后，两边各还剩什么：倒过去的那一步成了「对面的下一步」，源这边空了。
+	// 于是撤销之后 canRedo=true、canUndo=false，重做之后恰好相反——这正是按钮该有的状态。
+	data.Put("undone", !redo)
+	data.Put("redone", redo)
+	data.Put("canUndo", fileExists(docUndoPath(abs)))
+	data.Put("canRedo", fileExists(docRedoPath(abs)))
+	if st, serr := os.Stat(abs); serr == nil {
+		data.Put("mtime", st.ModTime().UnixMilli())
+	}
+	c.Ok(data)
+	return nil
+}
+
+// fileExists 某条快照在不在（＝那一侧的按钮该不该亮）。
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
+
+// appendReport 把报告里的警告追加进总账。
+func appendReport(dst []any, src []string) []any { return appendStrings(dst, src) }
+
+// appendStyles 把段落样式清单摊成 {id,name,default,outline} 对象数组（预览那枚下拉的选项）。
+func appendStyles(dst []any, src []wspi.StyleBrief) []any {
+	for _, s := range src {
+		o := jsonx.NewObject()
+		o.Put("id", s.ID)
+		o.Put("name", s.Name)
+		o.Put("default", s.Default)
+		o.Put("outline", s.Outline)
+		dst = append(dst, o)
+	}
+	return dst
+}
+
+// appendSheetBriefs 把每张工作表的概况摊成对象数组：前端那排工作表标签的选项。
+// 三条 Trunc* 必须跟着出去——「这张表只画到第 3000 行」在界面上要说得出来，
+// 不然用户会把没画的那几千行当成文件里没有。
+func appendSheetBriefs(dst []any, src []sheetproc.SheetBrief) []any {
+	for _, s := range src {
+		o := jsonx.NewObject()
+		o.Put("name", s.Name)
+		o.Put("rows", s.Rows)
+		o.Put("cols", s.Cols)
+		o.Put("hidden", s.Hidden)
+		o.Put("frozen", s.Frozen)
+		o.Put("frozenAnchor", s.FrozenAnchor)
+		o.Put("truncated", s.Truncated)
+		o.Put("truncRow", s.TruncRow)
+		o.Put("truncCol", s.TruncCol)
+		dst = append(dst, o)
+	}
+	return dst
+}
+
+// appendSlideBriefs 把每张幻灯片的概况摊成对象数组：缩略图那一排与「第 N 张 / 共 M 张」的出处。
+// Title 没读到就是空串（Named=false），前端要显示空的，不能显示猜的。
+func appendSlideBriefs(dst []any, src []slideproc.SlideBrief) []any {
+	for _, s := range src {
+		o := jsonx.NewObject()
+		o.Put("no", s.No)
+		o.Put("part", s.Part)
+		o.Put("title", s.Title)
+		o.Put("named", s.Named)
+		o.Put("hidden", s.Hidden)
+		o.Put("shapes", s.Shapes)
+		o.Put("truncated", s.Truncated)
+		o.Put("truncAt", s.TruncAt)
+		dst = append(dst, o)
+	}
+	return dst
+}
+
+// appendSkipped 把跳过的操作追加成 {anchor, reason} 对象数组——前端要逐条画原因。
+func appendSkipped(dst []any, src []wspi.SkippedOp) []any {
+	for _, s := range src {
+		o := jsonx.NewObject()
+		o.Put("anchor", s.Anchor)
+		o.Put("reason", s.Reason)
+		dst = append(dst, o)
+	}
+	return dst
 }

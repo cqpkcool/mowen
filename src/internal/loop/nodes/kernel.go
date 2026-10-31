@@ -16,6 +16,7 @@ import (
 
 	"embed"
 
+	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/subproc"
 )
 
@@ -45,6 +46,8 @@ const (
 	kernelGraceMs = 2000
 	// kernelOutputCap 单次执行回喂上下文的字符上限（stdout/stderr/值合计前各自截断）。
 	kernelOutputCap = 8000
+	// kernelWaitDelay 子进程已退出、但它留下的管道还没 EOF 时的收尸上限（见 startKernel）。
+	kernelWaitDelay = 3 * time.Second
 )
 
 // KernelResult 一次代码执行的结构化结果。
@@ -129,7 +132,7 @@ func (s *KernelState) workDirLocked() (string, error) {
 	if s.dir != "" {
 		return s.dir, nil
 	}
-	d, err := os.MkdirTemp("", "mowen-kernel-")
+	d, err := common.MkdirTemp("mowen-kernel-")
 	if err != nil {
 		s.dirErr = err
 		return "", err
@@ -170,6 +173,8 @@ type Kernel struct {
 	quitOnce sync.Once
 	// waited 由 cmd.Wait 那条协程关闭，供用例断言子进程真的被收尸。
 	waited chan struct{}
+	// abandoned 有一次 stdin 写被预算掐掉、此刻还堵在管道里（收口顺序见 closeLocked）。
+	abandoned bool
 
 	seq  int
 	dead bool
@@ -202,6 +207,12 @@ func startKernel(dir, kind string, env []string) (*Kernel, error) {
 
 	cmd := exec.Command(exe, path)
 	subproc.NoConsole(cmd)
+	// cmd.Stderr 交出去的是一个 io.Writer（syncBuffer），exec 因此自己造一根管道、
+	// 再起一条拷贝协程去读它：那条协程要读到 EOF 才收摊，而 EOF 要等**所有**握着写端的人放手
+	// （nvm/nvmd 那类 shim 的孙进程就握着）。没有上限时 cmd.Wait 就永久停在那里，
+	// 每次判死泄漏一条协程加一对句柄。WaitDelay 给这一步封顶：表只在**直接子进程已退出**之后才起，
+	// 所以它不会去抢杀一个还在跑代码的热内核。
+	cmd.WaitDelay = kernelWaitDelay
 	if len(env) > 0 {
 		cmd.Env = env
 	}
@@ -337,12 +348,31 @@ func (k *Kernel) Exec(code string, timeoutMs int) (KernelResult, error) {
 	k.seq++
 	id := k.seq
 	req, _ := json.Marshal(map[string]any{"id": id, "code": code, "timeoutMs": timeoutMs})
-	if _, err := k.stdin.Write(append(req, '\n')); err != nil {
-		k.dead = true
-		return KernelResult{}, fmt.Errorf("内核写入失败: %w", err)
-	}
+	// 预算在写之前就武装：这一次写和那一次等响应共用一个上限。
 	deadline := time.NewTimer(time.Duration(timeoutMs+kernelGraceMs) * time.Millisecond)
 	defer deadline.Stop()
+	// 为什么写也要进预算：内核跑着上一段死循环时**根本不读 stdin**，管道缓冲一满，
+	// 这一次 Write 就永久停在那里（Python 内核没有脚本级超时，全靠 Go 侧这一层）。
+	// 旧的形状是裸写 + 写完之后才武装 deadline，于是 k.mu 被一场没有上限的 I/O 占着：
+	// 超时分支进不去，close()/MarkDead()（run 收尾那条链）排在同一把锁后面一起钉死。
+	// 写交给一条协程做，主路只等预算 —— 持锁时长从「没有上限」变成「不超过 timeoutMs+宽限」。
+	writeDone := make(chan error, 1) // 上限 1：放弃之后写协程也总能收摊，不会停在发送上
+	// 句柄先捕获一份：放弃那一步会把 k.stdin 置空，写协程若再读那个字段就是无锁读（数据竞争）。
+	stdin := k.stdin
+	go func() { _, err := stdin.Write(append(req, '\n')); writeDone <- err }()
+	var werr error
+	select {
+	case werr = <-writeDone:
+	case <-deadline.C:
+		k.abandonLocked(writeDone)
+		return KernelResult{
+			Error: fmt.Sprintf("执行超过 %dms，内核已被强制重启（此前定义的变量全部丢失）", timeoutMs),
+		}, nil
+	}
+	if werr != nil {
+		k.dead = true
+		return KernelResult{}, fmt.Errorf("内核写入失败: %w", werr)
+	}
 	select {
 	case line, ok := <-k.lines:
 		if !ok {
@@ -390,6 +420,19 @@ func (k *Kernel) closeLocked() {
 	// 先喊停 reader：这条之后 lines 再没有人读（closeLocked 会把 dead 置上的调用方一路带到重建）。
 	// Once 是因为 closeLocked 会被重复调用（超时判死 → 上层再 MarkDead / CloseAll）。
 	k.quitOnce.Do(func() { close(k.quit) })
+	if k.abandoned {
+		// 有一条写还堵在管道里 —— 这一条**不能**先关 stdin，顺序反过来（先 Kill）。
+		//
+		// Windows 上 StdinPipe 给的是同步管道句柄（os.Pipe 建的两端不进 netpoll，
+		// internal/poll 里 isBlocking=true）：WriteFile 没有 OVERLAPPED，CancelIoEx 取消不掉它，
+		// 而 Close 要等在飞 I/O 放出引用（fdMutex + csema）才返回。于是「先 Close 再 Kill」
+		// 在这里是自己等自己：Close 等那次写，那次写等读端关掉，读端要靠 Kill 才关。
+		// 现在句柄已经交给那条写协程（它写完之后自己 Close），这里只剩 Kill。
+		if k.cmd != nil && k.cmd.Process != nil {
+			_ = k.cmd.Process.Kill()
+		}
+		return
+	}
 	// 顺序有讲究：先关 stdin，两个 harness 都是「stdin EOF 即自行退出」，
 	// 这样即使 Kill 打不到真解释器（node 被 nvmd/nvm 的 shim 包装时，Kill 只终结包装进程，
 	// 孙进程仍活着），内核也会自己收摊；Kill 只是兜底。
@@ -400,6 +443,26 @@ func (k *Kernel) closeLocked() {
 	if k.cmd != nil && k.cmd.Process != nil {
 		_ = k.cmd.Process.Kill()
 	}
+}
+
+// abandonLocked 掐掉一次写不进去的提交：判死、先杀进程，并把 stdin 句柄移交给那条写协程。
+//
+// 只在 Exec 的写超时分支调用，调用时持有 k.mu。移交之后 k.stdin=nil，所以后续任何一次
+// close()/MarkDead() 都不会替那次堵死的写等句柄 —— 这正是这次改动的目的：收尾路径不能被一次写不进去的提交钉住。
+// 句柄最终仍会被关掉（那条写协程一返回就关），前提是 Kill 真的关掉了读端；
+// shim 包一层、孙进程握着读端时这句柄会多活一阵，但不再有调用方被它钉住。
+func (k *Kernel) abandonLocked(writeDone chan error) {
+	k.dead = true
+	k.abandoned = true
+	if k.cmd != nil && k.cmd.Process != nil {
+		_ = k.cmd.Process.Kill()
+	}
+	stdin := k.stdin
+	k.stdin = nil
+	go func() {
+		<-writeDone
+		_ = stdin.Close() // 句柄此刻只属于这条协程：写完就放掉，不等任何人
+	}()
 }
 
 // syncBuffer 并发安全的 stderr 缓冲（内核进程的报错线索不能丢）。

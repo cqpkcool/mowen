@@ -3,11 +3,11 @@
   // v10 起画布上没有独立压缩节点：压缩长在**调 LLM 的节点**上，压的是「紧接着那一次模型调用」的数据。
   // 这张名单与后端 nodes/compress_config.go 的使用点同源（漏一类 = 那一类节点压了却在看板上没有读数；
   // 多一类 = 面板凭空承诺一个压根不调模型的节点的压缩结论），跨语言那一头由契约测试钉住。
-  var AL_COMPACT_ENTRY_TYPES = ['model', 'e2e', 'intent', 'judge', 'validate', 'plan', 'summarize'];
+  var AL_COMPACT_ENTRY_TYPES = ['model', 'e2e', 'intent', 'judge', 'validate', 'plan', 'summarize', 'model-constraint'];
 
   // 有「会话历史」这条通道的节点：只有整轮跑在**主会话**上的那两类。
-  // 其余五类另起一次性评估会话调那一次模型，那份会话里没有累积消息可压——所以那一格是「不适用」，
-  // 不是「未触发」：把「这里压根没这条通道」写成「这轮没压」，读的人会以为去配参数能换来点什么。
+  // 其余六类（含「模型调用约束」）另起一次性评估会话调那一次或几次模型，那份会话里没有累积消息可压
+  // ——所以那一格是「不适用」，不是「未触发」：把「这里压根没这条通道」写成「这轮没压」，读的人会以为去配参数能换来点什么。
   var AL_COMPACT_HISTORY_TYPES = ['model', 'e2e'];
 
   // 三张中文表的键 = compaction.Mode* / Blocked* / Reason* 三组常量的全量（漏一项，界面上就是裸英文）。
@@ -330,8 +330,9 @@
                 row.appendChild(el('span', 'rt-msg-idx', '#' + (mi + 1)));
                 row.appendChild(el('span', 'rt-src rt-src-' + srcClass(m && m.source), (m && m.source) || 'unannotated'));
                 row.appendChild(el('span', 'rt-msg-role', (m && m.role) || '?'));
-                var c = el('div', 'rt-msg-content');
-                c.textContent = (!m || m.content == null ? '' : String(m.content));
+                // content 可能是多模态块数组（用户消息带图时后端就是数组）：走 rtMsgContentEl 出原文+缩略图，
+                // 不再 String() 成「[object Object], [object Object]」（2026-10-22 用户截图那两个对象）。
+                var c = rtMsgContentEl(m);
                 row.appendChild(c);
                 subWrap.appendChild(row);
               });
@@ -356,7 +357,7 @@
           if (firstUser && firstUser.content) {
             body.appendChild(el('div', 'rt-sub sub2', '首轮已注入用户任务文本'));
             var injPre = el('pre', 'rt-node-pre');
-            injPre.textContent = String(firstUser.content);
+            injPre.textContent = rtMsgText(firstUser);
             body.appendChild(injPre);
           } else {
             body.appendChild(el('div', 'rt-empty', '未找到可注入的用户任务文本'));
@@ -553,8 +554,8 @@
                     var row = el('div', 'rt-msg');
                     row.appendChild(el('span', 'rt-msg-idx', '#' + (mi + 1)));
                     row.appendChild(el('span', 'rt-msg-role', (m && m.role) || '?'));
-                    var c = el('div', 'rt-msg-content');
-                    c.textContent = (!m || m.content == null ? '' : String(m.content));
+                    // 同 rtMsgContentEl：数组型 content（多模态块）要出原文+缩略图，不能 String()。
+                    var c = rtMsgContentEl(m);
                     row.appendChild(c);
                     reqMsgWrap.appendChild(row);
                   });
@@ -948,8 +949,8 @@
                   var row = el('div', 'rt-msg');
                   row.appendChild(el('span', 'rt-msg-idx', '#' + (mi + 1)));
                   row.appendChild(el('span', 'rt-msg-role', (m && m.role) || '?'));
-                  var c = el('div', 'rt-msg-content');
-                  c.textContent = (!m || m.content == null ? '' : String(m.content));
+                  // 同 rtMsgContentEl：数组型 content（多模态块）要出原文+缩略图，不能 String()。
+                  var c = rtMsgContentEl(m);
                   row.appendChild(c);
                   reqMsgWrap.appendChild(row);
                 });
@@ -1114,13 +1115,13 @@
       }
 
       // ==========================================
-      //  9. 上下文占用——七类调 LLM 节点各有一份**本节点这一次执行**的压缩读数。
+      //  9. 上下文占用——八类调 LLM 节点各有一份**本节点这一次执行**的压缩读数。
       //     出处：node_run.response_json.compaction（nodes/compress_config.go 的 nodeCompactionTrace）。
       //     三格是真读数：压缩模式 / 本轮压历史 / 本轮压流程数据。
       //     刻意不列「本轮压提交前」与「分类明细」：那两格的唯一出处是 messages_compactions 那一行
       //     （会话级 upsert，只留最近一次提交），一次节点执行没有它的落点——写在这里就是拿整条会话的账
       //     冒充这一轮。要看那两格去芯片行右端那枚进度条的悬停窗体（同一份 /context-usage 回包）。
-      //     「不适用」和「没有读数」分两格说：judge/plan 那五类在一次性评估会话上调那一次模型，
+      //     「不适用」和「没有读数」分两格说：judge/plan/model-constraint 那六类在一次性评估会话上调那一次模型，
       //     那份会话没有累积消息——不是「这轮没压」，是这一处压根不存在历史这条通道。
       // ==========================================
       if (AL_COMPACT_ENTRY_TYPES.indexOf(nodeType) >= 0) {

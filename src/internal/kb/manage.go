@@ -88,6 +88,13 @@ func (s *Service) DeleteDoc(ctx context.Context, kbID, docID string) (int, error
 	if err := s.Meta().DeleteDoc(ctx, docID); err != nil {
 		return n, err
 	}
+	// 连同这份 PDF 整理出来的「知识点全文」副本一起清掉（sidecar 按原文哈希命名），否则磁盘上
+	// 永远留着一份指不到任何文档的孤儿文件。失败静默：主删除已经成账，预览副本丢了不致命。
+	// doc 可能为 nil（deleteTarget 在台账里点名不到这一篇时返回 nil，删除照走）——那一步与下面
+	// 盘上那步同一口径判空，不能直接取字段。
+	if doc != nil {
+		removeRefinedSidecar(s, doc.ContentHash)
+	}
 	// 删完把库行的篇数/块数按台账现值刷一遍：不刷的话库行还停在「上次入库」的计数上，
 	// 面板顶部的「共 N 块」与下面的列表就会当场对不上。
 	_ = s.refreshBaseCounts(ctx, kbID)
@@ -205,6 +212,20 @@ func PreviewableMediaPath(root string, doc *Doc) (string, error) {
 		return "", fmt.Errorf("登记的源路径是一枚目录，无法预览")
 	}
 	return abs, nil
+}
+
+// removeRefinedSidecar 删掉一篇文档对应的知识点整理 sidecar（<DataRoot>/kb-refine/<hash>.md）。
+//
+// 与 DeleteDoc / prune 同一条删除链：删文档时这份「给人预览用的整理全文副本」一并清掉，否则磁盘上
+// 永远留着一份指不到任何文档的孤儿文件。数据根取不到（无 DataRoot）或哈希为空时静默跳过——
+// 那一篇本来就没落过 sidecar。sidecar 按**原文**哈希命名，两份内容相同的 PDF 会共用同一份；
+// 这里只做「删文档就清掉它的副本」，不去跨文档判引用计数（整理结果是可重建的预览副本，
+// 极端情况下另一篇同内容 PDF 的预览要等它下次重灌才回来，不影响主链路）。
+func removeRefinedSidecar(s *Service, hash string) {
+	if s == nil || strings.TrimSpace(hash) == "" || strings.TrimSpace(s.cfg.DataRoot) == "" {
+		return
+	}
+	_ = os.Remove(refinedPath(s.cfg.DataRoot, hash))
 }
 
 // refreshBaseCounts 用台账现存文档重算库行的 doc_count/chunk_count，其余列（status/last_error/

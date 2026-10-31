@@ -1,11 +1,14 @@
   function loadHistory() {
     if (!S.worker) return Promise.resolve();
     var reqSession = S.sessionId;
+    var reqWorker = S.worker.id;   // 请求发出时挂在谁身上：回包时若已换人，这一页就不属于这一屏了
     var gen = ++S._histGen;   // A6：请求世代号，仅最新请求的响应才允许渲染
-    var url = API + '/' + S.worker.id + '/chat-history' + (reqSession ? '?sessionId=' + encodeURIComponent(reqSession) : '');
+    var url = API + '/' + S.worker.id + '/chat-history'
+      + (reqSession ? '?sessionId=' + encodeURIComponent(reqSession) + '&limit=' + HIST_PAGE : '');
     log('log', 'history', '开始: worker=' + S.worker.id + ' session=' + (reqSession || '(空)'));
-    return api('GET', url).then(function (list) {
-      log('log', 'history', 'API 返回:', (list || []).length, '条消息');
+    return api('GET', url).then(function (page) {
+      var list = (page && page.items) || [];
+      log('log', 'history', 'API 返回:', list.length, '条消息, 页外还有更旧:', !!(page && page.hasOlder));
       // A6：陈旧响应守卫（同会话也可能乱序：先发出的少消息请求后返回会回退 DOM）
       if (gen !== S._histGen) {
         log('log', 'history', '陈旧响应丢弃: gen=' + gen + ' 当前=' + S._histGen);
@@ -16,51 +19,83 @@
         log('log', 'history', '跨会话响应丢弃: 请求=' + reqSession + ' 当前=' + S.sessionId);
         return;
       }
-      renderHistory(list || []);
+      // 跨 worker 丢弃：上面那条守卫拦不住它 —— 两个 worker 各有各的默认会话、标题也能重名，
+      // 只有 worker.id 分得开「这一页是从谁的 URL 上取下来的」。
+      if (!S.worker || S.worker.id !== reqWorker) {
+        log('log', 'history', '跨 worker 响应丢弃: 请求=' + reqWorker + ' 当前=' + (S.worker && S.worker.id));
+        return;
+      }
+      // 服务端在这页的信封里点名了会话，就照它说的判（判据与上翻共用，见 historyPageIsMine）。
+      if (!historyPageIsMine(page)) return;
+      renderHistory(list, page);
+      // 分页刷新后补拉：一页没铺满视口时既没有滚动条、用户也就没法上翻（高分屏 + 短回答必现）。
+      fillHistoryViewport();
       // 全局防御：history 里同一 session 的多个轨迹块若各自带 running 节点，只保留最后一个呼吸，
       // 避免 attachTraceRows 把旧轮次/溢出轮次的残留 running 节点分到其它消息里时同时高亮。
       dedupeRunningTraceHighlights();
       // 恢复本地提交消息（若 history 来自 DB 但新消息尚未落库，会出现短暂缺失）
       maybeRestorePendingSubmit();
       // 记录本次是否返回了非空数据（供安全网判断"空白是正常还是异常"）
-      S._historyHadData = (list || []).length > 0;
+      S._historyHadData = list.length > 0;
       // 安全网：如果 API 返回了数据但 DOM 仍为空，说明 renderMessage 可能静默失败
       var body = $('#chatBody');
-      if ((list || []).length > 0 && body.children.length === 0) {
+      if (list.length > 0 && body.children.length === 0) {
         log('warn', 'history', 'API 返回', list.length, '条但 renderHistory 产出 0 个 DOM 节点 — 重渲染一次');
         body.innerHTML = '';
-        renderHistory(list || []);
+        renderHistory(list, page);
       }
     }).catch(function (e) {
       log('err', 'history', 'loadHistory 失败:', e && e.message);
     });
   }
 
-  /**
-   * 安全网：判断「服务端下发的历史数组」是否完整覆盖了当前 DOM 中已有的用户消息。
-   * 若 DOM 中某条已渲染的用户消息在 history 里找不到对应项，说明该 history 不完整
-   * （典型：DONE 帧的 history 被按错误/过期的 sessionId 取数，或流式过程中被截断），
-   * 此时若直接 renderHistory 会 innerHTML='' 把更早的会话消息整批清掉——而 DB 里其实还在
-   * （点 worker 刷新可恢复）。本函数用于阻止这类「丢消息」重渲染。
-   * 仅比对「用户消息」：助手/工具消息是从用户消息推导出来的，只要用户消息全在，重渲染即安全。
-   */
-  function historyCoversDom(hist) {
-    var domUsers = document.querySelectorAll('#chatBody > .tmsg.user .bubble');
-    var histUsers = [];
-    (hist || []).forEach(function (m) {
-      if (m && (m.role === 'user')) histUsers.push(normalizeContent(m.content || ''));
-    });
-    for (var i = 0; i < domUsers.length; i++) {
-      var dt = normalizeContent(domUsers[i].textContent || '');
-      if (!dt) continue; // 纯图片/附件（无文本）用户消息不参与保护，避免误拦正常重渲染
-      var found = false;
-      for (var j = 0; j < histUsers.length; j++) {
-        // 双向子串匹配：容忍历史版本被归一化/截断，取较短串在较长串中查找
-        var shorter = dt.length <= histUsers[j].length ? dt : histUsers[j];
-        var longer = dt.length <= histUsers[j].length ? histUsers[j] : dt;
-        if (longer.indexOf(shorter) >= 0) { found = true; break; }
-      }
-      if (!found) return false;
+  /** historyPageIsMine 服务端这一页点名的会话，是不是当前屏幕上这个会话。
+   *  为什么单开一个函数而不是在两处各写一遍比对：上翻（loadOlderHistory）与整帧重建（historyPageUsable）
+   *  吃的是同一份信封，判据必须同源 —— 抄成两份的话改一处另一处仍按旧口径渲染，而那正是「把别的会话画进来」。
+   *  取值口径（三种「判不了」一律放行，不许顺手改成拦）：
+   *   · 信封没带 sessionId ⇒ 放行：limit=0 的整段历史那条出口与老调用方本来就不点名会话；
+   *     /chat-history 与三处内嵌帧从 2026-10-18 起在信封里必带它，所以真页面上这一条是活的。
+   *   · 本地还没定下会话（首屏未选）⇒ 没有可比的身份，放行。
+   *  @param {Object} page 服务端信封 {sessionId}
+   *  @return {boolean} 这一页能不能进当前这一屏 */
+  function historyPageIsMine(page) {
+    if (!page || !page.sessionId || !S.sessionId) return true;
+    if (page.sessionId !== S.sessionId) {
+      log('warn', 'render', '这页属于会话 ' + page.sessionId + '，当前是 ' + S.sessionId + ' —— 丢弃');
+      return false;
+    }
+    return true;
+  }
+
+  /** historyPageUsable 判断服务端送来的这一页/这一段能不能拿来替换窗口。
+   *  取代旧的 historyCoversDom（把 DOM 里每条用户消息的正文拿去页里做子串查找）。
+   *  换掉的原因不是那条判据写错了，而是分页让它**必然误拦**：尾页本来就不含更旧的行，
+   *  「页里找不到屏上那句话」从「这帧是坏的」退化成了常态，一轮 DONE 会被判成丢消息而拒绝重建。
+   *  两条真判据，任一不过就保留现屏（宁可少画一次重建，也不许把用户刚看到的答案抹掉）：
+   *    ① 会话归属：页里点名的 sessionId 必须是当前会话。老注释记着的那两类事故
+   *       （DONE 帧按错误/过期的 sessionId 取数、流式中截断）在分页口径下这一条直接拦得住，
+   *       而且比子串比对准——它问的是「这页是不是这个会话的」，不是「这句话像不像」。
+   *       判据本体住在 historyPageIsMine：上翻那一路也走它，两条不许各写一份。
+   *    ② 新旧：页里最新一行的 seq 不得比窗口里已有的最新一行更旧。乱序/陈旧的帧
+   *       替换会把刚流出来并落库的那轮抹掉（表现为答完一句话，那句话自己消失）。
+   *  不带 page（整段历史那条路）返回 true：整段本身就是权威，没有窗口概念可判。
+   *  @param {Object} [page] 服务端信封 {items, sessionId}
+   *  @return {boolean} */
+  function historyPageUsable(page) {
+    if (!page) return true;
+    var items = page.items || [];
+    if (!items.length) return false;   // 空页不许替换：能走到这里说明屏上有东西，替换只会画空
+    if (!historyPageIsMine(page)) return false;   // ① 会话归属（与上翻同一个出处）
+    var pageMax = 0;
+    items.forEach(function (m) { if (m && m.seq > pageMax) pageMax = m.seq; });
+    var body = $('#chatBody'), domMax = 0;
+    for (var i = 0; i < body.children.length; i++) {
+      var s = +body.children[i].getAttribute('data-seq') || 0;
+      if (s > domMax) domMax = s;
+    }
+    if (pageMax > 0 && domMax > 0 && pageMax < domMax) {
+      log('warn', 'render', '整帧重建跳过：页最新 seq=' + pageMax + ' 比屏上 seq=' + domMax + ' 更旧，属陈旧帧');
+      return false;
     }
     return true;
   }
@@ -91,16 +126,16 @@
     }
   }
 
-  function renderHistory(list) {
-    var body = $('#chatBody');
-    _renderedReviewerTasks = {};  // 历史重建：评审反馈去重状态一并重置（历史里已含这些消息）
-    _renderedReviewerContent = {}; // 同源+同内容去重表同样随历史重建清空
-    _msgDomIdx = 0;  // 历史重建：重置索引，确保 data-mid 从 1 递增
-    // 每轮最后一条助手消息盖上本轮的 todo 清单，芯片才有归属；无清单的轮次不盖（也就不显示）。
-    // 顺带把尾组那一张存进 historyStepsTodos：运行中进度条的步骤段在重连重放不到 todo_write
-    // 帧时靠它兜底（见 pillStepTodos 上面那条注释）。
-    setHistorySteps(stampTurnSteps(list));   // 每次整体重算：尾组没有清单就交回 null，不增量合并
-    // 离屏构建所有消息节点后一次性替换，避免 innerHTML='' + 逐条 appendChild 导致的闪烁
+  /** buildHistoryFragment 把一段消息行建成 DOM 片段。
+   *  刷新整块重画（renderHistory）与上翻前插（prependOlder）共用这一份构建：
+   *  轮次分隔、bundled 跳过、逐条渲染口径只要在这里分叉一次，上翻看到的就和刷新看到的不是同一套东西。
+   *
+   *  每一行都带上 data-seq（消息在会话内的序号）：这是「窗口边界」在 DOM 里唯一的落点 ——
+   *  renderHistory 要靠它认出哪些行属于要替换的那一段、哪些是上翻前插进来的更旧的行。
+   *  轮次分隔线跟它下面那条消息同一个 seq，否则切点会停在分隔线上，留下一条没有归属的孤线。
+   *  同时带上 data-htask（所属任务）：页边界现在可以切在一轮中间，前插的那一页靠它认出
+   *  「屏上最旧那行属于哪一轮」，才不会给同一轮盖出第二枚步骤收据（见 domHeadTask）。 */
+  function buildHistoryFragment(list) {
     var fragment = document.createDocumentFragment();
     // 刷新渲染口径：同任务内的中间轮消息（assistant 工具调用 / tool 结果）已收进执行轨迹节点，
     // 后端打 bundled 标记，这里跳过，避免非正文内容既挂节点下、又作为独立气泡重复出现。
@@ -109,12 +144,76 @@
       // 刷新渲染按轮对齐实时：带 traceRows 且 round>1 的 assistant 前插入「第 N / M 轮」分隔，
       // 与运行期 roundSep 同构（实时在下一轮 node_run 前下发）。round=0（历史数据）不插入，保持原单块。
       if (m.role === 'assistant' && m.traceRows && m.round && m.round > 1) {
-        fragment.appendChild(buildRoundSep(m.round, m.roundTotal));
+        fragment.appendChild(stampSeq(buildRoundSep(m.round, m.roundTotal), m.seq, m.taskId));
       }
-      fragment.appendChild(renderMessage(m));
+      fragment.appendChild(stampSeq(renderMessage(m), m.seq, m.taskId));
     });
-    body.innerHTML = '';
+    return fragment;
+  }
+
+  /** stampSeq 给一行 DOM 写上它所属消息的 seq，外加所属**任务**的 data-htask。
+   *  写不上（返回值不是元素）就原样返回：少了 seq 戳只是这一行不参与窗口切分，少了 htask 戳只是
+   *  这一行不参与「半截轮」识别，都不能因为盖不上戳就把整行丢掉。
+   *  任务戳单开一个属性而不复用 data-task-id：后者是「用户气泡按任务幂等去重」的键，
+   *  只该挂在用户自己发的消息行上；给每一行历史都盖上它，会凭空扩大去重表的命中集合。
+   *  分页这一族只要知道「这一行属于哪一轮」，所以给它自己的属性。 */
+  function stampSeq(node, seq, taskId) {
+    if (!node || typeof node.setAttribute !== 'function') return node;
+    if (seq > 0) node.setAttribute('data-seq', seq);
+    if (taskId) node.setAttribute('data-htask', taskId);
+    return node;
+  }
+
+  /** replaceHistoryWindow 只换掉「窗口那一段」，窗口以上的更旧行原地保留。
+   *  切点 = 从头数第一个不属于更旧段的行；它和它之后的全部删掉，新页接在切点处。
+   *  判据是「seq>0 且 seq<页首」，所以三种形状都会自动落对：
+   *    · DOM 为空（刷新首屏）→ 切点=0，等价于追加；
+   *    · list 是整段历史（min=0，没有分页）→ 没有任何行算「更旧」，切点=0 → 整块清空，与旧行为逐字一致；
+   *    · DOM = 更旧若干行 + 窗口行 + 未落库的流式气泡 → 切点停在第一个窗口行，
+   *      流式气泡（没有 data-seq）一并删掉，由新页里那条已落库的行替上，不会重复。
+   *  ⚠ 上面那句「seq<页首」只在**同一个会话内**成立：seq 是会话内序号，跨会话比它会把上一个会话
+   *  留在屏上的行认成自己人（见 historyWindowIsForeign）。所以 wholeScreen=true（要画进来的这一页
+   *  属于另一个会话）时切点强制为 0 —— 整屏换掉，一行都不留。
+   *  @param {Element} body 聊天区容器
+   *  @param {Array} list 本次要渲染的行（服务端已按 seq 升序）
+   *  @param {DocumentFragment} fragment list 建好的 DOM
+   *  @param {boolean} [wholeScreen] 外来会话的一页进来：先把整屏清掉再追加 */
+  function replaceHistoryWindow(body, list, fragment, wholeScreen) {
+    var min = 0;
+    (list || []).forEach(function (m) {
+      if (m && m.seq > 0 && (min === 0 || m.seq < min)) min = m.seq;
+    });
+    var kids = body.children, cut = wholeScreen ? 0 : kids.length;
+    for (var i = 0; !wholeScreen && i < kids.length; i++) {
+      var s = +kids[i].getAttribute('data-seq') || 0;
+      if (!(min > 0 && s > 0 && s < min)) { cut = i; break; }
+    }
+    while (body.children.length > cut) body.removeChild(body.lastChild);
     body.appendChild(fragment);
+  }
+
+  /** renderHistory 用服务端给的这一段重建聊天区。page 是信封 {items, olderThan, hasOlder, sessionId}，
+   *  只有分页路径会带它；整段历史那几条路径不传 page ⇒ 没有更旧的，且窗口切点自动落到 0（整块重画）。
+   *
+   *  为什么不再是「innerHTML 清空 + 整块重建」：分页后屏上可能挂着上翻前插进来的**更旧的行**，
+   *  它们不在这一页里。一轮结束的 DONE 帧每次都要重建窗口，如果连上面那段一起抹掉，
+   *  用户刚翻上去看的内容会在任务收尾那一刻凭空消失（而重画本身看不出问题——底部看着是对的）。
+   *  所以这里只替换窗口那一段，见 replaceHistoryWindow。 */
+  function renderHistory(list, page) {
+    var body = $('#chatBody');
+    _msgDomIdx = 0;  // 历史重建：先归零，片段内的 data-mid 从 1 起；保留段插回后由 renumberUserMid 整屏重排
+    var prevOlder = !!S._histHasOlder;   // 「屏顶之上还有没有更旧的」在这次重建之前的唯一读数
+    // 每轮最后一条助手消息盖上本轮的 todo 清单，芯片才有归属；无清单的轮次不盖（也就不显示）。
+    // 顺带把尾组那一张存进 historyStepsTodos：运行中进度条的步骤段在重连重放不到 todo_write
+    // 帧时靠它兜底（见 pillStepTodos 上面那条注释）。
+    setHistorySteps(stampTurnSteps(list));   // 每次整体重算：尾组没有清单就交回 null，不增量合并
+    // 离屏构建所有消息节点后一次性替换，避免逐条 appendChild 导致的闪烁
+    var fragment = buildHistoryFragment(list);
+    // 外来会话的一页进来 ⇒ 整屏换掉。实参要在替换之前算：noteHistoryWindow 一跑，
+    // 「屏上这一段属于哪个会话」就被这一页覆盖了，判据就永远说自己不是外来的。
+    replaceHistoryWindow(body, list, fragment, historyWindowIsForeign(page));
+    renumberUserMid(body);   // data-mid 必须按整屏顺序重排：editUserMessage 认的是「我发的第几条」
+    noteHistoryWindow(list, page, prevOlder); // 游标在替换**之后**记：它读的是整屏的顶，而顶要到这儿才定
     log('log', 'render', 'renderHistory: 渲染', (list || []).length, '条消息, DOM子节点数:', body.children.length);
     // 全局去重呼吸节点：只保留最后一个 running 节点高亮，防止分块渲染后多个旧节点同时呼吸。
     dedupeRunningTraceHighlights();
@@ -179,34 +278,25 @@
     if (role === 'tool') {
       return toolCardFromMessage(m);
     }
-    // 评审员反馈消息（source=reviewer）：与「我发的」在视觉上必须一眼可分辨，
-    // 且绝不能看起来像「我发的那句话被改掉了」（需求 8.2 / 8.6）。
-    var isReviewerMsg = (role === 'user' && m.source === 'reviewer');
     // 微信客户消息（微信自动回复，source=wechat）：客户发来的话作为用户消息落库渲染，
-    // 同样不能被误读成「我自己发的」——绿色系气泡 + 「微信客户」标签 + 客户昵称。
+    // 不能被误读成「我自己发的」——绿色系气泡 + 「微信客户」标签 + 客户昵称。
     var isWxMsg = (role === 'user' && m.source === 'wechat');
-    var wrap = el('div', 'tmsg ' + role + (isReviewerMsg ? ' reviewer-msg' : '') + (isWxMsg ? ' wx-msg' : ''));
-    // 用户消息分配唯一 DOM 索引（供 editUserMessage 精确定位）；评审员/微信消息非本人所发，不可编辑，不分配
+    var wrap = el('div', 'tmsg ' + role + (isWxMsg ? ' wx-msg' : ''));
+    // 用户消息分配唯一 DOM 索引（供 editUserMessage 精确定位）；微信客户消息非本人所发，不可编辑，不分配
     var mid = 0;
-    if (role === 'user' && !isReviewerMsg && !isWxMsg) { mid = ++_msgDomIdx; wrap.setAttribute('data-mid', mid); }
+    if (role === 'user' && !isWxMsg) { mid = ++_msgDomIdx; wrap.setAttribute('data-mid', mid); }
     // 用户气泡按任务幂等去重：history 重建（m.taskId 来自 messages.task_id）与 SSE user_msg 帧（m.taskId 来自 tasks.id）
     // 共用同一 taskId，前端据此去重，覆盖纯文本 / 图片 / 附件等所有内容形态（区别于脆弱的 textContent 子串匹配）。
-    if (role === 'user' && !isReviewerMsg && !isWxMsg && m.taskId) { wrap.setAttribute('data-task-id', m.taskId); }
+    if (role === 'user' && !isWxMsg && m.taskId) { wrap.setAttribute('data-task-id', m.taskId); }
     // 发送方头像：助手/系统显示在左侧（头像+名称），用户显示在右侧（仅头像，用强调色区分）
     var wxName = m.sourceName || '微信客户'; // 头像首字母与标签后的名字取客户昵称，tag 本身已表明来源
-    var name = isReviewerMsg ? ('评审员 ' + (m.sourceName || '评审委员会'))
-      : isWxMsg ? wxName
-      : roleLabel(role);
+    var name = isWxMsg ? wxName : roleLabel(role);
     var who = el('div', 'who');
-    // 头像：首字母圆角方块；用户用强调色，评审员/微信客户用来源色，助手/其它保持绿色
+    // 头像：首字母圆角方块；用户用强调色，微信客户用来源色，助手/其它保持绿色
     var avatarClass = 'who-avatar wx-avatar wx-avatar-sm' +
-      (isReviewerMsg ? ' reviewer-avatar' : isWxMsg ? ' wx-cust-avatar' : (role === 'user' ? ' user-avatar' : ''));
+      (isWxMsg ? ' wx-cust-avatar' : (role === 'user' ? ' user-avatar' : ''));
     var avatar = el('span', avatarClass, name.charAt(0).toUpperCase());
-    if (isReviewerMsg) {
-      who.appendChild(avatar);
-      who.appendChild(el('span', 'msg-src-tag', '评审反馈'));
-      who.appendChild(document.createTextNode(' ' + name));
-    } else if (isWxMsg) {
+    if (isWxMsg) {
       who.appendChild(avatar);
       who.appendChild(el('span', 'msg-src-tag wx-src-tag', '微信客户'));
       who.appendChild(document.createTextNode(' ' + wxName));
@@ -282,9 +372,27 @@
           chip.appendChild(ico);
           // 文件名（可点击打开）
           var nameEl = el('span', 'msg-file-name', att.name || '文件');
-          if (att.url) {
-            var link = el('a', '');
-            link.href = att.url; link.target = '_blank'; link.appendChild(nameEl);
+          var isHttpU = typeof att.url === 'string' && /^https?:\/\//i.test(att.url);
+          var sameOriginU = false;
+          if (isHttpU) { try { sameOriginU = new URL(att.url, location.href).host === location.host; } catch (e) {} }
+          var localU = (att.url && (sameOriginU || /^\//.test(att.url))) ? att.url : '';
+          if (localU) {
+            // 本应用内的文件（/uploads/xxx 或同域地址）：点一下在资源管理器打开所在目录，不在浏览器打开。
+            var spanU = el('span', 'msg-file-link');
+            spanU.setAttribute('role', 'button');
+            spanU.addEventListener('click', function (e) {
+              e.preventDefault();
+              if (!S.worker) return;
+              api('POST', API + '/' + S.worker.id + '/files/open', { url: localU }).catch(function (err) {
+                if (typeof toast === 'function') toast((err && err.message) || '打开文件夹失败', 'err');
+              });
+            });
+            spanU.appendChild(nameEl);
+            chip.appendChild(spanU);
+          } else if (att.url) {
+            // 真正的外链：新标签打开。
+            var link = el('a', 'msg-file-link');
+            link.href = att.url; link.target = '_blank'; link.rel = 'noopener'; link.appendChild(nameEl);
             chip.appendChild(link);
           } else {
             chip.appendChild(nameEl);
@@ -293,7 +401,7 @@
         });
         if (fileChips.children.length > 0) bubble.appendChild(fileChips);
       }
-      if (role === 'user' && !isReviewerMsg) {
+      if (role === 'user' && !isWxMsg) {
         // 用户自己发的消息：原样显示「我发的数据」——不过 md() 渲染。
         // 否则 # 标题 / *强调* / `代码` 等会被 markdown 解析器改写成样式，用户会误以为
         // 内容被改、不是自己发的原文（需求：「应该渲染成我发的数据」）。
@@ -301,7 +409,12 @@
         bubble.style.whiteSpace = 'pre-wrap';
         bubble.appendChild(document.createTextNode(body0));
       } else {
-        bubble.innerHTML += md(body0);
+        // 不能把 md() 的产物「读回整串再拼回去」：那会把上面刚挂好的附件芯片重解析一遍，
+        // 芯片上挂的 click 监听器跟着没了（本地文件那枚「打开文件夹」的监听器就是这么丢的）。
+        // 先让 md() 的产物落进一枚临时容器，再把节点整批搬进气泡。
+        var htmlBox = document.createElement('div');
+        htmlBox.innerHTML = md(body0);
+        while (htmlBox.firstChild) { bubble.appendChild(htmlBox.firstChild); }
       }
       // 用户消息：气泡下方右侧显示时间戳 + 复制/编辑图标
       if (role === 'user') {
@@ -319,8 +432,8 @@
           copyMessageWithImages(body0, m.images || [], copyBtn);
         });
         meta.appendChild(copyBtn);
-        // 评审员反馈不给「编辑」入口：它不是用户敲的，改它会把评审意见伪造成用户新需求。
-        if (!isReviewerMsg) {
+        // 微信客户消息不给「编辑」入口：它不是用户敲的，改它会把客户原话伪造成用户新需求。
+        if (!isWxMsg) {
           var editBtn = el('span', 'msg-action');
           editBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.828 2.828 0 114 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>';
           editBtn.title = '编辑';

@@ -41,7 +41,7 @@ func TestCreateSession_DoesNotReportSuccessOnInsertFailure(t *testing.T) {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	owner := NewWorkerHandler(nil, cfg.Create(dir), nil, factory.Workers, insertFailsSessions{factory.Sessions},
-		factory.Conversations, nil, nil, factory.Tasks, factory.Cycles, nil, nil, nil, nil)
+		factory.Conversations, nil, nil, factory.Tasks, nil)
 	router := wsvc.NewRouter()
 	NewSessionHandler(owner).register(router)
 
@@ -81,7 +81,7 @@ func TestCreateSession_WritesTheRowItHandsBack(t *testing.T) {
 		t.Fatalf("创建 worker 失败: %v", err)
 	}
 	owner := NewWorkerHandler(nil, cfg.Create(dir), nil, factory.Workers, factory.Sessions,
-		factory.Conversations, nil, nil, factory.Tasks, factory.Cycles, nil, nil, nil, nil)
+		factory.Conversations, nil, nil, factory.Tasks, nil)
 	router := wsvc.NewRouter()
 	NewSessionHandler(owner).register(router)
 

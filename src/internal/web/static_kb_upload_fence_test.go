@@ -30,6 +30,7 @@ import (
 const (
 	kbUploadShard   = "static/split/agentloop.js/02b-kb-upload-panel.js"
 	kbManageShard   = "static/split/agentloop.js/02c-kb-manage-panel.js"
+	kbColAdminShard = "static/split/agentloop.js/02d-kb-collection-admin.js"
 	kbUploadCSSName = "17-kb-upload-panel.css"
 	kbManageCSSName = "18-kb-manage-panel.css"
 	kbCoreUploadGo  = "../kb/upload.go"
@@ -174,16 +175,18 @@ func TestKbUploadEndpointAgreesAcrossJsHandlerAndRouteTable(t *testing.T) {
 		`r.Post(p+"/:workerId/knowledge/chunks", h.addChunk)`,
 		`r.Put(p+"/:workerId/knowledge/chunks", h.editChunk)`,
 		`r.Delete(p+"/:workerId/knowledge/chunks", h.deleteChunks)`,
+		`r.Get(p+"/:workerId/knowledge/refined", h.refinedKnowledgePoints)`,
 	} {
 		if !strings.Contains(hs, want) {
 			t.Errorf("handler 没有 %s：RouteTable 与前端都在，唯独这条没注册", want)
 		}
 	}
-	// 反面：出口只有这十二条（含块级写侧三条复用 chunks 末段的 POST/PUT/DELETE，与媒体预览那条 GET media——
-	// 它回文件字节不回信封，是读侧第四条挂 GET 的末段）。多一条就是多一个没被拍掉的动作面（建库、清库属此列）。
+	// 反面：出口只有这十三条（含块级写侧三条复用 chunks 末段的 POST/PUT/DELETE，与媒体预览那条 GET media，
+	// 以及整理结果预览那条 GET refined——它读 sidecar 不连向量库，是读侧第五条挂 GET 的末段）。
+	// 多一条就是多一个没被拍掉的动作面（建库、清库属此列）。
 	// 数的是 `r.Get(`/`r.Post(`/`r.Put(`/`r.Delete(` 而不是带引号的那一种：handler 拼的是 `p+"/…"`，前缀是变量。
-	if n := strings.Count(hs, `r.Get(`) + strings.Count(hs, `r.Post(`) + strings.Count(hs, `r.Put(`) + strings.Count(hs, `r.Delete(`); n != 12 {
-		t.Errorf("handler 注册了 %d 条路由，期望恰好 12 条（读账 + 灌目录 + 传文件 + 预览 + 检索 + 读篇 + 删篇 + 媒体预览 + 读块 + 增块 + 改块 + 删块）：多一条就是多一个没拍掉的动作面", n)
+	if n := strings.Count(hs, `r.Get(`) + strings.Count(hs, `r.Post(`) + strings.Count(hs, `r.Put(`) + strings.Count(hs, `r.Delete(`); n != 13 {
+		t.Errorf("handler 注册了 %d 条路由，期望恰好 13 条（读账 + 灌目录 + 传文件 + 预览 + 检索 + 读篇 + 删篇 + 媒体预览 + 读块 + 增块 + 改块 + 删块 + 整理结果预览）：多一条就是多一个没拍掉的动作面", n)
 	}
 	// JS 侧调用 kinds 也要覆盖到这五支新端点——只 RouteTable 注册、JS 里没调用 = 死代码，面板摸不到。
 	for _, kind := range []string{"preview", "search", "docs", "chunks"} {
@@ -232,8 +235,12 @@ func TestKbUploadFieldNamesMatchHandler(t *testing.T) {
 	for _, m := range regexp.MustCompile(`c\.R\.FormValue\("(\w+)"\)`).FindAllStringSubmatch(hs, -1) {
 		goForm = append(goForm, m[1])
 	}
+	// JS 侧只扫 02b 那一片：全 corpus 扫会把**别的族**的 fd.append 也算进来。
+	// 简历模板库那颗「上传 HTML 文档」就是这样撞上的（04a 里多一枚 prompt，整条围栏按「七枚」判死）——
+	// 症状是「另一族加了一个 multipart 字段，知识库这族的接线漂没漂都看不出来」。
+	// 收窄到本族那一片不会放过真漂移：七枚 append 搬出 02b 时这里认出 0 枚，照样红。
 	var jsForm []string
-	for _, m := range regexp.MustCompile(`fd\.append\('(\w+)'`).FindAllStringSubmatch(js, -1) {
+	for _, m := range regexp.MustCompile(`fd\.append\('(\w+)'`).FindAllStringSubmatch(readRepoFile(t, kbUploadShard), -1) {
 		if m[1] != field {
 			jsForm = append(jsForm, m[1])
 		}
@@ -678,19 +685,22 @@ func TestKbManageSliderSeedsFromConfig(t *testing.T) {
 // mustDoc 那一头：不查就是「拿一枚拼错的 docId 走到底 → 200 + 删了 0 块」，与真删掉了看不出区别。
 func TestKbManageOwnBaseAndMustDocGuards(t *testing.T) {
 	hs := readRepoFile(t, kbHandlerGo)
-	// ownBase 被八处调用（读侧 searchTest / listChunks / listDocs / deleteDoc / serveMedia，写侧 addChunk /
-	// editChunk / deleteChunks）——少一处就是那一条端点漂了。块级写侧三条都动别人的账，比读侧更需要这道闸；
-	// media 递的是**盘上文件字节**，不查归属等于把任意文件读取开在路由表上。
+	// ownBase 被九处调用（读侧 searchTest / listChunks / listDocs / deleteDoc / serveMedia /
+	// refinedKnowledgePoints，写侧 addChunk / editChunk / deleteChunks）——少一处就是那一条端点漂了。
+	// 块级写侧三条都动别人的账，比读侧更需要这道闸；media 递的是**盘上文件字节**，不查归属等于把任意
+	// 文件读取开在路由表上；refined 递的是**大模型整理出的整篇知识点正文**（比块正文更完整的一份），
+	// 不查归属就是把别人名下篇目的整理结果整份读走。
 	// 定义那一行 `func (h *KnowledgeHandler) ownBase` 也命中 `h.ownBase(`？不，那是 `) ownBase(`——
-	// 只有调用点是 `h.ownBase(`；期望恰好 8 次。
-	if n := strings.Count(hs, "h.ownBase("); n != 8 {
-		t.Fatalf("h.ownBase( 在 handler 里出现 %d 次（期望 8：读侧 5 + 块级写侧 3）：一条不查就是那条能读写他人账", n)
+	// 只有调用点是 `h.ownBase(`；期望恰好 9 次。
+	if n := strings.Count(hs, "h.ownBase("); n != 9 {
+		t.Fatalf("h.ownBase( 在 handler 里出现 %d 次（期望 9：读侧 6 + 块级写侧 3）：一条不查就是那条能读写他人账", n)
 	}
-	// mustDoc 被六处调用（listChunks + deleteDoc + serveMedia + addChunk 的 docId 分支 + editChunk +
-	// deleteChunks，六条"按 docId 读/写/递文件"的路径）；定义那一行是 `) mustDoc(` 而不是 `h.mustDoc(`，
-	// 计数只落在调用点上。media 不点名就 404 的话，回包那条路会顺着一枚谁也不是的 docID 把文件递出去。
-	if n := strings.Count(hs, "h.mustDoc("); n != 6 {
-		t.Fatalf("h.mustDoc( 在 handler 里出现 %d 次（期望 6：读 3 + 写 3）：少一处就是「删/写给没点名的篇也算成功」", n)
+	// mustDoc 被七处调用（listChunks + deleteDoc + serveMedia + refinedKnowledgePoints + addChunk 的
+	// docId 分支 + editChunk + deleteChunks，七条"按 docId 读/写/递文件"的路径）；定义那一行是
+	// `) mustDoc(` 而不是 `h.mustDoc(`，计数只落在调用点上。media 不点名就 404 的话，回包那条路会
+	// 顺着一枚谁也不是的 docID 把文件递出去；refined 同口径——不点名就变成「拿错 docId 也回一整篇知识点」。
+	if n := strings.Count(hs, "h.mustDoc("); n != 7 {
+		t.Fatalf("h.mustDoc( 在 handler 里出现 %d 次（期望 7：读 4 + 写 3）：少一处就是「删/写给没点名的篇也算成功」", n)
 	}
 	// 归属那道闸必须给「未装配台账」留一档 400（不是 500）——装配漂了要看得见是哪里。
 	_, ownBaseBody := cutAt(t, hs, "func (h *KnowledgeHandler) ownBase(", "ownBase")
@@ -856,3 +866,69 @@ func TestKbManageDocsLayoutIsImageOneShape(t *testing.T) {
 	}
 }
 
+
+// ───────────────── 知识点整理预览（GET /knowledge/refined）的前端接线 ─────────────────
+//
+// 2026-10-22 用户裁定「上传 PDF 要先由大模型整理成知识点才入向量库」，于是整理出的全文要能在
+// 「导入文档」面板里直接看。这一条的前端完全靠字符串接线（端点末段、PDF 判据、渲染插入点、
+// 展开钮的委托），漂任何一处的表现都不是报错：
+//   - 端点名字打错 → 请求 404，面板安静地什么都不显示（与「这篇没有整理结果」同一个样子）；
+//   - 漏了 PDF 判据 → 每次点篇都白跑一跳（后端回空串，界面上看不出）；
+//   - 渲染插在块正文**之后** → 整理结果沉到几十块下面，用户根本看不见；
+//   - 展开钮没进委托 → 点了没反应，且全篇铺开时一屏放不下。
+// 所以下面每条都按「字面形状 + 相邻上下文」钉，反面钉「只在这一处发」。
+func TestKbRefinedPreviewWiring(t *testing.T) {
+	manage := readRepoFile(t, kbManageShard)
+	upload := readRepoFile(t, kbUploadShard)
+	css := readRepoFile(t, "static/split/style.css/"+kbManageCSSName)
+
+	// ① 端点末段叫 refined，且全片只发一次（多一处＝多一条没被拍掉的出口）。
+	if n := strings.Count(manage, `alKbUploadUrl('refined')`); n != 1 {
+		t.Fatalf("02c 里 alKbUploadUrl('refined') 出现 %d 次，期望恰好 1 次（唯一那条读口）", n)
+	}
+	pick := jsCanvasFn(t, manage, "alKbManageDocsPick")
+	if !strings.Contains(pick, `alKbUploadUrl('refined')`) {
+		t.Error("alKbManageDocsPick 里没有 refined 那一跳：选中一篇 PDF 时面板不会去拉整理结果")
+	}
+	// ② PDF 判据必须在请求**之前**：否则非 PDF 也白跑一跳（后端回空串，界面看不出）。
+	pdfAt := strings.Index(pick, "if (isPdf) _kbup.docs.refinedBusy = true;")
+	askAt := strings.Index(pick, `alKbUploadUrl('refined')`)
+	if pdfAt < 0 || askAt < 0 || pdfAt > askAt {
+		t.Errorf("PDF 判据没排在请求之前（pdfAt=%d askAt=%d）：非 PDF 也会白跑一跳", pdfAt, askAt)
+	}
+	if !strings.Contains(pick, `if (!isPdf) return null;`) || !strings.Contains(pick, `alKbIsPdfName(row.name)`) {
+		t.Error("alKbManageDocsPick 里的 PDF 闸不是「按篇名判 alKbIsPdfName + 不是 PDF 就 return」那一种")
+	}
+	// ③ 切篇必须把上一份清掉：不清就是「点下一篇时先看到上一篇的知识点全文」。
+	if !strings.Contains(pick, `_kbup.docs.refined = ''; _kbup.docs.refinedBusy = false; _kbup.docs.refinedOpen = false;`) {
+		t.Error("切篇没有复位 refined/refinedBusy/refinedOpen：会拿上一篇的整理结果顶在下一篇头上")
+	}
+	// ④ 判据本身：扩展名小写后比对 'pdf'（大写 .PDF 也要认）。
+	pdfFn := jsCanvasFn(t, manage, "alKbIsPdfName")
+	if !strings.Contains(pdfFn, `.toLowerCase() === 'pdf'`) || !strings.Contains(pdfFn, `split('.')`) {
+		t.Errorf("alKbIsPdfName 不是「取最后一段扩展名 + 小写后比 'pdf'」：%s", pdfFn)
+	}
+	// ⑤ 渲染插入点：refinedHtml 必须拼在 g（块卡片串）**之前**——整理结果是整篇的另一层，摆在块之上。
+	if !strings.Contains(manage, "detail.innerHTML = refinedHtml + g;") {
+		t.Error("detail.innerHTML 不再是 refinedHtml + g：整理结果被拼到块正文后面（用户要滚几十块才看得见）")
+	}
+	if !strings.Contains(manage, `var refinedHtml = '';`) || !strings.Contains(manage, `class="kbmp-refined"`) {
+		t.Error("右栏没有 .kbmp-refined 那一块的渲染（class 名是 CSS 的唯一勾子）")
+	}
+	// ⑥ 展开钮：委托选择器要在、处理要给（孤儿按钮＝点了没反应）。
+	if !strings.Contains(upload, `[data-kbup-refined]`) {
+		t.Error("02b 的点击委托里没有 [data-kbup-refined]：整理结果那枚「展开」点了不会有任何反应")
+	}
+	if !strings.Contains(upload, `_kbup.docs.refinedOpen = !_kbup.docs.refinedOpen;`) {
+		t.Error("展开钮的处理没写进委托：refinedOpen 永远不会翻")
+	}
+	// ⑦ 两个新状态位必须在面板打开时复位（否则上次那一篇的整理结果会留在下一次打开的面板上）。
+	if !strings.Contains(upload, "refined: '', refinedBusy: false, refinedOpen: false") {
+		t.Error("alKbUploadReset 那处 docs 复位没有带 refined 三格：重开面板会看到上一趟的正文")
+	}
+	// ⑧ CSS：那一块的卡片形状与块卡同族（描边 + 圆角 + panel-2 底），左沿一道主蓝区分层次。
+	if !strings.Contains(css, ".kbmp-refined {") || !strings.Contains(css, ".kbmp-refined-title") ||
+		!strings.Contains(css, ".kbmp-refined-meta") {
+		t.Error("18-kb-manage-panel.css 里缺 .kbmp-refined 那一族样式（标题/读数/卡片）")
+	}
+}

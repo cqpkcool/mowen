@@ -598,8 +598,11 @@
       // 更新按钮显隐
       var atB = !this.userLocked && dist < this.BOTTOM_TOLERANCE;
       this._setScrollBtn(!atB, this.userLocked);
-      var nearT = this.msgs && this.msgs.scrollTop < 90;
+      var nearT = this.msgs && this.msgs.scrollTop < HIST_NEAR_TOP;
       this._setScrollTopBtn(!nearT);
+      // 近顶 → 按游标取更旧的一页（分页的三条闸门都在 04c，滚动事件连发也不会并发拉同一页）。
+      // 前插后 scrollTop 会被补偿到 HIST_NEAR_TOP 以下，所以这一条不会自己滚成循环。
+      if (nearT) loadOlderHistory();
     },
 
     _setScrollBtn: function (show, hasNew) {
@@ -661,9 +664,14 @@
       this._setScrollBtn(false, false);
     },
 
+    /** 回到顶部按钮。分页后「顶部」指整段会话的顶，不是当前已加载页的顶 ⇒ 先把更旧的页拉到底再跳。
+     *  拉的过程中每前插一页都会补偿 scrollTop，所以画面停在用户原来那一行不动，落定后才滚到顶。 */
     scrollToTop: function () {
-      if (this.msgs) this.msgs.scrollTop = 0;
+      var self = this;
       this._setScrollTopBtn(false);
+      goHistoryTop().then(function () {
+        if (self.msgs) self.msgs.scrollTop = 0;
+      });
     }
   };
 
@@ -674,7 +682,7 @@
     var payload = { message: text, sessionId: S.sessionId || '' };
     var list = atts || [];
     if (list.length) {
-      // 通用文件附件：文本类带 content，交给后端注入到用户正文
+      // 通用文件附件：文本/文档/PDF 带 content，交给后端注入到用户正文
       payload.attachments = list.map(function (a) {
         var o = { id: a.id, url: a.url, name: a.name, mime: a.mime, size: a.size, kind: a.kind };
         if (a.content != null) o.content = a.content;

@@ -20,19 +20,21 @@ type ToolDef struct {
 // ToolHandler 工具实际执行体：由模型传入的参数 + 工具上下文，返回给模型的文本。
 type ToolHandler func(args jsonx.Object, ctx *services.ToolContext) (string, error)
 
-// defs 全部 41 个工具（16 桌面 + 23 浏览器 + 2 本地 AI 引擎：image_ocr / semantic_search），
-// 与参考文档 TOOLS.zh-CN.md 的 tools/list 对齐。
+// defs 全部 42 个工具（17 桌面 + 23 浏览器 + 2 本地 AI 引擎：image_ocr / semantic_search），
+// 桌面那一路与参考文档 TOOLS.zh-CN.md 的 tools/list 对齐，另加本仓自有的 desktop_find。
 //
-// 只读集合（12 个，对应文档 readOnlyHint=true）：desktop_screen_size /
+// 只读集合（13 个对应文档 readOnlyHint=true）：desktop_screen_size /
 // desktop_windows_list / desktop_window_info / desktop_vision / desktop_perceive /
 // desktop_ocr / browser_snapshot / browser_extract / browser_cookies_get /
-// browser_list_tabs / browser_list_downloads / browser_wait_for。其余 27 个为变更型（destructiveHint）。
+// browser_list_tabs / browser_list_downloads / browser_wait_for；文档之外只读的还有两枚本地
+// AI 引擎（image_ocr / semantic_search）与 desktop_find（纯像素扫描，不改任何状态），
+// 合计 15 枚只读。其余 27 个为变更型（destructiveHint）。
 //
 // 实现均为纯 Go：桌面走 golang.org/x/sys/windows 的 Win32 绑定 + kbinani/screenshot；
 // 浏览器走 chromedp（常驻系统 Chrome）；视觉/perceive 走本地 AI 引擎（engine 包，
 // 默认 BYOK 视觉模型兜底，cgo 构建且模型就绪时走本地 PP-OCRv4）。不再依赖任何外部执行文件。
 var defs = []ToolDef{
-	// ───────────────────────── 桌面工具（15） ─────────────────────────
+	// ───────────────────────── 桌面工具（17） ─────────────────────────
 	{
 		Name:     "desktop_screen_size",
 		Desc:     "获取屏幕分辨率（宽 × 高），无参数。",
@@ -125,7 +127,7 @@ var defs = []ToolDef{
 	},
 	{
 		Name:     "desktop_perceive",
-		Desc:     "用本地 AI 引擎（engine.NewOcrEngine：本地 PP-OCRv4 → BYOK 视觉兜底 → 桩）对截图做 OCR 文本识别，返回 id/kind/text/rect/center/confidence 的 JSON 数组（kind 恒为 text）。未传 path 时先截全屏。",
+		Desc:     "对截图做 OCR 文本识别（引擎按「全局配置 → 图像与 OCR」选定：local=本地 PP-OCRv4，缺 BYOK 视觉兜底与桩；v6=本地 PP-OCRv6 那一本（三件套不在盘上就如实报错，不会改跑 v4）；windows=系统自带 OCR（零模型文件，仅 Windows，本机没有识别器时如实报错，不改用本地）；model=所选模型配置那一行的远程视觉模型，同样回带像素坐标；off=桩），返回 id/kind/text/rect/center/confidence 的 JSON 数组（kind 恒为 text）。远程档回不到可解析的 JSON 数组时报错并带回模型原文开头，不会静默返回空结果；空数组是「图上没文字」，仍算成功。未传 path 时先截全屏。",
 		ReadOnly: true,
 		Schema: services.Schema(services.Obj(
 			"path", services.Str("图片文件路径（PNG/JPG/GIF）；不传则先截全屏"),
@@ -134,12 +136,27 @@ var defs = []ToolDef{
 	},
 	{
 		Name:     "desktop_ocr",
-		Desc:     "调用本地 AI 引擎（PP-OCRv4 / BYOK 视觉兜底）从图像识别文本块，返回每个文本块 text/rect/confidence；引擎名称随环境自动选择。未传 path 时先截全屏。",
+		Desc:     "从图像识别文本块，返回每个文本块 text/rect/confidence；引擎按「全局配置 → 图像与 OCR」选定（local=本地 PP-OCRv4 → BYOK 视觉兜底 → 桩；v6=本地 PP-OCRv6 那一本，起不来就报错、不改跑 v4；windows=系统自带 OCR，仅 Windows，本机没有识别器时如实报错，不改用本地；model=所选模型配置那一行的远程视觉模型；off=桩），实际用了哪一只随结果里的 engine 字段报出。远程档回不到可解析的 JSON 数组时报错并带回模型原文开头，不会静默返回空结果；空数组是「图上没文字」，仍算成功。未传 path 时先截全屏。",
 		ReadOnly: true,
 		Schema: services.Schema(services.Obj(
 			"path", services.Str("图片文件路径（PNG/JPG/GIF）；不传则先截全屏"),
 		)),
 		Handler: desktopOcr,
+	},
+	{
+		Name:     "desktop_find",
+		Desc:     "纯像素定位：mode=image 在画面里滑窗匹配一枚模板小图，mode=color 按逐通道容差扫描首个命中点。未传 image 时先截全屏。命中返回 x/y/w/h 与可直接点击的 center，未命中一律返回坐标 0 并说明原因。不读任何模型，本地 OCR 引擎缺席时仍可用。",
+		ReadOnly: true,
+		Schema: services.Schema(services.Obj(
+			"mode", services.Str("image：模板匹配；color：颜色扫描"),
+			"image", services.Str("被搜索的画面（PNG/JPG/GIF）；不传则先截全屏"),
+			"template", services.Str("模板小图路径（mode=image 必填）；尺寸需与画面里那块的尺寸一致"),
+			"color", services.Str("目标色 6 位十六进制，如 #ff0000（mode=color 必填）"),
+			"delta", services.Str("逐通道容差，6 位十六进制分三段，如 203040 = dr=0x20 dg=0x30 db=0x40（优先于 tolerance）"),
+			"tolerance", services.Num("三通道同值的标量容差 0~255（未给 delta 时用；两者都不给则为严格相等 0）"),
+			"direction", services.Str("扫描走位：left_top（默认）/ right_top / left_bottom / right_bottom；图上有多处同色时决定命中哪一个"),
+		), "mode"),
+		Handler: desktopFind,
 	},
 	{
 		Name:     "desktop_mouse",
@@ -415,7 +432,7 @@ var defs = []ToolDef{
 	// ───────────────────────── 本地 AI 引擎（2） ─────────────────────────
 	{
 		Name:     "image_ocr",
-		Desc:     "用本地 AI 引擎（PP-OCRv4）从图片识别文字，返回整段文本 text 与结构化文本块 blocks（text/rect/confidence）；未传 path 时先截全屏。引擎缺失时自动回退到 BYOK 视觉模型或桩。",
+		Desc:     "从图片识别文字，返回整段文本 text 与结构化文本块 blocks（text/rect/confidence）；未传 path 时先截全屏。引擎按「全局配置 → 图像与 OCR」选定：local（缺省）走本地 PP-OCRv4，缺席时自动回退 BYOK 视觉模型或桩；v6 走本地 PP-OCRv6 那一本（不在盘上就报错，不回退成 v4）；windows 走系统自带 OCR（仅 Windows，本机没有识别器时如实报错，不改用本地）；model 走所选模型配置那一行的远程视觉模型；off 走桩。实际用了哪一只随结果里的 engine 字段报出。远程档回不到可解析的 JSON 数组时报错并带回模型原文开头，不会静默返回空结果；空数组是「图上没文字」，仍算成功。",
 		ReadOnly: true,
 		Schema: services.Schema(services.Obj(
 			"path", services.Str("图片文件路径（PNG/JPG/GIF）；不传则先截全屏"),

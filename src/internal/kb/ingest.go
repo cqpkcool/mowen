@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mowen/mowen-go/src/internal/config"
 	"github.com/mowen/mowen-go/src/internal/docproc"
 	"github.com/mowen/mowen-go/src/internal/docproc/spi"
 )
@@ -108,6 +109,11 @@ func (s *Service) Ingest(ctx context.Context, workerID, name, sourcePath string)
 
 	seen := make(map[string]bool, len(files))
 	chunksTotal := 0
+	// PDF 知识点整理的模型客户端按整轮懒构造：一份目录里几十枚 PDF 共用一个客户端；
+	// 构造失败（模型没配等）也只探一次，之后每篇 PDF 都带着同一句人话原因进台账。
+	var refineCLI refineChat
+	var refineModel string
+	var refineErr error
 	for _, f := range files {
 		if ctx.Err() != nil {
 			break
@@ -151,11 +157,55 @@ func (s *Service) Ingest(ctx context.Context, workerID, name, sourcePath string)
 			continue
 		}
 
-		text, err := readText(f.path, f.ext)
+		text, err := readTextFn(f.path, f.ext)
 		if err != nil {
 			s.failDoc(ctx, doc, err, res)
 			continue
 		}
+		// 乱码守卫（PDF 专属）：字体解码失败时提出来的是字形编号而不是文字，它「非空」但没有任何
+		// 语义——空正文那道口径拦不住它。这两件事一件都不能做：
+		// 送大模型整理（模型会把噪声编成读得通却没有事实的段落，比空着更难发现），
+		// 或切块入库（向量库里从此躺着一批检索得到却读不懂的块）。
+		// 如实记 skipped 并写明根因，让用户知道该换一份带文本层的 PDF，还是该去接 OCR。
+		if f.ext == ".pdf" && strings.TrimSpace(text) != "" && spi.TextLooksMangled(text) {
+			doc.Status = DocStatusSkipped
+			doc.LastError = spi.MangledTextReason
+			doc.ContentHash = f.hash
+			if err := s.Meta().PutDoc(ctx, doc); err != nil {
+				return base, res, err
+			}
+			res.Skipped++
+			continue
+		}
+		// PDF 一律先经大模型整理成知识点再入库（2026-10-22 用户裁定），原文不直接进向量库。
+		// 排在内容哈希增量短路之后：PDF 没变就整篇跳过，LLM 只在内容真的变了的那一轮被调用。
+		// 空正文（扫描件）不走这里：整理喂不进图片，空文本沿原有口径记 skipped。
+		if f.ext == ".pdf" && strings.TrimSpace(text) != "" {
+			if refineCLI == nil && refineErr == nil {
+				var mc config.ModelConfig
+				refineCLI, mc, refineErr = s.refineClient()
+				if refineErr == nil {
+					refineModel = mc.Model
+				}
+			}
+			if refineErr != nil {
+				s.failDoc(ctx, doc, refineErr, res)
+				continue
+			}
+		refined, rerr := s.refineKnowledgePoints(ctx, refineCLI, refineModel, doc.SourceName, text)
+		if rerr != nil {
+			s.failDoc(ctx, doc, rerr, res)
+			continue
+		}
+		text = refined
+		// 整理结果落盘成 sidecar（<DataRoot>/kb-refine/<hash>.md）：供管理面板直接预览这份「知识点全文」。
+		// 文件名用原文哈希 f.hash（此刻 doc.ContentHash 还没写进台账，writeDoc 末尾才会赋），
+		// 与面板「按 docID 查台账取 ContentHash → 读 sidecar」用同一把 key。落盘失败不阻断入库：
+		// 它只是一份给人预览的副本，丢了只是面板看不到，向量库里那份切块照常存在。
+		if werr := s.writeRefined(refined, f.hash); werr != nil {
+			log.Warnf("PDF 知识点整理结果落盘失败（不影响入库）：%s：%v", doc.SourceName, werr)
+		}
+	}
 		chunks := ChunkText(text, s.cfg.ChunkChars, s.cfg.ChunkOverlapChars)
 		if len(chunks) == 0 {
 			// 空正文（图片型 PDF、只有格式的空文档）如实记 skipped：
@@ -416,6 +466,8 @@ func (s *Service) prune(ctx context.Context, kbID string, seen map[string]bool, 
 		if err := s.Meta().DeleteDoc(ctx, id); err != nil {
 			return n, err
 		}
+		// 磁盘上这份已消失的文档，它那份 PDF 整理「知识点全文」副本也没有存在的理由——一并清掉。
+		removeRefinedSidecar(s, byID[id].ContentHash)
 		n++
 	}
 	return n, nil
@@ -495,6 +547,10 @@ func (s *Service) scan(ctx context.Context, root string) ([]foundFile, int, erro
 	sort.Slice(out, func(i, j int) bool { return out[i].path < out[j].path })
 	return out, oversize, nil
 }
+
+// readTextFn readText 的接缝：Ingest 只认这个变量，包内测试换掉它就能在不造真 PDF 字节的前提下
+// 量「.pdf 走知识点整理」这条分支（docproc 的 PDF 读取器要真文件，测试替身给不起）。
+var readTextFn = readText
 
 // readText 取一篇文档的正文。纯文本直接读，其余格式走 docproc（它产结构化 Markdown，不是扁平串）。
 func readText(path, ext string) (string, error) {

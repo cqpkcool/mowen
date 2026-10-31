@@ -1,6 +1,6 @@
 package handler
 
-// 任务级回退：把某个任务（连同它的评审修订子任务）动过的那些文件，换回**该任务开工之前**的样子。
+// 任务级回退：把某个任务（连同它派生的子任务）动过的那些文件，换回**该任务开工之前**的样子。
 //
 // 基准取的是影子快照那一轮开工时的 tree（messages.snap_from），不是用户仓库里的任何提交：
 //   · 用户没建过仓库也能回退，回退也不会往他的历史里塞提交；
@@ -95,7 +95,7 @@ func (h *FileHandler) prepTaskRevert(c *services.Ctx) revertPrep {
 	s := h.requireGitBin()
 	h.rejectWhileBusy(w.ID)
 
-	// 整条链一起算：评审修订是子任务，「回退这次任务」要连它被驳回后重写的那几轮一起回，
+	// 整条链一起算：派生的子任务是同一条链上的下游，「回退这次任务」要连它们动过的那几轮一起回，
 	// 否则回退根任务只改了第一遍的文件，用户看到的是「点了没反应」。
 	chain := map[string]bool{taskID: true}
 	for _, id := range h.revertChain(taskID) {

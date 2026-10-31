@@ -9,12 +9,14 @@
 //      （由假模型 /__log 回读它到底收到哪句话，而不是看界面像不像）。
 //
 // 断言清单：
-//   Q1 忙时入队：2 行待发，POST /chat/stream 仍只有 1 次、同步 /chat 为 0
+//   Q1 忙时入队：2 行待发，POST /chat/stream 仍只有 1 次、同步 /chat 为 0；
+//      且列表上方没有任何说明行（Q1h），「插话」是 ↩ 图标 + 文字的裸按钮（Q1i）
 //   Q2 插话：/chat/interject 返回 200、该行消失、流式中途就画出该用户气泡、/chat/stream 没变多
 //   Q3 插话落库：这句话进了 GET /messages（引擎信箱随 run 收尾消失，落库才是持久证据）
 //   Q4 行内编辑：Enter 提交后该行文案更新
 //   Q5 自动推送：本轮结束后队列清空、/chat/stream 变 2 次、编辑后的文案真的出现在模型收到的上下文里
 //   Q6 刷新持久：在飞时 reload，待发列表原样重建；🗑 只删那一行；清空后整块重新隐藏
+//   Q9 停止之后：那一条播报出现且用告警色，该轮收尾后确实一个包都没推（说明行只活在异常态）
 //   Q7 空闲时插话被明确拒绝：409 NOT_RUNNING（绝不「顺手入队」）
 //   Q8 用户气泡不重复（每句恰好 1 个）+ console.error / pageerror 为 0
 //
@@ -83,10 +85,24 @@ function queueState(page) {
     const box = document.querySelector('#localQueue');
     if (!box) return { missing: true };
     const rows = Array.prototype.slice.call(box.querySelectorAll('.lq-row'));
+    // 行以外的兄弟节点 = 列表上方的播报。常态必须是空数组（图二里没有说明行），
+    // 只有点过停止才允许出现那一条「不会自动推送」。
+    const nonRow = Array.prototype.slice.call(box.children)
+      .filter(n => !n.classList.contains('lq-row'))
+      .map(n => n.className + '|' + String(n.textContent || '').trim());
+    const btn = box.querySelector('.lq-interject');
+    const cs = btn ? getComputedStyle(btn) : null;
     return {
       missing: false,
       hidden: !!box.hidden,
       rows: rows.length,
+      nonRow: nonRow,
+      interject: btn ? {
+        svg: btn.querySelectorAll('svg').length,
+        label: String(btn.textContent || '').trim(),
+        borderStyle: cs.borderTopStyle,
+        borderWidth: cs.borderTopWidth
+      } : null,
       texts: rows.map(r => {
         const t = r.querySelector('.lq-text') || r.querySelector('.lq-input');
         if (!t) return '';
@@ -174,6 +190,12 @@ async function sendViaUI(page, text) {
     H.check(results, 'Q1f 待发文案原样显示在行内',
       (q1.texts[0] || '').indexOf('排队甲') >= 0 && (q1.texts[1] || '').indexOf('排队乙') >= 0, v1);
     H.check(results, 'Q1g 忙时「插话」按钮可用', q1.interjectDisabled.join(',') === 'false,false', v1);
+    H.check(results, 'Q1h 常态下列表上方没有任何说明行（图二里没有这一行）',
+      q1.nonRow.length === 0, JSON.stringify(q1.nonRow));
+    H.check(results, 'Q1i「插话」是 ↩ 图标 + 文字、无边框',
+      !!q1.interject && q1.interject.svg === 1 && q1.interject.label === '插话' &&
+      q1.interject.borderStyle === 'none' && q1.interject.borderWidth === '0px',
+      JSON.stringify(q1.interject));
 
     // ── Q2 插话第一行
     await page.click('.lq-row[data-qid="' + q1.ids[0] + '"] .lq-interject');
@@ -265,6 +287,44 @@ async function sendViaUI(page, text) {
       }, 6000);
       H.check(results, 'Q6d 清空后整块重新隐藏（也不会留下空壳键）', emptied.ok, JSON.stringify(emptied.s || {}));
     }
+
+    // ── Q9 点「停止」之后：那句「不会自动推送」是改版后唯一的安全信号，必须真浏览器里看得见
+    await sendViaUI(page, '队列套件第三轮SLOW 停止后不得自动推送');
+    const started3 = await waitFor(async () => {
+      const calls = await fakeCalls();
+      return { ok: calls.some(c => String(c.dump || '').indexOf('停止后不得自动推送') >= 0), n: calls.length };
+    }, 15000);
+    if (!started3.ok) throw new Error('第三轮 15s 内没进假模型，无法判定「停止后不推送」（R6 fail-fast）');
+    await page.waitForTimeout(600);
+    await sendViaUI(page, '停止时还排在队列里的一条');
+    await page.waitForTimeout(600);
+    const streamAtStop = net.stream;
+    // 「停止」与「发送」是同一颗按钮：忙 + 输入框为空 = 停止。
+    await page.fill('#chatInput', '');
+    await page.click('#btnSend');
+    const stopped = await waitFor(async () => {
+      const s = await queueState(page);
+      return { ok: s.rows === 1 && s.nonRow.length === 1 && /不会自动推送/.test(s.nonRow[0]), s };
+    }, 8000);
+    H.check(results, 'Q9a 点停止后：待发那条仍在，上方出现唯一一行「不会自动推送」播报',
+      stopped.ok, JSON.stringify(stopped.s || {}));
+    const warnInk = await page.evaluate(() => {
+      const w = document.querySelector('#localQueue .lq-stopped');
+      const t = document.querySelector('#localQueue .lq-text');
+      return {
+        warn: w ? getComputedStyle(w).color : '',
+        row: t ? getComputedStyle(t).color : ''
+      };
+    });
+    H.check(results, 'Q9b 播报用告警色，不是待发文案的同一色（同色等于没有播报）',
+      !!warnInk.warn && warnInk.warn !== warnInk.row, JSON.stringify(warnInk));
+    // 推送只发生在「这一轮收尾」时刻：先等它真的进终态，再多等一拍看有没有包
+    const afterStopIdle = await waitFor(() => sessionIdle(page), 60000);
+    await page.waitForTimeout(3000);
+    const quiet = await queueState(page);
+    H.check(results, 'Q9c 该轮已收尾却仍未自动推送（/chat/stream 计数不变、行还在）',
+      afterStopIdle.ok && net.stream === streamAtStop && quiet.rows === 1,
+      'idle=' + afterStopIdle.ok + ' stream=' + net.stream + '/' + streamAtStop + ' rows=' + quiet.rows);
 
     // ── Q7 空闲时插话必须被明确拒绝（绝不「顺手入队」）
     const idle = await waitFor(() => sessionIdle(page), 90000);

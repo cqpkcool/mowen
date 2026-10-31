@@ -144,37 +144,101 @@ async function waitTypeCount(page, type, atLeast, timeout) {
 }
 
 async function closeModal(page) {
-  const x = await page.$('.rf-node-modal .modal-foot [data-al-close]');
+  // 2026-10-22 起「保存」上移进标题条、底部 modal-foot 整条裁掉：关窗只剩标题条那枚 qp-close。
+  const x = await page.$('.rf-node-modal .modal-head [data-al-close]');
   if (x) await x.click().catch(() => {});
   await page.waitForSelector('.rf-node-modal', { state: 'detached', timeout: 5000 }).catch(() => {});
 }
 
-// 真单击卡片左侧图标 → 弹窗必须直接落在「配置」Tab（用户裁定的「就用点击 rf-cicon rf-b-model 进行配置」）。
+// 真单击卡片左侧图标 → 弹窗必须直接落在「配置」分类（用户裁定的「就用点击 rf-cicon rf-b-model 进行配置」）。
 // 这里刻意不借侧栏「编辑」按钮：那条路走的是通用编辑入口，测不到入口本身。
-// 等的是「弹窗 + 当前激活 Tab」而不是压缩下拉：后者在别的 Tab 里是隐藏的，等它就等于
-// 「Tab 落错了只报超时」——归因全丢，红成一条脚本异常。Tab 对不对由紧随的断言说。
+// 等的是「弹窗 + 当前激活分类」而不是压缩下拉：后者在别的分类里是隐藏的，等它就等于
+// 「分类落错了只报超时」——归因全丢，红成一条脚本异常。分类对不对由紧随的断言说。
+// （2026-10-21 两栏化：原 .al-tab/.al-tab-content 换成左栏 .wm-cat-item + 右栏 .wm-pane。）
 async function openByIconClick(page, nid) {
   await closeModal(page);
   await page.click('.rf-canvas-modal .rf-cnode[data-nid="' + nid + '"] .rf-cicon-cfg');
-  await page.waitForSelector('.rf-node-modal .al-tab.active', { timeout: 10000 });
+  await page.waitForSelector('.rf-node-modal .wm-cat-item.active', { timeout: 10000 });
   await page.waitForTimeout(250);
   return page.evaluate(() => {
-    const p = document.querySelector('.rf-node-modal .al-tab-content.active');
-    const t = document.querySelector('.rf-node-modal .al-tab.active');
+    const p = document.querySelector('.rf-node-modal .wm-pane.active');
+    const t = document.querySelector('.rf-node-modal .wm-cat-item.active');
     const e = document.querySelector('.rf-node-modal #alNodeTask');
     return {
-      panel: p ? p.getAttribute('data-tab-panel') : '',
-      tab: t ? t.getAttribute('data-tab') : '',
+      panel: p ? p.getAttribute('data-panel') : '',
+      tab: t ? t.getAttribute('data-cat') : '',
       task: e ? e.value : ''
     };
   });
 }
 
-// 从调色板拖出一个新节点并保存。targetPosition 刻意逐次错开：同一处连投会叠成一张卡，
+// 从侧栏「节点」栏拖出一个新节点并保存。名单住在常驻侧栏里（2026-10-05 二次裁定：以前是盖在
+// 画布上的滑出抽屉，藏在屏外、每次要先点「添加节点」滑出来）。现在仍先按一下：那一下会把
+// 可能被标题栏开关收起来的侧栏放出来，并把 Tab 切回「节点」——不按就可能停在「信息」栏，
+// 藏在 display:none 面板里的条目既不可见也拖不动，dragAndDrop 会直接报「outside viewport」。
+// targetPosition 刻意逐次错开：同一处连投会叠成一张卡，
 // 后面的「单击图标」会被上层卡片挡住命中目标，红得像是入口坏了。
+async function openPalette(page) {
+  await page.click('.rf-canvas-modal [data-cv="add-node"]');
+  await page.waitForSelector('.rf-canvas-modal .rf-cpal-pane.rf-on .rf-cpal-item', { timeout: 10000 });
+}
+
+// 侧栏当前的真实显形状态。⚠️ 刻意**不**只读 `.rf-on` 那个类：类名只证明 JS 想过要切页，
+// 证明不了切得到——面板挂着 rf-on 却被 max-height:0 压成零高、或者只有按钮亮而两块面板都藏在
+// display:none 里，用户看到的都是「点了没反应」。所以这里同时量三件事：
+//   · shownPanes —— 计算样式放行、**内容盒**真撑得起来、中点还回得了元素的那几块（应当恰好一块）；
+//   · onPanes    —— 挂着 rf-on 的那几块（与上一行对照，多出来的那一块就是「有类无形」）；
+//   · litTabs    —— 亮着的 Tab 按钮（高亮必须跟着面板走，否则下一次点击的语义就说不清）。
+//
+// 两条踩出来的硬事实，少一条判据就没牙（X07 那一刀连漏两次）：
+//   1) clientHeight / clientWidth 是 **padding 盒**，getBoundingClientRect 还要再加 border；
+//      `max-height: 0` 的面板内容盒为 0，可 10+10 的内边距照样让它量出 20px —— 两个尺子都判「显形」。
+//      所以必须自己把 padding 减掉，内容盒 > 8 才叫真撑得起来。
+//   2) 被祖先裁掉或被遮罩压住的元素**仍有自己的尺寸**，光量自己看不出来；要证「用户看得见」，
+//      得拿它中点回问 document.elementFromPoint 是不是落回自己身上。
+function sideTabStateIn(page) {
+  return page.evaluate(() => {
+    const box = function (el) {
+      const cs = window.getComputedStyle(el);
+      return {
+        w: el.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0),
+        h: el.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0),
+        cssHidden: cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0'
+      };
+    };
+    // 面板这一级：内容盒为 0 就是真看不见，不管类名与 display 怎么写。
+    const shown = function (el) {
+      if (!el) return false;
+      const b = box(el);
+      return !b.cssHidden && !!el.offsetParent && b.w > 8 && b.h > 8;
+    };
+    // 控件这一级（「编辑」那颗）：除了自己有内容盒，还必须真能被命中——被压住的按钮不算看得见。
+    const seen = function (el) {
+      if (!shown(el)) return false;
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return !!hit && (hit === el || el.contains(hit) || hit.contains(el));
+    };
+    const names = function (list) {
+      return list.map(function (el) { return el.getAttribute('data-stab'); }).join(',');
+    };
+    const root = document.querySelector('.rf-canvas-modal');
+    const panes = Array.from(root.querySelectorAll('[data-cv="side-pane"]'));
+    const tabs = Array.from(root.querySelectorAll('[data-cv="side-tab"]'));
+    const edit = root.querySelector('[data-cv="side-pane"][data-stab="info"] [data-cv="edit-node"]');
+    return {
+      shownPanes: names(panes.filter(shown)),
+      onPanes: names(panes.filter(function (el) { return el.classList.contains('rf-on'); })),
+      litTabs: names(tabs.filter(function (el) { return el.classList.contains('rf-on'); })),
+      editShown: seen(edit)
+    };
+  });
+}
+
 async function dragNewNode(page, type, pos) {
   await closeModal(page);
-  await page.dragAndDrop('.rf-canvas-modal .rf-cv-pal-item.rf-' + type, '[data-cv="viewport"]', { targetPosition: pos });
+  await openPalette(page);
+  await page.dragAndDrop('.rf-canvas-modal .rf-cpal-item.rf-' + type, '[data-cv="viewport"]', { targetPosition: pos });
   await page.waitForSelector('.rf-node-modal #alNodeType', { timeout: 10000 });
   const got = await page.inputValue('.rf-node-modal #alNodeType');
   if (got !== type) throw new Error('前置条件不满足（R6）：拖 ' + type + ' 项建出的编辑器类型是 ' + got);
@@ -182,7 +246,7 @@ async function dragNewNode(page, type, pos) {
   await clickSave(page);
 }
 
-// 走侧栏「编辑」打开某节点的「配置」Tab（用于 repl 这种**没有图标入口**的节点——不能靠入口进，
+// 走侧栏「编辑」打开某节点的「配置」分类（用于 repl 这种**没有图标入口**的节点——不能靠入口进，
 // 否则等于用被测对象自己证明自己有入口）。返回配置页里压缩段的可见性。
 async function openConfigTabViaSide(page, nid) {
   const sel = '.rf-canvas-modal .rf-cv-side [data-cv="edit-node"][data-nid="' + nid + '"]';
@@ -191,14 +255,14 @@ async function openConfigTabViaSide(page, nid) {
   await page.waitForTimeout(300);
   if (!(await page.$(sel))) throw new Error('选中节点后侧栏没有出现编辑入口（前置条件不满足，R6）');
   await page.click(sel);
-  await page.waitForSelector('.rf-node-modal .al-tab[data-tab="config"]', { timeout: 10000 });
+  await page.waitForSelector('.rf-node-modal .wm-cat-item[data-cat="config"]', { timeout: 10000 });
   const hidden = await page.evaluate(() =>
-    document.querySelector('.rf-node-modal .al-tab[data-tab="config"]').classList.contains('hidden'));
-  if (hidden) throw new Error('该节点的「配置」Tab 被隐藏了 —— AL_CONFIG_TAB_TYPES 与渲染处漂移');
-  await page.click('.rf-node-modal .al-tab[data-tab="config"]');
+    document.querySelector('.rf-node-modal .wm-cat-item[data-cat="config"]').classList.contains('hidden'));
+  if (hidden) throw new Error('该节点的「配置」分类被隐藏了 —— AL_CONFIG_TAB_TYPES 与渲染处漂移');
+  await page.click('.rf-node-modal .wm-cat-item[data-cat="config"]');
   await page.waitForTimeout(300);
   return page.evaluate((arg) => {
-    const cfg = document.querySelector('.rf-node-modal .al-tab-content[data-tab-panel="config"]');
+    const cfg = document.querySelector('.rf-node-modal .wm-pane[data-panel="config"]');
     return {
       mode: !!document.querySelector('#' + arg.modeId),
       grids: cfg ? cfg.querySelectorAll('.al-compact-grid').length : -1,
@@ -214,11 +278,11 @@ async function openConfigTabViaSide(page, nid) {
     browser = await H.launch();
     const { page, h } = await H.openApp(browser, BASE, WID, { settleMs: 3000, selectMs: 1500 });
 
-    // ── 1. 调色板里已经没有压缩项（漏撤 = 能拖出一个引擎不执行的节点类型）
+    // ── 1. 侧栏「节点」栏里已经没有压缩项（漏撤 = 能拖出一个引擎不执行的节点类型）
     await page.evaluate((id) => window.openAgentLoopCanvas(id), WID);
-    await page.waitForSelector('.rf-canvas-modal .rf-cv-pal-item', { timeout: 15000 });
+    await openPalette(page);
     const pal = await page.evaluate(() => {
-      const all = Array.from(document.querySelectorAll('.rf-canvas-modal .rf-cv-pal-item'));
+      const all = Array.from(document.querySelectorAll('.rf-canvas-modal .rf-cpal-item'));
       const model = all.filter(function (x) { return x.classList.contains('rf-model'); });
       const one = model[0] || null;
       return {
@@ -226,16 +290,51 @@ async function openConfigTabViaSide(page, nid) {
         compact: all.filter(function (x) { return x.classList.contains('rf-compact'); }).length,
         modelCount: model.length,
         nodetype: one ? one.getAttribute('data-nodetype') : '',
-        draggable: one ? one.getAttribute('draggable') : ''
+        draggable: one ? one.getAttribute('draggable') : '',
+        cats: Array.from(document.querySelectorAll('.rf-canvas-modal .rf-cpal-cat')).map(function (x) { return x.textContent; }),
+        briefs: all.filter(function (x) { return !(x.querySelector('.rf-cpal-txt small') || {}).textContent; }).length
       };
     });
-    check('调色板不再提供 compact 项（压缩不是一种节点）', pal.compact === 0,
+    // 默认停在「节点」：这一栏真显形、那一枚按钮真亮着，两者都得量（只量类名的话，
+    // 「CSS 把面板压成零高」与「高亮没跟着切页」这两种形状会一路静默）。
+    const palTab = await sideTabStateIn(page);
+    check('开窗默认落在「节点」栏：真显形的是名单那块、亮着的也是那枚按钮',
+      palTab.shownPanes === 'pal' && palTab.onPanes === 'pal' && palTab.litTabs === 'pal',
+      JSON.stringify(palTab));
+    await page.click('.rf-canvas-modal [data-cv="side-tab"][data-stab="info"]');
+    check('侧栏名单不再提供 compact 项（压缩不是一种节点）', pal.compact === 0,
       'compact=' + pal.compact + ' types=' + pal.types.join(','));
-    check('调色板里 model 项有且只有一个（入口的宿主不得重复注册）',
+    check('名单里 model 项有且只有一个（入口的宿主不得重复注册）',
       pal.modelCount === 1 && pal.types.filter(function (t) { return t === 'model'; }).length === 1,
       JSON.stringify(pal.types));
     check('model 项可拖拽', pal.nodetype === 'model' && pal.draggable === 'true',
       pal.nodetype + '/' + pal.draggable);
+    check('名单按六分类分组且每格带短说明（分组或说明漏了就是名单与形状分叉）',
+      pal.cats.length === 6 && pal.briefs === 0 && pal.types.length === 13,
+      'cats=' + pal.cats.join('/') + ' 缺说明=' + pal.briefs + ' 条目=' + pal.types.length);
+    // 切到「信息」栏之后，节点面板那块必须真的不显形（反过来：选中节点时要能自动切回来）。
+    const tabState = await sideTabStateIn(page);
+    check('点「信息」后真显形的只有信息那块（类名与内容盒一起量：挂着 rf-on 却零高也算坏）',
+      tabState.shownPanes === 'info' && tabState.onPanes === 'info' && tabState.litTabs === 'info',
+      JSON.stringify(tabState));
+    // 行为半：静态围栏钉得住 alOpenPalette 的函数体里**写了** setSideTab('pal')，钉不住它切得对。
+    // 此刻正停在「信息」栏、且没选中任何节点——点 ＋ 之后名单必须真的显形回来。
+    // 少了这一句，「＋ 按下去什么也没发生」这种形状只在浏览器里存在，出厂时全绿。
+    await page.click('.rf-canvas-modal [data-cv="add-node"]');
+    await page.waitForTimeout(300);
+    const palBack = await sideTabStateIn(page);
+    check('停在「信息」栏时点「添加节点」，名单真的显形回来（静态钉的是调用在不在，这一条钉的是切没切到）',
+      palBack.shownPanes === 'pal' && palBack.onPanes === 'pal' && palBack.litTabs === 'pal',
+      JSON.stringify(palBack));
+    // 单击一张卡片：选中必须把 Tab 自动带去「信息」——
+    // 编辑入口、压线告警只住在那一块，留在节点栏里点卡片就等于什么都没看见。
+    await page.click('.rf-canvas-modal .rf-cnode.rf-start', { position: { x: 48, y: 8 } });
+    await page.waitForTimeout(300);
+    const backTab = await sideTabStateIn(page);
+    check('在「节点」栏里单击卡片选中后自动切回「信息」栏，编辑入口真的看得见（不是只有类名）',
+      backTab.shownPanes === 'info' && backTab.onPanes === 'info' && backTab.litTabs === 'info' && backTab.editShown,
+      JSON.stringify(backTab));
+    await page.click('.rf-canvas-modal [data-cv="side-tab"][data-stab="pal"]');
 
     // ── 2. 出厂模型卡片左侧那颗图标就是入口，而且**点得动**
     const nidsBefore = await modelNids(page);
@@ -257,16 +356,17 @@ async function openConfigTabViaSide(page, nid) {
       chip.title.indexOf('自动（超阈值才压）') >= 0 && chip.title.indexOf('参数全继承全局') >= 0, chip.title);
 
     const seedTab = await openByIconClick(page, seedNid);
-    check('真单击图标即打开编辑器，且直接落在「配置」Tab',
+    check('真单击图标即打开编辑器，且直接落在「配置」分类',
       seedTab.panel === 'config' && seedTab.tab === 'config', JSON.stringify(seedTab));
-    // 光看 Tab 名不够：Tab 对上了但压缩段没渲染出来（或整段被 hidden 挡住）也是白搭。
+    // 光看分类名不够：分类对上了但压缩段没渲染出来（或整段被 hidden 挡住）也是白搭。
     // 用 isVisible 而不是 waitForSelector：不抛异常，红得有名有姓。
-    check('落到的那一页里压缩下拉确实可见（不是只有 Tab 标题对上了）',
+    check('落到的那一页里压缩下拉确实可见（不是只有分类标题对上了）',
       await page.isVisible('#' + MODE_ID) === true, 'modeId=' + MODE_ID);
 
     // ── 3. 拖一个 model 节点出来：配置段渲染六项参数
     await closeModal(page);
-    await page.dragAndDrop('.rf-canvas-modal .rf-cv-pal-item.rf-model', '[data-cv="viewport"]',
+    await openPalette(page);
+    await page.dragAndDrop('.rf-canvas-modal .rf-cpal-item.rf-model', '[data-cv="viewport"]',
       { targetPosition: { x: 320, y: 120 } });
     await page.waitForSelector('.rf-node-modal #alNodeType', { timeout: 10000 });
     const newType = await page.inputValue('.rf-node-modal #alNodeType');
@@ -275,17 +375,17 @@ async function openConfigTabViaSide(page, nid) {
       const sel = document.querySelector('.rf-node-modal #alNodeType');
       return Array.from(sel.options).map(o => o.value).join(',');
     });
-    check('节点类型下拉已无 compact、仍有 model（与调色板同一份白名单）',
+    check('节点类型下拉已无 compact、仍有 model（与侧栏名单同一份白名单）',
       typeOption.split(',').indexOf('compact') < 0 && typeOption.split(',').indexOf('model') >= 0, typeOption);
 
-    // 任务说明留在「基础」Tab 里填（Tab 切走即隐藏）；配置段在下面切过去后逐项核对。
+    // 任务说明留在「基础」分类里填（分类切走即隐藏）；配置段在下面切过去后逐项核对。
     await page.fill('.rf-node-modal #alNodeTask', 'e2e 压缩水位检测');
-    await page.click('.rf-node-modal .al-tab[data-tab="config"]');
+    await page.click('.rf-node-modal .wm-cat-item[data-cat="config"]');
     await page.waitForSelector('#' + MODE_ID, { timeout: 5000 });
     const panel = await page.evaluate((arg) => {
       const out = { fields: {}, grids: [], titles: [], mode: null, modeLabel: '' };
       const modal = document.querySelector('.rf-node-modal');
-      const cfg = modal.querySelector('.al-tab-content[data-tab-panel="config"]');
+      const cfg = modal.querySelector('.wm-pane[data-panel="config"]');
       cfg.querySelectorAll('.al-section-title').forEach(function (t) {
         out.titles.push((t.textContent || '').trim());
       });
@@ -472,7 +572,7 @@ async function openConfigTabViaSide(page, nid) {
     await closeModal(page);
 
     //      画布上**所有**卡片做一次双向核对：有入口 ⟺ 类型在 7 类名单里。
-    //      类型必须**拿调色板白名单反查**，不能用「取最后一个 rf- 开头的类」：压线标记会给卡片追加
+    //      类型必须**拿侧栏名单白名单反查**，不能用「取最后一个 rf- 开头的类」：压线标记会给卡片追加
     //      rf-onedge（本套件这一跑就真的给 branch 卡片挂上了），后扫到的标记类会把类型盖掉 ⇒
     //      那张卡被当成名单外的某种、期望 0 个入口：名单内的类型一压线就是假红，
     //      名单外新增的标记类则永远核对不到。认不出类型的卡片直接记为异常，不许静默跳过。

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mowen/mowen-go/src/internal/buildmessage"
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 )
@@ -27,6 +28,8 @@ func (d *manualProbeDao) UpdateMessageContent(_ string, id, content string, toke
 	for i := range d.mem.ids {
 		if d.mem.ids[i] == id {
 			d.mem.msgs[i].Content = content
+			d.editIDs = append(d.editIDs, id)
+			d.editTokens = append(d.editTokens, tokens)
 			return 1, nil
 		}
 	}
@@ -56,6 +59,31 @@ func (d *manualProbeDao) AppendMessage(m *daosvc.MessageRow) {
 	d.events = append(d.events, "append")
 	d.mem.msgs = append(d.mem.msgs, model.ChatMessage{Role: m.Role, Content: m.Content})
 	d.mem.ids = append(d.mem.ids, m.ID)
+}
+
+// ListInContextRows 把 mem 里的行按真 DAO 的那份轻列形状交回来（id + role + content）。
+// 「去首尾空白」那一路要自己扫清单，所以它读到的必须与 UpdateMessageContent 改的是同一份 mem。
+func (d *manualProbeDao) ListInContextRows(_ string) ([]*daosvc.MessageRow, error) {
+	d.events = append(d.events, "list")
+	rows := make([]*daosvc.MessageRow, 0, len(d.mem.msgs))
+	for i := range d.mem.msgs {
+		rows = append(rows, &daosvc.MessageRow{
+			ID: d.mem.ids[i], Role: d.mem.msgs[i].Role, Content: d.mem.msgs[i].Content,
+		})
+	}
+	return rows, nil
+}
+
+// countEvent 数事件流水里某一类出现了几次：「整表一次重算」这类判据光看顺序看不出来
+// （重算 N 次时顺序里每一样都还在），必须按次数比。
+func countEvent(events []string, want string) int {
+	n := 0
+	for _, e := range events {
+		if e == want {
+			n++
+		}
+	}
+	return n
 }
 
 func TestEditContextMessage_EditsAndRewritesReading(t *testing.T) {
@@ -275,5 +303,98 @@ func TestDeleteContextRows_PartialMissReportsOnlyDeleted(t *testing.T) {
 	}
 	if res.Changed != 1 || res.Blocked != "" || len(mem.msgs) != baseN-1 {
 		t.Fatalf("只应删到 1 条且不 Blocked: got changed=%d blocked=%q 夹具=%d", res.Changed, res.Blocked, len(mem.msgs))
+	}
+}
+
+// ── 去首尾空白（2026-10-13 用户裁定）：按内容判、不看勾选，一次请求改完整表、读数只换一次 ──
+
+func TestTrimContextMessages_TrimsOnlyTheEndsAndRewritesReadingOnce(t *testing.T) {
+	mem, ids := manualRows(3, 40)
+	baseN := len(mem.msgs)
+	mem.msgs[0].Content = "\n\n  第一段正文  \n"
+	mem.msgs[1].Content = "中间 两个 空格 不动"
+	mem.msgs[2].Content = "   第三段\t"
+	prev := &daosvc.ContextUsageRow{SessionID: "s1", EstBefore: 900_000, SentTokens: 880_000}
+	dao := &manualProbeDao{mem: mem, prevUsage: prev}
+	a := newManualAgent(t, mem, dao)
+
+	res, err := a.TrimContextMessages(manualRequest())
+	if err != nil {
+		t.Fatalf("TrimContextMessages 失败: %v", err)
+	}
+	if res.Changed != 2 || res.Blocked != "" {
+		t.Fatalf("应恰好去掉 2 行（干净那行不许被点名）: got changed=%d blocked=%q", res.Changed, res.Blocked)
+	}
+	if mem.msgs[0].Content != "第一段正文" || mem.msgs[2].Content != "第三段" {
+		t.Fatalf("首尾空白应已去掉: got %q / %q", mem.msgs[0].Content, mem.msgs[2].Content)
+	}
+	if mem.msgs[1].Content != "中间 两个 空格 不动" {
+		t.Fatalf("正文中间的空白一字都不许动: got %q", mem.msgs[1].Content)
+	}
+	if res.Kept != baseN || len(mem.msgs) != baseN {
+		t.Fatalf("去空白不删行: got kept=%d 夹具=%d", res.Kept, len(mem.msgs))
+	}
+	// 整表一次重算：两行改动只许走一遍读数漏斗（逐行各换一次会把面板抖成 N 个中间态）。
+	assertEventOrder(t, dao.events, "get", "count", "list", "edit", "upsert", "clear")
+	if n := countEvent(dao.events, "upsert"); n != 1 {
+		t.Fatalf("读数只许重算一次，got upsert=%d events=%v", n, dao.events)
+	}
+	if n := countEvent(dao.events, "edit"); n != 2 {
+		t.Fatalf("干净那行不该被写库，got edit=%d", n)
+	}
+	// 每一行的 tokens 必须按**去完的**正文重算：沿用行上的旧值，正文短了一截、体积账照旧记，
+	// 面板与 messages 那两列就此分叉（这一条是 G4 那一刀活下来之后补的）。
+	if len(dao.editIDs) != 2 || dao.editIDs[0] != ids[0] || dao.editIDs[1] != ids[2] {
+		t.Fatalf("只许按 seq 升序写这两行，got %v", dao.editIDs)
+	}
+	want := []int{buildmessage.EstimateTokens("第一段正文"), buildmessage.EstimateTokens("第三段")}
+	for i, w := range want {
+		if dao.editTokens[i] != w {
+			t.Fatalf("第 %d 行的 tokens 要按去完的正文重算: got %d want %d", i, dao.editTokens[i], w)
+		}
+	}
+}
+
+// 整行都是空白的不归这一枚：去空它等于凭空造一条空正文行，而那种行的归宿是「清空空正文」的删除口。
+func TestTrimContextMessages_LeavesWhitespaceOnlyRowsForTheDeleteButton(t *testing.T) {
+	mem, _ := manualRows(2, 40)
+	const blank = "  \t\n "
+	mem.msgs[0].Content = blank
+	mem.msgs[1].Content = "  有正文  "
+	dao := &manualProbeDao{mem: mem, prevUsage: &daosvc.ContextUsageRow{SessionID: "s1", EstBefore: 900_000}}
+	a := newManualAgent(t, mem, dao)
+
+	res, err := a.TrimContextMessages(manualRequest())
+	if err != nil {
+		t.Fatalf("TrimContextMessages 失败: %v", err)
+	}
+	if res.Changed != 1 {
+		t.Fatalf("只应改到有正文那一行: got changed=%d", res.Changed)
+	}
+	if mem.msgs[0].Content != blank {
+		t.Fatalf("全空白那行必须原样留下（交给「清空空正文」删），got %q", mem.msgs[0].Content)
+	}
+	if mem.msgs[1].Content != "有正文" {
+		t.Fatalf("有正文那行应去掉首尾空白: got %q", mem.msgs[1].Content)
+	}
+}
+
+func TestTrimContextMessages_NothingToTrimDoesNotRewriteReading(t *testing.T) {
+	mem, _ := manualRows(3, 40)
+	baseN := len(mem.msgs)
+	dao := &manualProbeDao{mem: mem, prevUsage: &daosvc.ContextUsageRow{SessionID: "s1", EstBefore: 900_000}}
+	a := newManualAgent(t, mem, dao)
+
+	res, err := a.TrimContextMessages(manualRequest())
+	if err != nil {
+		t.Fatalf("TrimContextMessages 不该报传输层错: %v", err)
+	}
+	if res.Changed != 0 || res.Blocked != "nothing_to_trim" || res.Kept != baseN {
+		t.Fatalf("没得去必须如实报: got changed=%d blocked=%q kept=%d", res.Changed, res.Blocked, res.Kept)
+	}
+	for _, e := range dao.events {
+		if e == "upsert" || e == "clear" || e == "edit" {
+			t.Fatalf("没改到行不许写库也不许重算读数，事件流水里出现了 %q（events=%v）", e, dao.events)
+		}
 	}
 }

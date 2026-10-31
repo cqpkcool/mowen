@@ -71,8 +71,8 @@
     knowledge: '知识库检索节点。把「任务原话或上游产出」（由本节点「配置」Tab 那一格选）编码成向量，去本机向量库里按库召回若干资料块，拼成带 [#编号] 的上下文块投递给下游模型——本节点自己一个字都不生成，也**不调用任何模型**。前置只有两件是环境：本机 Qdrant 在跑、EmbeddingGemma 2 的模型文件在盘；数据目录与库名两格都有缺省——留空即这个员工的工作目录，库名即那份目录本身，所以刚拖出来的画布不必先填它们。环境缺任何一件本节点都**报错**收尾而不是静默召回零条。首次被走到时会对整个目录建索引（扫描 → 切块 → 逐条嵌入 → 写向量库），之后每次执行先按文件内容哈希增量补灌，磁盘上已消失的文档会被剪掉；建索引的篇数 / 块数 / 用时写在节点产出里，慢要看得见。召回为空不算错误：那一句「本轮未召回到任何知识库片段」同样会投递给下游模型，让下一个 model 节点知道自己手上没有资料可依据，而不是看到一份空白上游。',
     repl: '代码执行节点（CodeAct 架构）。把上游模型写出的代码投进「同一个常驻内核进程」执行——只跑 JavaScript 与 Python：围栏标注认 js / javascript / node / nodejs / mjs / 无标注（→ Node 内核）与 python / py / python3（→ Python 内核），其余标注（ts / html / sql / json…）一律按「不是可执行代码」跳过，因为内核是裸 vm.Script / exec、没有转译步骤，硬投进去只会以语法错误收场并被记成「代码跑挂了」而拖出一轮无意义的修复。stdout、返回值、异常栈作为观察回喂下游模型；跨轮存活，中间变量与已加载数据留在进程里，只有摘要进上下文。本节点自身不调模型（0 次调用），并把执行成败登记为判定结果，供分支按「judge / 失败次数(count)」回环修复。注意：内核不是安全边界，只用于可信代码。',
     'word-template': 'Word 样式加载节点。把这份 .docx 自己写下的命名样式读成一张表——段落族与字符族，逐条带着「基于谁、回车落到谁、自己写了哪些属性」，再连文档默认值一起投递给下游模型；交付件因此按这份模板排版，而不是按模型的品味排版。本节点自己一个字都不生成，也**不调用任何模型**。它是节点而不是工具：工具要模型先想到去调，而「这次要照模板做」是画布级的事实，播种进画布就恒成立。模板从哪儿来只有一条路：在「配置」Tab 里上传一份 .docx 并点「保存」，样式当场读成快照存进本节点，原文档不保留在盘上，之后每一轮只读这份快照、**一次文件查找都不做**。条数上限可留空（缺省 40 条，只砍尾巴、不重排，保住「被继承的在前」）。样式名白名单那一格已于 2026-10-20 退场：上传那一刻整张样式表已读成快照，不再按名字收窄；存量节点若还挂着旧值，只在产出里点名「已退场、本轮按整张表收」，不再改变交出的条数。节点里还没有快照时报死，并把「怎么补」写进原因；配成「缺模板时＝跳过」时整轮不判死，但仍往下游投一句「本轮没有模板」——静默跳过等于把那句「照模板排版」留给模型自己圆。一条都没收进来时投递的也是那句如实告知，绝不让下游模型凭空发明一套样式。',
-    'model-constraint': '模型调用约束节点。在独立评估会话上发一次生成，只准模型交出一份合模板的简历 JSON：回来先按 internal/template/render 那份契约校验（面板上看的格式骨架、提示词里抄的骨架、校验用的键白名单是同一次反射的结果，不存在两处各说一半），不合格就逐条点名「哪一格为什么不合格」重问，最多按「不合格时重问次数」那么多次。合格才写内容通道，并把那份 JSON 与选中的那份 HTML 模板**同批**落盘进产物清单——下游「模板渲染」因此拿不到配不上的一对。判不通过时本节点**不写内容通道**：把判死的 JSON 塞下去，下游只会渲染出一份缺栏目的空白页而账面全绿；结论写进判定通道，回炉还是收口由画布上的分支决定。「必须写出内容的栏目」那一格是节点级的额外要求（形状合规但整栏空着也算不合格），不在模板栏目清单里的名字会被点名「这一条本轮不会被执行」而不是静默丢掉。要用哪一份模板住在弹窗的**「模板」那一栏**（取值域＝内置九套 ∪ 本员工工作目录里已上传的那些，点中哪一行 theme 就是哪一个）：这一族只有一处解析模板的地方（执行那一刻的 resolveResumeTemplate），面板上选得到、节点就读得到，不存在「这里选了、跑起来还是 classic」。单击图标进「配置」Tab；本节点调模型，所以那一段上下文压缩入口与其余七类同源。',
-    'template-render': '渲染并导出节点（2026-10-21 由「模板渲染」与「文档转换」合并而来）。把上游那份简历 JSON 与一份 HTML 模板交给 Go 标准库 html/template，落盘真正能打开、能打印的网页简历，**并就地**把它转成 pdf / docx / pptx。它与工具链里的 render_resume 是**同一台引擎**（missingkey=zero、同一份结构体承载），三种格式也与 html_to_pdf / ppt_write 同源（internal/template/export），所以画布跑出来的那几份与模型自己调工具跑出来的逐字节相同——两条出口各写一遍渲染参数，迟早有一边漏掉 missingkey 而渲出空白页。模板来源两档各读各的：upstream（出厂默认）取产物清单里最后那枚 .html，也就是约束节点同批落下的那份模板（本节点不扫工作目录、只认清单，自环重跑时会排掉自己那份输出，防止拿渲染结果当模板再渲一遍），**拿不到就报死**并把两条出路写进原因——不会悄悄改用经典主题，那会让「用我改过的那份模板」这句话静默变成「用默认主题」；builtin 取「模板」那一栏选中的那一份（内置九套 ∪ 本员工上传的），它**不判死**：选中的那份被删了就回落 classic 并在账面点名原来填的值，因为一个悬空 id 不该把整轮渲死。三种转换各由不同实现产出：pdf 打印刚落盘那份 .html（无头 Chrome，版式最忠实），docx 与 pptx **不解析 HTML**——拿已校验的 JSON 现搭 Markdown，再交给本地写手。一条硬规矩：逐格式独立成单，本机没装 Chrome 时也必须拿到 docx 与 pptx 两条成功回执 + 一条点名 Chrome 的失败回执，而不是「整批失败」。格式那一格留空＝三种全出；填了但一个都不认（比如手打 xls）当场报死并点名可选值，绝不静默把三种全出。纸张填了不认的值只让 pdf 那一条失败，docx/pptx 照出。**三种格式与网页简历同目录、同主干**：输出目录就是那份 .html 所在的目录、主干就是它的文件名去扩展名，所以「按姓名分目录」只需要在网页简历文件名那一格写一次 `{basic.name}/{basic.name}.html`。递给下游的是一份逐条收据（成功点名绝对路径与字节数、失败点名原因），它会**覆盖内容通道**——上游的 JSON 到这里已经变成文件，让出口节点把一整份 JSON 当最终答案发给用户没有意义。判定通道写「是不是条条都真产出了」，issues 第一条恒为这份页面用哪一套模板渲的；部分成功照常落盘、整轮不判死，要不要回炉由分支决定。本节点一次模型都不调。',
+    'model-constraint': '模型调用约束节点。在独立评估会话上发一次生成，只准模型交出一份合模板的简历 JSON：回来先按 internal/template/render 那份契约校验（面板上看的格式骨架、提示词里抄的骨架、校验用的键白名单是同一次反射的结果，不存在两处各说一半），不合格就逐条点名「哪一格为什么不合格」重问，最多按「不合格时重问次数」那么多次。合格才写内容通道，并把那份 JSON 与选中的那份 HTML 模板**同批**落盘进产物清单。交付物的目录与文件名主干也在这这一刻定：提示词要求模型在数据顶层多写一枚保留键 <code>__fileStem__</code>（取名按 姓名 → 文档名称 → 上传文档的原文件名 → 据内容起一个），工程侧落盘前整键摘掉、并另存一份 <code>&lt;主干&gt;.name.txt</code> 边车给下游沿用；取不到名字**不判失败**，走同一条回落链直到时间戳兜底——下游「模板渲染」因此拿不到配不上的一对。判不通过时本节点**不写内容通道**：把判死的 JSON 塞下去，下游只会渲染出一份缺栏目的空白页而账面全绿；结论写进判定通道，回炉还是收口由画布上的分支决定。「必须写出内容的栏目」那一格是节点级的额外要求（形状合规但整栏空着也算不合格），不在模板栏目清单里的名字会被点名「这一条本轮不会被执行」而不是静默丢掉。要用哪一份模板住在弹窗的**「模板」那一栏**（取值域＝内置九套 ∪ 本员工工作目录里已上传的那些，点中哪一行 theme 就是哪一个）：这一族只有一处解析模板的地方（执行那一刻的 resolveResumeTemplate），面板上选得到、节点就读得到，不存在「这里选了、跑起来还是 classic」。单击图标进「配置」Tab；本节点调模型，所以那一段上下文压缩入口与其余七类同源。',
+    'template-render': '渲染并导出节点（2026-10-21 由「模板渲染」与「文档转换」合并而来）。把上游那份简历 JSON 与一份 HTML 模板交给 Go 标准库 html/template，落盘真正能打开、能打印的网页简历，**并就地**把它转成 pdf / docx / pptx。它与工具链里的 render_resume 是**同一台引擎**（missingkey=zero、同一份结构体承载），三种格式也与 html_to_pdf / ppt_write 同源（internal/template/export），所以画布跑出来的那几份与模型自己调工具跑出来的逐字节相同——两条出口各写一遍渲染参数，迟早有一边漏掉 missingkey 而渲出空白页。模板来源两档各读各的：upstream（出厂默认）取产物清单里最后那枚 .html，也就是约束节点同批落下的那份模板（本节点不扫工作目录、只认清单，自环重跑时会排掉自己那份输出，防止拿渲染结果当模板再渲一遍），**拿不到就报死**并把两条出路写进原因——不会悄悄改用经典主题，那会让「用我改过的那份模板」这句话静默变成「用默认主题」；builtin 取「模板」那一栏选中的那一份（内置九套 ∪ 本员工上传的），它**不判死**：选中的那份被删了就回落 classic 并在账面点名原来填的值，因为一个悬空 id 不该把整轮渲死。三种转换各由不同实现产出：pdf 打印刚落盘那份 .html（无头 Chrome，版式最忠实），docx 与 pptx **不解析 HTML**——拿已校验的 JSON 现搭 Markdown，再交给本地写手。一条硬规矩：逐格式独立成单，本机没装 Chrome 时也必须拿到 docx 与 pptx 两条成功回执 + 一条点名 Chrome 的失败回执，而不是「整批失败」。格式那一格留空＝三种全出；填了但一个都不认（比如手打 xls）当场报死并点名可选值，绝不静默把三种全出。纸张填了不认的值只让 pdf 那一条失败，docx/pptx 照出。**三种格式与网页简历同目录、同主干**：输出目录就是那份 .html 所在的目录、主干就是它的文件名去扩展名，所以「按主干分目录」只需要在网页交付件文件名那一格写一次 `{__fileStem__}/{__fileStem__}.html`。递给下游的是一份逐条收据（成功点名绝对路径与字节数、失败点名原因），它会**覆盖内容通道**——上游的 JSON 到这里已经变成文件，让出口节点把一整份 JSON 当最终答案发给用户没有意义。判定通道写「是不是条条都真产出了」，issues 第一条恒为这份页面用哪一套模板渲的；部分成功照常落盘、整轮不判死，要不要回炉由分支决定。本节点一次模型都不调。',
     judge: '判定节点。对上一步产出做质量评判，产出 pass/fail、分数 score 与问题清单 issues；本身不调用主模型、只做评估。其结论供 branch 节点按 judge 结果路由（如通过→end，不通过→model 回环）。',
     branch: '分支节点。自身不执行计算，仅按 branch_cond_json 的规则选择一条出边：支持 judge(pass/fail/skip)、score(分数线)、output(包含某串)、intent(意图标签)、toolcalls(有无工具调用)、e2e(E2E 测试节点的 pass/fail/skip，与 judge 同一份判定通道)、steps(计划队列还有没有待办)、count(执行/失败/连过/讨论轮次阈值)、always；按出边顺序取首个命中，否则走 default 或首条边。',
     intent: '意图分流节点（Router 架构）。先用一次轻量 LLM 调用把上游产出归类到有限个意图标签之一，再按 branch_cond_json 的 intent 规则把不同意图路由到不同下游流程。标签集就来自本节点「意图分流」Tab 里配置的 intent 规则（分类域即路由域，不出现两处配置漂移）。挂在开始节点后面时分类读的是任务原文而非 start 的产出：start 只把调试预览写进自己的节点记录、不写内容通道，所以内容通道此时是空的，本节点按「空则回落任务原文」取输入（长系统提示词因此不会把分类带偏）。未识别到标签时走 default 或首条边兜底。',
@@ -191,11 +191,11 @@
       request: '组织请求：新建 eval LoopSession（constraint-{runId}-{nodeId}，非流式），ApplyNodeOverride 吃本节点的模型与提示词覆写，随后 promptOnce 发 1～(1+重问次数) 次调用；每一次都挂在那条会话的压缩入口上（newNodeCompactionTrace：本节点属「画布上真调模型」的那八类，图标点开的「配置」Tab 里有同一段压缩参数）。真实次数落在 response_json.modelConstraint.attempts。模型一个字没吐（典型形状是它去调工具了而不是回答）时**先按重问处理**：计入一次尝试，并在重问提示词里说破「这一格不需要任何工具、素材已在输入里」；直到最后一次仍不给文本才判死，报错点明「最后一次它调用的是工具而不是回答」——不伪装成「JSON 不合规」，也不因为一次沉默就把整轮打成失败。'
     },
     'template-render': {
-      func: 'TemplateRenderExecutor.Execute(ctx)：trSelection 收格式勾选（留空＝三种全出；填了却一个都没认出来当场报死，且必须在动盘之前）→ 读内容通道那份简历 JSON → render.ValidateDocData 校验一次（渲染与三条转换出口都吃这份结果；落盘名里的 {点分路径} 在数据里取不到值时判死）→ artifactNameSegs + expandArtifactPaths 把网页简历文件名里的每一枚 {点分路径} 换成数据里那一条路径的值 → loadTemplate 按「模板来源」取模板字节（upstream 取产物清单最后一条 .html 并排掉本节点自己的输出，拿不到就报死；builtin 经 resolveResumeTemplate 取「模板」那一栏选中的那一份——内置九套 ∪ 该员工工作目录里已上传的那些，那一份读不到才回落 classic 并在账面点名原值）→ render.RenderBytes 渲染 → writeWorkspaceFileRel 落盘（**按姓名分目录**：{basic.name}/{basic.name}.html 会先建出那层目录）→ recordArtifact → export.Convert 以页面所在目录为输出目录、以页面主干为文件主干转三种格式 → 逐条收据写内容通道 + Inject + 判定。',
+      func: 'TemplateRenderExecutor.Execute(ctx)：trSelection 收格式勾选（留空＝三种全出；填了却一个都没认出来当场报死，且必须在动盘之前）→ 读内容通道那份简历 JSON → render.ValidateDocData 校验一次（渲染与三条转换出口都吃这份结果；落盘名里的 {点分路径} 取不到值时**不判死**，走五级回落链：边车里模型起的主干 → 该路径的值 → 上传文档名 → 数据里第一个非空文本 → 时间戳）→ artifactNameSegs + expandArtifactPaths 把网页交付件文件名里的每一枚 {点分路径} 换成段名（回落链上第一个取得出的那一级） → loadTemplate 按「模板来源」取模板字节（upstream 取产物清单最后一条 .html 并排掉本节点自己的输出，拿不到就报死；builtin 经 resolveResumeTemplate 取「模板」那一栏选中的那一份——内置九套 ∪ 该员工工作目录里已上传的那些，那一份读不到才回落 classic 并在账面点名原值）→ render.RenderBytes 渲染 → writeWorkspaceFileRel 落盘（**按主干分目录**：{__fileStem__}/{__fileStem__}.html 会先建出那层目录）→ recordArtifact → export.Convert 以页面所在目录为输出目录、以页面主干为文件主干转三种格式 → 逐条收据写内容通道 + Inject + 判定。',
       code: 'src/internal/loop/nodes/template_render.go → TemplateRenderExecutor.Execute / loadTemplate / trSelection / convertHeadline / errNoUpstreamTemplate / errUpstreamTemplateEmpty；配置读取 src/internal/loop/nodes/template_render_config.go → templateRenderCfgOf / trNotUsedNote / splitFormatList；模板解析（内置 ∪ 上传，两枚节点共用同一处）src/internal/loop/nodes/resume_template_resolve.go → resolveResumeTemplate / readResumeTemplate；渲染引擎 src/internal/template/render/render.go → RenderBytes（与工具 render_resume 同一台，missingkey=zero）；结构级判据 src/internal/template/render/docdata.go → ValidateDocData；三条出口 src/internal/template/export/export.go → Convert（pdf src/internal/template/export/pdf.go → toPdf 走 src/internal/htmlprint → Print；docx → toDocx 走 docproc；pptx → toPptx 走 pptxgen），Markdown 中转 src/internal/template/export/markdown.go；工作目录与落盘 src/internal/loop/nodes/workspace.go → workerWorkspaceDir / lastHTMLArtifact / writeWorkspaceFileRel / artifactNamePaths / artifactNameSegs / expandArtifactPaths',
       inject: '回灌上游数据：两处。① 内容通道 lastOutput——那份简历 JSON 正文，为空当场报死并把「上游模型调用约束判它不合格时不会写这一格」写进原因，而不是渲出一张空白页；先过一次 render.ValidateDocData，形状不合就报死并逐条点名（Word/PPT 的 Markdown 是照它现搭的，拿不合形状的数据去搭，出来就是一份缺栏目的文件而账面全绿）；② 产物清单 artifacts——「模板来源=upstream」时从清单挑最后一条 .html（本节点不扫工作目录，只认清单；挑的时候排掉自己那份输出，否则渲染→分支→渲染那种自环会拿渲染结果当模板再渲一遍）。它从不读投递通道。',
       produce: '产出四格 + 四份文件：网页简历与每条成功回执（.pdf / .docx / .pptx）的绝对路径追加进产物清单，**四种交付同目录、同主干**；一份逐条收据文本**覆盖**内容通道并原样 Inject（出口节点交的最终答案读这一格——上游那份 JSON 到这里已经变成文件，留一整份 JSON 当答案没有意义）；判定通道 pass=「勾选里有没有哪条没产出」，issues 第一条恒为「模板：<出处>」，随后是没产出的那几条各差什么（缺 Chrome / 纸张名不认）。部分成功照常落盘、整轮不判死；只有「压根没东西可渲染/可转」才是 error。',
-      request: '不组织、也不发起任何 LLM 调用。它做的是一次本地渲染 + 最多三次本地转换：stdlib html/template 以 missingkey=zero 执行那份模板，产出的字节直接落盘，并按盘上事实回执（写完读不回来或 0 字节都算失败）；三条出口各自成单，顶多各起一次本地写手：pdf 在无头 Chrome 上打印那份网页，docx 交给 docproc 的原生写手，pptx 由 OOXML 构造器打包。用了哪个引擎逐条写进回执——用户说「Word 里字体不对」时那是唯一起手线索。致命路径（拿不到模板 / 模板是空文件 / 数据不合契约 / 取不到姓名 / 格式名一个都不认）的原因同时写进节点错误文案与 response_json.templateRender.fatal，finish="error"。'
+      request: '不组织、也不发起任何 LLM 调用。它做的是一次本地渲染 + 最多三次本地转换：stdlib html/template 以 missingkey=zero 执行那份模板，产出的字节直接落盘，并按盘上事实回执（写完读不回来或 0 字节都算失败）；三条出口各自成单，顶多各起一次本地写手：pdf 在无头 Chrome 上打印那份网页，docx 交给 docproc 的原生写手，pptx 由 OOXML 构造器打包。用了哪个引擎逐条写进回执——用户说「Word 里字体不对」时那是唯一起手线索。致命路径（拿不到模板 / 模板是空文件 / 数据不合契约 / 格式名一个都不认）——**取不到名字不在其中**：2026-10-26 裁定它走回落链，只在判定明细里点名回落到哪一级的原因同时写进节点错误文案与 response_json.templateRender.fatal，finish="error"。'
     },
     end: {
       func: 'EndExecutor.Execute(ctx)：循环出口节点。把上一节点（通常是 model 或 tools）的输出作为最终答案并停止 loop。',
@@ -296,7 +296,33 @@
     return html;
   }
 
+  /** 画布侧的路径选择：根目录 = 当前 worker 的工作目录（绝对路径只能问后端拿，前端拼不出来）。
+   *  问不到就把 root 留空，DirPicker 会退回全局工作区——选择器还能用，只是起点不是这名员工。 */
+  function alPickWorkerPath(initial, mode, onPick) {
+    var wid = alWid();
+    var root = wid
+      ? api('GET', API_WORKER + '/' + encodeURIComponent(wid) + '/workspace')
+        .then(function (d) { return (d && d.dir) || ''; })
+        .catch(function () { return ''; })
+      : Promise.resolve('');
+    root.then(function (dir) {
+      window.DirPicker.open(initial, onPick, { mode: mode, root: dir });
+    });
+  }
+
   function alBindKbIngest(m) {
+    var pick = m.body.querySelector('[data-kb="pick-root"]');
+    if (pick && pick.dataset.kbPickBound !== '1') {
+      pick.dataset.kbPickBound = '1';
+      pick.addEventListener('click', function () {
+        var input = m.body.querySelector('#alCfgKbRoot');
+        alPickWorkerPath(input ? input.value.trim() : '', 'dir', function (picked) {
+          if (!input) return;
+          input.value = picked;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      });
+    }
     var btn = m.body.querySelector('[data-kb="reindex"]');
     if (!btn) return;
     // 与下面模板那颗同一条口径：配置 Tab 每重绘一次就会被重调一次，
@@ -742,11 +768,13 @@
     worker: '管理', browser: '浏览器', studio: '工作室',
     skill: '技能', mcp: 'MCP', ps: 'PS 设计',
     // doc_proc = 只读/定点改写的多格式那一格；word_proc = 写侧只吃 .docx 的 Word 排版族。
-    doc_proc: '文档读写', word_proc: 'Word 排版'
+    doc_proc: '文档读写', word_proc: 'Word 排版',
+    // yolo = 目标检测/标注/数据集/训练四枚（面板与能力页同值，见 static_word_group_fence_test.go）。
+    yolo: '目标检测与训练'
   };
   function alToolGroupLabel(g) { return TOOL_GROUP_LABELS[g] || g || '未分组'; }
   // 工具分组展示顺序（常用在前，动态扩展如 skill/mcp 紧随其后）。
-  var TOOL_GROUP_ORDER = ['core', 'file', 'doc_proc', 'word_proc', 'search', 'shell', 'plan', 'browser', 'worker', 'skill', 'mcp', 'studio', 'ps', ''];
+  var TOOL_GROUP_ORDER = ['core', 'file', 'doc_proc', 'word_proc', 'search', 'yolo', 'shell', 'plan', 'browser', 'worker', 'skill', 'mcp', 'studio', 'ps', ''];
   function alToolGroupOrder(g) { var idx = TOOL_GROUP_ORDER.indexOf(g || ''); return idx === -1 ? 100 : idx; }
   function alTrimToolDesc(s) {
     if (!s) return '';

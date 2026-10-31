@@ -124,9 +124,9 @@
         + '    </button>'
         + '  </header>'
         + '  <div class="kbmp-dbody">'
-        + '    <label class="kbmp-df">所属文档<input class="input" type="text" data-kbup-drawer="doc" list="kbmpDocListOpts" /></label>'
+        + '    <label class="kbmp-df">所属文档<input class="input" type="text" data-kbup-drawer="doc" list="kbmpDocListOpts" placeholder="可直接选已有篇名，或写一个新标题（新增一篇 manual 文档）" /></label>'
         + '    <datalist id="kbmpDocListOpts"></datalist>'
-        + '    <label class="kbmp-df">正文<textarea class="input" rows="13" data-kbup-drawer="text"></textarea></label>'
+        + '    <label class="kbmp-df">正文<textarea class="input" rows="13" data-kbup-drawer="text" placeholder="写入这条文档的正文；保存后按当前档位切块入库（改正文会重嵌，只改标签不会）"></textarea></label>'
         + '    <div class="kbmp-dhint" data-kbup-drawer="hint"></div>'
         + '    <label class="kbmp-df">标签（逗号分隔）<input class="input" type="text" data-kbup-drawer="tags" placeholder="例如：笔记, 向量库" /></label>'
         + '  </div>'
@@ -161,295 +161,6 @@
         + '<div class="qp-notice" data-kbup-search="notice"></div>'
         + '<div data-kbup-search="out"></div>'
         + '</div>';
-    }
-
-    /** 「库信息」那一格（2026-10-11 用户裁定新增）：只读展示两样——向量服务器地址端口、
-     *  数据目录(kbRootPath)。值由 paint 填：节点单独配了就用节点那份，没配就回落后端默认值
-     *  （serverUrl＝全机默认向量库地址；dir＝员工工作目录）。前端不重推任何领域规则，
-     *  只把「实际会用到谁」如实说出来，并附一句「哪样是节点配的、哪样是默认的」说明。
-     *  这两项不是新增的可填出处——面板与节点共用同一份读数，这里只是把那两份现成的读数亮出来。
-     *  同日追加（用户红框：这一格缺了主框架 Qdrant 管理面板里那份信息）：向量服务状态 +
-     *  启动/停止一枚钮（在应答时面文是「停止」，没在应答时是「启动」——同一枚钮按状态换面，
-     *  两个动作都对着 12e 那套真端点，不是摆设）+ 集合清单表（集合/状态/向量维度/点数，
-     *  后端已把「知识库在用」的旗标好，这里只排出来）。 */
-    function alKbManageInfoPaneHTML() {
-      return ''
-        + '<div class="kbmp-info">'
-        + '  <div class="kbmp-info-row"><span class="kbmp-info-k">向量服务器地址端口</span>'
-        + '    <span class="kbmp-info-v" data-kbup-info="server"></span></div>'
-        + '  <div class="kbmp-info-row"><span class="kbmp-info-k">数据目录 (kbRootPath)</span>'
-        + '    <span class="kbmp-info-v" data-kbup-info="dir"></span></div>'
-        + '  <div class="kbmp-info-note" data-kbup-info="note"></div>'
-        + '  <div class="kbmp-info-row kbmp-svc-row"><span class="kbmp-info-k">向量服务</span>'
-        + '    <span class="kbmp-info-v" data-kbup-info="svc"></span>'
-        + '    <span class="kbmp-info-actions">'
-        + '      <button class="qp-btn qp-btn-primary" type="button" data-kbup="qd-toggle">启动</button>'
-        + '      <button class="qp-btn" type="button" data-kbup="qd-refresh" title="重新读一次状态">刷新</button>'
-        + '    </span></div>'
-        + '  <div class="kbmp-info-note" data-kbup-info="svc-note"></div>'
-        + '  <div data-kbup-info="cols"></div>'
-        + '</div>'
-        // 集合样例面板（2026-10-11 用户裁定：点集合名看前几条向量点样例）：与上面那枚 .kbmp-info
-        // **同层**互斥（hidden 换面，不新开一层弹窗），带 ← 返回 与过滤框。
-        // 它原本嵌在 .kbmp-info 里面，而换面靠的正是给 .kbmp-info 挂 hidden——父节点一藏，
-        // 连「← 返回」一起没了影，点集合名就成了整格全黑（2026-10-11 用户截图）。
-        + '<div class="kbmp-colpanel" data-kbup-info="colpanel" hidden>'
-        + '  <div class="kbmp-col-head">'
-        + '    <button class="qp-btn" type="button" data-kbup="col-back">← 返回</button>'
-        + '    <span class="kbmp-col-title" data-kbup-info="col-title"></span>'
-        + '    <input class="input kbmp-col-q" type="text" data-kbup-colq="q"'
-        + '      placeholder="按内容 / 篇名 / 文档ID 过滤，回车或点「搜索」" />'
-        + '    <button class="qp-btn" type="button" data-kbup="col-search">搜索</button>'
-        + '  </div>'
-        + '  <div class="kbmp-col-note" data-kbup-info="col-note"></div>'
-        + '  <div class="kbmp-col-list" data-kbup-info="col-list"></div>'
-        + '</div>';
-    }
-
-    /** 库信息格填充：节点配值（path/url 两格在 alKbUploadOpen 已按节点现值铺好、虽 display:none 但值仍在）
-     *  优先，回落后端 info.upload 的默认值（serverUrl / defaultSourcePath）与 info.node.sourcePath。
-     *  下半段是向量服务读数（_kbup.qd.info，GET /api/ai/qdrant/status 回包）：状态一句话、
-     *  启动/停止那枚钮按 reachable 换面、集合表照抄回包——前端不自己判「该不该能点」，
-     *  「该不该代停」的判据住在后端 StopAny（映像名闸），拒绝时那句话原样递进 svc-note。 */
-    function alKbUploadPaintInfo() {
-      var serverEl = alKbUploadQs('[data-kbup-info="server"]');
-      var dirEl = alKbUploadQs('[data-kbup-info="dir"]');
-      var noteEl = alKbUploadQs('[data-kbup-info="note"]');
-      if (!serverEl || !dirEl) return;
-      var nodeUrl = alKbUploadVal('url');
-      var nodeDir = alKbUploadVal('path');
-      var info = _kbup.info || {};
-      var up = info.upload || {};
-      var defUrl = up.serverUrl || '';
-      var defDir = up.defaultSourcePath || (info.node && info.node.sourcePath) || '';
-      serverEl.textContent = nodeUrl || defUrl || '—';
-      dirEl.textContent = nodeDir || defDir || '—';
-      var parts = [];
-      // 2026-10-11 用户裁定：说明行只在节点**单独配置了**覆盖值时才说话——两行读数上方
-      // 已经把默认值原样摆出来了，再补一句「未单独配置，用的是默认值」是复述，按默认值显示就行。
-      if (nodeUrl) parts.push('向量库地址：节点单独配置了 ' + nodeUrl + '（不是全机默认 ' + (defUrl || '—') + '）');
-      if (nodeDir) parts.push('数据目录：节点单独配置了 ' + nodeDir + '（不是回落值 ' + (defDir || '—') + '）');
-      if (noteEl) noteEl.textContent = parts.join('；');
-      alKbUploadPaintQdrant();
-    }
-
-    /** 向量服务那一行 + 集合表。只照抄回包的旗子（reachable/owned/version/pid/collections），
-     *  措辞与主框架 12e 的 qdrantStateText 同一档，但不共享代码——两份各在各的闭包里，
-     *  强行共享要把状态跨闭包递，比各抄一遍更容易漂。2026-10-11 起「停止」对不是本程序拉起的
-     *  实例也真的停（后端 StopAny：netstat 反查 + 映像名闸），所以那一态把「可代停」说在明处。 */
-    function alKbUploadPaintQdrant() {
-      var svcEl = alKbUploadQs('[data-kbup-info="svc"]');
-      var noteEl = alKbUploadQs('[data-kbup-info="svc-note"]');
-      var colsEl = alKbUploadQs('[data-kbup-info="cols"]');
-      var btn = alKbUploadQs('[data-kbup="qd-toggle"]');
-      var qd = _kbup.qd || {};
-      var d = qd.info;
-      if (btn) {
-        btn.disabled = !!qd.busy;
-        btn.textContent = qd.busy ? '处理中…' : (d && d.reachable === true ? '停止' : '启动');
-      }
-      var refresh = alKbUploadQs('[data-kbup="qd-refresh"]');
-      if (refresh) refresh.disabled = !!qd.busy;
-      if (svcEl) {
-        if (!d) svcEl.textContent = qd.busy ? '读取中…' : '还没读到状态';
-        else if (d.reachable === true) {
-          var ver = d.version ? ' v' + d.version : '';
-          svcEl.textContent = '运行中' + ver + (d.owned === true
-            ? (d.pid ? '，本程序拉起（PID ' + d.pid + '）' : '，本程序拉起')
-            : '，不是本程序拉起的（点「停止」可代停）');
-        } else svcEl.textContent = '已停止';
-      }
-      if (noteEl) {
-        // 一次性动作错误优先亮出来（代停被拒 / 400 环境没就位都从这走），否则亮后端那句
-        // 「为什么连不上」，再并上「上一次为什么退」——两格都能空，凑成一段人话。
-        var msg = qd.error || (d && d.reason) || '';
-        if (d && d.exitReason) msg = msg ? msg + ' 上一次退出：' + d.exitReason : '上一次退出：' + d.exitReason;
-        noteEl.textContent = msg;
-      }
-      if (!colsEl) return;
-      var cols = (d && d.collections) || [];
-      var h;
-      if (!d || d.reachable !== true) {
-        h = '<div class="kbmp-qempty">没有在应答时读不到集合清单——先把它起来，或看上面那句原因。</div>';
-      } else if (!cols.length) {
-        h = '<div class="kbmp-qempty">地址在应答，但库里还没有任何集合。第一次检索（或在面板里灌一次目录）会建出第一个。</div>';
-      } else {
-        h = '<table class="kbmp-qtable"><thead><tr>'
-          + '<th>集合</th><th>状态</th><th>向量维度</th><th>点数</th><th></th>'
-          + '</tr></thead><tbody>';
-        cols.forEach(function (c) {
-          h += '<tr><td><span class="kbmp-qname" data-kbup-qcol="' + esc(c.name || '') + '"'
-            + ' title="点开看这个集合里的前几条向量点样例">' + esc(c.name || '') + '</span>'
-            + (c.active === true ? ' <span class="kbmp-qflag">知识库在用</span>' : '') + '</td>'
-            + '<td>' + esc(c.status || '') + '</td>'
-            + '<td>' + (c.vectorSize ? c.vectorSize : '—') + '</td>'
-            + '<td>' + (c.pointsCount === undefined || c.pointsCount === null ? '—' : c.pointsCount) + '</td>'
-            // 在用的那一个不画钮：后端 DeleteCollection 也闸着它，前端不给入口省得点了一脸 400。
-            + '<td>' + (c.active === true ? '' : '<button class="qp-btn" type="button" data-kbup="qd-delcol" data-kbup-col="' + esc(c.name || '') + '">删除</button>') + '</td></tr>';
-        });
-        h += '</tbody></table>';
-      }
-      // innerHTML 只在内容真变了时才写：一次动作前后两次 paint 会把同一张表连写两遍，
-      // 集合行一多就是用户看见的那一下「闪」（2026-10-11）。
-      if (colsEl.__kbupLast !== h) {
-        colsEl.innerHTML = h;
-        colsEl.__kbupLast = h;
-      }
-    }
-
-    /** 读一次向量服务状态。失败不弹错：info 落 null，那一格按「还没读到状态」画，
-     *  下一次切进这一格/点刷新会再问——与主框架 12e 同一口径（不加常驻轮询）。 */
-    function alKbManageQdrantAsk() {
-      if (!_kbup.qd) _kbup.qd = { info: null, busy: false, error: '' };
-      return api('GET', '/api/ai/qdrant/status').then(function (d) {
-        _kbup.qd.info = d || null;
-        _kbup.qd.error = '';
-      }, function () {
-        _kbup.qd.info = null;
-      }).then(alKbUploadPaintInfo);
-    }
-
-    /** 启动/停止一枚钮：面文由 paint 按 reachable 换，这里只按**当时的读数**选动词——
-     *  在应答就停、没在应答就起。动作回包就是动作之后的读数，一次往返直接画对；
-     *  失败把原话递进 svc-note 就收——失败时端口上还是原来那一个，手上的读数仍是真的，
-     *  不再补读一次状态：那次多余的读加 busy 前后两次 paint 会让集合表连画几遍，
-     *  正是用户看见的「会闪」（2026-10-11）。 */
-    function alKbManageQdrantToggle() {
-      if (!_kbup.qd) _kbup.qd = { info: null, busy: false, error: '' };
-      if (_kbup.qd.busy) return;
-      var action = (_kbup.qd.info && _kbup.qd.info.reachable === true) ? 'stop' : 'start';
-      _kbup.qd.busy = true;
-      _kbup.qd.error = '';
-      alKbUploadPaintInfo();
-      api('POST', '/api/ai/qdrant/' + action, {}).then(function (d) {
-        _kbup.qd.info = d || null;
-        _kbup.qd.error = '';
-      }, function (e) {
-        _kbup.qd.error = (e && e.message) || (action === 'start' ? '启动失败' : '停止失败');
-      }).then(function () {
-        _kbup.qd.busy = false;
-        alKbUploadPaintInfo();
-      });
-    }
-
-    /** 删一个未使用集合：名字取自集合表那一行的 data-kbup-col，原话 confirm 后递 POST；
-     *  回包就是删完之后的读数，一次往返直接画对（与 start/stop 同一口径）。
-     *  在用的集合后端也闸着拒（Local.DeleteCollection），但前端根本不给它画钮。 */
-    function alKbManageQdrantDelCol(name) {
-      if (!_kbup.qd || _kbup.qd.busy) return;
-      name = String(name || '');
-      if (!name) return;
-      if (!window.confirm('确定删除集合「' + name + '」？其中的向量数据会一并清掉，此操作不可恢复。')) return;
-      _kbup.qd.busy = true;
-      _kbup.qd.error = '';
-      alKbUploadPaintInfo();
-      api('POST', '/api/ai/qdrant/collection-delete', { name: name }).then(function (d) {
-        _kbup.qd.info = d || null;
-        _kbup.qd.error = '';
-      }, function (e) {
-        _kbup.qd.error = (e && e.message) || '删除集合失败';
-      }).then(function () {
-        _kbup.qd.busy = false;
-        alKbUploadPaintInfo();
-      });
-    }
-
-    /** 集合样例面板（2026-10-11 用户裁定：点集合名看前几条向量点样例，带返回与搜索）。
-     *  数据入口 GET /api/ai/qdrant/collection-points（纯读，q 为子串过滤）：默认取前 5 条、
-     *  搜索时最多 20 条——「top5」是用户点的那个数，搜索放宽是因为只给 5 条匹配没法用。
-     *  面板盖在库信息格上（hidden 换面，不新开一层弹窗）；「← 返回」回库信息格并重读状态，
-     *  集合表因此总能画着删完/停完之后的最新读数。 */
-    function alKbManageColOpen(name) {
-      if (!_kbup.qcol) _kbup.qcol = { name: '', q: '', list: [], error: '', busy: false };
-      name = String(name || '').trim();
-      if (!name) return;
-      _kbup.qcol = { name: name, q: '', list: [], error: '', busy: false };
-      alKbManageColAsk(5);
-    }
-
-    function alKbManageColSearch() {
-      var st = _kbup.qcol;
-      if (!st || !st.name || st.busy) return;
-      var el = alKbUploadQs('[data-kbup-colq="q"]');
-      st.q = el ? String(el.value || '').trim() : '';
-      alKbManageColAsk(20);
-    }
-
-    /** 样例面板回到「没开」那一档：这里只清状态，两枚 hidden 由 alKbUploadPaint 尾部那一次
-     *  alKbManageColPaint 收（DOM 与状态只有一个同步点）。切 Tab 与重开面板都必须调它——
-     *  面板 DOM 是复用的（02b 的 build 命中就原样返回），不清的话上一次点开的集合会一直盖在
-     *  库信息格上，而库信息格那一层的 hidden 也没人替用户摘掉。 */
-    function alKbManageColReset() {
-      _kbup.qcol = { name: '', q: '', list: [], error: '', busy: false };
-    }
-
-    function alKbManageColBack() {
-      alKbManageColReset();
-      alKbManageColPaint();
-      // 回到库信息格顺手重读一次状态：面板开着的这段时间里集合可能被删/服务可能被停，
-      // 让表格自己画最新读数，不给用户留一个「要再点一次刷新」的尾巴。
-      alKbManageQdrantAsk();
-    }
-
-    function alKbManageColAsk(limit) {
-      var st = _kbup.qcol;
-      st.busy = true;
-      st.error = '';
-      alKbManageColPaint();
-      var url = '/api/ai/qdrant/collection-points?name=' + encodeURIComponent(st.name)
-        + '&limit=' + limit
-        + (st.q ? '&q=' + encodeURIComponent(st.q) : '');
-      return api('GET', url).then(function (d) {
-        st.list = (d && d.samples) || [];
-        st.error = '';
-      }, function (e) {
-        st.list = [];
-        st.error = (e && e.message) || '读集合样例失败';
-      }).then(function () {
-        st.busy = false;
-        alKbManageColPaint();
-      });
-    }
-
-    function alKbManageColPaint() {
-      var st = _kbup.qcol || { name: '', q: '', list: [], error: '', busy: false };
-      var info = alKbUploadQs('.kbmp-info');
-      var panel = alKbUploadQs('[data-kbup-info="colpanel"]');
-      if (!panel) return;
-      var on = !!st.name;
-      if (info) info.hidden = on;
-      panel.hidden = !on;
-      if (!on) return;
-      var title = alKbUploadQs('[data-kbup-info="col-title"]');
-      if (title) title.textContent = '集合「' + st.name + '」· 向量点样例';
-      var note = alKbUploadQs('[data-kbup-info="col-note"]');
-      if (note) {
-        note.textContent = st.busy ? '读取中…'
-          : (st.error
-            || (st.list.length
-              ? (st.q ? '匹配到 ' + st.list.length + ' 条（按扫描顺序取，不足再放宽过滤词）'
-                     : '按库里顺序取前 ' + st.list.length + ' 条')
-              : ''));
-      }
-      var listEl = alKbUploadQs('[data-kbup-info="col-list"]');
-      if (!listEl) return;
-      if (st.busy) { listEl.innerHTML = '<div class="kbmp-qempty">读取中…</div>'; return; }
-      if (st.error) { listEl.innerHTML = '<div class="kbmp-qempty">' + esc(st.error) + '</div>'; return; }
-      if (!st.list.length) {
-        listEl.innerHTML = '<div class="kbmp-qempty">'
-          + (st.q ? '没有匹配这个过滤词的向量点。' : '这个集合里还没有向量点（空集合）。')
-          + '</div>';
-        return;
-      }
-      var h = '';
-      st.list.forEach(function (s) {
-        h += '<div class="kbmp-scard"><div class="kbmp-scard-head">'
-          + '<span class="kbmp-scard-src" title="' + esc(s.sourceName || '') + '">' + esc(s.sourceName || '（无篇名）') + '</span>'
-          + '<span class="kbmp-scard-meta">#' + (s.chunkIdx === undefined || s.chunkIdx === null ? '?' : s.chunkIdx)
-          + (s.media ? ' · ' + esc(s.media) : '') + '</span>'
-          + '</div><div class="kbmp-scard-text">' + esc(s.text || '') + '</div></div>';
-      });
-      listEl.innerHTML = h;
     }
 
     /** 文档列表：GET docs?kbId=…&page=…&pageSize=…&q=…；选中那一篇的块正文另发一次 GET chunks。
@@ -490,16 +201,32 @@
     function alKbManageDocsPick(docId, fromAsk, keepNotice) {
       var kb = _kbup.docs.kbId || alKbManageDocsKbVal();
       _kbup.docs.kbId = kb; _kbup.docs.sel = docId; _kbup.docs.chunks = []; _kbup.docs.picks = {}; _kbup.docs.expanded = {};
+      // 知识点预览随切换立即清空：留着不清就是「点下一篇时先看到上一篇的知识点全文」——那是别人的正文，
+      // 也可能是这一篇根本没有的整理结果（非 PDF / 整理失败）。展开态同理归零。
+      _kbup.docs.refined = ''; _kbup.docs.refinedBusy = false; _kbup.docs.refinedOpen = false;
       if (!keepNotice) _kbup.docs.error = '';
       alKbUploadPaintDocs();
       if (!kb || !docId) return;
+      var row = _kbup.docs.list.filter(function (x) { return x.id === docId; })[0] || {};
+      var isPdf = alKbIsPdfName(row.name);
+      if (isPdf) _kbup.docs.refinedBusy = true;
       // fromAsk=true 时不在这里单独收一次 paint，而是把这一串 promise **返回给调用者**：
       // Ask 链尾那一次 paint 会等 chunks 真回来才跑（否则它跑在 GET 之前、画一帧空态，而块正文永远补不上）。
       // 独立点选（fromAsk=false）仍由这里收——那时没有上层在等。
       return api('GET', alKbUploadUrl('chunks') + '?kbId=' + encodeURIComponent(kb) + '&docId=' + encodeURIComponent(docId))
         .then(function (d) { _kbup.docs.chunks = (d && d.chunks) || []; _kbup.docs.unavail = false; },
               function (e) { _kbup.docs.error = (e && e.message) || '读取块正文失败'; _kbup.docs.unavail = true; })
-        .then(function () { if (!fromAsk) alKbUploadPaintDocs(); });
+        // 知识点全文接在块正文之后（串行、不用 Promise.all：这套分片里没有 Promise.all 的先例，
+        // 顺序本来也是「主内容在前」——块正文是主，知识点是附加那一层，慢的一跳不该拖住主内容先露面）。
+        // 失败**不占 error 横幅**：块正文读到了而附加层挂了，横幅写「读取知识点失败」会把「这一篇的块
+        // 完全打不开」和「预览副本没有」说成同一件事；后端对无 sidecar 也是回空串，这里同口径当空。
+        .then(function () {
+          if (!isPdf) return null;
+          return api('GET', alKbUploadUrl('refined') + '?kbId=' + encodeURIComponent(kb) + '&docId=' + encodeURIComponent(docId))
+            .then(function (d) { _kbup.docs.refined = (d && d.text) || ''; },
+                  function () { _kbup.docs.refined = ''; });
+        })
+        .then(function () { _kbup.docs.refinedBusy = false; if (!fromAsk) alKbUploadPaintDocs(); });
     }
 
     /** 逐篇删除：删完立刻重读一次列表；那句 rescanWillRestore / fileDeleted 由后端判、由面板原话递出。
@@ -584,6 +311,13 @@
     function alKbIsImageName(name) {
       var ext = String(name || '').split('.').pop().toLowerCase();
       return ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg'].indexOf(ext) >= 0;
+    }
+
+    /** 判断扩展名是否为 PDF：只有 PDF 才有「知识点整理」那一份 sidecar（入库链路里只有 PDF 走大模型整理）。
+     *  判据放宽到「是不是 PDF」而不是「是不是非图片」：其它格式（txt/md/docx）压根没有整理结果，
+     *  对它们也发一次 refined 请求就是每次点篇都白跑一跳。后端对非 PDF 回 text:""，这道闸只是省那一跳。 */
+    function alKbIsPdfName(name) {
+      return String(name || '').split('.').pop().toLowerCase() === 'pdf';
     }
 
     /** 文档栏（图一布局）：左栏筛选 + 汇总 + 一篇一行（含删除与图片预览），右栏选中那一篇的块卡片。
@@ -680,6 +414,27 @@
         _kbup.docs.list.forEach(function (d) { dopts += '<option value="' + esc(d.name || '') + '"></option>'; });
         dl.innerHTML = dopts;
       }
+      // 「知识点整理」那一块（2026-10-22 用户裁定「上传 PDF 要先整理成知识点才入向量库」的查看口）：
+      // 入库的就是这一份而不是 PDF 原文，所以它摆在块正文**之上**——点开一篇 PDF 最先要确认的正是
+      // 「它被整理成了什么」。没有 sidecar（非 PDF / 整理失败 / 文件被清）时整块不出现：那块位置
+      // 留一句「还没有整理结果」反而像故障，用户对 PDF 的期待由块正文自己说话。
+      var refinedHtml = '';
+      var rtext = String(_kbup.docs.refined || '');
+      if (_kbup.docs.refinedBusy) {
+        refinedHtml = '<div class="kbmp-refined"><div class="kbmp-refined-head">'
+          + '<span class="kbmp-refined-title">知识点整理</span>'
+          + '<span class="kbmp-refined-meta">读取中…</span></div></div>';
+      } else if (rtext) {
+        var ropen = !!_kbup.docs.refinedOpen;
+        refinedHtml = '<div class="kbmp-refined">'
+          + '<div class="kbmp-refined-head">'
+          + '  <span class="kbmp-refined-title">知识点整理</span>'
+          + '  <span class="kbmp-refined-meta">' + rtext.length + ' 字 · 大模型整理，这一份才是入库内容</span>'
+          + '  <button class="kbmp-more" type="button" data-kbup-refined="1">' + (ropen ? '收起' : '展开') + '</button>'
+          + '</div>'
+          + '<div class="kbmp-preview-text' + (ropen ? '' : ' kbmp-clamp2') + '">' + esc(rtext) + '</div>'
+          + '</div>';
+      }
       var chunks = _kbup.docs.chunks.filter(function (c) {
         return !chunkq || String(c.text || '').toLowerCase().indexOf(chunkq) >= 0;
       });
@@ -723,7 +478,7 @@
           + '  </div>'
           + '</div>';
       });
-      detail.innerHTML = g;
+      detail.innerHTML = refinedHtml + g;
       // 工具栏那两枚随「已选块数」显形：删除所选只在选了东西时露面并带上数量；全选按「可见块是否全被选」回勾。
       var nPick = Object.keys(_kbup.docs.picks).length;
       var batch = alKbUploadQs('[data-kbup="docs-batch"]');
@@ -929,36 +684,42 @@
       var c = alKbManageChunkByIdx(idx);
       var kb = _kbup.docs.kbId, docId = _kbup.docs.sel;
       if (!kb || !docId || !c) return;
-      if (!confirm('删除第 ' + (c.idx + 1) + ' 块「' + String(c.text || '').slice(0, 40) + '…」？此操作不可恢复。')) return;
-      _kbup.docs.busy = true; _kbup.docs.error = ''; alKbUploadPaintDocs();
-      var body = { kbId: kb, docId: docId, idxs: [c.idx] };
-      var urlEl = alKbUploadEl('url'); if (urlEl && urlEl.value.trim()) body.serverUrl = urlEl.value.trim();
-      api('DELETE', alKbUploadUrl('chunks'), body).then(function (d) {
-        toast('已删除 ' + ((d && d.deleted) || 0) + ' 块');
-        return alKbManageDocsAsk();
-      }, function (e) {
-        _kbup.docs.error = (e && e.message) || '删除文档块失败';
-        _kbup.docs.busy = false; alKbUploadPaintDocs();
-      }).then(function () { _kbup.docs.busy = false; });
+      confirmDialog('删除第 ' + (c.idx + 1) + ' 块「' + String(c.text || '').slice(0, 40) + '…」？此操作不可恢复。')
+        .then(function (ok) {
+          if (!ok) return;
+          _kbup.docs.busy = true; _kbup.docs.error = ''; alKbUploadPaintDocs();
+          var body = { kbId: kb, docId: docId, idxs: [c.idx] };
+          var urlEl = alKbUploadEl('url'); if (urlEl && urlEl.value.trim()) body.serverUrl = urlEl.value.trim();
+          api('DELETE', alKbUploadUrl('chunks'), body).then(function (d) {
+            toast('已删除 ' + ((d && d.deleted) || 0) + ' 块');
+            return alKbManageDocsAsk();
+          }, function (e) {
+            _kbup.docs.error = (e && e.message) || '删除文档块失败';
+            _kbup.docs.busy = false; alKbUploadPaintDocs();
+          }).then(function () { _kbup.docs.busy = false; });
+        });
     }
 
     function alKbManageBatchDelete() {
       var kb = _kbup.docs.kbId, docId = _kbup.docs.sel;
       var idxs = Object.keys(_kbup.docs.picks).map(Number);
       if (!kb || !docId || !idxs.length) return;
-      if (!confirm('删除所选的 ' + idxs.length + ' 个文档块？此操作不可恢复。')) return;
-      _kbup.docs.busy = true; _kbup.docs.error = ''; alKbUploadPaintDocs();
-      var body = { kbId: kb, docId: docId, idxs: idxs };
-      var urlEl = alKbUploadEl('url'); if (urlEl && urlEl.value.trim()) body.serverUrl = urlEl.value.trim();
-      // 一次请求删一批（核心层按 id 精确删，不牵连其余块）：拆成 N 次单删时删到第 k 次失败就停在半删状态。
-      api('DELETE', alKbUploadUrl('chunks'), body).then(function (d) {
-        toast('已删除 ' + ((d && d.deleted) || idxs.length) + ' 块');
-        _kbup.docs.picks = {};
-        return alKbManageDocsAsk();
-      }, function (e) {
-        _kbup.docs.error = (e && e.message) || '删除所选失败';
-        _kbup.docs.busy = false; alKbUploadPaintDocs();
-      }).then(function () { _kbup.docs.busy = false; });
+      confirmDialog('删除所选的 ' + idxs.length + ' 个文档块？此操作不可恢复。')
+        .then(function (ok) {
+          if (!ok) return;
+          _kbup.docs.busy = true; _kbup.docs.error = ''; alKbUploadPaintDocs();
+          var body = { kbId: kb, docId: docId, idxs: idxs };
+          var urlEl = alKbUploadEl('url'); if (urlEl && urlEl.value.trim()) body.serverUrl = urlEl.value.trim();
+          // 一次请求删一批（核心层按 id 精确删，不牵连其余块）：拆成 N 次单删时删到第 k 次失败就停在半删状态。
+          api('DELETE', alKbUploadUrl('chunks'), body).then(function (d) {
+            toast('已删除 ' + ((d && d.deleted) || idxs.length) + ' 块');
+            _kbup.docs.picks = {};
+            return alKbManageDocsAsk();
+          }, function (e) {
+            _kbup.docs.error = (e && e.message) || '删除所选失败';
+            _kbup.docs.busy = false; alKbUploadPaintDocs();
+          }).then(function () { _kbup.docs.busy = false; });
+        });
     }
 
     // 全选只作用在「当前可见（已按关键词筛过）的块」上：勾选状态是纯前端的一层，

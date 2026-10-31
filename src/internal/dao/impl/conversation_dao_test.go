@@ -271,7 +271,7 @@ func TestConversationDao_TraceRowsRoundTrip(t *testing.T) {
 		t.Fatal("状态更新不应影响节点名 / guid（UPDATE 漏列会静默清空）")
 	}
 
-	// 7) 隔离：轨迹行绝不混进聊天记录消费方（否则轨迹会进评审上下文 / 历史消息流）
+	// 7) 隔离：轨迹行绝不混进聊天记录消费方（否则轨迹会进历史消息流）
 	logs, err := conv.ListChatLog(sid)
 	if err != nil {
 		t.Fatalf("ListChatLog 失败: %v", err)

@@ -35,6 +35,9 @@ func NewFactory() *Factory {
 	f.register(&ReplExecutor{})
 	f.register(&E2EExecutor{})
 	f.register(&KnowledgeExecutor{})
+	f.register(&WordTemplateExecutor{})
+	f.register(&ModelConstraintExecutor{})
+	f.register(&TemplateRenderExecutor{})
 	f.register(&EndExecutor{})
 	return f
 }

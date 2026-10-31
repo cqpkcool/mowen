@@ -1,7 +1,7 @@
 // 调度层：单飞归属令牌、worker 调度槽与滞留队列、producing 窗口的有界等待。
 //
 // 从 chat_session_manager.go 拆出（同包，纯搬运）：这三样是一套「谁有资格跑、跑完怎么交还」的
-// 账目，和会话轮次的生命周期（drain / 评审链 / 收口）分开读才看得清各自的不变量。
+// 账目，和会话轮次的生命周期（drain / 收口）分开读才看得清各自的不变量。
 
 package chat
 
@@ -100,7 +100,7 @@ func (m *ChatSessionManager) launchDrain(key, workerID, sid string, lease uint64
 			defer func() {
 				if r := recover(); r != nil {
 					log.Error("drain panic worker=" + workerID + " session=" + sid + ": " + fmt.Sprintf("%v", r))
-					// panic 一路逃到这里时 postDrain 的收尾没走到：归属令牌必须由本处交还，
+					// panic 一路逃到这里时 finishTurn 的收尾没走到：归属令牌必须由本处交还，
 					// 否则该会话从此刻起到重启前再也不会消费（与它刚刚修掉的那个 wedge 同形）。
 					m.releaseLease(m.getInbox(key), lease)
 				}
@@ -119,7 +119,7 @@ func (m *ChatSessionManager) releaseSlot() bool {
 		m.starveQueue = m.starveQueue[1:]
 		delete(m.starveSeen, job.key)
 		// 不因为「此刻 pending 可能已被别的路径消费光」而跳过：空跑一次的 drain 会正常走
-		// postDrain 复位归属；在这里丢弃任务则要额外负责复位那个令牌，反而更容易漏。
+		// finishTurn 复位归属；在这里丢弃任务则要额外负责复位那个令牌，反而更容易漏。
 		m.starveMu.Unlock()
 		m.launchDrain(job.key, job.workerID, job.sessionID, job.lease)
 		return true
@@ -157,11 +157,9 @@ var windowWaitBudget = 30 * time.Minute
 // openProducingWindow 为本次 drain 打开 producing 窗口；窗口正被他人占用时在「窗口关闭」事件上
 // 有界重试，绝不带着无人认领的归属令牌直接返回。
 //
-// 这里原本是 wedge 的正源：`if !StartProducing { return }` 一句把调用方（Submit / ContinueTask /
-// ResumeAll）打上的 dispatching 留成了 true，而唯一的复位点在 postDrain 里 —— 那是别人那一轮的收尾。
-// 于是该会话到重启前再也不消费：Submit、ContinueTask、ResumeAll 全都判「已有 drain 在跑」。
-// 更糟的是它**必然**发生一次：评审链过去在 flush/EndProducing **之前**就复位了标志，
-// 那个空档里的任何一条新提交都会撞上这里（见 runReviewChain 的收口顺序）。
+// 这里原本是 wedge 的正源：`if !StartProducing { return }` 一句把调用方（Submit / ResumeAll）
+// 打上的 dispatching 留成了 true，而唯一的复位点在收口里 —— 那是别人那一轮的收尾。
+// 于是该会话到重启前再也不消费：Submit、ResumeAll 全都判「已有 drain 在跑」。
 func (m *ChatSessionManager) openProducingWindow(key, workerID, sid string, lease uint64) bool {
 	deadline := time.Now().Add(windowWaitBudget)
 	for {

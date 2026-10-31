@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # 一次性截图：对比「执行工具」行头箭头与极简工具行箭头的真实渲染。用完即弃的辅助脚本。
+# 刻意不进 run_all.sh 默认序列：全文零条断言，只产出 caret_compare.png 给人眼看；
+# 且默认端口 8393/8392 与已注册的 model_retry 撞 —— 要转正得先换端口。
+# （出处：src/internal/web/e2e_registry_fence_test.go 的 standaloneSuites 名单，两边同改。）
 # shellcheck source=lib/harness.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -W 2>/dev/null || pwd)/lib/harness.sh"
 

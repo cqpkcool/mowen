@@ -2,6 +2,11 @@ package model
 
 import "github.com/mowen/mowen-go/src/internal/jsonx"
 
+// FinishToolCalls 结束原因「模型声明它这轮就在调工具」。取值是 OpenAI 兼容协议
+// 那一份字面量，DeepSeek 与局域网网关实测都回这个词。
+// 读它的是下面那条判据，这里单独成名是为了让协议字面量只有一处出处。
+const FinishToolCalls = "tool_calls"
+
 // ChatResponse 模型层值对象：模型一次回复的归一化结果。
 type ChatResponse struct {
 	Content          string
@@ -19,7 +24,21 @@ func (r ChatResponse) HasToolCalls() bool { return len(r.ToolCalls) > 0 }
 
 // Truncated 本次回复是否因达到 max_tokens 而被硬截断。
 // 截断不等于任务完成：主循环必须据此提示模型续写，而不能当作正常结束。
-func (r ChatResponse) Truncated() bool { return equalFold(r.FinishReason, "length") }
+func (r ChatResponse) Truncated() bool { return equalFold(r.FinishReason, FinishLength) }
+
+// AnnouncedToolCalls 模型自报了「这轮在调工具」，却没有交出任何一枚可执行的调用。
+//
+// 判据取「结束原因说了 tool_calls」AND「可执行调用为空」这两件同时成立，缺一条都不算：
+//   - 只看结束原因：残缺 arguments 已被 DropCorruptToolCalls 摘掉，那种调用是真发出去了、
+//     只是被截断，另有那条提示负责（见 loop_session 里 dropped>0 那一支）。
+//   - 只看调用为空：模型答完就停时同样为空，那是正常收尾。
+//
+// 为什么这条不能继续没人读：finish_reason 此前在本仓只进追踪存档与文案，路由一律看
+// len(ToolCalls)。于是「声明要调工具、实际没交」在每一层都长得像「答完了」——这一轮直接
+// 结束、画布节点拿到空文本，用户看到的是一句话都不差的假完成。
+func (r ChatResponse) AnnouncedToolCalls() bool {
+	return equalFold(r.FinishReason, FinishToolCalls) && !r.HasToolCalls()
+}
 
 // DropCorruptToolCalls 移除参数被截断成非法 JSON 的工具调用，返回移除数量。
 func (r *ChatResponse) DropCorruptToolCalls() int {
@@ -65,6 +84,9 @@ func (r ChatResponse) ToJSON() jsonx.Object {
 	o.Put("usage", r.UsageJSON())
 	return o
 }
+
+// FinishLength 结束原因「撞到 max_tokens 被截断」。
+const FinishLength = "length"
 
 func equalFold(a, b string) bool {
 	if len(a) != len(b) {

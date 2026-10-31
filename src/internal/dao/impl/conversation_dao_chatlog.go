@@ -222,9 +222,9 @@ func (d *ConversationDao) ListChatLog(sessionID string) ([]*services.MessageRow,
 }
 
 // ListChatLogByTasks 按 session + 多个 task 过滤的聊天记录，按 seq 升序。
-// 用于评审上下文按任务链聚合（根任务原始请求 + 各轮修订反馈与产出，需求第八节 8.4）。
+// 用于按任务链聚合聊天记录（根任务原始请求 + 各轮修订反馈与产出）。
 //
-// 任务 id 数量可能较多（多轮修订），分批查询后合并，规避 SQLite 变量数上限（默认 999）。
+// 任务 id 数量可能较多（多轮），分批查询后合并，规避 SQLite 变量数上限（默认 999）。
 // 注意：chat_events 表没有 source 列——消息来源由**所属 task** 决定（tasks.source / source_name），
 // 调用方按返回的 TaskID 分组后自行标注角色名，不需要在这里读消息级来源。
 func (d *ConversationDao) ListChatLogByTasks(sessionID string, taskIDs []string) ([]*services.MessageRow, error) {

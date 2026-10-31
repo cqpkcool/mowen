@@ -23,14 +23,14 @@ func TestRegisterIntoGlobalRegistry(t *testing.T) {
 			desktop++
 		}
 	}
-	if n != 39 {
-		t.Fatalf("经 tool.Create 注册的 nuphus 工具应为 39，实际 %d", n)
+	if n != 40 {
+		t.Fatalf("经 tool.Create 注册的 nuphus 工具应为 40，实际 %d", n)
 	}
-	if browser != 23 || desktop != 16 {
-		t.Fatalf("nuphus_browser 应为 23、nuphus_desktop 应为 16，实际 %d / %d", browser, desktop)
+	if browser != 23 || desktop != 17 {
+		t.Fatalf("nuphus_browser 应为 23、nuphus_desktop 应为 17，实际 %d / %d", browser, desktop)
 	}
-	// 抽查关键工具存在且 schema 合法（含 engine 驱动的 desktop_perceive / desktop_ocr）
-	for _, name := range []string{"desktop_screenshot", "browser_navigate", "desktop_vision", "desktop_perceive", "desktop_ocr", "browser_switch_tab"} {
+	// 抽查关键工具存在且 schema 合法（含 engine 驱动的 desktop_perceive / desktop_ocr / desktop_find）
+	for _, name := range []string{"desktop_screenshot", "browser_navigate", "desktop_vision", "desktop_perceive", "desktop_ocr", "desktop_find", "browser_switch_tab"} {
 		if reg.Get(name) == nil {
 			t.Fatalf("注册表缺少工具 %s", name)
 		}

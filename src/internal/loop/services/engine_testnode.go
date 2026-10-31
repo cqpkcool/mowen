@@ -369,18 +369,20 @@ func (e *Engine) TestNode(workerID, nodeID, task string) (*TestNodeResult, error
 		nr := &loopdao.LoopNodeRun{RunID: run.ID, NodeID: node.ID, NodeType: node.Type, SessionID: ls.SessionID(), Status: loopdao.LoopStatusRunning}
 		nr.StartedAt = nowMs()
 		ctx := &loopnodes.NodeContext{
-			Node:    node,
-			NodeRun: nr,
-			Run:     run,
-			Loop:    loop,
-			Host:    host,
-			LS:      ls,
-			Req:     req,
-			Task:    task,
-			Step:    execCount,
-			Agent:   e.deps.Agent,
-			NowMs:   nowMs,
-			Persist: false,
+			Node:          node,
+			NodeRun:       nr,
+			Run:           run,
+			Loop:          loop,
+			Host:          host,
+			WorkspaceRoot: e.workspaceRoot(),
+			DataRoot:      e.dataRoot(),
+			LS:            ls,
+			Req:           req,
+			Task:          task,
+			Step:          execCount,
+			Agent:         e.deps.Agent,
+			NowMs:         nowMs,
+			Persist:       false,
 			NewEvalSession: func(r *agentsvc.AgentRequest, l agentsvc.AgentListener, sid string) (agentsvc.LoopSession, error) {
 				inner, e2 := e.deps.Agent.NewLoopSession(r, l, sid)
 				if e2 != nil {
@@ -580,6 +582,75 @@ func (e *Engine) buildNodeTrace(node *loopdao.LoopNode, nr *loopdao.LoopNodeRun,
 		}
 		flowing.Put("output", lastOutput)
 		flowing.Put("injected", st.pendingInject)
+
+	case loopdao.LoopNodeWordTemplate:
+		// 模板节点也不调 LLM，它全部的产出就是投给下一次模型生成的那份样式表。
+		// injected 这一格必须出现在试跑投影里：少了它，单节点试跑两屏看着都正常，
+		// 而下游模型其实什么都没收到——与上面 knowledge 那条同一个坑，别再各修一半。
+		submitted.Put("note", "Word 模板节点不调用 LLM，把这份 .docx 的样式表读成下一次生成可用的清单")
+		if nr.ResponseJSON != "" {
+			returned = jsonx.ParseObject(nr.ResponseJSON)
+		}
+		flowing.Put("output", lastOutput)
+		flowing.Put("injected", st.pendingInject)
+
+	case loopdao.LoopNodeModelConstraint:
+		// 约束节点可能跑「1 + maxRepair」次调用，而 node_run.request_json 只有一份、写的是**最后一次**
+		// （见 nodes/model_constraint.go 里 promptOnce 的 recordRequest）。追踪跟着这个口径取最后一次模型步骤，
+		// 取第一次的话面板上提交的是那份首轮提示词，而实际促成产出的那一问没人看得见——与上面 compress 同一条理由。
+		for i := len(steps) - 1; i >= 0; i-- {
+			s := steps[i]
+			if s.Kind != "model" {
+				continue
+			}
+			if s.Request != nil {
+				submitted = chatRequestToJSON(s.Request)
+			}
+			if s.Response != nil {
+				returned = s.Response.ToJSON()
+			} else if s.Err != nil {
+				returned.Put("error", s.Err.Error())
+			}
+			break
+		}
+		modelCalls := 0
+		for _, s := range steps {
+			if s.Kind == "model" {
+				modelCalls++
+			}
+		}
+		submitted.Put("modelCalls", modelCalls)
+		returned.Put("modelCalls", modelCalls)
+		flowing.Put("output", lastOutput)
+		flowing.Put("injected", st.pendingInject)
+		if nr.JudgeJSON != "" {
+			j := jsonx.ParseObject(nr.JudgeJSON)
+			flowing.Put("judge", j)
+			returned.Put("judge", j)
+		}
+
+	case loopdao.LoopNodeTemplateRender:
+		// 本类不调 LLM，产出是落盘的文件 + 一份递给下游模型的收据。
+		// artifacts 这一格是它唯一的产品：不列出来，试跑两屏看着都正常，
+		// 而「四种交付到底出不出来」这件事在追踪里完全看不见。
+		submitted.Put("note", "渲染并导出节点不调用 LLM：用上游 JSON + HTML 模板跑 stdlib html/template 落盘网页简历，并就地转出 pdf / docx / pptx（逐格式独立成单）")
+		if nr.ResponseJSON != "" {
+			returned = jsonx.ParseObject(nr.ResponseJSON)
+		}
+		flowing.Put("output", lastOutput)
+		flowing.Put("injected", st.pendingInject)
+		ca := jsonx.NewArray()
+		for _, p := range st.artifacts {
+			ca.Add(p)
+		}
+		flowing.Put("artifacts", ca)
+		// 判定一并摆出来：这一格「过没过」=「勾的几种格式是不是都真出来了」，只看产物清单
+		// 会漏掉「少转了一种而页面上每一步都绿」。
+		if nr.JudgeJSON != "" {
+			j := jsonx.ParseObject(nr.JudgeJSON)
+			flowing.Put("judge", j)
+			returned.Put("judge", j)
+		}
 
 	case loopdao.LoopNodeBranch:
 		submitted.Put("note", "分支节点不调用 LLM，仅按 branch_cond_json 选边")

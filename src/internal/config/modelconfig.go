@@ -187,7 +187,7 @@ var modelConfigKeyAliases = []string{"apiKey", "api_key", "apikey"}
 
 // MaskModelConfigJSON 对模型配置 JSON 做出口脱敏：把 apiKey 换成掩码值，并补 apiKeySet 标志。
 //
-// 【安全红线】任何面向 HTTP 响应的出口（Worker / StudioPersona / PersonaSnapshot / Reviewer 的 ToJSON）
+// 【安全红线】任何面向 HTTP 响应的出口（Worker / StudioPersona / PersonaSnapshot 的 ToJSON）
 // 都必须经过本函数。早期实现直接把落库的原始串（含明文 apiKey）吐回前端，
 // GET /api/ai/workers 即可批量拉取全部密钥。
 func MaskModelConfigJSON(o jsonx.Object) jsonx.Object {

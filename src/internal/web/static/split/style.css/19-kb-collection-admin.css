@@ -1,0 +1,126 @@
+/* ============================================================ 知识库管理面板 · 「库信息」格的集合管理面（2026-10-12）
+   18 那一份管的是整个面板的形状（Tab 条、四格显形、总壳与左栏、集合表与样例卡）——它当时 768 行，
+   而仓库那道 1,000 行体量围栏（repo_size_fence_test.go 的 maxFileLines）数的是磁盘上的分片，
+   这一批要加的统计卡片、详情栅格与翻页条远不止剩下的余量，所以另起一片。
+   切法与 02d 那一刀同一条理由：**读的人按面分**——18 的读者是「面板整体」，这一片的读者只有「库信息」那一格。
+
+   色板不与 18 分家：令牌仍全读 01 那一份全局 Darcula（--bg-1/--border/--text-dim/--accent），
+   卡片形状与 18 的 .kbmp-scard 同一条（1px 描边 + radius 8 + 淡头行），
+   跨片借类名才算第二份隐式契约，这里只**新增**类名、不重定义 18 已有的那几条。 */
+
+/* 统计卡片四枚（2026-10-12 用户裁定「统计卡片 + 表格」）：四等分铺开、窄屏折成两列。
+   值那一行用等宽（点数的数量级一眼能比），标签用 dim；卡片不画强调色边框——
+   「这一格会随动作变」的信号由变化本身给，常驻描边只会把四枚读成四枚按钮。 */
+.kbmp-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+@media (max-width: 900px) { .kbmp-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.kbmp-tile {
+  background: var(--bg-1, rgba(255, 255, 255, .03));
+  border: 1px solid var(--border, #313335);
+  border-radius: 8px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+.kbmp-tile-k { color: var(--text-dim, #808080); font-size: 11px; }
+.kbmp-tile-v {
+  margin-top: 3px;
+  color: var(--text-strong, #FFFFFF);
+  font-family: var(--mono);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+/* 集合表那一段的抬头：一句「向量集合」+ 右端一枚「新建集合」。
+   它挂在表格上方而不是 Tab 条上——建集合是对这一个库的动作，不是面板级动作。 */
+.kbmp-colbar { display: flex; align-items: center; gap: 8px; }
+.kbmp-colbar-t { color: var(--text-strong, #FFFFFF); font-size: 12.5px; font-weight: 600; }
+.kbmp-colbar .qp-btn { margin-left: auto; }
+/* 操作那一列的两枚钮贴在一起，不占满整格宽度 */
+.kbmp-qacts { display: inline-flex; gap: 6px; }
+
+/* 新建集合那一格（点开表头那枚钮才显形）。和 18 里 .kbmp-info / .kbmp-colpanel 同一条规矩：
+   元素自己有 display，UA 的 [hidden]{display:none} 就会被顶掉——不补下面这两条，
+   hidden 属性只写进 DOM 不上屏幕，用户看见的是「点取消表单还在」。 */
+.kbmp-newcol {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border, #313335);
+  border-radius: 8px;
+  background: var(--bg-1, rgba(255, 255, 255, .03));
+}
+.kbmp-newcol[hidden] { display: none; }
+.kbmp-newcol-row { display: flex; gap: 12px; align-items: center; font-size: 12.5px; }
+.kbmp-newcol-row .input { flex: 1 1 auto; min-width: 0; font-family: var(--mono); }
+.kbmp-newcol-fix { color: var(--text-dim, #808080); font-size: 11.5px; }
+.kbmp-newcol-acts { display: flex; gap: 8px; }
+
+/* 清空确认那一格：唯一的「逐字输入名字」界面闸。描边走危险那一档的色（全局那份 --error，
+   不另立一枚红——同一件事在面板里有两种红，用户就分不清哪一种才是真危险），
+   但只描边框、不铺底色——铺满红会让这一小块在深色面板里成为整屏唯一的焦点，
+   而它要的恰恰是「读清楚再打字」。 */
+.kbmp-clear {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--error, #C75450);
+  border-radius: 8px;
+  background: var(--bg-1, rgba(255, 255, 255, .03));
+}
+.kbmp-clear[hidden] { display: none; }
+.kbmp-clear-tip { color: var(--text, #A9B7C6); font-size: 12px; line-height: 1.6; }
+.kbmp-btn-danger { border-color: var(--error, #C75450); color: var(--error, #C75450); }
+/* 卡头那两枚小动作（复制ID / 看载荷）：面文两个词，压到 11px 才不会把篇名那一行挤成两行 */
+.kbmp-btn-mini { padding: 1px 7px; font-size: 11px; }
+
+/* ── 集合面（点集合名进来的那一屏）：详情栅格 + 翻页条 + 勾选条 ──
+   详情九格排成自适应两列：段数/索引那一类读数短，「知识库在用」那一句长，
+   写死两栏会在窄面板里把长的那句切成三行。 */
+.kbmp-cdetail { display: flex; flex-direction: column; gap: 8px; }
+.kbmp-dgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 4px 16px; }
+.kbmp-drow { display: flex; gap: 10px; align-items: baseline; font-size: 12px; min-width: 0; }
+.kbmp-dk { flex: 0 0 96px; color: var(--text-dim, #808080); }
+.kbmp-dv {
+  flex: 1 1 auto; min-width: 0;
+  color: var(--text-strong, #FFFFFF); font-family: var(--mono); overflow-wrap: anywhere;
+}
+.kbmp-dfields-none { color: var(--text-dim, #808080); font-size: 11.5px; }
+table.kbmp-dfields { margin-top: 2px; }
+
+/* 勾选条 + 翻页条共用一行：全选 / 已选几枚（或上一次删点的回执）/ 删除选中 → 右端上一页·页码读数·下一页·每页条数。
+   .spacer 吃中间那段，两撮控件各贴一头（与 18 的 .kbmp-col-head 同一排法）。 */
+.kbmp-cbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.kbmp-cbar-all { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; color: var(--text, #A9B7C6); cursor: pointer; }
+.kbmp-cbar-sel { color: var(--text-dim, #808080); font-size: 11.5px; }
+.kbmp-cpage { color: var(--text-dim, #808080); font-size: 11.5px; white-space: nowrap; }
+.kbmp-cbar .input.kbmp-csize { flex: 0 0 auto; width: auto; padding: 3px 6px; font-size: 11.5px; }
+.kbmp-cbar .qp-btn:disabled { opacity: .45; cursor: default; }
+.kbmp-cbar .qp-btn:disabled:hover { background: var(--bg-2, rgba(255, 255, 255, .08)); }
+
+/* 一条点一张卡（卡体在 18 的 .kbmp-scard）：这一批在卡头加了勾选框、点 id 与两枚小钮。
+   勾选后的那一层底色用 --bg-3 而不是主蓝——主蓝在这一族里是「可点」的信号，
+   用它标「已选」会和集合名那一种链接感混成一种。 */
+.kbmp-scard-picked { border-color: var(--border-strong, #4a4c4e); background: var(--bg-2, rgba(255, 255, 255, .08)); }
+.kbmp-scard-head .kbmp-scard-pick,
+.kbmp-scard-head .kbmp-btn-mini { align-self: center; flex: 0 0 auto; }
+.kbmp-scard-id {
+  flex: 0 1 auto; min-width: 0;
+  font-family: var(--mono); font-size: 11px; color: var(--text-faint, #666666);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 完整载荷：后端排成多行缩进的那一份 JSON，这一格**折行**而不是横向滚——
+   载荷里最宽的那两格（一条 Windows 长路径、一段正文）都比这一栏宽，
+   不折行就是一根横向滚动条，用户得左右拖着读一个文件名。
+   高度仍夹在 220px：折行会把一条载荷拉成十几行，不夹就把这一屏其它卡片挤出视口。 */
+.kbmp-scard-payload {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border, #313335);
+  border-radius: 6px;
+  background: var(--bg-1, rgba(255, 255, 255, .03));
+  color: var(--text, #A9B7C6);
+  font-family: var(--mono); font-size: 11px; line-height: 1.5;
+  max-height: 220px; overflow-y: auto; overflow-x: hidden;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}

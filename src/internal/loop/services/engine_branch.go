@@ -5,9 +5,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mowen/mowen-go/src/internal/jsonx"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopnodes "github.com/mowen/mowen-go/src/internal/loop/nodes"
-	"github.com/mowen/mowen-go/src/internal/jsonx"
 )
 
 // branchRule 单条分支路由规则（解析自 node.BranchCondJSON.rules）。
@@ -283,6 +283,12 @@ func loopNodeTypeLabel(t string) string {
 		return "代码执行"
 	case loopdao.LoopNodeKnowledge:
 		return "知识库检索"
+	case loopdao.LoopNodeWordTemplate:
+		return "Word 样式加载"
+	case loopdao.LoopNodeModelConstraint:
+		return "模型调用约束"
+	case loopdao.LoopNodeTemplateRender:
+		return "渲染并导出"
 	}
 	return t
 }

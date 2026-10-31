@@ -6,8 +6,9 @@
 //   P6    SW 注册且**激活**：只 install 不 activate 等于没接管，判定与接管都无从谈起；
 //   P7    Chromium 自己的安装判定错误清单为空 —— 这是「可安装」唯一的地面真值，
 //         比任何按文档写的断言都硬（文档会过时，判定不会）；
-//   P8    beforeinstallprompt 真的发出来：不发就没有安装入口，菜单项永远是死的；
-//   P9    前端接线跟上：事件到了，「更多」里那枚菜单项确实显示出来；
+//   P8    beforeinstallprompt 真的发出来：这一格量的是「这套东西还可不可安装」，与产品给不给入口无关；
+//   P9    产品内**没有**安装入口：2026-10-12 用户裁定摘掉「更多」里那一行，这一格钉它在浏览器真收到的
+//         那一页里不存在（Go 侧围栏读的是拼接后的源码，装配环节出岔子它看不见）；
 //   P10   页面确实被 SW 接管（controller 非空）。不验这一条，P11 就是在测「没有 SW 时流式正常」，
 //         那是本次改动之前的既有事实，证不了新引入的这层管道无害；
 //   P11   **接管之后**产出仍逐段上屏：这是本批次唯一真正改变了请求路径的动作。
@@ -21,7 +22,7 @@
 //
 // ⚠️ 必须用持久化 profile（H.launchPersistent）：playwright 默认起无痕上下文，
 //    Chromium 对无痕站点直接判 in-incognito、永不发 beforeinstallprompt（实测），
-//    于是 P7/P8/P9 三格会在一个与产品无关的前提上恒红。
+//    于是 P7/P8 两格会在一个与产品无关的前提上恒红（P9 反过来：它只在下发的那一页真没有节点时才绿）。
 //
 // 退出码：0=全通过 · 1=断言失败 · 2=环境/前置异常
 const H = require('./lib/harness.js');
@@ -125,12 +126,12 @@ async function fetchHead(page, url) {
     }
     ck('P8 beforeinstallprompt 发出', fired);
 
-    // ── P9 菜单项跟着显示出来
-    const entryVisible = await page.evaluate(() => {
-      const el = document.querySelector('#tsMenuPwaInstall');
-      return el ? el.style.display !== 'none' : 'no-el';
-    });
-    ck('P9 安装菜单项变可见', entryVisible === true, 'entryVisible=' + entryVisible);
+    // ── P9 产品内没有安装入口（2026-10-12 用户裁定摘掉「更多」里那一行）
+    //    静态围栏读的是拼接后的 index.html，这一格量的是**浏览器真收到那份**里有没有这个节点 ——
+    //    分片是按文件名升序拼的，装配上出了岔子时源码里查得干干净净、页面上那行照旧在。
+    const entry = await page.evaluate(() =>
+      document.querySelector('#tsMenuPwaInstall') ? 'present' : 'absent');
+    ck('P9 页面里没有安装菜单项（入口已摘）', entry === 'absent', 'entry=' + entry);
 
     // ── P10 重新加载一次，让 SW 真正接管本页（首次注册的 controller 可能为空）
     await page.reload({ waitUntil: 'load' });

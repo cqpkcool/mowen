@@ -391,7 +391,6 @@ func TestDispatchSem_IsAcquiredNonBlocking(t *testing.T) {
 	}
 	var acquire, release []string
 	// 只钉 worker 调度槽 m.sem：那是 HTTP 请求线程会碰的那一个。
-	// reviewPool 的 p.sem 有意在自己的 goroutine 里阻塞等池（评审不该把请求线程挂住，也早有独立用例）。
 	reBlockSend := regexp.MustCompile(`(?m)^\s*m\.sem <- struct\{\}\{\}`)
 	reRelease := regexp.MustCompile(`(?m)^\s*<-m\.sem`)
 	for _, e := range entries {

@@ -142,15 +142,7 @@
 }
 .kbmp-src-dot[hidden] { display: none; }
 
-/* 说明行（2026-10-11）：替掉那枚 checked+disabled 的「同名先删再写」假开关——
-   一句陈述既定行为的话不该长成控件的形状（用户第一反应是开关坏了，而它没有第二个口径）。 */
-.kbmp-note {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 11px;
-  line-height: 1.6;
-  color: var(--text-dim, #808080);
-}
+/* 说明行那枚 .kbmp-note 已按 2026-10-31 用户要求撤掉：它的那句话压进了正文格占位符。 */
 .kbmp-row-inline { margin-top: 2px; }
 .kbmp-submit-row { justify-content: space-between; align-items: center; }
 

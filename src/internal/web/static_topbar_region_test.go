@@ -182,7 +182,6 @@ func TestEachFullScreenLayerStartsBelowTheBar(t *testing.T) {
 	}{
 		{".modal", true, "var(--topbar-h)", "所有弹窗的容器：它吃点击，所以只挪盒子不解决问题"},
 		{".wp-mask", true, "var(--topbar-h)", "目录选择遮罩"},
-		{".worker-config-modal", true, "var(--topbar-h)", "worker 配置窗体（inset+margin:auto 居中，让开的是居中区）"},
 		{".fullscreen-modal", true, "var(--topbar-h)", "满屏文件编辑弹窗：不透明、自带工具条，旧形状下窗口角上的 ✕ 按到的是它"},
 		{".ctx-popup-overlay", true, "var(--topbar-h)", "分类详情遮罩"},
 		{".rf-canvas-modal .modal-box", false, "100%", "画布满屏 box：父容器已让开，再写 100vh 就溢回去"},

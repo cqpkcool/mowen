@@ -30,7 +30,11 @@ const TODOS_V2 = [
 
 // 每步回包前固定等待：整轮因此约 3~4s，实时芯片有足够窗口被 MutationObserver 抓到。
 // 没有这段等待时「芯片一闪而过」会变成套件里最难复现的 flaky（测的是时序，不是渲染）。
-const STEP_DELAY_MS = 700;
+//
+// 可由 MOWEN_FAKE_STEP_DELAY 放大：输入框上方的进度条是 4s 一轮询（RUN_PILL_POLL_MS），
+// 要断言「轮次进行中就报出文件改动数」，写盘之后到收尾之间必须至少跨过一个轮询点。
+// 700ms 的整轮只有约 3s，轮询点必然落在写盘之前 —— 那条断言会稳定假失败，所以套件把它调到 4s。
+const STEP_DELAY_MS = parseInt(process.env.MOWEN_FAKE_STEP_DELAY || '700', 10);
 
 const state = { steps: [] };
 

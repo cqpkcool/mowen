@@ -125,9 +125,10 @@
     setBusy(true);
     S.pending = (S.pending || 0) + 1;
     return api('POST', API + '/' + S.worker.id + '/chat', payload).then(function (data) {
-      if (data && data.history && data.history.length) {
-        if (historyCoversDom(data.history)) renderHistory(data.history);
-        else log('warn', 'render', 'submitSync 跳过整帧重渲染：history 未覆盖 DOM 已有用户消息，防止丢消息');
+      var page = data && data.history;
+      if (page && page.items && page.items.length) {
+        if (historyPageUsable(page)) renderHistory(page.items, page);
+        else log('warn', 'render', 'submitSync 跳过整帧重渲染：这一页不可用（会话归属或新旧对不上），防止丢消息');
       }
       if (data && data.success === false) toast('对话未成功：' + (data.error || '未知原因'), 'err');
       if (data && data.sessionId) { S.sessionId = data.sessionId; localStorage.setItem(LS_SESSION, data.sessionId); }
@@ -602,37 +603,25 @@
   // 生产中点刷新：服务端先下发权威历史（含已落库的用户输入与历史轮次）再重放本轮流式输出，
   // 既不与已落库 history 重复，也不会错流到别的 (worker,session)，刷新绝不丢消息。
   //
-  // 防护：historyForReconnect 会截断最后一条 user 之后的 assistant（假设后续由 delta 帧重建）。
-  // 当 assistant 已通过后端原地更新落库、无 delta 帧重建时，SSE history
-  // 是 loadHistory 已渲染数据的子集。若直接 renderHistory 会 innerHTML='' 清掉完整数据导致丢消息。
-  // 因此仅当 SSE history 数据量 > 当前 DOM 子节点数时才执行替换（SSE 数据更完整才覆盖）。
+  // 防护（history 帧随 reset 帧下发，reset 把「是否允许覆盖」记进 _historyReplaceAllowed）：
+  // 非续连/刷新场景（正常发送新消息后服务端产出的 reset+history）禁止覆盖 DOM，
+  // 否则会把本地已渲染的用户气泡或前一条助手回复清空。
+  //
+  // 服务端这一帧发的是**尾页**，且窗口以最后一条提问收尾 —— 在飞那轮的行根本不在帧里（见 historyForReconnect）。
+  // 旧实现靠「SSE 条数 > DOM 子节点数才替换」判这帧值不值得覆盖——分页后两个数都是页大小，
+  // 这条比较直接失准（永远不替换）。换成按窗口比新旧：historyPageUsable 的第二条判据
+  // 拦的正是「页尾比屏上已有的行更旧」（assistant 已原地更新落库、屏上有它、这帧把它截掉了）。
   function onHistory(data) {
-    // history 帧随 reset 帧下发，reset 帧已经把「是否允许覆盖」记录到 _historyReplaceAllowed。
-    // 非续连/刷新场景（正常发送新消息后服务端产出的 reset+history）禁止覆盖 DOM，
-    // 否则会把本地已渲染的用户气泡或前一条助手回复清空。
     var allowed = _historyReplaceAllowed;
     _historyReplaceAllowed = false;  // 消费一次即复位
-    if (data && data.history && data.history.length > 0) {
+    var page = data && data.history;
+    if (page && page.items && page.items.length > 0) {
       if (!allowed) {
         log('log', 'render', 'onHistory 跳过（非续连/刷新场景，禁止覆盖 DOM）');
         return;
       }
-      var body = $('#chatBody');
-      // 只统计「消息级」直接子节点：.round-sep（轮次分隔）在 history 里没有对应条目，
-      // 计入会让 domCount 虚高 → 权威 history 被误判为「不比 DOM 更完整」而整帧跳过 → 本轮新消息永久丢失。
-      // 消息级节点共三类：.tmsg（用户/助手/评审/提示/错误气泡）、.toolcard（流式中的工具卡）、
-      // .tool-inline（history 里 role=tool 的行）。嵌套的 .tool-inline（推理折叠行/提示详情）不计，故用子选择器。
-      var domCount = document.querySelectorAll('#chatBody > .tmsg, #chatBody > .toolcard, #chatBody > .tool-inline').length;
-      if (domCount > 0 && data.history.length <= domCount) {
-        log('log', 'render', 'onHistory 跳过（DOM已有', domCount, '条 ≥ SSE history', data.history.length, '条，防止截断覆盖）');
-        return;
-      }
-      // 安全网：即便数量占优，也要确认不会丢消息（DONE/reset 帧的 history 可能因 session 取数错误而缺消息）
-      if (!historyCoversDom(data.history)) {
-        log('warn', 'render', 'onHistory 跳过整帧重渲染：history 未覆盖 DOM 已有用户消息，防止丢消息（点 worker 刷新可恢复）');
-        return;
-      }
-      renderHistory(data.history);
+      if (!historyPageUsable(page)) return;   // 跳过理由由该函数自己写日志，这里不再复述一遍
+      renderHistory(page.items, page);
     }
   }
 

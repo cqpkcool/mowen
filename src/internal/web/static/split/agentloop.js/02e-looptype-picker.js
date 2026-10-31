@@ -4,7 +4,8 @@
 // alLoadDefaultCanvas，时机与拆前完全一样；画布闭包里的 cv / autoLayout 只经 _alCtx 取。
 
   // ---------- 悬浮浮层 ----------
-  // 形状（2026-10-23 用户第三次裁定）：浮层贴在**那张卡片的正下方**，横向与网格对齐、铺满弹窗内宽。
+  // 形状（2026-10-23 第四次裁定，推翻第三次那版「铺满弹窗内宽」）：浮层贴在**那张卡片的正下方**，
+  // 宽度与左沿都跟鼠标底下那枚一致——hint 就该是那张卡片自己往下展开的样子。
   // 两条硬要求缺一不可，都在 style.css/06 的 .rf-looptype-tip 上：
   //   position:fixed —— 占位的说明条一显形就把整排卡片从指针底下挪走 → mouseleave 收起 → 再显形，
   //                      实测悬浮抖到根本读不完（上一版就死在这条上）。
@@ -21,18 +22,16 @@
       el.textContent = text;
       el.style.display = 'block';
       var r = card.getBoundingClientRect();
-      var box = overlay.querySelector('.modal-box').getBoundingClientRect();
-      // 横向铺满弹窗内宽（左右各让 14px，与网格对齐）：按卡片那一枚的宽度排，最长那份说明要 430px 高，
-      // 贴在最后一排下面必然顶出视口、只能翻到上方盖住第一排——实测就是这副难看形状。铺宽后 ≈200px，下面放得下。
-      var inset = 14;
-      el.style.width = Math.max(160, Math.round(box.width - inset * 2)) + 'px';
-      el.style.left = Math.round(box.left + inset) + 'px';
-      // 宽度先钉再量高：顺序反了量到的是窄框的高度。
-      var h = el.getBoundingClientRect().height;
-      var top = r.bottom + 6;
-      // 下方放不下（最后一排配最长那份）才翻到卡片上方；再不行贴住视口下缘。
-      if (top + h > window.innerHeight - 8) top = r.top - h - 6;
-      el.style.top = Math.round(Math.max(8, Math.min(top, window.innerHeight - 8 - h))) + 'px';
+      // 宽度＝那张卡片的宽度、左沿＝那张卡片的左沿（2026-10-23 第四次裁定；上一版铺满弹窗内宽已否）：
+      // 横向不出列，同一排那枚邻居（拿来比较的那一张）就绝不会被盖住。
+      el.style.width = Math.round(r.width) + 'px';
+      el.style.left = Math.round(r.left) + 'px';
+      // 只在卡片下沿往下展开，**不翻到上方**：翻上去会把上面那几排整列盖掉，而那几排正是刚比过的。
+      var top = Math.round(r.bottom + 6);
+      el.style.top = top + 'px';
+      // 高度夹到「卡片下沿→视口下缘」这段空处（最后一排只剩 ~80px）：超出就裁，不越窗。
+      // 压住下面几排是「贴在元素下方的 hint」自带的，靠 style.css/06 的半透明淡底 + 模糊让它们透出来。
+      el.style.maxHeight = Math.max(48, window.innerHeight - 8 - top) + 'px';
     }
     hide();
     return { show: show, hide: hide };

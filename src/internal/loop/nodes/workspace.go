@@ -6,11 +6,14 @@
 package nodes
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/template/render"
@@ -81,18 +84,22 @@ func sanitizeNameSegment(raw string) string {
 	return strings.Trim(s, ". ")
 }
 
-// artifactPathPlaceholderRe 落盘名里那一枚 `{点分路径}`：段名只许字母、数字、下划线，点分层。
-// 刻意不收非 ASCII：路径最终要当目录名与文件名用，而这一格填的是**数据里的键名**，
-// 闸门那侧的键名判据（docdata.go 的 docKeyRe）也只收 ASCII——两边同一把尺，别一边认一边不认。
+// artifactPathPlaceholderRe 落盘名里那一枚 `{点分路径}`：段名只许 ASCII 字母、数字、下划线，点分层。
+// 刻意不收非 ASCII：路径最终要当目录名与文件名用，面板上填的又是自由文本，
+// 收窄一枚取值域比在净化那一步替人改字更好解释。
+// **注意这一把尺比数据那侧的键名判据（docdata.go 的 docKeyOK）更严**：后者收中文键，
+// 于是「模板的栏目叫『姓名』」时占位符压根填不进去——那正是 2026-10-26 把命名交给模型起的原因
+// （保留占位符 `{__fileStem__}`），而不是去放宽这一把尺。
 //
 // 这一型是命名占位的**唯一**尺子：路径逐字就是数据里的键路径，没有任何特判。
 // 为什么是占位符而不是多一枚「按姓名输出」的开关：开关要在三处各配一次、三处都要读，
 // 少读一处就是「这一格说按姓名、文件却落在本层」；占位符写在**文件名里**，
 // 落盘的名字与配置里填的字面量逐字可比对，面板上看得见自己会写到哪儿。
 //
-// 2026-10-25 用户裁定：旧的单段别名 `{name}`（曾等价于 `{basic.name}`）**整枚摘掉**，
-// 出厂画布那三格已同步换成 `{basic.name}`。存量画布上仍写着 `{name}` 的那些按裁定不迁移：
-// 它现在按字面读作「顶层有个键 name」，取不到就在判定里点名 `name`（不是静默落成字面文件名）。
+// 2026-10-25 用户裁定：旧的单段别名 `{name}`（曾等价于 `{basic.name}`）**整枚摘掉**。
+// 存量画布上仍写着 `{name}` 的那些按裁定不迁移：它现在按字面读作「顶层有个键 name」，
+// 取不到就沿回落链往下走一级，并在 note 里点名是 `name`（不是静默落成字面文件名）。
+// 出厂那三格 2026-10-26 起写的是保留占位符 `{__fileStem__}`（见 artifactFileStemKey）。
 var artifactPathPlaceholderRe = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\}`)
 
 // namePlaceholderSpanRe 落盘名里任意一对花括号连同它的内容（**不管内容合不合法**）。
@@ -121,8 +128,8 @@ func artifactNamePaths(names ...string) []string {
 // expandArtifactPaths 把一份落盘名里的每一枚 `{点分路径}` 换成 segs 里那一段净化好的字形。
 // 占位符之外的字形一个字节都不动：用户填的是 `{basic.name}-template.html` 就必须是那个名字，
 // 悄悄改大小写或补后缀会让「面板上填的」与「盘上落的」对不上。
-// segs 里没有的那一枚**原样留着**：能走到落盘这一步说明取值那一手已经全绿，
-// 在这里静默换成空串只会得到一个叫 `{basic.name}.json` 的文件而没人报死。
+// segs 里没有的那一枚**原样留着**：走到替换这一步的每一枚路径都已被回落链填上段名，
+// 清单里没有的路径只可能是配置与数据对不上时留下的字面量——留原样反倒让人一眼看出是哪一枚。
 func expandArtifactPaths(pattern string, segs map[string]string) string {
 	return artifactPathPlaceholderRe.ReplaceAllStringFunc(pattern, func(ph string) string {
 		path := strings.TrimSuffix(strings.TrimPrefix(ph, "{"), "}")
@@ -133,27 +140,156 @@ func expandArtifactPaths(pattern string, segs map[string]string) string {
 	})
 }
 
-// artifactNameSegs 按每一枚占位路径逐个取值、收成能当目录名与文件名主干的字形。
+// artifactFileStemKey 模型自己为这一次交付起的输出文件名主干（约束节点提示词点名要的那一枚顶层键）。
 //
-// 返回 (段名表, 一份条项清单)，清单里每一条都带着自己那条路径：调用方把它们原样并进 fatals，
-// 于是「模型还有一次改口的机会」而不是第一枚取不到就把其余几枚的毛病一起吞掉。
-// at 是「这条路径在这份数据里值多少」——约束节点交给 DocReport.StringAt，
-// 渲染节点在换尺之前只能交出 basic.name 那一条（批次 4 一起换掉）。
-func artifactNameSegs(paths []string, at func(path string) string) (map[string]string, []render.Issue) {
+// 2026-10-26 用户裁定：文件名不再由「数据里恰好有一条叫姓名的路径」决定，而是**在整理成稿那一刻
+// 由模型按回落链取名**——姓名 → 文档名称 → 上传文档的原文件名 → 据内容起一个。
+// 这一枚键是保留键：它不属于任何一份模板，落盘与递下游前由 removeArtifactStemKey 整键摘掉。
+const artifactFileStemKey = "__fileStem__"
+
+// artifactStemOf 从校验后的数据里取模型起的那枚主干；没给、给成非文本、或形状歪，一律答空串
+// （空串＝这一级回落不生效，链条继续往下走，而不是报错）。
+func artifactStemOf(rep render.DocReport) string {
+	return rep.StringAt(artifactFileStemKey)
+}
+
+// removeArtifactStemKey 把保留键从那份 JSON 字节里整键摘掉，返回新字节。
+//
+// 为什么必须摘：这份数据要原样落盘、原样喂给模板与 docx/pptx 导出，留着一枚 `__fileStem__`
+// 就是在交付物里夹带一条命名用的元数据。解不出对象 / 键本来不在时原样返回——
+// 摘不掉不该把一次正常落盘判死，命名那一级自然回落。
+func removeArtifactStemKey(raw []byte) []byte {
+	if len(raw) == 0 {
+		return raw
+	}
+	var generic any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&generic); err != nil {
+		return raw
+	}
+	m, ok := generic.(map[string]any)
+	if !ok {
+		return raw
+	}
+	if _, has := m[artifactFileStemKey]; !has {
+		return raw
+	}
+	delete(m, artifactFileStemKey)
+	b, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
+// artifactStemSources 命名回落链上「占位路径之外」的那几级原料。
+type artifactStemSources struct {
+	// AIStem 模型在约束那一轮起的 `__fileStem__`（渲染节点从 <主干>.name.txt 边车读回）。
+	AIStem string
+	// Texts 按优先级排好的几段文本，逐段扫第一个文档文件名（上传素材的原名）：
+	// 约束节点喂任务原文 + 上游成稿正文。
+	Texts []string
+	// DataAt 按点分路径在这份数据里取值（render.DocReport.StringAt）。
+	DataAt func(path string) string
+	// FirstLeaf 兜底：数据里第一个非空文本叶子（含中文键，走整棵树）。
+	FirstLeaf func() string
+}
+
+// artifactNameSegs 按每一枚占位路径逐个取名，取不到**不判死**，走五级回落链
+// （2026-10-26 用户裁定，撤销 2026-10-21 的「取不到姓名判失败」）：
+// 模型起的主干 → 占位路径在数据里的值 → 上传文档的原文件名 → 数据里第一个非空文本 → 时间戳兜底。
+//
+// 回落值一次算定、所有取不到的路径共用：`{basic.name}/{basic.name}.json` 这种名字里目录段与
+// 文件主干是同一枚占位符，逐枚各回落一份就会落进两个地方。
+// 返回 (段名表, 回落说明, 生效的那一级)；说明只进 note 与账面，绝不进 fatals。
+func artifactNameSegs(paths []string, src artifactStemSources) (map[string]string, []render.Issue, string) {
 	if len(paths) == 0 {
-		return nil, nil
+		return nil, nil, nameSourceNone
 	}
 	segs := make(map[string]string, len(paths))
 	var issues []render.Issue
 	for _, p := range paths {
-		s, err := artifactNameSegment(at(p), p)
-		if err != nil {
-			issues = append(issues, render.Issue{Path: p, Msg: err.Error()})
+		s, err := artifactNameSegment(src.DataAt(p), p)
+		if err == nil {
+			segs[p] = s
 			continue
 		}
-		segs[p] = s
+		issues = append(issues, render.Issue{Path: p, Msg: err.Error()})
 	}
-	return segs, issues
+	if len(issues) == 0 {
+		// 全部命中占位路径 ⇒ 这一轮不需要回落。但出厂那三格填的是保留键 `{__fileStem__}`，
+		// 它在数据里的值**就是**模型起的名——账面写「path」会把人引向「数据里恰好有一条叫这个名字的栏」，
+		// 而真正起作用的那一手是模型取名，所以那一格在这种情况下记 nameSourceAI。
+		if len(paths) == 1 && paths[0] == artifactFileStemKey {
+			return segs, nil, nameSourceAI
+		}
+		return segs, nil, nameSourcePath
+	}
+	fb, level := artifactStemFallback(src)
+	out := make([]render.Issue, 0, len(issues))
+	for _, it := range issues {
+		// 保留键那一枚的话要说两遍原因：它在数据里取不到是**设计**（约束节点落盘前整键摘掉），
+		// 写成「在这份数据里取不到」会被读成「素材缺那一栏」，而真相是下游只能靠边车对名字。
+		why := it.Path + " 在这份数据里取不到"
+		if it.Path == artifactFileStemKey {
+			why = "保留键 " + it.Path + " 只用于命名（落盘前整键摘掉，所以数据里读不到它）"
+		}
+		it.Msg = why + "，本轮命名回落：" + fb + "（" + level + "）"
+		out = append(out, it)
+		segs[it.Path] = fb
+	}
+	return segs, out, level
+}
+
+// 回落链各级在账面与 note 里的名字。
+const (
+	nameSourceNone   = "none"
+	nameSourcePath   = "path"
+	nameSourceAI     = "模型取名"
+	nameSourceUpload = "上传文档名"
+	nameSourceLeaf   = "数据第一个文本"
+	nameSourceStamp  = "时间戳兜底"
+)
+
+// artifactStemFallback 按优先级算出回落用的那一段名：模型主干 → 上传文档名 → 第一个文本 → 时间戳。
+func artifactStemFallback(src artifactStemSources) (string, string) {
+	for _, pair := range []struct{ raw, level string }{
+		{src.AIStem, nameSourceAI},
+		{artifactUploadName(src.Texts), nameSourceUpload},
+	} {
+		if s, err := artifactNameSegment(pair.raw, ""); err == nil {
+			return s, pair.level
+		}
+	}
+	if src.FirstLeaf != nil {
+		if s, err := artifactNameSegment(src.FirstLeaf(), ""); err == nil {
+			return s, nameSourceLeaf
+		}
+	}
+	return "未命名-" + time.Now().Format("20060102-150405"), nameSourceStamp
+}
+
+// uploadDocNameRe 一段文本里第一个「文档文件名」的形状：后缀逐字点名，名字部分只吃「紧挨着扩展名」那一截。
+//
+// 名字里**不许出现空白**（RE2 没有后查，判不了「这个空格前面是不是还有散文」）：
+// 「请按 床带数据推入-终稿.docx 整理」这一句里，一旦允许空格，最左匹配会从「请按」起一路吃到后缀，
+// 于是段名变成 `请按 床带数据推入-终稿`——把任务原文的动词抄进了目录名。
+// 代价是带空格的英文名（`my resume.docx`）只认后缀前最后那一段（`resume`）；
+// 这一级本就是「模型没起名」时的兜底，宁可短也别脏，且空格在文件名里会连着引号一起出问题。
+var uploadDocNameRe = regexp.MustCompile(`([\p{L}\p{N}][\p{L}\p{N}._()\-]*\.(?:docx?|pdf|xlsx?|pptx?|md|txt|json))`)
+
+// artifactUploadName 从几段文本里扫第一个文档文件名，去掉扩展名后当段名（回落链第三级）。
+//
+// 为什么从文本里扫而不是读工作目录：上传的素材以文件名的形式写在任务原文与成稿正文里，
+// 而扫目录会把上一轮的交付、别人的交付一起扫进来——那才是真的取错名字。
+func artifactUploadName(texts []string) string {
+	for _, t := range texts {
+		if m := uploadDocNameRe.FindStringSubmatch(t); m != nil {
+			return strings.TrimSuffix(m[1], filepath.Ext(m[1]))
+		}
+	}
+	return ""
 }
 
 // segsInPathOrder 把段名表按占位路径出现的次序拼成 `路径=段名` 清单，给账面用。
@@ -168,7 +304,6 @@ func segsInPathOrder(paths []string, segs map[string]string) []string {
 	}
 	return out
 }
-
 
 // placeholderNames 模型爱编的「占位字」清单：素材里没有那一栏的值时，模型不说没有，
 // 而是写「待填写」「TODO」这类字面占位来交差（2026-10-22 真机：约束节点先交
@@ -190,13 +325,13 @@ func isPlaceholderName(raw string) bool {
 
 // artifactNameSegment 把数据里取来的那一段值收成能当目录名与文件名主干的安全字形；取不到就报错。
 //
-// 为什么取不到要**判失败**而不是回落一个通用名（2026-10-21 用户裁定，泛化之后理由不变）：
-// 按这一栏分目录这件事天然要求「这一份交付是谁的」有确定答案。值为空时回落成通用名，
-// 两份不同人的交付就会叠在同一个文件名上——后一份静默覆盖前一份，而回执上每一步都是成功。
-// 判死并点名缺的是哪条路径反而便宜：约束节点会带着它重问一次模型。
-// 「待填写」这类占位字同样判死（2026-10-22 用户裁定：不许输出占位文件夹）：它们不是名字，
-// 是模型在素材缺这一栏时编出来交差的字面量，放行就是给盘上添一个谁也对不上号的目录。
-// path 只用来把报错指回面板上填的那一枚占位符（{basic.name} 取不到 vs {company} 取不到是两件事）。
+// 2026-10-26 用户裁定：这一手报错**不再是判死的入口**，而是回落链上「这一级取不到」的问路——
+// artifactNameSegs 收到这个 error 就往下一级走（模型主干 → 上传文档名 → 第一个文本 → 时间戳）。
+// 报错本身的两条判据照旧成立：空值当段名会让两份交付叠在同一个文件名上静默互相覆盖；
+// 「待填写」这类占位字不是名字，是模型在素材缺那一栏时编出来交差的字面量，
+// 放行就是给盘上添一个谁也对不上号的目录（2026-10-22 用户裁定，回落链上每一级都过这把尺）。
+// path 只用来把说明指回面板上填的那一枚占位符（{basic.name} 取不到 vs {company} 取不到是两件事）；
+// 回落链上那些不来自某一枚路径的段名传空串。
 func artifactNameSegment(raw, path string) (string, error) {
 	s := strings.Join(strings.Fields(strings.NewReplacer("/", " ", "\\", " ", ":", " ", "*", " ", "?",
 		" ", "\"", " ", "<", " ", ">", " ", "|", " ", "\t", " ").Replace(raw)), " ")
@@ -305,4 +440,43 @@ func recordArtifact(ctx *NodeContext, path string) {
 	}
 	ctx.AppendArtifact(path)
 	ctx.MarkArtifactProduced()
+}
+
+// nameSidecarSuffix 命名边车的后缀：<主干>.name.txt 里那一行字就是这一次交付定下的输出文件名主干。
+//
+// 为什么要一枚边车文件而不是把主干塞进数据 JSON：那份数据是交付物，会原样进 docx/pptx 导出，
+// 留一枚 `__fileStem__` 就是在交付物里夹带元数据；而下游「渲染并导出」必须与约束节点落在
+// **同一个目录**（口径：同目录同主干），跨节点唯一共享的实物就是盘上的产物清单。
+const nameSidecarSuffix = ".name.txt"
+
+// writeNameSidecar 在数据文件旁边落一枚命名边车（内容是模型起的主干），并把路径记进产物清单。
+// 与数据、模板同批落盘，下游据此把自己的 htmlName 也解到同一层目录里。
+func writeNameSidecar(ctx *NodeContext, dataAbs, stem string) error {
+	abs, err := writeWorkspaceFileRel(filepath.Dir(dataAbs), stem+nameSidecarSuffix, []byte(stem))
+	if err != nil {
+		return err
+	}
+	recordArtifact(ctx, abs)
+	return nil
+}
+
+// lastNameSidecarStem 从产物清单**从后往前**找最近一枚 .name.txt，读出那一行主干。
+//
+// 取最后而不是第一枚：清单是追加序，最后一枚属于本轮的约束节点；回炉重跑时上一轮的旧边车
+// 还在清单里，按第一枚读会拿上一轮的名字。读不到/空文件一律答空串——下游的回落链自然往下走一级。
+func lastNameSidecarStem(paths []string) string {
+	for i := len(paths) - 1; i >= 0; i-- {
+		p := paths[i]
+		if !strings.HasSuffix(p, nameSidecarSuffix) {
+			continue
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if s := strings.TrimSpace(string(b)); s != "" {
+			return s
+		}
+	}
+	return ""
 }

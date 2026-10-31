@@ -66,13 +66,19 @@ func (s *Store) Available() (bool, string) {
 // collectionPath 集合级路径。集合名直接拼进 URL，所以必须先过一道校验：
 // 含 '/'、'?' 或空白的名字会把路径切歪，症状是打到别的端点上返回 404，
 // 而报错文案会指着「集合不存在」让人去建集合。
+//
+// 判据不在这里重写：那是 kb.CheckCollectionName 那一份（全仓唯一出处，面板那十条出口共用它），
+// 这里原先内联的那张标点表是它的第二份副本，两处一起改才对得齐——而 2026-10-12 往那道闸里
+// 补两枚引号时，这份副本正好没跟着改（表现是「面板上建不出这种名字、配置里却能用它打 URL」）。
+// 空名那一格留着单独判：它要的是「配置没填」这一档语义（Unavailable，界面上画成环境没就位），
+// 与「名字非法」那档（Refusal，400 一句原话）不是一个错误类型。
 func (s *Store) collectionPath(suffix string) (string, error) {
 	name := strings.TrimSpace(s.cfg.Collection)
 	if name == "" {
 		return "", kb.Unavailable("向量库集合名未配置（ai.kb.collection 为空）")
 	}
-	if strings.ContainsAny(name, "/?#& \t") {
-		return "", fmt.Errorf("向量库集合名含非法字符: %q（只能用字母、数字、下划线与短横）", name)
+	if err := kb.CheckCollectionName(name); err != nil {
+		return "", err
 	}
 	return "/collections/" + name + suffix, nil
 }

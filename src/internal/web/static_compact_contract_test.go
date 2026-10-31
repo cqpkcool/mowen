@@ -116,11 +116,13 @@ func aimgmtRows(t *testing.T) map[string]aimgmtRow {
 	t.Helper()
 	out := map[string]aimgmtRow{}
 	re := regexp.MustCompile(`\{"(ai\.[\w.]+)", "(\w+)", "\w+", ([-\d.]+), ([-\d.]+), "([^"]*)", "([^"]*)"`)
-	for _, m := range re.FindAllStringSubmatch(readGo(t, "../config/aimgmt.go"), -1) {
+	// fields 全表 2026-10-27 搬到同包 aimgmt_fields.go（单文件千行的体量围栏），两处都得读。
+	src := readGo(t, "../config/aimgmt.go") + readGo(t, "../config/aimgmt_fields.go")
+	for _, m := range re.FindAllStringSubmatch(src, -1) {
 		out[m[2]] = aimgmtRow{prop: m[1], min: m[3], label: m[6]}
 	}
 	if len(out) < 10 {
-		t.Fatalf("只从 aimgmt.go 抽到 %d 行面板字段（写法变更需同步本测试）", len(out))
+		t.Fatalf("只从 aimgmt.go / aimgmt_fields.go 抽到 %d 行面板字段（写法变更需同步本测试）", len(out))
 	}
 	return out
 }
@@ -258,7 +260,9 @@ func TestStaticConfigTabTypesShareOneList(t *testing.T) {
 			t.Fatalf("未定位到前端函数 %s（签名或缩进变更需同步本测试）", fn)
 		}
 		var out []string
-		for _, m := range regexp.MustCompile(`t === '([a-z0-9]+)'`).FindAllStringSubmatch(body, -1) {
+		// 类型键允许连字符（word-template 那一类）：漏了杠就是「分支真写了，名单里查不到这一项」，
+		// 而 eqSet 会把它报成两边各少/多一项，指错方向。
+		for _, m := range regexp.MustCompile(`t === '([a-z0-9-]+)'`).FindAllStringSubmatch(body, -1) {
 			out = append(out, m[1])
 		}
 		return out

@@ -57,7 +57,7 @@ startTailWatchdog() 每 5s 轮询
         └─ console.warn(...) + tryAutoReconnect('watchdog超时')
 ```
 
-存在理由（注释已写明）：内容流用 `fetch` SSE，无 `EventSource` 的指数退避与心跳探活；评审阶段静默（仅服务端 5s keepalive），连接假死会导致 `user_msg` 帧漏收——即「反馈刷新后才出来」。设计合理，**但每次触发打 1 条 warn**。
+存在理由（注释已写明）：内容流用 `fetch` SSE，无 `EventSource` 的指数退避与心跳探活；模型思考 / 长时间工具调用期间一段静默（服务端只有 5s keepalive 注释帧），连接假死会导致帧漏收——即「消息刷新后才出来」。设计合理，**但每次触发打 1 条 warn**。
 
 #### (b) 空白 DOM 安全网（`app.js:1533-1553`、`2600-2606`）
 

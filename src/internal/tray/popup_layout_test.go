@@ -24,17 +24,17 @@ func TestPopupColorReachesWin32InTheDocumentedByteOrder(t *testing.T) {
 	if got, want := c.String(), "#2B1DF0"; got != want {
 		t.Errorf("CSS 写法：got %s want %s", got, want)
 	}
-	// 强调色是这一族最容易被反过来的一枚（蓝 ↔ 橙红）。
-	// 2026-10-10 起弹层改用与页面同源的强调色 #4A86E8（--accent）。
-	if got, want := popupAccent.gdi(), uint32(0x00E8864A); got != want {
-		t.Errorf("--popup-accent 反了：got %#08X want %#08X", got, want)
+	// 悬停底是这一族最容易反过来的一枚（蓝灰 ↔ 棕灰）：三个分量里两枚相近，反了就差一档色温。
+	// 2026-10-12 起这一格换成了 --popup-hover-bg —— 原来那枚是 --popup-accent，它随那枚勾退场了。
+	if got, want := popupHover.gdi(), uint32(0x00504035); got != want {
+		t.Errorf("--popup-hover-bg 反了：got %#08X want %#08X", got, want)
 	}
 }
 
 func TestItemHeightFollowsThePageLineHeight(t *testing.T) {
 	m := popupMetricsCSS
-	// .ctx-item：上下各 7px，行高继承 body 的 1.6 ⇒ 12*1.6=19.2 向上取整 = 20。
-	if got, want := m.itemHeight(), 7+7+20; got != want {
+	// 上下各 4px（托盘自己收小的一格，页面仍是 7），行高继承 body 的 1.6 ⇒ 12*1.6=19.2 向上取整 = 20。
+	if got, want := m.itemHeight(), 4+4+20; got != want {
 		t.Errorf("行高 = %d，应为 2*内衬 + 行高 = %d", got, want)
 	}
 	// 分隔线：上下各 sepV + 一条 1px 线。
@@ -92,7 +92,7 @@ func TestPopupShiftsLeftWhenItWouldOverflowTheRightEdge(t *testing.T) {
 	work := popupRect{0, 0, 1920, 1080}
 	l := layoutPopup(m, []popupEntry{wide}, 96, cur, work)
 	// 与未溢出那一条走同一条算式：宽度只由最宽的文字行加出，min-width 在这里不参与。
-	wantW := 2*m.border + 2*m.pad + 2*m.itemPadH + m.gutter() + 900
+	wantW := 2*m.border + 2*m.pad + 2*m.itemPadH + 900
 	if got := l.Bounds.width(); got != wantW {
 		t.Errorf("溢出时宽度变了：got %d want %d —— 只能挪位置，不许裁尺寸（裁掉的正是地址那一行的正文）", got, wantW)
 	}
@@ -280,18 +280,16 @@ func TestMoveSelectionOnAnAllGreyOrEmptyMenuIsMinusOne(t *testing.T) {
 	}
 }
 
-// TestTextXLeavesTheCheckGutter：勾选那一栏必须真的留出宽度，否则「开机自启（已开启）」
-// 的勾会压在文字上 —— 而这是画出来才看得见的那种错。
+// TestTextXIsFlushLeftOfTheItemPadding：2026-10-12 换形之后，文字前不再留任何一栏 ——
+// 图标栏（14+8）与那枚勾一起退场，形状照微信托盘那张：纯文字顶到左内衬之后。
 //
-// 后面两格钉的是这一栏的**出处**：它不是拍的 22，而是 `.i-svg` 的 14px 加 `.ctx-item`
-// 的 gap: 8px。合起来存就把出处弄丢了，页面上换图标尺寸时这里不会有任何东西提醒人来对。
-func TestTextXLeavesTheCheckGutter(t *testing.T) {
+// 这一格仍然留着，钉的是「起点 = 描边 + 留白 + 内衬，**没有第四项**」。它以前抓的是
+// 「少留那一栏」，现在抓的是「又发明出一栏」：起点错一格的表现是每一行整体往右错开半个内衬，
+// 而菜单仍然是一张像样的菜单 —— 只有跟别人那张并排看才发现对不齐（#97 那一族的老现场）。
+func TestTextXIsFlushLeftOfTheItemPadding(t *testing.T) {
 	l := buildMenuForHit(t)
-	if want := popupMetricsCSS.border + popupMetricsCSS.pad + popupMetricsCSS.itemPadH + popupMetricsCSS.gutter(); l.TextX != want {
-		t.Errorf("文字起点 = %d，应为描边+留白+内衬+图标栏 = %d", l.TextX, want)
-	}
-	if got, want := popupMetricsCSS.gutter(), 14+8; got != want {
-		t.Errorf("图标栏 = %d，页面那两格是 14 + gap 8 = %d", got, want)
+	if want := popupMetricsCSS.border + popupMetricsCSS.pad + popupMetricsCSS.itemPadH; l.TextX != want {
+		t.Errorf("文字起点 = %d，应为描边+留白+内衬 = %d：多出来的那一格等于又发明了一条图标栏", l.TextX, want)
 	}
 	if l.Rows[0].Selectable == l.Rows[1].Selectable || l.Rows[1].Selectable {
 		t.Error("分隔线被当成可选行了")
@@ -301,36 +299,23 @@ func TestTextXLeavesTheCheckGutter(t *testing.T) {
 	}
 }
 
-// TestTextXUsesTheSameGutterAsTheWidth 钉住「文字起点与宽度用的是同一枚已换算的图标栏」。
+// TestTextXUsesTheSameInsetsAsTheWidth 钉住「文字起点与宽度读的是同一组已换算的度量」。
 //
-// 这一格靠的是**非整档** DPI：100%–500% 那几档（96/120/144/168/192/240/288/360/480）上
-// 「合起来换算」与「分开各自换算再相加」逐档相等（实测，见下面那道闸门），所以只在标准档上扫的
-// 这一格是同义反复。自定义缩放（106% ⇒ dpi 102、97% ⇒ 93 这类）上两者差一像素，而差的那一像素
-// 正好落在最右边 —— 文字被裁掉最后一个字，只有画出来才看得见。
-//
-// 那道「至少有一档能分辨」的闸门是本族的旧账：判据自己在恒真的输入上绿，比没有判据更糟。
-// 有人把 iconSize/iconGap 改成让两种换算处处相等时，这里会直接说「换一组 DPI 再来」，
-// 而不是留一条永远绿的格子。
-func TestTextXUsesTheSameGutterAsTheWidth(t *testing.T) {
+// 换形之前这一格靠的是**非整档** DPI 上「合起来换算」与「分开各自换算再相加」的那一像素差；
+// 图标栏没了，那条差值也没有承载者了，于是它钉的东西换成同一族里仍然真会坏的那一件：
+// 起点与宽度必须读**同一份**换算结果，而不是各自再乘一遍 DPI。两种货币混记的表现是
+// 「在 150% 的机器上文字被裁掉最后一个字」，而 100% 的开发机上一次都碰不到。
+func TestTextXUsesTheSameInsetsAsTheWidth(t *testing.T) {
 	m := popupMetricsCSS
-	var discriminating []int
 	for _, dpi := range []int{96, 120, 144, 168, 192, 240, 93, 99, 102, 105} {
-		combined := scalePx(m.gutter(), dpi)
-		split := scalePx(m.iconSize, dpi) + scalePx(m.iconGap, dpi)
-		if combined != split {
-			discriminating = append(discriminating, dpi)
-		}
 		l := layoutPopup(m, []popupEntry{entry(IDOpenMain, "一行菜单文字", 900)}, dpi,
 			popupPoint{X: 10, Y: 500}, popupRect{0, 0, 1920, 1080})
-		// 文字起点 = 描边 + 留白 + 行内衬 + **那一栏**；宽度里也必须是同一个数。
-		if want := l.Border + l.Pad + l.ItemPadH + l.Gutter; l.TextX != want {
-			t.Errorf("dpi=%d：文字起点 %d 而按宽度那条算式应是 %d", dpi, l.TextX, want)
+		// 文字起点 = 描边 + 留白 + 行内衬；宽度 = 左右各一份那三项 + 最长那行的文字宽。
+		if want := l.Border + l.Pad + l.ItemPadH; l.TextX != want {
+			t.Errorf("dpi=%d：文字起点 %d 而按布局那三格应是 %d", dpi, l.TextX, want)
 		}
-		if want := 2*l.Border + 2*l.Pad + 2*l.ItemPadH + l.Gutter + 900; l.Bounds.width() != want {
+		if want := 2*l.Border + 2*l.Pad + 2*l.ItemPadH + 900; l.Bounds.width() != want {
 			t.Errorf("dpi=%d：宽度 %d 没按同一条算式加出（应为 %d）", dpi, l.Bounds.width(), want)
 		}
-	}
-	if len(discriminating) == 0 {
-		t.Fatal("扫到的每一档上「合起来换算」与「分开换算」都相等：这一格退化成了同义反复，换一组 DPI 再钉")
 	}
 }

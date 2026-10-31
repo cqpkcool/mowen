@@ -15,6 +15,7 @@ package app
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -210,6 +211,11 @@ func TestTheTwoMenuRowsOpenTwoDifferentFaces(t *testing.T) {
 			// 换成 392x560 的窄窗照样通过这一格，而用户看到的仍然是一扇不像主界面的主界面。
 			if !strings.Contains(l, mainWinSizeFlag) {
 				t.Errorf("主界面那张窗的尺寸与原生壳不同源：%q", l)
+			}
+			// 2026-10-19 起这张窗还要居中在主屏工作区（弹出主窗体 = 桌面中间）。
+			// 参数在非 Windows 的测试机上读不到工作区、本来就不带，所以这一格只在那边问。
+			if runtime.GOOS == "windows" && !strings.Contains(l, "--window-position=") {
+				t.Errorf("主界面那张窗没带居中参数（应该在桌面中间弹出）：%q", l)
 			}
 		}
 	}

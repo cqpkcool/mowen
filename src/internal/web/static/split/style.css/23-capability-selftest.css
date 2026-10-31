@@ -1,0 +1,409 @@
+/* ========================= 全屏能力自检（工具 / 技能 / MCP，点击测试执行实际功能） =========================
+   2026-10-31 用户裁定：整段从 05 外提成独立分片——05 那本当时已被在飞的几批推到 1,010 行，
+   顶破了仓库那道 1,000 行体量围栏；这一族类名（.ct-*）与 05 其余几族没有共用声明，整块搬走
+   不改变任何选择器的落点。本片排在 22 之后，页签/拖动条仍只有这一处出处。 */
+#capabilityTestModal .modal-body { overflow: hidden; }
+#capabilityTestModal [hidden] { display: none !important; }
+
+/* 能力自检标题栏：复用 topbar 样式（高度 / 底色 / 分隔线 / 品牌排版 / 图标按钮） */
+#capabilityTestModal .ct-topbar {
+  height: 40px;
+  flex: 0 0 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px;
+  background: var(--titlebar);
+  border-bottom: 1px solid var(--stroke);
+  color: var(--titlebar-text);
+  font-size: 13px;
+}
+#capabilityTestModal .ct-topbar .tb-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
+#capabilityTestModal .ct-topbar .tb-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+#capabilityTestModal .ct-topbar .brand { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+#capabilityTestModal .ct-topbar .brand .title { font-weight: 600; font-size: 13px; color: var(--text-strong); letter-spacing: .3px; flex-shrink: 0; }
+#capabilityTestModal .ct-topbar .brand .sub {
+  font-size: 11px; color: var(--text-dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 关闭按钮：topbar 的 app-icon 形态 */
+#capabilityTestModal .ct-close { width: 26px; height: 26px; }
+#capabilityTestModal .ct-close .i-svg { width: 16px; height: 16px; }
+#capabilityTestModal .ct-close:hover { background: rgba(255, 255, 255, .08); color: var(--red, #f47b7b); border-color: var(--red, #f47b7b); }
+
+/* 正文两栏（2026-10-31 用户裁定：左栏与右侧测试窗之间加一根可拖动的分隔条，形状照知识库管理
+   面板 .kbmp-shell）。三列 = 左栏（宽由 --ct-rail-w 一个变量说了算，拖动条只改它，前端不养
+   第二份宽度账）+ 6px 拖动条（同主框架 .col-resizer 的宽度）+ 右栏吃剩下全部。
+   带 id 前缀是因为 .fullscreen-modal .modal-body.active 那条 display:flex 比单个类名更靠后，
+   不压过它就退不回 grid。 */
+#capabilityTestModal .ct-layout {
+  display: grid;
+  grid-template-columns: var(--ct-rail-w, 300px) 6px minmax(0, 1fr);
+  gap: 0;
+  flex: 1 1 auto; min-width: 0; min-height: 0;
+}
+/* 左侧侧边栏（grid 第一列）：宽度归 --ct-rail-w，原来那条 width:300px 与 flex-shrink:0 已删——
+   grid 列宽自己就定了，再留一份就是第二本宽度账。分隔线也随拖动条进场，border-right 退场。 */
+.ct-sidebar {
+  display: flex; flex-direction: column;
+  min-width: 0; min-height: 0; overflow: hidden;
+  background: var(--panel-alt, #252526);
+}
+/* 左栏拖动条：复用主框架那一枚 .col-resizer（01：cursor:col-resize + --titlebar 底 +
+   hover/dragging 到 opacity .7 都在），只在面板作用域里抵消它的 absolute 几何——
+   它是 grid 里的一列，不是压在 .layout 上的浮条（那套 left:calc(42px + --left-w) 在这里是错的）。 */
+.ct-layout .col-resizer {
+  position: static;
+  left: auto; top: auto; bottom: auto;
+  width: 6px;
+  margin: 0;
+  align-self: stretch;
+}
+/* 页签条（2026-10-31 用户裁定：统一成知识库管理面板 .kbmp-tab 那一套）。不再走「2px 下划线」——
+   主框架的形状是页签从正文里长出来：透明底悬停一层浅白，active 用左栏正文那档深底填充 +
+   描边 + 上圆角，与下面那条工具栏连成一块。四枚页签**按内容定宽**（与 .kbmp-tab 一致，
+   不拉满整条），标题一长就跟着长；左栏最窄那一档要装得下最长的一排（见
+   app.js/13 的 bindCtRailResizer：它钉的 MIN 就是这个数）。 */
+.ct-tabs {
+  display: flex; gap: 4px;
+  padding: 6px 8px 0;
+  background: var(--bg, #2B2B2B);
+  border-bottom: 1px solid var(--border, #313335);
+  flex-shrink: 0;
+}
+.ct-tab {
+  flex: 0 0 auto;
+  appearance: none; cursor: pointer; user-select: none;
+  padding: 6px 5px;
+  border: 1px solid transparent; border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--text-dim, #808080);
+  font: inherit; font-size: 12.5px; font-weight: 500;
+  white-space: nowrap;
+}
+.ct-tab:hover { color: var(--text, #A9B7C6); background: rgba(255, 255, 255, .05); }
+.ct-tab.active {
+  background: var(--panel-alt, #252526);
+  border-color: var(--border, #313335);
+  color: var(--text-strong, #FFFFFF);
+  font-weight: 600;
+}
+.ct-tab-count {
+  display: inline-block; min-width: 14px; margin-left: 3px;
+  font-size: 10.5px; padding: 0 5px; border-radius: 999px;
+  background: rgba(255,255,255,.08); color: var(--text-dim, #9aa0a6);
+}
+.ct-tools-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px; border-bottom: 1px solid var(--border, #313335);
+  flex-shrink: 0;
+}
+.ct-tools-search {
+  flex: 1; min-width: 0; background: var(--input-bg, #1e1e1e); color: var(--text, #a9b7c6);
+  border: 1px solid var(--input-border, #3a3c3f); border-radius: 6px;
+  padding: 5px 9px; font-size: 12px;
+}
+.ct-tools-search:focus { outline: none; border-color: var(--accent, #4A86E8); }
+.ct-tools-search::placeholder { color: var(--text-dim, #777); }
+.ct-tools-expand-all {
+  flex-shrink: 0; font-size: 11.5px; padding: 4px 10px;
+  background: transparent; color: var(--text-dim, #9aa0a6);
+  border: 1px solid var(--input-border, #3a3c3f); border-radius: 6px; cursor: pointer;
+}
+.ct-tools-expand-all:hover { color: var(--text, #d7d9db); border-color: var(--text-dim, #777); }
+/* 左列那棵树（2026-10-30 用户裁定：与 dock 文件树同一张脸——扁行，盒子整族撤掉）：
+   大类 / 分组两级只剩「三角 + 图标 + 名字 + 数量」，底色与圆角都归 hover 那一层（style.css/01）。
+   这里只留展开动画：收起是 max-height 过渡，不是 display:none —— 树有四十来组，切换不该抖一下。 */
+#capabilityTestModal .ct-list .cap-group-body {
+  display: flex; flex-direction: column;
+  transition: max-height .2s ease, opacity .2s ease;
+  max-height: 2000px; opacity: 1;
+  overflow: hidden;
+}
+#capabilityTestModal .ct-list .cap-group-body-collapsed {
+  max-height: 0; opacity: 0;
+}
+#capabilityTestModal .ct-list .cap-group-body .ct-list-item { margin: 0; }
+.ct-list {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 8px;
+}
+.ct-list-empty { padding: 16px; font-size: 13px; color: var(--text-dim, #808080); text-align: center; }
+/* 工具叶子行：2026-10-30 起是扁行（对齐 dock 文件树）——行 = 三角空位 + 通用工具图标 + 名字 / 描述。
+   两行内容没动，所以行高仍在 40px 以上（e2e/verify_maint_tables.js T1b 量的就是这一档）。 */
+.ct-list-item {
+  padding: 4px 9px; border-radius: 6px; cursor: pointer;
+  display: grid; grid-template-columns: 1fr auto; grid-template-areas: "name ro" "desc desc";
+  gap: 2px 8px; border: 1px solid transparent;
+  border-left: 3px solid transparent;
+  transition: background .12s, border-color .12s;
+}
+.ct-list-item:hover { background: rgba(255,255,255,.06); }
+/* 2026-10-24 统一成 worker 那一档：整行只铺那一层淡白。旧形状是「淡蓝底 + 四边 accent 描边 +
+   左缘 3px inset 蓝条」三样叠，其中左缘那条与 .kbmp-doc 各写一份，同一个「选中」在两张窗上
+   深浅不一。base 上那两枚 transparent 边框留着——它们占着布局宽度，删了行会跳 3px。 */
+.ct-list-item.active {
+  background: var(--list-active-bg);
+}
+/* 名字那一格是「三角空位 + 图标 + 名字」三件横排；图标尺寸归 style.css/01 的 .cap-ico（16×16）。 */
+.ct-li-name { grid-area: name; display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; color: var(--text-strong, #fff); word-break: break-all; min-width: 0; }
+/* 描述从名字正文那一列起：三角空位 14 + 间距 6 + 图标 16 + 间距 6 = 42，正好压在名字首字下面。
+   跟着三角左缘（20）会让第二行比名字更靠左，树形一列就散了。 */
+.ct-li-desc { grid-area: desc; padding-left: 42px; font-size: 11px; color: var(--text-dim, #808080); line-height: 1.4; max-height: 2.8em; overflow: hidden; }
+.ct-li-ro {
+  grid-area: ro; font-size: 10px; padding: 1px 6px; border-radius: 999px;
+  background: rgba(80,135,60,.18); color: var(--success, #6a8759); align-self: center;
+}
+/* 「工具调用」页签（app.js/13e）的左列：行里是勾选框，点一下选中/取消，不是「点开去测试」。
+   grid 因此换成三列——勾选框独占左缘一列（两行高），名字与「只读」并排，描述横跨。 */
+.ct-list.ct-list-pick .ct-list-item {
+  grid-template-columns: 14px 1fr auto;
+  grid-template-areas: "check name ro" "check desc desc";
+}
+.ct-li-check {
+  grid-area: check; width: 14px; height: 14px; margin-top: 3px; box-sizing: border-box;
+  border: 1px solid var(--input-border, #3a3c3f); border-radius: 3px;
+  background: var(--input-bg, #1e1e1e); position: relative;
+}
+.ct-list-item.ct-li-picked { background: var(--list-active-bg); }
+.ct-list-item.ct-li-picked .ct-li-check {
+  background: var(--accent, #4A86E8); border-color: var(--accent, #4A86E8);
+}
+/* 勾形用两段边框拼（竖 4×7 + 横 4 带 2px 宽右/下边），转 45°：不引字体、不引图标。
+   位置按 14px 的框内算：旋转后压在 (4,1) 起，右下角落在框内，不出边。 */
+.ct-list-item.ct-li-picked .ct-li-check::after {
+  content: ''; position: absolute; left: 4px; top: 1px; width: 4px; height: 7px;
+  border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+/* 第四页签操作行里的「已勾选 N 枚工具」 */
+.ct-call-picks { font-size: 12.5px; color: var(--text-dim, #9aa0a6); }
+
+/* 右侧测试窗体 */
+.ct-panel {
+  flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; padding: 24px 28px;
+  display: flex; flex-direction: column;
+}
+.ct-empty {
+  margin: auto;
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  font-size: 14px; color: var(--text-dim, #808080);
+}
+.ct-empty::before {
+  content: '';
+  width: 48px; height: 48px;
+  border-radius: 50%;
+  background: rgba(255,255,255,.05);
+  border: 2px dashed rgba(255,255,255,.12);
+}
+.ct-detail { display: flex; flex-direction: column; gap: 16px; max-width: 760px; width: 100%; margin: 0 auto; }
+.ct-detail-head { display: flex; flex-direction: column; gap: 6px; }
+.ct-detail-group {
+  align-self: flex-start; font-size: 11px; padding: 2px 10px; border-radius: 999px;
+  background: rgba(74,134,232,.16); color: var(--accent, #4A86E8); font-weight: 600;
+}
+.ct-detail-name { margin: 0; font-size: 18px; font-weight: 700; color: var(--text-strong, #fff); word-break: break-all; }
+.ct-detail-desc { font-size: 13px; color: var(--text, #a9b7c6); line-height: 1.6; }
+
+/* 参数卡片 */
+.ct-params-card {
+  border: 1px solid var(--border, #313335);
+  border-radius: 8px;
+  background: var(--bg, #2b2b2b);
+  overflow: hidden;
+  display: flex; flex-direction: column;
+}
+.ct-params-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border, #313335);
+  background: var(--panel, #2b2b2b);
+}
+.ct-params-title { font-size: 12px; font-weight: 600; color: var(--text, #a9b7c6); }
+.ct-args-note { font-size: 11px; color: var(--text-dim, #9aa0a6); margin-right: auto; padding-left: 8px; }
+.ct-args-note.ok { color: var(--success, #6a8759); }
+.ct-args-note.err { color: var(--error, #c75450); }
+.ct-params-toggle {
+  display: flex; gap: 2px;
+  padding: 2px;
+  background: var(--input-bg, #1e1e1e);
+  border-radius: 6px;
+}
+.ct-mode-btn {
+  appearance: none; border: none; background: transparent;
+  color: var(--text-dim, #9aa0a6); font-size: 11.5px;
+  padding: 3px 10px; border-radius: 4px; cursor: pointer;
+}
+.ct-mode-btn:hover { color: var(--text, #a9b7c6); }
+.ct-mode-btn.active { background: var(--accent, #4A86E8); color: #fff; }
+.ct-params-body { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.ct-json-mode { display: flex; flex-direction: column; gap: 8px; }
+.ct-json-toolbar {
+  display: flex; align-items: center; gap: 8px;
+}
+.ct-json-action {
+  appearance: none; border: none; background: transparent;
+  color: var(--text-dim, #9aa0a6); font-size: 11.5px; cursor: pointer;
+  padding: 2px 0;
+}
+.ct-json-action:hover { color: var(--accent, #4A86E8); }
+.ct-args {
+  width: 100%; min-height: 120px; resize: vertical;
+  font-family: var(--mono, ui-monospace, "SFMono-Regular", Consolas, monospace);
+  font-size: 12.5px; line-height: 1.5; color: var(--text, #a9b7c6);
+  background: var(--input-bg, #1e1e1e); border: 1px solid var(--border, #313335);
+  border-radius: 6px; padding: 10px; box-sizing: border-box;
+}
+.ct-args:focus { outline: none; border-color: var(--accent, #4A86E8); }
+
+/* 表单模式 */
+.ct-form-mode { display: flex; flex-direction: column; gap: 12px; }
+.ct-form-field { display: flex; flex-direction: column; gap: 5px; }
+.ct-field-label {
+  font-size: 12px; color: var(--text, #a9b7c6); font-weight: 600;
+  display: flex; align-items: center; gap: 5px;
+}
+.ct-field-required { color: var(--error, #c75450); font-size: 11px; }
+.ct-field-hint { font-size: 11px; color: var(--text-dim, #808080); line-height: 1.4; }
+.ct-field-input,
+.ct-field-textarea,
+.ct-field-select {
+  background: var(--input-bg, #1e1e1e);
+  border: 1px solid var(--input-border, #3a3c3f);
+  border-radius: 6px;
+  color: var(--text, #a9b7c6);
+  padding: 7px 10px;
+  font-size: 12.5px;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+.ct-field-input:focus,
+.ct-field-textarea:focus,
+.ct-field-select:focus { outline: none; border-color: var(--accent, #4A86E8); }
+.ct-field-textarea { min-height: 80px; resize: vertical; font-family: var(--mono, monospace); }
+.ct-field-select { appearance: none; background-image: url("data:image/svg+xml,%3Csvg width='10' height='6' viewBox='0 0 10 6' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%239aa0a6' fill='none' stroke-width='1.5'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 8px center; padding-right: 24px; }
+.ct-field-check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.ct-field-check input { accent-color: var(--accent, #4A86E8); }
+.ct-field-check span { font-size: 12.5px; color: var(--text, #a9b7c6); }
+
+/* 路径参数行：「选择」按钮贴在输入框右侧（13f 分片的路径字段用它包住原控件）。
+   文本域那一种按钮顶对齐——跟 80px 高的框上下居中会把按钮悬在半空。 */
+.ct-field-row { display: flex; align-items: center; gap: 8px; }
+.ct-field-row > .ct-field-input,
+.ct-field-row > .ct-field-textarea { flex: 1; min-width: 0; }
+.ct-field-row > .btn { flex-shrink: 0; align-self: stretch; }
+.ct-field-row.rows { align-items: flex-start; }
+.ct-field-row.rows > .btn { align-self: flex-start; }
+.ct-path-pick { white-space: nowrap; }
+
+/* 开发环境·工具链路径：每行「标签 + 输入框 + 选择文件」（14b 分片渲染，
+   输入框吃满余量、按钮不缩且撑满行高，口径同 02 的 .path-row）。 */
+.devenv-rows { display: flex; flex-direction: column; gap: 8px; }
+.devenv-row { display: flex; align-items: center; gap: 8px; }
+.devenv-row .devenv-label { flex: 0 0 64px; font-size: 13px; color: var(--text); }
+.devenv-row .input { flex: 1; min-width: 0; }
+.devenv-row .btn { flex-shrink: 0; align-self: stretch; }
+
+/* 操作行 */
+.ct-actions-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ct-result-status { font-size: 13px; color: var(--text-dim, #9aa0a6); margin-left: auto; }
+.ct-result-status.ok { color: var(--success, #6a8759); }
+.ct-result-status.err { color: var(--error, #c75450); }
+.modal-btn-primary { position: relative; }
+.ct-spinner {
+  display: inline-block; width: 12px; height: 12px;
+  border: 2px solid rgba(255,255,255,.3);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: ctSpin .8s linear infinite;
+  margin-right: 6px; vertical-align: middle;
+}
+.ct-spinner[hidden] { display: none; }
+@keyframes ctSpin { to { transform: rotate(360deg); } }
+.modal-btn-primary:disabled { opacity: .65; cursor: not-allowed; }
+
+/* 结果区 */
+.ct-result {
+  border: 1px solid var(--border, #313335); border-radius: 8px; overflow: hidden;
+  display: flex; flex-direction: column;
+}
+.ct-result.ok { border-color: rgba(80,135,60,.5); }
+.ct-result.err { border-color: rgba(199,84,80,.5); }
+.ct-result-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 12px; background: var(--panel, #2b2b2b);
+}
+.ct-result-label { font-size: 12px; font-weight: 600; color: var(--text-strong, #fff); margin-right: auto; }
+.ct-result.ok .ct-result-label { color: var(--success, #6a8759); }
+.ct-result.err .ct-result-label { color: var(--error, #c75450); }
+.ct-copy-btn {
+  appearance: none; border: none; background: transparent;
+  color: var(--text-dim, #9aa0a6); font-size: 11.5px; cursor: pointer;
+}
+.ct-copy-btn:hover { color: var(--accent, #4A86E8); }
+.ct-copy-btn.copied { color: var(--success, #6a8759); }
+/* 禁用态不许亮起来：这一枚的禁用是「这次真画不出来」（没传 path / worker 还没保存），
+   理由写在 title 里，hover 变色会读成「能点」。 */
+.ct-copy-btn:disabled { color: var(--text-dim, #9aa0a6); opacity: .45; cursor: not-allowed; }
+.ct-copy-btn:disabled:hover { color: var(--text-dim, #9aa0a6); }
+/* OCR 文字区域预览（弹出式，2026-10-29 用户裁定）：整层挂在 #capabilityTestModal **内部**，
+   绝对定位、排在 .modal-body 之后 ⇒ 压得住测试窗体又不进全仓层序（这里一个 z-index 都不写，
+   确认框 10002 仍压得过它）。
+   这里绝不写死任何像素尺寸：框的唯一口径是 app.js/13d 的 capOcrScale（显示宽 ÷ 自然宽）。 */
+.ct-ocr-overlay {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px; background: rgba(0, 0, 0, .62);
+}
+/* 上面那条 display:flex 会盖掉 [hidden] 的默认 display:none，必须自己收 */
+.ct-ocr-overlay[hidden] { display: none; }
+.ct-ocr-window {
+  display: flex; flex-direction: column; min-height: 0;
+  max-width: 100%; max-height: 100%;
+  background: var(--panel, #2b2b2b);
+  border: 1px solid var(--border, #313335); border-radius: 8px;
+  box-shadow: var(--shadow); overflow: hidden;
+}
+.ct-ocr-head {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+  padding: 4px 4px 4px 12px; background: var(--titlebar);
+  border-bottom: 1px solid var(--border, #313335);
+}
+.ct-ocr-name { font-size: 12px; font-weight: 600; color: var(--text-strong, #fff); word-break: break-all; }
+.ct-ocr-meta { font-size: 11px; color: var(--text-dim, #9aa0a6); margin-left: auto; white-space: nowrap; }
+/* 图取不到时 13d 把理由写进这块（所以这一层要能排字，line-height 不许归零） */
+.ct-ocr-stage {
+  padding: 8px; overflow: auto; min-height: 0;
+  font-size: 12px; color: var(--text-dim, #9aa0a6);
+}
+.ct-ocr-frame { position: relative; line-height: 0; display: inline-block; }
+/* 图只受视口限制（宽/高两条上限各自独立，等比由 auto 交给浏览器）⇒ 元素盒就是图上那块像素，
+   缩放系数唯一。刻意不用 object-fit：它让元素盒与画出来的图脱钩，换算是按元素盒算的。 */
+.ct-ocr-frame img {
+  display: block; width: auto; height: auto;
+  max-width: min(84vw, 1600px);
+  max-height: calc(100vh - var(--topbar-h) - 96px);
+}
+.ct-ocr-box {
+  position: absolute; box-sizing: border-box;
+  border: 1px solid var(--accent, #4A86E8); background: rgba(74, 134, 232, .12);
+}
+/* 加粗只向内长（box-sizing:border-box）：外沿四条边不动，量出来的框才对得上 JSON */
+.ct-ocr-box:hover { border-width: 2px; background: rgba(74, 134, 232, .24); }
+/* 序号角标贴在框内左上角：第一行的 rect.y 可以是 0，标挂到框外会被 .ct-ocr-stage 裁掉 */
+.ct-ocr-tag {
+  position: absolute; left: 0; top: 0;
+  font-size: 10px; line-height: 14px; padding: 0 4px;
+  background: var(--accent, #4A86E8); color: #fff; border-radius: 0 0 3px 0;
+}
+.ct-result-body {
+  margin: 0; padding: 12px; white-space: pre-wrap; word-break: break-word;
+  font-family: var(--mono, ui-monospace, "SFMono-Regular", Consolas, monospace);
+  font-size: 12.5px; line-height: 1.55; color: var(--text, #a9b7c6);
+  max-height: 320px; overflow: auto; background: var(--input-bg, #1e1e1e);
+}
+.ct-result-meta { font-size: 11px; color: var(--text-dim, #808080); padding: 6px 12px; background: var(--panel, #2b2b2b); } /* 灰色 = 无变化 */

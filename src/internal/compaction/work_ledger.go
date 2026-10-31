@@ -69,6 +69,9 @@ var ledgerMediaWriteTools = map[string]bool{
 	"image_resize": true, "image_resize_batch": true,
 	"image_compress": true, "image_compress_batch": true,
 	"image_stitch": true,
+	// 程序化绘制、选区掩码与调色：这三条每次调用都在盘上新建一张图（绘制与调色还可能重跑几十秒的浮点合成），
+	// 与 image_stitch 同一档副作用，漏记就等于「压缩后模型再画一遍同名文件」没人拦。
+	"image_draw": true, "image_mask": true, "image_adjust": true,
 	"pdf_merge":    true, "pdf_compress": true, "pdf_rotate": true,
 	"pdf_extract_pages": true, "pdf_images_to_pdf": true,
 	"video_cut": true, "video_compress": true, "video_to_gif": true,
@@ -81,7 +84,7 @@ var ledgerMediaWriteTools = map[string]bool{
 // 既省 token，也切断「读 → 上下文涨 → 压缩 → 再读」的抖动。
 var ledgerReadTools = map[string]bool{
 	"read_file": true, "list_dir": true, "grep": true,
-	"doc_extract_text": true, "pdf_extract_text": true,
+	"doc_extract_text": true,
 	"image_info": true, "pdf_page_count": true, "video_info": true,
 }
 

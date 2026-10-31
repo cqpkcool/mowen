@@ -2,6 +2,7 @@ package dao
 
 import (
 	"database/sql"
+	"strings"
 	"time"
 
 	"github.com/mowen/mowen-go/src/internal/common"
@@ -173,6 +174,77 @@ func (d *sqliteLoopNodeDao) Update(n *LoopNode) (*LoopNode, error) {
 		return nil, err
 	}
 	return n, nil
+}
+
+// dedupeLastWins 丢掉空 id 与重复 id；重复时保留**最后一条**出现的位置。
+// 保留原相对顺序：语句里的 CASE 分支顺序不影响结果，但固定顺序能让测试量到确定的形状。
+func dedupeLastWins(positions []NodePos) []NodePos {
+	last := map[string]int{}
+	for i, p := range positions {
+		if p.ID == "" {
+			continue
+		}
+		last[p.ID] = i
+	}
+	if len(last) == 0 {
+		return nil
+	}
+	keep := make(map[int]bool, len(last))
+	for _, i := range last {
+		keep[i] = true
+	}
+	out := make([]NodePos, 0, len(last))
+	for i, p := range positions {
+		if keep[i] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// UpdatePositions 一条 CASE UPDATE 写完一批坐标。
+//
+// 为什么不逐条 FindByID + Update：那是每节点两次**串行**往返（SQLite 只有单连接），
+// 拖 10 个节点就是 20 次往返，期间别的写全排在后面；而且整条 Update 会把 21 列一起覆盖，
+// 拖拽期间别人改过的提示词会被坐标那一次写抹掉。
+// 归属改在 WHERE worker_id=? 上判，语义与旧形状的 `n.WorkerID != wid { continue }` 一致。
+//
+// 两条 CASE 都不写 ELSE 原列，这是刻意的：WHERE 的 IN 列表与 CASE 的分支同源于 items，
+// 所以正常路径上永远命中分支。写了 ELSE 反而会把「WHERE 被改松」这种回归盖成一次无害的 no-op
+// —— 不写时那种改松会把别人的坐标写成 NULL，而这两列是 NOT NULL，当场报约束错，界面上立刻看得见。
+func (d *sqliteLoopNodeDao) UpdatePositions(workerID string, positions []NodePos) (int, error) {
+	items := dedupeLastWins(positions)
+	if len(items) == 0 || workerID == "" {
+		return 0, nil
+	}
+	var sb strings.Builder
+	args := make([]any, 0, len(items)*5+2)
+	sb.WriteString("UPDATE agentloop_nodes SET pos_x = CASE id")
+	for _, p := range items {
+		sb.WriteString(" WHEN ? THEN ?")
+		args = append(args, p.ID, p.PosX)
+	}
+	sb.WriteString(" END, pos_y = CASE id")
+	for _, p := range items {
+		sb.WriteString(" WHEN ? THEN ?")
+		args = append(args, p.ID, p.PosY)
+	}
+	sb.WriteString(" END, updated_at = ? WHERE worker_id = ? AND id IN (")
+	args = append(args, loopNowMs(), workerID)
+	for i, p := range items {
+		if i > 0 {
+			sb.WriteString(",")
+		}
+		sb.WriteString("?")
+		args = append(args, p.ID)
+	}
+	sb.WriteString(")")
+	res, err := d.db.Exec(sb.String(), args...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
 }
 
 func (d *sqliteLoopNodeDao) Delete(id string) error {
@@ -380,6 +452,18 @@ func (d *sqliteLoopRunDao) DeleteByTaskID(taskID string) (int, error) {
 func (d *sqliteLoopRunDao) DeleteBySessionID(sessionID string) (int, error) {
 	res, err := d.db.Exec(`DELETE FROM agentloop_runs WHERE id IN
 		(SELECT DISTINCT run_id FROM agentloop_node_runs WHERE session_id=?)`, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// DeleteByWorker 删除某 worker 关联的全部运行记录（节点运行随外键级联删除）。
+// 供「删除员工」整 worker 级联清理使用：worker 下会话可能早已被清，逐会话删会漏掉
+// 那些指向已删会话的孤儿 run，按 worker_id 整批删最干净。
+func (d *sqliteLoopRunDao) DeleteByWorker(workerID string) (int, error) {
+	res, err := d.db.Exec(`DELETE FROM agentloop_runs WHERE worker_id=?`, workerID)
 	if err != nil {
 		return 0, err
 	}

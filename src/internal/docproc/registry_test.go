@@ -44,8 +44,14 @@ func TestFactoryMatrixMatchesEngineCapabilities(t *testing.T) {
 	want := map[spi.Ext][]spi.Capability{
 		spi.ExtDocx: {spi.CapRead, spi.CapPatch, spi.CapWrite},
 		spi.ExtXlsx: {spi.CapRead, spi.CapPatch},
+		// 新版 Excel 的另外四形：与 xlsx 同格同档（同一套包、同一台引擎、同一条字节级 splice）。
+		spi.ExtXlsm: {spi.CapRead, spi.CapPatch},
+		spi.ExtXlt:  {spi.CapRead, spi.CapPatch},
+		spi.ExtXltm: {spi.CapRead, spi.CapPatch},
+		spi.ExtXlam: {spi.CapRead, spi.CapPatch},
 		spi.ExtPptx: {spi.CapRead, spi.CapPatch},
 		spi.ExtPdf:  {spi.CapRead},
+		spi.ExtDoc:  {spi.CapRead},
 	}
 	for _, cell := range r.Matrix() {
 		list := want[cell.Ext]
@@ -72,7 +78,14 @@ func TestFactoryMatrixMatchesEngineCapabilities(t *testing.T) {
 	}
 	// 三个「不该有」的格子单独钉住：它们正是各引擎被明确排除的那几档，
 	// 一旦有人图省事给 xlsx/pdf 挂上 Write，用户就会拿到一份掉公式或损坏的文件。
-	for _, pair := range [][2]string{{"write", string(spi.ExtXlsx)}, {"write", string(spi.ExtPdf)}, {"patch", string(spi.ExtPdf)}} {
+	// .doc 那两格同理：它的正文按 piece 分散存在流里，改了会打不开。
+	// Excel 另外四形各钉一格 write：理由与 xlsx 同一条，而宏工作簿还多掉一样东西——vbaProject.bin。
+	for _, pair := range [][2]string{
+		{"write", string(spi.ExtXlsx)}, {"write", string(spi.ExtPdf)}, {"patch", string(spi.ExtPdf)},
+		{"write", string(spi.ExtDoc)}, {"patch", string(spi.ExtDoc)},
+		{"write", string(spi.ExtXlsm)}, {"write", string(spi.ExtXlt)},
+		{"write", string(spi.ExtXltm)}, {"write", string(spi.ExtXlam)},
+	} {
 		if _, err := r.Pick(spi.Capability(pair[0]), spi.Ext(pair[1])); !errors.Is(err, spi.ErrUnsupportedCap) {
 			t.Errorf("%s .%s 应报 ErrUnsupportedCap，实得 %v", pair[0], pair[1], err)
 		}
@@ -150,8 +163,8 @@ func TestAllEnginesUnavailableIsDistinctError(t *testing.T) {
 		t.Fatalf("引擎都在但都不可用应报 ErrEngineUnavailable，实得 %v", err)
 	}
 	// 与「这格式压根不支持」是两种解法（补引擎 vs 换格式），错误必须是两句话。
-	if _, err := r.Pick(spi.CapRead, spi.Ext("doc")); !errors.Is(err, spi.ErrUnsupportedExt) {
-		t.Errorf("旧二进制格式应报 ErrUnsupportedExt，实得 %v", err)
+	if _, err := r.Pick(spi.CapRead, spi.Ext("odt")); !errors.Is(err, spi.ErrUnsupportedExt) {
+		t.Errorf("没有读者的格式应报 ErrUnsupportedExt，实得 %v", err)
 	}
 	u.available = true
 	if _, err := r.Pick(spi.CapRead, spi.ExtDocx); err != nil {
@@ -161,10 +174,15 @@ func TestAllEnginesUnavailableIsDistinctError(t *testing.T) {
 
 func TestRegistryRejectsUnknownExtension(t *testing.T) {
 	r := NewDefault()
-	for _, name := range []string{"notes.txt", "a.doc", "a.ppt", "a.xls", "a"} {
+	for _, name := range []string{"notes.txt", "a.ppt", "a.xls", "a.rtf", "a.odt", "a"} {
 		if _, err := r.Read(name, spi.ReadOptions{}); !errors.Is(err, spi.ErrUnsupportedExt) {
 			t.Errorf("%s 应落 ErrUnsupportedExt，实得 %v", name, err)
 		}
+	}
+	// .doc 现在在这条闸的另一侧：它认得，读不动的是文件本身。
+	// 混成一句「不支持的文档格式」会让人以为换格式是解法，而真实解法是这份文件坏了。
+	if _, err := r.Read("a.doc", spi.ReadOptions{}); errors.Is(err, spi.ErrUnsupportedExt) {
+		t.Errorf(".doc 已被识别，不该再落 ErrUnsupportedExt，实得 %v", err)
 	}
 }
 

@@ -39,8 +39,67 @@ func TestBuildMenuHasEveryActionRowInOrder(t *testing.T) {
 			seps++
 		}
 	}
-	if seps < 3 {
-		t.Errorf("菜单只分了 %d 段，至少该有 3 条分隔线", seps)
+	// 2026-10-12 之前这里写的是 `< 3`，因为「自启」上下各有一条、而上面那条被发了两遍。
+	// 现在三段之间各一条 ⇒ 2 条；下限仍然留 2 而不是 1，是为了让「整段没分隔线」那种退化照样红。
+	if seps != 2 {
+		t.Errorf("菜单分了 %d 段（分隔线 %d 条），应为 3 段 2 条：多了就是用户报的那道宽缝", seps+1, seps)
+	}
+}
+
+// TestBuildMenuNeverEmitsAdjacentSeparators 钉住「相邻两条分隔线」在任何现值下都不出现，
+// 也钉住首尾各不许有一条。
+//
+// 【为什么形状那一格不够】TestBuildMenuShapeIsFixed 的 want 里确实只写了一条 "-"，但它只扫
+// 自己那一份样本列表；BuildMenu 的分支住在 autostartItem 里，一共六种现值各有说法。
+// 「某一种现值多冒一条」正是这一族唯一会被漏掉的形状：分隔线在 Item 里只是一个 bool，
+// 没有高度、不参与 id、不参与分派 —— 编译、启动、菜单重建全都不响，只有画出来才读得到。
+// 用户 2026-10-12 报的「菜单之间空隙太宽」量的就是它（items 末尾一条 + append 又一条）。
+//
+// 【为什么首尾一起管】顶上一条读起来是「描边下面先一段空白」，与中间连发是同一种病；
+// 只拦中间，下一次改动就会把那条留到顶上。
+func TestBuildMenuNeverEmitsAdjacentSeparators(t *testing.T) {
+	var states []State
+	base := readyState()
+	for _, a := range []AutostartState{
+		{Supported: false},
+		{Supported: true, CanEnable: true},
+		{Supported: true, Registered: true, Matches: true, CanDisable: true},
+		{Supported: true, Registered: true, Matches: false, CanEnable: true},
+		{Supported: true, Registered: true, Matches: false, Reason: "端口被占用"},
+		{Supported: true, Registered: true, Matches: true, StaleExe: true, CanDisable: true},
+		{Supported: true, Registered: true, Matches: true},
+	} {
+		s := base
+		s.Autostart = a
+		states = append(states, s)
+	}
+	// 服务没起来那两种：地址两行灰掉，形状一模一样，但走的是另一条 ready 分支。
+	for _, s := range states[:2] {
+		off := s
+		off.Serving = false
+		off.BaseURL = ""
+		states = append(states, off)
+	}
+	if len(states) < 9 {
+		t.Fatalf("现值样本只有 %d 份：这一格退化成了抽查", len(states))
+	}
+
+	for i, st := range states {
+		items := BuildMenu(st)
+		if len(items) == 0 {
+			t.Fatalf("样本 %d 的菜单是空的：这一族的围栏正在检一个空集合", i)
+		}
+		if items[0].Separator {
+			t.Errorf("样本 %d：菜单第一行是分隔线（顶边下面一段空白）", i)
+		}
+		if items[len(items)-1].Separator {
+			t.Errorf("样本 %d：菜单最后一行是分隔线（退出下面一段空白）", i)
+		}
+		for j := 1; j < len(items); j++ {
+			if items[j].Separator && items[j-1].Separator {
+				t.Errorf("样本 %d：第 %d、%d 行是连发的两条分隔线，那一段空隙就是别的段的三倍宽", i, j-1, j)
+			}
+		}
 	}
 }
 

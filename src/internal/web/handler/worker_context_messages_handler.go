@@ -29,6 +29,7 @@ import (
 var ctxMsgBlockedText = map[string]string{
 	"row_not_in_context": "点名的消息不在当前上下文里（可能已被移出、已删除，或属于别的会话）",
 	"add_failed":         "新增没能落库（会话可能刚被删除），本次什么都没改",
+	"nothing_to_trim":    "清单里没有首尾带空白的正文（整行都是空白的不在这一枚手里，走「清空空正文」）",
 }
 
 func ctxMsgBlockedTextOf(r *agentsvc.ContextMsgResult) string {
@@ -175,6 +176,29 @@ func (h *WorkerQueryHandler) contextMessageDelete(c *services.Ctx) error {
 	res, err := h.ctxMsgManager(c).DeleteContextRows(h.owner.compactRequest(w, s), ids)
 	if err != nil {
 		rethrow(err, "删除上下文消息失败")
+		return nil
+	}
+	c.Ok(ctxMsgResultOut(sid, res))
+	return nil
+}
+
+// contextMessageTrim 整表去掉这个会话在上下文里的每一行正文**首尾**空白（空格 / 制表 / 空行）。
+//
+// 这一支不收 ids：判据是「trim 前后不相等」一条，按内容点名。界面侧那枚按钮的可用态用同一把尺
+// 现推（cmmTrimmableIDs），所以「亮着却按了个空」只可能来自两者分叉，而那会由 changed=0 时的
+// blockedText 摆到副标题上——不静默。
+// 与删除族的两处区别：行一条都不删（只改 content 与 tokens），且不需要 confirm 那道闸
+// （去空白没有信息损失，正文中间一字不动）。
+func (h *WorkerQueryHandler) contextMessageTrim(c *services.Ctx) error {
+	w := h.owner.mustWorker(c)
+	sid := c.Str("sessionId", "session_id")
+	if isBlank(sid) {
+		sid = h.owner.defaultSessionId(w)
+	}
+	s := h.owner.mustOwnedSession(c, w, sid)
+	res, err := h.ctxMsgManager(c).TrimContextMessages(h.owner.compactRequest(w, s))
+	if err != nil {
+		rethrow(err, "去掉消息首尾空白失败")
 		return nil
 	}
 	c.Ok(ctxMsgResultOut(sid, res))

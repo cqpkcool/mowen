@@ -2,7 +2,7 @@ package config
 
 // 知识库域（EmbeddingGemma 2 嵌入 + Qdrant 向量库）的全机配置。
 //
-// 为什么单开一个接口而不是往 ConfigService 上挂十四个方法：ConfigService 是全仓最广的契约，
+// 为什么单开一个接口而不是往 ConfigService 上挂这一组方法：ConfigService 是全仓最广的契约，
 // 测试里有一批手写替身；往里加方法会把改动面从「知识库」扩到「所有工具的夹具」。
 // 本接口只被 internal/kb 消费，两个真实实现（aiManagementConfig / mergedConfig）都满足它，
 // 编译期照样锁住键名——而替身不受影响。
@@ -47,6 +47,10 @@ type KBConfig interface {
 	KbIncludeExts() string
 	// KbIngestTimeoutSec 一次整目录入库的墙钟上限（秒）。
 	KbIngestTimeoutSec() int
+	// KbAutoStart 启动时是否自动拉起本机向量库（见 kb.AutoStartLocal）。
+	// 默认开：用户要的是「装上就能用」，而这族能力唯一的失败形状是「向量库没起、知识库整域哑掉」。
+	// 关掉它的正确场景是向量库由别人管（云端、Docker、另一个终端里那份），本程序去拉只会撞上端口。
+	KbAutoStart() bool
 }
 
 var _ KBConfig = (*aiManagementConfig)(nil)
@@ -109,4 +113,12 @@ func (c *aiManagementConfig) KbIncludeExts() string {
 
 func (c *aiManagementConfig) KbIngestTimeoutSec() int {
 	return c.num("ai.kb.ingestTimeoutSec", parseInt(defaultOf("ai.kb.ingestTimeoutSec")))
+}
+
+// KbAutoStart 走 boolean getter 而不是 str＋自己判：props.boolean 对「键缺席」与「值留空」都
+// 回落到传进来的默认值，而这里回落的必须是「开」——自己判 `!= "false"` 那一族形状，
+// 一份空值 `ai.kb.autoStart=` 会被判成开（用户想关却关不掉），反过来判 `== "true"` 则让缺席变成关。
+// 未识别的非空值（手打 typo）落 false：去拉一个用户本意可能不想拉的进程，比不拉更难解释。
+func (c *aiManagementConfig) KbAutoStart() bool {
+	return c.boolean("ai.kb.autoStart", parseBool(defaultOf("ai.kb.autoStart")))
 }

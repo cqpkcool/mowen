@@ -29,14 +29,25 @@ type Ext string
 const (
 	ExtDocx Ext = "docx"
 	ExtXlsx Ext = "xlsx"
+	// 新版 Excel 的另外四形：宏工作簿、两种宏模板与加载项。
+	// 它们是同一套 OOXML 包（部件名、共享字符串表、样式表全部与 .xlsx 一致，差别只在
+	// [Content_Types].xml 声明的类型与多一枚 vbaProject.bin），所以读者只许有 xlsx 那一台：
+	// 分开登记就会出现「版式那格画得出来、正文读不到」或反过来的分叉。
+	ExtXlsm Ext = "xlsm" // 宏工作簿
+	ExtXlt  Ext = "xlt"  // 模板（无宏）
+	ExtXltm Ext = "xltm" // 宏模板
+	ExtXlam Ext = "xlam" // 宏加载项
 	ExtPptx Ext = "pptx"
 	ExtPdf  Ext = "pdf"
+	// ExtDoc Word 97-2003 的二进制复合文档（[MS-DOC]）。只有 CapRead 一档：
+	// 它的正文按 piece 分散存在流里，没有「只动这一处、其余字节不变」的改法。
+	ExtDoc Ext = "doc"
 )
 
 // 哨兵错误。工具层必须把它们翻成人话回给模型，
 // 而不是吐空串——空串会让模型以为「这份文档没有内容」并继续往下编。
 var (
-	// ErrUnsupportedExt 该扩展名整族不支持（例如 .doc/.ppt/.xls 这些二进制旧格式）。
+	// ErrUnsupportedExt 该扩展名整族不支持（例如 .ppt/.xls 旧二进制、.rtf、.odt）。
 	ErrUnsupportedExt = errors.New("docproc: 不支持的文档格式")
 	// ErrUnsupportedCap 该格式支持，但这一档能力不支持（例如 pdf 读、xlsx 由 Markdown 整表重写）。
 	ErrUnsupportedCap = errors.New("docproc: 该格式不支持此操作")
@@ -90,6 +101,54 @@ type ReadResult struct {
 // WriteOptions 新建文档的可选项。
 type WriteOptions struct {
 	Title string
+	// Theme 版式取用值（字体、正文与强调色、栏目标题的下划线、页面内距）。
+	// nil＝不上主题：样式表与页面设置逐字节维持本包出厂那一份，
+	// doc_write / ppt_write 那两枚 LLM 工具与画布之外的所有写手走的都是这一档。
+	Theme *DocTheme
+}
+
+// DocTheme 一份「从模板 CSS 读出来的版式」在 docx 侧的落点。
+//
+// 为什么由调用方把读数算好再传进来，而不是本包去读 CSS：版式是**模板那一族**的知识
+// （住在 internal/template/render），而 docx 写手只管「这些值怎么落成 OOXML」。
+// 反过来让写手认 CSS，它就得知道 .sec h2 这些选择器，两份职责缠成一团。
+//
+// 一条硬规矩：**每个字段都按「零值＝不改」判**。一份没读到的主题与一份读歪了的主题，
+// 后果差一个量级——前者是「Word 不上色」，后者是把九套主题一起染成同一个颜色。
+// 所以这里不设任何兜底常量，缺省值只住在样式表那一份字面量里。
+type DocTheme struct {
+	// FontLatin 西文字族名（写进 w:rFonts 的 ascii 与 hAnsi）。空＝不改。
+	FontLatin string
+	// FontEastAsia 中文字族名（w:rFonts 的 eastAsia）。空＝不改。
+	FontEastAsia string
+	// BodyColor 正文色，RRGGBB 不带井号（w:docDefaults 的 w:color）。空＝不改。
+	BodyColor string
+	// BodyHalfPts 正文字号，半磅整数（w:docDefaults 的 w:sz，出厂 22＝11pt）。0＝不改。
+	BodyHalfPts int
+	// LineHeight 行距倍数（CSS 的 line-height，落成 Normal 样式的 w:line＝240×倍数）。0＝不改。
+	LineHeight float64
+	// AccentColor 强调色：姓名、栏目标题、条目标题共用那一枚。空＝三处都不上色。
+	AccentColor string
+	// NameHalfPts 姓名字号（Heading1 的 w:sz）。0＝不改。
+	NameHalfPts int
+	// CenterName 姓名是否居中（Heading1 的 w:jc）。网页里 .hd 写了 text-align:center 才为真。
+	CenterName bool
+	// SectionHalfPts 栏目标题字号（Heading2 的 w:sz）。0＝不改。
+	SectionHalfPts int
+	// SectionRuleEighths 栏目标题下划线的粗细，单位 1/8 磅（w:pBdr 的 w:sz，与表格边框同一把尺）。
+	// 必须与 AccentColor 同时非零才画线：没有颜色的线在 Word 里是一根黑线，比不画更坏。
+	// 上限 128（16 磅）——Word 这个字段是 8 位无符号整数，越界了它照样显示文件、照样不画线。
+	SectionRuleEighths int
+	// Margins 页面内距；nil＝不改（出厂四边各 1440 缇＝1 英寸）。
+	Margins *PageMargins
+}
+
+// PageMargins 页面内距四值，单位缇（1/20 磅，Word 的 pgMar 就是这个单位）。
+type PageMargins struct {
+	Top    int // w:pgMar 的 top
+	Right  int // w:pgMar 的 right
+	Bottom int // w:pgMar 的 bottom
+	Left   int // w:pgMar 的 left
 }
 
 // PatchReport 定点改写的逐条结果。
@@ -239,8 +298,12 @@ func ExtOf(path string) Ext {
 }
 
 // UnsupportedExt 统一的「格式不支持」错误文案，带上实际扩展名。
+//
+// Excel 那一族必须把五形一次报全：只报 .xlsx 时，用户手里那份 .xlsm 会照着文案去「另存为
+// .xlsx」，而它本来就能直接打开——这句文案是这一族对外唯一的口径出处。
 func UnsupportedExt(ext Ext) error {
-	return fmt.Errorf("%w: .%s（支持 docx / pptx / xlsx / pdf；旧二进制格式 .doc/.ppt/.xls 不支持）",
+	return fmt.Errorf("%w: .%s（支持 docx / pptx / xlsx（含 xlsm / xlt / xltm / xlam）/ pdf，"+
+		"以及只读的旧版 .doc；.ppt/.xls 这类旧二进制格式不支持）",
 		ErrUnsupportedExt, ext)
 }
 

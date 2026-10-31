@@ -197,6 +197,18 @@ func appendText(sb *strings.Builder, text string, continuation bool) {
 	sb.WriteString(text)
 }
 
+// hasAttachedUserMessage 本会话里是否已经有带附件的用户消息。
+//
+// 只问「有没有」，不问「是哪一条」：素材挂一次就够，重复挂会让同一份 PDF 在请求里出现两次。
+func (s *loopSessionState) hasAttachedUserMessage() bool {
+	for _, m := range s.messages {
+		if m.Role == model.RoleUser && len(m.Attachments) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func hasUserMessage(history []model.ChatMessage) bool {
 	for _, m := range history {
 		if m.Role == model.RoleUser && strings.TrimSpace(m.Content) != "" {

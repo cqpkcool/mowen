@@ -1,0 +1,11 @@
+/* ---- 节点编辑弹窗「配置分类」左栏的宽度 ----
+   2026-10-24 从 06-canvas-committee-reviewer.css 拆出：那一片被这一条规则顶过 1,000 行闸门
+   （体量围栏 TestNoOversizedSourceFiles）。切点选在这一条上是因为它自成一组：只认
+   --wm-rail-w 一个变量，不读 06 里别的规则，也不被它们读。06b 排在 06 之后靠的是
+   '-'(0x2D) < 'b'(0x62)，与 02b-composer-area.css 同一种拆法。 */
+/* 2026-10-24 用户截图裁定「宽度调小」：这一栏从全局那一档 256px 收到 160px。
+   只写节点弹窗自己这一枚，另外三张两栏窗（基本信息 / 员工 / 定时任务）照旧读 04 的缺省，不连坐。
+   栏宽仍然只有一个出处：拖动条往同一枚 .modal-body 上写 inline 的 --wm-rail-w，inline 盖过本条，
+   所以这里不养第二份宽度账。160 是「配置分类」那枚四字标题（11px）加两字条目（12px）在最紧一档
+   还留得住的宽度；要再窄就往左拖，下限 120 在 agentloop.js/04 的 alBindRailResizer 里。 */
+.rf-node-modal .modal-body.wm-config { --wm-rail-w: 160px; }

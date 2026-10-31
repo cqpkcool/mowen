@@ -32,7 +32,9 @@ func NewMcpTool(serverID string, meta *model.McpToolMeta, client spi.McpClient) 
 	if title := strings.TrimSpace(meta.Title()); title != "" {
 		desc = prefix + title + " — " + meta.Description()
 	}
-	bt := tsvc.NewBaseTool(name, desc, false, "mcp", meta.InputSchema())
+	// 只读位跟着服务器的担保走（原来写死 false）：写死时任何 MCP 工具都过不了只读策略那道门，
+	// 而前端那一列「只读」对全部 MCP 工具都是错的。判据只认 annotations 里显式的 true。
+	bt := tsvc.NewBaseTool(name, desc, meta.ReadOnlyHint(), "mcp", meta.InputSchema())
 	return &McpTool{
 		BaseTool:       bt,
 		serverID:       serverID,

@@ -102,10 +102,23 @@ func (m ChatMessage) ToAPIForRequest(thinking bool) jsonx.Object {
 	return m.ToAPI(thinking)
 }
 
-// visionContent 用户消息带图片且为视觉输入时，构造 OpenAI 多模态 content 数组；否则返回纯文本字符串。
+// FileDataKey 附件对象上临时存放 base64 文件数据的键。
+//
+// 与 ImageRef.DataURL 同一条纪律：只在构造请求的那一瞬存在，绝不落库、绝不进展示 JSON——
+// 一份 PDF 的 base64 能把 messages 表与 chat_events 撑大三倍，而它对用户没有任何意义。
+const FileDataKey = "fileData"
+
+// visionContent 用户消息带图片或文件时，构造 OpenAI 多模态 content 数组；否则返回纯文本字符串。
+//
+// 文件块与图片同一条路：模型自己读原文件，而不是我们这边先转一道文字再喂给它。
+// 差别是压不压缩——正文折进 Content 会随历史一起被压缩器摘要掉（跑了几轮之后模型手上
+// 就没素材了，只能凭记忆重写一份残缺的），而文件块是每次发请求时现挂上去的，不占历史文本。
 func (m ChatMessage) visionContent() any {
 	text := m.Content
-	if m.Role != RoleUser || len(m.Images) == 0 {
+	if m.Role != RoleUser {
+		return text
+	}
+	if len(m.Images) == 0 && !m.hasFileBlock() {
 		return text
 	}
 	parts := jsonx.NewArray()
@@ -128,7 +141,37 @@ func (m ChatMessage) visionContent() any {
 		part.Put("image_url", iu)
 		parts.Add(part)
 	}
+	for _, at := range m.Attachments {
+		if at == nil {
+			continue
+		}
+		fd := at.Str(FileDataKey)
+		if fd == "" {
+			continue
+		}
+		name := at.Str("name")
+		if name == "" {
+			name = at.Str("url")
+		}
+		part := jsonx.NewObject()
+		part.Put("type", "file")
+		f := jsonx.NewObject()
+		f.Put("filename", name)
+		f.Put("file_data", fd)
+		part.Put("file", f)
+		parts.Add(part)
+	}
 	return parts
+}
+
+// hasFileBlock 是否已有附件备好了文件块数据。
+func (m ChatMessage) hasFileBlock() bool {
+	for _, at := range m.Attachments {
+		if at != nil && at.Str(FileDataKey) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // ToJSON 前端展示 / 持久化用：content 始终为文本，图片以独立 images 列表携带（不含 base64 dataUrl）。
@@ -146,6 +189,12 @@ func (m ChatMessage) ToJSON() jsonx.Object {
 	if len(m.Attachments) > 0 {
 		arr := jsonx.NewArray()
 		for _, att := range m.Attachments {
+			// fileData 是发请求前现读盘填的 base64，只属于那一次请求：
+			// 留在对象里会随这条消息落进 messages 表与 chat_events（一份 PDF 撑大三倍）。
+			if att != nil && att.Str(FileDataKey) != "" {
+				att = att.Copy() // Object 是 map，直接 Remove 会连请求里那一份一起抹掉
+				att.Remove(FileDataKey)
+			}
 			arr.Add(att)
 		}
 		o.Put("attachments", arr)

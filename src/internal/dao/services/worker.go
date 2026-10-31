@@ -27,6 +27,14 @@ type Worker struct {
 	ClientConfig string `json:"clientConfig"` // 客户配置（纯文本，可编辑）
 	CreatedAt    int64  `json:"createdAt"`
 	UpdatedAt    int64  `json:"updatedAt"`
+	// SeedLoopType 新建员工这一刻要按哪一类默认模板铺画布（13 类字面值，空串 = standard）。
+	//
+	// 【不落库、不回收】workers 表没有这一列：画布类型一旦铺完就住在 agentloop_graphs.loop_type 里，
+	// 之后用户在画布上切类型以那边为准，这里再存一份就是第二个事实来源。
+	// 所以它只被 WorkersDao.Create 的种子那一句读走，其余场合是死值——json:"-" 也因此是刻意的：
+	// 它不该出现在任何 HTTP 响应里，否则前端会以为「员工有个画布类型字段」可以回写。
+	// 取值来自角色预设的 LoopType（前端套用预设时带上来），源:internal/dao/services/role_preset.go:RolePreset.LoopType
+	SeedLoopType string `json:"-"`
 }
 
 // ModelConfigJSON 模型配置 JSON（解析失败返回空对象）。

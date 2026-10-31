@@ -13,7 +13,7 @@ import (
 // taskLog 任务表日志（项目统一走 common.LogOf，不用标准 log）。
 var taskLog = common.LogOf("TaskStore")
 
-const taskCols = "id,worker_id,session_id,user_text,images_json,mode,status,seq,created_at,started_at,ended_at,user_msg_id,parent_task_id,root_task_id,source,source_name"
+const taskCols = "id,worker_id,session_id,user_text,images_json,attachments_json,mode,status,seq,created_at,started_at,ended_at,user_msg_id,parent_task_id,root_task_id,source,source_name"
 
 // sourceNameUser 用户（真实使用者）提交时的角色名（需求 8.2：source=user 记「我」）。
 const sourceNameUser = "我"
@@ -33,27 +33,27 @@ func NewTaskStore(ds *DataStore) *TaskStore { return &TaskStore{ds: ds} }
 
 // Insert 提交即持久化一条待处理任务（status=pending），返回任务 id。
 // 默认 source='user'、角色名「我」、parent_task_id=”（根任务，root_task_id=自身 id）。
-func (d *TaskStore) Insert(workerID, sessionID, userText, imagesJSON, mode string) string {
-	return d.insertTask(workerID, sessionID, userText, imagesJSON, mode, "", "user", sourceNameUser)
+func (d *TaskStore) Insert(workerID, sessionID, userText, imagesJSON, attachmentsJSON, mode string) string {
+	return d.insertTask(workerID, sessionID, userText, imagesJSON, attachmentsJSON, mode, "", "user", sourceNameUser)
 }
 
-// InsertChild 评审闭环专用：新建一条「修订子任务」（status=pending），parentTaskID 指向父任务、
-// source 一般为 'reviewer'、sourceName 为发起者角色名。绝不覆写原任务行（需求第八节）。
-func (d *TaskStore) InsertChild(workerID, sessionID, userText, imagesJSON, mode, parentTaskID, source, sourceName string) string {
+// InsertChild 新建一条「派生任务」（status=pending），parentTaskID 指向父任务、
+// source/sourceName 为发起者身份（空串回落 user /「我」）。绝不覆写原任务行。
+func (d *TaskStore) InsertChild(workerID, sessionID, userText, imagesJSON, attachmentsJSON, mode, parentTaskID, source, sourceName string) string {
 	if parentTaskID == "" {
 		// 防御：无父任务不应走子任务路径，退化为普通根任务插入。
 		taskLog.Warn("InsertChild 调用但 parentTaskID 为空，退化为根任务插入")
-		return d.Insert(workerID, sessionID, userText, imagesJSON, mode)
+		return d.Insert(workerID, sessionID, userText, imagesJSON, attachmentsJSON, mode)
 	}
 	src := source
 	if src == "" {
-		src = "reviewer"
+		src = "user"
 	}
 	name := sourceName
 	if name == "" {
-		name = "评审委员会"
+		name = sourceNameUser
 	}
-	return d.insertTask(workerID, sessionID, userText, imagesJSON, mode, parentTaskID, src, name)
+	return d.insertTask(workerID, sessionID, userText, imagesJSON, attachmentsJSON, mode, parentTaskID, src, name)
 }
 
 // insertTask 底层插入：在「同一次 ds.Exec」内算 seq、解析 root 并插入，保证并发顺序正确。
@@ -64,12 +64,16 @@ func (d *TaskStore) InsertChild(workerID, sessionID, userText, imagesJSON, mode,
 //
 // 「读父 root → 算 seq → INSERT」三步必须落在同一次 ds.Exec 内：ds.mu 只保单个 Exec 原子，
 // 拆成多次 Exec 会让并发提交算出相同 seq，任务执行顺序错乱（历史 bug，见 seq 注释）。
-func (d *TaskStore) insertTask(workerID, sessionID, userText, imagesJSON, mode, parentTaskID, source, sourceName string) string {
+func (d *TaskStore) insertTask(workerID, sessionID, userText, imagesJSON, attachmentsJSON, mode, parentTaskID, source, sourceName string) string {
 	id := common.IDOf("task")
 	now := time.Now().UnixMilli()
 	img := imagesJSON
 	if img == "" {
 		img = "[]"
+	}
+	atts := attachmentsJSON
+	if atts == "" {
+		atts = "[]"
 	}
 	m := mode
 	if m == "" {
@@ -105,8 +109,8 @@ func (d *TaskStore) insertTask(workerID, sessionID, userText, imagesJSON, mode, 
 			}
 		}
 		if _, e := db.Exec(
-			"INSERT INTO tasks("+taskCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-			id, workerID, sessionID, orEmpty(userText), img, m, services.TaskPending,
+			"INSERT INTO tasks("+taskCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			id, workerID, sessionID, orEmpty(userText), img, atts, m, services.TaskPending,
 			seq, now, int64(0), int64(0), "", parent, root, src, name); e != nil {
 			return e
 		}
@@ -157,8 +161,8 @@ func (d *TaskStore) MarkDone(id string) { d.setStatus(id, services.TaskDone) }
 // MarkCancelled 置任务为已取消。
 func (d *TaskStore) MarkCancelled(id string) { d.setStatus(id, services.TaskCancelled) }
 
-// Reopen 已被移除：工作室评审闭环不再「覆写原任务行续跑」，改为 InsertChild 新建修订子任务（parent_task_id + source='reviewer'），
-// 保证用户原始任务（根任务）永不被评审反馈覆盖（需求第八节）。
+// Reopen 已被移除：续跑不再「覆写原任务行」，改为 InsertChild 新建派生任务（parent_task_id），
+// 保证用户原始任务（根任务）永不被后续轮次覆盖。
 
 // write 写路径统一收口：Exec 的错误必须当场进日志。
 // 任务状态写失败是**有后续后果**的静默 —— 终态没落库的任务会以 running 留在表里，
@@ -253,12 +257,82 @@ func (d *TaskStore) DeleteBySession(workerID, sessionID string) {
 	})
 }
 
+// SessionUploadFiles 收集某会话全部任务里引用到的上传文件（/uploads/<name> 形状）文件名。
+//
+// 与 ConversationDao.SessionUploadFiles 同一个目的：清空会话时任务侧引用的附件物理文件也要删。
+// 任务在 clear 流程里随后被 DeleteBySession 物理删除，所以这一查必须排在它之前；重复引用的文件名
+// 已由本方法去重，跨 messages/tasks 的去重交给 clear 处理器统一做。
+func (d *TaskStore) SessionUploadFiles(workerID, sessionID string) []string {
+	if sessionID == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	d.write("SessionUploadFiles", func(db *sql.DB) error {
+		rows, e := db.Query("SELECT attachments_json FROM tasks WHERE worker_id=? AND session_id=?", workerID, sessionID)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw sql.NullString
+			if e2 := rows.Scan(&raw); e2 != nil {
+				taskLog.Warn("SessionUploadFiles 读取 attachments_json 失败 worker=" + workerID + " session=" + sessionID + ": " + e2.Error())
+				continue
+			}
+			for _, n := range uploadNamesFromAttachmentJSON(raw.String) {
+				if !seen[n] {
+					seen[n] = true
+					out = append(out, n)
+				}
+			}
+		}
+		return rows.Err()
+	})
+	return out
+}
+
 // DeleteByWorker 物理删除某 worker 的全部任务记录（不论状态）。
 func (d *TaskStore) DeleteByWorker(workerID string) {
 	d.write("DeleteByWorker", func(db *sql.DB) error {
 		_, e := db.Exec("DELETE FROM tasks WHERE worker_id=?", workerID)
 		return e
 	})
+}
+
+// UploadFiles 收集单条任务自身 attachments_json 里引用到的上传文件（/uploads/<name> 形状）文件名。
+//
+// 用途：删除单条任务时，任务行自身携带的附件（工具产出 / 用户随任务上传）引用的物理文件必须跟着删。
+// 只返回文件名（up_xxx.ext），不带目录。与 SessionUploadFiles 同口径。
+// 注意：任务消息里的附件由 ConversationDao.UploadFilesByTask 收集，本方法只管任务行这一截。
+func (d *TaskStore) UploadFiles(taskID string) []string {
+	if taskID == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	d.write("UploadFiles", func(db *sql.DB) error {
+		rows, e := db.Query("SELECT attachments_json FROM tasks WHERE id=?", taskID)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw sql.NullString
+			if e2 := rows.Scan(&raw); e2 != nil {
+				taskLog.Warn("UploadFiles 读取 attachments_json 失败 task=" + taskID + ": " + e2.Error())
+				continue
+			}
+			for _, n := range uploadNamesFromAttachmentJSON(raw.String) {
+				if !seen[n] {
+					seen[n] = true
+					out = append(out, n)
+				}
+			}
+		}
+		return rows.Err()
+	})
+	return out
 }
 
 // TaskIDsWithOutput 返回某会话中「已产生实际产出」的任务 id 集合。
@@ -473,7 +547,7 @@ func (d *TaskStore) FindByID(id string) (*services.TaskRow, error) {
 	var err error
 	// 外层 Exec 的 error 也要并入返回：注释承诺「数据库异常返回 error」，
 	// 旧实现却 `_ =` 丢掉它 —— 连接层出错时只会得到 (nil, nil)，与「任务不存在」不可分
-	// （评审链据此判断 lastTask 状态，读到「不存在」就直接跳过，整条链静默失忆）。
+	// （调用方据此判断 lastTask 状态，读到「不存在」就直接跳过）。
 	if execErr := d.ds.Exec(func(db *sql.DB) error {
 		result, err = selectTaskByID(db, id)
 		return nil
@@ -592,6 +666,7 @@ func mapTask(rows *sql.Rows) (*services.TaskRow, error) {
 	t.SessionID = str(m, "session_id")
 	t.UserText = str(m, "user_text")
 	t.ImagesJS = str(m, "images_json")
+	t.AttachmentsJS = str(m, "attachments_json")
 	t.Mode = str(m, "mode")
 	t.Status = str(m, "status")
 	t.Seq = intv(m, "seq")
@@ -615,7 +690,7 @@ func mapTask(rows *sql.Rows) (*services.TaskRow, error) {
 func (d *TaskStore) ParentTaskID(id string) string {
 	var v string
 	// 空串同时是「根任务」和「查不到」的返回值，所以读失败必须出声，
-	// 否则一次 DB 抖动会把子任务当根任务展示（评审链的层级就此消失）。
+	// 否则一次 DB 抖动会把子任务当根任务展示（任务链的层级就此消失）。
 	if err := d.ds.Exec(func(db *sql.DB) error {
 		return db.QueryRow("SELECT parent_task_id FROM tasks WHERE id=?", id).Scan(&v)
 	}); err != nil && err != sql.ErrNoRows {

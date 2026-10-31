@@ -28,7 +28,7 @@ type AgentRequest struct {
 	// Mode assistant / ask / plan；ask 与 plan 只放行只读工具。
 	Mode string
 	// ToolPolicy 显式工具策略：非空时 agent 直接采用，跳过 Mode 默认推导与 worker.config 收窄；
-	// 用于评审委员（独立会话）等需自定义工具集的场景。为空则由 agent 按 Mode + worker.config 推断。
+	// 用于需自定义工具集的调用方（如模板整理）。为空则由 agent 按 Mode + worker.config 推断。
 	ToolPolicy tsvc.ToolPolicy
 	// Stream 是否流式。
 	Stream bool
@@ -37,10 +37,6 @@ type AgentRequest struct {
 	// TaskID 触发本次运行的任务 id（由调度器 RequestFromTask 注入），透传至 agent loop 引擎写入
 	// LoopRun.TaskID，使「删除任务 / 清空会话」能精确级联清理运行记录。手动运行无任务，留空。
 	TaskID string
-	// Internal 内部评审 agent 标记：为 true 表示本次运行来自工作室评审委员会（模拟人），
-	// 而非正常用户提交。agent 内部据此决定是否计入正常统计 / 状态快照，且评审数据独立落 task_review_* 表。
-	Internal bool
-
 	// 仅用于调用追踪
 	RequestURL  string
 	HTTPMethod  string

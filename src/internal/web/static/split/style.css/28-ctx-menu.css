@@ -1,0 +1,34 @@
+/* 共用右键菜单（app.js/01b 的 mowenCtxOpen 建的就是这一枚）。
+   2026-10-24 用户裁定「功能按钮都转移到右键菜单」，模板库树与 dock 文件面板共用一份形状，
+   于是这套类从 style.css/27（模板栏专篇）搬到这一片：菜单挂的是 document.body，
+   **不许**加任何 .resume-tpl-panel / .dock-* 前缀——带了前缀就等着被宿主列表的 overflow 裁掉，
+   或者盖不到节点弹窗之上。z-index 要压过弹窗（节点弹窗那一片的最高层），取 100000。
+   颜色全走主题 token（带降级值），明暗两套都吃。 */
+.ui-ctx {
+  position: fixed; z-index: 100000; min-width: 148px;
+  display: flex; flex-direction: column; gap: 1px;
+  padding: 4px; margin: 0;
+  background: var(--bg-1, #252526);
+  border: 1px solid var(--border, #3c3c3c); border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .45);
+  font-size: 13px;
+}
+.ui-ctx[hidden] { display: none; }
+.ui-ctx .ui-ctx-item {
+  display: block; width: 100%; text-align: left;
+  padding: 6px 10px; border: 0; border-radius: 4px;
+  background: transparent; color: var(--text, #cccccc);
+  font: inherit; font-size: 13px; cursor: pointer;
+}
+.ui-ctx .ui-ctx-item:hover { background: var(--accent, #4A86E8); color: #fff; }
+/* 不可恢复那几条（删除文件/目录/模板）：整条红字，只有悬停时反过来（红底白字），
+   与那一条「点了就没了」的动作对齐——菜单里所有条目长得一样才最危险。 */
+.ui-ctx .ui-ctx-item.ui-ctx-del { color: #E5534B; }
+.ui-ctx .ui-ctx-item.ui-ctx-del:hover { background: #E5534B; color: #fff; }
+/* 分组线（2026-10-25：文件行那五条里「在此新建…」与「打开…」是两拨事，按截图给一条分隔）。
+   它是**装饰**不是条目：走 div 不走 button，于是 .ui-ctx-item 的条数与下标不被它挪动，
+   e2e 数的「菜单里几条动作」照旧。 */
+.ui-ctx .ui-ctx-sep {
+  height: 1px; margin: 3px 6px; padding: 0;
+  background: var(--border, #3c3c3c);
+}

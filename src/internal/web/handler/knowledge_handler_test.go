@@ -109,6 +109,10 @@ type kbFaceStub struct {
 	gotIdxs          []int
 	delChunkN        int
 	delChunkErr      error
+
+	refinedText  string // GetRefinedKnowledgePoints 的返回值（知识点全文）
+	refinedErr   error
+	refinedCalls int
 }
 
 func (f *kbFaceStub) Ready() (bool, string) { return f.ready, f.reason }
@@ -165,6 +169,11 @@ func (f *kbFaceStub) DeleteChunks(ctx context.Context, kbID, docID string, idxs 
 	f.delChunkCalls++
 	f.gotCtx, f.gotKbID, f.gotDocID, f.gotIdxs, f.gotOverride = ctx, kbID, docID, idxs, serverURLOverride
 	return f.delChunkN, f.delChunkErr
+}
+func (f *kbFaceStub) RefinedKnowledgePoints(ctx context.Context, kbID, docID, serverURLOverride string) (string, error) {
+	f.refinedCalls++
+	f.gotCtx, f.gotKbID, f.gotDocID, f.gotOverride = ctx, kbID, docID, serverURLOverride
+	return f.refinedText, f.refinedErr
 }
 func (f *kbFaceStub) IngestAt(ctx context.Context, workerID, name, sourcePath, serverURLOverride string) (*kb.Base, *kb.IngestResult, error) {
 	f.calls++
@@ -227,7 +236,7 @@ func kbSetup(t *testing.T) (*kbEnv, func()) {
 		meta:     kb.NewSqliteMeta(factory.DB(), func() int64 { return time.Now().UnixMilli() }),
 		workerID: kbWorkerID,
 		wh: NewWorkerHandler(&chat.SessionOutputBus{}, cfg.CreateFromArgs([]string{"--rootDir", dir}),
-			nil, factory.Workers, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)}
+			nil, factory.Workers, nil, nil, nil, nil, nil, nil)}
 	return env, func() { factory.Close(); os.RemoveAll(dir) }
 }
 
@@ -852,5 +861,72 @@ func TestKnowledgeHandlerListBasesProjectsUploadPolicy(t *testing.T) {
 	}
 	if f.policyCalls != 1 {
 		t.Errorf("UploadPolicy 被问了 %d 次，期望 1 次", f.policyCalls)
+	}
+}
+
+// ───────────────── 知识点整理预览那条读口（GET /knowledge/refined） ─────────────────
+
+// TestKnowledgeHandlerRefinedPassesThroughAndGuards 五条判点各管一种失效：
+// ① kbId/docId/serverUrl 三格都被递到核心层（覆写没递下去就是「面板查 B 台的知识点、A 台的块」）；
+// ② 回包 text 原样递出（截断/包装会让用户以为整理结果只有那么长）；
+// ③ 缺 docId 一律 400，且核心层一次没被调（`docId` 留空是「读整库」的形状，不能在面板上成为可达状态）；
+// ④ 台账里没有这一篇 / 不属于本员工 → 404 / 403，核心层同样一次没被调；
+// ⑤ 非 PDF（没有 sidecar）回 text:"" 且仍是 200——预览是副本，缺失不是故障。
+func TestKnowledgeHandlerRefinedPassesThroughAndGuards(t *testing.T) {
+	env, cleanup := kbSetup(t)
+	defer cleanup()
+	base := &kb.Base{ID: kb.BaseID(env.workerID, "产品文档"), WorkerID: env.workerID, Name: "产品文档",
+		SourcePath: `D:/docs/product`, Status: kb.BaseStatusReady}
+	if err := env.meta.UpsertBase(context.Background(), base); err != nil {
+		t.Fatalf("写入库行失败: %v", err)
+	}
+	doc := &kb.Doc{ID: "doc-pdf", KBID: base.ID, SourcePath: `D:/docs/product/b.pdf`,
+		SourceName: "b.pdf", ContentHash: "h-1", Status: kb.DocStatusOK}
+	if err := env.meta.PutDoc(context.Background(), doc); err != nil {
+		t.Fatalf("写入文档行失败: %v", err)
+	}
+	want := "- 知识点甲\n- 知识点乙"
+	f := &kbFaceStub{ready: true, meta: env.meta, refinedText: want}
+	router := kbRouter(t, env, f)
+	p := "/api/ai/workers/" + env.workerID + "/knowledge/refined"
+
+	// ① ② 正常那一格：三格入参 + 原文递出。
+	res := kbReq(t, router, "GET", p+"?kbId="+base.ID+"&docId=doc-pdf&serverUrl="+kbAddrB, "")
+	if res.code != 200 {
+		t.Fatalf("状态码 = %d，期望 200：%s", res.code, res.body)
+	}
+	if f.refinedCalls != 1 {
+		t.Fatalf("核心层被调 %d 次，期望 1", f.refinedCalls)
+	}
+	if f.gotKbID != base.ID || f.gotDocID != "doc-pdf" || f.gotOverride != kbAddrB {
+		t.Errorf("递下去的参数不对：kbId=%q docId=%q override=%q", f.gotKbID, f.gotDocID, f.gotOverride)
+	}
+	if got, _ := res.data["text"].(string); got != want {
+		t.Errorf("回包 text = %q，期望 %q", got, want)
+	}
+
+	// ③ 缺 docId：400 且没有调核心层（多调一次就等于「空 docId 也去读了一遍」）。
+	f.refinedCalls, f.refinedErr = 0, nil
+	if res := kbReq(t, router, "GET", p+"?kbId="+base.ID, ""); res.code != 400 {
+		t.Errorf("缺 docId 状态码 = %d，期望 400：%s", res.code, res.body)
+	}
+	if f.refinedCalls != 0 {
+		t.Errorf("缺 docId 时核心层仍被调了 %d 次", f.refinedCalls)
+	}
+
+	// ④ 点名不到这一篇：404，核心层不调。
+	if res := kbReq(t, router, "GET", p+"?kbId="+base.ID+"&docId=doc-nope", ""); res.code != 404 {
+		t.Errorf("点名不到的状态码 = %d，期望 404：%s", res.code, res.body)
+	}
+	if f.refinedCalls != 0 {
+		t.Errorf("点名不到时核心层仍被调了 %d 次", f.refinedCalls)
+	}
+
+	// ⑤ 没有整理结果（非 PDF / 整理失败）：200 + 空串，不是错误。
+	f.refinedText = ""
+	if res := kbReq(t, router, "GET", p+"?kbId="+base.ID+"&docId=doc-pdf", ""); res.code != 200 {
+		t.Errorf("无整理结果状态码 = %d，期望 200：%s", res.code, res.body)
+	} else if got, _ := res.data["text"].(string); got != "" {
+		t.Errorf("无整理结果应回空串，实得 %q", got)
 	}
 }

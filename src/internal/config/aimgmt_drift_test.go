@@ -20,7 +20,6 @@ func TestConfigDriftGuard(t *testing.T) {
 		"ai.context.enforcement",
 		"ai.context.compactMode",
 		"ai.context.compactSummarizerBudget",
-		"reviewer.timeoutMs", "reviewer.maxLoopRounds", "review.async",
 	} {
 		found := false
 		for _, uk := range userFileKeys {
@@ -44,7 +43,6 @@ func TestConfigDriftGuard(t *testing.T) {
 		"contextTokenBudget", "contextCompactTriggerPercent",
 		"contextEnforcement",
 		"contextCompactSummarizerBudget",
-		"reviewerTimeoutMs", "reviewerMaxLoopRounds", "reviewAsync",
 	} {
 		if !have[n] {
 			t.Fatalf("前端 schema 缺失字段 %s（fields 表漏登记）", n)
@@ -127,16 +125,13 @@ func TestBackfillMissingDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"ai.context.compactSummarizerBudget", "review.async", "ai.agent.modelRetryCount"} {
+	for _, k := range []string{"ai.context.compactSummarizerBudget", "ai.agent.modelRetryCount"} {
 		if !strings.Contains(string(raw), k+"=") {
 			t.Fatalf("自愈回写缺失 %s", k)
 		}
 	}
 	if got := c.ContextCompactTriggerPercent(); got != 0.85 {
 		t.Fatalf("缺失键应按内置默认补齐，got %v want 0.85", got)
-	}
-	if got := c.ReviewerMaxLoopRounds(); got != 8 {
-		t.Fatalf("评审键应补齐，got %d want 8", got)
 	}
 	// 回环：补齐后的键可经 UpdateConfig 修改并生效
 	patch := jsonx.NewObject()

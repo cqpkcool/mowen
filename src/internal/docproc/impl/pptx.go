@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	pptxPartPresentation = "ppt/presentation.xml"
+	pptxPartPresentation = ooxml.PartPresentation
 	pptxPartPresRels     = "ppt/_rels/presentation.xml.rels"
 )
 
@@ -33,40 +33,14 @@ func (e *pptxEngine) Write(md, dstAbs string, o spi.WriteOptions) error {
 
 // pptxSlideParts 按放映顺序给出每张幻灯片的 part 名。
 //
-// 顺序只能问 presentation.xml 的 sldIdLst：part 名里的数字是历史遗留
-// （删过、插过、从别家文稿复制过来都会让它与放映序不一致），按文件名排序会把第 3 张放到第 1 张前面。
+// 排法住在 ooxml.PresentationSlides（判据见那里的注释）：这一族的 s:N 锚点与版式侧的
+// 「第 N 张」必须是同一条序列，两边各数一遍迟早分叉，而分叉不报错。
 func pptxSlideParts(a *ooxml.Archive) []string {
-	raw, ok := a.Data(pptxPartPresentation)
-	if !ok {
-		return nil
-	}
-	root, err := ooxml.ParseTree(raw)
-	if err != nil {
-		return nil
-	}
-	rs := parseRels(mustPart(a, pptxPartPresRels))
-	lst := root.FirstChild("sldIdLst")
-	if lst == nil {
-		return nil
-	}
 	var out []string
-	for _, s := range lst.All("sldId") {
-		// 按 local 取：ParseTree 让带命名空间的 r:id 占住 "id" 这个键，
-		// 写成 Attr("r:id") 永远取不到（Go 给的 Space 是 URI 而不是前缀），
-		// 于是放映序整条为空，错误信息还指向「这份 pptx 缺 presentation.xml」。
-		rid := s.Attr("id")
-		target, mode := rs.Target(rid)
-		if target == "" || mode == "External" {
-			continue
-		}
-		out = append(out, ooxml.RelPart("ppt", target))
+	for _, s := range ooxml.PresentationSlides(a) {
+		out = append(out, s.Part)
 	}
 	return out
-}
-
-func mustPart(a *ooxml.Archive, name string) []byte {
-	d, _ := a.Data(name)
-	return d
 }
 
 // pptxParagraphs 一枚 slide part 里可寻址的段落与其文本节点，均为文档顺序。
@@ -109,28 +83,10 @@ func pptxAddressable(elems []ooxml.Element, p ooxml.Element) bool {
 
 // pptxParagraphNodes 子树里全部可寻址的 a:p（文档顺序）。
 //
-// 排除分支必须与 pptxAddressable 逐条对应：读取侧发号走这里，改写侧定位走那边，
-// 两边只要差一种容器（少排一个 Fallback、或多排一个 tbl），锚点就从那一处开始全体错位，
-// 而错位后的改写照样落盘、照样不报错。
+// 判据住在 ooxml.PptxAddressableParas：读取侧发号、改写侧定位与版式侧预览的 data-anchor
+// 是这一条规则的三个读者，各自写一遍排除清单迟早分叉，而分叉不报错。
 func pptxParagraphNodes(n *ooxml.Node) []*ooxml.Node {
-	var out []*ooxml.Node
-	var walk func(*ooxml.Node)
-	walk = func(cur *ooxml.Node) {
-		for _, c := range cur.Children {
-			switch c.Local {
-			case "Fallback", "extLst", "tbl":
-				continue
-			}
-			if c.Local == "p" {
-				out = append(out, c)
-				walk(c) // 段落里还能嵌表；表里的段落被上面那行挡掉，不领号
-				continue
-			}
-			walk(c)
-		}
-	}
-	walk(n)
-	return out
+	return ooxml.PptxAddressableParas(n)
 }
 
 // Read 每张幻灯片一节；树遍历与字节扫描两套枚举必须等长，不等长就写进 warnings。

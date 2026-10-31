@@ -3,6 +3,10 @@ package web
 // T-19 维护弹窗族的形状：角色预设维护 / 模型配置值表 / 全局默认配置这三张，从「居中的浮动卡片」
 // 换成 Qdrant 管理面板那一种覆盖区 —— 图标条右侧、顶栏以下、一直到窗口底边那一整块。
 //
+// 2026-10-29 起它们又以标签页打开（.tabbed）：自带标题条与 ✕ 退场，标题与出口都归顶栏里那条
+// .work-tabs（2026-10-30 起标签自身搬进顶栏，覆盖区于是铺满整个工作区）。那一条的接线与开合归
+// static_work_tabs_fence_test.go，这里只管「覆盖区那半几何还在、标题条那半真的没了」。
+//
 // 为什么要有这一格静态围栏（e2e 那边 verify_maint_tables.js 的 T4a~T4e 也在量）：形状由两个文件
 // 各出一半 —— 节点住在 index.html 的 .layout 里，几何住在 style.css/05 的一条类规则里。
 // 两者分开看都「像是对的」：节点挪回 body 下面，CSS 一字未改而覆盖范围整块错位；CSS 的
@@ -25,7 +29,7 @@ const (
 	regionCSSName  = "static/split/style.css/05-fullscreen-config-tables.css"
 	baseModalCSS   = "static/split/style.css/04-tasks-modals-trace.css"
 	regionBindJS   = "static/split/app.js/11-timeline-tail-model.js"
-	regionNodeMark = "<div class=\"modal region\" id=\"%s\" hidden>"
+	regionNodeMark = "<div class=\"modal region tabbed\" id=\"%s\" hidden>"
 )
 
 // regionIDs 这三张是被同一次裁定一起换形的（截图上框起来的那三行）。逐条点名而不是数个数：
@@ -143,16 +147,21 @@ func TestRegionStackingIsStrictlyIncreasing(t *testing.T) {
 	}
 }
 
-// ⑤ 标题条那一半：qp-head/qp-title/qp-close 三件齐，且关闭钮带 data-close（走的是 bindModals 那套
-// 生命周期，不是新造第二套开合）。
-func TestRegionHeadsAreQpHeadWithIconClose(t *testing.T) {
+// ⑤ 标题条那一半在 2026-10-29 整条退场：这三张以标签页打开，标题与出口都归顶部那条标签栏
+// （.work-tabs 由 app.js/12f 重画，见 static_work_tabs_fence_test.go）。所以这里是反向判据 ——
+// 面板自己那条头（.modal-head.qp-head 那三件）一件都不许再出现：留着就是两个出口（面板上一枚 ✕
+// 只管面板、标签上那枚管标签），而用户按的是哪一枚没有第二个读者能说清。
+//
+// 只点名这一族自己的那三件（qp-head / qp-title / qp-close），不按 `class="modal-head` 整类扫：
+// 角色预设的 AI 新建与编辑那两张弹式窗体叠在这块覆盖区**里面**，它们有自己的 .modal-head 与
+// data-close —— 那是「表单自己的 ✕ 只收自己一层」，与面板的标题是两件事。
+func TestRegionPanelsCarryNoHeadOfTheirOwn(t *testing.T) {
 	html := readStatic(t, "index.html")
 	for _, id := range regionIDs {
 		node := regionNode(t, html, id)
-		for _, need := range []string{`class="modal-head qp-head"`, `class="qp-title"`,
-			`class="qp-close" data-close`, `<svg class="i-svg"`} {
-			if !strings.Contains(node, need) {
-				t.Errorf("%s 的标题条缺 %s：这一族的头部就有了第二种形状（而 .modal-head span 那个选择器也读不到标题）", id, need)
+		for _, banned := range []string{`class="modal-head qp-head"`, `class="qp-title"`, `class="qp-close`} {
+			if strings.Contains(node, banned) {
+				t.Errorf("%s 里还有 %s：标签页那几张的标题与出口只在顶部标签栏（.work-tabs），面板自带一份就是第二个出口", id, banned)
 			}
 		}
 	}
@@ -185,16 +194,98 @@ func TestRegionCloseHitTestWalksUpToTheButton(t *testing.T) {
 	}
 }
 
-// ⑧ 同一块地皮只有一个主人：起 Qdrant 面板时先把还开着的覆盖区摘掉。反方向是刻意的 ——
-// 覆盖区那档层叠序号更高（见 ④），窗开着时面板就在下面等着，关掉窗又露回来，不必双向互斥。
+// ⑧ 同一块地皮只有一个主人：起 Qdrant 面板时先把还开着、层叠更高的覆盖区摘掉。
+// 2026-10-29 起标签页那几张（.tabbed）不在这条名单里 —— 它们由标签栏互斥
+// （12f 的 workTabActivate 一次只亮一张），而且显形/收起走的是 workTabOpen/Close 这一对。
+// 名单收窄成 `:not(.tabbed)` 是刻意的：只摘非标签那几张，才不会把栏上那枚标签留在「开着但面板被藏了」。
 func TestQdrantPanelEvictsOpenRegionPanels(t *testing.T) {
 	js := readRepoFile(t, qdrantShard)
 	_, body := cutAt(t, js, "function qdrantOpenPanel() {", "面板开")
 	body, _ = cutAt(t, body, "\n  }", "函数收尾")
-	if !strings.Contains(body, "$$('.modal.region')") || !strings.Contains(body, "hidden = true") {
-		t.Error("qdrantOpenPanel 不再摘掉开着的 .modal.region：点「Qdrant 管理」眼前仍是那张维护窗（按了没反应）")
+	if !strings.Contains(body, "$$('.modal.region:not(.tabbed)')") || !strings.Contains(body, "hidden = true") {
+		t.Error("qdrantOpenPanel 不再摘掉开着的非标签覆盖区：点「Qdrant 管理」眼前仍是那张维护窗（按了没反应）")
 	}
-	if strings.Index(body, "$$('.modal.region')") > strings.Index(body, "panel.classList.add('active')") {
+	if strings.Index(body, "$$('.modal.region:not(.tabbed)')") > strings.Index(body, "workTabOpen('qdrant')") {
 		t.Error("qdrantOpenPanel 里的顺序反了：先显形再摘窗，中间那一帧两层同时压在那块地上")
+	}
+	if !strings.Contains(body, "workTabOpen('qdrant')") {
+		t.Error("qdrantOpenPanel 没走标签栏那一个开合口：栏上不会出现「Qdrant 管理」这一枚，面板开着也没处切回来")
+	}
+}
+// ⑨ 2026-10-13 那次裁定把「只有一页」的明细窗也并进这一族（节点在 index.html/01b-region-detail-modals）：
+// 满屏层的标题画成一枚**选中状态的页签**，而页签说的是「同一块地皮上有几份可切换」，这一张不切。
+// 判据两条：形状必须与 ⑤ 那三张同源（qp-head 三件齐），且这一族里再也见不到页签那两件
+// （.dock-tab 与 .fm-title）。整仓只许 #fileModal 还挂着 dock-tab —— 那张的「预览 / 版式 / 源码」是真三页。
+var regionDetailIDs = []string{"traceModal"}
+
+func TestSinglePageDetailDialogsAreRegionOverlaysWithoutTabs(t *testing.T) {
+	html := readStatic(t, "index.html")
+	js := readStatic(t, "app.js")
+	// 整页先剥 HTML 注释再读：这一族的每一条「不要那样做」都写在邻近注释里，不剥的话那条禁令
+	// 自己会让这一格红，而下一次有人照着注释改形状时读到的是「已经红过一遍」。
+	// modalNode 按「下一张弹窗的开标签」收尾，最后一张的正文会一路够到后续分片的注释，所以整格都读 code。
+	code := regexp.MustCompile(`(?s)<!--.*?-->`).ReplaceAllString(html, " ")
+	for _, id := range regionDetailIDs {
+		node := modalNode(t, code, id)
+		for _, need := range []string{`class="modal-head qp-head"`, `class="qp-title"`,
+			`class="qp-close" data-close`, `<svg class="i-svg"`, `class="modal-body"`} {
+			if !strings.Contains(node, need) {
+				t.Errorf("#%s 的标题条缺 %s：这一张与那三张维护窗就不是同一种形状（用户 2026-10-13 的裁定是「统一按第二张图」）", id, need)
+			}
+		}
+		for _, banned := range []string{"dock-tab", "fm-title", "fullscreen-modal"} {
+			if strings.Contains(node, banned) {
+				t.Errorf("#%s 里出现了 %s：单页的弹窗又长回页签或满屏层", id, banned)
+			}
+		}
+	}
+	// dock-tab 的生产者只剩一张：#fileModal 那三枚真页签（预览 / 版式 / 源码）。多出来的那一处就是有人把单页又画成了可切换。
+	// 「版式」是第三份**独立内容**（另一条端点 files/doc-layout 现打的一棵纸面 DOM），不是同一页的第三种皮肤；
+	// 它在非 docx 上整枚不显形，所以这张的数量只在 markup 里涨，不会替别的弹窗开页签。
+	if n := strings.Count(code, `class="dock-tab`); n != 3 {
+		t.Errorf("index.html 里有 %d 个 dock-tab 节点（应为 3：预览 / 版式 / 源码，全在 #fileModal 里）：整页只有一份内容的弹窗不该长页签", n)
+	}
+	// .fm-title 这个类名在全仓不存在（HTML + JS 建壳都算）：它曾经是那枚「选中的页签」，删掉就要删干净。
+	for _, src := range []struct {
+		name, body string
+	}{{"index.html", code}, {"app.js", js}} {
+		if strings.Contains(src.body, "fm-title") {
+			t.Errorf("%s 里还写着 fm-title：标题条的唯一出处是 .qp-title，那枚页签形状已经整条退场", src.name)
+		}
+	}
+}
+
+
+// ⑩ 关闭那枚 ✕ 的两条线在每一处抄写里都得是完整的一对（2026-10-13 用户截图：「关闭按钮图标看不到」）。
+//
+// 病形态不是尺寸，是**属性名写重了**：第二支原本写成 `x2="4" y1="12"` —— 重复的 y1 被 HTML 解析器
+// 忽略、y2 缺省为 0，于是那条线从 (12,4) 画到 (4,0) 并被 svg 顶边裁掉，屏幕上只剩两条平行短斜线，
+// 读起来既不是 ✕ 也不是任何别的记号。编译、DOM 结构、类名、点击区全部照常，所以只有量几何才看得见。
+// 这一族在仓里逐字抄写的那几枚必须一处不落（QP_CLOSE_SVG 一枚 + 静态页面 4 枚 + 画布侧 3 枚；
+// 2026-10-29 三张维护窗与 Qdrant 面板去掉自带标题条后少了四枚，标签上的 ✕ 复用 QP_CLOSE_SVG 不新增），
+// 一处写错就是那一枚图标单独看不见，因此判据按「整类」给：每一处第一支后面必须紧跟第二支，抄写总数带下限闸。
+func TestCloseIconIsACompleteCrossInEveryCopy(t *testing.T) {
+	const (
+		first   = `<line x1="4" y1="4" x2="12" y2="12"/>`
+		second  = `<line x1="12" y1="4" x2="4" y2="12"/>`
+		broken  = `<line x1="12" y1="4" x2="4" y1="12"/>`
+		minCopy = 8
+	)
+	copies := 0
+	for _, src := range []string{"app.js", "index.html", "agentloop.js"} {
+		body := readStatic(t, src)
+		if n := strings.Count(body, broken); n != 0 {
+			t.Errorf("%s 里有 %d 处关闭图标写成 %s：重复的 y1 会被解析器丢掉、y2 缺省为 0，那枚 ✕ 少一条腿", src, n, broken)
+		}
+		for _, pair := range []string{first + second} {
+			if n := strings.Count(body, pair); n != strings.Count(body, first) {
+				t.Errorf("%s 里有 %d 支第一笔、却只有 %d 对完整的 ✕：有一处图标缺了第二条线",
+					src, strings.Count(body, first), n)
+			}
+		}
+		copies += strings.Count(body, first)
+	}
+	if copies < minCopy {
+		t.Errorf("完整的 ✕ 只剩 %d 处（这一族在仓里至少 %d 处抄写）：少的那一处是被人删了第二支线，不是抄写变少了", copies, minCopy)
 	}
 }

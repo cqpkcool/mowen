@@ -1,6 +1,6 @@
 package config
 
-// 运行期数值访问器：循环上限与超时、重试、停滞反馈、评审、待发队列、两条空闲看门狗。
+// 运行期数值访问器：循环上限与超时、重试、停滞反馈、待发队列、两条空闲看门狗。
 //
 // 从 aimgmt.go 拆出来只为了体量——全仓「单文件 ≤1000 行」由 web 包的 TestNoOversizedSourceFiles 执法，
 // 它登记的档位是「同包分文件、不改行为」。这一批一条判据都没动：访问器照旧只读 c.props 里那一份键，
@@ -152,23 +152,24 @@ func (c *aiManagementConfig) DevEnvPaths() map[string]string {
 	}
 }
 
-// ReviewerTimeoutMs 评审级独立超时（毫秒）：非流式评审调用 client.Chat 的总耗时上限，默认 120s。
-// 与 worker 的 model.timeoutMs 解耦——评审员端点挂起（内网网关偶发 blink）时按此上限放弃评审，
-// 走「评审调用失败」红线分支（Decision=error），绝不给 worker 回灌任何内容（R-6）。
-func (c *aiManagementConfig) ReviewerTimeoutMs() int {
-	return c.num("reviewer.timeoutMs", 120000)
+// ---------------------------------------------------- 图像与 OCR（全局选型，三处 OCR 消费者共用）
+
+// OcrEngineKind 当前 OCR 引擎档位：local（本地 PP-OCRv4 链，缺省）/ v6（本地 PP-OCRv6 那一本）/
+// windows（系统自带 OCR，仅 Windows）/ model（远程视觉模型）/ off（停用）。
+// 取值域与 fields 里 ai.ocr.engine 的 opts 一致，消费方见 engine.NewOcrEngineFor。
+func (c *aiManagementConfig) OcrEngineKind() string {
+	return c.str("ai.ocr.engine", defaultOf("ai.ocr.engine"))
 }
 
-// ReviewerMaxLoopRounds 评审员内部 agent loop 最大轮数，默认 8。
-// 不复用 worker 的 ai.agent.maxLoopRounds（默认 300），否则模型不吐 VERDICT 时会空转到 300 轮（R-5/③）。
-func (c *aiManagementConfig) ReviewerMaxLoopRounds() int {
-	return c.num("reviewer.maxLoopRounds", 8)
+// OcrModelConfigId 「远程视觉模型」档位要用的 model_configs 行 id；空 = 未选。
+// 这里刻意只存 id：baseUrl/apiKey/model 全在那一行里，密钥不走 config.properties 也不进 AllConfig 的 values。
+func (c *aiManagementConfig) OcrModelConfigId() string {
+	return c.str("ai.ocr.modelConfigId", "")
 }
 
-// ReviewAsync 评审调度是否异步剥离 drain（P1-4）。默认 false（同步，与历史行为一致）；
-// true 时评审链交给独立评审池、drain 立即释放 worker 调度槽，评审池持有 producing 窗口跑完评审链（渲染等价）。
-func (c *aiManagementConfig) ReviewAsync() bool {
-	return c.boolean("review.async", false)
+// OcrTaskPrompt 远程 OCR 档的任务提示词（要求回带 rect 的 JSON 数组）；空 = 用缺省那份。
+func (c *aiManagementConfig) OcrTaskPrompt() string {
+	return c.str("ai.ocr.taskPrompt", defaultOf("ai.ocr.taskPrompt"))
 }
 
 // ResumeMaxWaitMs 续连的最长等待上限（秒）。

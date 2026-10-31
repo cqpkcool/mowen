@@ -23,8 +23,8 @@ import (
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
-	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
+	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	"github.com/mowen/mowen-go/src/internal/template/render"
 )
 
@@ -517,57 +517,6 @@ func TestTemplateRenderWritesByNameSubdir(t *testing.T) {
 	}
 }
 
-// TestTemplateRenderRetiredNameAliasFailsLoudly 存量画布上那句 `{name}`：单段别名 2026-10-25 整枚摘掉后
-// 按字面读作「顶层有个键 name」，简历形状的数据里取不到 ⇒ 本节点报死并点名那一枚占位符。
-//
-// 这一条钉的是两条退路都不许走：静默按姓名落盘（＝别名其实还活着），
-// 以及把 `{name}` 原样落成字面带花括号的文件（＝「配置填了、没人读」的静默，泛化要消灭的那个东西）。
-func TestTemplateRenderRetiredNameAliasFailsLoudly(t *testing.T) {
-	ctx, dir := newResumeCtx(t, loopdao.LoopNodeTemplateRender,
-		`{"htmlName":"{name}/{name}.html","formats":"docx,pptx"}`)
-	tplBytes, err := render.BuiltinBytes(dir, "classic")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tplPath := filepath.Join(dir, "resume-template.html")
-	if err := os.WriteFile(tplPath, tplBytes, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	*ctx.Artifacts = append(*ctx.Artifacts, tplPath)
-	*ctx.LastOutput = resumeSampleJSON
-	if _, finish, err := (&TemplateRenderExecutor{}).Execute(ctx); err != nil || finish != "error" {
-		t.Fatalf("退役别名 {name} 不该再按姓名落盘：finish=%q err=%v msg=%q", finish, err, ctx.NodeRun.ErrorMsg)
-	}
-	if !strings.Contains(ctx.NodeRun.ErrorMsg, "{name}") {
-		t.Errorf("报错没点名面板上那一枚 {name}：%q", ctx.NodeRun.ErrorMsg)
-	}
-	if _, e := os.Stat(filepath.Join(dir, "张三")); e == nil {
-		t.Error("姓名目录被建出来了：单段别名没真摘掉")
-	}
-}
-
-// TestTemplateRenderRejectsNamelessData 数据里取不到姓名时判死（不是回落通用名）。
-func TestTemplateRenderRejectsNamelessData(t *testing.T) {
-	ctx, dir := newResumeCtx(t, loopdao.LoopNodeTemplateRender, `{"htmlName":"{basic.name}/{basic.name}.html"}`)
-	tplBytes, err := render.BuiltinBytes(dir, "classic")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tplPath := filepath.Join(dir, "resume-template.html")
-	if err := os.WriteFile(tplPath, tplBytes, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	*ctx.Artifacts = append(*ctx.Artifacts, tplPath)
-	// 姓名是空串：契约里 basic.name 非空那条会先判死，这里点名的是同一件事。
-	*ctx.LastOutput = `{"basic":{"name":"  "},"experience":[{"company":"某公司","position":"后端","date":"2020/01-2023/06","details":"做过导入导出"}],"skillContent":"Go"}`
-	if _, finish, err := (&TemplateRenderExecutor{}).Execute(ctx); err != nil || finish != "error" {
-		t.Fatalf("取不到姓名时必须报死，实际 finish=%q err=%v", finish, err)
-	}
-	if !strings.Contains(ctx.NodeRun.ErrorMsg, "basic.name") {
-		t.Errorf("报错没点名缺的是姓名：%q", ctx.NodeRun.ErrorMsg)
-	}
-}
-
 func TestTemplateRenderBuiltinModeDoesNotReadArtifacts(t *testing.T) {
 	ctx, dir := newResumeCtx(t, loopdao.LoopNodeTemplateRender,
 		`{"templateMode":"builtin","theme":"swiss","htmlName":"out.html","formats":"docx,pptx"}`)
@@ -627,7 +576,7 @@ func TestTemplateRenderRejectsEmptyTemplateFile(t *testing.T) {
 
 // writeUserTpl 往这个员工的模板库里放一份上传模板，返回真正落盘的 id。
 // 走的是面板上传那一路同一个函数（render.SaveUserTemplate），所以夹具的形状与真上传一致：
-// 文件名主干即 id，落在 <dir>/template/ 下——节点解析读的就是这一处，换一处目录测了等于没测。
+// 文件名主干即 id，落在 <数据根>/work/template/ 下——节点解析读的就是这一处，换一处目录测了等于没测。
 func writeUserTpl(t *testing.T, dir, rawID, html string) string {
 	t.Helper()
 	id, err := render.SaveUserTemplate(dir, rawID, html)
@@ -644,7 +593,7 @@ func TestResolveResumeTemplateThreeWays(t *testing.T) {
 		t.Fatal("存进去却拿不到 id：夹具与面板上传那一路不同形")
 	}
 
-	// ① 内置：与用户上传的是同一条读法，都从 <数据根>/template/ 那棵树里读（2026-10-24 改址：
+	// ① 内置：与用户上传的是同一条读法，都从 <数据根>/work/template/ 那棵树里读（2026-10-24 改址：
 	// 它不再嵌在二进制里，所以**没有数据根就一份都读不到**——这一条由 ⑤′ 钉住）。
 	// 库里此刻还根本没有 swiss.html（这一路没先列过库），读它靠的是 TemplateBytes 那次惰性自愈。
 	built, err := resolveResumeTemplate(dir, "swiss")
@@ -654,7 +603,7 @@ func TestResolveResumeTemplateThreeWays(t *testing.T) {
 	if built.ID != "swiss" || !strings.Contains(built.Source, "内置主题 swiss") || built.FallbackFrom != "" {
 		t.Errorf("内置那一路解错：%+v", built)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "template", render.BuiltinDirName, "swiss.html")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "work", "template", render.BuiltinDirName, "swiss.html")); err != nil {
 		t.Errorf("惰性自愈没把 swiss 落到 内置/ 那一层（下一次还是得现补）：%v", err)
 	}
 

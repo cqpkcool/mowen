@@ -152,6 +152,42 @@ function countUserBubbles(page, text) {
   }, text);
 }
 
+/**
+ * 等 dock「文件」面板真的可用：面板展开着，且 worker 已经选上。
+ *
+ * 为什么不再等那排按钮（2026-10-24 之前是等 #btnReloadFiles 启用）：栏顶「新建文件/新建目录/
+ * 打开/刷新/切换目录」整排撤了，动作改走列表右键菜单，那枚按钮连同它的 disabled 态一起没了，
+ * 再等它就只剩超时。判据换成 S.worker ——「面板可用」这件事本来想量的就是它，按钮只是过去
+ * 借来的一把尺子。worker 没选上就继续断言只会得到假失败，所以这里照旧直接炸（R6）。
+ */
+async function filePanelReady(page) {
+  await page.waitForFunction(() => {
+    const t = window.__mowen_test;
+    const ul = document.getElementById('fileList');
+    return !!t && !!t.getS && !!t.getS().worker && !!ul && ul.offsetParent !== null;
+  }, { timeout: 10000 });
+}
+
+/**
+ * 走文件面板列表的右键菜单点一条动作（act 是产品里 data-ctx-act 的值，如 'reload'）。
+ *
+ * 事件派发在 ul 本身上 ⇒ e.target 不是任何一行 ⇒ 命中的是「空白处」那套条目，
+ * 与行高、滚动位置、目录里有多少文件都无关（用坐标点空白会在满屏行里点到某一行为，那是假绿）。
+ * ⚠ 这是真走产品代码：contextmenu 监听 → mowenCtxOpen 建菜单 → 点条目 → fileCtxRun 分发，
+ *   不是页面里藏的测试后门；菜单里若没有这条 act，下面那条 click 会超时并点名 act。
+ */
+async function ctxFilePanel(page, act) {
+  await page.evaluate(() => {
+    const ul = document.getElementById('fileList');
+    if (!ul) return;
+    const r = ul.getBoundingClientRect();
+    ul.dispatchEvent(new MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.bottom - 4
+    }));
+  });
+  await page.click('.ui-ctx-item[data-ctx-act="' + act + '"]');
+}
+
 /** 跑一轮对话（触发 loadHistory / renderHistory / SSE 全链路）。 */
 async function runRound(page, text, waitMs) {
   await page.fill('#chatInput', text);
@@ -185,6 +221,8 @@ module.exports = {
   openApp,
   hasText,
   countUserBubbles,
+  filePanelReady,
+  ctxFilePanel,
   runRound,
   finish
 };

@@ -41,7 +41,7 @@ func newCtxUsageFixture(t *testing.T) (*wsvc.Router, *dao.Factory, func()) {
 		t.Fatalf("播种会话失败: %v", err)
 	}
 	owner := NewWorkerHandler(nil, nil, nil, factory.Workers, factory.Sessions, factory.Conversations,
-		nil, nil, factory.Tasks, factory.Cycles, nil, nil, nil, nil)
+		nil, nil, factory.Tasks, nil)
 	router := wsvc.NewRouter()
 	NewWorkerQueryHandler(owner).register(router)
 	return router, factory, func() { factory.Close(); os.RemoveAll(dir) }

@@ -66,7 +66,7 @@ func main() {
 	out := os.Stdout
 	cfg := config.CreateFromArgs(os.Args[1:])
 
-	tmp, err := os.MkdirTemp("", "mowen-agent-smoke")
+	tmp, err := common.MkdirTemp("mowen-agent-smoke")
 	if err != nil {
 		fmt.Fprintln(out, "[smoke] 创建临时目录失败: "+err.Error())
 		os.Exit(1)

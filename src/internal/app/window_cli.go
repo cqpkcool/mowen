@@ -29,7 +29,12 @@ const (
 	// windowTitle 与 manifest.webmanifest 的 name 是同一句话：PWA 装出来的那个独立窗口和
 	// 这个原生窗口会在任务栏上并排出现，同一个应用不能有两种名字。
 	windowTitle = "Mowen AI 工作台"
-	// 初始尺寸：主界面是「左画布 + 右对话」两栏，比 800×600 那种默认值窄就叠在一起了。
+	// 兜底尺寸：主界面是「左画布 + 右对话」两栏，比 800×600 那种默认值窄就叠在一起了。
+	//
+	// 2026-10-23 起它**只是兜底**：屏幕读数拿得到的机器上，这张窗第一次露面时按主屏工作区的
+	// 九成居中摆（判据在 desktop.InitialGeometry，落地在 applyGeometry 里没有可用记忆那一支），
+	// 那一步发生在窗口第一次 Show 之前，所以这一对数字用户看不见。它剩下的两个用途是
+	// 「读不到工作区时按什么建窗」与「Wails 建窗那一刻要一个非零尺寸」。
 	windowWidth  = 1280
 	windowHeight = 860
 )
@@ -46,68 +51,54 @@ func windowRequest(args []string) (flagValue, []string, error) {
 	return readFlag(args, windowFlag, "")
 }
 
-// launchFacts 是「这条命令行上没写 --window」时定默认所需的四份宿主事实。
+// windowFace 是「这一次屏幕上要不要有一张原生窗，以及为什么」。
 //
-// 刻意收在结构体里而不是函数参数上：三个裸 bool 的调用点写出来是
-// `resolveWindowFace(false, true, true, false, …)`，没有人能在读的时候知道哪个是哪个，
-// 而这一族的默认恰恰是「哪一种形状该开哪种窗」这种一旦记反就没人发现的事。
-type launchFacts struct {
-	// shellBuilt 是这次的构建真的带桌面壳（两个标签都齐）。没有壳时默认开窗只会留下一句
-	// 「本次构建没有桌面外壳」，而更要紧的是它会跟着进登录项（见 desktop_flags.go 那一段：
-	// 登记的是「这一进程与开机默认不同的那一面」，开不起来的窗口正是这么一条差异 —— 一条开机后必然落空的登记。
-	shellBuilt bool
-	// resides 是这一次真的会驻留。冒烟跑完就退，给它建一张窗等于为一扇永远不会被看见的窗
-	// 付一整个 WebView2 进程组。
-	resides bool
-	// bare 是除了桌面开关以外一个参数都没带。在资源管理器里双击图标就是这一种。
-	bare bool
-	// trayOn 是**已经定下来的**那张托盘脸。窗口默认排在其后不是省事，是改判的内容：
-	// 2026-10-06 起托盘挂着的那一种一张窗都不建（界面交给系统默认浏览器，形状照 wxbot），
-	// 只有托盘真的没开时，「裸启动就开一张看得见的窗」这条旧默认才成立。
-	// 它必须是解析完托盘之后再递进来的**结果**，不能是「命令行上写没写过 --tray」——
-	// 拿写法当事实的话，默认起托盘的那一次会被判成「没有托盘」，窗口就跟着旧默认露面了。
-	trayOn bool
-}
-
-// windowFace 是「这一次屏幕上要不要有一张原生窗」。
-//
-// 为什么不写成裸 bool：这张表往下游有两个读者（驻留等谁、登录项里写不写 `--window`），
-// 而宿主那一排事实（trayOn、bare、resides、shellBuilt）已经全是裸 bool —— 再添一个
-// `window bool` 进去，读的人就分不出哪一个 bool 说的是窗（口径同 launchFacts 那条：
+// 为什么不写成裸 bool：这张表往下游有三个读者，而其中两个要的答案不同 ——
+// 驻留等谁（要不要泵 Wails 消息循环）问的是「屏幕上有没有」，登录项里写不写 `--window`
+// 问的是「这一张脸是用户写的还是我们替他默认的」。宿主那一排事实已经全是裸 bool，
+// 再添一个 `window bool` 进去，读的人就分不出哪一个 bool 说的是窗（口径同 hostFacts 那条：
 // 一排裸 bool 谁也读不出哪个是哪个）。
 type windowFace int
 
 const (
-	// windowNone 不建窗：没有壳、不驻留、用户在命令行上明说了不要，或托盘态被配置成不要。
+	// windowNone 不建窗：没有壳、不驻留、命令行不裸（脚本或登录项拉起的那一次），
+	// 或者用户在命令行上明说了不要。
 	windowNone windowFace = iota
-	// windowShown 建窗并且立刻露面（显式 `--window`，以及没起托盘的裸启动那一种旧默认）。
-	windowShown
-	// windowHidden 建窗但默认不露面：托盘态下那张脸等用户点「打开主界面」时才带回来。
-	// 这是「自定义无边框窗体」与「托盘驻留」共存的唯一形状 —— 不建窗就只能在浏览器里开主界面。
-	windowHidden
+	// windowFlagged 建窗且立刻露面，因为命令行上明写了 `--window`。这一格要进登录项。
+	windowFlagged
+	// windowDefaulted 建窗且立刻露面，因为这是裸启动（资源管理器里双击图标）而一个开关都没写。
+	// 这一格**不**进登录项：开机那条命令行不裸，裁定是「开机拉起的那一次仍然只挂托盘」。
+	windowDefaulted
 )
 
-// startsVisible 答「屏幕上要不要一开始就有这张窗」。登录项的偏离清单读的是这一格。
-func (f windowFace) startsVisible() bool { return f == windowShown }
+// startsVisible 答「屏幕上要不要一开始就有这张窗」。驻留等谁、降级时说什么话、
+// 托盘左键那一下要不要去叫浏览器，读的都是这一格。
+func (f windowFace) startsVisible() bool { return f != windowNone }
 
-// buildsWindow 答「这一趟到底建不建那张原生窗」。托盘态的隐藏窗也要泵 Wails 消息循环，
-// 所以它与「露面的窗」共享同一条 openWindow 路径，只在 Spec.StartHidden 上分岔。
-func (f windowFace) buildsWindow() bool { return f == windowShown || f == windowHidden }
+// registers 答「这一张脸要不要作为 `--window` 写进登录项」。
+//
+// 只有用户明写出来的那一张才写。裸启动那张是**这一趟**的形状：开机那条命令行必然带着
+// --rootDir 与 --port（见 bootDefaults 顶注），所以它压根不裸，登记下去等于替用户在
+// 开机桌面上放一扇必须手动关掉的窗 —— 2026-10-23 的裁定正相反：开机拉起的那一次只挂托盘。
+func (f windowFace) registers() bool { return f == windowFlagged }
 
 // resolveWindowFace 定「这一次屏幕上要不要有一张原生窗」。
 //
-// 四条口径按优先级：
+// 三条口径按优先级：
 //   - 命令行上显式写过（`--window=false` 也算写过）永远由它说了算：写了就建且露面，
 //     写了 false 就一张都不建 —— `--window=false` 今天是登录项推翻旧登记用的那一种写法。
 //   - 没有壳（`go build` 默认就没有）、或不驻留（冒烟跑完就退）：一张都建不出来 ——
 //     建窗的默认必须与「这份构建里有没有 desktop.Run」同源，否则 desktopFlagsOf 会把一张
 //     从来没开起来的窗口登记进登录项（见 desktop_flags.go 顶注）。
-//   - 没写过而托盘挂着 + 裸启动：建一张**隐藏**的窗。这是「点击托盘打开主界面 = 自定义
-//     无边框窗体」的唯一实现方式；默认藏起来是为了不违背「不许凭空放窗」那条裁定。
-//     不带参数启动（脚本 / 登录项）时不建，避免为一张没人会点的窗付常驻 WebView2 开销。
-//     `--window --tray` 一起要仍然建那张可见窗，这时 X 掉是藏起来、由 Reveal 带回来。
-//   - 没写过、托盘也没挂（`--no-tray` 双击那一类）：回到旧那条「裸启动就开窗、且看得见」，
-//     因为那时屏幕上是空的，而空屏幕对双击的人就是说谎。
+//   - 剩下只看**裸不裸**：裸启动（双击图标）就开一张看得见的窗，带了参数（脚本、登录项）
+//     就不开。这是 2026-10-23 的改判：此前托盘挂着的那一种一律不露面，屏幕上只有一枚图标，
+//     双击图标的人必须再点一次图标才看得到界面 —— 而「双击一个图标」这个动作本身就是在说
+//     「把这个应用给我看」。开机那一次由 bare 挡在外面，不需要再问托盘。
+//
+// 为什么这一格从此**不读托盘**：两张脸答的是两个问题 —— 托盘问「有没有常驻把手」，窗口问
+// 「要不要现在给我看」。曾经窗口要看托盘的结果（托盘挂着就不许凭空放窗），于是 planFaces 里
+// 两者的先后成了一条无人看守就静默失效的接线；改判之后窗口只认 bare，先后不再有后果，
+// 那一条接线连同 launchFacts 这个中转结构一起删了（两张脸各读 hostFacts 里自己要的那几格）。
 //
 // 为什么信号不是「名下有没有一张控制台窗」（2026-10-07 之前真有过那样一族判据，就住在 tray
 // 包里，看着正好）：登录项拉起的那一次在旧形状下同样是**自己一张控制台**，而它带的正是要无头
@@ -115,28 +106,17 @@ func (f windowFace) buildsWindow() bool { return f == windowShown || f == window
 // 那天看得见。裸启动这条判据认的是意图：什么都没带 = 要的就是这个应用本身，与「从哪儿被拉
 // 起来」无关。那一族判据本身已随「藏控制台」整族退场（GUI 子系统下名下压根没有控制台），
 // 这条理由留着：换成别的「从哪儿被拉起来」的信号会栽在同一个坑里。
-func resolveWindowFace(written, explicit bool, f launchFacts) windowFace {
+func resolveWindowFace(written, explicit bool, f hostFacts) windowFace {
 	if written {
 		if explicit {
-			return windowShown
+			return windowFlagged
 		}
 		return windowNone
 	}
-	if !f.shellBuilt || !f.resides {
+	if !f.shellBuilt || !f.resides || !f.bare {
 		return windowNone
 	}
-	if f.trayOn {
-		// 这一格排在 f.bare **之前**是这条默认的全部：裸启动今天默认就挂着托盘，先判 bare
-		// 的话双击图标的人照样会凭空多出一扇窗。
-		if f.bare {
-			return windowHidden
-		}
-		return windowNone
-	}
-	if f.bare {
-		return windowShown
-	}
-	return windowNone
+	return windowDefaulted
 }
 
 // windowEnv 是这一族对壳的四个入口，默认全指向真系统（run/quit/reveal 在 desktop 包，
@@ -205,9 +185,6 @@ type windowOptions struct {
 	// 降级时要不要交给默认浏览器，问的是「用户手里还有没有把手」，不是「关窗该不该藏」。
 	// 把两者合成一个字段，以后 HideOnClose 因为别的理由改动一下就顺带改了这条，且无人察觉。
 	HasTray bool
-	// StartHidden 让窗口建出来时不放上屏幕。托盘态下的那张窗默认藏起来，等用户点
-	// 「打开主界面」或图标左键时再带回来。
-	StartHidden bool
 	// RootDir 是数据根：窗口「上次被放在哪儿」那份 JSON 就落在它下面。路径由
 	// desktop.GeometryFileOf 拼，宿主只给根 —— 两边各拼一遍文件名的话，写的一方和
 	// 读的一方迟早分成两个文件，而表现是「记住了但下次开机没回来」（静默）。
@@ -233,7 +210,6 @@ func windowSpec(o windowOptions) desktop.Spec {
 		Height:      windowHeight,
 		HideOnClose: o.HideOnClose,
 		Frameless:   true,
-		StartHidden: o.StartHidden,
 		// 形状记在数据根里而不是进程内存：这一格要跨过的正是「进程没了」那一刻。
 		// 空 RootDir 会让文件落到 `<sep>desktop-window.json`（也就是当前工作目录的根），
 		// 所以这一句只在这里拼，不给默认值。

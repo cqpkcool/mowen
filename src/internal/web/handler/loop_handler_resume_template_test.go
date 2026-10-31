@@ -33,6 +33,7 @@ import (
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	"github.com/mowen/mowen-go/src/internal/template/render"
+	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
 	"github.com/mowen/mowen-go/src/internal/template/tplimport"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
@@ -58,7 +59,11 @@ func rtPath(workerID, tail string) string {
 
 // rtSetup 建环境。rootDir 显式填 t.TempDir()：Workspace() = rootDir/workspace 是落盘根，
 // 留空会走默认目录链，把断言指向一个每次不同的路径。
-func rtSetup(t *testing.T) *rtEnv {
+
+// tools 可变参是给「上传整理那一趟真调用工具」那一族用的：不传＝注册表缺席，
+// 工具那一维整条不开（下发清单仍只有那颗输出工具）。写成可变参而不是另起一份夹具，
+// 是为了让全族共用同一个数据根与同一枚员工行——两份夹具迟早对不上账。
+func rtSetup(t *testing.T, tools ...tsvc.ToolRegistry) *rtEnv {
 	t.Helper()
 	dir := t.TempDir()
 	factory, err := dao.NewFactory(filepath.Join(dir, "mowen.db"))
@@ -72,8 +77,12 @@ func rtSetup(t *testing.T) *rtEnv {
 	}
 	loops, nodes, edges, runs, nodeRuns := loopdao.NewSqliteLoopDaos(factory.DB())
 	wh := NewWorkerHandler(nil, cfg.CreateFromArgs([]string{"--rootDir", dir}),
-		nil, factory.Workers, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	h := NewAgentLoopHandler(nil, wh, loops, nodes, edges, runs, nodeRuns, nil)
+		nil, factory.Workers, nil, nil, nil, nil, nil, nil)
+	var reg tsvc.ToolRegistry
+	if len(tools) > 0 {
+		reg = tools[0]
+	}
+	h := NewAgentLoopHandler(nil, wh, loops, nodes, edges, runs, nodeRuns, nil, reg)
 	router := services.NewRouter()
 	h.Register(router)
 	return &rtEnv{router: router, rootDir: dir}
@@ -252,19 +261,19 @@ func rtUpload(t *testing.T, env *rtEnv, files [][2]string, prompt string) (int, 
 	return rtReq(t, env, http.MethodPost, rtPath(rtWorkerID, "/uploads"), body, mw.FormDataContentType())
 }
 
-// rtUserDir 用户模板落盘目录：**全局模板库**（<数据根>/template/）。
+// rtUserDir 用户模板落盘目录：**全局模板库**（<数据根>/work/template/）。
 //
 // 走 render.ResumeLibraryBase 这一只手，与 handler.resumeTplBaseDir、执行侧 nodes.resumeLibraryDir
 // 三处共用同一条规则——写死形状（比如 rootDir/template）会让测试比产品先认一套货币，
 // 那一条「面板列得出、节点读不到」的静默失败就量不到了。
-// 底下那一层名字（template）只能写死：libraryDir 是包内私有，测试拿不到，
-// 所以这一枚字面值就是「改址」那条改动的现形处，改它必须一起改 render.libraryDir。
+// 底下那两层名字（work/template）只能写死：libraryDir 是包内私有，测试拿不到，
+// 所以这两枚字面值就是「改址」那条改动的现形处，改它必须一起改 render.libraryDir。
 //
 // 2026-10-24 起这一处不再按员工分家（旧状是每个员工工作目录一份）：内置那 9 套对哪个员工都
 // 一视同仁，新增的也该一视同仁——否则换一个员工就看不到自己刚传的那份，而盘上那份好好地躺在
-// 另一个员工的目录里。
+// 另一个员工的目录里。2026-10-27 与暂存、上传附件一起收进 <数据根>/work 这一圈。
 func rtUserDir(env *rtEnv) string {
-	return filepath.Join(render.ResumeLibraryBase(env.rootDir), "template")
+	return filepath.Join(render.ResumeLibraryBase(env.rootDir), "work", "template")
 }
 
 // TestResumeTemplateListHasNineBuiltin 列表只读、内置 9 套齐全且 builtin=true、hasData=false。
@@ -285,28 +294,6 @@ func TestResumeTemplateListHasNineBuiltin(t *testing.T) {
 		if m["hasData"] != false {
 			t.Fatalf("内置模板 hasData 必须为 false：%v", m)
 		}
-	}
-}
-
-// TestResumeTemplatePreviewRenders 预览内置 classic + 给定 resume.json → 返回含姓名与 <html 的完整 HTML。
-func TestResumeTemplatePreviewRenders(t *testing.T) {
-	env := rtSetup(t)
-	payload, _ := json.Marshal(map[string]string{
-		"template": "classic",
-		"data":     `{"basic":{"name":"张三","title":"后端工程师"}}`,
-	})
-	code, data, msg := rtReq(t, env, http.MethodPost, rtPath(rtWorkerID, "/preview"),
-		bytes.NewReader(payload), "application/json")
-	if code != 200 {
-		t.Fatalf("preview code=%d message=%q", code, msg)
-	}
-	html, _ := data["html"].(string)
-	if !strings.Contains(html, "张三") || !strings.Contains(html, "<html") {
-		t.Fatalf("预览未渲染出姓名或 HTML 骨架：%q", html[:min(120, len(html))])
-	}
-	// 显式给了数据就不许回 dataUsed（那是「我用了库里那份配套数据」的回执，这里用的是调用方给的）。
-	if _, ok := data["dataUsed"]; ok {
-		t.Fatalf("调用方给了 data 时不该回 dataUsed：%v", data["dataUsed"])
 	}
 }
 
@@ -357,8 +344,8 @@ func TestResumeTemplateUploadRunsAgentAndPersistsPair(t *testing.T) {
 	if id != "我的模板" {
 		t.Fatalf("落库 id 应为「我的模板」（basename 去 .html），实际 %q", id)
 	}
-	if item["hasData"] != true {
-		t.Fatalf("回执那一行必须标 hasData=true（配套数据与模板同批落盘）：%v", item)
+	if item["hasSchema"] != true {
+		t.Fatalf("回执那一行必须标 hasSchema=true（数据规则与模板同批落盘）：%v", item)
 	}
 
 	// 模型收到的那一条请求：原文与那句提示词都要在场（少一句就是「传了提示词没作用」）。
@@ -385,13 +372,18 @@ func TestResumeTemplateUploadRunsAgentAndPersistsPair(t *testing.T) {
 	if strings.Contains(string(onDisk), "王五") {
 		t.Fatal("上传的原文被原样落盘了：整理环节没生效")
 	}
-	// 配套数据同目录同主干。
-	ud, err := os.ReadFile(filepath.Join(dir, id+".json"))
+	// 数据规则同目录同主干（2026-10-26：每份模板一份 <id>.schema.json，按刚落盘那一份模板推导）。
+	ud, err := os.ReadFile(filepath.Join(dir, id+".schema.json"))
 	if err != nil {
-		t.Fatalf("配套数据未落盘：%v", err)
+		t.Fatalf("数据规则未落盘：%v", err)
 	}
-	if !strings.Contains(string(ud), "李四") {
-		t.Fatalf("配套数据内容不对：%s", ud)
+	// 推导出来的那一版必须说得出这份模板引用到的栏目（rtGoodTpl 引的是 basic）。
+	if !strings.Contains(string(ud), "basic") {
+		t.Fatalf("数据规则内容不对（没推出这份模板引用到的栏目）：%s", ud)
+	}
+	// 反向一条：不再写 `<id>.json` 那份配套数据（2026-10-26 裁定「预览示例不需要，砍掉」）。
+	if _, err := os.Stat(filepath.Join(dir, id+".json")); !os.IsNotExist(err) {
+		t.Fatal("还在落配套数据 <id>.json：那一族已整族撤掉，留着就是一份没有读者的演示数据")
 	}
 	// 反向一条：不许落到数据根工作区那一层（节点侧读的是员工工作目录，两处不同货币＝「选了没生效」）。
 	if _, err := os.Stat(filepath.Join(env.rootDir, "workspace", "resume-templates")); !os.IsNotExist(err) {
@@ -402,8 +394,8 @@ func TestResumeTemplateUploadRunsAgentAndPersistsPair(t *testing.T) {
 	if len(byID) != 10 {
 		t.Fatalf("上传后列表应为 10 项（配套数据不占一行），实际 %d", len(byID))
 	}
-	if byID[id]["hasData"] != true {
-		t.Errorf("列表里这一行应标 hasData：%v", byID[id])
+	if byID[id]["hasSchema"] != true {
+		t.Errorf("列表里这一行应标 hasSchema：%v", byID[id])
 	}
 }
 
@@ -441,8 +433,13 @@ func TestResumeTemplateUploadAgentFailureWritesNothing(t *testing.T) {
 	if code != 400 {
 		t.Fatalf("整理失败应 400，code=%d message=%q", code, msg)
 	}
-	if !strings.Contains(msg, "整理模板失败") || !strings.Contains(msg, "没有保存任何文件") {
+	if !strings.Contains(msg, "整理模板失败") || !strings.Contains(msg, "模板与数据规则都没有落盘") {
 		t.Fatalf("理由要说清没保存：%q", msg)
+	}
+	// 旧文案「没有保存任何文件」在这一族已经不再诚实：盘上确实留了一份过程留痕（裁定「失败保留」）。
+	// 这句换掉的同时必须点名落点——不给路径的「保留」等于不存在。
+	if !strings.Contains(msg, "tempagentloop") {
+		t.Fatalf("失败回执没带上过程留痕的落点：%q", msg)
 	}
 	if len(stub.reqs) != 3 {
 		t.Fatalf("应当烧满 3 轮（1+2 次重问）后报死，实际 %d 轮", len(stub.reqs))
@@ -508,13 +505,13 @@ func TestResumeTemplateUploadRejectsTwoFiles(t *testing.T) {
 	}
 }
 
-// TestResumeTemplateUploadRollbacksTemplateWhenDataFails 两步落盘是一个整体（handler 口径 3）：
-// 配套数据那一步写不进去，刚存下的模板必须一起删掉——留着就是面板上一行标着 hasData、
-// 选中却读不到数据的假记录，而它看起来像成功。
+// TestResumeTemplateUploadRollbacksTemplateWhenSchemaFails 两步落盘是一个整体（handler 口径 3）：
+// 数据规则那一步写不进去，刚存下的模板必须一起删掉——留着就是面板上一行标着 hasSchema、
+// 点进去却读不到规则的假记录，而它看起来像成功。
 //
-// 让第二步单独失败不靠注入桩：先把 <id>.json 那一格占成**目录**。SaveUserData 走覆盖式写文件，
-// 写进同名目录必然失败，而第一步（模板 .html）不受影响——两处只有真实磁盘能给这一档形状。
-func TestResumeTemplateUploadRollbacksTemplateWhenDataFails(t *testing.T) {
+// 让第二步单独失败不靠注入桩：先把 <id>.schema.json 那一格占成**目录**。SaveUserSchema 走覆盖式
+// 写文件，写进同名目录必然失败，而第一步（模板 .html）不受影响——两处只有真实磁盘能给这一档形状。
+func TestResumeTemplateUploadRollbacksTemplateWhenSchemaFails(t *testing.T) {
 	env := rtSetup(t)
 	rtUseLLM(t, env, &rtStubClient{replies: func(n int, req *clientmodel.ChatRequest) *clientmodel.ChatResponse {
 		return rtAnswerWith(t, req, rtGoodTpl, rtDataFixture())
@@ -523,19 +520,19 @@ func TestResumeTemplateUploadRollbacksTemplateWhenDataFails(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("建模板目录失败：%v", err)
 	}
-	if err := os.Mkdir(filepath.Join(dir, "配套回滚.json"), 0o755); err != nil {
-		t.Fatalf("把配套数据那一格占成目录失败：%v", err)
+	if err := os.Mkdir(filepath.Join(dir, "配套回滚.schema.json"), 0o755); err != nil {
+		t.Fatalf("把数据规则那一格占成目录失败：%v", err)
 	}
 
 	code, _, msg := rtUpload(t, env, [][2]string{{"配套回滚.html", rtPlainDoc}}, "")
 	if code == 200 {
-		t.Fatalf("配套数据存不下去时不该报成功：code=%d message=%q", code, msg)
+		t.Fatalf("数据规则存不下去时不该报成功：code=%d message=%q", code, msg)
 	}
-	if !strings.Contains(msg, "没有保存任何文件") {
-		t.Fatalf("理由要说清什么都没留：%q", msg)
+	if !strings.Contains(msg, "模板与数据规则都没有落盘") || !strings.Contains(msg, "tempagentloop") {
+		t.Fatalf("理由要说清什么都没留、且点名留痕落点：%q", msg)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "配套回滚.html")); !os.IsNotExist(err) {
-		t.Fatal("模板没跟着回滚：盘上留下一行标着有配套数据、实际读不到的假记录")
+		t.Fatal("模板没跟着回滚：盘上留下一行标着有数据规则、实际读不到的假记录")
 	}
 	if len(rtList(t, env)) != 9 {
 		t.Fatalf("列表应仍是 9 套内置，实际 %d", len(rtList(t, env)))
@@ -563,53 +560,7 @@ func TestResumeTemplateUploadAcceptsHtm(t *testing.T) {
 	}
 }
 
-// TestResumeTemplatePreviewUsesCompanionData 预览不传 data ⇒ 用库里那份配套数据，并回执 dataUsed。
-//
-// 这一条量的是「与内置模板一样管理起来」那一半：上传时整理出来的内容必须当场看得见。
-// 少了它，用户上传自己的简历文档之后预览里渲的还是面板那份写死样例——
-// 「我传进来的东西长什么样」这个问题答不上来，也就没法判断 agent 整理得对不对。
-func TestResumeTemplatePreviewUsesCompanionData(t *testing.T) {
-	env := rtSetup(t)
-	rtUseLLM(t, env, &rtStubClient{replies: func(n int, req *clientmodel.ChatRequest) *clientmodel.ChatResponse {
-		return rtAnswerWith(t, req, rtGoodTpl, rtDataFixture())
-	}}, nil)
-	if code, _, msg := rtUpload(t, env, [][2]string{{"配套预览.html", rtPlainDoc}}, ""); code != 200 {
-		t.Fatalf("上传失败 code=%d message=%q", code, msg)
-	}
-	payload, _ := json.Marshal(map[string]string{"template": "配套预览", "data": ""})
-	code, data, msg := rtReq(t, env, http.MethodPost, rtPath(rtWorkerID, "/preview"),
-		bytes.NewReader(payload), "application/json")
-	if code != 200 {
-		t.Fatalf("preview code=%d message=%q", code, msg)
-	}
-	if html, _ := data["html"].(string); !strings.Contains(html, "李四") {
-		t.Fatalf("预览没渲出配套数据里的姓名：%q", html[:min(160, len(html))])
-	}
-	used, _ := data["dataUsed"].(string)
-	if !strings.Contains(used, "李四") {
-		t.Fatalf("应回执真正用了哪一份数据：%v", data["dataUsed"])
-	}
-
-	// 反向一条：显式给了 data 就必须照它渲（面板上正在编辑的那一格说了算）。
-	// 否则「我改了数据、预览没变」会变成一条查不出根因的错。
-	payload2, _ := json.Marshal(map[string]string{
-		"template": "配套预览",
-		"data":     `{"basic":{"name":"赵六","title":"测试"},"skillContent":"x","selfEvaluationContent":"y"}`,
-	})
-	code, data, msg = rtReq(t, env, http.MethodPost, rtPath(rtWorkerID, "/preview"),
-		bytes.NewReader(payload2), "application/json")
-	if code != 200 {
-		t.Fatalf("带 data 的预览失败 code=%d message=%q", code, msg)
-	}
-	if html, _ := data["html"].(string); !strings.Contains(html, "赵六") || strings.Contains(html, "李四") {
-		t.Fatalf("显式 data 没压过配套数据：%q", html[:min(160, len(html))])
-	}
-	if _, ok := data["dataUsed"]; ok {
-		t.Error("显式给了 data 时不该回 dataUsed")
-	}
-}
-
-// TestResumeTemplateDeleteRemovesCompanion 删模板必须把配套数据一起删（留孤儿＝下次同名串台）。
+// TestResumeTemplateDeleteRemovesCompanion 删模板必须把数据规则一起删（留孤儿＝下次同名串台）。
 func TestResumeTemplateDeleteRemovesCompanion(t *testing.T) {
 	env := rtSetup(t)
 	rtUseLLM(t, env, &rtStubClient{replies: func(n int, req *clientmodel.ChatRequest) *clientmodel.ChatResponse {
@@ -619,13 +570,13 @@ func TestResumeTemplateDeleteRemovesCompanion(t *testing.T) {
 		t.Fatalf("上传失败 code=%d message=%q", code, msg)
 	}
 	dir := rtUserDir(env)
-	if _, err := os.Stat(filepath.Join(dir, "成对删除.json")); err != nil {
-		t.Fatalf("配套数据没落盘：%v", err)
+	if _, err := os.Stat(filepath.Join(dir, "成对删除.schema.json")); err != nil {
+		t.Fatalf("数据规则没落盘：%v", err)
 	}
 	if code, _, msg := rtReq(t, env, http.MethodDelete, rtPath(rtWorkerID, "/templates?path=成对删除"), nil, ""); code != 200 {
 		t.Fatalf("删除失败 code=%d message=%q", code, msg)
 	}
-	for _, name := range []string{"成对删除.html", "成对删除.json"} {
+	for _, name := range []string{"成对删除.html", "成对删除.schema.json"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
 			t.Fatalf("删除后仍留着 %s：%v", name, err)
 		}
@@ -874,6 +825,90 @@ func TestResumeTemplateSchemaNeedsTemplateParam(t *testing.T) {
 	}
 	if !strings.Contains(msg, "没有这一份") {
 		t.Errorf("报错没点名读不到的是哪一枚 id：%q", msg)
+	}
+}
+
+// TestResumeTemplateSchemaRoundTripsThroughFile 数据规则是**每份模板一枚落盘的文件**：
+// 存进去的那一版，下次读回来的必须还是它（不是按模板重推的那一版）。
+//
+// 这一条钉的是 2026-10-26 那条裁定里最静默的那一半：读写顺序反了（每次打开都用模板重推一遍）、
+// 或者压根没落盘，界面上都还是「有内容」，而人改过的规则就此消失、且没有任何报错。
+// 反向一条也在里面：不合法的 JSON 一律拒，且拒了之后盘上那一版不许被冲掉。
+func TestResumeTemplateSchemaRoundTripsThroughFile(t *testing.T) {
+	env := rtSetup(t)
+	rtUseLLM(t, env, &rtStubClient{replies: func(n int, req *clientmodel.ChatRequest) *clientmodel.ChatResponse {
+		return rtAnswerWith(t, req, rtGoodTpl, rtDataFixture())
+	}}, nil)
+	if code, _, msg := rtUpload(t, env, [][2]string{{"规则往返.html", rtPlainDoc}}, ""); code != 200 {
+		t.Fatalf("上传失败 code=%d message=%q", code, msg)
+	}
+	// 上传那一趟已经推导落盘：读回来必须认「盘上那一版」（fromFile=true）。
+	code, got, msg := rtReq(t, env, http.MethodGet, rtPath(rtWorkerID, "/schema?template=规则往返"), nil, "")
+	if code != 200 {
+		t.Fatalf("schema code=%d message=%q", code, msg)
+	}
+	if got["fromFile"] != true {
+		t.Fatalf("上传落盘的那份规则没被认成盘上那一版：%v", got)
+	}
+	if _, err := os.Stat(filepath.Join(rtUserDir(env), "规则往返.schema.json")); err != nil {
+		t.Fatalf("数据规则没落盘：%v", err)
+	}
+
+	// 改一版存进去（比推出来的那一版多声明一栏 extra）。
+	mine := `{"$schema":"http://json-schema.org/draft-07/schema#","type":"object",` +
+		`"properties":{"extra":{"type":"string"},"basic":{"type":"object"}},"required":["extra"]}`
+	payload, _ := json.Marshal(map[string]string{"template": "规则往返", "schema": mine})
+	if code, _, msg := rtReq(t, env, http.MethodPost, rtPath(rtWorkerID, "/schema"),
+		bytes.NewReader(payload), "application/json"); code != 200 {
+		t.Fatalf("保存规则失败 code=%d message=%q", code, msg)
+	}
+	code, got, msg = rtReq(t, env, http.MethodGet, rtPath(rtWorkerID, "/schema?template=规则往返"), nil, "")
+	if code != 200 {
+		t.Fatalf("schema code=%d message=%q", code, msg)
+	}
+	if s, _ := got["schema"].(string); !strings.Contains(s, "extra") {
+		t.Fatalf("存进去的那一版没被读回来：%q", s)
+	}
+	// 取值域跟着**文件**走（人在规则里加了一栏，勾选框那一格就该多出一项）。
+	roots := rtRootNames(got["roots"])
+	if len(roots) == 0 || roots[0] != "basic" {
+		t.Fatalf("roots 没跟着规则文件走：%v（期望至少含 basic，且按字典序）", roots)
+	}
+	for _, r := range roots {
+		if r == "extra" {
+			return
+		}
+	}
+	t.Fatalf("roots 里没有人在规则文件里加的那一栏 extra：%v", roots)
+}
+
+// TestResumeTemplateSchemaSaveRejectsBrokenJSON 不合法的数据规则一律拒（400），
+// 且拒了之后盘上原来那一版不许被冲掉——「保存失败」把上一版也一起带走是最难查的那一族。
+func TestResumeTemplateSchemaSaveRejectsBrokenJSON(t *testing.T) {
+	env := rtSetup(t)
+	rtUseLLM(t, env, &rtStubClient{replies: func(n int, req *clientmodel.ChatRequest) *clientmodel.ChatResponse {
+		return rtAnswerWith(t, req, rtGoodTpl, rtDataFixture())
+	}}, nil)
+	if code, _, msg := rtUpload(t, env, [][2]string{{"坏规则.html", rtPlainDoc}}, ""); code != 200 {
+		t.Fatalf("上传失败 code=%d message=%q", code, msg)
+	}
+	before, err := os.ReadFile(filepath.Join(rtUserDir(env), "坏规则.schema.json"))
+	if err != nil {
+		t.Fatalf("数据规则没落盘：%v", err)
+	}
+	for _, bad := range []string{"", "   ", "{不是 JSON", `["数组不是对象"]`} {
+		payload, _ := json.Marshal(map[string]string{"template": "坏规则", "schema": bad})
+		if code, _, msg := rtReq(t, env, http.MethodPost, rtPath(rtWorkerID, "/schema"),
+			bytes.NewReader(payload), "application/json"); code != 400 {
+			t.Fatalf("规则 %q 应被拒，code=%d message=%q", bad, code, msg)
+		}
+	}
+	after, err := os.ReadFile(filepath.Join(rtUserDir(env), "坏规则.schema.json"))
+	if err != nil {
+		t.Fatalf("拒收之后盘上那一版也没了：%v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("拒收把盘上那一版也冲掉了：%s", head(string(after), 120))
 	}
 }
 

@@ -21,8 +21,11 @@
   //     把它带回前台」，没起托盘时关窗该是「退出」。两种情形下它都是用户手里唯一的把手，
   //     投错的那一下是「窗口不见了而进程还在，而且再也找不回来」。
   //   ② 拖动只在左键、且只在一次点击的第一下投：第二下要留给 dblclick（双击顶部栏 = 最大化/还原），
-  //     而 drag 一投出去就进了操作系统的移动循环，那一下再也回不到 dblclick。栏里的按钮不启动
+  //     而 drag 一投出去就进了操作系统的移动循环，那一下再也回不到 dblclick。栏里的交互件不启动
   //     拖动 —— 否则点「最小化」的那一下会先把窗口拖走，click 永远等不到。
+  //     这道白名单按**角色**认，不能只认 <button>：2026-10-30 标签栏搬进顶栏之后，工作区标签是
+  //     <div role="tab">（里面那个 ✕ 才是 button），只认 button 的那一版会把「点标签」变成「拖窗口」，
+  //     表现就是栏上每枚标签都点了没反应、而同一排的 ✕ 关得掉。
   //   ③ 边框带按下去投的是**那一条带自己 data-edge 上写的边名**，JS 里不再维护第二份八方向的表：
   //     第一份住在 CSS（光标形状），第三份一旦出现就必然分叉。
 
@@ -48,11 +51,11 @@
     var topbar = $('.topbar');
     topbar.addEventListener('mousedown', function (e) {
       if (e.button !== 0 || e.detail !== 1) return;
-      if (e.target.closest('button')) return;
+      if (e.target.closest('button, [role="tab"]')) return;
       post('drag');
     });
     topbar.addEventListener('dblclick', function (e) {
-      if (e.target.closest('button')) return;
+      if (e.target.closest('button, [role="tab"]')) return;
       post('Wt');
     });
 

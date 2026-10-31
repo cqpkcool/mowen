@@ -201,27 +201,53 @@ func (g WindowGeometry) reachableFrom(v VirtualScreen) bool {
 
 // fitToWorkArea 把**初始**宽高夹进主显示器的工作区，返回这一次该用的那对值。
 //
-// 为什么必须有这一夹：`clampSize` 只把尺寸往**下**限抬（Spec.Width 小于 minWidth 时抬到
-// minWidth），一头 Upper 都没有。于是「初始尺寸比屏幕还大」那一种形状会原样递给 Wails，
+// 为什么必须有这一夹：`clampSize` 只把尺寸往**下**限抬（Spec.Width 小于 minWidth 时抬到 minWidth），
+// 一头 Upper 都没有。于是「初始尺寸比屏幕还大」那一种形状会原样递给 Wails，
 // 而 Windows 的处理方式不是「等比缩到屏内」—— 实测（scratch/wailsdep/drive57.py）它把过大的
 // 宽度夹到「整屏 + 一圈隐形边框」再按**工作区**居中，结果顶边落到屏幕外 29 物理像素：
 // 无边框窗口的三枚窗口钮和品牌那条栏的上沿，第一次开机就看不见。那种坏法没有报错，用户唯一的
 // 出路是去任务管理器杀进程，所以在**开窗之前**夹住比事后搬回来便宜得多。
 //
+// 【两套货币，这一条函数的正职就是把它们对齐】（2026-10-23 修，登记为待裁缺陷 Q1）
+//   - w/h 是**逻辑**像素（96 DPI 那一档）。options.App.Width/Height 交给 Wails 之后，winc 在
+//     SetSize 里按窗口自己的 DPI 放大成物理像素才贴给 MoveWindow（`ScaleWithDPI = pixels*dpi/96`，
+//     v2.16 的 window.go:112 与 winc/controlbase.go:214 两处读过源码）；
+//   - areaW/areaH 是**物理**像素：本进程被 wails 的 init 声明成 system-DPI-aware，
+//     GetMonitorInfo 的工作区因此就是物理读数（实测见下面那条）。
+//
+// 直接拿 w 比 areaW 就是拿逻辑比物理，上限**松了 dpi/96 倍**。本机（2560x1600 @150%）量不出后果：
+// 工作区物理 2560x1540、换算出的逻辑上限 1706x1026，默认 1280x860 两种算法都不夹。但 1920x1080
+// 配 150% 那一档笔电是实打实的：默认 860 逻辑高换算成 1290 物理高，而**整块屏才 1080 物理高**，
+// 旧判据看到的却是 860 < 工作区高（约 1014）⇒ 判它「放得下」，窗顶边被推到屏外两百多像素，
+// 与 drive57 那一次同一种坏法、只是更狠。三枚窗口钮与品牌条的上沿看不见，且没有任何一处报错。
+//
+// 换算方向选**先向下取整**：先把上限换算成逻辑（`area*96/dpi`，向下取整）再夹，于是
+// 「夹完的那个逻辑值 × dpi/96」恒 <= area —— Wails 那一头也是截断除法，两边都往小偏。
+// 反向做法（把 w 换成物理再比、结果再除回来）要截断两次，会把窗做得比必要的更小一格。
+// 这条恒等式由性质测试钉住，不许退化成「看着像换了单位」。
+//
 // 屏幕读数赢过 minWidth：工作区比下限还小时（远端桌面、虚拟机回 640x480），一个比 640 窄但
 // 完整可见的窗口，好过一个 640 宽却被切掉头的那一个 —— 「看不见」永远比「小」严重。
+// （Wails 自己那对 MinWidth/MinHeight 仍按逻辑贴，同一种货币混用另有其处，登记在案、这里不管。）
 //
-// 读数拿不到（<=0）时**一个都不改**：宁可按原尺寸开窗，也不要因为一次失败的探测把窗口弄成
-// 0x0 那种更糟的形状。
-func fitToWorkArea(w, h, areaW, areaH int) (int, int) {
+// 读数拿不到时**一个都不改**，两档各指一个方向：
+//   - areaW/areaH <= 0（一块屏都没认出来）：不夹，宁可按原尺寸开窗，也不要因为一次失败的探测
+//     把窗口弄成 0x0 那种更糟的形状；
+//   - dpi <= 0：按 96 处理，也就是**退回不换算**（= 修之前那个偏松 dpi/96 倍的上限）。一次失败
+//     的 DPI 探测不该把窗缩成一条缝，宁可留着旧行为 —— 旧行为只在「初始尺寸本来就比屏幕大」
+//     那一种形状上才有后果，而那一档本来就归上面那条读数管。
+func fitToWorkArea(w, h, areaW, areaH, dpi int) (int, int) {
 	if areaW <= 0 || areaH <= 0 {
 		return w, h
 	}
-	if w > areaW {
-		w = areaW
+	if dpi <= 0 {
+		dpi = 96
 	}
-	if h > areaH {
-		h = areaH
+	if limitW := areaW * 96 / dpi; w > limitW {
+		w = limitW
+	}
+	if limitH := areaH * 96 / dpi; h > limitH {
+		h = limitH
 	}
 	return w, h
 }
@@ -307,6 +333,67 @@ func placementRectFor(g WindowGeometry, area VirtualScreen) (WindowGeometry, boo
 		return WindowGeometry{}, false
 	}
 	return fitRememberedInto(g, area), true
+}
+
+// CenteredTopLeft 报把一张 w×h 的窗居中放进 area（一块工作区）时的左上角。
+//
+// 为什么住在纯函数这一侧：「居中怎么算」三平台都一样长，而「那块工作区有多大」只有带壳的
+// 构建问得到（geometry_windows.go）。读数拿不到（宽高 <=0）回 false，调用方一个字都不动 ——
+// 一次失败的探测不该把窗搬到谁都不知道在哪的地方，与本族其它读数同一个方向。
+//
+// 比工作区还大的窗夹回那块屏的左上角：一个负坐标的「居中位」比看得见糟得多。
+func CenteredTopLeft(area VirtualScreen, w, h int) (x, y int, ok bool) {
+	if area.W <= 0 || area.H <= 0 || w <= 0 || h <= 0 {
+		return 0, 0, false
+	}
+	x = area.X + (area.W-w)/2
+	y = area.Y + (area.H-h)/2
+	if x < area.X {
+		x = area.X
+	}
+	if y < area.Y {
+		y = area.Y
+	}
+	return x, y, true
+}
+
+// initialFillPercent 是「没有可用记忆时这张窗占多大一块工作区」。
+//
+// 九成这个数是两端夹出来的：铺满（100）等于替用户做了「最大化」那个决定，而这一族另有一条
+// 最大化的账（WindowGeometry.Maximised），两个入口表达同一件事迟早分叉；再小一档（八成以下）
+// 在 1366×768 那种笔记本上会把主界面那两栏（左画布 + 右对话）压到叠起来。九成在 1920×1080 的
+// 工作区上是 1728×925，两栏都放得下，四周还留得出一条能看出「这是一张窗、可以拖」的边。
+const initialFillPercent = 90
+
+// InitialGeometry 报「没有可恢复的记忆时，这张窗第一次该多大、在哪」：主屏工作区的九成，居中。
+//
+// 为什么要这一格（2026-10-23 的裁定：双击就该看到合适的主界面）：一张按固定尺寸建出来的窗，
+// 在 4K 上是桌面上的一小块、在 1366×768 上又几乎顶到边 —— 两种都不是「合适」，而跟着这块屏
+// 走才是。它排在**恢复**之后：用户放下的那份形状永远赢过这个默认，否则「记住位置」这条承诺
+// 在第一次改判之后就被自己人抹掉了。
+//
+// 两条边界各有其方向，都是「猜错只有保守那边可接受」：
+//   - 工作区读数拿不到（宽高 <=0：虚拟机、驱动还没起来、断开的会话里那条 API 回过幻影桌面）
+//     ⇒ ok=false，调用方一个字都不动，窗口留在 Wails 按 Spec.Width/Height 建出来并居中的那一份上；
+//   - 九成算下来连 sane() 都过不了（工作区比 400×300 大不了多少）⇒ 同样 ok=false，
+//     那一刻兜底尺寸（已被 fitToWorkArea 夹过）比算出来的这一份更可能看得见。
+//
+// 居中一律问 CenteredTopLeft，不自己再算一遍：两套居中算法迟早分叉，而分叉的表现是
+// 「窗口偏一点点」这种没人会去报的坏。
+//
+// Maximised 恒为假：这一格给的是「普通窗」那一份形状，最大化是用户自己的动作，
+// 这一族为它单独记一格（见 WindowGeometry.Maximised）。
+func InitialGeometry(area VirtualScreen) (WindowGeometry, bool) {
+	w, h := area.W*initialFillPercent/100, area.H*initialFillPercent/100
+	x, y, ok := CenteredTopLeft(area, w, h)
+	if !ok {
+		return WindowGeometry{}, false
+	}
+	g := WindowGeometry{X: x, Y: y, W: w, H: h}
+	if !g.sane() {
+		return WindowGeometry{}, false
+	}
+	return g, true
 }
 
 // RestorePlan 是「这一次要不要把窗口搬到记住的那个位置」的答案。

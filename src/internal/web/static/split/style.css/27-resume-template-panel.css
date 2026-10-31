@@ -1,0 +1,496 @@
+/* 节点弹窗「模板」那一栏（简历模板库：列表 + 上传 + 数据编辑 + 实时预览）。
+   2026-10-21：随用户裁定「模板配置用独立的」从画布工具栏的浮层搬进节点弹窗，宿主是
+   .wm-pane[data-panel="resume-tpl"] 里的那枚 #alRtpHost（骨架由 04a 建）。
+   旧形状（absolute inset:0 盖住整张画布 + .active 开关 + 自带 .rtp-head 与关闭钮）整族删掉：
+   栏位本身有 .wm-pane-header 标题、滚动与开关都由弹窗管，这一层只排自己那一块。
+   ⚠ 2026-10-23 又长回来一张上传录入表单，它锚在 .rtp-body（2026-10-25 起＝整片面板：左栏模板库 +
+   右栏那两条页签连同它们的内容区；2026-10-23 那一版锚的是只包右栏的 .rtp-cover），
+   不是当年那张盖住画布的：.resume-tpl-panel 本身仍然不许出现 position/inset/z-index
+   （跨语言围栏 TestResumeTemplatePanelIsNotAnOverlay 钉的就是这一条，别拿新表单去解它）。
+   所有类以 rtp- 前缀，避免与画布其它面板撞名；颜色全部走主题 token（带降级值）以吃明暗两套主题。 */
+
+/* 宿主 #alRtpHost 是 .wm-pane.active 里的 flex 子项，而那一格本就 flex:1 1 auto 拉满整栏
+   （04 分片 2026-10-12「不要留那么多空位置」那条链）。宿主与面板若按内容高待着，栏底会
+   空出一条深色带：1080p 实测 262px，屏越高越长——2026-10-22 用户截图「去掉框起来的部分，
+   空白太多了」框的就是那一条。所以宿主 → 面板 → 两栏身体三环都 flex:1 1 auto + min-height:0，
+   高度由弹窗那一栏一路给下来；iframe 不塌成零字节高靠的是这条链（A4 页面看不见，正是
+   「预览没反应」的长相），不再是身体上那条写死的 clamp。 */
+#alRtpHost { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+
+/* 2026-10-23 用户截图裁定：去掉这一栏的 .wm-pane-header 标题——左边「配置分类」导航已高亮
+   「模板」，栏顶再来一条同名标题是重复的；模板库左栏自带 .rtp-list-head，右栏页签自带
+   .rtp-tabs，都不缺这一行。只杀 resume-tpl 这一格（其余栏位的标题头照旧）。 */
+.wm-pane[data-panel="resume-tpl"] > .wm-pane-header { display: none; }
+
+.resume-tpl-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  color: var(--text, #A9B7C6);
+}
+
+/* 两栏并排：左模板库、右预览。高度由宿主那条 flex 链一路给下来（见上一段），不再写死区间；
+   360px 兜小窗：栏比它矮时整块交给 .wm-form 滚，别把 A4 预览压成一条。
+   ⚠ position:relative 是**那张上传录入表单的定位锚**（2026-10-25 用户裁定「建界面要覆盖在一整块区域上」）：
+   那一片是这一整块（左栏模板库 + 右栏页签与两格内容），不是右栏那一块——锚在 .rtp-cover 时
+   左边「模板库」那一列整列露在表单旁边，能点能右键，就是「没盖住」。
+   ⚠ 锚不许再往上挪到 .rtp-main / .resume-tpl-panel：.rtp-notice 与 .rtp-warn 已搬到 .rtp-body 之后，
+   盖住它们就把「正在调用模型整理模板…」那一句同步等待的读数藏了（e2e flying 断言量的就是它）。 */
+.resume-tpl-panel .rtp-body {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 360px;
+}
+
+/* 左栏：模板库列表 + 上传入口 */
+.resume-tpl-panel .rtp-list {
+  flex: 0 0 232px;
+  display: flex; flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border, #313335);
+  padding-right: 10px;
+}
+/* 左栏顶那一行：只有标题（2026-10-24 用户裁定「那个按钮就不要了」——那枚「＋导入」连着它那条
+   样式一起撤掉，导入与建目录一样只从右键菜单走；上一批同一条裁定撤掉了「＋目录」）。
+   这一行再挂常驻操作件就是违反那两条裁定。 */
+.resume-tpl-panel .rtp-list-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 0 0 6px;
+  font-size: 12px; font-weight: 600; letter-spacing: .04em;
+  color: var(--text-dim, #808080); text-transform: uppercase;
+}
+.resume-tpl-panel .rtp-items { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
+/* 模板行：IDEA 项目视图那一档形状——行是通栏一条，没有圆角方块套住名字
+   （2026-10-24 用户裁定「文件名不要方形效果」）。行尾那枚「内置 / 我的」胶囊同批撤：
+   内置与用户模板的区分不再靠标签，改由右键菜单给哪条动作来体现（判据是行上的 data-builtin）。 */
+.resume-tpl-panel .rtp-item {
+  display: flex; align-items: center; gap: 4px;
+  padding: 3px 8px; margin: 0;
+  /* 圆角是「选中/hover 那一层淡白底」的形状（2026-10-24 统一成 worker 那一档）；
+     行本身仍是通栏一条，没有方块套住名字——那枚裁定只废「常驻的框」，不管选中那一刻的铺色。 */
+  border-radius: 6px;
+  cursor: pointer; font-size: 13px; color: var(--text, #A9B7C6);
+}
+.resume-tpl-panel .rtp-item:hover { background: var(--bg-2, rgba(255,255,255,.08)); }
+/* 选中那一行：整行铺 --list-active-bg（2026-10-24 统一成 worker 那一档，推翻同日「只高亮字体图标」那条），
+   名字仍留那一支蓝——这一族与 dock 文件行是那一刀的例外：通栏行里「哪一条是当前模板」还要一眼认得出。
+   色取 --list-sel：这一族住在节点弹窗里，弹窗在局部把 --accent 定成了橙，而 dock 与模板树必须是同一支蓝。 */
+.resume-tpl-panel .rtp-item.on { background: var(--list-active-bg); color: var(--list-sel); }
+.resume-tpl-panel .rtp-empty { padding: 14px 0; color: var(--text-dim, #808080); font-size: 13px; }
+
+/* 上传那一族（2026-10-23 起住在右栏内容区那张铺满的录入表单里，不再常驻左栏底）。
+   表单里的内容：一圈虚线框（文件钮 + 已选文件名那一行）+ 名称那一格 + 提示词备忘 + 那句说明，
+   页脚两枚钮（取消 / 生成）。
+   原来栏底那条 border-top 随位置一起退场——表单的头是 .modal-head，分隔线由 style.css/04 给。 */
+/* 虚线框（2026-10-25 用户截图裁定）：框是**容器**，里面装那颗文件钮与「选中的是哪一份」那一行。
+   原来这一圈虚线长在 .rtp-upload-btn 上，于是选了文件之后那一行落在框外——框里空着一条，
+   看着像没选上。边框与底色跟着容器走，容器本身不可点（可点的是里面那行字，见下面那条 label）。 */
+.resume-tpl-panel .rtp-upload-drop {
+  box-sizing: border-box; width: 100%;
+  padding: 9px 10px;
+  border: 1.5px dashed rgba(74, 134, 232, .55); border-radius: 8px;
+  background: rgba(74, 134, 232, .05);
+}
+/* 那颗文件钮：不再有边框与底色（那两样归外面那圈框），只留「这是一行可点的字」。
+   hover 改成下划线而不是再铺一层框：框已经在它外面亮不着，而这一行确实只亮它自己那一条。 */
+.resume-tpl-panel .rtp-upload-btn {
+  display: block; text-align: center; cursor: pointer;
+  color: var(--accent, #4A86E8);
+  font-size: 13px; font-weight: 600;
+}
+.resume-tpl-panel .rtp-upload-btn:hover { text-decoration: underline; }
+/* 选了文件之后这颗钮整枚藏起来（2026-10-25 用户裁定「一次只收一份，选了就别再给选择把手」）。
+   它自带 display:block，会盖掉 hidden 属性默认的 display:none——缺这条兜底藏不掉
+   （与 .rtp-spin[hidden] / .rtp-upload-form[hidden] 同一个道理）。 */
+.resume-tpl-panel .rtp-upload-btn[hidden] { display: none; }
+/* 已选文件名那一行（2026-10-23 提交改成按钮之后才有）：选完文件不再自动发，界面得回个话
+   「选中的是哪一份」，否则点「生成」之前用户根本不知道自己传的是哪份文档。
+   2026-10-24 起这一行还兼着那枚「去掉这份 / 中止」的钮，于是它是一条基线对齐的 flex 行：
+   名字长时自己折行（word-break），那枚钮不许被挤走（flex:0 0 auto）。
+   2026-10-25 起它住在上面那圈框里：与那行字之间只要一条间距，不要再画第二条分隔线（框内套线是噪音）。 */
+.resume-tpl-panel .rtp-upload-file {
+  display: flex; align-items: flex-start; gap: 4px;
+  margin-top: 6px;
+  font-size: 12px; color: var(--text-dim, #808080); word-break: break-all;
+}
+.resume-tpl-panel .rtp-upload-file.on { color: var(--text, #A9B7C6); }
+/* 那句前缀（「已选：」/ 跑起来时的「正在处理：」）：名字要能折行，它不许跟着折。 */
+.resume-tpl-panel .rtp-up-tag { flex: 0 0 auto; white-space: nowrap; }
+.resume-tpl-panel .rtp-up-name { flex: 1 1 auto; min-width: 0; }
+/* 那枚「去掉这份 / 中止」：没在跑时是 ✕，跑起来时换成「中止」（JS 换文案）。
+   它必须看得见是颗钮——这一族的老长相是「一行灰字旁边一个几乎看不见的叉」。 */
+.resume-tpl-panel .rtp-up-clear {
+  flex: 0 0 auto; box-sizing: border-box;
+  padding: 0 6px; height: 18px; line-height: 16px;
+  border: 1px solid var(--border-strong, #4E5254); border-radius: 4px;
+  background: transparent; color: var(--text-dim, #808080);
+  font: inherit; font-size: 11px; cursor: pointer;
+}
+.resume-tpl-panel .rtp-up-clear:hover { border-color: var(--accent, #4A86E8); color: var(--accent, #4A86E8); }
+.resume-tpl-panel .rtp-up-clear.busy { border-color: rgba(224, 108, 108, .6); color: #E06C6C; }
+
+/* 提交钮上那枚转圈（2026-10-24 用户截图裁定「改成按钮正确旋转动画」）：
+   这一趟同步等模型，按钮自己得有动静。用 currentColor 画环、右边那一段透明，
+   转的是这一个环——不是整颗钮（整颗钮转是把「点了没反应」换成了「点了在抽搐」）。
+   ⚠ 下面那条 [hidden] 是承重的：这枚自带 display:inline-block，会把 hidden 属性默认的
+     display:none 顶掉，缺了它转圈就一直转（本项目没有全局 [hidden] 兜底）。 */
+.resume-tpl-panel .rtp-spin {
+  display: inline-block; flex: 0 0 auto;
+  width: 12px; height: 12px; box-sizing: border-box;
+  border: 2px solid currentColor; border-right-color: transparent;
+  border-radius: 50%;
+  animation: rtp-spin .7s linear infinite;
+}
+.resume-tpl-panel .rtp-spin[hidden] { display: none; }
+@keyframes rtp-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+/* 提交钮：转圈与文案并排居中（gap 取代 margin，转圈藏起来时不留那道空白）。
+   :disabled 由 .btn 那一族给不给不一定，这里补一条「看得出来是按不动的」。 */
+.resume-tpl-panel .rtp-go { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.resume-tpl-panel .rtp-go:disabled { opacity: .7; cursor: default; }
+/* 模板名那一格（2026-10-24 新增）：落盘那一对（<名>.html + <名>.json）就叫它，
+   也就是列表上那一行的名字。一行「标签 + 输入框」，标签不许被挤走（flex:0）。
+   它与提示词 memo 的区别是**只有一行**：名字不需要多行编辑，给它整块高度是把下面那格挤扁。
+   ⚠ 它是 div 不是 label：label 只属于上面那颗文件钮，套进去打字会变成「一点就弹文件选择框」。
+   ⚠ **这两条选择器必须带 `input.`**：列表每一行的名字**也叫** `.rtp-name`（那是一枚 `<span>`，
+   住在下面 `.resume-tpl-panel .rtp-item .rtp-name` 那一条），
+   裸类名会把这身输入框的皮（28px 高 + 边框 + `--input-bg` 底）套到行上；而下面那条扁平规则只**补**属性、
+   不撤这三样（CSS 没有「后写覆盖前写的反面」这回事），于是九行模板全长出条状背景（2026-10-24 用户截图指出）。 */
+.resume-tpl-panel .rtp-name-row { display: flex; align-items: center; gap: 8px; }
+.resume-tpl-panel .rtp-name-tag { flex: 0 0 auto; font-size: 12px; color: var(--text-dim, #808080); }
+.resume-tpl-panel input.rtp-name {
+  flex: 1 1 auto; min-width: 0; box-sizing: border-box;
+  height: 28px; padding: 0 8px;
+  border: 1px solid var(--border-strong, #4E5254); border-radius: 6px;
+  background: var(--input-bg, #1F1F1F); color: var(--text, #A9B7C6);
+  font: inherit; font-size: 12px;
+}
+.resume-tpl-panel input.rtp-name:focus { outline: none; border-color: var(--accent, #4A86E8); }
+
+/* 提示词那一格（2026-10-23 用户裁定「提示词录入为 memo」）：从一行 input 换成整块备忘框，
+   吃满表单正文剩下的高度（.modal-body 是一条 flex 列，gap 由它给，这里不再自己写 margin-top）。
+   它必须排在 </label> 外面（label 套着的控件都是那颗文件钮的替身），随 multipart 的 prompt 字段
+   进后台 agent 的提示词。 */
+.resume-tpl-panel .rtp-prompt {
+  flex: 1 1 auto; min-height: 96px; box-sizing: border-box; width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong, #4E5254); border-radius: 6px;
+  background: var(--input-bg, #1F1F1F); color: var(--text, #A9B7C6);
+  font: inherit; font-size: 12px; line-height: 1.6; resize: vertical;
+}
+.resume-tpl-panel .rtp-prompt:focus { outline: none; border-color: var(--accent, #4A86E8); }
+
+/* 说明书那一格（2026-10-25 用户裁定「把这个提示词默认显示到这个页面上。可手动修改」）：
+   上面一行「标签 + 那句状态话」（话的内容由 alResumeTemplatePaint 按在读／读到／读失败／人已改四种状态换），
+   下面一整块正文——它就是发进模型那条系统提示词的 `## 怎么写` 那一节，逐字同一份。
+   ⚠ 它和 .rtp-prompt 一样必须排在文件钮的 label **外面**（label 套着的控件都是那颗文件钮的替身）。
+   ⚠ 高度刻意用固定的 height + 内部滚动，不给 flex:1：那一份正文有一千多字节，让它跟着表单长高
+     就会把下面「整理要求」那一格与那颗提交钮顶出可视区——而提交钮按不到，这一趟就发不出去。
+     剩下的高度仍归 .rtp-prompt 那条 flex:1 1 auto（别把它改成固定高，它要吃的就是这段剩余）。 */
+.resume-tpl-panel .rtp-spec-row { display: flex; align-items: baseline; gap: 8px; }
+.resume-tpl-panel .rtp-spec-tag { flex: 0 0 auto; font-size: 12px; color: var(--text-dim, #808080); }
+.resume-tpl-panel .rtp-spec-sub { font-size: 11px; line-height: 1.5; color: var(--text-dim, #808080); }
+.resume-tpl-panel textarea.rtp-spec {
+  flex: 0 0 auto; height: 220px; box-sizing: border-box; width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong, #4E5254); border-radius: 6px;
+  background: var(--input-bg, #1F1F1F); color: var(--text, #A9B7C6);
+  font: inherit; font-size: 12px; line-height: 1.6; resize: vertical;
+}
+.resume-tpl-panel textarea.rtp-spec:focus { outline: none; border-color: var(--accent, #4A86E8); }
+
+/* 工具那一格（2026-10-27 用户裁定「可以设置需要调用那些工具」）：
+   与说明书那一格同一套形状——上面一行「标签 + 那句状态话」（在读／读到／读失败／列得出不得出），
+   下面一排 chip。chip 由 alRtpToolsPaint 用 DOM 建（名字与说明是后端给的，一律 textContent/title）。
+   ⚠ 那一排必须**定高 + 内部滚动**：全仓只读工具几十颗，让它按内容长高就会把下面那句说明
+     与那颗提交钮顶出可视区——提交钮按不到，这一趟就发不出去（与上面 textarea.rtp-spec 那条同一家族）。
+   ⚠ disabled 那条不能省：这一趟在跑时 paint 会把每枚 checkbox 设成 disabled，
+     灰态必须由界面看得分明，否则就是「勾了没反应」那一族的老长相。 */
+.resume-tpl-panel .rtp-tools-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.resume-tpl-panel .rtp-tools-tag { flex: 0 0 auto; font-size: 12px; color: var(--text-dim, #808080); }
+.resume-tpl-panel .rtp-tools-sub { font-size: 11px; line-height: 1.5; color: var(--text-dim, #808080); }
+.resume-tpl-panel .rtp-tools {
+  display: flex; flex-wrap: wrap; align-content: flex-start; gap: 6px;
+  box-sizing: border-box; width: 100%; max-height: 76px; overflow: auto;
+  padding: 6px 8px; border: 1px solid var(--border, #3C3F41); border-radius: 6px;
+  background: var(--input-bg, #1F1F1F);
+}
+.resume-tpl-panel .rtp-tool {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 8px 2px 6px; border: 1px solid var(--border, #3C3F41); border-radius: 999px;
+  font-size: 11px; line-height: 1.6; color: var(--text, #A9B7C6); cursor: pointer;
+}
+.resume-tpl-panel .rtp-tool input { margin: 0; accent-color: var(--accent, #4A86E8); }
+/* 勾中／禁用只描**名字那一段**（input 后面紧跟的那枚 span）：
+   :has() 要 Chrome 105+，而这一栏的其它规则全都只用属性与兄弟选择器——不为这一颗 chip
+   引进一条新依赖，否则旧内核上它就成了「勾了但看不出来」。 */
+.resume-tpl-panel .rtp-tool input:checked + span { color: var(--accent, #4A86E8); font-weight: 600; }
+.resume-tpl-panel .rtp-tool input:disabled + span { opacity: .5; }
+.resume-tpl-panel .rtp-tool input:disabled { cursor: default; }
+
+.resume-tpl-panel .rtp-upload-hint { font-size: 11px; line-height: 1.5; color: var(--text-dim, #808080); }
+
+/* 那张上传录入表单（2026-10-23 用户截图裁定「不采用弹出窗，用 modal-box 样式录入框」；
+   2026-10-25 再裁定「建界面要覆盖在一整块区域上」= 铺满整片 .rtp-body：左栏模板库那一列
+   与右栏页签、两格内容一起盖住，开表单时这一栏只剩这一张表单）：
+   长相整套复用弹窗那一族（.modal-box 的底色/描边/圆角、.modal-head 的分隔线、
+   .modal-body 的内距与 flex 列、.modal-foot 那两枚钮），这里只把它从「居中一张 460px 小卡」
+   拉成铺满 .rtp-body 那一片（定位锚是 .rtp-body 上那条 position:relative）。
+   开关只有 st.upOpen 一枚，落进 hidden 属性。
+   ⚠ [hidden] 那一条是承重的：.modal-box 自己写了 display:flex，会盖掉 hidden 属性默认的
+   display:none，缺了它这张表单就再也关不上（与 .rtp-warn[hidden] 同一个道理）。
+   ⚠ width/max-width/height/max-height 四条都要顶掉：.modal-box 那四条是「按屏算」的
+   （460px / 92vw / min(88vh,100%)），少顶一条这张表单就退回居中一小块，盖不满那一片。
+   z-index 只要压过同层那两条页签与左栏那一列（它们都没有自己的层），3 就够，别拿它去跟弹窗比高。
+   ⚠ 选择器为什么要顶到 .rf-modal.rf-node-modal 那一层（四段、权重 0,4,0）：node-modal 那条通用规则
+   `.rf-modal.rf-node-modal .modal-box{inset:0;width:100%;height:100%}`（06 分片，权重 0,3,0）也命中
+   这张表单（它就是枚 .modal-box）。本条只写 `.resume-tpl-panel .rtp-upload-form`（0,2,0）会被它整条压住——
+   inset/width/height 全落不到，实测 computed bottom 还是 0px。压过它才轮得到下面这两件事生效。
+   ⚠ inset 下/右各多出 1px（2026-10-25 用户截图裁定「生成进度下面这个白线不要了」）：
+   在分数倍缩放（如 150%）下，这张覆盖层光栅化后的下缘会比锚区 .rtp-body 少落 1 个设备像素，
+   把底下预览 iframe 合成的最后一行（那张白纸 A4 + 影）露成一条白细线；下/右各外扩 1px 保证任何 DPR
+   都盖得住，上/左与锚同坐标、天生无缝不用扩。⚠ 外扩靠 inset 撑，故 width/height 必须是 auto（非 auto
+   时 left+width 与 top+height 会把 right/bottom 那 -1px 判成过约束丢掉，外扩等于没写）。 */
+.rf-modal.rf-node-modal .resume-tpl-panel .rtp-upload-form {
+  position: absolute; inset: 0 -1px -1px 0; z-index: 3;
+  box-sizing: border-box;
+  width: auto; max-width: none; height: auto; max-height: none;
+}
+.resume-tpl-panel .rtp-upload-form[hidden] { display: none; }
+
+/* 右栏：数据编辑 + A4 预览（rtp-main-head 一条已随 2026-10-22 裁定整块撤掉） */
+.resume-tpl-panel .rtp-main { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* 右栏内容区那一整块（两条页签 + 页签底下那两格）。2026-10-25 之前它是上传表单的定位锚，
+   那一天起锚上移到 .rtp-body（表单盖的是整片面板，不再只是右栏这一块），这一环只剩高度链上的一环。
+   ⚠ position:relative 已随锚一起撤：留着就是两个定位上下文，下一处改动的人会认错那一片。
+   ⚠ .rtp-notice 与 .rtp-warn 也已搬出 .rtp-main（.rtp-body 之后的直系子项），
+   别再把它们塞回这一块里——表单一铺满就把那句同步等待的读数盖住了。 */
+.resume-tpl-panel .rtp-cover {
+  display: flex; flex-direction: column;
+  flex: 1 1 auto; min-height: 0;
+}
+/* 两条页签的内容区：它只负责让两格各吃满剩下的高度（少 flex:1 1 auto + min-height:0 这两句，
+   iframe 就在这里塌成零字节高——看得见列表、看不见页面）。定位锚已上移到 .rtp-cover。 */
+.resume-tpl-panel .rtp-stage {
+  display: flex; flex-direction: column;
+  flex: 1 1 auto; min-height: 0;
+}
+.resume-tpl-panel .rtp-btn {
+  padding: 6px 14px; cursor: pointer; font-size: 13px;
+  border: 1px solid var(--border-strong, #4E5254); border-radius: 4px;
+  background: var(--panel-2, #323232); color: var(--text, #A9B7C6);
+}
+.resume-tpl-panel .rtp-btn:hover:not(:disabled) { background: var(--bg-2, rgba(255,255,255,.08)); color: var(--text-strong, #FFFFFF); }
+.resume-tpl-panel .rtp-btn:disabled { opacity: .5; cursor: default; }
+
+/* 「模板来源不是 builtin」那句现场提示（2026-10-23）：渲染节点在 upstream 档不读 theme 这一格，
+   而这一栏正是那一格的编辑器。与 .rtp-notice（动作回执）分开住——那一格会被下一次动作清掉，
+   这一句只要档位没改就该一直在。文案里的「**」是给人看的强调，不是 markdown。 */
+.resume-tpl-panel .rtp-warn {
+  flex: 0 0 auto; margin-top: 6px; padding: 7px 10px;
+  border: 1px solid rgba(229, 83, 75, .5); border-radius: 6px;
+  background: rgba(229, 83, 75, .1); color: #E5534B;
+  font-size: 12px; line-height: 1.5;
+}
+.resume-tpl-panel .rtp-warn[hidden] { display: none; }
+
+/* 右栏的页签（2026-10-22 用户裁定）：JSON 数据与渲染预览不再上下堆着——原来 textarea 封顶
+   200px、iframe 被挤到只剩一条，两边都不好用。形状照知识库管理面板那一排（style.css/18 的
+   .kbmp-tabs：页签从正文里长出来、透明底悬停、active 用正文底 + 描边 + 上圆角连成一块），
+   类名按本族「一族类名一处一套」的规矩另起 .rtp-tab，不复用 18 的名字。
+   2026-10-26 起是**两级**：一级「HTML模板 / 数据规则」＋二级「模板预览 / 模板代码」
+   （用户裁定）。两排共用 .rtp-tabs 的形状，二级那一排另加 .rtp-tabs-sub 收窄一档，
+   让「哪一层是正在切的那层」一眼分得出来——两级页签画成一样大，看着就是四条并列的页签。 */
+.resume-tpl-panel .rtp-tabs {
+  display: flex; gap: 4px; flex: 0 0 auto;
+  padding: 0;
+  border-bottom: 1px solid var(--border, #313335);
+}
+/* 二级那一排：字号与内距各收一档、左边缩进一枚字，读作「它属于上面那一条」；
+   不带底边线（那条线已经画在一级那一排上了，画两条等于把两排切成三个互不相干的块）。
+   ⚠ [hidden] 那条是承重的：.rtp-tabs 自带 display:flex，会盖掉 hidden 属性默认的 display:none
+     ——缺了它，切到「数据规则」之后二级那一排还挂在那儿（与 .rtp-spin[hidden] 同一个道理）。 */
+.resume-tpl-panel .rtp-tabs-sub {
+  padding-left: 10px;
+  border-bottom: none;
+}
+.resume-tpl-panel .rtp-tabs-sub[hidden] { display: none; }
+.resume-tpl-panel .rtp-sub {
+  padding: 4px 12px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--text-dim, #808080);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+.resume-tpl-panel .rtp-sub:hover { color: var(--text, #A9B7C6); background: rgba(255, 255, 255, .05); }
+.resume-tpl-panel .rtp-sub.active { color: var(--text-strong, #FFFFFF); font-weight: 600; }
+.resume-tpl-panel .rtp-tab {
+  padding: 6px 14px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--text-dim, #808080);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+.resume-tpl-panel .rtp-tab:hover { color: var(--text, #A9B7C6); background: rgba(255, 255, 255, .05); }
+.resume-tpl-panel .rtp-tab.active {
+  background: var(--editor-bg, #1E1E1E);
+  border-color: var(--border, #313335);
+  color: var(--text-strong, #FFFFFF);
+  font-weight: 600;
+}
+/* 两格都常驻，只有 .active 那格显形：iframe 一销毁 srcdoc 就丢、textarea 一销毁草稿就丢，
+   所以显隐只切 display。padding-top 让内容与那条页签底线留一口气，底边仍然贴齐。 */
+.resume-tpl-panel .rtp-pane { display: none; flex: 1 1 auto; min-height: 0; }
+.resume-tpl-panel .rtp-pane.active { display: flex; flex-direction: column; min-height: 0; padding-top: 8px; }
+
+/* 「数据规则」那一页（2026-10-26 新增，顶掉原来那格「数据 JSON」）：
+   上面一行「标题 + 来源说明」，下面一整块只读的 JSON Schema。
+   原 .rtp-data 那条（可编辑的演示数据格）随 2026-10-26 的裁定整条撤掉——数据只是演示，
+   这一栏只留模板与模板约束（用户裁定原文：「原来的数据 json 与 json 预览没有用不需要」）。 */
+.resume-tpl-panel .rtp-rule-head { display: flex; align-items: baseline; gap: 8px; flex: 0 0 auto; }
+.resume-tpl-panel .rtp-rule-title { flex: 0 0 auto; font-size: 12.5px; font-weight: 600; color: var(--text, #A9B7C6); }
+/* 那句来源说明（内容由 alRtpRuleSrc 按在读／读到／改过／盘上那一版／现推那一版几种状态换）：
+   它是这一页唯一交代「这份规则从哪来、存的是哪一枚文件」的地方，不许压成看不见的一行。
+   2026-10-26 起规则可改可存，那一句因此还要说清「改完点保存写进哪一枚文件」。 */
+.resume-tpl-panel .rtp-rule-src { flex: 1 1 auto; min-width: 0; font-size: 11px; line-height: 1.5; color: var(--text-dim, #808080); }
+/* 「保存规则」那一颗（2026-10-26：规则可改、每模板一份文件）：与上传那一颗同族（.rtp-go + .rtp-spin），
+   排在来源说明右边、不跟着它换行（flex:0 0 auto）——那一句会长短变化，钮跟着它漂会变成
+   「同一个按钮每次位置都不一样」。 */
+.resume-tpl-panel .rtp-rule-head .rtp-go { flex: 0 0 auto; }
+.resume-tpl-panel .rtp-rule-head .rtp-go[disabled] { opacity: .5; cursor: default; }
+/* 规则正文底下那一行（2026-10-31 起只剩动态读数：规则文件实际叫什么）：
+   解释性文字已压进规则格占位符，这一行不再挂静态说明。 */
+.resume-tpl-panel .rtp-rule-hint {
+  flex: 0 0 auto; margin-top: 6px;
+  font-size: 11px; line-height: 1.5; color: var(--text-dim, #808080);
+}
+/* 那一块正文：等宽 + 整格吃满，与代码格同一档长相（这一页与「模板代码」是一对：
+   一个说模板长什么样，一个说模板要什么数据，读它们的方式也该一样）。
+   ⚠ 2026-10-26 起它**可编辑**（用户裁定「数据规则可修改」，存进 <名>.schema.json），
+   所以底色按可编辑的输入框那一档（与模板代码格同一底色），不再做「只读」的观感——
+   一份看着能改却改不动的框是这一族的老坑，反过来（能改却画成只读）同样是。 */
+.resume-tpl-panel textarea.rtp-rule {
+  flex: 1 1 auto; min-height: 0; resize: none; box-sizing: border-box; width: 100%;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border, #313335); border-radius: 6px;
+  background: var(--editor-bg, #1E1E1E); color: var(--text, #A9B7C6);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5;
+}
+.resume-tpl-panel textarea.rtp-rule:focus { outline: none; border-color: var(--accent, #4A86E8); }
+/* 预览那一格＝桌面，纸在桌面上（2026-10-23 用户截图裁定）。桌面底色取正文那一档
+   （--editor-bg，与上面页签 active 同一档，页签与内容连成一块），不跟 20-doc-layout 那枚写死的
+   #525659 走：那一族是给文件弹窗的 Word 版式纸用的，这一格嵌在弹窗正文里，再来一层灰就与正文分层打架。
+   纸本身（白底 A4）的居中与阴影不在这里——iframe 是另一份文档，父页的选择子伸不进去，
+   那三条住在 04a 的 _rtpPreviewDesk 里，只进 srcdoc。 */
+.resume-tpl-panel .rtp-pane[data-rtp-pane="preview"] { background: var(--editor-bg, #1E1E1E); }
+/* 预览格顶上那一句（2026-10-26 用户裁定「预览示例不需要，砍掉」之后新增，同日截图批注改判）：
+   这一格不执行任何数据，画的是模板自己那张纸（占位引用按字面显示）——不念这一句，
+   那些字面的 {{.引用}} 会被读成「预览坏了、把代码画出来了」。
+   它占的是纸张上方一条 22px 高的带子，不盖住纸（纸是 iframe，纵向吃剩下的全部高度）。 */
+.resume-tpl-panel .rtp-pane-note {
+  flex: 0 0 auto; padding: 5px 10px; box-sizing: border-box;
+  font-size: 11px; line-height: 1.4; color: var(--text-dim, #808080);
+  background: var(--panel-bg, #252627); border-bottom: 1px solid var(--border, #313335);
+}
+.resume-tpl-panel .rtp-iframe {
+  flex: 1 1 auto; min-height: 0; width: 100%; box-sizing: border-box;
+  border: 0; display: block;
+  background: transparent; /* 桌面归宿主那一格；这一层再刷白就把那张纸糊回「整片白」的旧长相 */
+}
+/* 动作回执那一格（2026-10-23）：三个来源共用——报错、正在等什么（「正在调用模型整理模板…」）、
+   上一笔整理的回执。只有报错挂 .err 走红字：中性信息用红字会让人以为又坏了。 */
+.resume-tpl-panel .rtp-notice { flex: 0 0 auto; color: var(--text-dim, #808080); font-size: 12px; min-height: 0; }
+.resume-tpl-panel .rtp-notice.err { color: var(--danger, #E05555); }
+/* 空句子不许占位（2026-10-25）：这一格已从 .rtp-main 里搬到 .resume-tpl-panel 底下当直系子项，
+   而那一层是带 gap:10px 的 flex 列——没有这条，没话要说时它仍是一枚「有名字、零高度」的 flex 项，
+   面板底下就常年空出一条 10px 的带子（正是 2026-10-22 那张截图「空白处太多了」框的那一种）。
+   display:none 的项不参与 flex 排布，那条 gap 也就跟着没了。 */
+.resume-tpl-panel .rtp-notice:empty { display: none; }
+
+/* 数据格顶上那排「栏目下拉 + + 添加一项」已按 2026-10-24 用户截图裁定整删（连 .rtp-add /
+   .rtp-add-sel / .rtp-add-hint 三条样式一起）；那一格数据本身也随 2026-10-26 的裁定整格撤掉。 */
+
+/* 从「配置」栏搬过来的那组多选框（2026-10-22 用户裁定「把多选框放到模板 tab 页」，同日第二刀
+   「放到数据 JSON 页」；2026-10-26 那一页撤掉后随它搬进「数据规则」页）：
+   住在 .rtp-pane[data-rtp-pane="rule"] 里、schema 正文底下，与上面那块之间一条分隔线；
+   勾选项按 .al-cap-section 那套自动换行。
+   ⚠ 它必须留在 pane 内：pane 非 active 时整格 display:none，这就是「只在数据规则页出现」的
+   唯一判据；搬到 pane 外面再按 tab 手动开关就是第二套判据（预览页会多出几排与预览无关的勾选框）。
+   margin-top 是给上面那块留一口气：这里没有 .resume-tpl-panel 的 gap（pane 自己是一层 flex 列）。 */
+.resume-tpl-panel .rtp-moved {
+  flex: 0 0 auto;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border, #313335);
+}
+.resume-tpl-panel .rtp-moved[hidden] { display: none; }
+.resume-tpl-panel .rtp-moved .rtp-fg { margin: 0 0 8px; }
+.resume-tpl-panel .rtp-moved .al-cap-section { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+
+/* ─────────────────────────────────────────────────────────── 模板库目录树（2026-10-25 改回树）
+   2026-10-25 用户裁定「右边的树型改成图三那种」：左栏由 2026-10-24 那套「一次只看一层」的下钻
+   换回**就地开合的树**——目录行行首一枚三角（▸ 收起 / ▾ 展开），展开的子层长在它下面、按层缩进，
+   与 dock「文件」面板同一套形状（三角 `.ftw` 那三条规则与缩进那一步的宽度都在 style.css/03 与
+   app.js/01c，这一片不另写一份）。`..` 那一行随下钻一起退场（树的根就是库根，没有上一级可退）。
+   旧那半列（切换钮 `.rtp-toggle`、嵌套容器 `.rtp-children`、层内空态 `.rtp-empty-sub`、`.rtp-node`
+   /`.rtp-dir`）照旧不许长回来——缩进走行内 padding-left，不再要嵌套容器。
+   行扁平、行内不放任何操作钮、操作一律走右键菜单（沿用上一轮裁定）；左栏宽只有 232px。 */
+/* 「导入到」那一行（.rtp-dirtarget / .rtp-dirclear）已按 2026-10-24 用户裁定（截图圈的就是它）整撤：
+   落到哪一层改由上传表单里「模板名称」那一格的目录前缀说（`目录/名字`），栏顶不再常驻一行状态读数。 */
+/* 目录行与 `..` 行：与上面 .rtp-item 同一档形状——通栏一条 + 同一枚 6px 圆角（hover/选中铺色的形状），
+   行内 [图标 + 名]。模板行复用老类 .rtp-item（那条「行与钮两套钩子」的契约测试认的是 <li class="rtp-item" data-rtp-list>）。 */
+.resume-tpl-panel .rtp-dir-row {
+  display: flex; align-items: center; gap: 4px;
+  padding: 3px 8px; margin: 0;
+  border-radius: 6px;
+  cursor: pointer; font-size: 13px; color: var(--text, #A9B7C6);
+}
+.resume-tpl-panel .rtp-dir-row:hover { background: var(--bg-2, rgba(255,255,255,.08)); }
+/* 树图标：轮廓由 app.js/01c 那枚共用构造器 mowenRowIcon 画（与 dock 文件面板同一份，全仓只此一枚），
+   这一格只管盒子。
+   16×16 只写在这里——SVG 上不写 width/height（2026-10-24 裁定「图标大小与 IDEA 默认对齐」），
+   两处都写就是两把尺子：改一处就会量出 16 而画出 14。
+   这一格**不许设 color**：类型色住在 svg 自己身上（style.css/03 的 .ic-tint-* 四条），
+   盒子再设一次就把整族刷成同一支，等于没上色。 */
+.resume-tpl-panel .rtp-ico {
+  flex: 0 0 16px; width: 16px; height: 16px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.resume-tpl-panel .rtp-ico svg { width: 16px; height: 16px; flex-shrink: 0; opacity: .75; }
+/* 选中只提亮图标、不改它的颜色（与 dock 那面同一条口径，理由见 style.css/03 的 .sel 注释）。 */
+.resume-tpl-panel .rtp-item.on .rtp-ico svg { opacity: 1; }
+.resume-tpl-panel .rtp-name {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 500;
+}
+/* 名字一律正文色，类型信息交给图标——IDEA 就是这么分工的（名字不染色、图标染色）。
+   第二轮之前这里把模板名刷成绿（--rtp-file），那是把图标该干的活记到了名字上。
+   选中转蓝吃 --list-sel 而不是 --accent：这一族住在节点弹窗里，弹窗在局部把 --accent 定成了橙
+   （style.css/06:367），而两处列表必须是同一支蓝（出处见 style.css/01 那条注释）。 */
+.resume-tpl-panel .rtp-item .rtp-name { color: var(--text, #A9B7C6); }
+.resume-tpl-panel .rtp-item.on .rtp-name { color: var(--list-sel); }
+
+/* 右键菜单那套类不住这一片：它挂的是 document.body、模板库树与 dock 文件面板共用一份，
+   在本族的 .resume-tpl-panel 前缀下会被列表的 overflow 裁掉。见 style.css/28-ctx-menu.css
+   与 app.js/01b-ui-ctx-menu.js。 */
+

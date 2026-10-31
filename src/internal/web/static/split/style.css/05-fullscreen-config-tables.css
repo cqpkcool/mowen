@@ -96,9 +96,10 @@
        与中栏被自动摆放推进隐式行，于是「覆盖」只剩上半屏（16 里 headless 实测过的那一次）；
      · grid-row: 1 / -1 与 inset: 0 —— 竖着到底的那一半；
      · grid-column: 2 / -1 —— 从图标条右侧起的那一半，也是 42px 只住在 .layout 一个出处的表达法。
-   这三张仍是 .modal：hidden 开合、Esc 全关、data-close 都走既有那套生命周期，所以这里只换几何
-   与外壳。节点上的 .modal-body / .modal-foot 一个都不改名——这一族全部的表单控件样式与 e2e
-   量取点都挂在它们上面，换个前缀就是同一件事有了第二套货币。 */
+   这三张仍是 .modal：hidden 开合与 Esc 全关走既有那套生命周期（关窗那一枚 ✕ 2026-10-29 起
+   移到了标签上，2026-10-30 标签自身又搬进了顶栏），所以这里只换几何与外壳。节点上的
+   .modal-body / .modal-foot 一个都不改名
+   ——这一族全部的表单控件样式与 e2e 量取点都挂在它们上面，换个前缀就是同一件事有了第二套货币。 */
 .modal.region {
   position: absolute;
   grid-row: 1 / -1;
@@ -112,6 +113,10 @@
   background: var(--editor-bg, #1e1e1e);
   border-left: 1px solid var(--border, #3a3c3f);
 }
+/* 标签页那一批（.tabbed）2026-10-30 起不再改几何：标签条搬进顶栏之后，工作区没有「第一行」
+   可让了，它们与 Qdrant 面板一样铺满 .layout 整块（基线 .modal.region 的 grid-row: 1 / -1）。
+   类名 .tabbed 仍然保留 —— 它是「以标签页打开」的标记（判据在 static_maint_region_fence_test.go），
+   与几何无关。 */
 /* .modal-box 那 460px / 92vw / min(88vh,100%) 三条连同圆角、描边与投影一起作废：整块都是它的。 */
 .modal.region > .modal-box {
   width: 100%;
@@ -123,15 +128,20 @@
   box-shadow: none;
   background: transparent;
 }
-.modal.region .modal-body { padding: 12px; }
+/* 滚动归下面那枚 .maint-table-wrap 自己：覆盖区高约一屏，正文若仍可滚，表格到底后会再拖出
+   第二条滚动条，而 sticky 表头是在 wrap 里吸顶的。 */
+.modal.region .modal-body { overflow: hidden; }
 
-.maint-toolbar { display: flex; gap: 8px; align-items: center; }
-/* 工具条上的按钮必须占住自己的自然宽度：搜索框写了 flex:1 1 auto + min-width:0，
+.maint-toolbar { display: flex; gap: 8px; align-items: center; flex: 0 0 auto; }
+/* 工具条上的按钮必须占住自己的自然宽度：搜索框写了可缩，
    而按钮默认 flex-shrink:1 且 white-space:normal —— 空间一紧先牺牲按钮，
    「+ 新建配置」会折成两行（角色预设的「+ AI 新建预设」同一条链，故按整类给）。 */
 .maint-toolbar .btn { flex-shrink: 0; white-space: nowrap; }
+/* 搜索框是定宽、不是撑满：这三张 2026-10-09 起是整块覆盖区（宽可达 2300px），
+   卡片时代那句 flex:1 1 auto 会把一枚搜索框拉成整屏宽，右边那枚按钮被顶到窗口角上。
+   0 增长 + 可缩：窄窗口下仍让得开，但绝不主动吃掉了剩余空间。 */
 .maint-search {
-  flex: 1 1 auto; min-width: 0;
+  flex: 0 1 360px; min-width: 0;
   border: 1px solid var(--border-strong, #4E5254);
   border-radius: 6px; padding: 7px 9px; font: inherit; color: var(--text, #A9B7C6);
   background: var(--input-bg, #3C3F41); outline: none;
@@ -139,7 +149,9 @@
 .maint-search:focus { border-color: var(--accent, #4A86E8); }
 .maint-search::placeholder { color: var(--text-dim, #808080); opacity: .6; }
 
-.maint-table-wrap { max-height: 320px; overflow: auto; border: 1px solid var(--border, #313335); border-radius: 8px; }
+/* 表格吃满工具条以下的剩余高度：那 320px 是居中卡片时代的定值，换成覆盖区后它把
+   一屏高的地皮切成「上面一小块表 + 下面一大片空」，而多出来的行只能在那 320px 里滚。 */
+.maint-table-wrap { flex: 1 1 auto; min-height: 0; overflow: auto; border: 1px solid var(--border, #313335); border-radius: 8px; }
 .maint-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .maint-table th, .maint-table td {
   text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border, #313335);
@@ -165,37 +177,40 @@
 .tag { display: inline-block; padding: 1px 7px; border-radius: 9px; font-size: 11px; line-height: 1.6; }
 .tag-builtin { background: rgba(255,255,255,.08); color: var(--text-dim, #808080); }
 
+/* 卡片底、描边与内距归各自那张窗体的 .modal-box 那层外壳：这两张表单（#mtForm、#rpForm）
+   2026-10-12 起都住在弹式窗体里，.maint-form 只剩纵向排布与间距。留一份形状，不留第二套。 */
 .maint-form {
-  margin-top: 4px; padding: 12px; border: 1px solid var(--border, #313335);
-  border-radius: 8px; background: var(--panel-2, #323232);
   display: flex; flex-direction: column; gap: 10px;
 }
-.maint-form[hidden] { display: none; }
-.maint-form-title { font-size: 13px; font-weight: 600; color: var(--text-strong, #fff); }
 .maint-form-subtitle { font-size: 11px; color: var(--text-dim, #808080); margin-bottom: 6px; }
 .maint-form-err { color: var(--error, #C75450); font-size: 12px; min-height: 14px; }
 .maint-foot-hint { color: var(--text-dim, #808080); font-size: 11px; }
 
-/* ---- 角色预设维护：三步同弹窗（列表 / AI 新建 / 编辑），编辑步为「左人设 / 右默认工具」两列 ---- */
-/* AI 新建步：整页只有两个输入框，不限宽的话输入框会横撑满整块覆盖区（比原先那定宽窗还大），
-   看着像没填完的表格。窗体换成覆盖区后这条上限更要留。 */
-#rpCreateView { max-width: 560px; }
-#rpCreateView .maint-form-title { margin-bottom: 4px; }
-.rp-create-hint { font-size: 12px; line-height: 1.6; color: var(--text-dim, #808080); margin-bottom: 10px; }
-.rp-create-act { margin-top: 4px; }
-/* id 选择器压过 .maint-form 的 flex，也压过 .maint-form[hidden]：hidden 态必须另钉一条，
-   否则列表步里编辑表单会照样显示在下方。 */
+/* 上面那句「内距归外壳」要落到 .modal-body 这一层才成立：.modal-box 从来没有 padding，
+   全族基线只有 04 那条 .modal-body{padding:3px}。少了这一条，正文四边就贴住卡片
+   （2026-10-12 用户截图报「弹出窗体缺少 padding」，实测四边 3~4px）。
+   12px 14px 与同族 .modal-foot 同一档。#modalModel 是同一病的另一张表单小窗（古董入口：
+   只在 MODEL_NOT_CONFIGURED 那条 toast 路径里开），按整类一起给。
+   判据：e2e/verify_maint_tables.js 的 T9e/T9f，量正文矩形对卡片外壳的四边。
+   #modalRpCreate / #modalRpEdit 是同批换形的另两张（同一个病、同一个数），所以一起挂在这条上。 */
+#modalModelForm .modal-body, #modalModel .modal-body,
+#modalRpCreate .modal-body, #modalRpEdit .modal-body { padding: 12px 14px; }
+
+/* ---- 角色预设：AI 新建与编辑各是一张弹式窗体，叠在上面那张覆盖区列表之上 ---- */
+/* .rp-create-hint 已按 2026-10-31 用户要求撤掉：那句说明压进了 #rpCName 的占位符。 */
+/* id 选择器压过 .maint-form 的 flex：编辑步是「左人设 / 右默认工具」两列。 */
 #rpForm { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 4px 18px; align-items: start; }
-#rpForm[hidden] { display: none; }
-#rpForm .maint-form-title, #rpForm .maint-form-err { grid-column: 1 / -1; }
+#rpForm .maint-form-err { grid-column: 1 / -1; }
 #rpFormMain, #rpFormSide { min-width: 0; }
 #rpFPrompt { min-height: 220px; }
 #rpFPromptCount { text-align: right; }
 #rpToolsList { max-height: 420px; }
 
 /* 列宽改为定长分配：原来六列全凭内容自适应，Base URL 那条长 mono 文本吞掉全部剩余空间，
-   把「内置 / 操作」推到最右、中间留一大片空洞。fixed 布局下按语义给比例，长文本走省略号而不是撑列。 */
-#modalModelTable .maint-table { table-layout: fixed; }
+   把「内置 / 操作」推到最右、中间留一大片空洞。fixed 布局下按语义给比例，长文本走省略号而不是撑列。
+   两张列表同一病（覆盖区宽可达 2300px，自适应会把六列均匀摊开），故按整类一起给。 */
+#modalModelTable .maint-table,
+#modalRolePresets .maint-table { table-layout: fixed; }
 #modalModelTable .maint-table th:nth-child(1) { width: 17%; }
 #modalModelTable .maint-table th:nth-child(2) { width: 11%; }
 #modalModelTable .maint-table th:nth-child(3) { width: 21%; }
@@ -204,6 +219,15 @@
 #modalModelTable .maint-table th:nth-child(6) { width: 13%; }
 #modalModelTable .maint-table td.cell-name,
 #modalModelTable .maint-table td.cell-mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 角色预设这六列里只有「角色」会写长句（内置预设那句 30+ 字），所以给它最大的一档；
+   「工作模式 / 默认工具 / 内置」都是短词，压到够放即可。 */
+#modalRolePresets .maint-table th:nth-child(1) { width: 16%; }
+#modalRolePresets .maint-table th:nth-child(2) { width: 36%; }
+#modalRolePresets .maint-table th:nth-child(3) { width: 12%; }
+#modalRolePresets .maint-table th:nth-child(4) { width: 14%; }
+#modalRolePresets .maint-table th:nth-child(5) { width: 8%; }
+#modalRolePresets .maint-table th:nth-child(6) { width: 14%; }
+#modalRolePresets .maint-table td.cell-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .info-readonly {
   display: grid; grid-template-columns: auto 1fr; gap: 6px 14px;
@@ -233,9 +257,24 @@
   flex-direction: column;
   gap: 5px;
 }
-.cfg-fields .form-group > label {
+.cfg-fields .form-group > label,
+/* 个别标签右侧挂了动作钮（「图像与 OCR」的「工具测试…」，见 .cfg-label-row）：
+   包进那一层后标签不再是 .form-group 的直接子节点，样式必须跟着这条选择器走，否则
+   那一行会退回浏览器默认字号与颜色。 */
+.cfg-fields .cfg-label-row > label {
   font-size: 12px; color: var(--text-dim, #9aa0a6); font-weight: 500;
   line-height: 1.3;
+  /* .form-group label 给这一族每条标签垫了 5px 下边距：在这一行里它会把标签的边距盒
+     撑到与钮同高（16+5=21），align-items:center 于是算成「零余量可居中」——看上去文字
+     贴着钮的上沿。这一行由钮自己定高，标签不需要那 5px。 */
+  margin-bottom: 0;
+}
+/* 标签行：个别标签右侧要挂一枚动作钮（「图像与 OCR」的「工具测试…」）。
+   包一层 flex 而不是把钮塞进 <label>：label 的 for= 会把点它的那一下转给下面的控件。 */
+.cfg-fields .cfg-label-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .cfg-fields input[type=number],
 .cfg-fields select {
@@ -246,6 +285,23 @@
   border-radius: 4px;
   font-size: 13px;
 }
+/* 长文本格（type=text，如远程 OCR 的任务提示词）：整格跨两列，允许竖向拉伸。
+   提示词本体带一串 JSON 形状，挤在两列里的一行输入框读不全也改不动。 */
+.cfg-fields .cfg-wide { grid-column: 1 / -1; }
+.cfg-fields textarea {
+  width: 100%;
+  max-width: none;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  font-family: var(--mono, ui-monospace, Menlo, Consolas, monospace);
+}
+/* showIf 依赖显隐：控制字段取值不在 equals 里时整行收起。
+   注意这是「藏」不是「删」——collectConfigFields 按 getElementById 取值，
+   删掉节点会让切回 local 再保存时把那两格抹成空值落进 config.properties。 */
+.cfg-fields .cfg-hidden { display: none; }
 /* checkbox 行：label 与控件同行，紧凑排列 */
 .cfg-check-row {
   display: flex; align-items: center; gap: 8px;
@@ -260,8 +316,6 @@
   width: 15px; height: 15px; margin: 0; accent-color: var(--accent, #4A86E8); cursor: pointer;
 }
 .cfg-check-label { display: inline; font-size: 12px; color: var(--text, #A9B7C6); cursor: pointer; user-select: none; }
-.cfg-check-row { display: flex; align-items: center; gap: 8px; }
-.cfg-check-label { display: inline; font-size: 12px; color: var(--text, #A9B7C6); cursor: pointer; }
 
 /* ========================= 全屏文件编辑弹窗（fullscreen-modal） ========================= */
 /* 上沿从那条栏以下起算（#80）。这一层是**不透明**的、自己带一条 35px 的工具条，
@@ -343,15 +397,18 @@
 .fullscreen-modal .modal-body.active { display: flex; }
 .fullscreen-modal .modal-body.source { flex-direction: column; overflow: hidden; }
 
-/* 代码编辑/浏览区 */
-.fullscreen-modal .mowen-content {
+/* 代码编辑/浏览区。不带 .fullscreen-modal 前缀：这片正文区现在两边都住 ——
+   文件编辑那张仍在满屏层，四张单页明细窗与压缩前后对比、上下文消息管理那六张已换成覆盖区
+   （.modal.region，2026-10-13 裁定「只有一页的东西不该长成一枚页签」）。
+   给选择器加一层作用域就等于把六张的正文重新排除一次，而它们看不见的正是这一条。 */
+.mowen-content {
   flex: 1; background-color: var(--bg, #2b2b2b);
   font-family: var(--mono, "JetBrains Mono", "Cascadia Mono", Consolas, monospace);
   font-size: 14px; line-height: 1.6;
   overflow: auto; color: var(--text, #a9b7c6);
 }
-.fullscreen-modal .mowen-content pre,
-.fullscreen-modal .mowen-content code { margin: 0; padding: 0; font-family: inherit; }
+.mowen-content pre,
+.mowen-content code { margin: 0; padding: 0; font-family: inherit; }
 
 /* Markdown 文件预览（n8n 深色文档风：居中文档列 + 白标题 + 蓝链接 + 细分隔线） */
 .fullscreen-modal .md-preview {
@@ -515,319 +572,33 @@
   background: repeating-conic-gradient(#3a3c40 0% 25%, #2b2d30 0% 50%) 0 0 / 20px 20px;
 }
 
-/* FileModal 文档预览（PDF.js 渲染）：与图片预览共用 .modal-body.preview，但改为纵向滚动布局。
-   .fm-pdf 撑满容器，工具条固定、页面区可滚；页面区用灰底，canvas 投影像真实 PDF 阅读器。 */
-.fm-pdf { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; }
-.fm-pdf-bar {
-  display: flex; align-items: center; gap: 8px; flex: 0 0 auto;
-  padding: 6px 10px; border-bottom: 1px solid var(--border, rgba(255,255,255,.10));
-  background: rgba(255,255,255,.03);
-}
-.fm-pdf-page { margin-left: auto; color: var(--text-sub, #9aa7b4); font-size: 12px; }
-.fm-pdf-pages {
-  flex: 1 1 auto; min-height: 0; overflow: auto; padding: 14px 0;
-  display: flex; flex-direction: column; align-items: center; gap: 14px; background: #525659;
-}
-.fm-pdf-canvas { box-shadow: 0 2px 10px rgba(0,0,0,.45); max-width: 100%; }
+/* FileModal 文档预览的两句话术：等待中（.fm-pdf-loading）与失败（.fm-pdf-err）。
+   它们是三族共用的——Markdown 那一路（files/doc）、后端画的那三族版式（files/doc-layout）、
+   以及 PDF 那一族（08a）都写这两枚类名，所以留在这一片而不是搬进 26-doc-pdf.css。
+   原先同一块里的 .fm-pdf / .fm-pdf-bar / .fm-pdf-page / .fm-pdf-pages / .fm-pdf-canvas 是
+   「PDF 自己那一小条工具栏 + 单页画布」那副旧形状（2026-10-15 换成「版式」页签的连续滚动后整条退场，
+   新的形状住在 26-doc-pdf.css）；类名留着没有读者，就是下一轮死码扫描的一条红。 */
 .fm-pdf-loading, .fm-pdf-err {
   color: var(--text-sub, #9aa7b4); font-size: 13px; padding: 20px; text-align: center;
 }
 .fm-pdf-err { color: #ff8a8a; }
 
-/* 全屏调用追踪弹窗：标题（复用 dock-tab.active 风格） */
-.fullscreen-modal .fm-title {
-  display: flex; align-items: center; height: 35px;
-  padding: 0 18px; color: var(--text-strong, #fff);
-  font-weight: 600; border-bottom: 2px solid var(--accent, #4A86E8);
-  background: var(--editor-bg, #1e1e1e);
-}
+/* 覆盖区弹窗族（四张单页明细窗 / 压缩前后对比 / 上下文消息管理）不再要一条自己的标题规则：
+   它们与那三张维护窗体同一种形状（.modal.region + .modal-head.qp-head），标题条只住在 16 那一片的
+   .qp-head 一个出处。原先那枚 .fm-title（标题画成一枚选中的页签：2px 下划线 + 抬到 35px 行底）
+   随 2026-10-13 那次裁定整条删除 —— 页签说的是「同一块地皮上有几份可切换」，这六张一份都不切。
+   还留着 dock-tab 的只有 #fileModal：那张的「预览 / 源码」是真两页。 */
 
-/* ========================= 全屏能力自检（工具 / 技能 / MCP，点击测试执行实际功能） ========================= */
-#capabilityTestModal .modal-body { overflow: hidden; }
-#capabilityTestModal .fm-sub { margin-left: 12px; font-size: 12px; color: var(--text-dim, #9aa0a6); }
-#capabilityTestModal [hidden] { display: none !important; }
 
-/* 能力自检标题栏：复用 topbar 样式（高度 / 底色 / 分隔线 / 品牌排版 / 图标按钮） */
-#capabilityTestModal .ct-topbar {
-  height: 40px;
-  flex: 0 0 40px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 8px;
-  background: var(--titlebar);
-  border-bottom: 1px solid var(--stroke);
-  color: var(--titlebar-text);
-  font-size: 13px;
-}
-#capabilityTestModal .ct-topbar .tb-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
-#capabilityTestModal .ct-topbar .tb-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-#capabilityTestModal .ct-topbar .brand { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-#capabilityTestModal .ct-topbar .brand .title { font-weight: 600; font-size: 13px; color: var(--text-strong); letter-spacing: .3px; flex-shrink: 0; }
-#capabilityTestModal .ct-topbar .brand .sub {
-  font-size: 11px; color: var(--text-dim);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-/* 关闭按钮：topbar 的 app-icon 形态 */
-#capabilityTestModal .ct-close { width: 26px; height: 26px; }
-#capabilityTestModal .ct-close .i-svg { width: 16px; height: 16px; }
-#capabilityTestModal .ct-close:hover { background: rgba(255, 255, 255, .08); color: var(--red, #f47b7b); border-color: var(--red, #f47b7b); }
-
-.ct-layout {
-  display: flex; flex-direction: row; gap: 0;
-  flex: 1 1 auto; min-width: 0; min-height: 0;
-}
-/* 左侧侧边栏 */
-.ct-sidebar {
-  width: 300px; flex-shrink: 0;
-  border-right: 1px solid var(--border, #313335);
-  display: flex; flex-direction: column;
-  min-width: 0; min-height: 0; overflow: hidden;
-  background: var(--panel-alt, #252526);
-}
-.ct-tabs {
-  display: flex; border-bottom: 1px solid var(--border, #313335);
-  flex-shrink: 0;
-}
-.ct-tab {
-  flex: 1 1 0; appearance: none; cursor: pointer;
-  background: transparent; border: none; color: var(--text-dim, #9aa0a6);
-  padding: 12px 6px; font-size: 13px; font-weight: 500;
-  border-bottom: 2px solid transparent;
-}
-.ct-tab:hover { color: var(--text, #a9b7c6); }
-.ct-tab.active { color: var(--text-strong, #fff); border-bottom-color: var(--accent, #4A86E8); }
-.ct-tab-count {
-  display: inline-block; min-width: 18px; margin-left: 4px;
-  font-size: 11px; padding: 1px 6px; border-radius: 999px;
-  background: rgba(255,255,255,.08); color: var(--text-dim, #9aa0a6);
-}
-.ct-tools-bar {
-  display: flex; align-items: center; gap: 8px;
-  padding: 8px; border-bottom: 1px solid var(--border, #313335);
-  flex-shrink: 0;
-}
-.ct-tools-search {
-  flex: 1; min-width: 0; background: var(--input-bg, #1e1e1e); color: var(--text, #a9b7c6);
-  border: 1px solid var(--input-border, #3a3c3f); border-radius: 6px;
-  padding: 5px 9px; font-size: 12px;
-}
-.ct-tools-search:focus { outline: none; border-color: var(--accent, #4A86E8); }
-.ct-tools-search::placeholder { color: var(--text-dim, #777); }
-.ct-tools-expand-all {
-  flex-shrink: 0; font-size: 11.5px; padding: 4px 10px;
-  background: transparent; color: var(--text-dim, #9aa0a6);
-  border: 1px solid var(--input-border, #3a3c3f); border-radius: 6px; cursor: pointer;
-}
-.ct-tools-expand-all:hover { color: var(--text, #d7d9db); border-color: var(--text-dim, #777); }
-#capabilityTestModal .ct-list .cap-group { margin-bottom: 6px; }
-#capabilityTestModal .ct-list .cap-group-head {
-  background: var(--panel-alt, #252526);
-  border-radius: 6px;
-}
-#capabilityTestModal .ct-list .cap-group-body {
-  display: flex; flex-direction: column; gap: 2px;
-  transition: max-height .2s ease, opacity .2s ease;
-  max-height: 2000px; opacity: 1;
-  overflow: hidden;
-}
-#capabilityTestModal .ct-list .cap-group-body-collapsed {
-  max-height: 0; opacity: 0;
-}
-#capabilityTestModal .ct-list .cap-group-body .ct-list-item { margin: 0; }
-.ct-list {
-  flex: 1 1 0%;
-  min-height: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
-  padding: 8px;
-}
-.ct-list-empty { padding: 16px; font-size: 13px; color: var(--text-dim, #808080); text-align: center; }
-.ct-list-item {
-  padding: 9px 11px; border-radius: 6px; cursor: pointer;
-  display: grid; grid-template-columns: 1fr auto; grid-template-areas: "name ro" "desc desc";
-  gap: 2px 8px; border: 1px solid transparent;
-  border-left: 3px solid transparent;
-  transition: background .12s, border-color .12s;
-}
-.ct-list-item:hover { background: rgba(255,255,255,.06); }
-.ct-list-item.active {
-  background: rgba(74,134,232,.18);
-  border-color: var(--accent, #4A86E8);
-  border-left-color: var(--accent, #4A86E8);
-  box-shadow: inset 3px 0 0 var(--accent, #4A86E8);
-}
-.ct-li-name { grid-area: name; font-size: 13px; font-weight: 600; color: var(--text-strong, #fff); word-break: break-all; }
-.ct-li-desc { grid-area: desc; font-size: 11px; color: var(--text-dim, #808080); line-height: 1.4; max-height: 2.8em; overflow: hidden; }
-.ct-li-ro {
-  grid-area: ro; font-size: 10px; padding: 1px 6px; border-radius: 999px;
-  background: rgba(80,135,60,.18); color: var(--success, #6a8759); align-self: center;
-}
-
-/* 右侧测试窗体 */
-.ct-panel {
-  flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; padding: 24px 28px;
-  display: flex; flex-direction: column;
-}
-.ct-empty {
-  margin: auto;
-  display: flex; flex-direction: column; align-items: center; gap: 12px;
-  font-size: 14px; color: var(--text-dim, #808080);
-}
-.ct-empty::before {
-  content: '';
-  width: 48px; height: 48px;
-  border-radius: 50%;
-  background: rgba(255,255,255,.05);
-  border: 2px dashed rgba(255,255,255,.12);
-}
-.ct-detail { display: flex; flex-direction: column; gap: 16px; max-width: 760px; width: 100%; margin: 0 auto; }
-.ct-detail-head { display: flex; flex-direction: column; gap: 6px; }
-.ct-detail-group {
-  align-self: flex-start; font-size: 11px; padding: 2px 10px; border-radius: 999px;
-  background: rgba(74,134,232,.16); color: var(--accent, #4A86E8); font-weight: 600;
-}
-.ct-detail-name { margin: 0; font-size: 18px; font-weight: 700; color: var(--text-strong, #fff); word-break: break-all; }
-.ct-detail-desc { font-size: 13px; color: var(--text, #a9b7c6); line-height: 1.6; }
-
-/* 参数卡片 */
-.ct-params-card {
-  border: 1px solid var(--border, #313335);
-  border-radius: 8px;
-  background: var(--bg, #2b2b2b);
-  overflow: hidden;
-  display: flex; flex-direction: column;
-}
-.ct-params-header {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border, #313335);
-  background: var(--panel, #2b2b2b);
-}
-.ct-params-title { font-size: 12px; font-weight: 600; color: var(--text, #a9b7c6); }
-.ct-params-toggle {
-  display: flex; gap: 2px;
-  padding: 2px;
-  background: var(--input-bg, #1e1e1e);
-  border-radius: 6px;
-}
-.ct-mode-btn {
-  appearance: none; border: none; background: transparent;
-  color: var(--text-dim, #9aa0a6); font-size: 11.5px;
-  padding: 3px 10px; border-radius: 4px; cursor: pointer;
-}
-.ct-mode-btn:hover { color: var(--text, #a9b7c6); }
-.ct-mode-btn.active { background: var(--accent, #4A86E8); color: #fff; }
-.ct-params-body { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-.ct-json-mode { display: flex; flex-direction: column; gap: 8px; }
-.ct-json-toolbar {
-  display: flex; align-items: center; gap: 8px;
-}
-.ct-json-action {
-  appearance: none; border: none; background: transparent;
-  color: var(--text-dim, #9aa0a6); font-size: 11.5px; cursor: pointer;
-  padding: 2px 0;
-}
-.ct-json-action:hover { color: var(--accent, #4A86E8); }
-.ct-args {
-  width: 100%; min-height: 120px; resize: vertical;
-  font-family: var(--mono, ui-monospace, "SFMono-Regular", Consolas, monospace);
-  font-size: 12.5px; line-height: 1.5; color: var(--text, #a9b7c6);
-  background: var(--input-bg, #1e1e1e); border: 1px solid var(--border, #313335);
-  border-radius: 6px; padding: 10px; box-sizing: border-box;
-}
-.ct-args:focus { outline: none; border-color: var(--accent, #4A86E8); }
-
-/* 表单模式 */
-.ct-form-mode { display: flex; flex-direction: column; gap: 12px; }
-.ct-form-field { display: flex; flex-direction: column; gap: 5px; }
-.ct-field-label {
-  font-size: 12px; color: var(--text, #a9b7c6); font-weight: 600;
-  display: flex; align-items: center; gap: 5px;
-}
-.ct-field-required { color: var(--error, #c75450); font-size: 11px; }
-.ct-field-hint { font-size: 11px; color: var(--text-dim, #808080); line-height: 1.4; }
-.ct-field-input,
-.ct-field-textarea,
-.ct-field-select {
-  background: var(--input-bg, #1e1e1e);
-  border: 1px solid var(--input-border, #3a3c3f);
-  border-radius: 6px;
-  color: var(--text, #a9b7c6);
-  padding: 7px 10px;
-  font-size: 12.5px;
-  font-family: inherit;
-  box-sizing: border-box;
-}
-.ct-field-input:focus,
-.ct-field-textarea:focus,
-.ct-field-select:focus { outline: none; border-color: var(--accent, #4A86E8); }
-.ct-field-textarea { min-height: 80px; resize: vertical; font-family: var(--mono, monospace); }
-.ct-field-select { appearance: none; background-image: url("data:image/svg+xml,%3Csvg width='10' height='6' viewBox='0 0 10 6' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%239aa0a6' fill='none' stroke-width='1.5'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 8px center; padding-right: 24px; }
-.ct-field-check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
-.ct-field-check input { accent-color: var(--accent, #4A86E8); }
-.ct-field-check span { font-size: 12.5px; color: var(--text, #a9b7c6); }
-
-/* 操作行 */
-.ct-actions-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.ct-result-status { font-size: 13px; color: var(--text-dim, #9aa0a6); margin-left: auto; }
-.ct-result-status.ok { color: var(--success, #6a8759); }
-.ct-result-status.err { color: var(--error, #c75450); }
-.modal-btn-primary { position: relative; }
-.ct-spinner {
-  display: inline-block; width: 12px; height: 12px;
-  border: 2px solid rgba(255,255,255,.3);
-  border-top-color: #fff;
-  border-radius: 50%;
-  animation: ctSpin .8s linear infinite;
-  margin-right: 6px; vertical-align: middle;
-}
-.ct-spinner[hidden] { display: none; }
-@keyframes ctSpin { to { transform: rotate(360deg); } }
-.modal-btn-primary:disabled { opacity: .65; cursor: not-allowed; }
-
-/* 结果区 */
-.ct-result {
-  border: 1px solid var(--border, #313335); border-radius: 8px; overflow: hidden;
-  display: flex; flex-direction: column;
-}
-.ct-result.ok { border-color: rgba(80,135,60,.5); }
-.ct-result.err { border-color: rgba(199,84,80,.5); }
-.ct-result-header {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 8px 12px; background: var(--panel, #2b2b2b);
-}
-.ct-result-label { font-size: 12px; font-weight: 600; color: var(--text-strong, #fff); }
-.ct-result.ok .ct-result-label { color: var(--success, #6a8759); }
-.ct-result.err .ct-result-label { color: var(--error, #c75450); }
-.ct-copy-btn {
-  appearance: none; border: none; background: transparent;
-  color: var(--text-dim, #9aa0a6); font-size: 11.5px; cursor: pointer;
-}
-.ct-copy-btn:hover { color: var(--accent, #4A86E8); }
-.ct-copy-btn.copied { color: var(--success, #6a8759); }
-.ct-result-body {
-  margin: 0; padding: 12px; white-space: pre-wrap; word-break: break-word;
-  font-family: var(--mono, ui-monospace, "SFMono-Regular", Consolas, monospace);
-  font-size: 12.5px; line-height: 1.55; color: var(--text, #a9b7c6);
-  max-height: 320px; overflow: auto; background: var(--input-bg, #1e1e1e);
-}
-.ct-result-meta { font-size: 11px; color: var(--text-dim, #808080); padding: 6px 12px; background: var(--panel, #2b2b2b); } /* 灰色 = 无变化 */
-
-.committee-view .dock-tabs {
-  display: flex; gap: 2px; padding: 4px 8px 0;
-  border-bottom: 1px solid var(--border);
-}
-.committee-view .dock-tab {
-  padding: 5px 10px; font-size: 12px; cursor: pointer;
-  color: var(--text-dim); border: 1px solid transparent; border-bottom: none;
-  border-radius: 6px 6px 0 0; background: transparent;
-  user-select: none;
-}
-.committee-view .dock-tab:hover { color: var(--text); background: rgba(255,255,255,.05); }
-.committee-view .dock-tab.active {
-  background: var(--editor-bg); border-color: var(--border);
-  color: var(--text-strong); font-weight: 600;
-  margin-bottom: -1px; padding-bottom: 6px;
-}
-
+/* 页面内确认框 / 输入框（confirmDialog / promptDialog）那层遮罩的层叠序号。
+   它必须压过**任何**宿主弹窗，否则就是「点删除没有可见反应」这一种病：2026-10-28 实测模型配置
+   值表（style.css/04 那张 122）里点「删除」，对话框建出来了却整张压在值表底下 —— elementFromPoint
+   在对话框的几何中点与「确定」那枚钮上都回值表自己的 .maint-table-wrap，DELETE 请求从未发出。
+   看不见的那几层还会留在 DOM 里攒着（点一次多一张，Esc 关掉宿主也不清它们）。
+   取 10002：宿主里最高的一档是 10001（.tool-menu-popup / .cmm-add-modal），再往上 10003 是
+   .sb-edges —— 无边框壳那八条缩放把手，pointer-events:none 且它的注释裁定「弹窗、灯箱、右键菜单
+   都不该把它盖住」，所以确认框停在它下面一档：盖得住全部宿主，又不违那一条。
+   （.ui-ctx 右键菜单写着 100000 比这更高，但点条目时它先收起再分发回调（app.js/01b），不同框。）
+   这一档层序由 static_dialog_ceiling_fence_test.go 钉着：以后谁再给宿主写更高的 z 就判红。
+   住在这份分片而不是 .modal 本体所在的 04：04 已经被在飞批次推到 998 行，再加就顶破 1,000 行体量围栏。 */
+.modal.dialog-overlay { z-index: 10002; }

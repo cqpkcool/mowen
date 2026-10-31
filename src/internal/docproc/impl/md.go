@@ -14,7 +14,11 @@ import (
 // mdBlock Markdown 解析后的一个块。三种格式的 Write 都从这份模型出发，
 // 于是「Markdown 认什么」只在这里定义一次，各写手不必各自再解析一遍原文。
 type mdBlock struct {
-	Kind    string // heading / para / list / code / quote / table
+	// Kind 块类型：heading / para / list / code / quote / table / toc。
+	//
+	// toc 是目录记号（单独一行的 [TOC]）落下来的那一格：它不是一段文字，
+	// 而是一枚要交给 Word 执行的域，所以从解析起就不许和正文混在一起。
+	Kind    string
 	Level   int    // heading 级别
 	Lang    string // code 语言
 	Code    string
@@ -43,6 +47,33 @@ type mdInline struct {
 	Image string
 }
 
+// TocBlockKind 目录记号那一格的块类型名，以及触发它的字面记号。
+//
+// 导出给 docx 写手用（同一包内的两份文件各写一遍会分叉），记号刻意选纯 ASCII：
+// 它既不是 Word 会产出的文本，也不含任何会被 Markdown 重新解释的结构。
+const (
+	TocBlockKind = "toc"
+	TocMarker    = "[TOC]"
+)
+
+// isTocMarker 这一段是不是「整段就是目录记号」。
+//
+// 判据取段落的**源码行**，不取解析出来的内联片段。两条实测理由（都在 goldmark 上量过）：
+//   - 普通写法 [TOC] 会被拆成 "[" "TOC" "]" 三枚内联节点（它先当链接候选试了一遍），
+//     按内联判的话最常见的写法一次也认不出；
+//   - 反过来，作者加了转义（想让这四个字符只当字面文本）时内联却是完整的一枚，
+//     按内联判正好认反——那是把「明确不要目录」读成了「要目录」。
+// 按源码判就不必猜：源码逐字等于记号才算，被反引号包住、被转义、或夹在句子里的都不沾。
+func isTocMarker(v *ast.Paragraph, src []byte) bool {
+	ls := v.Lines()
+	var sb strings.Builder
+	for i := 0; i < ls.Len(); i++ {
+		se := ls.At(i)
+		sb.Write(se.Value(src))
+	}
+	return strings.TrimSpace(sb.String()) == TocMarker
+}
+
 // parseMarkdown 把 Markdown 拆成块序列。
 //
 // 表格扩展必须开：读取侧产出 pipe table，不开的话「读出来的 md 再写回去」
@@ -67,6 +98,11 @@ func toBlock(n ast.Node, src []byte) (mdBlock, bool) {
 	case *ast.Heading:
 		return mdBlock{Kind: "heading", Level: v.Level, Inlines: inlineNodes(v, src)}, true
 	case *ast.Paragraph:
+		// 目录记号必须**整段就是它**才算（判据见 isTocMarker）：转义写法、包成代码的写法、
+		// 以及句子里顺带提到这四个字符，都落不到这一格里——那三种都是作者明说要的是字面文本。
+		if isTocMarker(v, src) {
+			return mdBlock{Kind: TocBlockKind}, true
+		}
 		return mdBlock{Kind: "para", Inlines: inlineNodes(v, src)}, true
 	case *ast.CodeBlock:
 		return mdBlock{Kind: "code", Code: segmentsText(v.Lines(), src)}, true

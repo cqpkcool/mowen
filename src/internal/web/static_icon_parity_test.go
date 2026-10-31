@@ -358,7 +358,7 @@ func TestTrayDrawsTheSharedMarkAtBothCallSites(t *testing.T) {
 // 换主题色而没换 brandmark.AccentHex 的话，托盘那枚图标会突然和整个界面不是一个色系。
 func TestBrandAccentIsTheThemeAccent(t *testing.T) {
 	css := readStatic(t, "style.css")
-	// 只认基础主题那一条：后面还有画布/委员会等模态框的局部 --accent 覆盖，那是另一套配色。
+	// 只认基础主题那一条：后面还有画布/弹窗等模态框的局部 --accent 覆盖，那是另一套配色。
 	base := regexp.MustCompile(`(?m)^\s*:root\s*\{`).FindStringIndex(css)
 	if base == nil {
 		t.Fatal("style.css 里找不到 :root 块：这条判据没有落点，先修围栏再谈颜色")

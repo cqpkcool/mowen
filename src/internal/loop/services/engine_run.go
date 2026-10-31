@@ -448,7 +448,7 @@ func (e *Engine) runGraph(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host *d
 			if cancelled(opts.CancelCh) {
 				// 用户主动「停止」导致的中断：流式读取中的模型调用会返回 context canceled /
 				// 「用户已取消」，这属预期结果而非运行错误。按 aborted 干净收尾，避免记成
-				// status=error——那会污染运行记录，并把「异常结束」语义误判（评审钩子等）。
+				// status=error——那会污染运行记录，并把「异常结束」语义误判。
 				abort = loopdao.LoopStatusAborted
 				run.ErrorMsg = "用户已停止"
 				common.LogOf("AgentLoop").Infof("[run:exit] worker=%s run=%s reason=abort(用户停止) node=%s(%s)",
@@ -684,6 +684,8 @@ func (e *Engine) executeNode(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host
 		Run:            run,
 		Loop:           loop,
 		Host:           host,
+		WorkspaceRoot:  e.workspaceRoot(),
+		DataRoot:       e.dataRoot(),
 		LS:             ls,
 		Req:            req,
 		Task:           task,
@@ -704,6 +706,17 @@ func (e *Engine) executeNode(run *loopdao.LoopRun, loop *loopdao.AgentLoop, host
 				log.Warnf("[agentloop] node_run 即时落库失败 node=%s: %v", nr.NodeID, err)
 			}
 		},
+	}
+	// 独立会话（constraint / judge / intent / plan / compress）拿不到本轮素材：
+	// 附件只挂在主会话那条用户消息上，而这些节点自己拼的 evalReq 里没有这一格。
+	// 后果是修复格与验收格全程看不见 PDF——修复时只能凭记忆重写，
+	// 「中间那份完整简历」就是在最后一轮被覆盖成只留几栏的残缺版。
+	// 在工厂这一层补，5 处调用点与以后新增的节点都不会漏。
+	ctx.NewEvalSession = func(r *agentsvc.AgentRequest, l agentsvc.AgentListener, id string) (agentsvc.LoopSession, error) {
+		if r != nil && len(r.Attachments) == 0 && ctx.Req != nil {
+			r.Attachments = ctx.Req.Attachments
+		}
+		return e.deps.Agent.NewLoopSession(r, l, id)
 	}
 	// 运行期共享状态（上游产出/判定/工具调用、产物清单、plan/reflect/dialog/counts/kernel）。
 	st.bind(ctx, startTime, opts.CancelCh)

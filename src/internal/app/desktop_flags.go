@@ -40,9 +40,11 @@ type desktopFlagSpec struct {
 // 「界面上开着、开机后不在」那种只有重启一次才看得见的缺陷。
 var desktopFlagOrder = []desktopFlagSpec{
 	{on: trayFlag, off: noTrayFlag},
-	// 窗口那一面（`--window=false`）今天走不到：开机那条命令行不裸，所以它的默认永远是假，
-	// 于是「与默认不同」只可能是真。写全它是为了这张表**总**能表达两面 ——
-	// 少了这一格，将来默认一变（例如裸启动也开窗），登记项就会静默地少一行，
+	// 窗口那一面（`--window=false`）今天走不到，而且**改判之后仍然**走不到：开机那条命令行不裸，
+	// 于是 bootDefaults 那一侧的窗口恒为假，而「关掉」与默认同形 ⇒ 被 desktopFlagsOf 省略。
+	// 2026-10-23 让裸启动也开了一张窗，那一条没被推翻 —— 露面的那一格走的是 registers() 为假的
+	// windowDefaulted，登记项里它本来就是「与默认相同」。写全两面是为了这张表**总**能表达开关
+	// 的两种取值：少了这一格，将来默认再变一次（例如开机也开窗口）时，登记项会静默地少一行，
 	// 而那正是本文件存在的理由要防的那件事。
 	{on: windowFlag, off: windowFlag + "=false"},
 }
@@ -98,7 +100,7 @@ func resolveTrayFlag(written, explicit bool, f hostFacts) bool {
 }
 
 // facePlan 是「这个进程真的开哪几张脸」的结果，比一张 map 多一点形状信息：
-// 窗口那一张是个具名取值（不建 / 建且露面），而登记项只关心后那一种。
+// 窗口那一张是个具名取值（不建 / 明写而建 / 裸启动而建），而登记项只关心中间那一种。
 type facePlan struct {
 	tray   bool
 	window windowFace
@@ -106,33 +108,41 @@ type facePlan struct {
 
 // registrationView 把这份计划翻成登记项要比对的那份「哪几张脸开着」的映射。
 //
-// 窗口那一格递的是 startsVisible()：只有屏幕上真的有一张脸才值得写进注册表。挂在托盘上的
-// 那一种如今回 windowNone（2026-10-06 改判，形状照 wxbot），所以它与「没建窗」在这一格里
-// 长得一模一样 —— 这正是想要的：登记项不该替一条没人写过的差异做保，而 desktopFlagsOf 的
-// 第一条规范化规矩恰恰是「与默认相同的那一面继续省略」。
+// 窗口那一格递的是 registers() 而不是 startsVisible()：裸启动那张露面的窗是**这一趟**的形状，
+// 开机那条命令行不裸（必然带着 --rootDir 与 --port），把它登记下去就是往别人的开机桌面上
+// 放一扇必须手动关掉的窗 —— 2026-10-23 的裁定是开机拉起的那一次仍然只挂托盘。
+// 于是「屏幕上有一张窗」与「登记项里写 --window」从这一天起是两件事，两者各有一个谓词。
+//
+// 这一格同时是 desktopFlagsOf 第一条规范化规矩（与默认相同的那一面继续省略）能成立的前提：
+// bootDefaults 里 bare 恒为假 ⇒ 开机那一趟的窗口恒为 windowNone，而裸启动这一趟算出来的
+// 也是「不登记」，两边一致 ⇒ 那一条差异不会被写进注册表。
 func (p facePlan) registrationView() map[string]bool {
-	return map[string]bool{trayFlag: p.tray, windowFlag: p.window.startsVisible()}
+	return map[string]bool{trayFlag: p.tray, windowFlag: p.window.registers()}
 }
 
 // planFaces 是「这个进程真的开哪几张脸」的唯一判定，两个入口都走它。
 //
-// 先后是刻意的：窗口的默认要拿**已经定下来的**托盘结果（resolveWindowFace 里那句
-// `if f.trayOn { return windowNone }`）。反过来的话（窗口先定、托盘后定）默认起托盘的那一次
-// 会先按旧规则把一张**露面的**窗口开出来，再挂上图标 —— 屏幕上凭空多出一扇窗，
-// 而那条 2026-09-28 的裁定（不许凭空放窗）在出厂默认形状下被推翻，编译、单测都不响。
+// 两张脸自 2026-10-23 起互不相干（窗口只看 bare，不再看托盘的结果），所以这里没有先后可言。
+// 曾经有过一条：窗口的默认要吃**已经定下来的**托盘结果，那时先后写反的表现是屏幕上凭空多出
+// 一扇窗，编译与单测都不响，只有一格静态围栏看得见。改判把那格围栏连同它守的接线一起删了 ——
+// 两张脸不再互相遮蔽，也就没有「顺序错了没人说话」这件事。
 func planFaces(r faceRequest) facePlan {
-	trayOn := resolveTrayFlag(r.tray.written, r.tray.on, r.facts)
-	face := resolveWindowFace(r.window.written, r.window.on,
-		launchFacts{shellBuilt: r.facts.shellBuilt, resides: r.facts.resides, bare: r.facts.bare, trayOn: trayOn})
-	return facePlan{tray: trayOn, window: face}
+	return facePlan{
+		tray:   resolveTrayFlag(r.tray.written, r.tray.on, r.facts),
+		window: resolveWindowFace(r.window.written, r.window.on, r.facts),
+	}
 }
 
 // desktopFaces 是 planFaces 的登记投影，保留这个名字给「只关心哪几张脸开着」的两处入口
 // （bootDefaults 与命令行那条登记路）与它们的表测试。
 func desktopFaces(r faceRequest) map[string]bool { return planFaces(r).registrationView() }
 
-// faceWanted 答的是「拉起这个进程的人是不是来要一张界面的」：要么他明写了窗口，要么裸启动
-// 被默认那张托盘接下来了。
+// faceWanted 答的是「拉起这个进程的人是不是来要一张界面的」：要么他明写了窗口，要么这是
+// 一次裸启动（双击图标）。
+//
+// 2026-10-23 之后第二项与「窗口开着」在带壳的构建上重合了（裸启动本身就开一张看得见的窗），
+// 于是那一半只在**没有壳**的构建上还有独立内容：那时托盘可能挂着而窗口压根建不出来，
+// 对面那一个实例仍然能替用户把界面叫出来（reveal 会退到浏览器那一档）。
 //
 // 为什么这一句必须只有一处：同一个问题曾经有两个下游要问 —— 被单实例锁拒掉之后要不要去叫醒对面
 // 那一个（impl.go），以及启动失败时那张黑窗要不要留住（当时的 startup_console.go）。两条各写一遍的

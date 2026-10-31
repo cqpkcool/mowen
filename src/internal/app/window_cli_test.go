@@ -214,6 +214,12 @@ func TestWindowShipsFramelessAndCarriesTheCloseVerdict(t *testing.T) {
 	if windowSpec(o).HideOnClose {
 		t.Error("没有托盘也把 HideOnClose 递成真：窗口一关，用户手里一张脸都不剩")
 	}
+	// 反向：递给壳的那份描述里不再有「建一张但先不放上屏幕」这一格（2026-10-23 整删）。
+	// 判 window_cli.go 而不是判行为：windowOptions 上多一个字段在 Go 里既不报错也没人读，
+	// 而它一旦被接进 windowSpec，「双击图标 = 屏幕上先没有窗」那条旧形状就静默回来了。
+	if strings.Contains(codeOf(t, "window_cli.go"), "StartHidden") {
+		t.Error("window_cli.go 里又出现了 StartHidden：「建而不露面」那一族已在 2026-10-23 整删")
+	}
 }
 
 // TestWindowSpecPutsTheGeometryFileInTheDataRoot 窗口形状那本账落在数据根里。
@@ -572,14 +578,15 @@ func waitUntil(t *testing.T, msg string, ok func() bool) {
 // 一个白窗口。驻留写成两段（窗口路径之外还留一条无条件 `<-sig`）更坏：主线程已经被
 // 消息循环占住，那一句永远等不到，于是关窗之后服务不收尾，进程留在那儿什么都不做。
 //
-// 守卫现在读的是 buildsWindow()：windowShown 与 windowHidden 都要泵 Wails 消息循环，
-// 只有 windowNone 才走纯信号驻留。StartHidden 必须从 plan.window == windowHidden 递进去，
-// 这样托盘态下那张窗默认藏起来，点「打开主界面」时才露面。
+// 守卫读的是 plan.window.startsVisible()：windowFlagged 与 windowDefaulted 都要泵 Wails 消息
+// 循环，只有 windowNone 才走纯信号驻留。2026-10-23 之后**不再有「建而不露面」那一格**，
+// 所以「建不建窗」与「露不露面」是同一个读数，守卫直接吃 windowOn 即可 —— 曾经那个中转变量
+// （windowBuilds := plan.window.buildsWindow()）随 StartHidden 一起删了。
 func TestWindowOpensOnlyAfterTheListenerIsUp(t *testing.T) {
 	src := codeOf(t, "impl.go")
 	start := strings.Index(src, "a.Server.Start()")
 	call := strings.Index(src, "openWindow(defaultWindowEnv(), windowOptions{")
-	gate := strings.Index(src, "if !windowBuilds || openWindow(")
+	gate := strings.Index(src, "if !windowOn || openWindow(")
 	if start < 0 || call < 0 || gate < 0 {
 		t.Fatalf("开窗接线认不出：Start=%d call=%d 守卫=%d", start, call, gate)
 	}
@@ -587,20 +594,30 @@ func TestWindowOpensOnlyAfterTheListenerIsUp(t *testing.T) {
 		t.Errorf("窗口开在监听之前（%d/%d）：那一刻还没有地址可去", start, call)
 	}
 	// 守卫与调用要**相邻成对**地钉：单钉调用，守卫被人挪到另一条 if 里也不会响。
-	const guard = "if !windowBuilds || "
+	const guard = "if !windowOn || "
 	if gate > call || call-gate > len(guard) {
 		t.Errorf("守卫与调用不相邻（%d/%d）：驻留二选一那条判断可能已经不管这一处", gate, call)
 	}
 	if n := strings.Count(src, "<-sig"); n != 1 {
 		t.Errorf("等信号的地方不止一处（%d）：窗口路径会多等一次不会再来的信号", n)
 	}
-	// 守卫必须吃 plan.window.buildsWindow()，而不是写死的 true/false 或旧的 startsVisible。
-	if !strings.Contains(src, "windowBuilds := plan.window.buildsWindow()") {
-		t.Error("守卫没从 plan.window.buildsWindow() 取：隐藏窗那一路不会泵消息循环")
+	// windowOn 必须取自 startsVisible()，而不是 registers()：后者的答案是「要不要写进登录项」，
+	// 拿它当驻留闸门的话，双击图标那一次（裸启动 ⇒ windowDefaulted，不登记）会走纯信号驻留，
+	// 于是一张建出来了的窗没有人泵消息循环 —— 屏幕上是白的，而且点什么都不会动。
+	//
+	// 这一格要按**出现次数**判，不能只 Contains：那句赋值在 impl.go 里有两处同文（Run 定计划那一次、
+	// runServe 取现值那一次），只改第二处的变异体在 Contains 下照样绿 —— 而那正是上面说的那种坏，
+	// 全仓没有别的格子看得见（口径同 FA5：同一条链上两道同型写法互相遮蔽，只有计数看得见）。
+	if n := strings.Count(src, "trayOn, windowOn := plan.tray, plan.window.startsVisible()"); n != 2 {
+		t.Errorf("plan.window.startsVisible() 那份赋值在 impl.go 里出现 %d 次（应为 2：Run 定计划 + runServe 取现值），一处被换成别的谓词就是两张嘴说两件事", n)
 	}
-	// StartHidden 必须按「当前计划是不是隐藏窗」来递。
-	if !regexp.MustCompile(`StartHidden:\s*plan\.window\s*==\s*windowHidden`).MatchString(src) {
-		t.Error("StartHidden 没按 plan.window == windowHidden 递：托盘态要么不藏、要么永远藏")
+	if strings.Contains(src, "plan.window.registers()") {
+		t.Error("impl.go 里直接读了 registers()：登记项那一格只许住在 registrationView 里，散到调用点就是把「屏幕上」当「登记上」")
+	}
+	// 反向：StartHidden 那一族已经整删（2026-10-23）。它回来就是「建而不露面」回来，
+	// 而那种形状下双击图标的人拿到的仍然是一枚只能点第二次的托盘图标。
+	if strings.Contains(src, "StartHidden") {
+		t.Error("impl.go 里又出现了 StartHidden：那一格在 2026-10-23 已随「建而不露面」整族删除")
 	}
 }
 
