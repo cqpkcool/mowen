@@ -200,14 +200,14 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 
 	// 工作流模块（模仿定时任务）：store + 执行器 + 进程级调度器（无任值守）。
 	// 执行器的 Runner 由 applypilot 引擎驱动（自动投简历等内置工作流真正跑一轮投递）；
-	// 用户自建工作流走通用图遍历记录执行。首次启动 SeedBuiltins 写入「默认工作流 / 自动投简历」。
+	// 用户自建工作流走通用图遍历记录执行。
+	// ⚠ 刻意不自动播种内置工作流：启动后工作流列表为空，由用户点击「新建」弹出默认画布自行搭建
+	// （与 agentloop「加载默认画布」同一模式）。SeedBuiltins / defaultWorkflowDef / autoApplyWorkflowDef
+	// 仍保留给单测与未来按需播种使用。
 	wfStore := workflow.NewStore(d.DB)
 	if err := wfStore.EnsureSchema(); err != nil {
 		log.Warnf("[workflow] 建表失败，工作流模块不可用：%v", err)
 	} else {
-		if seedErr := wfStore.SeedBuiltins(); seedErr != nil {
-			log.Warnf("[workflow] 播种内置工作流失败：%v", seedErr)
-		}
 		// 工作流执行体：把 applypilot 引擎接到 Executor，使「自动投简历」等内置工作流真正跑一轮。
 		// 安全默认：浏览器用 StubBrowser（绝不 headless 裸提交），策略用 DefaultStrategy（AutoSubmit=false，
 		// 一切值得投的职位先进人工审核闸门）；真正投递由用户显式开启 autoSubmit 或经审核确认触发。

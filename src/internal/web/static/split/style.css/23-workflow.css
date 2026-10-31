@@ -42,6 +42,29 @@
 .wf-dot.on { background: var(--success); }
 .wf-dot.off { background: var(--text-dim); opacity: .5; }
 
+/* 左栏工作流列表：树形（参照能力树 cap-parent/cap-group 的视觉：类别头 caret + 名称 + 数量徽标，可折叠）。
+   两类固定：手动触发 / 自动触发；叶子为工作流项。折叠态记在容器 _wfCollapsed，跨重绘保留。 */
+.wf-tree-empty, .wf-tree-leaf-empty { font-size: 12px; color: var(--text-dim); padding: 8px 10px; }
+.wf-tree-cat { width: 100%; box-sizing: border-box; }
+.wf-tree-cat-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 9px; border-radius: 6px; cursor: pointer; user-select: none;
+}
+.wf-tree-cat-head:hover { background: var(--panel-2); }
+.wf-caret {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 14px; width: 14px; height: 14px; color: var(--text-dim);
+  transition: transform .15s ease, color .12s;
+}
+.wf-caret svg { display: block; }
+.wf-caret-open { transform: rotate(90deg); }
+.wf-tree-cat-name { font-size: 12.5px; color: var(--text); font-weight: 600; letter-spacing: .02em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-tree-cat-count { flex: 0 0 auto; font-size: 10.5px; color: var(--text-dim); margin-left: auto; }
+.wf-tree-cat-body { display: flex; flex-direction: column; min-height: 0; }
+.wf-tree-cat-body-collapsed { display: none; }
+/* 叶子沿用 .wf-task-item 底色，加缩进让它与类别头落在同一条竖线上（与能力树第三级同档）。 */
+.wf-tree-leaf { margin-left: 14px; margin-right: 2px; }
+
 /* 右：画布为主编辑器。内距全部归零。空态仍是灰底空区、无提示文字。 */
 .wf-edit-pane { flex: 1; min-width: 0; overflow-y: auto; padding: 0; display: flex; flex-direction: column; }
 .wf-empty { margin: auto; }

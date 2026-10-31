@@ -1,9 +1,9 @@
 // 验证【工作流面板：无任值守的画布】
 //
 //   0) 更多菜单里有「工作流」入口
-//   1) 打开面板：空状态（#wfEmpty 可见、#wfEdit 隐藏、列表「还没有工作流」）
+//   1) 打开面板：空状态（#wfEmpty 可见、#wfEdit 隐藏、列表树为空——未播种任何内置工作流）
 //   2) 左栏头部 + 6px 拖动条 + 空提示居中（与工作台同款）
-//   3) 点「新建」：空画布（动态加节点）+ 未落库只有 保存（删除/立即运行隐藏）；空画布保存被校验拦截；
+//   3) 点「新建」：弹出默认画布（开始→模型思考→是否调用工具→执行工具→结束）+ 未落库只有 保存（删除/立即运行隐藏）；
 //      点标题带右端关闭 × 回空态；从右侧「节点」面板加 开始+模型思考+结束 成链（开始限 1，加了即隐藏）；
 //      卡片与节点面板复用 agentloop 那套 .rf-cnode / .rf-cpal-item（同构护栏）
 //   4) 任务标题带 42px（与左栏头部同高同色，带里只有关闭 ×）；名称/启用/删除/立即运行/保存住表单行；
@@ -95,8 +95,10 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
       empty0.emptyShown && empty0.editHidden, JSON.stringify(empty0));
     H.check(results, '版式护栏：#wfEdit 隐藏时计算 display=none、.wf-body 为 row',
       empty0.editComputedDisplay === 'none' && empty0.bodyFlexDir === 'row', JSON.stringify(empty0));
-    H.check(results, '初始列表已播种两个内置工作流（默认工作流 / 自动投简历）',
-      empty0.listText.indexOf('默认工作流') >= 0 && empty0.listText.indexOf('自动投简历') >= 0,
+    H.check(results, '启动即空列表：不播种任何内置工作流（无「默认工作流/自动投简历」），树按触发方式分两类且均为空',
+      empty0.listText.indexOf('默认工作流') < 0 && empty0.listText.indexOf('自动投简历') < 0
+        && empty0.listText.indexOf('手动触发') >= 0 && empty0.listText.indexOf('自动触发') >= 0
+        && empty0.listText.indexOf('（空）') >= 0,
       JSON.stringify(empty0));
 
     // ── 2) 左栏头部 + 拖动条 + 空提示 ──
@@ -159,26 +161,39 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
       parseInt(dragged.railVar, 10) >= rail.paneW + 55 && dragged.paneW === parseInt(dragged.railVar, 10),
       JSON.stringify(dragged) + ' 起始=' + rail.paneW);
 
-    // ── 3) 新建工作流：空画布（动态加节点） ──
+    // ── 3) 新建工作流：弹出默认画布（与 agentloop 加载默认画布同一模式） ──
     await page.click('#wfNewWf');
     await page.waitForTimeout(300);
-    const newDefaults = await page.evaluate(() => ({
-      editShown: !document.getElementById('wfEdit').hidden,
-      emptyHidden: document.getElementById('wfEmpty').hidden,
-      name: document.getElementById('wfName').value,
-      enabled: document.getElementById('wfEnabled').checked,
-      popHidden: document.getElementById('wfNodePop').hidden,
-      canvasEmpty: !!document.querySelector('#wfCanvas .wf-cv-empty'),
-      // 同构护栏：加节点必须走 agentloop 的「节点面板条目」
-      palItems: Array.from(document.querySelectorAll('#wfPalette .rf-cpal-item')).map((n) => n.getAttribute('data-wtype')),
-      delDisplay: getComputedStyle(document.getElementById('wfDelete')).display,
-      runDisplay: getComputedStyle(document.getElementById('wfRunNow')).display,
-      saveDisplay: getComputedStyle(document.getElementById('wfSave')).display
-    }));
+    const newDefaults = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('#wfCanvas .rf-cnode')).map((n) => n.getAttribute('data-node-type'));
+      return {
+        editShown: !document.getElementById('wfEdit').hidden,
+        emptyHidden: document.getElementById('wfEmpty').hidden,
+        name: document.getElementById('wfName').value,
+        enabled: document.getElementById('wfEnabled').checked,
+        popHidden: document.getElementById('wfNodePop').hidden,
+        canvasEmpty: !!document.querySelector('#wfCanvas .wf-cv-empty'),
+        cardTypes: cards,
+        edgeCount: document.querySelectorAll('#wfCanvas .wf-cv-edge').length,
+        startPaletteHidden: document.querySelector('#wfPalette .rf-cpal-item[data-wtype="wf_start"]').hidden,
+        // 同构护栏：加节点必须走 agentloop 的「节点面板条目」
+        palItems: Array.from(document.querySelectorAll('#wfPalette .rf-cpal-item')).map((n) => n.getAttribute('data-wtype')),
+        delDisplay: getComputedStyle(document.getElementById('wfDelete')).display,
+        runDisplay: getComputedStyle(document.getElementById('wfRunNow')).display,
+        saveDisplay: getComputedStyle(document.getElementById('wfSave')).display
+      };
+    });
     H.check(results, '新建后编辑器可见、空状态隐藏',
       newDefaults.editShown && newDefaults.emptyHidden, JSON.stringify(newDefaults));
-    H.check(results, '新建默认：空画布引导 + 未落库只有 保存（删除/立即运行隐藏）',
-      newDefaults.canvasEmpty && newDefaults.delDisplay === 'none' && newDefaults.runDisplay === 'none'
+    H.check(results, '新建弹出默认画布（与 agentloop 默认画布同模式）：开始→模型思考→是否调用工具→执行工具→结束，5 节点 + 4 边',
+      !newDefaults.canvasEmpty
+        && newDefaults.cardTypes.join(',') === 'wf_start,wf_model,wf_classify,wf_discover,wf_end'
+        && newDefaults.edgeCount === 4,
+      JSON.stringify(newDefaults));
+    H.check(results, '已开始节点限 1：默认画布的「开始」在面板里被隐藏（避免重复添加）',
+      newDefaults.startPaletteHidden, JSON.stringify(newDefaults));
+    H.check(results, '新建默认：未落库只有 保存（删除/立即运行隐藏）',
+      newDefaults.delDisplay === 'none' && newDefaults.runDisplay === 'none'
         && newDefaults.saveDisplay !== 'none',
       JSON.stringify(newDefaults));
     H.check(results, '加节点方式与 agentloop 同构：右侧节点面板渲染 .rf-cpal-item 10 类',
@@ -333,9 +348,9 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
       blocked.hintTxt === '' && blocked.hintShown === false && blocked.errCls
         && blocked.borderTop === 'rgb(240, 82, 79)' && blocked.focused,
       JSON.stringify(blocked));
-    // 未落库：列表仍是 2 个内置件、不出现第三个（空名保存被前端拦截，根本没发请求）
-    H.check(results, '保存校验：空名称不落库（列表仍是 2 个内置工作流）',
-      blocked.itemCount === 2, 'itemCount=' + blocked.itemCount);
+    // 未落库：列表仍是空、不出现第三个（空名保存被前端拦截，根本没发请求）
+    H.check(results, '保存校验：空名称不落库（列表仍为空，无新增叶子）',
+      blocked.itemCount === 0, 'itemCount=' + blocked.itemCount);
     await page.type('#wfName', 'x');
     await page.waitForTimeout(400);
     const errCleared = await page.evaluate(() => {
@@ -358,31 +373,36 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
     await page.click('#wfNewWf');
     await page.waitForTimeout(200);
 
-    // 动态加节点（点右侧节点面板条目）：开始（限 1，加了条目即隐藏）+ 模型思考 + 结束
-    await page.click('#wfPalette .rf-cpal-item[data-wtype="wf_start"]');
-    await page.click('#wfPalette .rf-cpal-item[data-wtype="wf_model"]');
-    await page.click('#wfPalette .rf-cpal-item[data-wtype="wf_end"]');
-    await page.waitForTimeout(200);
-    const added = await page.evaluate(() => {
+    // 默认画布已铺 5 节点；先核验结构，再在它之上动态加一个节点（点右侧面板条目 wf_tailor），验证成链。
+    const baseCanvas = await page.evaluate(() => {
       const c = document.querySelector('#wfCanvas .rf-cnode');
       const cs = c ? getComputedStyle(c) : null;
       return {
-        startHidden: document.querySelector('#wfPalette .rf-cpal-item[data-wtype="wf_start"]').hidden,
         cards: Array.from(document.querySelectorAll('#wfCanvas .rf-cnode')).map((n) => n.getAttribute('data-node-type')),
-        cardCls: c ? c.className : '',
+        edges: document.querySelectorAll('#wfCanvas .wf-cv-edge').length,
         w: cs ? cs.width : '', h: cs ? cs.height : '',
         hasBody: !!document.querySelector('#wfCanvas .rf-cnode .rf-cbody .rf-cicon'),
-        ports: document.querySelectorAll('#wfCanvas .rf-cnode .rf-cport').length,
-        edges: document.querySelectorAll('#wfCanvas .wf-cv-edge').length
+        ports: document.querySelectorAll('#wfCanvas .rf-cnode .rf-cport').length
       };
     });
-    H.check(results, '动态加节点：开始+模型思考+结束成链（开始限 1，加了条目即隐藏）',
-      added.startHidden && added.cards.join(',') === 'wf_start,wf_model,wf_end', JSON.stringify(added));
-    H.check(results, '卡片与 agentloop 同构：.rf-cnode 96×80 + .rf-cbody>.rf-cicon + 3 节点共 6 端口',
-      added.w === '96px' && added.h === '80px' && added.hasBody && added.ports === 6,
+    H.check(results, '默认画布含 5 节点（开始→模型思考→是否调用工具→执行工具→结束）',
+      baseCanvas.cards.join(',') === 'wf_start,wf_model,wf_classify,wf_discover,wf_end',
+      JSON.stringify(baseCanvas));
+    H.check(results, '卡片与 agentloop 同构：.rf-cnode 96×80 + .rf-cbody>.rf-cicon + 5 节点共 10 端口',
+      baseCanvas.w === '96px' && baseCanvas.h === '80px' && baseCanvas.hasBody && baseCanvas.ports === 10,
+      JSON.stringify(baseCanvas));
+    H.check(results, '默认画布自动成链：5 节点 4 条连线',
+      baseCanvas.edges === 4, JSON.stringify(baseCanvas));
+
+    await page.click('#wfPalette .rf-cpal-item[data-wtype="wf_tailor"]');
+    await page.waitForTimeout(200);
+    const added = await page.evaluate(() => ({
+      cards: Array.from(document.querySelectorAll('#wfCanvas .rf-cnode')).map((n) => n.getAttribute('data-node-type')),
+      edges: document.querySelectorAll('#wfCanvas .wf-cv-edge').length
+    }));
+    H.check(results, '在默认画布上动态加节点：wf_tailor 入画布并自动接在末节点后',
+      added.cards.indexOf('wf_tailor') >= 0 && added.cards.length === 6 && added.edges === 5,
       JSON.stringify(added));
-    H.check(results, '自动成链：加 3 个节点后画布出现 2 条连线',
-      added.edges === 2, JSON.stringify(added));
 
     // ── 8) 双击节点弹属性弹窗（只读展示） ──
     await page.dblclick('#wfCanvas .rf-cnode[data-node-type="wf_model"]');

@@ -36,7 +36,8 @@ T0=$(date +%s)
 # ── 1. 假模型（建 worker 需要合法 modelConfig；工作流逻辑本身不依赖模型）
 e2e_start_fake "$E2E_HERE/fake_llm.js" "$E2E_FPORT" "$E2E_RUNDIR/fake_llm_workflow.log" 200 4 || exit 2
 
-# ── 2. 被测服务
+# ── 2. 被测服务（启动即空列表：wipe 上次运行遗留的 .mowen 数据，确保不残留旧版播种的内置工作流）
+rm -rf "$DATA_DIR"
 e2e_start_server "$DATA_DIR" "$E2E_PORT" "$E2E_RUNDIR/server_workflow.log" || exit 2
 
 # ── 3. 建 worker（verify 脚本靠它落进应用主上下文；工作流面板自身不依赖它）

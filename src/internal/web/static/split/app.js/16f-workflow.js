@@ -59,40 +59,101 @@
     }).catch(fail);
   }
 
-  /** 渲染左栏工作流列表。 */
+  /** 渲染左栏工作流列表为树（参照能力树的视觉：类别头 caret + 名称 + 数量徽标，可折叠；叶子为工作流）。
+   *  按触发方式分两类：手动触发 / 自动触发。折叠态由 box._wfCollapsed 记忆，跨重绘保留。 */
   function wfRenderList() {
     var box = $('#wfWfList');
     if (!box) return;
-    if (!wfWfs.length) { box.innerHTML = '<div class="wf-nc-note">还没有工作流</div>'; return; }
-    var html = '';
+    if (!box._wfCollapsed) box._wfCollapsed = {};
+    var cats = [
+      { trig: 'manual', label: '手动触发' },
+      { trig: 'auto',   label: '自动触发' }
+    ];
+    var byTrig = { manual: [], auto: [] };
     wfWfs.forEach(function (t) {
-      var active = wfEdit && wfEdit.id === t.id ? ' active' : '';
-      var dot = t.enabled ? '<span class="wf-dot on"></span>' : '<span class="wf-dot off"></span>';
-      var trig = t.trigger === 'auto' ? '· 自动' : '· 手动';
-      var last = t.lastStatus ? ('上次：' + esc(t.lastStatus)) : '';
-      html += '<div class="wf-task-item' + active + '" data-id="' + esc(t.id) + '"' +
-        ' data-name="' + esc((t.name || '').toLowerCase()) + '" data-trig="' + esc(trig) + '">' + dot +
-        '<div class="wf-task-name">' + esc(t.name || '未命名') + '</div>' +
-        '<div class="wf-task-cron">' + esc(trig) + (t.intervalSec ? (' · 每 ' + t.intervalSec + 's') : '') + '</div>' +
-        '<div class="wf-task-meta">' + esc(last) + '</div>' +
-        '</div>';
+      var k = (t.trigger === 'auto') ? 'auto' : 'manual';
+      (byTrig[k] || (byTrig[k] = [])).push(t);
+    });
+
+    var html = '';
+    cats.forEach(function (c) {
+      var items = byTrig[c.trig] || [];
+      var collapsed = !!box._wfCollapsed[c.trig];
+      html += '<div class="wf-tree-cat" data-trig="' + c.trig + '">';
+      html += '<div class="wf-tree-cat-head">';
+      html += '<span class="wf-caret' + (collapsed ? '' : ' wf-caret-open') + '">' + CARET_SVG + '</span>';
+      html += '<span class="wf-tree-cat-name">' + esc(c.label) + '</span>';
+      html += '<span class="wf-tree-cat-count">' + items.length + '</span>';
+      html += '</div>';
+      html += '<div class="wf-tree-cat-body' + (collapsed ? ' wf-tree-cat-body-collapsed' : '') + '">';
+      if (!items.length) {
+        html += '<div class="wf-tree-leaf-empty">（空）</div>';
+      } else {
+        items.forEach(function (t) {
+          var active = wfEdit && wfEdit.id === t.id ? ' active' : '';
+          var dot = t.enabled ? '<span class="wf-dot on"></span>' : '<span class="wf-dot off"></span>';
+          var trig = t.trigger === 'auto' ? '自动' : '手动';
+          var last = t.lastStatus ? ('上次：' + esc(t.lastStatus)) : '';
+          html += '<div class="wf-tree-leaf wf-task-item' + active + '" data-id="' + esc(t.id) + '"' +
+            ' data-name="' + esc((t.name || '').toLowerCase()) + '" data-trig="' + esc(trig) + '">' + dot +
+            '<div class="wf-task-name">' + esc(t.name || '未命名') + '</div>' +
+            '<div class="wf-task-cron">' + trig + (t.intervalSec ? (' · 每 ' + t.intervalSec + 's') : '') + '</div>' +
+            '<div class="wf-task-meta">' + esc(last) + '</div>' +
+            '</div>';
+        });
+      }
+      html += '</div></div>';
     });
     box.innerHTML = html;
-    box.querySelectorAll('.wf-task-item').forEach(function (it) {
+
+    box.querySelectorAll('.wf-tree-cat-head').forEach(function (h) {
+      h.addEventListener('click', function () {
+        var cat = h.parentNode;
+        var trig = cat.getAttribute('data-trig');
+        var body = cat.querySelector('.wf-tree-cat-body');
+        var caret = h.querySelector('.wf-caret');
+        var collapsed = body.classList.toggle('wf-tree-cat-body-collapsed');
+        if (caret) caret.classList.toggle('wf-caret-open', !collapsed);
+        box._wfCollapsed[trig] = collapsed;
+      });
+    });
+    box.querySelectorAll('.wf-tree-leaf').forEach(function (it) {
       it.addEventListener('click', function () { wfSelectWf(it.getAttribute('data-id')); });
     });
     var q = $('#wfWfSearch');
     wfFilterList(q ? q.value : '');
   }
 
-  /** 按名称过滤工作流列表。 */
+  /** 按名称 / 触发过滤工作流树：命中叶子显示并强制展开其类别；清空则按折叠记忆还原。 */
   function wfFilterList(kw) {
     kw = (kw || '').toLowerCase().trim();
-    document.querySelectorAll('#wfWfList .wf-task-item').forEach(function (it) {
-      var hit = !kw
-        || (it.getAttribute('data-name') || '').indexOf(kw) >= 0
-        || (it.getAttribute('data-trig') || '').indexOf(kw) >= 0;
-      it.style.display = hit ? '' : 'none';
+    var box = document.getElementById('wfWfList');
+    if (!box) return;
+    if (!kw) {
+      box.querySelectorAll('.wf-tree-leaf').forEach(function (it) { it.style.display = ''; });
+      box.querySelectorAll('.wf-tree-cat').forEach(function (cat) {
+        var trig = cat.getAttribute('data-trig');
+        var body = cat.querySelector('.wf-tree-cat-body');
+        var collapsed = !!(box._wfCollapsed && box._wfCollapsed[trig]);
+        body.classList.toggle('wf-tree-cat-body-collapsed', collapsed);
+        var caret = cat.querySelector('.wf-caret');
+        if (caret) caret.classList.toggle('wf-caret-open', !collapsed);
+      });
+      return;
+    }
+    box.querySelectorAll('.wf-tree-cat').forEach(function (cat) {
+      var body = cat.querySelector('.wf-tree-cat-body');
+      var anyVisible = false;
+      body.querySelectorAll('.wf-tree-leaf').forEach(function (it) {
+        var hit = (it.getAttribute('data-name') || '').indexOf(kw) >= 0
+          || (it.getAttribute('data-trig') || '').indexOf(kw) >= 0;
+        it.style.display = hit ? '' : 'none';
+        if (hit) anyVisible = true;
+      });
+      cat.style.display = anyVisible ? '' : 'none';
+      body.classList.remove('wf-tree-cat-body-collapsed');
+      var caret = cat.querySelector('.wf-caret');
+      if (caret) caret.classList.add('wf-caret-open');
     });
   }
 
@@ -135,19 +196,41 @@
     }).catch(fail);
   }
 
-  /** 新建工作流：空画布，节点由用户从右侧面板添加（至少加一个「开始」）。 */
+  /** 新建工作流时的默认画布（与 agentloop「加载默认画布」同一模式）：开始 → 模型思考 → 是否调用工具 → 执行工具 → 结束。
+   *  用户在此基础上增删节点 / 改连线 / 改名即可。节点 id 用语义名（与后端 defaultWorkflowDef 同一套词表），
+   *  调用方负责把 wfSeq 置为 5，使随后从面板加的节点从 n6 起号、不与语义 id 撞名。 */
+  function wfDefaultGraph() {
+    return {
+      nodes: [
+        wfNormNode({ id: 'n_start',    type: 'wf_start',    x: 60,  y: 140, config: {} }),
+        wfNormNode({ id: 'n_model',    type: 'wf_model',    x: 260, y: 140, config: {} }),
+        wfNormNode({ id: 'n_classify', type: 'wf_classify', x: 460, y: 140, config: {} }),
+        wfNormNode({ id: 'n_tool',     type: 'wf_discover', x: 680, y: 140, config: {} }),
+        wfNormNode({ id: 'n_end',      type: 'wf_end',      x: 900, y: 140, config: {} })
+      ],
+      edges: [
+        { id: 'e1', from: 'n_start',    to: 'n_model' },
+        { id: 'e2', from: 'n_model',    to: 'n_classify' },
+        { id: 'e3', from: 'n_classify', to: 'n_tool' },
+        { id: 'e4', from: 'n_tool',     to: 'n_end' }
+      ]
+    };
+  }
+
+  /** 新建工作流：弹出一份默认画布供用户修改/选择（与 agentloop 加载默认画布同一模式），而非空白画布。 */
   function wfNewWf() {
-    wfSeq = 0;
+    var g = wfDefaultGraph();
+    wfSeq = 5;
     wfEdit = {
       id: '', name: '', enabled: true, trigger: 'manual', cron: '', intervalSec: 0,
-      nodes: [], edges: [],
+      nodes: g.nodes, edges: g.edges,
       nextRunAt: '', lastStatus: '', lastSummary: '', lastRunAt: ''
     };
     wfSelectedNode = null;
     wfRenderEditor();
     wfSwitchTab('canvas');
     wfRenderList();
-    toast('已新建：录入名称，从右侧「节点」面板加入「开始」与后续节点后保存', 'ok');
+    toast('已新建：默认画布已铺好，可在画布上增删节点、改连线、改名后保存', 'ok');
   }
 
   /** 后端 Workflow → 编辑器本地副本。 */

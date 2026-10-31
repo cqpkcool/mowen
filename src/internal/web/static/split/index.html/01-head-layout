@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mowen AI 工作台</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='1.92' y='1.92' width='28.16' height='28.16' rx='7.04' fill='%234A86E8'/%3E%3Cpath d='M7.68 23.68L7.68 8.96M7.68 8.96L16 17.92M16 17.92L24.32 8.96M24.32 8.96L24.32 23.68' fill='none' stroke='%23FFFFFF' stroke-width='4.16' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=20261101v1">
+<link rel="stylesheet" href="style.css?v=20261101v2">
 <!-- 桌面壳：装成独立窗口靠这两行（清单见 static/manifest.webmanifest） -->
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#2B2B2B">
