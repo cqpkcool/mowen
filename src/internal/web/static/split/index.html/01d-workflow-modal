@@ -6,7 +6,7 @@
      画布复用 agentloop 的 .rf-cnode / .rf-cpal 那套全局卡片词汇（style.css/06），本片只加 wf- 前缀的
      布局类与节点属性弹窗。逻辑住在 app.js/16f 分片。 -->
 <div class="modal region tabbed" id="modalWorkflow" hidden>
-  <div class="modal-box wf-box">
+  <div class="modal-box">
     <div class="modal-body wf-body">
       <!-- 左：工作流列表（头部复用工作台 .session-header 那一套：标题 + 搜索 + 两枚 26px 图标钮） -->
       <div class="wf-list-pane">
@@ -16,7 +16,8 @@
             <input id="wfWfSearch" type="text" placeholder="搜索工作流" aria-label="搜索工作流（按名称 / 触发过滤）" autocomplete="off" autocorrect="off" spellcheck="false" />
           </div>
           <div class="session-header-btns">
-            <button class="session-hbtn hbtn-new" id="wfNewWf" type="button" title="新建工作流" aria-label="新建工作流">+</button>
+            <button class="session-hbtn hbtn-new" id="wfNewWf" type="button" title="新建工作流（默认画布）" aria-label="新建工作流">+</button>
+            <button class="session-hbtn hbtn-new" id="wfNewApply" type="button" title="新建自动投简历工作流" aria-label="新建自动投简历工作流">投</button>
             <button class="session-hbtn hbtn-refresh" id="wfReloadWfs" type="button" title="刷新工作流列表" aria-label="刷新工作流列表">↻</button>
           </div>
         </div>
@@ -39,6 +40,15 @@
             <button class="btn ghost" id="wfDelete" type="button" hidden>删除</button>
             <button class="btn ghost" id="wfRunNow" type="button" hidden>立即运行</button>
             <button class="btn primary" id="wfSave" type="button">保存</button>
+          </div>
+          <!-- 绑定行：员工 + 该员工的 agentloop。工作流画布只编排工作流本身，agentloop 是员工名下
+               那张已设计好的画布，这里从下拉里选一个引用即可；单个节点可在属性弹窗里覆盖这默认值。 -->
+          <div class="wf-form wf-form-bind">
+            <label class="wf-bind-lb" for="wfWorker">员工</label>
+            <select id="wfWorker" class="wf-bind-sel" aria-label="绑定员工（决定 agentloop 候选）"></select>
+            <label class="wf-bind-lb" for="wfLoopType">AgentLoop</label>
+            <select id="wfLoopType" class="wf-bind-sel" aria-label="工作流默认 agentloop"></select>
+            <span class="wf-bind-hint" id="wfBindHint"></span>
           </div>
           <div class="wf-save-hint" id="wfSaveHint" hidden></div>
           <!-- 编辑区页签：画布 / 运行记录 -->
@@ -71,8 +81,18 @@
               </div>
             </div>
           </section>
-          <!-- 运行记录格 -->
+          <!-- 运行记录格：人工审核队列在上（待处理时才有人看），执行历史在下 -->
           <section class="wf-pane" data-wfpane="runs">
+            <div class="wf-review">
+              <div class="wf-review-head">
+                <span>人工审核 · 投递队列</span>
+                <span class="wf-review-count" id="wfReviewCount"></span>
+              </div>
+              <!-- 读法与翻页由 JS 现画（16f-workflow.js 的 wfRenderReviewBar）：条数与按钮可用性
+                   都来自服务端回包，写进静态标记就会和实读脱节 -->
+              <div class="wf-review-bar" id="wfReviewBar"></div>
+              <div class="wf-review-list" id="wfReviews"></div>
+            </div>
             <button class="btn tiny ghost" id="wfRefreshRuns" type="button">刷新</button>
             <div class="wf-runs" id="wfRuns"></div>
           </section>

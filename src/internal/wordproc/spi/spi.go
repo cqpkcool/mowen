@@ -451,6 +451,22 @@ type Rendered struct {
 	// ParaStyles 原样抄自读数那一份（见 Layout.ParaStyles 那段「为什么必须由读数递出来」）。
 	// 预览页只拿得到 Rendered，样式清单不给它就得自己去解 styles.xml。
 	ParaStyles []StyleBrief
+	// Pages 每一节的版面读数，下标与 Sections 对齐（第 i 节就是 Pages[i]）。
+	//
+	// 为什么由渲染层递出来，而不是让调用方再跑一次 Measure：RenderHTML 手上本来就有整份 Layout
+	// （docx_html.go 那个循环就是在遍历 lay.Sections），不递就等于逼调用方把同一份文件装载两遍。
+	// 前端那排「布局」下拉要的正是这份读数——不给它，前端只剩一条坏路：自己抄一张缺省页边距表，
+	// 而那张表在用户改过页面设置之后会继续说旧值，成了第二把尺子。
+	Pages []PageSetup
+	// Defaults 文档默认值那一格（styles.xml 的 w:docDefaults）自己的读数。
+	//
+	// 与 Pages 同一条理由：办公窗「设计」那一页画的是默认字体与默认段落间距，每一枚控件都得先指着
+	// 文件里真写了的那一档，而调用方只拿得到这一份产出。
+	//
+	// 与 Pages 不同的一件事：这一格**只报样式表里真写了的那些**（读数侧 builtin=false 那一条），
+	// 没写的就是零值。缺省字号 11pt、缺省段后 0 是 Word 的行为，不是这份文件写的内容——
+	// 把行为当内容递出去，页面上就会说「文件里写着 11pt」，那是句假话。
+	Defaults DefaultsRead
 }
 
 // Warn 记一条渲染层面的说明（截断从哪一段起、哪个取值没法进 CSS）。

@@ -236,6 +236,55 @@ func TestAwaitWithDeadlineReleasesTheWorker(t *testing.T) {
 	}
 }
 
+// TestEnsureRelaunchesAfterBrowserDies 判据⑥：浏览器被用户关闭/崩溃后必须自愈重拉。
+//
+// 这是真实现场：首次执行正常（浏览器弹出），用户关掉窗口后，第二次执行整族浏览器工具
+// 在 1ms 内报 context canceled。根因是旧 ensure 只查 `m.browserCtx != nil`——浏览器
+// 进程退出会取消底层 context 但指针仍非 nil，于是把死掉的 context 交出去。
+// 新 ensure 同时查 `m.browserCtx.Err() == nil`，并在检测到死浏览器时清掉陈旧句柄重拉。
+func TestEnsureRelaunchesAfterBrowserDies(t *testing.T) {
+	var mu sync.Mutex
+	var made []browserSession
+	m := &browserMgr{launch: func() (browserSession, error) {
+		bCtx, cancelBrowser := context.WithCancel(context.Background())
+		aCtx, cancelAlloc := context.WithCancel(context.Background())
+		mu.Lock()
+		made = append(made, browserSession{allocCtx: aCtx, cancelAlloc: cancelAlloc, browserCtx: bCtx, cancelBrowser: cancelBrowser})
+		mu.Unlock()
+		return browserSession{allocCtx: aCtx, cancelAlloc: cancelAlloc, browserCtx: bCtx, cancelBrowser: cancelBrowser}, nil
+	}}
+
+	if err := m.ensure(); err != nil {
+		t.Fatalf("首次 ensure 应成功：%v", err)
+	}
+	// 模拟浏览器被用户关闭/崩溃：底层 context 被取消。
+	mu.Lock()
+	if len(made) == 0 {
+		mu.Unlock()
+		t.Fatal("从未启动过浏览器")
+	}
+	dead := made[0]
+	mu.Unlock()
+	dead.cancelBrowser()
+	dead.cancelAlloc()
+
+	// 第二次 ensure：必须检测到死浏览器并重拉，而不是返回一份死掉的上下文。
+	if err := m.ensure(); err != nil {
+		t.Fatalf("浏览器死后 ensure 应重拉成功：%v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if m.browserCtx == nil {
+		t.Fatal("重拉后未装上会话")
+	}
+	if m.browserCtx.Err() != nil {
+		t.Fatal("重拉后拿到的仍是死掉的 context：ensure 没检测到浏览器已死，旧现场会复现")
+	}
+	if len(made) != 2 {
+		t.Fatalf("启动被调用 %d 次，期望 2：死浏览器没触发重拉", len(made))
+	}
+}
+
 // TestFence_LaunchLivesOutsideEnsure 判据⑤：形状围栏。
 //
 // 行为用例抓不到「有人把 chromedp.Run 又搬回 ensure 里」——搬回去之后测试用的注入启动

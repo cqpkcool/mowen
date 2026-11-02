@@ -29,7 +29,10 @@ import (
 
 const (
 	// capCallHTMLFile 第四页签的 markup 分片（弹窗主体都在这片）。
-	capCallHTMLFile = "static/split/index.html/03-modal-files-trace-review"
+	// 2026-11-02：自检面板的 HTML 从 03 拆成独立分片 01e，这里跟着改；读 03 会让整本
+	// 断言全部 Index=-1（此前 -run 'ToolCallTab' 压根匹配不到本文件的 TestCapCall*，
+	// 所以这批漂移一直是静默的）。
+	capCallHTMLFile = "static/split/index.html/01e-capability-selftest-modal"
 	// capCallJSFile 第四页签那一族自己的分片（用户口径：新代码不许再往 900+ 行的 13 里塞）。
 	capCallJSFile = "static/split/app.js/13e-cap-tool-call.js"
 	// capCallHostJSFile 宿主分片：页签切换、列表点击、行渲染三处钩子住在这里。
@@ -84,7 +87,7 @@ func TestCapCallTabMarkup(t *testing.T) {
 		}
 	}
 	// 默认收起：三张窗体互斥靠 hidden 表达，不留「先显形再藏」的一帧。
-	if !strings.Contains(html, `class="ct-detail ct-call-panel" id="ctCallPanel" hidden`) {
+	if !strings.Contains(html, `class="ct-detail" id="ctCallPanel" hidden`) {
 		t.Fatal("窗体 #ctCallPanel 必须默认 hidden（与 #ctDetail 同一套互斥）")
 	}
 	// 一路要用到的控件：少一枚就不是「选模型 + 勾工具 + 真发一轮 + 看现场」。

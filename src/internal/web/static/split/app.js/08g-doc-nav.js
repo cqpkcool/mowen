@@ -19,7 +19,7 @@
   //      缩放（zoom）之后 offsetTop 与眼睛看到的位置不同刻度，用错刻度的症状是
   //      「滚到第 5 页、状态栏说第 3 页」——状态栏一旦不可信，用户就会去数纸。
   //
-  //   ③ 缩放**只改一个自定义属性**（--doc-zoom 挂在 #fmFormatPaper 上，由 .fm-doc-pages 消费），
+  //   ③ 缩放**只改一个自定义属性**（--doc-zoom 挂在 纸面那一格（ds('paper')） 上，由 .fm-doc-pages 消费），
   //      不动 DOM 结构、不重排：页是先排好再交给它缩放的。于是「放大到 150% 会把第 3 页切成两页」
   //      这种事在结构上不可能发生——翻页判据读的仍是 100% 时量出来的那批数。
   //
@@ -75,7 +75,7 @@
   /** 名单里的一枚缩略图：进了视野画一次，画过就不再画（121 枚一次铺满要 2344ms，见 08a 口径 ④）。
    *  观察的根是名单那一栏本身——它自己滚，用窗口做根的话整栏一开就把所有行判成「在视野里」。 */
   function fmNavLazy(node, draw) {
-    var box = $('#fmOutlineBody');
+    var box = dsEl('outlineBody');
     if (!box || !node || typeof draw !== 'function') return;
     if (!FmNavLazy) {
       FmNavLazy = new IntersectionObserver(function (es) {
@@ -95,16 +95,16 @@
     if (FmNavLazy) { FmNavLazy.disconnect(); FmNavLazy = null; }
   }
 
-  function fmNavPaper() { return $('#fmFormatPaper'); }
+  function fmNavPaper() { return dsEl('paper'); }
 
   /** 换读者时把「第几个」的口径与那栏的标题一起换上，并把状态栏推进到该族的缺省话术。
    *  由 08e 在**发请求之前**调：响应还没到时那一格显示什么也是这一族的承诺，
    *  不该留给 HTML 里写死的那句「正在分页…」——一份 xlsx 从不分页。 */
   function fmNavMountKind(nav) {
     FmNavState.nav = nav;
-    var t = document.querySelector('#fmOutlineHead .fm-outline-title');
+    var t = dsEl('outlineHead') ? dsEl('outlineHead').querySelector('.fm-outline-title') : null;
     if (t) t.textContent = nav.title;
-    var page = $('#fmDocPage');
+    var page = dsEl('page');
     if (page) page.textContent = nav.loading;
   }
 
@@ -157,20 +157,20 @@
     FmNavState.find = { q: '', hits: [], idx: -1 };
     var paper = fmNavPaper();
     if (paper) paper.style.removeProperty('--doc-zoom');
-    var pane = $('#fmOutline');
+    var pane = dsEl('outline');
     if (pane) pane.classList.remove('collapsed');
-    var chev = $('#fmOutlineChev');
+    var chev = dsEl('outlineChev');
     if (chev) chev.textContent = '▾';
-    var head = $('#fmOutlineHead');
+    var head = dsEl('outlineHead');
     if (head) head.setAttribute('aria-expanded', 'true');
-    var body = $('#fmOutlineBody');
+    var body = dsEl('outlineBody');
     if (body) body.innerHTML = '';
-    var words = $('#fmDocWords');
+    var words = dsEl('words');
     if (words) words.textContent = '—';
     // 查找框与计数：状态已经清了，界面上留着上一份文档的词就是两份真相。
-    var fbox = $('#fmFindBox');
+    var fbox = dsEl('findBox');
     if (fbox) fbox.value = '';
-    var fcnt = $('#fmFindCount');
+    var fcnt = dsEl('findCount');
     if (fcnt) fcnt.textContent = '';
     fmNavSyncZoomLabel();
   }
@@ -205,7 +205,7 @@
   }
 
   function fmNavRender() {
-    var box = $('#fmOutlineBody');
+    var box = dsEl('outlineBody');
     if (!box) return;
     box.innerHTML = '';
     if (!FmNavState.items.length) {
@@ -216,10 +216,16 @@
       empty.className = 'fm-outline-empty';
       empty.textContent = FmNavState.nav.empty;
       box.appendChild(empty);
+      // 名单空了，按这份名单装饰的那一排（xlsx 的底部表签 / pptx 的缩略图）也要跟着收——
+      // 留着上一份工作簿的那一排，就是换了一份文件还看见旧表名。
+      if (typeof officeRailDecorate === 'function') officeRailDecorate();
       return;
     }
     for (var i = 0; i < FmNavState.items.length; i++) box.appendChild(fmNavItem(FmNavState.items[i]));
     fmNavSyncActive();
+    // 办公那一面在这里补按形分的装饰（xlsx 的底部表签、pptx 的缩略图；弹窗那一路函数自己返回）。
+    // 时机由这里递而不是由 08i/08j 直接调：渲染器不该知道「这一份挂在哪个宿主上、那一形装饰什么」。
+    if (typeof officeRailDecorate === 'function') officeRailDecorate();
   }
 
   /** 一条名单。docx 的缩进按层级（每级 12px），xlsx/pptx 是平铺的（level 恒 0）。
@@ -317,7 +323,7 @@
     // 落在两枚之间的那段缝里时，报的是缝下面那一枚——它才是视野上沿看得见的那一张。
     var idx = fmNavFoldIdx(secs, fold);
     var cur = fmNavNo(idx >= 0 ? secs[idx] : secs[0], idx >= 0 ? idx + 1 : 1);
-    var box = $('#fmDocPage');
+    var box = dsEl('page');
     if (box) box.textContent = '第 ' + cur + ' ' + nav.unit + ' / 共 ' + total + ' ' + nav.unit;
   }
 
@@ -357,12 +363,14 @@
     // 段首那一族在封面时没有任何标题越过纸口：保持上一次的高亮，不清空——
     // 清空会让「刚点过的那条」在滚动回顶部时突然不亮，看着像点丢了。
     if (best) FmNavState.active = best.anchor;
-    var box = $('#fmOutlineBody');
+    var box = dsEl('outlineBody');
     if (!box) return;
     var items = box.querySelectorAll('.fm-outline-item');
     for (var j = 0; j < items.length; j++) {
       items[j].classList.toggle('on', items[j].getAttribute('data-anchor') === FmNavState.active);
     }
+    // 底部那一排表签跟着同一枚 active 亮（它读的就是上面刚算出的那个数，不另起一把尺子）。
+    if (typeof officeSheetBarSync === 'function') officeSheetBarSync();
   }
 
   /** 全文字数：中文按**字**、西文按**词**（Word 的「字数」就是这个口径）。 */
@@ -372,7 +380,7 @@
    *  页眉页脚每页都带一份、点线前导不是文件里的字，两样都不算（口径 ①，fmFindTextNodes 那一处已经拦了）。 */
   function fmNavCountWords() {
     var paper = fmNavPaper();
-    var box = $('#fmDocWords');
+    var box = dsEl('words');
     if (!box) return;
     if (!paper) { box.textContent = '—'; return; }
     var lines = fmFindLines(paper);
@@ -422,7 +430,7 @@
   }
 
   function fmNavSyncZoomLabel() {
-    var v = $('#fmZoomVal');
+    var v = dsEl('zoomVal');
     if (v) v.textContent = Math.round((FmNavState.zoom || 1) * 100) + '%';
   }
 
@@ -449,6 +457,15 @@
    *
    *  控件与算法在同一篇：这组框子唯一的用途就是驱动下面的 fmFindRun/fmFindStep，
    *  分开放会让「框子里改了口径（比如回车不再跳下一条）」跨两个文件才能看全。 */
+  /** 这一枚是不是页内查找的输入框（委托事件的判据）。
+   *  为什么按类名而不是按 id：id 现在跟着宿主换名（文件弹窗那枚是 fmFindBox，办公页那枚是
+   *  ofFindBox），而两条委托挂在**各自那格纸面**上、事件却会冒泡到 document——按 id 比就得
+   *  把两枚名字各抄一遍，抄漏的那一枚表现为「办公页里查找框打字什么都不找」。
+   *  类名 fm-fmt-find-box 由 fmFindControl 现造时写死，是这一族唯一的那一枚。 */
+  function fmIsFindBox(el) {
+    return !!(el && el.classList && el.classList.contains('fm-fmt-find-box'));
+  }
+
   function fmFindControl() {
     var box = document.createElement('span');
     box.className = 'fm-fmt-find';
@@ -457,7 +474,7 @@
     ico.innerHTML = FMT_ICONS.find; // 代码常量，不含文档内容（见 08h 顶部那条注入面）
     var input = document.createElement('input');
     input.type = 'search';
-    input.id = 'fmFindBox';
+    input.id = dsId('findBox');
     input.className = 'fm-fmt-find-box';
     input.placeholder = '在本文查找';
     input.title = '只在纸面上找，不改文件；回车跳下一处，Shift+回车上一处，Esc 清空';
@@ -467,7 +484,7 @@
     box.appendChild(fmFmtButton({ key: 'find-next', label: '›', title: '下一处（与回车同义）', onclick: function () { fmFindStep(1); } }));
     var cnt = document.createElement('span');
     cnt.className = 'fm-fmt-count';
-    cnt.id = 'fmFindCount';
+    cnt.id = dsId('findCount');
     box.appendChild(cnt);
     return box;
   }
@@ -647,7 +664,7 @@
   }
 
   function fmFindSyncCount() {
-    var box = $('#fmFindCount');
+    var box = dsEl('findCount');
     if (!box) return;
     var f = FmNavState.find;
     if (!f.q) { box.textContent = ''; return; }
@@ -660,7 +677,7 @@
    *  一份新文档里找上一份的词，而用户看到的是框子里空着、页面上却有黄块。 */
   function fmFindRerun() {
     if (!FmNavState.find.q) return;
-    var box = $('#fmFindBox');
+    var box = dsEl('findBox');
     if (!box || !box.isConnected || box.value.trim().toLowerCase() !== FmNavState.find.q) {
       FmNavState.find.q = '';
       FmNavState.find.hits = [];
@@ -674,13 +691,13 @@
   // ──── 大纲栏的收起 / 展开 ────
 
   function fmNavToggleCollapse() {
-    var pane = $('#fmOutline');
+    var pane = dsEl('outline');
     if (!pane) return;
     FmNavState.collapsed = !FmNavState.collapsed;
     pane.classList.toggle('collapsed', FmNavState.collapsed);
-    var head = $('#fmOutlineHead');
+    var head = dsEl('outlineHead');
     if (head) head.setAttribute('aria-expanded', FmNavState.collapsed ? 'false' : 'true');
-    var chev = $('#fmOutlineChev');
+    var chev = dsEl('outlineChev');
     if (chev) chev.textContent = FmNavState.collapsed ? '▸' : '▾';
   }
 
@@ -692,7 +709,7 @@
    *
    *  为什么判据是 e.target === 纸面本身：keydown 的 target 就是当前聚焦的元素，
    *  而纸面带 tabindex="0"（点纸上任何一处——空白、段落、文字层的字——焦点都落在这枚容器上）。
-   *  查找框里的方向键与回车归输入框，不在这儿拦（它挂在 #fmFormatBar，是纸面的兄弟不是子节点，
+   *  查找框里的方向键与回车归输入框，不在这儿拦（它挂在 工具栏那一格（ds('bar')），是纸面的兄弟不是子节点，
    *  事件也走不到这一层）。
    *  一屏的量取纸口自己的 clientHeight，不取窗口高度：工具栏与状态栏都在这格外面，
    *  按窗口高的话一次翻页会多滚掉那两条的高度，滚三下就跳过一整屏。 */
@@ -717,16 +734,16 @@
   // ──── 事件绑定（一次挂好，纸面/按钮都不随渲染重建） ────
 
   function fmNavBind() {
-    var pane = $('#fmBodyLayout');
+    var pane = dsEl('layout');
     if (!pane || pane.getAttribute('data-nav-bound') === '1') return;
     pane.setAttribute('data-nav-bound', '1');
-    // 滚动的那个元素是纸面（#fmFormatPaper），不是这一格：工具栏与状态栏都不滚。
+    // 滚动的那个元素是纸面（纸面那一格（ds('paper')）），不是这一格：工具栏与状态栏都不滚。
     var paper = fmNavPaper();
     if (paper) {
       paper.addEventListener('scroll', fmNavSyncPosition);
       paper.addEventListener('keydown', fmNavKeys);
     }
-    var head = $('#fmOutlineHead');
+    var head = dsEl('outlineHead');
     if (head) {
       head.addEventListener('click', fmNavToggleCollapse);
       // 它是一枚 div（不是 button）：键盘要能走，就得自己补 Enter/Space——
@@ -738,20 +755,20 @@
         }
       });
     }
-    var zin = $('#fmZoomIn');
+    var zin = dsEl('zoomIn');
     if (zin) zin.addEventListener('click', function () { fmNavZoom(1); });
-    var zout = $('#fmZoomOut');
+    var zout = dsEl('zoomOut');
     if (zout) zout.addEventListener('click', function () { fmNavZoom(-1); });
-    var zval = $('#fmZoomVal');
+    var zval = dsEl('zoomVal');
     if (zval) zval.addEventListener('click', function () { fmNavZoom(0); });
     // 查找框走**委托**挂在格子上，不直接挂在 input 上：工具栏换文件时会整条重建
     // （fmFmtBuildBar 先 innerHTML=''），一次性监听会跟着旧框子一起消失，
     // 症状是「第二份文档的查找框按下去毫无反应」。
     pane.addEventListener('input', function (e) {
-      if (e.target && e.target.id === 'fmFindBox') fmFindRun(e.target.value);
+      if (e.target && fmIsFindBox(e.target)) fmFindRun(e.target.value);
     });
     pane.addEventListener('keydown', function (e) {
-      if (!e.target || e.target.id !== 'fmFindBox') return;
+      if (!e.target || !fmIsFindBox(e.target)) return;
       if (e.key === 'Enter') { e.preventDefault(); fmFindStep(e.shiftKey ? -1 : 1); }
       else if (e.key === 'Escape') {
         // 必须**止住冒泡**：文件弹窗自己在 document 上挂了一条「Esc 就关窗」。

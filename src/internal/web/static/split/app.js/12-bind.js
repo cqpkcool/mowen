@@ -120,6 +120,9 @@
       e.stopPropagation();
       var p = $('#tsMenuPopup');
       if (p.style.display === 'block') { p.style.display = 'none'; this.classList.remove('active'); return; }
+      // 2026-11-02：每次展开都从「全部收起」开始。子菜单的 .open 若是上次留下的，用户（与 e2e）
+      // 点父行那一下会把它 toggle 关掉，看着像「点了没反应」。
+      $$('#tsMenuPopup .ctx-parent').forEach(function (par) { par.classList.remove('open'); });
       p.style.display = 'block';
       placeTsMenu();
       this.classList.add('active');
@@ -139,7 +142,24 @@
     $('#tsMenuTasks').addEventListener('click', openScheduledTasksModal);
     // 工作流面板（无任值守的画布，逻辑在 16f 分片）：菜单入口与定时任务同一位置
     $('#tsMenuWorkflow').addEventListener('click', openWorkflowModal);
+    // 能力自检（工具 / 技能 / MCP 实测，逻辑在 13 分片）：菜单入口与定时任务同一位置，
+    // 无 worker 上下文时按全局工作区测试（openCapabilityTestModal 内部以 modalWorker 判 wid）。
+    $('#tsMenuCapSelftest').addEventListener('click', openCapabilityTestModal);
+    // 菜单分类（2026-11-02 用户裁定）：点父行展开/收起它下面的 .ctx-sub（默认收起）。
+    // 点在子菜单里（叶子）就 return，交给叶子自己的 handler —— 否则点叶子的那一下会把刚点开的组又收回。
+    // 父行那一下只切 .open，不改任何入口接线；展开长高由既有 ResizeObserver(placeTsMenu) 重摆。
+    $$('#tsMenuPopup .ctx-parent').forEach(function (par) {
+      par.addEventListener('click', function (e) {
+        if (e.target.closest('.ctx-sub')) return;
+        e.stopPropagation();
+        // 手风琴：同时只开一个子菜单（多开会把弹层撑得过高）。
+        var willOpen = !par.classList.contains('open');
+        $$('#tsMenuPopup .ctx-parent').forEach(function (p) { p.classList.remove('open'); });
+        if (willOpen) par.classList.add('open');
+      });
+    });
     $('#wfNewWf').addEventListener('click', wfNewWf);
+    $('#wfNewApply').addEventListener('click', wfNewApplyWf);
     $('#wfReloadWfs').addEventListener('click', function () { wfLoadWfs(); });
     $('#wfWfSearch').addEventListener('input', function () { wfFilterList(this.value); });
     bindWfRailResizer();
@@ -152,7 +172,7 @@
     $('#wfName').addEventListener('input', wfClearNameError);
     $('#wfDelete').addEventListener('click', wfDelete);
     $('#wfRunNow').addEventListener('click', wfRunNow);
-    $('#wfRefreshRuns').addEventListener('click', function () { if (wfEdit && wfEdit.id) wfLoadRuns(wfEdit.id); });
+    $('#wfRefreshRuns').addEventListener('click', function () { if (wfEdit && wfEdit.id) wfLoadRuns(wfEdit.id); else wfLoadReviews(); });
     // 节点属性弹窗关闭 / 编辑器标题 × 关闭
     $('#wfNodePopClose').addEventListener('click', wfCloseNodePop);
     $('#wfNodePopCancel').addEventListener('click', wfCloseNodePop);
@@ -181,9 +201,6 @@
     $('#stClose').addEventListener('click', stCloseEditor);
     // 加节点：面板条目（#stAddTrigger/#stAddWechat/#stAddNotify）由 stRenderPalette 每次重绘并
     // 就地绑定点击与 dragstart —— 这里不能绑：条目是动态节点，初始化时还不存在（$() 为 null）。
-    // worker 弹窗「工具」页签：工具测试入口（以该 worker 的工作目录实测工具 / 技能 / MCP）
-    var btnToolTest = $('#btnWorkerToolTest');
-    if (btnToolTest) btnToolTest.addEventListener('click', openCapabilityTestModal);
     // 弹窗内左侧分类导航：点击切换右侧面板（worker 弹窗已改为标题栏折叠，无需此绑定）
     document.querySelectorAll('#biSidebar .wm-cat-item').forEach(function (it) {
       it.addEventListener('click', function () { switchGlobalCat(it.getAttribute('data-cat')); });
@@ -961,26 +978,26 @@
     var b = $('#tsMenuBtn'); if (b) b.classList.remove('active');
   }
 
-  // ---------------------------------------------------------- 全屏能力自检（function calling / MCP / Skill）
+  // ---------------------------------------------------------- 能力自检（function calling / MCP / Skill）
+  // 2026-11-02 重构：从「全屏浮层」改为「主页面标签页」（WORK_TABS 的 cap 一项，见 12f）。
+  // 这里只做入口收口：关掉更多菜单、按标签页打开；面板显隐与互斥全交给 workTabs。
   function openCapabilityTestModal() {
     closeTsMenu();
-    $('#capabilityTestModal').classList.add('active');
-    // 从 worker 弹窗打开时提示测试以该 worker 的工作目录执行；否则为全局工作区。
-    var wm = document.getElementById('modalWorker');
-    var wid = wm ? (wm.getAttribute('data-id') || '') : '';
-    capWorkerId = wid;   // 13f 的路径选择器按它现查工作目录，作为「选择」的起根目录
-    setText('#ctSub', wid
-      ? '点击左侧 工具 / 技能 / MCP 项开始测试；测试以当前 worker 的工作目录执行'
-      : '点击左侧 工具 / 技能 / MCP 项，右侧弹出测试窗体（功能描述 + demo 参数 + 测试按钮），点击测试执行实际功能');
+    workTabOpen('cap');
+  }
+
+  // 标签页形态下没有 worker 上下文：始终按全局工作区实测（路径选择器落全局工作区）。
+  function capSelfTestOnShow() {
+    capWorkerId = '';
+    setText('#ctSub', '点击左侧 工具 / 技能 / MCP 项，右侧弹出测试窗体（功能描述 + demo 参数 + 测试按钮），点击测试执行实际功能');
     capDynamicOptions = {};
-    if (wid) loadCapDynamicOptions(wid);
     loadCapabilityTools();
   }
 
   function closeCapabilityTestModal() {
     // 预览窗叠在这张窗体内部（13d），关宿主时同批收掉：留着它下次开窗就带一扇陈旧预览。
     foldCapOcrPreview();
-    $('#capabilityTestModal').classList.remove('active');
+    workTabClose('cap');
   }
 
   // 加载能力自检所需的动态下拉数据（如 session_id 下拉列表）。

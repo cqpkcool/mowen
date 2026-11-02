@@ -70,6 +70,9 @@ func ScoreJob(c *Candidate, j *JobPosting) MatchScore {
 	if salaryOK(c, j) {
 		rule += 0.25
 		s.Reasons = append(s.Reasons, "薪资满足最低期望")
+	} else if j.SalaryUnreadable {
+		// 分数掉了要说出为什么掉：这一条不是「薪资太低」，是我们没把薪资读出来。
+		s.Reasons = append(s.Reasons, "薪资写了但读不出来，期望下限无法核对（不计加分）")
 	}
 	if len(j.RequiredSkills) > 0 && len(s.MissingSkills) == 0 {
 		rule += 0.25
@@ -147,6 +150,11 @@ func titleMatch(c *Candidate, j *JobPosting) bool {
 func salaryOK(c *Candidate, j *JobPosting) bool {
 	if c.Preferences.MinSalary <= 0 {
 		return true
+	}
+	// 「写了但读不出来」不等于「没披露」：没披露不扣分是真实 JD 的常态，而这一条我们连能不能
+	// 达到期望都不知道，把 0.25 的「薪资满足最低期望」发出去就是替用户签了他没签的字。
+	if j.SalaryUnreadable {
+		return false
 	}
 	if j.SalaryMax <= 0 && j.SalaryMin <= 0 {
 		return true // 未披露薪资不扣分（真实 JD 多如此）

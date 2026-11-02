@@ -117,6 +117,7 @@
     mmObserve(); // mermaid 占位图 → 异步换成 dagre 布局（见 mmLoadLib 注释）
     try {
       bind();
+      officeBind(); // 办公窗（app.js/15 那一族）：关闭/撤销/重做/Esc，一次绑好
       bindLeftResizer();
       bindRightResizer();
       // 执行轨迹「新一轮边界」回调（判据是 node_run 帧自带的 round，与后端 traceRounds 同口径）：

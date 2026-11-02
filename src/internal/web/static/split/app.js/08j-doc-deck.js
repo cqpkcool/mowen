@@ -72,7 +72,7 @@
   /** 状态栏右那一格：这份文稿里画上纸的形状数（后端数的，见 Viewed.Shapes——装饰不计，
    *  它们每页重复一份，按纸面节点数会把每页的母版都算一遍）。 */
   function fmDeckCount(d) {
-    var box = $('#fmDocWords');
+    var box = dsEl('words');
     if (!box) return;
     box.textContent = ((d && d.shapes) || 0) + ' 个形状';
   }

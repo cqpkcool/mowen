@@ -137,11 +137,21 @@
     // 本文档的段落样式清单（doc-layout 的 paraStyles，原样抄自后端读数）。
     // 空数组＝这份文档没有 styles.xml，那一枚下拉就只剩占位项（不是造一条假的「Normal」）。
     styles: [],
+    // 每一节的版面读数（doc-layout 的 pages）。键名与写侧 PagePatch 逐字相同，
+    // 所以「布局」那一页的控件读它显示当前档、发回去是同一个名字——两处各起一套名字的话，
+    // 每次后端改字段表都要手动维护一张映射，分叉的症状是「下拉显示 A4、点下去写的是别的值」。
+    // 空数组＝还没装载过（或这一形根本没有版面读数），那一页据此不显形而不是画一排 0。
+    pages: [],
+    // 文档默认值那一格（doc-layout 的 defaults，来自 styles.xml 的 w:docDefaults）。
+    // 空对象＝这一份文件什么默认都没写（新建的 docx 常有），「设计」那一页的每一框因此留空——
+    // 留空与 0 在这里必须分家：0 是文件里真写了 0，空是文件没说，而 Word 自己的行为缺省不是文件的内容。
+    // 键名与写侧 char／para 那两张字段表逐字相同（后端 appendDefaults 那条理由），发回去是同一个名字。
+    defaults: {},
   };
 
   /** 工具栏挂载：每次进版式页签都会调；路径变了才重建（同一路径不重建，免得把选区冲掉）。 */
   function fmFmtMount(path) {
-    var bar = $('#fmFormatBar');
+    var bar = dsEl('bar');
     if (!bar) return;
     bar.hidden = false; // 上一份若是 xlsx/pptx，这条是被 fmFmtUnmount 摘下的，挂回来才看得见
     // （PDF 那一路也走 fmFmtUnmount，但它自己会再挂一条只有查找的工具栏，见 08a 的 fmPdfBar。）
@@ -161,6 +171,16 @@
       // 样式清单跟着清：留着一份文档的名字去列另一份的下拉，点下去发的是那份文件里
       // 根本没有的 style_id（后端只会跳过，而跳过写在提示条里，用户看到的是「点了没用」）。
       FmtState.styles = [];
+      // 版面读数跟着清：留着一份文件的页宽边距去列另一份的「布局」那一页，
+      // 每一档显示的都是隔壁文件里写着的数（与上面那条样式清单同一个理由）。
+      FmtState.pages = [];
+      // 默认值读数同样清：留着一份文件的默认字号去显示另一份的「设计」那一页，
+      // 那一框显示的就是上一份文件里写着的数（与上面 pages 同一个理由）。
+      FmtState.defaults = {};
+      // 「正在改第几节」也一起清，并把已经亮着的那一排重画成空的：
+      // 新文件的读数还要等一次 doc-layout，那一段时间里宁可十框空白，也不要写着上一份的数。
+      if (typeof officeTabCtlForget === 'function') officeTabCtlForget();
+      if (typeof officeTabCtlRefresh === 'function') officeTabCtlRefresh();
       fmFmtBuildBar(bar);
     }
     fmFmtSyncBar();
@@ -178,10 +198,10 @@
     FmtState.spans = [];
     FmtState.caret = null;
     FmtState.caretPara = null;
-    var bar = $('#fmFormatBar');
+    var bar = dsEl('bar');
     if (bar) bar.hidden = true;
     // 提示条（「跳过 N 处」那一族）也一起收：它是编辑那一族的出口，留在表格上面就是说别的事。
-    var note = $('#fmFormatNote');
+    var note = dsEl('note');
     if (note) { note.hidden = true; note.innerHTML = ''; }
   }
 
@@ -195,7 +215,7 @@
     FmtState.canUndo = false;
     FmtState.canRedo = false;
     FmtState.busy = false;
-    var bar = $('#fmFormatBar');
+    var bar = dsEl('bar');
     if (bar) fmFmtSyncBar();
   }
 
@@ -228,7 +248,7 @@
     bar.appendChild(fmFmtGroup([
       fmFmtButton({ key: 'undo', svg: FMT_ICONS.undo, title: '撤销上一步改动', onclick: function () { fmFmtHistory(false); } }),
       fmFmtButton({ key: 'redo', svg: FMT_ICONS.redo, title: '重做（把刚撤销的那一步放回去）', onclick: function () { fmFmtHistory(true); } }),
-    ]));
+    ], '撤销'));
 
     // ── 样式那一段：段落样式 / 字体 / 字号 + 增减 ──
     // 段落样式排在字体之前，与 Word 一致：它一次改的是「这一段的整套外观」，
@@ -263,7 +283,7 @@
     bar.appendChild(fmFmtGroup([styleSel, fontSel, sizeSel,
       fmFmtButton({ key: 'size-up', svg: FMT_ICONS.up, title: '字号升一档（按 Word 那张字号码表走）', onclick: function () { fmFmtSizeStep(1); } }),
       fmFmtButton({ key: 'size-down', svg: FMT_ICONS.down, title: '字号降一档', onclick: function () { fmFmtSizeStep(-1); } }),
-    ]));
+    ], '样式与字体'));
 
     // ── 字符那一段：B I U S x² x₂ / 字色 / 高亮 ──
     var charBtns = FMT_CHAR_BUTTONS.map(function (b) {
@@ -286,7 +306,7 @@
       items: FMT_HIGHLIGHTS.map(function (h) { return { value: h.key, label: h.title, patch: h.char }; }),
       pick: function (it) { fmFmtApplyChar(it.patch, it.label); },
     });
-    bar.appendChild(fmFmtGroup(charBtns.concat([colorSel, hlSel])));
+    bar.appendChild(fmFmtGroup(charBtns.concat([colorSel, hlSel]), '字符'));
 
     // ── 段落那一段：对齐 / 行距 / 首行缩进 / 左缩进增减 ──
     var alignBtns = FMT_ALIGNS.map(function (a) {
@@ -306,7 +326,7 @@
       fmFmtButton({ key: 'indent-in', svg: FMT_ICONS.in, title: '增加缩进量（左缩进 +' + FM_INDENT_STEP_CHARS + ' 字符）', onclick: function () { fmFmtIndentStep(1); } }),
       fmFmtButton({ key: 'indent-out', svg: FMT_ICONS.out, title: '减少缩进量（左缩进 −' + FM_INDENT_STEP_CHARS + ' 字符）', onclick: function () { fmFmtIndentStep(-1); } }),
     ];
-    bar.appendChild(fmFmtGroup(alignBtns.concat(lineBtns, indentBtns)));
+    bar.appendChild(fmFmtGroup(alignBtns.concat(lineBtns, indentBtns), '段落'));
 
     // ── 大纲级别（Word 那条「正文 / 1 级 / 2 级」下拉，只动 w:outlineLvl，不改字号字体）──
     var outlineSel = fmFmtSelect({
@@ -316,7 +336,7 @@
       items: FMT_OUTLINES.map(function (o) { return { value: String(o.lvl), label: o.label }; }),
       pick: function (it) { fmFmtApplyPara({ outline_level: Number(it.value) }, '大纲级别 ' + it.value); },
     });
-    bar.appendChild(fmFmtGroup([outlineSel]));
+    bar.appendChild(fmFmtGroup([outlineSel], '大纲'));
 
     // 右端：查找 + 范围提示 + 整篇/整节那两个入口，由 margin-left:auto 一起推到右边。
     // 提示与入口同组是有原因的：提示说的是「你这一下会改到哪」，与「改整篇」并排，
@@ -330,7 +350,7 @@
     if (typeof fmFindControl === 'function') tail.appendChild(fmFindControl());
     var hint = document.createElement('span');
     hint.className = 'fm-fmt-hint';
-    hint.id = 'fmFmtHint';
+    hint.id = dsId('hint');
     tail.appendChild(hint);
     tail.appendChild(fmFmtButton({
       key: 'defaults', label: '默认值', title: '改整篇的文档默认值（没写段落格式的段全跟着动）',
@@ -356,10 +376,45 @@
       next.push({ value: s.id, label: s.name || s.id });
     }
     FmtState.styles = next;
-    var sel = document.querySelector('#fmFormatBar .fm-fmt-style');
+    var sel = dsEl('bar') ? dsEl('bar').querySelector('.fm-fmt-style') : null;
     if (!sel || !sel._fmFmt) return;
     sel._fmFmt.items = next;
     fmFmtFillSelect(sel);
+  }
+
+  /** 接住版式响应里每一节的版面读数（pages），并叫办公窗那一页的控件重画一次。
+   *
+   *  为什么这一句要由 08e 递而不是让 15e 自己去发一次 doc-layout：同一份文件装载两遍，
+   *  而两遍之间用户可能已经改过一笔——量出来的就是旧纸面的数。
+   *  非 docx 那一律清成空数组：另两形没有版面读数，那一页的控件于是整排不显形
+   *  （画一排「0 磅」比不画更像句假话）。 */
+  function fmFmtSyncPages(d) {
+    FmtState.pages = (d && d.kind === 'docx' && d.pages) ? d.pages : [];
+    if (typeof officeTabCtlRefresh === 'function') officeTabCtlRefresh();
+  }
+
+  /** 接住版式响应里的文档默认值（defaults），并叫办公窗那一页的控件重画一次。
+   *
+   *  与 fmFmtSyncPages 同一族、同一条理由：读数由 08e 那一个出口递过来，初次装载与改完重画两条链
+   *  都走那里；「设计」那一页自己再发一次 doc-layout 就是把同一份文件装载两遍，
+   *  而两遍之间用户可能已经改过一笔。
+   *  非 docx 清成空对象：另两形没有 styles.xml 这一族，那一页（本就没有）的控件于是无处显形。 */
+  function fmFmtSyncDefaults(d) {
+    FmtState.defaults = (d && d.kind === 'docx' && d.defaults) ? d.defaults : {};
+    if (typeof officeTabCtlRefresh === 'function') officeTabCtlRefresh();
+  }
+
+  /** 一次会挪动段落编号的改动（插段 / 删段）落地之后清掉光标与选区。
+   *
+   *  为什么非清不可：锚点是 p:N 那种**数出来**的位置，插一段之后原来的 p:5 指的是隔壁那段，
+   *  而界面上一点都看不出来。留着光标的症状是「下一按改到了另一段」——文件真被改了，
+   *  撤销快照也跟着一起换，比「点了没反应」更难查（与 fmFmtRebindCaret 那条同一个量级）。
+   *  改文字那一路不走这里：它不换段落数，锚点仍然指着同一段。 */
+  function fmFmtAfterStructEdit() {
+    FmtState.spans = [];
+    FmtState.caret = null;
+    FmtState.caretPara = null;
+    fmFmtSyncBar();
   }
 
   /** 字号升/降一档：在当前字号上按那张字号码表挪一格。
@@ -423,7 +478,7 @@
   /** 切按下态与可用态。读的是当前段的读数（后端画每段时带了 data-style 与 inline 样式，
    *  但「粗体」这类事实得从读数来——所以每次点完/换段落都按最新读数刷一次）。 */
   function fmFmtSyncBar() {
-    var bar = $('#fmFormatBar');
+    var bar = dsEl('bar');
     if (!bar) return;
     var p = FmtState.caretPara;
     var st = fmFmtCurrentRun();
@@ -453,8 +508,14 @@
     fmFmtEchoSelect(bar, 'fm-fmt-size', st && st.sizePt > 0 ? String(st.sizePt) : '');
     fmFmtEchoSelect(bar, 'fm-fmt-outline', p && p.outline != null ? String(p.outline) : '');
     // 提示条：当前编辑范围（哪一段 / 选了哪些）。
-    var hint = $('#fmFmtHint');
+    var hint = dsEl('hint');
     if (hint) hint.textContent = fmFmtScopeText();
+    // 标题条上那两枚撤销/重做读的是**同一份** FmtState（08l 口径①：一次只有一张面活，状态共用一份）。
+    // 由这里递而不是由 15 片自己数历史：两处各数一遍的话，「钮亮着点下去没反应」就是分叉的症状。
+    if (typeof officeSyncHistory === 'function') officeSyncHistory(FmtState.canUndo, FmtState.canRedo, FmtState.busy);
+    // 办公窗'开始'那一排补充控件读的就是这一句里的同一件事（当前光标段自己写的样式），
+    // 所以跟着这一句同步回填，而不是等 15 片自己去监听纸面的点击——那是第二个出口。
+    if (typeof officeStartSyncBar === 'function') officeStartSyncBar();
   }
 
   /** 当前编辑范围的一句话：给用户看「我这一下会改到哪」。 */
@@ -494,7 +555,7 @@
     var sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return [];
     var range = sel.getRangeAt(0);
-    var root = $('#fmFormatPaper');
+    var root = dsEl('paper');
     if (!root || !root.contains(range.commonAncestorContainer)) return [];
     var paras = root.querySelectorAll('p[data-anchor]');
     var spans = [];
@@ -614,7 +675,7 @@
    *  撤销快照在**请求到达后端时**由它自己取（那一趟里文件还没被改）。这里只接住
    *  「还有没有退路」两个布尔——快照的字节住在后端与盘上，这一层不该拿到它。 */
   function fmFmtSend(body, what) {
-    var st = FileModal.state;
+    var st = dsState();
     if (!st || !st.path || !S.worker) return;
     if (FmtState.busy) { toast('上一步还在落盘，稍等', 'warn'); return; }
     body.path = st.path;
@@ -622,7 +683,7 @@
     fmFmtSyncBar();
     var snapshot = st.path;
     api('POST', API + '/' + S.worker.id + DOC_FORMAT_API, body).then(function (d) {
-      if (!FileModal.state || FileModal.state.path !== snapshot) return;
+      if (!dsState() || dsState().path !== snapshot) return;
       FmtState.busy = false;
       // 状态一变就得刷按钮：「撤销/重做」的可用态是按这两个布尔现算的（fmFmtSyncBar），
       // 只在开工（busy=true）那次刷过的话，落盘成功之后这两枚钮会一直灰着——
@@ -639,7 +700,7 @@
       return fmFmtReload(snapshot);
     }).catch(function (e) {
       FmtState.busy = false;
-      if (FileModal.state && FileModal.state.path === snapshot) fmFmtSyncBar();
+      if (dsState() && dsState().path === snapshot) fmFmtSyncBar();
       fail(e);
     });
   }
@@ -649,8 +710,8 @@
     if (!path || !S.worker) return Promise.resolve();
     return api('GET', API + '/' + S.worker.id + LAYOUT_API + '?path=' + encodeURIComponent(path))
       .then(function (d) {
-        if (!FileModal.state || FileModal.state.path !== path) return;
-        var paper = $('#fmFormatPaper');
+        if (!dsState() || dsState().path !== path) return;
+        var paper = dsEl('paper');
         if (!paper) return;
         return fillDocLayout(paper, d).then(function () { return fmFmtLoadReadout(path); });
       });
@@ -686,7 +747,7 @@
    *  返回的是放大后的数。不这么办的症状是「放大到 150%，字号框显示 18pt」——
    *  这一段其实一直是 12pt，改档也会从错的当前值出发挪。 */
   function fmFmtReadoutFromDom() {
-    var paper = $('#fmFormatPaper');
+    var paper = dsEl('paper');
     if (!paper) return null;
     var zoom = fmFmtZoom();
     var paras = [];
@@ -735,10 +796,10 @@
     return n >= 0 && n <= 8 ? n : 9;
   }
 
-  /** 当前显示缩放。--doc-zoom 只写在 #fmFormatPaper 上（见 23-doc-nav.css 与本仓 08g 第 ③ 条），
+  /** 当前显示缩放。--doc-zoom 只写在 纸面那一格（ds('paper')） 上（见 23-doc-nav.css 与本仓 08g 第 ③ 条），
    *  所以这里读那一个属性就是唯一的真相，不再自己存一份。 */
   function fmFmtZoom() {
-    var paper = $('#fmFormatPaper');
+    var paper = dsEl('paper');
     var z = paper && parseFloat(paper.style.getPropertyValue('--doc-zoom'));
     return z > 0 ? z : 1;
   }
@@ -796,7 +857,7 @@
 
   /** 文档默认值：改整篇最便宜的一条路（没写段落格式的段全跟着动）。 */
   function fmFmtOpenDefaults() {
-    var st = FileModal.state;
+    var st = dsState();
     if (!st || !st.path) return;
     promptDialog('整篇默认字号（磅，如 12 或 10.5）', '12').then(function (v) {
       if (v === null) return;
@@ -808,7 +869,7 @@
 
   /** 页面设置：纸张 + 四边距（一条常用链路，够覆盖「公文排版」那类需求）。 */
   function fmFmtOpenPage() {
-    var st = FileModal.state;
+    var st = dsState();
     if (!st || !st.path) return;
     promptDialog('页边距（磅，按「上 右 下 左」给四个数，如 72 90 72 90；1cm≈28.35pt）', '72 90 72 90').then(function (v) {
       if (v === null) return;
@@ -831,7 +892,7 @@
    *  只做①不做②的症状是「撤完那枚钮还亮着、重做那枚还是灰的」——用户再点一下撤销，
    *  得到一句「没有可撤销的上一步改动」，而界面上刚才明明亮着。 */
   function fmFmtHistory(redo) {
-    var st = FileModal.state;
+    var st = dsState();
     if (!st || !st.path || !S.worker) return;
     if (FmtState.busy) return;
     if (redo ? !FmtState.canRedo : !FmtState.canUndo) return;
@@ -854,7 +915,7 @@
 
   /** 提示条（跳过逐条原因等）。 */
   function fmFmtShowNote(head, lines) {
-    var box = $('#fmFormatNote');
+    var box = dsEl('note');
     if (!box) return;
     box.hidden = false;
     box.innerHTML = '';
@@ -871,12 +932,12 @@
 
   /** 纸面点击与选区变化的绑定：一次绑定，挂在纸面容器上（事件委托）。 */
   function fmFmtBindPaper() {
-    var pane = $('#fmBodyLayout');
+    var pane = dsEl('layout');
     if (!pane || pane.getAttribute('data-fmt-bound') === '1') return;
     pane.setAttribute('data-fmt-bound', '1');
     pane.addEventListener('mouseup', function (e) {
       // 工具栏自己的点击不算（它在上方，但保险起见按 target 判一下）。
-      if (e.target.closest && e.target.closest('#fmFormatBar')) return;
+      if (e.target.closest && e.target.closest('#' + dsId('bar'))) return;
       FmtState.spans = fmFmtCollectSpans();
       if (!FmtState.spans.length) fmFmtOnPaperClick(e);
       else {

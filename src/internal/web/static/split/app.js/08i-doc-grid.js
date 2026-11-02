@@ -45,11 +45,11 @@
 
   /** 按表名找那张的 DOM 节点，找到就把它记进 taken（第二次问同一个名字时跳过它）。
    *  名字比的是后端写下的 data-sheet 原值——那份字节由 escapeHTMLAttr 过，浏览器读回来正是原文。
-   *  配不上回 null：那一行照样列着，只是点不动（文字里已经写明「没画上纸」）。 */
+   *  配不上回 null：那一行照样列着，只是点不动（文字里已经写明'没画上纸'）。 */
   function fmGridMatch(secs, taken, name) {
     for (var i = 0; i < secs.length; i++) {
       if (taken[i]) continue;
-      if (secs[i].getAttribute('data-sheet') === String(name == null ? '' : name)) {
+      if (fmGridSheetName(secs[i]) === String(name == null ? '' : name)) {
         taken[i] = true;
         return secs[i];
       }
@@ -57,8 +57,17 @@
     return null;
   }
 
+  /** 那张表在文件里的名字——整份语料里读 'data-sheet' 的**唯一**一处。
+   *  为什么收成一句：这张属性是配对那一处与产出侧之间的那把钥匙，别处（15c 的公式栏要按
+   *  '表名!坐标'拼锚点）再抄一遍字面名就有了第二个出处——改名时两处都不报错，
+   *  症状只是配对全落空、公式栏永远找不到那一格。static_doc_preview_fence_test.go 数这一句。
+   *  传进来的是那张 section 本身；回空串＝节点不在（调用方自己决定怎么兜）。 */
+  function fmGridSheetName(sec) {
+    return sec && sec.getAttribute ? (sec.getAttribute('data-sheet') || '') : '';
+  }
+
   /** 那一行的文字：文件给的名字＋三条事实（被隐藏／没画全／没画上纸）。
-   *  「没画全」只说这四个字，具体从第几行、哪一列起没画由上方的版式提示点名——
+   *  '没画全'只说这四个字，具体从第几行、哪一列起没画由上方的版式提示点名——
    *  那一处有列字母（Excel 的 A/B/…/AA），这一层再算一遍就有了第二把尺子。 */
   function fmGridLabel(s, el) {
     var t = (s.name || '（没有名字）') + (s.hidden ? '（文件里被隐藏）' : '');
@@ -71,7 +80,7 @@
    *  这里**不数行数**：Excel 的行是稀疏的，而隐藏行按预览的形状被跳过了，
    *  按纸面上的 <tr> 数出来的那个数与文件里的「用了多少行」不是一回事。 */
   function fmGridCount(d) {
-    var box = $('#fmDocWords');
+    var box = dsEl('words');
     if (!box) return;
     box.textContent = ((d && d.cells) || 0) + ' 格';
   }

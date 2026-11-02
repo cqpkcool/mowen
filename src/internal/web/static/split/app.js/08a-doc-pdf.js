@@ -70,7 +70,7 @@
    *  （Word 预览 ribbon 化那条裁定的同一条口径：只画发得出字段的钮）。
    *  查找是纯读侧的（只在纸面上描痕、一个字节都不落盘），所以它是这条工具栏上唯一说得真话的控件。 */
   function fmPdfBar() {
-    var bar = $('#fmFormatBar');
+    var bar = dsEl('bar'); // 这一条挂在「当前那张面」的工具栏位上，不写死弹窗那枚 id
     if (!bar) return;
     bar.hidden = false; // 上一份若是 docx，这条被 fmFmtMount 挂着；若是 xlsx/pptx，它被 fmFmtUnmount 摘下了
     // 静态 HTML 里那句 aria-label 写的是「Word 版式编辑工具栏」——挂在一份 PDF 上就是句假话。

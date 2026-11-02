@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,9 +141,16 @@ func layoutKind(abs string) string {
 // 而绝大多数点开是来看文字的。并进去等于让每次预览都付两趟解析的代价，
 // 换来的是没人看的那一半响应体。
 //
-// 三条分支共用响应里那四个键（kind / path / html / warnings），各自的结构字段只在自己那一条上出现：
-// paraStyles 与 canUndo/canRedo 是 docx 编辑那一族的（xlsx/pptx 这一格只画不改，没有快照可撤），
-// sheets 只在 xlsx、slides 只在 pptx。前端按 kind 选渲染器，不去猜字段缺了什么。
+// 三条分支共用响应里那七个键（kind / path / html / warnings + 下面那三枚写侧读数），
+// 各自的结构字段只在自己那一条上出现：sheets 只在 xlsx、slides 只在 pptx、
+// paraStyles/pages 只在 docx。前端按 kind 选渲染器，不去猜字段缺了什么。
+//
+// 那三枚写侧读数（canUndo / canRedo / canPatch）为什么三条分支都要给：
+// 快照是整个文件的字节，与哪种格式无关——xlsx 改一格同样撤得回来，只在 docx 那一条上回的话，
+// 另两形改完那两枚钮会一直灰着，而退路其实就在盘上。
+// 而「这一份能不能改」要**按文件判而不是按形判**：Excel 这一形里旧版二进制的 .xls
+// 没有定点改写引擎（docproc 那格只有 OOXML 五形），它在这条分支上照样画得出网格。
+// 前端自己去抄那张扩展名清单就是第二把尺子，抄错的形状是「输入框能打字，发出去回 400」。
 func (h *FileHandler) filesDocLayout(c *services.Ctx) error {
 	abs, rel, info := h.docTarget(c)
 	if info.Size() > maxFileReadBytes {
@@ -179,18 +188,20 @@ func (h *FileHandler) filesDocLayout(c *services.Ctx) error {
 	if rerr != nil {
 		panic(common.ErrBadRequest("版式预览不可用: "+rerr.Error()+" : "+rel))
 	}
-	data := h.layoutEnvelope("docx", rel, got.HTML, got.Warnings)
+	data := h.layoutEnvelope("docx", abs, rel, got.HTML, got.Warnings)
 	data.Put("blocks", got.Blocks)
 	data.Put("sections", got.Sections)
+	// 每节的版面读数：办公窗「布局」那一页的每枚下拉/每个开关都要先指着文件里真正写着的那一档。
+	// 键名与写侧 PagePatch 逐字相同（见 appendPageSetups 那段理由），读回来的数能原样发回去。
+	data.Put("pages", appendPageSetups(nil, got.Pages))
+	// 文档默认值那一格：办公窗「设计」那一页的每一枚控件要先指着 styles.xml 里真写了的那一档。
+	// 与 pages 同一个来源、同一个理由（见 appendDefaults），且同样只递写了的那些。
+	data.Put("defaults", appendDefaults(got.Defaults))
 	// 本文档的段落样式清单：预览页那枚「段落样式」下拉的选项。中文模板里 id 是 a3/1 这种
 	// 代号，用户在 Word 里看到的名字住在 w:name 里，所以名字必须由读数一起递出来——
 	// 前端自己去解 styles.xml 就成了第二把尺子。
 	data.Put("paraStyles", appendStyles(nil, got.ParaStyles))
-	// 两条历史快照是不是还在盘上，随版式一起回：预览页据此决定「撤销/重做」两枚钮亮不亮。
-	// 不回的话，上一次会话留下的快照仍在，而按钮全灰——用户只能重开一次文件去碰运气，
-	// 而「明明能撤却点不动」与「真的没得撤」在界面上长得一模一样。
-	data.Put("canUndo", fileExists(docUndoPath(abs)))
-	data.Put("canRedo", fileExists(docRedoPath(abs)))
+	// 两条历史快照与那条定点改写的可用态由 layoutEnvelope 一并递给**三条分支**（理由见那一段）。
 	c.Ok(data)
 	return nil
 }
@@ -204,7 +215,7 @@ func (h *FileHandler) layoutGrid(c *services.Ctx, abs, rel string) {
 		// 回 400 带引擎原话：500 只会让用户以为预览坏了，而这里没有任何东西可修。
 		panic(common.ErrBadRequest("表格版式预览不可用: "+rerr.Error()+" : "+rel))
 	}
-	data := h.layoutEnvelope("xlsx", rel, got.HTML, got.Warnings)
+	data := h.layoutEnvelope("xlsx", abs, rel, got.HTML, got.Warnings)
 	data.Put("cells", got.Cells)
 	// 每张表一行：前端左边那一列的工作表名单照它画（含读失败、因而没画上纸的那些），
 	// Truncated/TruncRow/TruncCol 让它能说清「这一张只画到第 N 行」，
@@ -219,7 +230,7 @@ func (h *FileHandler) layoutDeck(c *services.Ctx, abs, rel string) {
 	if rerr != nil {
 		panic(common.ErrBadRequest("幻灯片版式预览不可用: "+rerr.Error()+" : "+rel))
 	}
-	data := h.layoutEnvelope("pptx", rel, got.HTML, got.Warnings)
+	data := h.layoutEnvelope("pptx", abs, rel, got.HTML, got.Warnings)
 	data.Put("shapes", got.Shapes)
 	// 只递张的清单，不递画布尺寸：那一对磅已经烘在 HTML 里每一张的 width/height 上，
 	// 而前端那档缩放是固定的六档、不按画布算——多递一遍就多一个没人读的字段，
@@ -228,14 +239,22 @@ func (h *FileHandler) layoutDeck(c *services.Ctx, abs, rel string) {
 	c.Ok(data)
 }
 
-// layoutEnvelope 三条分支共用的那四个键。收一处是为了让「kind 与 html/warnings 一定同在」
-// 成为结构事实——前端那格先按 kind 选渲染器，渲染器再读 warnings，少一个键就是整格空掉。
-func (h *FileHandler) layoutEnvelope(kind, rel, html string, warnings []string) jsonx.Object {
+// layoutEnvelope 三条分支共用的那七个键。收一处是为了让「kind 与 html/warnings 一定同在、
+// 且写侧读数一定同在场」成为结构事实——前端那格先按 kind 选渲染器，渲染器再读 warnings，
+// 少一个键就是整格空掉；少那三枚读数就是页面上那一排按得动的东西发不出请求。
+//
+// canPatch 问的是注册表此刻的答案（与 doc-format 那条分支同一个 Pick、同一个 ext），
+// 不在这里抄「xlsx 能改」那张扩展名清单：清单在这儿抄一遍，就和写侧那道闸分叉的日期定了。
+func (h *FileHandler) layoutEnvelope(kind, abs, rel, html string, warnings []string) jsonx.Object {
 	data := jsonx.NewObject()
 	data.Put("kind", kind)
 	data.Put("path", rel)
 	data.Put("html", html)
 	data.Put("warnings", warnings)
+	data.Put("canUndo", fileExists(docUndoPath(abs)))
+	data.Put("canRedo", fileExists(docRedoPath(abs)))
+	_, perr := docproc.Default().Pick(dpi.CapPatch, dpi.ExtOf(abs))
+	data.Put("canPatch", perr == nil)
 	return data
 }
 
@@ -268,7 +287,10 @@ func (h *FileHandler) docTarget(c *services.Ctx) (string, string, os.FileInfo) {
 //
 // 体：{path, chars:[{anchor,char:{…}}], paras:[{anchor,through,para:{…}}],
 //      page:{…}, default_char:{…}, default_para:{…}, section:-1, undo:bool, redo:bool}
-// 只有 chars/paras 走 Format，page/default_* 走 Type；两族各判各的「一条都没给」。
+//      edit:{texts:[{anchor,old_text,new_text}],inserts:[{anchor,before,text,break}],deletes:[{anchor,old_text}]}
+//      patch:[{anchor,old_text,new_text}]  ← 只有 xlsx/pptx 吃这一族（改字），docx 走上面那三族
+// 只有 chars/paras 走 Format，page/default_* 走 Type，edit 走 Edit；三族各判各的「一条都没给」。
+// patch 给到 xlsx/pptx 时走 docproc 的 CapPatch（那一格只有这一族）。
 // undo:true / redo:true 是**另一件事**：在两条字节快照之间倒一步（各只留一步，见下面那一段）。
 func (h *FileHandler) filesDocFormat(c *services.Ctx) error {
 	abs, rel, info := h.docTarget(c)
@@ -276,13 +298,11 @@ func (h *FileHandler) filesDocFormat(c *services.Ctx) error {
 		panic(common.ErrBadRequest("文档过大，不支持编辑（上限 8MB）: " + rel))
 	}
 	args := c.Body()
-	// 先判格式：扩展名不归 wordproc 管（比如 .doc）在这儿一次性说清，
-	// 免得下面两条分支各报一次「不支持」而在调用方看来像两种错。
-	if _, err := wordproc.Default().Pick(dpi.ExtOf(abs)); err != nil {
-		panic(common.ErrBadRequest(err.Error() + ": " + rel))
-	}
 
-	// 撤销/重做：在两个快照之间倒一步。它们不装载文档、不走 wordproc——纯粹一次字节回写。
+	// 撤销/重做：在两个快照之间倒一步。它排在格式闸**之前**，因为这一步根本不看格式——
+	// 快照是整个文件的字节，回写也只是把字节放回去，xlsx/pptx 撤得回来与 docx 同价。
+	// 放在闸后面的话，「xlsx 改一笔再撤回去」会在第二请求上吃一句「wordproc 不支持」，
+	// 而那句是假话：那一步本来就没打算走 wordproc。
 	// 与下面那条「改」互斥（同一次请求里又给 undo 又给补丁没有意义），所以先处理并直接返回。
 	// 两个都给也一样拒：先撤再重做＝回到原地，而请求里表达不出「原地」这个意图。
 	wantUndo, wantRedo := args.Bool("undo"), args.Bool("redo")
@@ -291,6 +311,27 @@ func (h *FileHandler) filesDocFormat(c *services.Ctx) error {
 			panic(common.ErrBadRequest("undo 与 redo 不能同时给：它们各是「往哪边倒一步」，一起给没有含义"))
 		}
 		return h.docFormatUndoRedo(c, abs, rel, wantRedo)
+	}
+
+	// 先判格式：扩展名不归 wordproc 管（比如 .doc）在这儿一次性说清，
+	// 免得下面两条分支各报一次「不支持」而在调用方看来像两种错。
+	//
+	// 但这一条闸只闸得住 wordproc 那三族（格式/排版/结构），闸不住 xlsx 与 pptx 的**改字**：
+	// 那两形的定点改写能力一直在注册表里（docproc 的 CapPatch 两格各一台引擎，字节级 splice、
+	// 只换那一枚 <c>／<a:t> 的文本），只是这条 HTTP 入口从没递过它。
+	// 现在按「有没有给 patch 数组」分家：给了就走改字那一路，没给仍旧当场拒并说清是哪一种错——
+	// 两族各判各的，报错文案不变（旧那条测试钉的就是它）。
+	ext := dpi.ExtOf(abs)
+	_, wordErr := wordproc.Default().Pick(ext)
+	patchArgs := args.Arr("patch")
+	if wordErr != nil && len(patchArgs) == 0 {
+		panic(common.ErrBadRequest(wordErr.Error() + ": " + rel))
+	}
+
+	// xlsx / pptx 只有一族能落：改字。上面那道 undo 已经把它们放行了（快照是整个文件的字节，
+	// 与哪种格式无关），所以撤得回来这件事两形与 docx 同价。
+	if wordErr != nil {
+		return h.docFormatTextPatch(c, abs, rel, ext, patchArgs)
 	}
 
 	// 改动前留一份快照：撤销只有一步，所以每次改都把上一次快照覆盖掉——
@@ -341,8 +382,33 @@ func (h *FileHandler) filesDocFormat(c *services.Ctx) error {
 		allNotes = appendStrings(allNotes, rep.Notes)
 	}
 
+	// 结构编辑（插入段落 / 分页符 / 分栏符 / 软回车 / 改文字 / 删段）→ Edit。
+	//
+	// 走的是 wordproc 那条已有的字节拼接（planParaInsert / planParaDelete / run 文字替换），
+	// 记法与 word_edit 工具同一份解析器（impl.ParseEditRequest）——两出口共表，分叉就没有出口。
+	// 上面的快照那一步对这一族同样成立：插进去的一段也撤得回来，因为快照是整个文件的字节。
+	if args.Has("edit") {
+		req, bad := impl.ParseEditRequest(args.Obj("edit"))
+		if len(bad) > 0 {
+			panic(common.ErrBadRequest(strings.Join(bad, "；")))
+		}
+		rep, eerr := wordproc.Default().Edit(abs, req)
+		if eerr != nil {
+			// 锚点过期与「三族全空」是**用户那一侧**的错：Edit 在落地之前就停了、文件一个字节没动，
+			// 回 500 会让用户以为预览页坏了。真正算内部的只有「这份 docx 读不出来」那几类。
+			if errors.Is(eerr, wspi.ErrTargetStale) || errors.Is(eerr, wspi.ErrNothingToApply) {
+				panic(common.ErrBadRequest("结构编辑被拒（文件未改动）: " + eerr.Error()))
+			}
+			panic(common.ErrInternal("结构编辑失败: "+eerr.Error(), eerr))
+		}
+		allWarnings = appendReport(allWarnings, rep.Warnings)
+		allApplied = appendStrings(allApplied, rep.Applied)
+		allSkipped = appendSkipped(allSkipped, rep.Skipped)
+		allNotes = appendStrings(allNotes, rep.Notes)
+	}
+
 	if len(allApplied) == 0 && len(allSkipped) == 0 {
-		panic(common.ErrBadRequest("这次编辑一个字段都没给：chars / paras / page / default_char / default_para 至少要有一项"))
+		panic(common.ErrBadRequest("这次编辑一个字段都没给：chars / paras / page / default_char / default_para / edit 至少要有一项"))
 	}
 	data.Put("applied", allApplied)
 	data.Put("skipped", allSkipped)
@@ -353,6 +419,103 @@ func (h *FileHandler) filesDocFormat(c *services.Ctx) error {
 	}
 	c.Ok(data)
 	return nil
+}
+
+// docFormatTextPatch xlsx / pptx 的「改字」那一路：把预览页递来的 patch 交给 docproc 定点改写。
+//
+// 为什么要单开一条，而不是塞进上面那三族：xlsx/pptx 在 wordproc 的注册表里根本没有格子
+// （wordproc 只管 docx），可它们在 docproc 那边**一直有** CapPatch——两台引擎各自做字节级
+// splice，只换目标那一枚 `<c>`／`<a:t>` 里的文本，其余 part 一字不动。
+// 于是症状是「表格点开能看、什么都改不动」，而改不动的真因是一条路由从没递过这台机器，
+// 不是仓库里没有这台机器。
+//
+// 响应体与 docx 那一路逐键相同（path/canUndo/canRedo/applied/skipped/warnings/notes/mtime）：
+// 前端那份回执只按键名渲染，两形各发一套就等于把同一个通知写成两种协议。
+// warnings/notes 这一路恒空（PatchReport 只带 Applied/Skipped 两本账），留着键是让前端不必分支。
+//
+// 锚点记法由被改的那台引擎定，且都是版式读侧本来就往 DOM 里写的值：
+// xlsx 收 A1 记法（可带表名 `销售!B3`，对应网格里的 `td[data-ref]`），
+// pptx 收 `s:张号.段号`（对应画布里段落的 `data-anchor`）。前端不换写法就能命中。
+func (h *FileHandler) docFormatTextPatch(c *services.Ctx, abs, rel string, ext dpi.Ext, patchArgs jsonx.Array) error {
+	// 这一把闸与读侧同一个判法（问注册表，不在这儿抄扩展名清单）：
+	// .doc 与 .pdf 在 CapPatch 那格没有引擎，走 Pick 就当场回「该格式不支持此操作」，
+	// 而不是让 Patch 空跑一轮再报成 500——那是把用户侧的「这份改不了」伪装成「预览页坏了」。
+	if _, err := docproc.Default().Pick(dpi.CapPatch, ext); err != nil {
+		panic(common.ErrBadRequest(err.Error() + ": " + rel))
+	}
+
+	edits := make([]dpi.Edit, 0, len(patchArgs))
+	var bad []string
+	for i, v := range patchArgs {
+		o := jsonx.ToObject(v)
+		anchor := strings.TrimSpace(o.Str("anchor"))
+		if anchor == "" {
+			bad = append(bad, fmt.Sprintf("第 %d 条 patch 没有 anchor", i+1))
+			continue
+		}
+		// new_text 判「在场」而不是「非空」：清空一格／一段是合法意图。
+		// 按 Str() 的缺省值判会把「删掉内容」读成「没给字段」，症状是点了清空却什么都没发生也不报错。
+		if !o.Has("new_text") {
+			bad = append(bad, fmt.Sprintf("patch %s 缺少 new_text（要清空就显式写空串）", anchor))
+			continue
+		}
+		edits = append(edits, dpi.Edit{
+			Anchor:  anchor,
+			OldText: o.Str("old_text"), // 空＝不校验；非空则由引擎比对**显示值**
+			NewText: o.Str("new_text"),
+		})
+	}
+	if len(bad) > 0 {
+		panic(common.ErrBadRequest(strings.Join(bad, "；")))
+	}
+	if len(edits) == 0 {
+		panic(common.ErrBadRequest("patch 里一条改写都没有：至少要给一枚 {anchor, new_text}"))
+	}
+
+	// 快照是整个文件的字节，与格式无关：所以 xlsx/pptx 的改字同样撤得回来，
+	// 用的是 docx 那两条快照路径与同一个 undo 端点（上面那段分发在格式闸之前）。
+	canUndo := fmtSnapshot(abs, docUndoPath(abs)) == nil
+	_ = os.Remove(docRedoPath(abs))
+
+	rep, perr := docproc.Default().Patch(abs, edits)
+	if perr != nil {
+		// 锚点过期／找不到是用户那一侧的错：引擎在落地之前就停了、原件一个字节没动，
+		// 回 500 会让人以为预览页坏了。与 docx 的 ErrTargetStale 那条同一个判法。
+		if errors.Is(perr, dpi.ErrAnchorStale) || errors.Is(perr, dpi.ErrAnchorNotFound) {
+			panic(common.ErrBadRequest("改写被拒（文件未改动）: " + perr.Error()))
+		}
+		panic(common.ErrInternal("改写失败: "+perr.Error(), perr))
+	}
+
+	data := jsonx.NewObject()
+	data.Put("path", rel)
+	data.Put("canUndo", canUndo)
+	// 重做恒关：与 docx 那一路同语义——新的一步把旧的重做作废了，而这里没有「原地」可回。
+	data.Put("canRedo", false)
+	data.Put("applied", appendStrings(nil, rep.Applied))
+	data.Put("skipped", appendPatchSkipped(nil, rep.Skipped))
+	// 恒空的两本账：键要在，前端那份回执渲染才不必按格式分支。
+	var warnings, notes []any
+	data.Put("warnings", warnings)
+	data.Put("notes", notes)
+	if st, serr := os.Stat(abs); serr == nil {
+		data.Put("mtime", st.ModTime().UnixMilli())
+	}
+	c.Ok(data)
+	return nil
+}
+
+// appendPatchSkipped 把 docproc 的跳过清单摊成 {anchor,reason}（与 wordproc 那族同形）。
+// 两个包各有一套 Skipped 类型，字段名逐字相同：并成一个 helper 就得让 handler 替引擎改类型，
+// 那比多一个三行的摊平函数更糟。
+func appendPatchSkipped(dst []any, src []dpi.SkippedEdit) []any {
+	for _, s := range src {
+		o := jsonx.NewObject()
+		o.Put("anchor", s.Anchor)
+		o.Put("reason", s.Reason)
+		dst = append(dst, o)
+	}
+	return dst
 }
 
 // appendStrings 把 []string 追加成 []any（jsonx 的数组元素是 any）。
@@ -465,6 +628,79 @@ func appendStyles(dst []any, src []wspi.StyleBrief) []any {
 		dst = append(dst, o)
 	}
 	return dst
+}
+
+// appendPageSetups 把每节的版面读数摊成对象数组（doc-layout 的 pages，与 sections 同长）。
+//
+// 键名**照抄写侧** wordPageFields 那 21 枚：读到的数与发回去的数用同一个名字，
+// 「布局」那一页的下拉才能既显示当前档、又原样改一档。前端自己起一套驼峰名的话，
+// 每次改字段表都要手动维护一张映射，分叉的症状是「下拉显示 A4、点下去写的是别的值」。
+// has_doc_grid 是唯一一枚读侧独有的：文件里没画网格时 doc_grid_type 是空串，
+// 前端需要分得开「没有网格」与「有网格但类型读不出」，否则那句说明只能写「类型：（空）」。
+func appendPageSetups(dst []any, src []wspi.PageSetup) []any {
+	for _, p := range src {
+		o := jsonx.NewObject()
+		o.Put("page_w_pt", p.PageWPt)
+		o.Put("page_h_pt", p.PageHPt)
+		o.Put("landscape", p.Landscape)
+		o.Put("margin_top_pt", p.MarginTopPt)
+		o.Put("margin_right_pt", p.MarginRightPt)
+		o.Put("margin_bottom_pt", p.MarginBottomPt)
+		o.Put("margin_left_pt", p.MarginLeftPt)
+		o.Put("gutter_pt", p.GutterPt)
+		o.Put("header_pt", p.HeaderPt)
+		o.Put("footer_pt", p.FooterPt)
+		o.Put("column_count", p.ColumnCount)
+		o.Put("column_space_pt", p.ColumnSpacePt)
+		o.Put("column_sep", p.ColumnSep)
+		o.Put("section_start", p.SectionStart)
+		o.Put("page_num_start", p.PageNumStart)
+		o.Put("page_num_fmt", p.PageNumFmt)
+		o.Put("vertical_align", p.VerticalAlign)
+		o.Put("title_page", p.TitlePage)
+		o.Put("has_doc_grid", p.HasDocGrid)
+		o.Put("doc_grid_type", p.DocGridType)
+		o.Put("doc_grid_line_pitch_pt", p.DocGridLinePitchPt)
+		o.Put("doc_grid_char_space", p.DocGridCharSpace)
+		dst = append(dst, o)
+	}
+	return dst
+}
+
+// appendDefaults 把文档默认值那一格（styles.xml 的 w:docDefaults）摊成对象（doc-layout 的 defaults）。
+//
+// 键名照抄写侧 wordCharFields / wordParaFields：办公窗「设计」那一页改的就是这两族，
+// 读回来与发回去必须同名（与上面 appendPageSetups 同一条理由，抄第二份映射就是第二把尺子）。
+// 只有这两族里「设计那一页画得出的那几枚」在这儿出现——判据不是「能不能读」而是「页面上有没有
+// 那一枚控件」：递一枚页面读不到的键，下一个人会以为它有人用；缺一枚页面要读的键，那一框就永远空着。
+//
+// 只递样式表里**真写了**的那几枚，没写的一律不 Put：读数侧那一格本来就是 builtin=false 的形状，
+// 零值就是「文件没说」。把 Word 的行为缺省（11pt、段后 0）当成文件内容递出去，页面上就会说
+// 「这份文件写着 11 磅」——那是句假话，而且前端那排输入框分不开「读不出」与「真写了 0」。
+func appendDefaults(d wspi.DefaultsRead) jsonx.Object {
+	o := jsonx.NewObject()
+	if s := d.Char.Font; s != "" {
+		o.Put("font", s)
+	}
+	if s := d.Char.FontEastAsia; s != "" {
+		o.Put("font_east_asia", s)
+	}
+	if d.Char.SizePt != 0 {
+		o.Put("size_pt", d.Char.SizePt)
+	}
+	if d.Para.SpaceBeforePt != 0 {
+		o.Put("space_before_pt", d.Para.SpaceBeforePt)
+	}
+	if d.Para.SpaceAfterPt != 0 {
+		o.Put("space_after_pt", d.Para.SpaceAfterPt)
+	}
+	// 行距是一对（w:spacing 的 @w:line 与 @w:lineRule），单独一枚都不成立：
+	// 写侧那句「与 line_value 必须一起给」说的就是这件事，读数侧成对递、页面侧成对发。
+	if ln := d.Para.Line; ln != nil && ln.Rule != "" && ln.Value != 0 {
+		o.Put("line_rule", ln.Rule)
+		o.Put("line_value", ln.Value)
+	}
+	return o
 }
 
 // appendSheetBriefs 把每张工作表的概况摊成对象数组：前端那排工作表标签的选项。

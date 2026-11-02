@@ -109,7 +109,7 @@ func TestSQLiteRepo_RoundTrip(t *testing.T) {
 	}
 
 	// 通过 Repo 读接口往返（关键：列映射必须与写一致）。
-	got, ok := r.FindApplication("c1", "gh:123")
+	got, ok, _ := r.FindApplication("c1", "gh:123")
 	if !ok {
 		t.Fatalf("FindApplication 未找到")
 	}
@@ -127,7 +127,7 @@ func TestSQLiteRepo_RoundTrip(t *testing.T) {
 	}
 
 	// ListApplications 也应包含该条。
-	list := r.ListApplications()
+	list, _ := r.ListApplications()
 	found := false
 	for _, a := range list {
 		if a.ID == "app_c1_gh123" && a.Channel == "greenhouse" {
@@ -138,13 +138,35 @@ func TestSQLiteRepo_RoundTrip(t *testing.T) {
 		t.Errorf("ListApplications 未包含已写入的投递记录：%v", list)
 	}
 
+	// 人工审核闭环要用的三条读接口：列映射必须与写一致，否则审核通过后投不出去。
+	byID, ok, _ := r.FindApplicationByID("app_c1_gh123")
+	if !ok || byID.JobID != "gh:123" {
+		t.Errorf("FindApplicationByID 往返失败：%#v ok=%v", byID, ok)
+	}
+	gotJob, ok, _ := r.GetJob("gh:123")
+	if !ok {
+		t.Fatalf("GetJob 未找到")
+	}
+	if gotJob.Company != "Acme" || gotJob.ApplyURL != "https://acme.example/jobs/123/apply" ||
+		!gotJob.Remote || len(gotJob.RequiredSkills) != 2 {
+		t.Errorf("GetJob 往返失败：%#v", gotJob)
+	}
+	gotCand, ok, _ := r.GetCandidate("c1")
+	if !ok {
+		t.Fatalf("GetCandidate 未找到")
+	}
+	if gotCand.Name != "张三" || len(gotCand.Skills) != 2 || gotCand.Preferences.MinScore != 0.6 ||
+		!gotCand.Preferences.RemoteOK {
+		t.Errorf("GetCandidate 往返失败：%#v", gotCand)
+	}
+
 	// 幂等 upsert：同 id 再写一次状态变更应成功更新。
 	app.Status = AppApplied
 	app.AppliedAt = 1700000001000
 	if err := r.SaveApplication(app); err != nil {
 		t.Fatalf("SaveApplication(upsert): %v", err)
 	}
-	got2, _ := r.FindApplication("c1", "gh:123")
+	got2, _, _ := r.FindApplication("c1", "gh:123")
 	if got2.Status != AppApplied {
 		t.Errorf("upsert 未更新状态：%q", got2.Status)
 	}

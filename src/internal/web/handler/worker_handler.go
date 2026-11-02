@@ -9,6 +9,7 @@ import (
 	"time"
 
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
+	"github.com/mowen/mowen-go/src/internal/applypilot"
 	"github.com/mowen/mowen-go/src/internal/chat"
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/common"
@@ -76,8 +77,10 @@ type WorkerHandler struct {
 
 	// wfStore / wfScheduler 工作流模块的存储与调度器（无任值守）。
 	// 为 nil 时工作流路由返回「未装配」降级（不影响其它模块）。
-	wfStore    *workflow.Store
+	wfStore     *workflow.Store
 	wfScheduler *workflow.Scheduler
+	// wfAP 投递引擎：人工审核队列与「审核通过真投递」的落点；为 nil 时这两组路由降级 503。
+	wfAP *applypilot.AutoPilot
 
 	// snapLive 在飞轮次的开工快照：sessionID -> liveSnap{dir, fromTree}。
 	// 只服务 workspace-diff（运行中的进度芯片）；轮次收尾即摘除，见 captureWorkspaceBefore。
@@ -477,7 +480,7 @@ func (h *WorkerHandler) Register(r *services.Router) {
 	NewFileHandler(h).register(r)
 	NewBackgroundTaskHandler(h).register(r)
 	NewScheduledTaskHandler(h.schedStore, h.scheduler).register(r)
-	NewWorkflowHandler(h.wfStore, h.wfScheduler).register(r)
+	NewWorkflowHandler(h.wfStore, h.wfScheduler, h.wfAP).register(r)
 }
 
 // SetWechatManager 注入微信监听管理器。由 factory 在装配点调用；不调用时
@@ -491,11 +494,12 @@ func (h *WorkerHandler) SetScheduler(store *schedule.Store, scheduler *schedule.
 	h.scheduler = scheduler
 }
 
-// SetWorkflow 注入工作流模块的存储与调度器。由 factory 在装配点调用；不调用时
+// SetWorkflow 注入工作流模块的存储、调度器与投递引擎。由 factory 在装配点调用；不调用时
 // 工作流路由统一返回「未装配」（降级不阻断启动）。
-func (h *WorkerHandler) SetWorkflow(store *workflow.Store, scheduler *workflow.Scheduler) {
+func (h *WorkerHandler) SetWorkflow(store *workflow.Store, scheduler *workflow.Scheduler, ap *applypilot.AutoPilot) {
 	h.wfStore = store
 	h.wfScheduler = scheduler
+	h.wfAP = ap
 }
 
 // ------------------------------------------------------------ ChatEngineOwner

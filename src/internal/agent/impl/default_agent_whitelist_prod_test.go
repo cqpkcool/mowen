@@ -20,14 +20,15 @@ import (
 // 覆盖链路：computeToolSpecs → toolDisabledNames → effectiveWorkerCapabilityConfig
 //          → tsvc.PolicyFilter → SpecsWithPolicy(policy.Allow)。
 
-// prodTools79 是抓取时刻注册表里的全部工具名（79 个）。除 find-skills 属 skill 分组外，
+// prodTools78 是抓取时刻注册表里的全部工具名（78 个；browser_snapshot 已于 2026-11-02
+// 从注册表移除，故夹具同步摘除）。除 find-skills 属 skill 分组外，
 // 其余均为内置 core 工具（当时无 MCP 工具）。
-var prodTools79 = []string{
+var prodTools78 = []string{
 	"audio_convert", "browser_back", "browser_click", "browser_close",
 	"browser_cookies_get", "browser_cookies_set", "browser_drag_files", "browser_evaluate",
 	"browser_exec", "browser_extract", "browser_forward", "browser_import_cookies",
 	"browser_list_downloads", "browser_list_tabs", "browser_navigate", "browser_new_tab",
-	"browser_press", "browser_screenshot", "browser_scroll", "browser_snapshot",
+	"browser_press", "browser_screenshot", "browser_scroll",
 	"browser_switch_tab", "browser_type", "browser_upload", "browser_wait_for",
 	"create_dirs", "create_files", "create_role_preset", "create_worker",
 	"desktop_clipboard_clean", "desktop_clipboard_write", "desktop_input", "desktop_mouse",
@@ -96,8 +97,8 @@ func (r *policyRegistry) SpecsWithPolicy(policy tsvc.ToolPolicy) jsonx.Array {
 }
 
 func buildProdRegistry() *policyRegistry {
-	tools := make([]tsvc.Tool, 0, len(prodTools79)+1)
-	for _, n := range prodTools79 {
+	tools := make([]tsvc.Tool, 0, len(prodTools78)+1)
+	for _, n := range prodTools78 {
 		tools = append(tools, simpleTool{tsvc.NewBaseTool(n, "tool "+n, false, "core", nil)})
 	}
 	tools = append(tools, simpleTool{tsvc.NewBaseTool(prodSkillTool, "skill "+prodSkillTool, false, "skill", nil)})
@@ -106,7 +107,7 @@ func buildProdRegistry() *policyRegistry {
 
 // TestComputeToolSpecs_ProdWhitelistOnlySelected 用生产真实配置驱动 computeToolSpecs，
 // 断言最终注册给模型的工具规格恰好是用户勾选的那 12 个（11 工具 + 1 技能），
-// 而不是注册表里的 79 个。
+// 而不是注册表里的 78 个。
 func TestComputeToolSpecs_ProdWhitelistOnlySelected(t *testing.T) {
 	reg := buildProdRegistry()
 	a := &DefaultAgent{tools: reg}
@@ -117,9 +118,9 @@ func TestComputeToolSpecs_ProdWhitelistOnlySelected(t *testing.T) {
 		Session: &daosvc.WorkerSession{ID: "default-w-mtqovr769d2914f"},
 	}
 
-	// 注册表本身有 80 个（79 core + 1 skill），确认基线不是空集。
-	if got := len(reg.List()); got != len(prodTools79)+1 {
-		t.Fatalf("测试基线注册表大小 = %d，期望 %d", got, len(prodTools79)+1)
+	// 注册表本身有 79 个（78 core + 1 skill），确认基线不是空集。
+	if got := len(reg.List()); got != len(prodTools78)+1 {
+		t.Fatalf("测试基线注册表大小 = %d，期望 %d", got, len(prodTools78)+1)
 	}
 
 	specs := a.computeToolSpecs(req)
@@ -144,7 +145,7 @@ func TestComputeToolSpecs_ProdWhitelistOnlySelected(t *testing.T) {
 			t.Fatalf("注册工具集不匹配：实际=%v 期望=%v", gotNames, want)
 		}
 	}
-	if len(gotNames) >= len(prodTools79) {
+	if len(gotNames) >= len(prodTools78) {
 		t.Fatalf("仍在全量注册（%d 个），白名单未生效", len(gotNames))
 	}
 }
@@ -178,8 +179,8 @@ func TestToolDisabledNames_ProdWhitelistDeniesRest(t *testing.T) {
 		}
 	}
 	// 拒绝数 = 79 core − 11 选中 = 68；mcp 选中为空 → 无 mcp 工具可拒绝。
-	if len(denied) != len(prodTools79)-11 {
-		t.Fatalf("拒绝清单大小 = %d，期望 %d，denied=%v", len(denied), len(prodTools79)-11, denied)
+	if len(denied) != len(prodTools78)-11 {
+		t.Fatalf("拒绝清单大小 = %d，期望 %d，denied=%v", len(denied), len(prodTools78)-11, denied)
 	}
 }
 
@@ -253,9 +254,9 @@ func TestLoopSession_NodeConfigWithoutCapabilityKeepsWorkerWhitelist(t *testing.
 	}
 
 	denied := s.disabledToolNames()
-	if len(denied) != len(prodTools79)-11 {
+	if len(denied) != len(prodTools78)-11 {
 		t.Fatalf("节点未声明能力时 worker 白名单丢失：拒绝 %d 个，期望 %d（注册表 %d 工具）",
-			len(denied), len(prodTools79)-11, len(prodTools79))
+			len(denied), len(prodTools78)-11, len(prodTools78))
 	}
 	deniedSet := make(map[string]bool, len(denied))
 	for _, n := range denied {

@@ -1,0 +1,143 @@
+<!-- ========================= 办公窗（docx / xlsx / pptx 三形的整窗预览，2026-11-01 起） =========================
+     这一张窗是'按 roe-desktop 那三页的形状重做的预览页'，不是文件弹窗的第三种页签：
+     用户裁定'不要在原来的预览页改，重新实现预览页面'，所以原文件弹窗（#fileModal）连同它的
+     '版式'那一格**一个字都不动**，另起这一张。三形（Word / Excel 那一族 / PowerPoint）点开直接进这里，
+     分派只有一处（app.js/08-files-trace.js 的 openFile → OfficeView.open）。
+
+     为什么窗里能复用 20~26 那五片版式 CSS 与 08e/08f/08g/08i/08j 那五片 JS，而不是抄第二份：
+     那两族的宿主从来不是'文件弹窗'这件事，而是**一枚带 id 的格子**。这一格把同样的六层结构
+     （大纲栏 / 主区 / 工具栏 / 提示条 / 纸面 / 状态栏）按同样的类名再摆一遍，id 换成 of* 前缀，
+     于是 JS 侧靠 08l-doc-surface.js 那张宿主表换 id、CSS 侧靠 :is(#fmBodyLayout,#ofLayout) 换前缀
+     ——两边都只多了一枚名字，没有多一套实现。抄一份的代价是同一处翻页/缩放/查找的 bug 要修两遍，
+     而第二份永远比第一份晚修。
+
+     三形的差别只长在**这一片的三枚 of-kind-* 类**与**两条 office 独有的横栏**（公式栏、表签条）上：
+       · docx  —— 左大纲 + 纸面 + 那条 ribbon 是**能落盘**的（写侧 files/doc-format，与 word_format 同一套记法）
+       · xlsx  —— 无左栏（图上就没有）+ 网格 + 顶部公式栏（回显点着那一格，也能改写那一格）+ 底部表签条
+       · pptx  —— 左栏换成 160px 的幻灯片缩略图名单 + 画布 + 无字数（图上也没有，但 08g 量得出，留着）
+     两条写侧都在同一个 files/doc-format 上，而它们吃的不是同一族：docx 走 wordproc 那四族
+     （直接格式 / 段落格式 / 结构编辑 / 页面与默认值），xlsx 与 pptx 走 docproc 的 CapPatch
+     （定点改写字：只换那一枚 <c>／<a:t> 的文本，其余字节一字不动）。
+     '这一份到底改不改得动'由后端在版式响应里当场答（canPatch），前端不抄扩展名清单——
+     抄的那份与写侧那道闸分叉的日期是定死的，症状是'输入框能打字，发出去回一句不支持'。
+     旧版二进制的 .xls 就是那一条分叉的活样本：它画得出网格（sheetproc 有 BIFF8 那一路读者），
+     而 CapPatch 那一格没有它的引擎，于是那一栏照旧只读。
+
+     标题条上只放**真做事**的三枚：撤销 / 重做（走 08f 那条历史）、关闭。
+     两枚钮三形都有：快照是**整个文件的字节**，与哪种格式无关，所以 xlsx 改一格、pptx 改一段
+     同样撤得回来（各只留一步）。图上另有'自动保存 / 打开 / 保存 / AI'与打印——这一窗里没有
+     对应的能力（版式改动本来就是一改即落盘，没有'攒着待保存'这一态；而打印出来的那一纸
+     在这台机器上验不出结果），按同一条纪律一律不画。 -->
+<div class="office-view" id="officeView">
+  <div class="of-titlebar" id="ofTitlebar">
+    <div class="of-tb-group">
+      <button type="button" class="of-tb-btn" id="ofBtnUndo" title="撤销上一步改动（三形都有：快照是整个文件的字节，与格式无关）">
+        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6.7 3L3 13"/></svg>
+      </button>
+      <button type="button" class="of-tb-btn" id="ofBtnRedo" title="重做（把刚撤销的那一步放回去）">
+        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6.7 3L21 13"/></svg>
+      </button>
+    </div>
+    <!-- 文件名居正中：这一窗一次只看一份，标题条就是它的门牌。 -->
+    <div class="of-title" id="ofTitle"></div>
+    <div class="of-tb-group of-tb-right">
+      <span class="of-close" id="ofClose" title="关闭这一窗" role="button" tabindex="0">
+        <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+      </span>
+    </div>
+  </div>
+
+  <!-- 这一整块是 20~26 那五片版式 CSS 的第二枚宿主：id 必须与 08l 表里 office 那一列逐字相同，
+       类名必须与文件弹窗那一格逐字相同（选择子吃的是类，宿主吃的才是 id）。 -->
+  <div class="doc-layout-desk" id="ofLayout">
+    <div class="of-ribbon" id="ofRibbon">
+      <!-- 页签条由 15b-office-ribbon.js 按当前那一形现造：三形的页签名单不同，
+           写死在 markup 里就会给 Word 挂上'绘图 / 公式'这种只有 Excel 才有的页。 -->
+      <div class="of-ribbon-tabs" id="ofRibbonTabs" role="tablist"></div>
+      <!-- 分组那一行：docx 由 08f 的 fmFmtMount 建（它读的就是宿主表里的 bar 那一枚 id）。
+           xlsx / pptx 的回显行**不挂在这一格里**——那一格归 08f 建与拆，它每次挂载都写一次
+           bar.hidden=false，把回显塞进去就等于让 Word 那族工具的可见性顺手盖掉另两形的读数
+           （29 片那条'一条空灰带与一枚假旋钮是同一类东西'判掉的就是这种状态）。
+           aria-label 交给建它的那一方改口径。 -->
+      <div class="fm-fmt-bar" id="ofRibbonBody" role="toolbar" aria-label="办公页功能区"></div>
+      <!-- '插入''布局'那两页的真控件行，以及 docx'开始'那一页在共用工具栏下面多补的那一排
+           （同一枚容器，两根根类：of-tab-ctl 换到那一页时会顺手藏掉 #ofRibbonBody，
+            of-start-ctl 只把这一格摆出来、不藏工具栏——'开始'是唯一允许两排同时亮的）。
+           复用 .fm-fmt-bar 这一条类而不是起新类名：这一行与'开始'那一行必须是同一份外观
+           （88px 那一档、白底、组间分隔线），抄第二份就有了两处观感出处。
+           露不露只由根上那两枚类判（15b 口径①：绝不用 hidden 属性，那一枚归 08f 写）。
+           内容由 15e-office-docx-tabs.js 按'哪一形这一页'那张表（OFFICE_TAB_CTL_BUILDERS）现造，
+           控件发的每一个字段名都要能在后端那张字段表里查到——
+           围栏 TestStaticOfficeDocxPageKeysMatchWriteSide 逐枚问，
+           而 TestStaticOfficeTabCtlPagesMatchNotes 拿同一张表比那一族'这一页落不了盘'的说法。 -->
+      <div class="fm-fmt-bar" id="ofTabCtl" role="toolbar" aria-label="这一页的功能区"></div>
+      <!-- 只读回显行（xlsx 点着一格、pptx 点着一枚形状之后才出现）：一组一格，每格是'读数'不是控件——
+           没有 onclick、没有 value，按下去什么都不动，因为它说的是**文件里已经写着的那些数**。
+           露不露由根上的 of-echo-on 类换（与 of-tab-alt 同一族写法，属性换可见性会和 08f 打架）。 -->
+      <div class="of-echo" id="ofEcho" role="status"></div>
+      <!-- 页签那一行的说法：既没有真控件、也没有回显行的那几页，就老实说这一页还不能改什么。
+           可见性由根上的 of-tab-alt 类换（15b 口径①），回显行出现时由 of-echo-on 收掉它，
+           这一枚自己永远 display:none，所以不写 hidden 属性——写了就是第二个开关，而两处开关迟早分叉。 -->
+      <div class="of-tab-note" id="ofTabNote" role="status"></div>
+      <div class="fm-fmt-note" id="ofFormatNote" hidden></div>
+    </div>
+    <div class="of-desk" id="ofDesk">
+      <aside class="fm-outline" id="ofOutline">
+        <div class="fm-outline-head" id="ofOutlineHead" role="button" tabindex="0" aria-expanded="true"
+             title="收起 / 展开这一栏">
+          <span class="fm-outline-chev" id="ofOutlineChev">▾</span>
+          <span class="fm-outline-title">大纲</span>
+        </div>
+        <div class="fm-outline-body" id="ofOutlineBody"></div>
+      </aside>
+      <div class="fm-doc-main" id="ofDocMain">
+        <!-- 公式栏：只有 xlsx 这一形显形（图上那一行 A1 │ fx │ 正文）。
+             地址与原文都来自点着那一格的读数（15c），而**改写**那一格走 docproc 的定点通道
+             （回车发 patch，出口在 15b 的 officePatchSend）。
+             markup 里带 readonly 是有意的：版式响应到手之前谁都不知道这一份改不改得动，
+             '没问过后端就先把栏子打开'的形状就是打字打得进去、请求发出去回一句不支持。
+             放开它的是 15c 的 officeFormulaGate，三条闸：这份文件有引擎、点着一格、那一格是单行
+             （<input> 存不住换行，多行格只读——那一句写在 title 上，不靠 placeholder 猜）。 -->
+        <div class="of-formula" id="ofFormula" hidden>
+          <span class="of-fb-name" id="ofFormulaName">—</span>
+          <span class="of-fb-fx" title="这一格的后端原文（sheetproc 发的是显示值，没有数式通道；公式格由引擎点名拒改）">fx</span>
+          <input class="of-fb-text" id="ofFormulaText" type="text" readonly spellcheck="false"
+                 aria-label="点着那一格的原文，回车改写">
+        </div>
+        <!-- tabindex="0"：这一格是这一窗里唯一的滚动容器，键盘翻页要能聚焦到它（同 03 片那条理由）。 -->
+        <div class="fm-fmt-paper" id="ofPaper" tabindex="0"></div>
+        <!-- 底部表签条：只有 xlsx 显形，名单就是 08i 从版式响应里拿到的那几张表。
+             点一张 = 滚到那张表（与左边那栏同源，两处都走 fmNavGoto，不各写一套定位）。 -->
+        <div class="of-sheetbar" id="ofSheetBar" hidden></div>
+        <div class="fm-doc-status" id="ofDocStatus">
+          <!-- 初值仍是占位：进这一格时由 08g 的 fmNavMountKind 按读者换成'正在分页…／正在读表…／
+               正在读幻灯片…'。写'第 1 页 / 共 1 页'是给一个还没算出来的数撒谎。 -->
+          <span class="fm-doc-page" id="ofStatusPage">正在读…</span>
+          <span class="fm-doc-words" id="ofStatusWords">—</span>
+          <span class="fm-doc-zoom">
+            <button type="button" class="fm-zoom-btn" id="ofZoomOut" title="缩小">−</button>
+            <button type="button" class="fm-zoom-val" id="ofZoomVal" title="回到 100%">100%</button>
+            <button type="button" class="fm-zoom-btn" id="ofZoomIn" title="放大">＋</button>
+          </span>
+        </div>
+      </div>
+    </div>
+    <!-- 放映的覆盖层（只有 pptx 那一形用，15f 那一片写它的 hidden 与槽里画什么）。
+         门牌挂在 #ofLayout **里面**而不是 #officeView 的直接子节点：纸面上那一张幻灯片的全部样式
+         （画布身份、那根绝对定位的轴、图片裁切的位移公式）都写成 `:is(#fmBodyLayout,#ofLayout) .ws-slide`
+         一族（20~26 那五片），挂在外面克隆进去就是一张没有版面的白纸——这一层不是装饰，是宿主合同的另一半。
+         可见性用 hidden 属性而不是根类：这一格归 15f 独写（08f 建与拆的是 #ofRibbonBody 那一格，碰不到这里），
+         而 29 片为它配了一条 `.of-show[hidden]{display:none!important}`——全站没有全局 [hidden] 兜底，
+         自写 display 必须自带这一条，否则 hidden 被作者侧的 display 顶掉，关掉的那一层还在吃点击。
+         HUD 常驻而不是悬停才出现：那一族'占位元素按内容长高'会抖（指针一移就自己收起，再来一次）。 -->
+    <div class="of-show" id="ofShow" role="dialog" aria-modal="true" aria-label="幻灯片放映" hidden>
+      <div class="of-show-stage" id="ofShowStage"></div>
+      <div class="of-show-hud">
+        <span class="of-show-no" id="ofShowNo">—</span>
+        <button type="button" class="of-show-btn" id="ofShowPrev" title="上一张（← 或 PageUp）">‹</button>
+        <button type="button" class="of-show-btn" id="ofShowNext" title="下一张（→ / 空格 / PageDown / Enter）">›</button>
+        <button type="button" class="of-show-btn of-show-exit" id="ofShowExit" title="退出放映（Esc），回到这一窗的编辑那一面">退出放映</button>
+      </div>
+    </div>
+  </div>
+</div>

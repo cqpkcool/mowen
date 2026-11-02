@@ -18,7 +18,8 @@
       if (e.target.closest('#ctCallRun')) runCapToolCall();
       if (e.target.closest('#ctCallCopy')) copyCapToolCallResult();
     });
-    var c = $('#ctClose'); if (c) c.addEventListener('click', closeCapabilityTestModal);
+    // 宿主出口改为顶部标签 ✕ 与 Esc（接线在下面那条 keydown）：原 #ctClose（全屏浮层时代的宿主关闭钮）
+    // 随 2026-11-02 重构整枚移除，这里不再绑。
     m.querySelectorAll('.ct-tab').forEach(function (tab) {
       tab.addEventListener('click', function () { switchCapabilityTab(tab.getAttribute('data-cattab')); });
     });
@@ -40,7 +41,9 @@
       clearCapArgsNote();
     });
     document.addEventListener('keydown', function (e) {
-      if (!m.classList.contains('active')) return;
+      // 2026-11-02 重构：能力自检从 .fullscreen-modal（.active 控显隐）改成 .modal.region.tabbed
+      // （hidden 属性控显隐），所以这一道「是否开着」的判据改成读 hidden，否则 Esc 整条失效。
+      if (m.hidden) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         // 预览窗叠在这张窗体里：Esc 先收它、再收窗体（与确认框那两层同一条口径，别一把全关）。

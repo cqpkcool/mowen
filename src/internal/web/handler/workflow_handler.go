@@ -1,7 +1,12 @@
 package handler
 
 import (
+	"errors"
+	"strings"
+
+	"github.com/mowen/mowen-go/src/internal/applypilot"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
+	"github.com/mowen/mowen-go/src/internal/schedule"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 	"github.com/mowen/mowen-go/src/internal/workflow"
 )
@@ -11,17 +16,26 @@ import (
 // 语义：工作流 = 一张带触发策略的画布（默认工作流 / 自动投简历等内置件 + 用户自建件）。
 // 本 handler 只管工作流的 CRUD、启停、立即运行与执行记录；真正「到点触发画布」由
 // workflow.Scheduler 在后端周期执行（进程级单例，无任值守），不在 HTTP 请求内跑整轮。
+//
+// ap 是投递引擎（可为 nil）：出预设画布与人工审核队列两条读路径、以及「审核通过真投递」
+// 一条写路径。没有它，pending 记录只能躺在库里，人工审核在产品里并不存在。
 type WorkflowHandler struct {
 	store     *workflow.Store
 	scheduler *workflow.Scheduler
+	ap        *applypilot.AutoPilot
 }
 
 // NewWorkflowHandler 构造。
-func NewWorkflowHandler(store *workflow.Store, scheduler *workflow.Scheduler) *WorkflowHandler {
-	return &WorkflowHandler{store: store, scheduler: scheduler}
+func NewWorkflowHandler(store *workflow.Store, scheduler *workflow.Scheduler, ap *applypilot.AutoPilot) *WorkflowHandler {
+	return &WorkflowHandler{store: store, scheduler: scheduler, ap: ap}
 }
 
 func (h *WorkflowHandler) register(r *services.Router) {
+	// 字面段路由在前：Router 按段数匹配，但保持「具体段先于 :id」这条本仓既有口径。
+	r.Get("/api/ai/workflows/presets/:name", h.preset)
+	r.Get("/api/ai/workflows/applications", h.applications)
+	r.Post("/api/ai/workflows/applications/:appId/approve", h.approveApp)
+	r.Post("/api/ai/workflows/applications/:appId/skip", h.skipApp)
 	r.Get("/api/ai/workflows", h.list)
 	r.Post("/api/ai/workflows", h.create)
 	r.Get("/api/ai/workflows/:id", h.get)
@@ -76,17 +90,23 @@ func (h *WorkflowHandler) create(c *services.Ctx) error {
 		Trigger:     body.Str("trigger"),
 		Cron:        body.Str("cron"),
 		IntervalSec: body.IntOr("intervalSec", 0),
+		WorkerID:    body.Str("workerId"),
+		LoopType:    body.Str("loopType"),
 		Graph:       graph,
 	}
 	if w.Trigger == "" {
 		w.Trigger = workflow.TriggerManual
+	}
+	if msg := validateWorkflowTrigger(w.Trigger, w.Cron, w.IntervalSec); msg != "" {
+		c.Fail(400, "WORKFLOW_TRIGGER_INVALID", msg)
+		return nil
 	}
 	if err := h.store.Save(w); err != nil {
 		c.Fail(500, "WORKFLOW_SAVE_FAILED", err.Error())
 		return nil
 	}
 	if h.scheduler != nil {
-		h.scheduler.Refresh()
+		h.scheduler.RefreshOne(w.ID)
 	}
 	c.Ok(h.wfJSON(w))
 	return nil
@@ -142,15 +162,30 @@ func (h *WorkflowHandler) update(c *services.Ctx) error {
 	if body.Has("intervalSec") {
 		w.IntervalSec = body.IntOr("intervalSec", 0)
 	}
-	if g := parseWorkflowGraph(body.Obj("graph")); len(g.Nodes) > 0 {
-		w.Graph = g
+	// 这两格用 Has 判有没有表达、而不是判非空：用户把下拉清回「未绑定」时要能存成空串，
+	// 若按 Str()!="" 判，清空操作会被当成「没传」而保留旧值，界面上怎么清都清不掉。
+	if body.Has("workerId") {
+		w.WorkerID = body.Str("workerId")
+	}
+	if body.Has("loopType") {
+		w.LoopType = body.Str("loopType")
+	}
+	// 画布按「有没有传这一格」判，而不是「传过来有没有节点」：与上面 workerId/loopType 同口径。
+	// 旧写法 len(g.Nodes)>0 会把「存一份空画布」当成「没传」而保留旧图——将来若有清空白板的入口，
+	// 界面会表现为「怎么清都清不掉」，而接口层面看是保存成功。
+	if body.Has("graph") {
+		w.Graph = parseWorkflowGraph(body.Obj("graph"))
+	}
+	if msg := validateWorkflowTrigger(w.Trigger, w.Cron, w.IntervalSec); msg != "" {
+		c.Fail(400, "WORKFLOW_TRIGGER_INVALID", msg)
+		return nil
 	}
 	if err := h.store.Save(w); err != nil {
 		c.Fail(500, "WORKFLOW_SAVE_FAILED", err.Error())
 		return nil
 	}
 	if h.scheduler != nil {
-		h.scheduler.Refresh()
+		h.scheduler.RefreshOne(w.ID)
 	}
 	c.Ok(h.wfJSON(w))
 	return nil
@@ -186,7 +221,12 @@ func (h *WorkflowHandler) toggle(c *services.Ctx) error {
 		return nil
 	}
 	w, err := h.store.Get(c.Param("id"))
-	if err != nil || w == nil {
+	if err != nil {
+		// 读失败不是「不存在」：库在坏的时候回 404，用户会去查自己是不是打错了 id，而该查的是库。
+		c.Fail(500, "WORKFLOW_LOAD_FAILED", err.Error())
+		return nil
+	}
+	if w == nil {
 		c.Fail(404, "WORKFLOW_NOT_FOUND", "工作流不存在")
 		return nil
 	}
@@ -195,12 +235,18 @@ func (h *WorkflowHandler) toggle(c *services.Ctx) error {
 		enabled = c.Body().Bool("enabled")
 	}
 	w.Enabled = enabled
+	if enabled {
+		if msg := validateWorkflowTrigger(w.Trigger, w.Cron, w.IntervalSec); msg != "" {
+			c.Fail(400, "WORKFLOW_TRIGGER_INVALID", msg)
+			return nil
+		}
+	}
 	if err := h.store.Save(w); err != nil {
 		c.Fail(500, "WORKFLOW_SAVE_FAILED", err.Error())
 		return nil
 	}
 	if h.scheduler != nil {
-		h.scheduler.Refresh()
+		h.scheduler.RefreshOne(w.ID)
 	}
 	c.Ok(h.wfJSON(w))
 	return nil
@@ -213,6 +259,10 @@ func (h *WorkflowHandler) runNow(c *services.Ctx) error {
 		return nil
 	}
 	if err := h.scheduler.RunNow(c.Param("id")); err != nil {
+		if errors.Is(err, workflow.ErrWorkflowNotFound) {
+			c.Fail(404, "WORKFLOW_NOT_FOUND", "工作流不存在")
+			return nil
+		}
 		c.Fail(500, "WORKFLOW_RUN_FAILED", err.Error())
 		return nil
 	}
@@ -239,6 +289,223 @@ func (h *WorkflowHandler) runs(c *services.Ctx) error {
 	}
 	c.Ok(jsonx.NewObject().Put("runs", arr))
 	return nil
+}
+
+// preset 取一份出厂画布（前端「新建」与「自动投简历」按钮共用同一出处，不再各写一份节点表）。
+//
+// 名字只认两条：default（通用画布）与 auto-apply（投递画布）。模板不带 id，前端把它铺进
+// 编辑器后照常走 POST 保存，id 由 Store.Save 生成。
+func (h *WorkflowHandler) preset(c *services.Ctx) error {
+	var w workflow.Workflow
+	switch c.Param("name") {
+	case "default":
+		w = workflow.DefaultWorkflowTemplate()
+	case "auto-apply":
+		w = workflow.AutoApplyWorkflowTemplate()
+	default:
+		c.Fail(404, "WORKFLOW_PRESET_NOT_FOUND", "预设工作流不存在")
+		return nil
+	}
+	c.Ok(h.wfJSON(&w))
+	return nil
+}
+
+// applicationsDefaultLimit / applicationsMaxLimit 审核队列一页的条数：缺省 50，封顶 200。
+//
+// 封顶是护栏不是审美：ap_application 跨轮累积，一次「limit=999999」会把整库连职位摘要一起吐出去。
+const (
+	applicationsDefaultLimit = 50
+	applicationsMaxLimit     = 200
+)
+
+// reviewOpenStatuses 审核队列缺省要看的那三类——还能被「通过/跳过」操作的记录。
+// 其余（applied / rejected / stale）是终态，只有显式带 status=all 或点名时才出现。
+var reviewOpenStatuses = []string{applypilot.AppPending, applypilot.AppNeedsHuman, applypilot.AppApproved}
+
+// parseStatusFilter 把 status 查询参数翻成仓储要的状态列表。
+//
+// 空串 = 缺省三类（这就是「审核队列」而不是「全部记录」）；"all" = 不限状态；
+// 其余按逗号分隔逐个取（去空白、丢空项）。过滤真值交给仓储做，客户端名单不参与 SQL 拼接。
+func parseStatusFilter(q string) []string {
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return append([]string(nil), reviewOpenStatuses...)
+	}
+	if strings.EqualFold(q, "all") {
+		return nil
+	}
+	out := make([]string, 0, 4)
+	for _, p := range strings.Split(q, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return append([]string(nil), reviewOpenStatuses...)
+	}
+	return out
+}
+
+// applications 投递记录 + 职位摘要（人工审核队列与已投递读数），按状态过滤 + 分页。
+//
+// 参数（前端 16g-workflow-reviews.js 只认这几个名字，改动要同步过去）：
+//   - status：缺省 = 可操作的三类；all = 不限；也可逗号点名（pending,applied…）。
+//   - limit：缺省 50、封顶 200；offset：缺省 0（负数按 0）。
+//   - 回包里的 total 是**命中过滤的全量条数**，前端按它算页码，不是本页条数。
+//   - readPartial 非空 = 这一页是部分读数（有坏行被跳过，或总数那条查询坏了）。
+//     这时 applications 仍可操作、但 total 不可信，前端不许按它算页码，也不许写「共 N 条」。
+//
+// 排序口径住在仓储（ListApplicationPage：created_at 倒序、同毫秒按 id 倒序），不在这里再排一遍：
+// 一处一份是最新的、另一处一份是旧翻页，两边迟早分叉。
+func (h *WorkflowHandler) applications(c *services.Ctx) error {
+	if h.ap == nil {
+		c.Fail(503, "WORKFLOW_NOT_READY", "投递引擎未装配")
+		return nil
+	}
+	statuses := parseStatusFilter(c.Q("status"))
+	limit := c.QInt("limit", applicationsDefaultLimit)
+	if limit < 1 {
+		limit = applicationsDefaultLimit
+	}
+	if limit > applicationsMaxLimit {
+		limit = applicationsMaxLimit
+	}
+	offset := maxInt(c.QInt("offset", 0), 0)
+	list, total, err := h.ap.ApplicationsPage(statuses, limit, offset)
+	// 「一条也没读到」和「读到几条但这一页不可信」是两件事，得分开归因：
+	//   - 零行 + 有错 = 队列没读出来，回空表会被读成「这一轮什么都没投」，只能 500；
+	//   - 有行 + 有错 = 部分读数（坏行被跳过或总数没读出来），已读到的待办正是人要操作的东西，
+	//     整页判死等于「读出来也不给看」，所以回 200 并把病因放进 readPartial 让页面点名。
+	partial := ""
+	if err != nil {
+		if len(list) == 0 {
+			c.Fail(500, "APPLICATIONS_LOAD_FAILED", "投递记录读不出来："+err.Error())
+			return nil
+		}
+		partial = err.Error()
+	}
+	arr := jsonx.NewArray()
+	for _, a := range list {
+		o := jsonx.NewObject().
+			Put("id", a.ID).Put("candidateId", a.CandidateID).Put("jobId", a.JobID).
+			Put("status", a.Status).Put("channel", a.Channel).Put("notes", queueNotes(a)).
+			Put("resumeVersion", a.ResumeVersion).
+			Put("appliedAt", a.AppliedAt).Put("createdAt", a.CreatedAt).
+			Put("score", a.Score.Final)
+		j, jobFound, jobErr := h.ap.Job(a.JobID)
+		if jobErr != nil {
+			// 「读不出来」与「库里没有」分两说：前者重试可能好，后者要人去补抓。
+			// 并成一句「职位库里没有这条记录」就是把库故障伪装成数据缺失（口径②）。
+			o.Put("jobMissing", "职位快照读不出来（"+jobErr.Error()+"），这一行的公司/标题暂时取不到——不是库里没有它，重试或刷新可能恢复")
+		} else if jobFound {
+			o.Put("job", jsonx.NewObject().
+				Put("id", j.ID).Put("source", j.Source).Put("company", j.Company).
+				Put("title", j.Title).Put("location", j.Location).
+				Put("url", j.URL).Put("applyUrl", j.ApplyURL).
+				Put("remote", j.Remote).Put("salaryMin", j.SalaryMin).Put("salaryMax", j.SalaryMax))
+		} else {
+			// 职位快照查不到：这一行只有投递记录，标题/公司/地点全无从显示。
+			// 不回病因的话前端只能挂一句「（职位标题缺失）」，用户会把账算在画布没抓到位上。
+			o.Put("jobMissing", "职位库里没有 "+a.JobID+" 这条职位记录（投递记录带的是当时的 jobId，职位表已被清掉或从未落库）")
+		}
+		arr.Add(o)
+	}
+	c.Ok(jsonx.NewObject().
+		Put("applications", arr).Put("total", total).
+		Put("limit", limit).Put("offset", offset).
+		Put("readPartial", partial))
+	return nil
+}
+
+// approveApp 人工确认投递：真正执行一次投递，失败留在 needs_human 并如实回错。
+func (h *WorkflowHandler) approveApp(c *services.Ctx) error {
+	if h.ap == nil {
+		c.Fail(503, "WORKFLOW_NOT_READY", "投递引擎未装配")
+		return nil
+	}
+	app, err := h.ap.Approve(c.R.Context(), c.Param("appId"))
+	if err != nil {
+		h.failApp(c, err)
+		return nil
+	}
+	c.Ok(h.appJSON(app))
+	return nil
+}
+
+// skipApp 人工跳过：不投递，转 rejected。
+func (h *WorkflowHandler) skipApp(c *services.Ctx) error {
+	if h.ap == nil {
+		c.Fail(503, "WORKFLOW_NOT_READY", "投递引擎未装配")
+		return nil
+	}
+	app, err := h.ap.Skip(c.Param("appId"))
+	if err != nil {
+		h.failApp(c, err)
+		return nil
+	}
+	c.Ok(h.appJSON(app))
+	return nil
+}
+
+// failApp 投递动作的错误映射：不存在 404 / 状态不允许 409 / 浏览器未装配 409（要用户先配环境）/
+// 站点要求人工 409（Workday 那类多步向导，配好浏览器也投不动，别再让前端重试）。
+func (h *WorkflowHandler) failApp(c *services.Ctx, err error) {
+	switch {
+	case errors.Is(err, applypilot.ErrAppNotFound):
+		c.Fail(404, "APPLICATION_NOT_FOUND", err.Error())
+	case errors.Is(err, applypilot.ErrAppState):
+		c.Fail(409, "APPLICATION_STATE", err.Error())
+	case errors.Is(err, applypilot.ErrBrowserUnavailable):
+		c.Fail(409, "APPLYPILOT_BROWSER_UNAVAILABLE", err.Error())
+	case errors.Is(err, applypilot.ErrManualApplyRequired):
+		c.Fail(409, "APPLYPILOT_MANUAL_REQUIRED", err.Error())
+	default:
+		c.Fail(500, "APPLICATION_ACTION_FAILED", err.Error())
+	}
+}
+
+// appJSON 单条投递记录的回包形状（审核动作的返回值）。
+//
+// notes 单独一行是刻意的：这一行要和列表页那一行各自被台账点名（两处出回包的地方漏改一处，
+// 页面上就只有一半的记录带着病因），锚点必须能逐 site 命中。
+func (h *WorkflowHandler) appJSON(a applypilot.Application) jsonx.Object {
+	return jsonx.NewObject().
+		Put("id", a.ID).Put("candidateId", a.CandidateID).Put("jobId", a.JobID).
+		Put("status", a.Status).Put("channel", a.Channel).
+		Put("notes", queueNotes(a)).
+		Put("appliedAt", a.AppliedAt).Put("createdAt", a.CreatedAt).
+		Put("score", a.Score.Final)
+}
+
+// queueNotes 审核队列里这条记录的备注 = 库里的备注 + 只在读侧存在的「列病因」（如评分快照读不出来）。
+//
+// 病因故意不落库（Application.ColumnErrs 是 `json:"-"`）：这一列下次读还是坏的，落库就会每轮重复追加同一条。
+// 但只在出回包这一刻并进备注，人就会看见「这条显示 0 分是因为我们没读出来」，而不是当成「匹配得最差」。
+func queueNotes(a applypilot.Application) string {
+	if len(a.ColumnErrs) == 0 {
+		return a.Notes
+	}
+	joined := strings.Join(a.ColumnErrs, "；")
+	if strings.TrimSpace(a.Notes) == "" {
+		return joined
+	}
+	return a.Notes + "（" + joined + "）"
+}
+
+// validateWorkflowTrigger 保存/启用前校验触发策略：cron 必须是合法 5 段表达式；
+// auto 必须有 cron 或正间隔。不校验的话，「已启用」的工作流会永远等不到 next_run_at，
+// 界面上看起来就是调度器坏了——一条永远不被触发的启用记录比一句 400 更贵。
+func validateWorkflowTrigger(trigger, cron string, intervalSec int) string {
+	expr := strings.TrimSpace(cron)
+	if expr != "" {
+		if _, err := schedule.ParseCron(expr); err != nil {
+			return "cron 表达式不合法：" + err.Error()
+		}
+	}
+	if trigger == workflow.TriggerAuto && expr == "" && intervalSec <= 0 {
+		return "自动触发需要填 cron 表达式，或设置一个大于 0 的间隔（秒）"
+	}
+	return ""
 }
 
 // defaultWorkflowGraph 新建用户工作流的出厂画布：开始 → 模型 → 结束（最小可用骨架）。
@@ -302,7 +569,9 @@ func (h *WorkflowHandler) wfJSON(w *workflow.Workflow) jsonx.Object {
 	return jsonx.NewObject().
 		Put("id", w.ID).Put("name", w.Name).Put("builtin", w.Builtin).Put("enabled", w.Enabled).
 		Put("trigger", w.Trigger).Put("cron", w.Cron).Put("intervalSec", w.IntervalSec).
+		Put("workerId", w.WorkerID).Put("loopType", w.LoopType).
 		Put("nodes", nodes).Put("edges", edges).
+		Put("graphUnreadable", w.GraphUnreadable).Put("graphErr", w.GraphErr).
 		Put("lastRunAt", w.LastRunAt).Put("lastStatus", w.LastStatus).
 		Put("lastSummary", w.LastSummary).Put("nextRunAt", w.NextRunAt)
 }

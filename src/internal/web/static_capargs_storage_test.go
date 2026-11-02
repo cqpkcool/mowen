@@ -23,7 +23,9 @@ import (
 const (
 	capArgsShard     = "static/split/app.js/13-capability-selftest.js"
 	capArgsStoreShrd = "static/split/app.js/13c-cap-args-storage.js"
-	capArgsHTMLShard = "static/split/index.html/03-modal-files-trace-review"
+	// 2026-11-02：自检面板的 HTML 从 03 拆成独立分片 01e（与「主页面标签页」同批），
+	// 三颗按钮现在住在 01e 里；继续读 03 会全部 Index=-1（整本测试静默空跑）。
+	capArgsHTMLShard = "static/split/index.html/01e-capability-selftest-modal"
 	capArgsCSSShard  = "static/split/style.css/23-capability-selftest.css"
 )
 

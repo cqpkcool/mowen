@@ -732,15 +732,68 @@ func fenceCSSRules(t *testing.T, src, rel string) []fenceCSSRule {
 	return out
 }
 
+// fenceHostScopes 文档面这一族 CSS 规则的两代作用域前缀。老写法只钉文件弹窗那一格
+// （#fmBodyLayout），新写法把它与办公窗那一格并成一条（:is(#fmBodyLayout,#ofLayout)）。
+// 两代都要认：围栏读的是盘上的 CSS，改天再回成任一代都不该让判据静默落空。
+const fenceHostScopePair = ":is(#fmBodyLayout,#ofLayout) "
+
+// fenceSelParts 把一条选择子按顶层逗号切成几段，**不**切圆括号里面的逗号。
+// 为什么不能退回 strings.Split(sel, ",")：并入宿主之后规则长成
+// ":is(#fmBodyLayout,#ofLayout) .ws-cell"，按字面逗号切会把一条规则切成
+// ":is(#fmBodyLayout" 与 "#ofLayout) .ws-cell" 两截——切完每一截都不等于 ".ws-cell"，
+// 于是三条判据全落空，而落空的样子与「CSS 里真的没写」一模一样（假阴性）。
+func fenceSelParts(sel string) []string {
+	var out []string
+	depth, start := 0, 0
+	for i, r := range sel {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 {
+				out = append(out, sel[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(out, sel[start:])
+}
+
+// fenceStripHost 削掉一段复合选择子开头的作用域前缀，返回剩下的那一截（已去空白）。
+// 不削的话比对的是 "#fmBodyLayout .ws-cell" 这样一个串，永远不等于 ".ws-cell"——
+// 上一版围栏就是这么三条全落空的。
+func fenceStripHost(p string) string {
+	p = strings.TrimSpace(p)
+	if rest, ok := strings.CutPrefix(p, fenceHostScopePair); ok {
+		return strings.TrimSpace(rest)
+	}
+	if rest, ok := strings.CutPrefix(p, "#fmBodyLayout "); ok {
+		return strings.TrimSpace(rest)
+	}
+	return p
+}
+
 // cellRuleSel 这一条选择子是不是打在数据格上：`.ws-cell` 本体与它的伪类算，
 // 而坐标槽那三枚（.ws-row-head / .ws-col-head / .ws-corner）不算——它们是 Excel 的界面。
-// 每一片都要先削掉那条作用域前缀（这一族整份钉在 #fmBodyLayout 底下），否则比对的是
-// "#fmBodyLayout .ws-cell" 这样一个串，永远不等于 ".ws-cell"——上一版围栏就是这么三条全落空的。
 func cellRuleSel(sel string) bool {
-	for _, part := range strings.Split(sel, ",") {
-		p := strings.TrimSpace(part)
-		p = strings.TrimPrefix(p, "#fmBodyLayout ")
+	for _, part := range fenceSelParts(sel) {
+		p := fenceStripHost(part)
 		if p == ".ws-cell" || strings.HasPrefix(p, ".ws-cell:") {
+			return true
+		}
+	}
+	return false
+}
+
+// sheetRuleSel 这一条是不是**就**打在表格容器上（末段精确等于 .ws-sheet，不含伪类与后代）。
+// 原来这里是 `r.sel == "#fmBodyLayout .ws-sheet"` 一句字面比对：宿主并入之后那条规则的
+// 写法变了，字面比对会静默不命中，而 line-height 这一条判据一旦不命中就等价于「CSS 没写」——
+// 正对照在下方 TestGridCssTouchesOnlyTheThreeDocumentedInsets 末尾那句点名里兜住。
+func sheetRuleSel(sel string) bool {
+	for _, part := range fenceSelParts(sel) {
+		if fenceStripHost(part) == ".ws-sheet" {
 			return true
 		}
 	}
@@ -769,7 +822,7 @@ func TestGridCssTouchesOnlyTheThreeDocumentedInsets(t *testing.T) {
 				saw["padding"] = true
 			case cellRuleSel(r.sel) && k == "vertical-align" && v == "bottom":
 				saw["vertical-align"] = true
-			case r.sel == "#fmBodyLayout .ws-sheet" && k == "line-height":
+			case sheetRuleSel(r.sel) && k == "line-height":
 				f, ok := cssRatio(v)
 				// normal 不算过关：本机量的那一枚就是 normal，雅黑下它把 20px 的行顶成 22px。
 				// 1.3 这条线来自「缺省行高 15 磅 ÷ 缺省字号 11 磅 ≈ 1.36」——只有比它小，

@@ -588,7 +588,12 @@
     });
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
-      $$('.modal').forEach(function (m) { m.hidden = true; });
+      $$('.modal').forEach(function (m) {
+        // 能力自检（2026-11-02 改成标签页）有专属两层 Esc：先收里面的 OCR 预览、再收宿主，
+        // 交给它自己在 13-capability-selftest 的那条 keydown 处理；这里若一把全关，两层就塌成一层。
+        if (m.id === 'capabilityTestModal') return;
+        m.hidden = true;
+      });
       // 「Esc 全关」这一刀之后，顶上那条标签栏还得跟着走：面板都被藏了，
       // 栏上就不能还立着一枚点了没反应的标签（12f 的回读口）。
       workTabsSyncFromPanels();

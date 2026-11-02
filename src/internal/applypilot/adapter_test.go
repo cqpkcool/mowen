@@ -46,7 +46,7 @@ func TestRegistry_FetchAndApply(t *testing.T) {
 	})
 	r.Register(gh)
 
-	jobs, err := r.AutoApplying(context.Background(), []string{"greenhouse"}, Query{Limit: 5})
+	jobs, err := r.AutoApplying(context.Background(), []string{"greenhouse"}, Query{})
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("抓取应返回 1 条，err=%v jobs=%v", err, jobs)
 	}

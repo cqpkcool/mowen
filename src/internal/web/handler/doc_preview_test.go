@@ -622,10 +622,21 @@ func TestFilesDocLayoutDrawsGridForXlsx(t *testing.T) {
 			t.Errorf("sheets 的元素缺字段 %s：%v", k, first)
 		}
 	}
-	for _, gone := range []string{"paraStyles", "canUndo", "canRedo", "blocks", "sections"} {
+	for _, gone := range []string{"paraStyles", "blocks", "sections"} {
 		if _, has := data[gone]; has {
-			t.Errorf("xlsx 的响应里出现了 docx 那一族的字段 %s：前端会照着它挂工具栏与撤消钮，而这一格改不了", gone)
+			t.Errorf("xlsx 的响应里出现了 docx 那一族的字段 %s：前端会照着它挂 Word 那排工具栏", gone)
 		}
+	}
+	// 写侧那三枚读数**三条分支都要有**（2026-11-02 起）：快照是整个文件的字节，
+	// xlsx 改一格同样撤得回来；少这一句的症状是「改完了，而撤销钮灰着，退路其实就在盘上」。
+	for _, k := range []string{"canUndo", "canRedo", "canPatch"} {
+		if _, has := data[k].(bool); !has {
+			t.Errorf("xlsx 的信封缺写侧读数 %s（或它不是布尔）：%#v", k, data[k])
+		}
+	}
+	if data["canPatch"] != true {
+		t.Errorf("canPatch=%#v，期望 true：OOXML 的 .xlsx 在 docproc 的 CapPatch 那格里有引擎，"+
+			"前端按这一枚决定公式栏能不能打字", data["canPatch"])
 	}
 	if _, has := data["cells"]; !has {
 		t.Error("响应里没有 cells（画了多少格的读数）")

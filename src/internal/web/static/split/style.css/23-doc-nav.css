@@ -2,11 +2,11 @@
    23-doc-nav.css — 版式预览的导航外框（大纲栏 / 状态栏 / 缩放）
 
    与另两片的分工：20 管「纸」本身，21 管工具栏与提示条，这一片管**纸外面的框**——
-   左边那条大纲栏、底下那条状态栏、右下那组缩放。三片都挂在 #fmBodyLayout 这一格上
-   （20 用的是 .doc-layout-desk，同一个宿主的两枚名字），互不越界。
+   左边那条大纲栏、底下那条状态栏、右下那组缩放。三片都挂在两枚宿主上（#fmBodyLayout 与 #ofLayout，
+   选择子写成 :is()；20 用的是 .doc-layout-desk，同一个宿主类的两枚名字），互不越界。
 
    版面骨架（本片定死，改动前先读这一段）：
-     #fmBodyLayout            横排：大纲栏 | 主区          ← 自己**不滚**，滚的是纸面
+     宿主（#fmBodyLayout／#ofLayout）  横排：大纲栏 | 主区    ← 自己**不滚**，滚的是纸面
        .fm-outline            左栏，固定宽，自己滚
        .fm-doc-main           竖排：工具栏 / 提示条 / 纸面 / 状态栏
          .fm-fmt-paper        唯一滚动容器（flex:1 + overflow:auto）
@@ -34,7 +34,7 @@
   overflow: hidden;
 }
 
-#fmBodyLayout .fm-doc-main {
+:is(#fmBodyLayout,#ofLayout) .fm-doc-main {
   flex: 1;
   min-width: 0; /* flex 子项默认 min-width:auto——纸宽超过窗口时会把左栏挤没 */
   display: flex;
@@ -43,7 +43,7 @@
 }
 
 /* 纸面：这一格**唯一**的滚动容器。 */
-#fmBodyLayout .fm-fmt-paper {
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-paper {
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -52,7 +52,7 @@
 /* 缩放层。--doc-zoom 由 08g 写在 #fmFormatPaper 上（自定义属性沿树继承下来）。
    默认值必须写 1：变量缺席时 zoom 不写＝1，但显式写出来才能让「回 100%」与「从没缩过」
    落在同一个状态上（否则 0 会被当成合法值，纸面直接消失）。 */
-#fmBodyLayout .fm-doc-pages {
+:is(#fmBodyLayout,#ofLayout) .fm-doc-pages {
   width: max-content;
   min-width: 100%;
   margin: 0 auto;
@@ -61,7 +61,7 @@
 
 /* ──── 左边那条大纲栏 ──── */
 
-#fmBodyLayout .fm-outline {
+:is(#fmBodyLayout,#ofLayout) .fm-outline {
   flex: 0 0 208px;
   display: flex;
   flex-direction: column;
@@ -71,11 +71,11 @@
   color: var(--text);
 }
 /* 收起态：只留一条竖边（头部那枚箭头还在，点一下就展开）。 */
-#fmBodyLayout .fm-outline.collapsed { flex-basis: 26px; }
-#fmBodyLayout .fm-outline.collapsed .fm-outline-title,
-#fmBodyLayout .fm-outline.collapsed .fm-outline-body { display: none; }
+:is(#fmBodyLayout,#ofLayout) .fm-outline.collapsed { flex-basis: 26px; }
+:is(#fmBodyLayout,#ofLayout) .fm-outline.collapsed .fm-outline-title,
+:is(#fmBodyLayout,#ofLayout) .fm-outline.collapsed .fm-outline-body { display: none; }
 
-#fmBodyLayout .fm-outline-head {
+:is(#fmBodyLayout,#ofLayout) .fm-outline-head {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -89,10 +89,10 @@
   user-select: none;
   white-space: nowrap;
 }
-#fmBodyLayout .fm-outline-head:hover { color: var(--text-strong); }
-#fmBodyLayout .fm-outline-chev { font-size: 10px; }
+:is(#fmBodyLayout,#ofLayout) .fm-outline-head:hover { color: var(--text-strong); }
+:is(#fmBodyLayout,#ofLayout) .fm-outline-chev { font-size: 10px; }
 
-#fmBodyLayout .fm-outline-body {
+:is(#fmBodyLayout,#ofLayout) .fm-outline-body {
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -101,7 +101,7 @@
 
 /* 一条大纲。缩进由 08g 写在 inline 的 padding-left 上（层级来自后端读数）——
    这里只给「一行、可点、当前这条亮」。 */
-#fmBodyLayout .fm-outline-item {
+:is(#fmBodyLayout,#ofLayout) .fm-outline-item {
   margin: 1px 4px;
   padding: 3px 6px;
   border-radius: 3px;
@@ -114,24 +114,24 @@
   text-overflow: ellipsis;
   cursor: pointer;
 }
-#fmBodyLayout .fm-outline-item:hover { background: var(--hover-bg); color: var(--text-strong); }
+:is(#fmBodyLayout,#ofLayout) .fm-outline-item:hover { background: var(--hover-bg); color: var(--text-strong); }
 /* 当前读到的那一条：底色取强调色、白字，与工具栏的按下态同一套语义（「这条正生效」）。 */
-#fmBodyLayout .fm-outline-item.on {
+:is(#fmBodyLayout,#ofLayout) .fm-outline-item.on {
   background: var(--accent);
   color: #fff;
 }
 /* 层级越深字越小一档。用 data-level 而不是 nth-child：缩进是 inline 的，这里只补一档字号。 */
-#fmBodyLayout .fm-outline-item[data-level="2"] { font-size: 11.5px; }
-#fmBodyLayout .fm-outline-item[data-level="3"],
-#fmBodyLayout .fm-outline-item[data-level="4"] { font-size: 11px; }
-#fmBodyLayout .fm-outline-item[data-level="5"],
-#fmBodyLayout .fm-outline-item[data-level="6"],
-#fmBodyLayout .fm-outline-item[data-level="7"],
-#fmBodyLayout .fm-outline-item[data-level="8"] { font-size: 10.5px; }
+:is(#fmBodyLayout,#ofLayout) .fm-outline-item[data-level="2"] { font-size: 11.5px; }
+:is(#fmBodyLayout,#ofLayout) .fm-outline-item[data-level="3"],
+:is(#fmBodyLayout,#ofLayout) .fm-outline-item[data-level="4"] { font-size: 11px; }
+:is(#fmBodyLayout,#ofLayout) .fm-outline-item[data-level="5"],
+:is(#fmBodyLayout,#ofLayout) .fm-outline-item[data-level="6"],
+:is(#fmBodyLayout,#ofLayout) .fm-outline-item[data-level="7"],
+:is(#fmBodyLayout,#ofLayout) .fm-outline-item[data-level="8"] { font-size: 10.5px; }
 
 /* 没有大纲时的说明。这一句是「空面板」与「这份文档没有标题」的唯一区别，
    所以它不能长得像正文，也不能小到看不见。 */
-#fmBodyLayout .fm-outline-empty {
+:is(#fmBodyLayout,#ofLayout) .fm-outline-empty {
   margin: 6px 8px;
   padding: 6px 8px;
   border-radius: var(--radius);
@@ -144,7 +144,7 @@
 
 /* ──── 底下那条状态栏 ──── */
 
-#fmBodyLayout .fm-doc-status {
+:is(#fmBodyLayout,#ofLayout) .fm-doc-status {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -156,12 +156,12 @@
   font-size: 11.5px;
   white-space: nowrap;
 }
-#fmBodyLayout .fm-doc-page { color: var(--text); }
-#fmBodyLayout .fm-doc-words { color: var(--text-dim); }
-#fmBodyLayout .fm-doc-zoom { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
+:is(#fmBodyLayout,#ofLayout) .fm-doc-page { color: var(--text); }
+:is(#fmBodyLayout,#ofLayout) .fm-doc-words { color: var(--text-dim); }
+:is(#fmBodyLayout,#ofLayout) .fm-doc-zoom { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
 
-#fmBodyLayout .fm-zoom-btn,
-#fmBodyLayout .fm-zoom-val {
+:is(#fmBodyLayout,#ofLayout) .fm-zoom-btn,
+:is(#fmBodyLayout,#ofLayout) .fm-zoom-val {
   height: 20px;
   min-width: 20px;
   padding: 0 5px;
@@ -173,9 +173,9 @@
   line-height: 1;
   cursor: pointer;
 }
-#fmBodyLayout .fm-zoom-val { min-width: 44px; font-size: 11.5px; }
-#fmBodyLayout .fm-zoom-btn:hover,
-#fmBodyLayout .fm-zoom-val:hover { background: var(--hover-bg); color: var(--text-strong); }
+:is(#fmBodyLayout,#ofLayout) .fm-zoom-val { min-width: 44px; font-size: 11.5px; }
+:is(#fmBodyLayout,#ofLayout) .fm-zoom-btn:hover,
+:is(#fmBodyLayout,#ofLayout) .fm-zoom-val:hover { background: var(--hover-bg); color: var(--text-strong); }
 
 /* ──── 查找命中 ────
    一层描痕，不改任何版式量：底色只盖在文字盒上，字距、行高、缩进一律不动——
@@ -184,12 +184,12 @@
    纸面永远是白底黑字（20 那一片定的），所以这里用暖黄而不是主题色：深色主题下
    --accent 那类蓝压在白纸上看不清字，而命中高亮要的是「一眼看到那几个字」。
    .on 是当前跳到的那一条：一份文档可能有四十处黄块，没有这一枚就分不清「这次找到的是哪一个」。 */
-#fmBodyLayout .fm-doc-pages mark.fm-find-hit {
+:is(#fmBodyLayout,#ofLayout) .fm-doc-pages mark.fm-find-hit {
   background: rgba(255, 214, 90, .6);
   color: inherit;
   border-radius: 1px;
 }
-#fmBodyLayout .fm-doc-pages mark.fm-find-hit.on {
+:is(#fmBodyLayout,#ofLayout) .fm-doc-pages mark.fm-find-hit.on {
   background: rgba(255, 152, 0, .85);
   outline: 1px solid rgba(204, 120, 50, .9);
 }

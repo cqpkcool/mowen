@@ -434,6 +434,20 @@ body {
 .tool-menu-popup .ctx-item:hover { background: var(--popup-hover-bg); color: var(--popup-text-strong); }
 .tool-menu-popup .ctx-item .i-svg { width: 14px; height: 14px; color: var(--popup-text-dim); }
 
+/* 2026-11-02 用户裁定：菜单分类（三枚父类各带一层子菜单，默认收起、点父行展开）。
+   子项内联缩进在父行下方；展开让弹层长高，由既有 ResizeObserver(placeTsMenu) 自动重摆，
+   这里不写任何定位 —— 摆放只有一个出口（12-bind 的 placeTsMenu）。 */
+.tool-menu-popup .ctx-parent-row { cursor: pointer; }
+.tool-menu-popup .ctx-parent-row .ctx-caret {
+  margin-left: auto; width: 12px; height: 12px; color: var(--popup-text-dim);
+  transition: transform .12s ease;
+}
+.tool-menu-popup .ctx-parent.open .ctx-parent-row .ctx-caret { transform: rotate(90deg); }
+.tool-menu-popup .ctx-sub { display: none; }
+.tool-menu-popup .ctx-parent.open > .ctx-sub { display: block; }
+/* 子项缩进，让「收在父类下」一眼看得出来；右内距沿用 .ctx-item 的 10px（只改左）。 */
+.tool-menu-popup .ctx-sub .ctx-item { padding-left: 26px; }
+
 /* ------------------------------------------------------------ 分组侧边栏（对齐 webapp .tool-window / .session-header / .tw-content） */
 .tool-window { display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
 

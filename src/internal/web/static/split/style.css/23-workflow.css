@@ -44,7 +44,7 @@
 
 /* 左栏工作流列表：树形（参照能力树 cap-parent/cap-group 的视觉：类别头 caret + 名称 + 数量徽标，可折叠）。
    两类固定：手动触发 / 自动触发；叶子为工作流项。折叠态记在容器 _wfCollapsed，跨重绘保留。 */
-.wf-tree-empty, .wf-tree-leaf-empty { font-size: 12px; color: var(--text-dim); padding: 8px 10px; }
+.wf-tree-leaf-empty { font-size: 12px; color: var(--text-dim); padding: 8px 10px; }
 .wf-tree-cat { width: 100%; box-sizing: border-box; }
 .wf-tree-cat-head {
   display: flex; align-items: center; gap: 6px;
@@ -100,6 +100,26 @@
 .wf-form .btn[hidden] { display: none; }
 .wf-form #wfDelete:hover:not(:disabled) { color: var(--error); }
 .wf-form #wfSave { margin-left: 8px; }
+
+/* 绑定行（员工 + agentloop 下拉）：沿用上一行的横向节奏，只收掉上半内边距不另起一段。
+   select 自己写死高度/边框——全局只给 input 兜了底，裸 select 会被各自浏览器的默认样式撑歪。 */
+.wf-form-bind { padding-top: 0; }
+.wf-bind-lb { flex: 0 0 auto; font-size: 12.5px; color: var(--text-dim); white-space: nowrap; }
+.wf-bind-sel {
+  flex: 0 0 auto; height: 30px; max-width: 240px; box-sizing: border-box;
+  padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 6px;
+  background: var(--input-bg); color: var(--text); font-size: 12.5px; outline: none;
+  transition: border-color .15s, box-shadow .15s;
+}
+.wf-bind-sel:hover { border-color: var(--text-dim); }
+.wf-bind-sel:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(74, 134, 232, .22); }
+.wf-bind-sel:disabled { opacity: .55; cursor: not-allowed; }
+/* .wf-form 带 gap:6px：空提示是个 span，不写 :empty 会白占一格空隙把右端顶开。 */
+.wf-bind-hint {
+  flex: 1 1 auto; min-width: 0; font-size: 11.5px; color: var(--text-dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wf-bind-hint:empty { display: none; }
 
 /* 保存校验提示（内联红字）。 */
 .wf-save-hint { font-size: 12px; color: var(--cv-err, #f0524f); padding: 0 10px 6px; }
@@ -210,4 +230,24 @@
 .wf-run-ok { color: var(--success); }
 .wf-run-skip { color: var(--warning); }
 .wf-run-fail { color: var(--error); }
-.wf-nc-note { font-size: 11px; color: var(--text-dim); }
+
+/* 人工审核队列（运行记录格上半）：待审/需人工/已批准待投三类各一行，右侧两枚动作键。 */
+.wf-review { display: flex; flex-direction: column; gap: 8px; }
+.wf-review-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--text-strong); }
+.wf-review-count { font-size: 11px; color: var(--warning); font-weight: 500; }
+/* 队列读法那一行：两枚档（待操作 / 全部记录）靠左，翻页读数与两枚箭头靠右。
+   选中档沿用能力自检页签那一份画法（实心强调色 + 白字），不再造第三种。 */
+.wf-review-bar { display: flex; align-items: center; gap: 6px; }
+.wf-review-filter.active { background: var(--accent, #4A86E8); color: #fff; }
+.wf-review-page { margin-left: auto; font-size: 11.5px; color: var(--text-dim); }
+.wf-review-list { display: flex; flex-direction: column; gap: 6px; }
+.wf-review-item { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
+.wf-review-main { flex: 1; min-width: 0; }
+.wf-review-title { font-size: 13px; color: var(--text-strong); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-review-meta { font-size: 11.5px; color: var(--text-dim); margin-top: 2px; }
+.wf-review-acts { display: flex; gap: 6px; flex: 0 0 auto; }
+
+/* 开始节点属性里的触发策略控件（原生 select / number 也要吃同一套深色输入底色）。 */
+.wf-np-body select, .wf-np-body input[type="number"] { height: 30px; padding: 0 8px; border: 1px solid var(--border-strong);
+  border-radius: 4px; background: var(--input-bg); color: var(--text); font-size: 13px; }

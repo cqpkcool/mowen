@@ -11,11 +11,11 @@
       （--titlebar）：与纸面同属一屏，透明底色会让纸从按钮后面透出来。
       控件一律不许换行（nowrap）：一旦挤成两行，纸面就少一行、状态栏跟着下移，
       「Word 那样一条功能区」的形状就没了。
-   2) 只作用于 #fmBodyLayout 这一格的选择子：工具栏是文件弹窗专属，
+   2) 只作用于两枚宿主的选择子（`:is(#fmBodyLayout,#ofLayout)`）：文件弹窗的「版式」那一格与办公窗，
       别让 .fm-fmt-btn 这类类名漂到别的弹窗上（分片体系那 1,000 行围栏盯着类名）。
    ═══════════════════════════════════════════════════════════════ */
 
-#fmBodyLayout .fm-fmt-bar {
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-bar {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -29,15 +29,15 @@
   overflow-x: auto;
   overflow-y: hidden;
 }
-#fmBodyLayout .fm-fmt-bar > * { flex: 0 0 auto; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-bar > * { flex: 0 0 auto; }
 /* 换到没有写侧的读者（xlsx / pptx）时整条摘下。
    必须显式写这一条：上面给 .fm-fmt-bar 设了 display:flex，而作者样式会盖住 hidden 属性自带的
    display:none——不写的话那一格只剩一条什么都没有的灰带（内距与下边框还在）。
    同一族坑在 20 那一片的 .fm-warn-body[hidden] 上记过一次。 */
-#fmBodyLayout .fm-fmt-bar[hidden] { display: none; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-bar[hidden] { display: none; }
 
 /* 按钮组：一组之间贴合、组与组之间留一道细缝（Word 的「功能区分隔」那一版观感）。 */
-#fmBodyLayout .fm-fmt-group {
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-group {
   display: inline-flex;
   align-items: center;
   gap: 1px;
@@ -45,7 +45,12 @@
   margin-right: 4px;
   border-right: 1px solid var(--border);
 }
-#fmBodyLayout .fm-fmt-tail {
+/* 那一组的名字带（Word 功能区每段下面那条灰字）在**弹窗**里一律不显形——用户裁定原预览页的外观
+   一字不改，而 08h 那个工厂是两面共用的，所以名字带由它照发、这里照藏，放出来那一手写在 29 片
+   的 `#ofRibbon .fm-fmt-gname`（多一枚 id 就是多一级特异度，不需要在这里排宿主表）。
+   这一条刻意不带 `:is()`：它要管的正是「凡不在办公功能区里的，都别看见」。 */
+.fm-fmt-gname { display: none; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-tail {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -53,7 +58,7 @@
   padding-left: 8px;
 }
 
-#fmBodyLayout .fm-fmt-btn {
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-btn {
   min-width: 26px;
   height: 24px;
   padding: 0 6px;
@@ -68,28 +73,28 @@
   align-items: center;
   justify-content: center;
 }
-#fmBodyLayout .fm-fmt-btn:hover { background: var(--hover-bg); color: var(--text-strong); }
-#fmBodyLayout .fm-fmt-btn:active { background: var(--accent-light); }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-btn:hover { background: var(--hover-bg); color: var(--text-strong); }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-btn:active { background: var(--accent-light); }
 /* 按下态＝这个格式当前生效：底色取强调色，字色反白，一眼看得出「加粗开着」。 */
-#fmBodyLayout .fm-fmt-btn.on {
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-btn.on {
   background: var(--accent);
   color: #fff;
   border-color: var(--accent-hover);
 }
-#fmBodyLayout .fm-fmt-btn:disabled {
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-btn:disabled {
   opacity: .35;
   cursor: default;
   background: transparent;
   color: var(--titlebar-text);
 }
 /* 字形按钮的形状：B/I/U/S 用 CSS 摆出各自的体（不引图标字体，省一份资产）。 */
-#fmBodyLayout .fm-fmt-b { font-weight: 700; font-size: 13px; }
-#fmBodyLayout .fm-fmt-i { font-style: italic; font-family: Georgia, serif; font-size: 13px; }
-#fmBodyLayout .fm-fmt-u { text-decoration: underline; font-size: 13px; }
-#fmBodyLayout .fm-fmt-s { text-decoration: line-through; font-size: 13px; }
-#fmBodyLayout .fm-fmt-sup, #fmBodyLayout .fm-fmt-sub { font-size: 11px; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-b { font-weight: 700; font-size: 13px; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-i { font-style: italic; font-family: Georgia, serif; font-size: 13px; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-u { text-decoration: underline; font-size: 13px; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-s { text-decoration: line-through; font-size: 13px; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-sup, :is(#fmBodyLayout,#ofLayout) .fm-fmt-sub { font-size: 11px; }
 
-#fmBodyLayout .fm-fmt-select {
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-select {
   height: 24px;
   max-width: 88px;
   padding: 0 4px;
@@ -100,23 +105,23 @@
   font-size: 12px;
   cursor: pointer;
 }
-#fmBodyLayout .fm-fmt-font { max-width: 116px; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-font { max-width: 116px; }
 /* 段落样式那一枚比字体再宽一档：中文模板里的样式名是「正文文本缩进」这类六到八字，
    收到字体的宽度就把名字截成「正文文本缩…》，而这一枚下拉唯一的可读性就是名字。 */
-#fmBodyLayout .fm-fmt-style { max-width: 128px; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-style { max-width: 128px; }
 /* 字号那一枚的选项写着「小四 12pt」两截（中文名 + 磅值）：只给字号表那串中文名的宽度，
    磅值就被裁掉，而用户核对的正是磅值。 */
-#fmBodyLayout .fm-fmt-size { max-width: 112px; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-size { max-width: 112px; }
 /* 颜色下拉比其余下拉窄一档：它的选项文字（「自动颜色」这类）本就是最短的那批，
    跟着中性色域走只是把工具栏往右推。 */
-#fmBodyLayout .fm-fmt-color { max-width: 72px; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-color { max-width: 72px; }
 /* 大纲级别那一枚：最长的一项是「9 级标题」，比字号/字体两枚短一档。 */
-#fmBodyLayout .fm-fmt-outline { max-width: 96px; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-outline { max-width: 96px; }
 
 /* 查找那一组：放大镜 + 输入框 + 两枚跳 + 命中数，整组贴在工具栏右端（尾组里排第一）。
    带一道描边成一个「控件」的形状，而不是三个裸元素——输入框在深色工具栏上没有边框时，
    看上去就是工具栏上的一道划痕。 */
-#fmBodyLayout .fm-fmt-find {
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-find {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -125,12 +130,12 @@
   border-radius: 4px;
   background: var(--input-bg);
 }
-#fmBodyLayout .fm-fmt-find-ico {
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-find-ico {
   display: inline-flex;
   align-items: center;
   color: var(--text-dim);
 }
-#fmBodyLayout .fm-fmt-find-box {
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-find-box {
   width: 118px;
   height: 22px;
   padding: 0 2px;
@@ -141,10 +146,10 @@
   /* 深色底上浏览器给的 type=search 默认带一层内阴影与圆角，这里只留一条扁平的框。 */
   box-shadow: none;
 }
-#fmBodyLayout .fm-fmt-find-box:focus { outline: none; }
-#fmBodyLayout .fm-fmt-find-box::placeholder { color: var(--text-dim); opacity: 1; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-find-box:focus { outline: none; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-find-box::placeholder { color: var(--text-dim); opacity: 1; }
 /* 命中数固定给一段宽度：空→「3/17」→「无匹配」三种长度来回跳会把尾组推着左右抖。 */
-#fmBodyLayout .fm-fmt-count {
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-count {
   min-width: 42px;
   color: var(--text-dim);
   font-size: 11px;
@@ -156,7 +161,7 @@
    「整篇怎么办」，一排就是「局部 vs 整体」的对照。原先它独占一行（flex-basis:100%），
    把工具栏撑成两行；现在收成一段定宽灰字，超长省略号截断（完整的话在 title 里没有，
    它本身就是一句话，截断后仍看得出是哪一段/哪个范围）。 */
-#fmBodyLayout .fm-fmt-hint {
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-hint {
   max-width: 300px;
   margin-right: 4px;
   color: var(--text-dim);
@@ -167,7 +172,7 @@
 }
 
 /* 提示条：跳过的操作逐条列原因（点一下没反应是最难查的一种，所以要看得见）。 */
-#fmBodyLayout .fm-fmt-note {
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-note {
   margin: 6px auto 0;
   max-width: 720pt;
   padding: 6px 12px;
@@ -178,7 +183,7 @@
   font-size: 12px;
   line-height: 1.5;
 }
-#fmBodyLayout .fm-fmt-note-head { color: var(--warning); margin-bottom: 2px; }
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-note-head { color: var(--warning); margin-bottom: 2px; }
 
 /* 纸面上可编辑的段落：悬停给一点提示（这是「点我放光标」的可见性），
    但**不改任何版式量**——纸面里每一条排版样式都是 inline 的，这里只加一层淡淡的描边。 */

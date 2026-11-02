@@ -44,8 +44,12 @@ var listSelRules = []string{
 	".session-item.active",
 	".wm-cat-item.active",
 	".ct-list-item.active",
+	// 能力自检「工具调用」页签里被勾选的工具行（底色单独一条理由：整行是勾选态，不是当前项）。
+	".ct-list-item.ct-li-picked",
 	".kbmp-doc.active",
 	".st-task-item.active",
+	// 工作流列表的当前项（叶子沿用 .wf-task-item 底色）。
+	".wf-task-item.active",
 	".slash-item.active",
 	".qm-submenu .qm-sub-opt.selected",
 	".role-preset-item.active",

@@ -350,8 +350,9 @@ func TestPackShipsLocalInferenceAndItsAssets(t *testing.T) {
 	if !strings.Contains(bat, "$h.Count -ne $want") {
 		t.Error(`pack_desktop.bat 的 zip 那道闸不再拿包内打印引擎条目数与源目录文件数对账（缺 "$h.Count -ne $want" 那句）`)
 	}
-	if !strings.Contains(bat, "$n -ne 7") {
-		t.Error(`pack_desktop.bat 的「除打印引擎外仍是七枚」那道闸变了：现在包里该有 exe、README、models 三份、lib 两枚，` +
+	if !strings.Contains(bat, "$n -ne 8") {
+		t.Error(`pack_desktop.bat 的「除打印引擎外仍是八枚」那道闸变了：现在包里该有 exe、README、agent-desktop dll、` +
+			`models 三份、lib 两枚（agent-desktop 那枚是 [3.5/5] 铺进去的，闸与白名单都要同批认它），` +
 			`改了资产清单要同批改这道闸，否则它拦不住「少铺一份模型」`)
 	}
 }

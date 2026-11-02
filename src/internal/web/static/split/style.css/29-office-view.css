@@ -1,0 +1,754 @@
+/* ═══════════════════════════════════════════════════════════════
+   29-office-view.css — 办公窗的壳（标题条 / 功能区页签 / 浅色 token 岛 / 那一格的骨架）
+
+   这一片只画「文件弹窗没有的那几样」：那条按形的强调色标题条、功能区上面那一行页签、
+   以及把 20~26 那五片版式 CSS 接进这一格的两层骨架（#ofLayout 竖排、.of-desk 横排）。
+   纸面、大纲栏、工具栏里的每一枚控件、状态栏那三档读数——一条都不在这里重写，
+   它们靠 :is(#fmBodyLayout,#ofLayout) 那批选择子自己就管到这一格（宿主表的 CSS 那一半）。
+   抄一份的后果与 JS 那边同一条：同一处 bug 要修两遍，而第二份永远比第一份晚修。
+
+   下面每一个数都是从 roe-desktop 那三页的源码上抄的（crates/slint-shell/ui/app.slint 与
+   ribbon 目录下那几片 .slint），不是照着截图估的：估出来的数会差一两像素，而一两像素正是「看着像」与
+   「是那一页」的分界。三形共用的那几档（功能区 88px、状态栏 24px）写在共用规则里，
+   只有页签条那一档按形换（Word 28px，Excel / PPT 32px——源码里就是这么不一致的，照抄）。
+
+   三条口径：
+   ① 这一窗是一座**浅色岛**，不是「把主题换成浅色」。做法是在 .office-view 这一层把版式那一族
+      要用的那几枚 token 各重定义一遍（--text / --border / --titlebar / --hover-bg…），
+      于是继承下来的每一条既有规则都落在浅底上——不需要给哪枚控件补一条 scoped 规则，
+      而「逐枚补」正是这类改法最容易漏的地方：漏一枚就是白底白字，而它只在深色主题下出现。
+      全站的 :root 仍是 Darcula 那一份（01 片），这一层往外的任何东西都不受这里影响。
+   ② 强调色按形换（--of-accent / --of-accent-hover / --of-canvas），且只有三枚来源：
+      of-kind-docx / of-kind-xlsx / of-kind-pptx。类名由 15-office-view.js 挂在这一窗的根上，
+      别处一律不许自己写死某一支色——写死了就有了「标题条是 Word 的蓝、页签划线还是 Excel 的绿」
+      那种半换形。PowerPoint 那一支是 #c43e1b（窗框与页签用的这一支），
+      不是源码里对话框传的 #c43e1c：差一枚 16 进制位在屏幕上看不出来，在比对里就是另一支色。
+   ③ 三形的差别只改**位置与显隐**（哪一形有左栏、左栏多宽、有没有公式栏与表签条），
+      不改纸面里的任何一个数：纸上的字号、页边距、行距的唯一出处仍是后端发的 inline style。
+   ═══════════════════════════════════════════════════════════════ */
+
+/* ──── 这一窗的根：一层浅色 token ＋ 一枚覆盖整屏的壳 ──── */
+.office-view {
+  display: none;
+  position: fixed;
+  /* 与文件弹窗同一档起点：顶栏（含桌面壳的拖动条）留给外层，这一窗吃它下面那一片。 */
+  top: var(--topbar-h); left: 0;
+  width: 100vw; height: calc(100vh - var(--topbar-h));
+  flex-direction: column;
+  /* 10001：压过文件弹窗那一档 9999（这一窗是从它的列表里点开的，被压在下面就是「点了没反应」），
+     又必须低于确认框那档 10002——static_dialog_ceiling_fence_test.go 盯着这条全称命题。 */
+  z-index: 10001;
+  background: #fff;
+  color: #222222;
+  /* 浅色岛的那几枚 token（名字与 :root 一一对应，取值对着 roe-desktop 的源码）：
+     --border 吃它那根结构性描边 #d0d0d0（功能区/状态栏/表签条/左栏分隔全是这一根），
+     --titlebar / --titlebar-text 是状态栏那一档的底色与字色（23 片的状态栏正是吃这两枚），
+     --accent 跟着强调色走：版式那一族里那两处吃 --accent 的（选中/按下态）在 Word 上是蓝、
+     在 Excel 上是绿，这才与标题条同属一形。 */
+  --text: #242424;
+  --text-dim: #666666;
+  --text-strong: #000000;
+  --border: #d0d0d0;
+  --border-strong: #c8c8c8;
+  --hover-bg: #ebebeb;
+  --accent-light: #dde8f8;
+  --input-bg: #ffffff;
+  --bg-2: #f9f9f9;
+  --titlebar: #f0f0f0;
+  --titlebar-text: #666666;
+  --accent: var(--of-accent, #2b579a);
+}
+.office-view.active { display: flex; }
+
+/* 三形的强调色、悬停色与纸外那一片桌面的底色。
+   悬停那一档（accent-light()）源码里逐形给过：Word #467bcb / Excel #32ae6a / PPT #e66746。
+   桌面底色 Word 与 PPT 都是 #e8e8e8，Excel 的画布是 #f0f0f0（它整片被网格铺满，这一档只在
+   网格没铺到的地方露出来）。 */
+#officeView.of-kind-docx { --of-accent: #2b579a; --of-accent-hover: #467bcb; --of-canvas: #e8e8e8; --of-tabbar-h: 28px; }
+#officeView.of-kind-xlsx { --of-accent: #217346; --of-accent-hover: #32ae6a; --of-canvas: #f0f0f0; --of-tabbar-h: 32px; }
+#officeView.of-kind-pptx { --of-accent: #c43e1b; --of-accent-hover: #e66746; --of-canvas: #e8e8e8; --of-tabbar-h: 32px; }
+
+/* ──── 标题条（源码里那一档 36px，左簇 x:8 / spacing:4） ──── */
+
+.of-titlebar {
+  flex: 0 0 36px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px 0 8px;
+  background: var(--of-accent, #2b579a);
+  color: #fff;
+  font-size: 13px;
+  user-select: none;
+}
+.of-tb-group { display: inline-flex; align-items: center; gap: 4px; }
+/* 右边那一组靠末：中间那枚文件名吃 flex:1，所以「靠末」必须由这一组自己说。 */
+.of-tb-right { margin-left: auto; }
+
+/* 标题条上的钮：只有图标，没有文字（图上就没有）。尺寸 28×26、圆角 3px，悬停吃那一形的亮一档。
+   可访问性靠 title（e2e 也按 id 与 title 认它们）。 */
+.of-tb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+}
+.of-tb-btn:hover:not(:disabled) { background: var(--of-accent-hover, #467bcb); }
+/* 禁用态必须看得见「按不动」：只降不透明度、不改 cursor 的话，用户会连点三下再怀疑文件坏了。
+   源码里那几枚没有禁用态（它按得动），这一档是我们这边的真相：xlsx / pptx 没有写侧。 */
+.of-tb-btn:disabled { opacity: .42; cursor: default; }
+.of-tb-btn .ui-ico { width: 16px; height: 16px; }
+
+.of-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: center;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 关闭那一枚是 div（与大纲栏头部同族）：15 片给它补了 Enter/Space，这里只管长相。
+   悬停底色用 #c42b1c 而不是那一形的强调色——源码里三形的关闭都是这一支红。 */
+.of-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 26px;
+  border-radius: 3px;
+  color: #fff;
+  cursor: pointer;
+}
+.of-close:hover { background: #c42b1c; }
+.of-close .ui-ico { width: 14px; height: 14px; }
+
+/* ──── 功能区：上面那行页签 ＋ 下面那行分组（21 片的 .fm-fmt-bar） ──── */
+
+.of-ribbon {
+  flex: 0 0 auto;
+  background: #fff;
+  border-bottom: 1px solid var(--border);
+}
+
+.of-ribbon-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 0;
+  height: var(--of-tabbar-h, 28px);
+  padding: 0 8px;
+  background: #fff;
+  /* 页签条底下那根是细发丝 #e1e1e1（源码里 tab strip 的 hairline 与功能区的描边不是一根），
+     所以这里不写进 var(--border)。 */
+  border-bottom: 1px solid #e1e1e1;
+  font-size: 13px;
+  /* 页签名单比窗口窄时不许折行：折一行就把下面那行分组挤下去，整条功能区的形状就没了。 */
+  white-space: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+/* 页签里的每一条由 15b 现造，样式也住在那一批（这一片不替还没出生的东西写规则）。 */
+
+/* 分组那一行：21 片给它的底色是 --titlebar（弹窗那条工具栏要贴住深色状态栏），
+   这一窗里功能区是白底、且高出一整档 88px（源码里三形的 ribbon 内容都是 88px）。
+   只换背景与高度，控件本身一条不动——写在 29 而不是改 21：改了 21 就把文件弹窗那条工具栏
+   一起翻成浅色了（用户裁定：不许动原预览页）。
+   align-items 改成 stretch 是给 15b 那批「一组一列、底下带名字」的排法让路：
+   不 stretch 的话每一组只按自己的内容长高，88px 那一档就成了一条对不齐的空带。 */
+#ofRibbon .fm-fmt-bar {
+  min-height: 88px;
+  align-items: center;
+  padding: 4px 4px 3px;
+  gap: 0;
+  background: #fff;
+  color: #222222;
+  border-bottom: none;
+}
+/* 一组：内容带 65px + 名字带 16px（源码 RibbonGroup 的算法：88−4−3−16）。
+   我们每组的控件只有一行，所以内容带里垂直居中，而不是像 Word 那样排两行——
+   少排一行是「我们没有那么多能落盘的钮」，那才是这里的真相。
+   名字带（.fm-fmt-gname）在弹窗那一路被 21 片整条藏掉，只有这一窗露出来，所以那 16px 的外距
+   也只在功能区里加：它落在组的最下方、绝对定位，不占流，所以内容带要自己留出这一档高度。 */
+#ofRibbon .fm-fmt-group {
+  /* 一组里那一排仍是横排（21 片那条就是 inline-flex 一行控件）：这一窗只换外距与分隔线画法。
+     别把它改成 column——名字带那一层是绝对定位的（见下面的 .fm-fmt-gname），组里并没有第二行，
+     竖排会把每一枚控件各占一行，功能区那条从 88px 被顶到 300px 上下。 */
+  align-items: center;
+  align-self: stretch;
+  gap: 1px;
+  padding: 0 5px 16px 4px;
+  margin: 0;
+  border-right: none;
+}
+/* 组与组之间那根描边：源码画在组的最右 1px、上下各缩进 8px，用 var(--border) 那一档。
+   写在 ::after 而不是 border-right：21 片那条 border-right 在弹窗里是贴边的，
+   这一窗要的是缩进 8px 的那一根，改 21 又会动到原预览页。 */
+#ofRibbon .fm-fmt-group::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: var(--border);
+}
+#ofRibbon .fm-fmt-group { position: relative; }
+/* 最后一段（查找那一组与「默认值 / 页面设置」那两枚）贴着右边缘，不需要再描一根。 */
+#ofRibbon .fm-fmt-tail { padding-left: 6px; }
+
+/* 提示条（「跳过 N 处」那一族）在功能区下面：21 片给它的是「贴在纸面上方」的那套外距与最大宽，
+   搬进功能区要跟着这一格的宽度走，所以只改这两条，颜色与字重仍归 21。 */
+#ofRibbon .fm-fmt-note {
+  max-width: none;
+  margin: 0 10px 8px;
+}
+
+/* ──── 那一格的骨架 ──── */
+
+/* 竖排：功能区 / 桌面那一横排。23 片那批 :is() 规则吃的是这一枚 id，
+   而它们默认这一格是**横排**（弹窗那一格确实是横排），所以这里显式改成竖排——
+   不写 flex-direction 的话，功能区会被当成横排的第一栏，整格读成一列三行。 */
+#ofLayout {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--of-canvas, #e8e8e8);
+}
+/* 横排：左栏 | 主区（这一层才是 23 片那套「大纲栏 + 主区」的容器）。
+   gap 显式写 0 与弹窗同一条理由：左栏自己有 border-right，再来一道缝就把纸推右了。 */
+.of-desk {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  gap: 0;
+  overflow: hidden;
+}
+
+/* ──── 底部状态栏（三形共用那一档 24px） ──── */
+
+/* 23 片给它的形状已经对了（一行、读数在左、缩放在右），这里只补源码那三档数：
+   高度定死 24px、上下沿那根描边、以及字号从 11.5 收到 11。
+   不改 23 而在这里覆盖，同一条理由：原预览页一个字都不动。 */
+#ofLayout .fm-doc-status {
+  height: 24px;
+  padding: 0 12px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+/* 「共几页」那一句在浅底上要比深底上更淡一档才不刺眼（源码：#666 那一档，两边同值）。 */
+#ofLayout .fm-doc-page { color: var(--text-dim); }
+/* 字数只有 Word 那一形报（源码里那一枚的显隐条件就是 doc-type == "writer"）。
+   另两形不是量不出字数，是「第几页/第几张」在那两形上不是它们的主口径——
+   留着一句谁也不看的话，等于把状态栏最贵的一档宽度白占。 */
+#officeView.of-kind-xlsx #ofLayout .fm-doc-words,
+#officeView.of-kind-pptx #ofLayout .fm-doc-words { display: none; }
+/* 缩放那一组：源码里 −／+ 各 18px、14px 字，百分比 40px、11px 字。 */
+#ofLayout .fm-zoom-btn { min-width: 18px; font-size: 14px; color: var(--text-dim); }
+#ofLayout .fm-zoom-val { min-width: 40px; font-size: 11px; color: #444444; }
+#ofLayout .fm-zoom-btn:hover,
+#ofLayout .fm-zoom-val:hover { color: #333333; }
+
+
+/* ──── 只有 xlsx 有的两条横栏（图上那一上一下：公式栏 / 表签条） ──── */
+
+/* 公式栏 28px，底色 #f9f9f9（源码 CalcFormulaBar）。三枚元素都是**回显**：
+   地址与原文由 15 片的 officeFormulaEcho 写进去，点格子时由 15c 递，input 是 readonly。
+   display:flex 必须配下面那条 [hidden]——本仓库没有全局 [hidden] 规则（20/21 两片各记过一次同族坑），
+   而 officeChrome 靠的就是那枚属性：漏一条就是「Word 那形顶上挂着一条空公式栏」。 */
+.of-formula {
+  flex: 0 0 28px;
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
+  font-size: 12px;
+  color: var(--text);
+}
+.of-formula[hidden] { display: none; }
+
+/* 左格＝地址（80px，与源码那一枚 name box 同宽）：读的是点着那一格落在哪一列哪一行。 */
+.of-fb-name {
+  flex: 0 0 80px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-right: 1px solid var(--border);
+  background: var(--bg-2);
+  color: var(--text-dim);
+  overflow: hidden;
+  white-space: nowrap;
+}
+/* 中间那枚 fx：源码里是 #489189、斜体、700、12px。它不是按钮（没有能按的动作），
+   所以用 span 而不是 button——给一枚按下去什么都不做的 fx 就是假旋钮。 */
+.of-fb-fx {
+  flex: 0 0 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-right: 1px solid var(--border);
+  color: #489189;
+  font-style: italic;
+  font-weight: 700;
+}
+/* 右格＝原文：白底、占满余下宽度。max 那一档留给 input 自己滚，不折行——
+   表格里一个单元格本来就是一行，折行会把 28px 那一档撑破。 */
+.of-fb-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: var(--input-bg);
+  color: var(--text);
+  font: inherit;
+  padding: 0 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 底部表签条 28px，底色 #f0f0f0，上面那根是结构性描边 var(--border)。
+   名单里的每一条由 app.js/15c 那一路现造（同一份 FmNavState.items 的第二枚投影，点下去走 fmNavGoto），
+   样式只有这里一个出处。
+   左边留 4px、右边留 8px：源码里那排 tab 贴着左沿，但「+ 新建一张表」我们没有——
+   后端没有建表的写侧，画一枚加号就是假旋钮。 */
+.of-sheetbar {
+  flex: 0 0 28px;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 0 8px 0 4px;
+  border-top: 1px solid var(--border);
+  background: #f0f0f0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+}
+.of-sheetbar[hidden] { display: none; }
+
+/* 一枚表签（15c 现造的 button）。对齐靠上面那条 flex-end，所以每一枚自己只定高 22px：
+   与那条 28px 之间余下的 6px 就是图上「签牌坐在槽里」那一档缝。
+   选中那一枚的形状抄 Excel 那页：白底 + 上沿两角圆 + 底边压一根当形强调色（源码给的是
+   强调色 2px 的下沿，而不是整枚描边——整枚描边会把相邻两张签连成一条框）。 */
+.of-sheet {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 3px 3px 0 0;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.of-sheet:hover { background: #e2e2e2; color: var(--text); }
+/* box-shadow 的 inset 画那一根下沿：不占盒子尺寸，所以选中与未选中的高度逐像素相同
+   （改成 border-bottom 会让亮着那一枚高出 2px，把 28px 那一档顶破）。 */
+.of-sheet.on {
+  background: #fff;
+  color: var(--text-strong);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--of-accent, #217346), 0 -1px 0 var(--border);
+}
+
+/* 点着那一格的选中框（15c 只给当前那一枚挂 class）。
+   必须是 outline 而不能是 border：数据格的盒子尺寸由后端按文件写的行高列宽定死，
+   加 1px 边框就把行顶高——static_doc_preview_fence_test.go 盯的正是「文件里的数不许有第二个出处」。
+   这里带 #ofLayout 前缀：这一形只在办公窗里有那一条回显栏，弹窗那一格不该长出绿框。 */
+#ofLayout td.ws-cell.of-cell-on {
+  outline: 2px solid var(--of-accent, #217346);
+  outline-offset: -2px;
+}
+
+/* ──── 左栏按形换：哪一形有、多宽（口径③：只改位置与显隐，不碰纸面） ──── */
+
+/* Excel 那页没有左栏（图上就没有），23 片那条 208px 在这一形上是凭空多出来的一列。
+   判据住在皮而不是 JS：officeChrome 只负责把 of-kind-* 换对，「哪一形有左栏」是版式事实。 */
+#officeView.of-kind-xlsx #ofLayout .fm-outline { display: none; }
+
+/* PPT 那页的左栏是幻灯片缩略图名单，源码给的宽度是 160px（比 Word 的大纲栏窄 48px）。
+   这条必须连收起态一起管：本条算出来是 (2,2,0)，而 23 片那条 .fm-outline.collapsed 只有 (1,2,0)，
+   只写上面一条的话，pptx 的左栏收起后会停在 160px——那 26px 的一档被自己的宿主类盖掉了。 */
+#officeView.of-kind-pptx #ofLayout .fm-outline { flex-basis: 160px; }
+#officeView.of-kind-pptx #ofLayout .fm-outline.collapsed { flex-basis: 26px; }
+
+/* ──── 视图那一页（xlsx）那枚'网格线'的落地：只收文件没写的那两道缺省线 ──── */
+
+/* 24 片给 .ws-cell 写了缺省的右／下格线，而 sheetproc 把文件里写了的边框烘进格子的 inline
+   （src/internal/sheetproc/html.go 那一族）。inline 压过本条，所以这一条正好只关掉
+   '文件里没写'的那两道——与 Excel 那一枚'网格线'同一口径，不需要 !important，
+   也不会把文件里自己画的边框一起抹掉（那样就成了界面上的第二个出处）。
+   只改颜色不改粗细：格子宽与行高一个像素都不动，收线不会把网格重排。
+   表格外缘那一道（.ws-tbl 的 top／left）与行列坐标槽那三道是界面量，本条不碰。 */
+#officeView.of-no-grid #ofLayout .ws-cell {
+  border-right-color: transparent;
+  border-bottom-color: transparent;
+}
+
+/* ──── PPT 那一形的左栏：缩略图 + 编号角标 + 名字（15d 现造的行） ──── */
+
+/* 一行三件：上沿是「角标 + 缩略图」那一横排，下面才是名字。
+   26 片那条 .fm-outline-with-thumb 是「图在左、名在右」的一横排（PDF 那一族的比例），
+   这一形只有 160px 一栏，横排会把名字挤没，所以这里改成竖排。
+   white-space:normal：基类那条 nowrap 打在「整行只有一个文本节点」的假设上，
+   现在整行是两格，省略号归 .fm-outline-label 自己（26 片那条已经带着）。 */
+#officeView.of-kind-pptx #ofLayout .fm-outline-item.of-thumb-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  white-space: normal;
+  padding: 4px 2px;
+}
+.of-thumb-line {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+}
+/* 编号角标：图上那一枚是深底白字的小方（PowerPoint 给的是 #00000099 + 10px 字）。
+   它读的是**文件里的放映序号**（15d 从导航口径的那个属性取），不是名单下标。 */
+.of-thumb-no {
+  flex: 0 0 auto;
+  min-width: 16px;
+  padding: 1px 3px;
+  border-radius: 2px;
+  background: #00000099;
+  color: #fff;
+  font-size: 10px;
+  line-height: 1.3;
+  text-align: center;
+}
+/* 缩略图的槽：132×84（照 Impress 那一栏），overflow 裁掉超出部分——
+   宽画布（16:9）按比例缩到更矮，15d 会把槽高收下来；没收到就会压住下一行的名字。
+   box-sizing 定死：选中那一枚把描边从 1px 换到 2px，content-box 会让整行长高两像素。 */
+.of-thumb {
+  position: relative;
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  display: block;
+  width: 132px;
+  height: 84px;
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid var(--border);
+}
+/* 克隆进来的那张画布：阴影与描边在这一档尺寸上只会糊成一片灰，摘掉——
+   槽里要读的是版面构成，不是「这张纸飘在桌上」。 */
+.of-thumb .ws-slide { box-shadow: none; }
+/* 选中那一枚：整行不要 23 片那种「强调色底 + 白字」（那是段首名单的语义），
+   Impress 的左栏亮的是图的外框。两条覆盖都挂在 #officeView 上，比基类高。 */
+#officeView.of-kind-pptx #ofLayout .fm-outline-item.of-thumb-row.on {
+  background: transparent;
+  color: var(--text);
+}
+#officeView.of-kind-pptx #ofLayout .fm-outline-item.of-thumb-row.on .of-thumb {
+  border: 2px solid var(--of-accent, #c43e1b);
+}
+#officeView.of-kind-pptx #ofLayout .fm-outline-item.of-thumb-row.on .of-thumb-no {
+  background: var(--of-accent, #c43e1b);
+}
+/* ──── 功能区顶上那行页签（15b 现造，样式只有这一处出处） ──── */
+
+/* 一页一枚。尺寸与颜色抄自 roe-desktop 的 RibbonTab：宽＝文字 + 左右各 8（源码写作 label+16）、
+   13px、未选中 #444444、悬停是 #f0f0f0 的圆角 3px 药丸；选中那枚吃当形强调色 + 600 +
+   底边 2px 划线（源码那根线左右各缩进 2px，所以这里用 left/right 而不是通宽）。
+   用 button 而不是 span：原生就能 Tab 聚焦、Enter/Space 触发，不必像大纲栏头部那样自己补键盘。 */
+.of-tab {
+  position: relative;
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  background: transparent;
+  color: #444444;
+  font: inherit;
+  font-size: 13px;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.of-tab:hover { background: #f0f0f0; }
+.of-tab.on { color: var(--of-accent, #2b579a); font-weight: 600; }
+/* 选中态已经有那根线，再叠一枚悬停药丸就读成「两枚同时选中」。 */
+.of-tab.on:hover { background: transparent; }
+.of-tab.on::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  bottom: 0;
+  height: 2px;
+  background: var(--of-accent, #2b579a);
+}
+
+/* 非「开始」那一页的那一句话：占的正是工具栏那一档 88px——工具栏被藏起来之后那一档不能空着
+   （一条空灰带与一枚假旋钮是同一类东西）。基态永远 display:none，露不露由根上的 of-tab-alt 判。
+   两条 of-tab-alt 规则都挂在 #officeView 上，比 21 片那条 .fm-fmt-bar 的 (1,1,0) 高：
+   08f 每次挂载都会写 bar.hidden = false，用属性换可见性就会和它打架（15b 口径①）。 */
+.of-tab-note {
+  display: none;
+  align-items: center;
+  min-height: 88px;
+  padding: 0 12px 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-dim);
+}
+#officeView.of-tab-alt #ofRibbon .of-tab-note { display: flex; }
+#officeView.of-tab-alt #ofRibbon .fm-fmt-bar { display: none; }
+
+/* ──── 分组的名字带 + 那一排只读回显（xlsx 的一格 / pptx 的一枚形状） ──── */
+
+/* 名字带：Word / Calc / Impress 那三页的每一组底下都写着组名（源码 RibbonGroup@label）。
+   它绝对定位在组的最下 16px，不进流——组里只有「一行控件 + 一个名字」两档高度，若让它占流
+   就得把 .fm-fmt-group 改成 column，而那一改每枚控件各占一行（21 片那条就是横排一行控件）。
+   基态由 21 片那条 .fm-fmt-gname{display:none} 定：弹窗那一格永远不露它（用户裁定：原预览页一字不改）。 */
+#ofRibbon .fm-fmt-gname {
+  display: block;
+  position: absolute;
+  left: 4px;
+  right: 5px;
+  bottom: 0;
+  text-align: center;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* 只读回显行：点着一格／一枚形状之后，功能区那一档说的不是「能改什么」，而是「文件里写着什么」。
+   基态不显形，露不露由根上的 of-echo-on 判（15b 口径①：与 of-tab-alt 同一族，绝不用 hidden 属性——
+   那一枚属性归 08f 的 fmFmtMount 写，两处开关迟早分叉）。
+   高仍占 88px：这一档在换到回显时不许塌，塌了纸面就跟着往上跳一格。 */
+.of-echo {
+  display: none;
+  align-items: center;
+  min-height: 88px;
+  padding: 4px 4px 3px;
+  gap: 0;
+  background: #fff;
+  color: #222222;
+  overflow-x: auto;
+}
+#officeView.of-echo-on #ofRibbon .of-echo { display: flex; }
+/* 回显行出现时把那句话说掉：那一行的可见性只由这一条判，officeTabSay 在回显态里写的是空串——
+   两处各判一半就是第二个出处。这一条必须排在上面那两条 of-tab-alt 之后：两边特异度都是 (2,2,0)，
+   先写的会被后写的顶掉，而「停在开始页、点过一格、还看得见上一句说明」正是那种顶出来的症状。 */
+#officeView.of-echo-on #ofRibbon .of-tab-note { display: none; }
+
+/* ──── #ofTabCtl 这一格：'插入''布局'那两页的真控件行（下面还有一条 '开始' 的补充排） ──── */
+
+/* 基态不显形，露不露只由根上的 of-tab-ctl 判（口径①：这一族的可见性一律走类，不走 hidden 属性）。
+   前缀取 #ofRibbon #ofTabCtl（两枚 id）而不是光 #ofTabCtl：21 片那条
+   `:is(#fmBodyLayout,#ofLayout) .fm-fmt-bar{display:flex}` 的特异度是 (1,1,0)，
+   单枚 id 的 (1,0,0) 顶不过它——症状是这一行在「开始」那一页也挂着，两排控件叠在一起。 */
+#ofRibbon #ofTabCtl { display: none; }
+/* 三枚 id（(3,1,0)）盖过上面那条把 .fm-fmt-bar 整条藏掉的 (2,2,0)：
+   停在「布局」那一页时要藏的是 08f 那条开始工具栏，不是这一条。 */
+#officeView.of-tab-ctl #ofRibbon #ofTabCtl { display: flex; }
+/* 反向的那一条：这一行亮着时，08f 那条「开始」工具栏必须灭掉。上面那条 of-tab-alt 的
+   `#ofRibbon .fm-fmt-bar{display:none}` 只在既非开始、又无控件也无回显时生效，而 of-tab-ctl
+   恰恰把 alt 顶掉了 —— 于是两排 .fm-fmt-bar 同时是 flex（实测：点「插入」后
+   #ofRibbonBody 的计算 display 仍为 flex，功能区成了上下两排）。
+   选择器按 id 点名单挑 #ofRibbonBody，不用类：这条的赢家是 (4,1,0)，且只影响办公窗的 docx。 */
+#officeView.of-tab-ctl #ofRibbon #ofRibbonBody { display: none; }
+/* 这一行露出来时把那句话说掉：与上面两条互斥同一族写法，且必须排在 of-tab-alt 那条 flex 之后
+   （两边特异度同为 (2,2,0)，赢的是后写的）。 */
+#officeView.of-tab-ctl #ofRibbon .of-tab-note { display: none; }
+
+/* ──── Word '开始'那一页的补充控件行（同一格 #ofTabCtl，仍由 15e 现造） ──── */
+
+/* 上面那一排（of-tab-ctl）是'这一页没有能落盘的开始工具栏，所以换成这一页自己的控件行'——
+   它带着那条把 #ofRibbonBody 藏掉的 (4,1,0) 规则。这一条不是那种换法：
+   '开始'既有 08f 那条共用工具栏（字体 / 字号 / 行距那些），又在它下面多补一排
+   后端早就支持、而那条工具栏没画的字段（段前段后 / 缩进 / 字符度量 / 那一族布尔）。
+   所以这里只把 #ofTabCtl 摆出来，不碰 #ofRibbonBody，也不碰那句话——
+   两排同时亮着是这一页的形状，不是 bug；其余各页仍由上面那一组互斥规则管。
+   特异度与上面那条 of-tab-ctl 同为 (3,1,0)，两枚类不会互相顶掉。 */
+#officeView.of-start-ctl #ofRibbon #ofTabCtl { display: flex; }
+
+/* 一枚数字控件：标签压在输入框上面。Word 那一页把「上边距 3.18 厘米」这种量排成
+   小标题 + 输入框两行，我们只有一行控件的高度（65px 内容带），竖排正好塞进去。
+   输入框带边框与指针形状（与上面那排只读回显相反：这一排每枚都发得出补丁）。 */
+.of-ctl-num {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin: 0 3px;
+}
+.of-ctl-k {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.of-ctl-v {
+  width: 58px;
+  padding: 1px 3px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: #fff;
+  color: #222222;
+}
+/* 那一排控件末尾的一句灰字：说的是「这一页还有什么本文件做不到」（表格、图片、超链接）。
+   它不是控件：没有边框、没有 cursor，按下去不动——与回显行同一纪律。 */
+.of-ctl-hint {
+  align-self: center;
+  margin-left: 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-dim);
+  white-space: normal;
+  max-width: 320px;
+}
+
+/* 一组里的读数排：这一组里没有按钮，所以组内不留缝（每条读数自己带 9px 左右内距，
+   再加缝会把一组撑到下一组底下）。前缀要带 #ofRibbon：上面那条 `#ofRibbon .fm-fmt-group`
+   的特异度是 (1,1,0)，只写 `.of-echo .fm-fmt-group` 是 (0,2,0)，会被它顶掉而静默失效。 */
+#ofRibbon .of-echo .fm-fmt-group { gap: 0; }
+/* 一格读数：上面一行是标签、下面一行是值（+ 色块）。为什么竖排而不是横排：
+   横排实测读成「字号 14pt加粗 是倾斜 否」——一串键值挤在一行里分不开组，
+   而这一排的全部用处就是让人一眼看清「这一格文件里写着什么」。
+   没有 border、没有 cursor——它是读数不是控件，给它套一枚下拉框的皮
+   就是「按得动、什么都不做」那枚假旋钮。 */
+.of-echo-item {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 0 9px;
+  white-space: nowrap;
+}
+.of-echo-k {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--text-dim);
+}
+.of-echo-v {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #222222;
+}
+/* 色块：只有那张色号真来自文件才挂（15b 口径③）。1px 描边是为了白底上看得清，
+   它画的是「这一格写着 #FFF」这件事，不是文件里的边框。 */
+.of-echo-sw {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  border: 1px solid var(--border);
+}
+
+/* 点着一枚形状的选中框：与 15c 那一格同一条判据——只能 outline，不能 border。
+   形状的尺寸是后端按文件写的 ext@cx/cy 折算成 pt 直接钉在 inline 上的，加 1px 边框
+   就把那一档顶高，而 24 片那条围栏盯的正是「文件里的数不许有第二个出处」。 */
+#ofLayout .ws-sh.of-sh-on {
+  outline: 2px solid var(--of-accent, #c43e1b);
+  outline-offset: -2px;
+}
+
+/* ──── 放映的覆盖层（15f 那一片写的两枚真钮放出来的那一层，只有 pptx 用得上） ────
+   几何抄的是放映这件事本身的形状：整块黑底、画面居中、比例不变形（PowerPoint 与 Impress 都这样）。
+   黑底与 HUD 那几档颜色**不吃浅色岛那批 token**：那层是'这一窗像不像 Office 那一页'的浅色，
+   而放映覆盖的是整屏，跟着主题走的话深色主题下会变成'灰底灰字，看不见 HUD'。
+   position: fixed 而不是 absolute：#ofLayout 带着 overflow:hidden，absolute 的那一层会被它裁掉，
+   于是覆盖层只盖得住功能区下面那一片，标题条还露在上面——fixed 的 containing block 是视口
+   （这一路上没有任何 transform/filter 祖先），才是'整窗都被放映盖住'那句承诺的形状。
+   z-index 只给 5：这一层不需要压过确认框那一档 10002，它躺在 .office-view(10001) 这座
+   层叠上下文**里面**，5 只在这座上下文里争先后（static_dialog_ceiling_fence_test.go 那条
+   全称命题因此仍然成立：改字与撤销那两扇确认框在放映开着时按不到，但根本不会有那种时刻）。 */
+.of-show {
+  position: fixed;
+  left: 0;
+  /* 与 .office-view 同一块盒子：顶栏（含桌面壳的拖动条与窗口钮）留给外层，
+     与 15 片文件头那句'这一窗吃它下面那一片'同一条口径。 */
+  top: var(--topbar-h);
+  width: 100vw;
+  height: calc(100vh - var(--topbar-h));
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+}
+/* 关掉那一档必须自带：全站没有 [hidden] 的兜底规则，自写 display 会把 hidden 顶掉
+   （那条实测坑记在 05 片与项目记忆里的'弹窗层叠天花板'那一条）。 */
+.of-show[hidden] { display: none !important; }
+
+/* 画面那一槽：flex 居中，溢出裁掉（缩不到的那一档留给 overflow，不让它把 HUD 顶下去）。
+   cursor:pointer 说的是'点画面就走下一张'——那一下真的会走，不是画上去的样子。 */
+.of-show-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: pointer;
+}
+/* 缩放后的那一格：15f 按'文件里的画布尺寸 × 那一档比例'把宽高写成 inline，
+   槽里居中的是这一格而不是原始画布——原始画布被 transform 挪动不影响布局，
+   不包这一格的话放大后的画面会往四个方向溢出去。 */
+.of-show-frame { position: relative; flex: 0 0 auto; overflow: hidden; background: #fff; }
+/* 克隆进来的那一张：脱流贴到这一格的左上角，投影摘掉（黑底上那圈灰只会读成'画面脏了'）。
+   选择子必须带 #ofLayout：纸面那一条 :is(#fmBodyLayout,#ofLayout) .ws-slide 的特异度是 (1,1,0)，
+   只写 .of-show-frame .ws-slide 是 (0,2,0)，顶不过它——症状是 position 仍是 relative、
+   画布把 .of-show-frame 顶成原始尺寸，整张画面溢出一半。 */
+#ofLayout .of-show-frame .ws-slide {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-shadow: none;
+  transform-origin: 0 0;
+}
+
+/* 下沿那一排：读数在左，三枚钮在右。常驻而不是悬停才出现（那种占位元素会抖）。 */
+.of-show-hud {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: #1b1b1b;
+  border-top: 1px solid #3a3a3a;
+  color: #dddddd;
+  font-size: 12px;
+}
+.of-show-no { margin-right: auto; }
+.of-show-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid #4a4a4a;
+  border-radius: 3px;
+  background: #2b2b2b;
+  color: #dddddd;
+  font: inherit;
+  cursor: pointer;
+}
+.of-show-btn:hover:not(:disabled) { background: #3a3a3a; }
+/* '退出放映'与两枚步钮同族不同档：它是结束整场，而不是走一张。
+   左边那一段空隙把它与‹ ›分开，描边换成偏暖的一档——三枚长得一模一样时，
+   用户要靠读字才知道按哪一枚；这一条让'退出'在形状上就先说不一样。 */
+.of-show-exit {
+  margin-left: 8px;
+  border-color: #6b4a2a;
+}
+/* 到头与到底那两档由 15f 改成灭的：'这一枚现在按不动'是页面上说得出口的真话，
+   亮着而按下去不动才是假旋钮。 */
+.of-show-btn:disabled { opacity: .4; cursor: default; }

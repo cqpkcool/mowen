@@ -60,21 +60,35 @@ type WorkflowGraph struct {
 }
 
 // Workflow 一个工作流定义（= 一张带触发策略的工作流画布）。
+//
+// 工作流画布只编排「工作流」本身，不复刻 agentloop 的内部节点——agentloop 是员工（worker）
+// 名下那张画布，已经在那边设计好了，这里只引用。引用分两层：
+//   - Workflow.WorkerID + Workflow.LoopType：整条工作流默认用哪个员工的哪个 agentloop；
+//   - 节点 config["loopType"]：单个节点可覆盖工作流默认值（空 = 跟随工作流）。
 type Workflow struct {
-	ID           string
-	Name         string
-	Builtin      bool   // 内置工作流（默认工作流 / 自动投简历），不可删除
-	Enabled      bool   // 是否启用（auto 触发时是否有效）
-	Trigger      string // TriggerManual / TriggerAuto
-	Cron         string // 兼容 cron（可选）
-	IntervalSec  int    // auto 触发间隔（秒）
-	Graph        WorkflowGraph
-	CreatedAt    int64
-	UpdatedAt    int64
-	LastRunAt    int64
-	LastStatus   string
-	LastSummary  string
-	NextRunAt    int64
+	ID          string
+	Name        string
+	Builtin     bool   // 内置工作流（默认工作流 / 自动投简历），不可删除
+	Enabled     bool   // 是否启用（auto 触发时是否有效）
+	Trigger     string // TriggerManual / TriggerAuto
+	Cron        string // 兼容 cron（可选）
+	IntervalSec int    // auto 触发间隔（秒）
+	WorkerID    string // 绑定的员工；决定 LoopType 下拉的候选与执行时调哪张 agentloop 画布
+	LoopType    string // 工作流级默认 agentloop 类型（空 = 跟随该员工画布当前类型）
+	Graph       WorkflowGraph
+	// GraphUnreadable / GraphErr / GraphRaw 只在**读侧**存在：库里那份 graph_json 解析不出来时，
+	// 空画布与坏画布在界面上长得一样（都是没有节点），病因却不同——前者是用户没画，
+	// 后者是盘上的字节读不出来。不标记就会把「读不出来」报成「缺少开始节点」，
+	// 而用户随手一次保存（改间隔、启停）会把还能捞回来的原文覆盖成 {}。
+	GraphUnreadable bool
+	GraphErr        string
+	GraphRaw        string
+	CreatedAt       int64
+	UpdatedAt       int64
+	LastRunAt       int64
+	LastStatus      string
+	LastSummary     string
+	NextRunAt       int64
 }
 
 // Run 一次触发的执行记录。
@@ -94,6 +108,28 @@ type Store struct{ db *sql.DB }
 // NewStore 构造。
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 
+// wfDefCols 需幂等补齐的列（键=列名，值=DDL 类型）。
+//
+// CREATE TABLE IF NOT EXISTS 对「已存在的表」什么都不做，升级上来的老库必须靠 ALTER 补列。
+// 漏掉这一步的症状很阴：保存不报错、读回来是空串（SELECT 不认识列名才会报错，ADD 漏了不会）。
+var wfDefCols = []struct{ col, ddl string }{
+	{"worker_id", "TEXT NOT NULL DEFAULT ''"},
+	{"loop_type", "TEXT NOT NULL DEFAULT ''"},
+}
+
+// ensureColumn 幂等补一列：已存在则跳过。
+func (s *Store) ensureColumn(col, ddl string) {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(1) FROM pragma_table_info('workflow_defs') WHERE name=?`, col).Scan(&n); err != nil || n > 0 {
+		return
+	}
+	if _, err := s.db.Exec(`ALTER TABLE workflow_defs ADD COLUMN ` + col + ` ` + ddl); err != nil {
+		common.LogOf("workflow").Errorf("迁移补列失败 workflow_defs.%s: %v", col, err)
+		return
+	}
+	common.LogOf("workflow").Infof("迁移：为 workflow_defs 补列 %s", col)
+}
+
 // EnsureSchema 建表。
 func (s *Store) EnsureSchema() error {
 	stmts := []string{
@@ -105,6 +141,8 @@ func (s *Store) EnsureSchema() error {
 			trigger TEXT NOT NULL DEFAULT 'manual',
 			cron TEXT NOT NULL DEFAULT '',
 			interval_sec INTEGER NOT NULL DEFAULT 0,
+			worker_id TEXT NOT NULL DEFAULT '',
+			loop_type TEXT NOT NULL DEFAULT '',
 			graph_json TEXT NOT NULL DEFAULT '{}',
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL,
@@ -123,62 +161,33 @@ func (s *Store) EnsureSchema() error {
 			duration_ms INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_workflow_runs_wf ON workflow_runs(workflow_id, trigger_at)`,
+		// 老版本 Save 漏写 created_at（新行落 0），列表按创建顺序排时会全部挤到最前；用 updated_at 回填一次。
+		`UPDATE workflow_defs SET created_at=updated_at WHERE created_at=0`,
 	}
 	for _, st := range stmts {
 		if _, err := s.db.Exec(st); err != nil {
 			return common.ErrInternal("建工作流表失败: "+st, err)
 		}
 	}
+	for _, c := range wfDefCols {
+		s.ensureColumn(c.col, c.ddl)
+	}
 	return nil
 }
 
-// List 列举全部工作流（按创建顺序）。
-func (s *Store) List() ([]Workflow, error) {
-	rows, err := s.db.Query(`SELECT id,name,builtin,enabled,trigger,cron,interval_sec,graph_json,created_at,updated_at,last_run_at,last_status,last_summary,next_run_at FROM workflow_defs ORDER BY created_at ASC`)
-	if err != nil {
-		return nil, common.ErrInternal("列举工作流失败", err)
-	}
-	defer rows.Close()
-	var out []Workflow
-	for rows.Next() {
-		var w Workflow
-		var builtin, enabled, createdAt, updatedAt, lastRunAt, nextRunAt int64
-		var gj string
-		if err := rows.Scan(&w.ID, &w.Name, &builtin, &enabled, &w.Trigger, &w.Cron, &w.IntervalSec, &gj, &createdAt, &updatedAt, &lastRunAt, &w.LastStatus, &w.LastSummary, &nextRunAt); err != nil {
-			return nil, common.ErrInternal("扫描工作流失败", err)
-		}
-		w.Builtin = builtin != 0
-		w.Enabled = enabled != 0
-		w.CreatedAt = createdAt
-		w.UpdatedAt = updatedAt
-		w.LastRunAt = lastRunAt
-		w.NextRunAt = nextRunAt
-		if gj != "" {
-			var g WorkflowGraph
-			if err := json.Unmarshal([]byte(gj), &g); err == nil {
-				w.Graph = g
-			}
-		}
-		out = append(out, w)
-	}
-	return out, rows.Err()
-}
+// wfDefSelectCols SELECT 列清单（与 wfScanWorkflow 的 Scan 顺序一一对应）。
+//
+// ⚠ 加列必须同时改这里和 Scan：漏改 SELECT 是静默杀伤——保存写进去了、读回来恒为空串，且不报错。
+const wfDefSelectCols = `id,name,builtin,enabled,trigger,cron,interval_sec,worker_id,loop_type,graph_json,created_at,updated_at,last_run_at,last_status,last_summary,next_run_at`
 
-// Get 按 id 取；不存在返回 (nil, nil)。
-func (s *Store) Get(id string) (*Workflow, error) {
-	rows, err := s.db.Query(`SELECT id,name,builtin,enabled,trigger,cron,interval_sec,graph_json,created_at,updated_at,last_run_at,last_status,last_summary,next_run_at FROM workflow_defs WHERE id=?`, id)
-	if err != nil {
-		return nil, common.ErrInternal("查询工作流失败", err)
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		return nil, nil
-	}
+// wfScanWorkflow 按 wfDefSelectCols 的顺序扫一行。
+func wfScanWorkflow(sc func(dest ...any) error) (Workflow, error) {
 	var w Workflow
 	var builtin, enabled, createdAt, updatedAt, lastRunAt, nextRunAt int64
 	var gj string
-	if err := rows.Scan(&w.ID, &w.Name, &builtin, &enabled, &w.Trigger, &w.Cron, &w.IntervalSec, &gj, &createdAt, &updatedAt, &lastRunAt, &w.LastStatus, &w.LastSummary, &nextRunAt); err != nil {
-		return nil, common.ErrInternal("扫描工作流失败", err)
+	if err := sc(&w.ID, &w.Name, &builtin, &enabled, &w.Trigger, &w.Cron, &w.IntervalSec,
+		&w.WorkerID, &w.LoopType, &gj, &createdAt, &updatedAt, &lastRunAt, &w.LastStatus, &w.LastSummary, &nextRunAt); err != nil {
+		return w, err
 	}
 	w.Builtin = builtin != 0
 	w.Enabled = enabled != 0
@@ -187,7 +196,49 @@ func (s *Store) Get(id string) (*Workflow, error) {
 	w.LastRunAt = lastRunAt
 	w.NextRunAt = nextRunAt
 	if gj != "" {
-		_ = json.Unmarshal([]byte(gj), &w.Graph)
+		w.GraphRaw = gj
+		if err := json.Unmarshal([]byte(gj), &w.Graph); err != nil {
+			// 不整表失败（一条坏了不许拖垮列表），但这**一条**必须标记并留下原文：
+			// 半解析出来的画布比空画布更危险，读数一律作废，只当「读不出来」处理。
+			w.Graph = WorkflowGraph{}
+			w.GraphUnreadable = true
+			w.GraphErr = err.Error()
+		}
+	}
+	return w, nil
+}
+
+// List 列举全部工作流（按创建顺序）。
+func (s *Store) List() ([]Workflow, error) {
+	rows, err := s.db.Query(`SELECT ` + wfDefSelectCols + ` FROM workflow_defs ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, common.ErrInternal("列举工作流失败", err)
+	}
+	defer rows.Close()
+	var out []Workflow
+	for rows.Next() {
+		w, err := wfScanWorkflow(rows.Scan)
+		if err != nil {
+			return nil, common.ErrInternal("扫描工作流失败", err)
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// Get 按 id 取；不存在返回 (nil, nil)。
+func (s *Store) Get(id string) (*Workflow, error) {
+	rows, err := s.db.Query(`SELECT `+wfDefSelectCols+` FROM workflow_defs WHERE id=?`, id)
+	if err != nil {
+		return nil, common.ErrInternal("查询工作流失败", err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, nil
+	}
+	w, err := wfScanWorkflow(rows.Scan)
+	if err != nil {
+		return nil, common.ErrInternal("扫描工作流失败", err)
 	}
 	return &w, nil
 }
@@ -201,18 +252,26 @@ func (s *Store) Save(w *Workflow) error {
 		w.Trigger = TriggerManual
 	}
 	now := time.Now().UnixMilli()
-	gj, err := json.Marshal(w.Graph)
+	if w.CreatedAt == 0 {
+		w.CreatedAt = now
+	}
+	gj, err := marshalWorkflowGraph(w)
 	if err != nil {
-		gj = []byte("{}")
+		// 画布序列化不了就整条不存：旧写法退化成往库里写 "{}"，保存回 200、界面上画布还在，
+		// 重开编辑器才发现节点全没了——而且那是唯一一次写库，已经无从恢复。
+		return common.ErrInternal("工作流画布无法序列化", err)
 	}
 	const upsert = `INSERT INTO workflow_defs
-		(id,name,builtin,enabled,trigger,cron,interval_sec,graph_json,created_at,updated_at,last_run_at,last_status,last_summary,next_run_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		(id,name,builtin,enabled,trigger,cron,interval_sec,worker_id,loop_type,graph_json,created_at,updated_at,last_run_at,last_status,last_summary,next_run_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 		name=excluded.name, builtin=excluded.builtin, enabled=excluded.enabled, trigger=excluded.trigger,
-		cron=excluded.cron, interval_sec=excluded.interval_sec, graph_json=excluded.graph_json,
+		cron=excluded.cron, interval_sec=excluded.interval_sec,
+		worker_id=excluded.worker_id, loop_type=excluded.loop_type,
+		graph_json=excluded.graph_json,
 		updated_at=excluded.updated_at, next_run_at=excluded.next_run_at`
-	_, err = s.db.Exec(upsert, w.ID, w.Name, b2i(w.Builtin), b2i(w.Enabled), w.Trigger, w.Cron, w.IntervalSec, string(gj), w.CreatedAt, now, w.LastRunAt, w.LastStatus, w.LastSummary, w.NextRunAt)
+	_, err = s.db.Exec(upsert, w.ID, w.Name, b2i(w.Builtin), b2i(w.Enabled), w.Trigger, w.Cron, w.IntervalSec,
+		w.WorkerID, w.LoopType, string(gj), w.CreatedAt, now, w.LastRunAt, w.LastStatus, w.LastSummary, w.NextRunAt)
 	if err != nil {
 		return common.ErrInternal("保存工作流失败", err)
 	}
@@ -220,12 +279,41 @@ func (s *Store) Save(w *Workflow) error {
 	return nil
 }
 
-// Delete 删除工作流（内置不可删，由调用方拦截）。
+// marshalWorkflowGraph 出要写进 graph_json 的那一份字节。
+//
+// 读不出来的那一条（GraphUnreadable）若没被交回一份新画布，就**原样写回盘上那份原文**：
+// 用户改个间隔、点一下启停，不该把还能靠外部修好的 JSON 覆盖成 {}；真在界面上重画了
+// （节点或边有任一样）才落新画布，并就此丢掉坏标记。
+func marshalWorkflowGraph(w *Workflow) ([]byte, error) {
+	if w.GraphUnreadable && w.GraphRaw != "" && len(w.Graph.Nodes) == 0 && len(w.Graph.Edges) == 0 {
+		return []byte(w.GraphRaw), nil
+	}
+	w.GraphUnreadable = false
+	w.GraphErr = ""
+	w.GraphRaw = ""
+	return json.Marshal(w.Graph)
+}
+
+// Delete 删除工作流（内置不可删，由调用方拦截）：执行记录与定义在同一个事务里删。
+//
+// 两条 DELETE 必须同生共死：分开的话，第二条一失败就留下一些没有主人的 run 行——
+// 列表按 workflow_defs 联接，那些记录在界面上再也看不见，但占用着库，
+// 且「同名重建」时会把旧 run 一起显示出来（用户看到的「执行历史」是别的一轮）。
+// 顺序仍是先 run 后定义：外键开启时反过来会当场违反约束。
 func (s *Store) Delete(id string) error {
-	if _, err := s.db.Exec(`DELETE FROM workflow_runs WHERE workflow_id=?`, id); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return common.ErrInternal("删除工作流失败", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM workflow_runs WHERE workflow_id=?`, id); err != nil {
+		_ = tx.Rollback() // 回滚失败不改写返回值：病因在上一条 DELETE，这里只是收尾
 		return common.ErrInternal("删除工作流执行记录失败", err)
 	}
-	if _, err := s.db.Exec(`DELETE FROM workflow_defs WHERE id=?`, id); err != nil {
+	if _, err := tx.Exec(`DELETE FROM workflow_defs WHERE id=?`, id); err != nil {
+		_ = tx.Rollback()
+		return common.ErrInternal("删除工作流失败", err)
+	}
+	if err := tx.Commit(); err != nil {
 		return common.ErrInternal("删除工作流失败", err)
 	}
 	return nil
@@ -289,9 +377,6 @@ func (s *Store) SetNextRunAt(workflowID string, nextRunAt int64) error {
 
 // SeedBuiltins 首次启动时写入内置工作流（默认工作流 / 自动投简历）。已存在（同 id）则跳过。
 func (s *Store) SeedBuiltins() error {
-	if _, err := s.Get(BuiltinDefaultID); err == nil {
-		// 已存在则不再重复播种（幂等）
-	}
 	def := defaultWorkflowDef()
 	app := autoApplyWorkflowDef()
 	for _, w := range []Workflow{def, app} {
@@ -314,9 +399,23 @@ func (s *Store) SeedBuiltins() error {
 
 // BuiltinDefaultID / BuiltinAutoApplyID 内置工作流固定 id（前端据此禁用删除）。
 const (
-	BuiltinDefaultID    = "wf_builtin_default"
-	BuiltinAutoApplyID  = "wf_builtin_auto_apply"
+	BuiltinDefaultID   = "wf_builtin_default"
+	BuiltinAutoApplyID = "wf_builtin_auto_apply"
 )
+
+// DefaultWorkflowTemplate 返回「默认工作流」的出厂画布（新建/预设加载用：不带内置 id、标为非内置）。
+func DefaultWorkflowTemplate() Workflow { return asTemplate(defaultWorkflowDef()) }
+
+// AutoApplyWorkflowTemplate 返回「自动投简历」的出厂画布（同上，但保留 auto 触发与默认间隔）。
+func AutoApplyWorkflowTemplate() Workflow { return asTemplate(autoApplyWorkflowDef()) }
+
+// asTemplate 把内置定义转成可另存的新工作流（id 由 Store.Save 生成）。
+func asTemplate(w Workflow) Workflow {
+	w.ID = ""
+	w.Builtin = false
+	w.CreatedAt = 0
+	return w
+}
 
 // defaultWorkflowDef 通用「默认工作流」画布：开始 → 模型 → 分类 → 工具 → 结束（对齐 agentloop 默认画布）。
 func defaultWorkflowDef() Workflow {
@@ -402,7 +501,7 @@ func autoApplyWorkflowDef() Workflow {
 		Enabled:     true,
 		Trigger:     TriggerAuto,
 		IntervalSec: 3600, // 默认每小时无任值守跑一轮
-		Graph: WorkflowGraph{Nodes: nodes, Edges: edges},
+		Graph:       WorkflowGraph{Nodes: nodes, Edges: edges},
 	}
 }
 

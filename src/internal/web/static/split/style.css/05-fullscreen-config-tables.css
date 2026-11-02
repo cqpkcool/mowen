@@ -257,24 +257,10 @@
   flex-direction: column;
   gap: 5px;
 }
-.cfg-fields .form-group > label,
-/* 个别标签右侧挂了动作钮（「图像与 OCR」的「工具测试…」，见 .cfg-label-row）：
-   包进那一层后标签不再是 .form-group 的直接子节点，样式必须跟着这条选择器走，否则
-   那一行会退回浏览器默认字号与颜色。 */
-.cfg-fields .cfg-label-row > label {
+.cfg-fields .form-group > label {
   font-size: 12px; color: var(--text-dim, #9aa0a6); font-weight: 500;
   line-height: 1.3;
-  /* .form-group label 给这一族每条标签垫了 5px 下边距：在这一行里它会把标签的边距盒
-     撑到与钮同高（16+5=21），align-items:center 于是算成「零余量可居中」——看上去文字
-     贴着钮的上沿。这一行由钮自己定高，标签不需要那 5px。 */
   margin-bottom: 0;
-}
-/* 标签行：个别标签右侧要挂一枚动作钮（「图像与 OCR」的「工具测试…」）。
-   包一层 flex 而不是把钮塞进 <label>：label 的 for= 会把点它的那一下转给下面的控件。 */
-.cfg-fields .cfg-label-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 .cfg-fields input[type=number],
 .cfg-fields select {

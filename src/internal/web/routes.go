@@ -91,6 +91,12 @@ var RouteTable = []RouteDef{
 
 	// 工作流模块（模仿定时任务）：无任值守的一张带触发策略的画布（默认工作流 / 自动投简历 / 用户自建）。
 	// 仅管工作流的 CRUD、启停、立即运行与执行记录；真正的「到点触发画布」由后端 workflow.Scheduler 周期执行。
+	// 预设画布（default / auto-apply）：前端「新建」与「自动投简历」按钮共用的节点表唯一出处。
+	{"GET", "/api/ai/workflows/presets/:name", "workflow"},
+	// 人工审核闭环：投递记录队列（读）+ 审核通过真投递 / 跳过（写）。
+	{"GET", "/api/ai/workflows/applications", "workflow"},
+	{"POST", "/api/ai/workflows/applications/:appId/approve", "workflow"},
+	{"POST", "/api/ai/workflows/applications/:appId/skip", "workflow"},
 	{"GET", "/api/ai/workflows", "workflow"},
 	{"POST", "/api/ai/workflows", "workflow"},
 	{"GET", "/api/ai/workflows/:id", "workflow"},

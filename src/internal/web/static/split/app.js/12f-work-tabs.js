@@ -28,6 +28,10 @@
     { key: 'tasks', label: '定时任务', sel: '#modalScheduledTasks' },
     { key: 'workflow', label: '工作流', sel: '#modalWorkflow' },
     {
+      key: 'cap', label: '能力自检', sel: '#capabilityTestModal',
+      onShow: function () { capSelfTestOnShow(); }
+    },
+    {
       key: 'qdrant', label: 'Qdrant 管理', sel: '#qdrantPanel', qdrant: true,
       onShow: function () { qdrantPaint(); qdrantAsk(); },
       onClose: function () { qpColReset(); qpPaintFace(); }

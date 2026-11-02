@@ -62,6 +62,12 @@ func (s Strategy) Decide(score MatchScore, job JobPosting, c *Candidate) Decisio
 	if score.Final < s.Threshold {
 		return Decision{ActSkip, "评分低于阈值（" + pct(score.Final) + " < " + pct(s.Threshold) + "）"}
 	}
+	// 薪资下限没法核对时绝不自动投：这条职位披露了薪资、我们没读出来，那条 0.25 的加分与
+	// 上面那道「低于期望就跳过」都建立在没验证过的数上。投出去的记录是收不回来的，
+	// 所以把它留在人工那一栏，理由写清楚是我们读不出来，不是它不达标。
+	if c != nil && c.Preferences.MinSalary > 0 && job.SalaryUnreadable {
+		return Decision{ActReview, "薪资写了但读不出来，期望下限（" + itoa(c.Preferences.MinSalary) + "）无法核对，待人工确认"}
+	}
 	if s.AutoSubmit {
 		return Decision{ActAuto, "评分达标且已开启自动投递"}
 	}

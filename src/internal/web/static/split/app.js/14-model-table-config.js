@@ -335,10 +335,6 @@
         schema: d.schema, values: d.values, mode: 'global',
         filterGroup: '图像与 OCR', models: res[2] || []
       });
-      // 引擎档位与远程提示词都在这一页配，测 image_ocr 不必再绕回 worker 弹窗：
-      // 「工具测试…」贴在「OCR 引擎」标签那一行（开的是同一张 #capabilityTestModal）。
-      // 必须在 renderConfigFields 之后调：那一行是渲染出来的，早于它就找不到挂点。
-      injectOcrToolTestEntry();
       // 回填全局 worker 默认配置（记忆 + 能力开关）
       var wd = normalizeWorkerDefaults(d.values && d.values.workerDefaults);
       $('#gUserMemory').value = wd.userMemory || '';
@@ -408,33 +404,6 @@
       applyCfgKeyHints(document.getElementById('biConfigMain'), CFG_KEY_HINTS_GLOBAL_MODEL);
       workTabOpen('cfg');
     }).catch(fail);
-  }
-
-  /** 「图像与 OCR」面板里那枚「工具测试…」入口：开的是 worker 弹窗那张能力自检全屏窗
-   *  （#capabilityTestModal，开合与内容全在 12/13 分片）。这一页没有 worker 上下文，
-   *  测试按全局工作区执行（openCapabilityTestModal 里 workerId 为空的那一支）。
-   *
-   *  形式：贴在「OCR 引擎」标签同一行的右侧（用户的定形），不另起一行——
-   *  这一页的表单是两列网格，另起一行会把它后面那格挤下去。
-   *  行锚点用 data-cfg-field 而不是位置：字段与文案都是 schema 下发的，按位置取早晚会取错行。 */
-  function injectOcrToolTestEntry() {
-    var row = document.querySelector('#cfgFieldsOcr [data-cfg-field="ocrEngine"]');
-    if (!row || row.querySelector('#ocrToolTestBtn')) return;
-    var label = null;
-    for (var i = 0; i < row.children.length; i++) {
-      if (row.children[i].tagName === 'LABEL') { label = row.children[i]; break; }
-    }
-    if (!label) return;
-    // 包一层 flex 行而不是把钮塞进 <label>：label 的 for= 会把点它的那一下转给下拉框。
-    var head = el('div', 'cfg-label-row');
-    row.insertBefore(head, label);
-    head.appendChild(label);
-    var btn = el('button', 'btn tiny', '工具测试…');
-    btn.type = 'button';
-    btn.id = 'ocrToolTestBtn';
-    btn.title = '实测工具 / 技能 / MCP 是否正常运行（全局配置下按全局工作区执行）';
-    btn.addEventListener('click', openCapabilityTestModal);
-    head.appendChild(btn);
   }
 
   /** 「图像与 OCR」远程档的下拉数据源：model_configs 表的全部预设行（含 name/provider/model）。

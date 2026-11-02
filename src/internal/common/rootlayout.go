@@ -55,6 +55,7 @@ const (
 	McpDirName          = "mcp"                         // MCP 服务器配置目录
 	SkillsDirName       = "skills"                      // 技能包解压目录
 	WorkspaceDirName    = "workspace"                   // 员工工作目录＝沙箱第 1 圈
+	ApplyPilotDirName   = "applypilot"                  // AI 求职员工档案与招聘看板配置（candidate.json / boards.json）
 	DBFileName          = "worker.db"                   // 业务库 SQLite
 	ShadowDirName       = "shadow"                      // git 快照用的影子副本树
 	KbRefineDirName     = "kb-refine"                   // 知识库精炼的中间产物
@@ -109,6 +110,8 @@ var rootEntries = []RootEntry{
 		File: "config/aimgmt.go", Site: "filepath.Join(c.rootDir, common.SkillsDirName)", Linked: true},
 	{Name: WorkspaceDirName, Category: CatArtifact, Owner: "员工工作目录＝文件工具沙箱第 1 圈",
 		File: "config/aimgmt.go", Site: "filepath.Join(c.rootDir, common.WorkspaceDirName)", Linked: true},
+	{Name: ApplyPilotDirName, Category: CatUserConfig, Owner: "AI 求职员工档案与招聘看板配置（candidate.json / boards.json）",
+		File: "web/factory.go", Site: "filepath.Join(d.Config.RootDir(), common.ApplyPilotDirName, \"boards.json\")", Linked: true},
 	{Name: DBFileName, Category: CatState, Owner: "业务库 SQLite（刻意留在 work 圈外：里面有 API 密钥）",
 		File: "config/aimgmt.go", Site: "filepath.Join(c.rootDir, common.DBFileName)", Linked: true},
 	{Name: WorkDirName, Category: CatStaging, Owner: "temp/template/uploads 的共同父目录＝沙箱第 2 圈",

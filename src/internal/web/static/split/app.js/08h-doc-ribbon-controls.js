@@ -47,10 +47,21 @@
     return b;
   }
 
-  function fmFmtGroup(children) {
+  /** 一组控件。name 是那一组的名字带（Word 功能区每段下面那一条灰字），只在**办公窗**里显形：
+   *  文件弹窗那一条工具栏按用户裁定一字不改外观，所以这个名字带在弹窗里由 21 片整条藏掉
+   *  （`.fm-fmt-gname{display:none}`），29 片再在 `#ofRibbon` 里放出来。
+   *  带子为什么是「最后一枚子节点 + 绝对定位」而不是把组改成竖排：组里那一横排是 21 片的
+   *  inline-flex 形状，改成 column 会让每一枚控件各占一行，功能区从 88px 被顶到 300px 上下。 */
+  function fmFmtGroup(children, name) {
     var g = document.createElement('div');
     g.className = 'fm-fmt-group';
     children.forEach(function (c) { g.appendChild(c); });
+    if (name) {
+      var cap = document.createElement('span');
+      cap.className = 'fm-fmt-gname';
+      cap.textContent = name; // 名字是代码里的常量表，不是文件内容；即便将来递进文件里的字，也只走 textContent
+      g.appendChild(cap);
+    }
     return g;
   }
 

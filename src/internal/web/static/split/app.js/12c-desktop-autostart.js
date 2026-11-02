@@ -60,17 +60,8 @@
     }).then(autostartPaint);
   }
 
-  function autostartToggle() {
-    var info = autostartInfo;
-    if (!info || autostartBusy) return;
-    // 「关」只有一种情形：登记确实指向本机这一套。指向别处 / 指向已删的程序时，
-    // 这一行字承诺的是「点一下改回本机」，所以那一下必须写回现值 —— 摘掉它是下一次点击的事。
-    var wantOff = info.registered === true && info.matches === true;
-    if (!wantOff && info.canEnable === false) {
-      // 灰着不动是沉默失败：这一行字既然显示出来了，按下去就得说出为什么不行
-      toast(info.reason || '当前不能开启开机自动启动', 'err');
-      return;
-    }
+  /** 真写一次操作系统登录项：wantOff=true 摘登记，false 开（或把「指向别处/已删程序」改回本机现值）。 */
+  function autostartWrite(wantOff) {
     autostartBusy = true;
     return api('POST', '/api/desktop/autostart', { action: wantOff ? 'disable' : 'enable' }).then(function (d) {
       autostartInfo = d || null;
@@ -84,6 +75,26 @@
     }).then(function () {
       autostartBusy = false;
       autostartPaint();
+    });
+  }
+
+  function autostartToggle() {
+    var info = autostartInfo;
+    if (!info || autostartBusy) return;
+    // 「关」只有一种情形：登记确实指向本机这一套。指向别处 / 指向已删的程序时，
+    // 这一行字承诺的是「点一下改回本机」，所以那一下必须写回现值 —— 摘掉它是下一次点击的事。
+    var wantOff = info.registered === true && info.matches === true;
+    if (!wantOff && info.canEnable === false) {
+      // 灰着不动是沉默失败：这一行字既然显示出来了，按下去就得说出为什么不行
+      toast(info.reason || '当前不能开启开机自动启动', 'err');
+      return;
+    }
+    closeTsMenu();
+    // 2026-11-02 用户裁定「开机启动需要弹用户确认对话框，才开启」：开启（含「指向别处 / 已删程序」
+    // 的修复）是一次对操作系统登录项的写入，先让用户确认；点「取消」就什么都不做。关闭不确认。
+    if (wantOff) return autostartWrite(true);
+    return confirmDialog('开启后，本程序会在每次登录系统时自动启动。\n确定要把「开机自动启动」打开吗？').then(function (ok) {
+      if (ok) return autostartWrite(false);
     });
   }
 

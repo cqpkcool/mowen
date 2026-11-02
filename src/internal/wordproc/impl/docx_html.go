@@ -42,8 +42,13 @@ func (e *docxEngine) RenderHTML(fileAbs string, o spi.RenderOptions) (*spi.Rende
 	if max <= 0 {
 		max = spi.DefaultRenderMax
 	}
-	out := &spi.Rendered{Sections: len(lay.Sections), ParaStyles: lay.ParaStyles}
+	out := &spi.Rendered{Sections: len(lay.Sections), ParaStyles: lay.ParaStyles, Defaults: lay.Defaults}
 	out.Warnings = append(out.Warnings, lay.Warnings...)
+	// 每节的版面读数单独一趟：下面画纸那一圈会因为「空节 continue」「上限 break」而漏掉节，
+	// 而 Pages 的下标必须与 Sections 对齐（第 i 节就是 Pages[i]），漏一节就把后面全部错一位。
+	for _, sec := range lay.Sections {
+		out.Pages = append(out.Pages, sec.Page)
+	}
 	rc := &renderCtx{lay: lay, d: d, out: out, tblAt: map[int]int{}}
 	for i, t := range lay.Tables {
 		rc.tblAt[t.From] = i // 两张表不会共用同一段落号：From 取自各表自己的首段

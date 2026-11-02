@@ -11,8 +11,8 @@ import (
 // testLogger 同时实现 applypilot.Logger 与 runnerLog（形态一致）。
 type testLogger struct{}
 
-func (testLogger) Infof(string, ...any)  {}
-func (testLogger) Warnf(string, ...any)  {}
+func (testLogger) Infof(string, ...any) {}
+func (testLogger) Warnf(string, ...any) {}
 
 func TestApplyPilotRunner_ApplyWorkflow(t *testing.T) {
 	// 注册一个能返回 1 条 JD 的适配器，验证 discover→score→decide 整链真正执行。
@@ -55,7 +55,7 @@ func TestApplyPilotRunner_ApplyWorkflow(t *testing.T) {
 	runner := NewApplyPilotRunner(ApplyPilotRunnerDeps{
 		AutoPilot: ap,
 		Candidate: cand,
-		Query:     applypilot.Query{Keywords: "Go 后端", Limit: 50},
+		Query:     applypilot.Query{Keywords: "Go 后端"},
 		Log:       testLogger{},
 	})
 
@@ -79,8 +79,8 @@ func TestApplyPilotRunner_ApplyWorkflow(t *testing.T) {
 }
 
 func TestApplyPilotRunner_GenericWorkflow(t *testing.T) {
-	runner := NewApplyPilotRunner(ApplyPilotRunnerDeps{Log: testLogger{}})
-	wf := &Workflow{Name: "默认工作流", Graph: WorkflowGraph{
+	runner := NewApplyPilotRunner(ApplyPilotRunnerDeps{Loop: &stubLoop{}, Log: testLogger{}})
+	wf := &Workflow{Name: "默认工作流", WorkerID: "w1", Graph: WorkflowGraph{
 		Nodes: []GraphNode{
 			{ID: "n_start", Type: NodeStart, Name: "开始"},
 			{ID: "n_model", Type: NodeModel, Name: "模型思考"},
@@ -91,7 +91,41 @@ func TestApplyPilotRunner_GenericWorkflow(t *testing.T) {
 	if status != RunOK {
 		t.Fatalf("通用工作流应返回 ok，实得 %s", status)
 	}
-	if !strings.Contains(summary, "模拟执行") {
-		t.Fatalf("通用工作流应走图遍历汇总，summary=%s", summary)
+	// 不许再出现「模拟执行」那一句：通用画布真把步骤派给了员工，摘要要说清派给了谁。
+	if strings.Contains(summary, "模拟") {
+		t.Fatalf("通用画布不许报模拟执行，summary=%s", summary)
+	}
+	if !strings.Contains(summary, "已派发给员工 w1") {
+		t.Fatalf("摘要要点名派给了哪个员工，summary=%s", summary)
+	}
+}
+
+func TestApplyPilotRunner_NoCandidateSkips(t *testing.T) {
+	ap := applypilot.New(applypilot.Deps{Registry: applypilot.NewRegistry(), Repo: NewMemRepo(), Log: testLogger{}})
+	runner := NewApplyPilotRunner(ApplyPilotRunnerDeps{AutoPilot: ap, Log: testLogger{}})
+	wf := &Workflow{Name: "自动投简历", Graph: WorkflowGraph{Nodes: []GraphNode{{ID: "n_match", Type: NodeMatch}}}}
+	status, summary := runner.RunWorkflow(context.Background(), wf, "auto")
+	if status != RunSkipped {
+		t.Fatalf("无候选人应记录 skipped（不是 ok），实得 %s", status)
+	}
+	if !strings.Contains(summary, "candidate.json") {
+		t.Fatalf("跳过摘要应指出配置位置，实得 %q", summary)
+	}
+}
+
+func TestApplyPilotRunner_NoSourcesSkips(t *testing.T) {
+	ap := applypilot.New(applypilot.Deps{Registry: applypilot.NewRegistry(), Repo: NewMemRepo(), Log: testLogger{}})
+	runner := NewApplyPilotRunner(ApplyPilotRunnerDeps{
+		AutoPilot: ap,
+		Candidate: &applypilot.Candidate{ID: "c1", Preferences: applypilot.Prefs{MinScore: 0.6}},
+		Log:       testLogger{},
+	})
+	wf := &Workflow{Name: "自动投简历", Graph: WorkflowGraph{Nodes: []GraphNode{{ID: "n_match", Type: NodeMatch}}}}
+	status, summary := runner.RunWorkflow(context.Background(), wf, "auto")
+	if status != RunSkipped {
+		t.Fatalf("未配置招聘源应记录 skipped，实得 %s；summary=%s", status, summary)
+	}
+	if !strings.Contains(summary, "boards.json") {
+		t.Fatalf("跳过摘要应指出 boards.json，实得 %q", summary)
 	}
 }

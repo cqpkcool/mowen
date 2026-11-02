@@ -7,6 +7,7 @@ import (
 
 	"github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/tool/agentdesktop"
 	"github.com/mowen/mowen-go/src/internal/tool/browserexec"
 	"github.com/mowen/mowen-go/src/internal/tool/impl"
 	"github.com/mowen/mowen-go/src/internal/tool/nuphus"
@@ -128,7 +129,7 @@ func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfig
 	reg.Register(impl.NewYoloAnnotateTool())
 	reg.Register(impl.NewYoloDatasetTool())
 	reg.Register(impl.NewYoloTrainTool())
-	// ── nuphus 桌面/浏览器/本地 AI 工具（17 桌面 + 23 浏览器 + 2 本地 AI，共 42）──
+	// ── nuphus 桌面/浏览器/本地 AI 工具（17 桌面 + 29 浏览器 + 2 本地 AI，共 48）──
 	// 纯 Go 实现：桌面走 lxn/win + kbinani/screenshot，浏览器走 chromedp，
 	// 视觉/perceive 走 AI 引擎（engine 包：BYOK 视觉兜底 / 本地 PP-OCRv4 + YOLO 图标，两路按 IoU 合并），
 	// 其中 OCR 那一路用哪只引擎由「全局配置 → 图像与 OCR」决定（见 nuphus.resolveOcr）。
@@ -140,7 +141,12 @@ func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfig
 	// ── Windows UIA 控件树族（5 枚：dump/find/info/set_focus/click_element）──
 	// 与 desktop_* 一族共用 hwnd 与物理点击通道，但走 UI Automation 的控件树读元素。
 	// 跨平台始终注册：非 Windows 平台调用时 handler 返回「仅 Windows」错误。
+	// 注：agent-desktop 接入后将逐步替代本族（见下方 agentdesktop.Register）。
 	uia.Register(reg)
+	// ── agent-desktop 桌面自动化（cgo FFI，单个分派工具 agent_desktop）──
+	// 跨平台「计算机使用」能力：无障碍树 observe → act → verify 循环，随包内嵌固定版本 DLL。
+	// 仅 Windows 启用（DLL 可用时注册）；随接入逐步替代 uia_*（后者为 Windows 专用 UIA 控件树）。
+	agentdesktop.Register(reg)
 	// 仅 e2e 护栏验证（配合 MOWEN_MOCK_LOOP 环境变量）注册测试工具，正常路径不暴露
 	if os.Getenv("MOWEN_MOCK_LOOP") != "" {
 		reg.Register(impl.NewMockEchoTool())

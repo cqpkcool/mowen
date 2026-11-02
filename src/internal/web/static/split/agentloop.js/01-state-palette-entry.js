@@ -770,7 +770,10 @@
     // doc_proc = 只读/定点改写的多格式那一格；word_proc = 写侧只吃 .docx 的 Word 排版族。
     doc_proc: '文档读写', word_proc: 'Word 排版',
     // yolo = 目标检测/标注/数据集/训练四枚（面板与能力页同值，见 static_word_group_fence_test.go）。
-    yolo: '目标检测与训练'
+    yolo: '目标检测与训练',
+    // agent_desktop = 桌面自动化那一族（与 app.js 的 TOOL_TREE_GROUP_LABELS 同值）。
+    // 缺这一项时 alToolGroupLabel 的兜底会把原始 key "agent_desktop" 直接显示在画布节点工具白名单里。
+    agent_desktop: '桌面自动化'
   };
   function alToolGroupLabel(g) { return TOOL_GROUP_LABELS[g] || g || '未分组'; }
   // 工具分组展示顺序（常用在前，动态扩展如 skill/mcp 紧随其后）。

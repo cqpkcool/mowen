@@ -6,42 +6,36 @@ import (
 	"path/filepath"
 
 	"github.com/mowen/mowen-go/src/internal/applypilot"
+	"github.com/mowen/mowen-go/src/internal/common"
 )
 
-// loadApplyCandidate 从 <rootDir>/applypilot/candidate.json 读取 AI 求职员工档案；
-// 文件缺失或解析失败时回退到 defaultApplyCandidate，保证流水线始终有主体可跑。
+// loadApplyCandidate 从 <rootDir>/applypilot/candidate.json 读取 AI 求职员工档案。
 //
-// 生产环境应在该路径放置真实档案（结构化 Candidate JSON，见 applypilot.Candidate），
-// 工作流「自动投简历」才会真正基于候选人技能/偏好去发现与评分职位。
-func loadApplyCandidate(rootDir string) *applypilot.Candidate {
-	if rootDir != "" {
-		p := filepath.Join(rootDir, "applypilot", "candidate.json")
-		if b, err := os.ReadFile(p); err == nil {
-			var c applypilot.Candidate
-			if json.Unmarshal(b, &c) == nil && c.ID != "" {
-				return &c
-			}
+// 没有真实档案就如实跳过本轮，绝不回落到示例身份——审核通过会真的打开招聘页提交表单，
+// 拿示例数据去投递比「本轮没跑」更糟。
+//
+// 第二个返回值是「这一份为什么不能用」的病因：原先四种形状（文件不在／权限读不出来／
+// JSON 坏掉／没有 id）全压成一句 nil，面板于是对每一种都说「无候选人配置，请去配」——
+// 用户会去重写那份其实存在的档案（口径②：降级必须点名）。缺省文件不在才回空病因，
+// 那才是真的「没配」。
+func loadApplyCandidate(rootDir string) (*applypilot.Candidate, string) {
+	if rootDir == "" {
+		return nil, ""
+	}
+	p := filepath.Join(rootDir, common.ApplyPilotDirName, "candidate.json")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, ""
 		}
+		return nil, "档案读不出来：" + err.Error()
 	}
-	return defaultApplyCandidate()
-}
-
-// defaultApplyCandidate 内置示例候选人（仅用于让流水线可演示；生产应替换为真实档案文件）。
-func defaultApplyCandidate() *applypilot.Candidate {
-	return &applypilot.Candidate{
-		ID:         "default",
-		Name:       "默认 AI 求职员工",
-		Title:      "后端工程师",
-		YearsExp:   5,
-		Skills:     []string{"Go", "PostgreSQL", "Redis", "Kafka", "分布式"},
-		ResumeText: "熟悉 Go 与 PostgreSQL，使用 Redis 做缓存、Kafka 做消息队列，有分布式系统经验。",
-		Preferences: applypilot.Prefs{
-			TargetRoles: []string{"后端", "Go"},
-			Locations:   []string{"远程", "北京", "上海"},
-			RemoteOK:    true,
-			MinSalary:   300000,
-			MinScore:    0.6,
-		},
-		Status: "active",
+	var c applypilot.Candidate
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, "档案 JSON 解析失败：" + err.Error()
 	}
+	if c.ID == "" {
+		return nil, "档案缺 id 字段（这份 candidate.json 不能当员工档案用）"
+	}
+	return &c, ""
 }

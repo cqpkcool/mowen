@@ -20,15 +20,18 @@ type ToolDef struct {
 // ToolHandler 工具实际执行体：由模型传入的参数 + 工具上下文，返回给模型的文本。
 type ToolHandler func(args jsonx.Object, ctx *services.ToolContext) (string, error)
 
-// defs 全部 42 个工具（17 桌面 + 23 浏览器 + 2 本地 AI 引擎：image_ocr / semantic_search），
+// defs 全部 47 个工具（17 桌面 + 28 浏览器 + 2 本地 AI 引擎：image_ocr / semantic_search），
 // 桌面那一路与参考文档 TOOLS.zh-CN.md 的 tools/list 对齐，另加本仓自有的 desktop_find。
 //
-// 只读集合（13 个对应文档 readOnlyHint=true）：desktop_screen_size /
-// desktop_windows_list / desktop_window_info / desktop_vision / desktop_perceive /
-// desktop_ocr / browser_snapshot / browser_extract / browser_cookies_get /
-// browser_list_tabs / browser_list_downloads / browser_wait_for；文档之外只读的还有两枚本地
-// AI 引擎（image_ocr / semantic_search）与 desktop_find（纯像素扫描，不改任何状态），
-// 合计 15 枚只读。其余 27 个为变更型（destructiveHint）。
+// browser_snapshot 已刻意移除（2026-11-02 裁定）：模型易误调、且与 browser_screenshot
+// 语义混淆，连同它产出的 ref=eN 引用体系一并退场。理解页面改走 browser_extract（正文）
+// + browser_evaluate/browser_exec（取结构），操作元素一律用 CSS 选择器。
+//
+// 只读集合：desktop_screen_size / desktop_windows_list / desktop_window_info /
+// desktop_vision / desktop_perceive / desktop_ocr / browser_extract /
+// browser_cookies_get / browser_list_tabs / browser_list_downloads / browser_wait_for；
+// 文档之外只读的还有两枚本地 AI 引擎（image_ocr / semantic_search）与
+// desktop_find（纯像素扫描，不改任何状态），合计 14 枚只读。其余 33 个为变更型（destructiveHint）。
 //
 // 实现均为纯 Go：桌面走 golang.org/x/sys/windows 的 Win32 绑定 + kbinani/screenshot；
 // 浏览器走 chromedp（常驻系统 Chrome）；视觉/perceive 走本地 AI 引擎（engine 包，
@@ -215,7 +218,7 @@ var defs = []ToolDef{
 		Handler: desktopClipboardWrite,
 	},
 
-	// ───────────────────────── 浏览器工具（23） ─────────────────────────
+	// ───────────────────────── 浏览器工具（28） ─────────────────────────
 	{
 		Name:     "browser_navigate",
 		Desc:     "在浏览器中打开 URL。",
@@ -224,16 +227,6 @@ var defs = []ToolDef{
 			"url", services.Str("要导航到的 URL"),
 		), "url"),
 		Handler: browserNavigate,
-	},
-	{
-		Name:     "browser_snapshot",
-		Desc:     "获取可见可交互元素的文本快照，输出 @N [role] \"name\" 格式，@N 可用于 browser_click/type。只读。",
-		ReadOnly: true,
-		Schema: services.Schema(services.Obj(
-			"full", services.Bool("是否包含隐藏元素（默认 false）"),
-			"selector", services.Str("限定快照范围的 CSS 选择器，只对该子树内元素编号"),
-		)),
-		Handler: browserSnapshot,
 	},
 	{
 		Name:     "browser_exec",
@@ -246,26 +239,21 @@ var defs = []ToolDef{
 	},
 	{
 		Name:     "browser_click",
-		Desc:     "通过 CSS 选择器或快照引用 ID（@1 / @e0 / 'button'）点击元素（chromedp 默认即为可信 CDP 事件）。",
+		Desc:     "通过 CSS 选择器点击元素（纯 Go 实现，派发浏览器内可信 CDP 鼠标事件，无需截图）。",
 		ReadOnly: false,
 		Schema: services.Schema(services.Obj(
-			"selector", services.Str("CSS 选择器或快照引用 ID（如 @1、@e0、'button'）"),
-			"ref", services.Str("快照引用 ID；selector 的别名"),
-			"trusted", services.Bool("派发真实可信 CDP 鼠标事件（产生用户激活），替代 JS 点击"),
-			"button", services.Str("鼠标键：left / right / middle；右键和中键始终可信"),
-			"snapshot", services.Bool("是否附带点击后页面快照（左键默认 true）"),
-		)),
+			"selector", services.Str("要点击元素的 CSS 选择器"),
+		), "selector"),
 		Handler: browserClick,
 	},
 	{
 		Name:     "browser_type",
-		Desc:     "通过 CSS 选择器或快照引用 ID 向输入框输入文本。",
+		Desc:     "通过 CSS 选择器向输入框输入文本。",
 		ReadOnly: false,
 		Schema: services.Schema(services.Obj(
-			"selector", services.Str("输入框的 CSS 选择器或快照引用 ID（如 @1、@e0）"),
-			"ref", services.Str("快照引用 ID；selector 的别名"),
+			"selector", services.Str("输入框的 CSS 选择器"),
 			"text", services.Str("要输入的文本"),
-		), "text"),
+		), "selector", "text"),
 		Handler: browserType,
 	},
 	{
@@ -274,7 +262,6 @@ var defs = []ToolDef{
 		ReadOnly: false,
 		Schema: services.Schema(services.Obj(
 			"key", services.Str("命名键、单个字符或组合键，如 Enter / ArrowUp / Control+c / Shift+Tab"),
-			"snapshot", services.Bool("是否附带按键后的页面快照（默认 false）"),
 		), "key"),
 		Handler: browserPress,
 	},
@@ -380,7 +367,7 @@ var defs = []ToolDef{
 		Desc:     "向文件输入元素上传文件（文件必须真实存在）。",
 		ReadOnly: false,
 		Schema: services.Schema(services.Obj(
-			"selector", services.Str("文件输入的 CSS 选择器或 @N 引用"),
+			"selector", services.Str("文件输入的 CSS 选择器"),
 			"file_path", services.Str("要上传文件的绝对路径"),
 		), "selector", "file_path"),
 		Handler: browserUpload,
@@ -390,8 +377,7 @@ var defs = []ToolDef{
 		Desc:     "把一个或多个本地文件/目录上传到文件输入元素（纯 chromedp 退化为 SetUploadFiles 兜底；Drag&Drop 原生事件需 Chrome 原生支持）。",
 		ReadOnly: false,
 		Schema: services.Schema(services.Obj(
-			"selector", services.Str("放置目标的 CSS 选择器或快照引用"),
-			"ref", services.Str("快照引用 ID；selector 的别名"),
+			"selector", services.Str("放置目标的 CSS 选择器"),
 			"file_paths", services.Arr("真实存在的本地文件或目录绝对路径", services.Str("文件或目录绝对路径")),
 		), "file_paths"),
 		Handler: browserDragFiles,
@@ -427,6 +413,77 @@ var defs = []ToolDef{
 			"index", services.Num("来自 browser_list_tabs 的标签页索引"),
 		), "index"),
 		Handler: browserSwitchTab,
+	},
+	{
+		Name:     "browser_print_pdf",
+		Desc:     "把当前页面打印成 PDF 并落盘（纯 Go：Page.printToPDF，不依赖任何外部二进制）。",
+		ReadOnly: false,
+		Schema: services.Schema(services.Obj(
+			"path", services.Str("保存路径（父目录需已存在，缺省补 .pdf）"),
+			"landscape", services.Bool("是否横向（默认 false）"),
+			"print_background", services.Bool("是否打印背景图形（默认 false）"),
+			"width", services.Num("纸张宽度（英寸，默认 8.5）"),
+			"height", services.Num("纸张高度（英寸，默认 11）"),
+		), "path"),
+		Handler: browserPrintPDF,
+	},
+	{
+		Name:     "browser_download",
+		Desc:     "触发一次下载并把完成文件落到指定位置（纯 Go：Browser.setDownloadBehavior + 轮询落盘）。导航到 url 触发下载；传 path 时把下载得到的文件重命名到该路径。",
+		ReadOnly: false,
+		Schema: services.Schema(services.Obj(
+			"url", services.Str("触发下载的 URL（导航到该地址）"),
+			"path", services.Str("期望的最终保存路径（可选；不传则留在默认下载目录）"),
+			"timeout_ms", services.Num("等待下载完成的毫秒数（默认 30000）"),
+		), "url"),
+		Handler: browserDownload,
+	},
+	{
+		Name:     "browser_set_viewport",
+		Desc:     "覆盖浏览器视口尺寸（含 deviceScaleFactor 与移动端标记），用于响应式/截图出图控制。纯 Go：Emulation.setDeviceMetricsOverride。",
+		ReadOnly: false,
+		Schema: services.Schema(services.Obj(
+			"width", services.Num("视口宽度（像素，> 0）"),
+			"height", services.Num("视口高度（像素，> 0）"),
+			"device_scale_factor", services.Num("设备像素比（默认 1）"),
+			"mobile", services.Bool("是否按移动端渲染（默认 false）"),
+		), "width", "height"),
+		Handler: browserSetViewport,
+	},
+	{
+		Name:     "browser_set_geolocation",
+		Desc:     "覆盖浏览器地理位置（影响 navigator.geolocation）。纯 Go：Emulation.setGeolocationOverride。",
+		ReadOnly: false,
+		Schema: services.Schema(services.Obj(
+			"latitude", services.Num("纬度"),
+			"longitude", services.Num("经度"),
+			"accuracy", services.Num("精度（米，默认 1）"),
+		), "latitude", "longitude"),
+		Handler: browserSetGeolocation,
+	},
+	{
+		Name:     "browser_grant_permissions",
+		Desc:     "授予浏览器权限，跳过授权弹窗（如定位/通知/相机）。纯 Go：Browser.grantPermissions（cdproto 未封装，走原始 CDP 命令）。",
+		ReadOnly: false,
+		Schema: services.Schema(services.Obj(
+			"permissions", services.Arr("权限名数组", services.Str("权限名，如 geolocation / notifications / camera / microphone / clipboardReadWrite")),
+			"origin", services.Str("生效的源（如 https://example.com）；不传则为全部源"),
+		), "permissions"),
+		Handler: browserGrantPermissions,
+	},
+	{
+		Name:     "browser_drag",
+		Desc:     "鼠标拖拽：从 from 元素拖到 to 元素（或直接用视口坐标）。纯 Go：Input.dispatchMouseEvent（press → 分步 move → release）。对多数自定义 JS 拖拽生效；原生 HTML5 拖放依赖 dataTransfer，此处 best-effort 退化。",
+		ReadOnly: false,
+		Schema: services.Schema(services.Obj(
+			"from", services.Str("起点元素的 CSS 选择器"),
+			"to", services.Str("终点元素的 CSS 选择器"),
+			"from_x", services.Num("起点视口 X 坐标（不用选择器时）"),
+			"from_y", services.Num("起点视口 Y 坐标（不用选择器时）"),
+			"to_x", services.Num("终点视口 X 坐标（不用选择器时）"),
+			"to_y", services.Num("终点视口 Y 坐标（不用选择器时）"),
+		)),
+		Handler: browserDrag,
 	},
 
 	// ───────────────────────── 本地 AI 引擎（2） ─────────────────────────

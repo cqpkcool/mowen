@@ -21,7 +21,7 @@
 /* 一列竖排，页与页之间留空隙；宽度由最宽的那一页定（.fm-doc-pages 已经是 max-content）。
    这一份内距会被 08a 的 fmPdfFit **量**出来（getComputedStyle），不在 JS 里抄数——
    抄了就有第二个出处，改这里而不改那儿，100% 档上会凭空多出一条横向滚动条。 */
-#fmBodyLayout .wp-pdf-doc {
+:is(#fmBodyLayout,#ofLayout) .wp-pdf-doc {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -31,7 +31,7 @@
 
 /* 一页＝一张纸。width/height/--scale-factor 由 JS 按文件里的页面尺寸写 inline。
    flex:0 0 auto：不写的话这一列里的纸会被 flex 压扁/拉长。 */
-#fmBodyLayout .wp-pdf-page {
+:is(#fmBodyLayout,#ofLayout) .wp-pdf-page {
   position: relative;
   flex: 0 0 auto;
   background: #fff;
@@ -41,7 +41,7 @@
 
 /* 画布的位：样式尺寸永远等于那张纸（100%），像素缓冲却按 fit×zoom×dpr 出（见 08a 的 fmPdfDraw）。
    于是放大只让位图更细，不让布局重排——翻页判据读的还是 100% 时那批数。 */
-#fmBodyLayout .wp-pdf-canvas {
+:is(#fmBodyLayout,#ofLayout) .wp-pdf-canvas {
   position: absolute;
   left: 0;
   top: 0;
@@ -54,7 +54,7 @@
    calc(var(--scale-factor)*Npx)）。这套形状抄自 PDF.js 自带的 text_layer.css——
    不抄的话每个 span 会按行盒排队，选中框与纸上的字彻底对不上。
    line-height 必须是 1：默认的 1.5 会把每一条的盒子撑高，跨行拖选时选区会盖住上下半行。 */
-#fmBodyLayout .textLayer {
+:is(#fmBodyLayout,#ofLayout) .textLayer {
   position: absolute;
   left: 0;
   top: 0;
@@ -70,7 +70,7 @@
 }
 /* 字是透明的：屏幕上看到的字来自下面那张画布。这一层的存在只为了「可选中、可复制」，
    以及让 08g 的查找与字数读得到真文本节点（08a 口径 ③）。 */
-#fmBodyLayout .textLayer span {
+:is(#fmBodyLayout,#ofLayout) .textLayer span {
   position: absolute;
   color: transparent;
   white-space: pre;
@@ -81,11 +81,11 @@
   transform-origin: 0% 0%;
 }
 /* 选中的那一段画成半透明蓝：压在画布的字上，与真阅读器的选择高亮同一读法。 */
-#fmBodyLayout .textLayer span::selection { background: rgba(0, 110, 255, .35); }
+:is(#fmBodyLayout,#ofLayout) .textLayer span::selection { background: rgba(0, 110, 255, .35); }
 
 /* 名单里那一枚缩略图。用 box-shadow 而不是 border 描边：全站 `* { box-sizing: border-box }`，
    border 会从 inline 的那 54px 里抠走两像素，缩略图就被拉伸得和页面比例不一样。 */
-#fmBodyLayout .fm-pdf-thumb {
+:is(#fmBodyLayout,#ofLayout) .fm-pdf-thumb {
   display: block;
   background: #fff;
   border-radius: 2px;
@@ -95,15 +95,15 @@
 /* 带缩略图的那一行：图在左、页号在右，还是一行。
    文字必须自己带 nowrap/ellipsis——基类那两条是打在「整行只有一个文本节点」的假设上的，
    这里整行是 flex，省略号要算在 label 那一格上（见 08g 的 fmNavItem）。 */
-#fmBodyLayout .fm-outline-with-thumb {
+:is(#fmBodyLayout,#ofLayout) .fm-outline-with-thumb {
   display: flex;
   align-items: center;
   gap: 7px;
   padding-top: 5px;
   padding-bottom: 5px;
 }
-#fmBodyLayout .fm-outline-thumb { flex: 0 0 auto; }
-#fmBodyLayout .fm-outline-label {
+:is(#fmBodyLayout,#ofLayout) .fm-outline-thumb { flex: 0 0 auto; }
+:is(#fmBodyLayout,#ofLayout) .fm-outline-label {
   flex: 1 1 auto;
   min-width: 0;
   white-space: nowrap;

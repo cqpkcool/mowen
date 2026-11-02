@@ -117,6 +117,15 @@ func ParseTypesetRequest(args jsonx.Object) (*spi.TypesetRequest, []string) {
 	return wordTypesetRequest(args)
 }
 
+// ParseEditRequest 把预览页交来的 JSON 读成一次 wordproc 结构编辑（插段 / 删段 / 换文字）。
+//
+// 与 word_edit 工具共用同一份 wordEditRequest：预览页那排「插入分页符」和模型那句编辑
+// 说的是同一种话（texts / inserts / deletes 三族，键名逐字）。各写一份的话，分叉的症状是
+// 「工具能改、工具栏写了被拒」——而那正是这一族一直刻意避免的错。
+func ParseEditRequest(args jsonx.Object) (*spi.EditRequest, []string) {
+	return wordEditRequest(args)
+}
+
 // ParseCharPatch 把一枚字符补丁对象读成 *spi.CharPatch（预览工具栏的「当前选中态」用）。
 func ParseCharPatch(o jsonx.Object) (*spi.CharPatch, string) {
 	return wordPatch(o, wordCharFields, "char", true)
@@ -127,14 +136,32 @@ func ParseParaPatch(o jsonx.Object) (*spi.ParaPatch, string) {
 	return wordPatch(o, wordParaFields, "para", true)
 }
 
-// wordFieldKeys 可写字段清单，只进报错文案。
-func wordFieldKeys[T any](fs []wordField[T]) string {
+// wordFieldKeyNames 一张表的全部可写字段名（顺序＝表内顺序）。
+func wordFieldKeyNames[T any](fs []wordField[T]) []string {
 	names := make([]string, 0, len(fs))
 	for _, f := range fs {
 		names = append(names, f.key)
 	}
-	return strings.Join(names, ", ")
+	return names
 }
+
+// wordFieldKeys 可写字段清单，只进报错文案。
+func wordFieldKeys[T any](fs []wordField[T]) string {
+	return strings.Join(wordFieldKeyNames(fs), ", ")
+}
+
+// ──── 字段名清单的对外出口 ────
+//
+// 为什么导出清单而不是让调用方抄一份：预览页「布局」那一页要把 doc-layout 递来的每一枚键
+// 原样发回这条写侧，「两边是不是同一套名字」只能由**表本身**回答。外部一抄清单，
+// 症状是有人新增一列而忘记同步那份抄件时测试照旧报绿——测试比代码更陈旧是最难查的一类假绿。
+func CharFieldKeys() []string { return wordFieldKeyNames(wordCharFields) }
+
+// ParaFieldKeys 段落族可写字段名。
+func ParaFieldKeys() []string { return wordFieldKeyNames(wordParaFields) }
+
+// PageFieldKeys 页面族可写字段名（doc-layout 的 pages 每一枚就该是这一串，不多不少）。
+func PageFieldKeys() []string { return wordFieldKeyNames(wordPageFields) }
 
 // ──── 取值 ────
 

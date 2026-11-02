@@ -94,11 +94,27 @@ func browserOpts() []chromedp.ExecAllocatorOption {
 // sem 名额和产出窗口，那一轮就再也回不来。
 func (m *browserMgr) ensure() error {
 	m.mu.Lock()
-	ready := m.browserCtx != nil
+	// 光看指针非 nil 不够：用户手动关掉浏览器窗口（或浏览器崩溃）后，Chrome 进程退出，
+	// chromedp 的分配器会取消 allocCtx 并级联取消 browserCtx，但 m.browserCtx 这个指针
+	// 仍非 nil。此时若直接把它当「已就绪」交出去，chromedp.Run 会立刻返回 context canceled
+	// （现象：首次执行正常、浏览器弹出，用户关掉后再跑整族浏览器工具 1ms 内全报
+	// 「context canceled」）。必须同时确认底层 context 真的还活着。
+	ready := m.browserCtx != nil && m.browserCtx.Err() == nil
 	m.mu.Unlock()
 	if ready {
 		return nil
 	}
+	// 浏览器从未启动，或已被关闭/崩溃（context 已取消）→ 先清掉陈旧句柄再重拉，
+	// 否则并发双检 `m.browserCtx != nil` 会误判、把新拉起的会话错杀成多余的 Chrome。
+	m.mu.Lock()
+	m.browserCtx = nil
+	m.cancelBrowser = nil
+	m.allocCtx = nil
+	m.cancelAlloc = nil
+	m.tabs = nil
+	m.current = 0
+	m.mu.Unlock()
+
 	sess, err := m.launch()
 	if err != nil {
 		// 不写进字段：一次偶发的启动失败（Chrome 正在更新、上一次没退干净）
@@ -142,6 +158,22 @@ var browserReapWait = 3 * time.Second
 // chromedp 自己在 Run 的注释里写明给**第一次** Run 加 ctx 超时是错的 —— 初始 target 的
 // run 协程挂在同一个 ctx 上（attachTarget 里的 go c.Target.run(ctx)），超时一到整条浏览器就废了。
 func launchChrome() (browserSession, error) {
+	// 设了 NUPHUS_CDP_URL 就挂到已经运行的 Chrome（--remote-debugging-port 暴露的 DevTools 端点），
+	// 不再自己拉起二进制——对应 agent-browser 的 AGENT_BROWSER_CDP 能力，纯 Go 实现。
+	if url := os.Getenv("NUPHUS_CDP_URL"); url != "" {
+		allocCtx, cancelAlloc := chromedp.NewRemoteAllocator(context.Background(), url)
+		browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
+		watchdog := func() {
+			cancelBrowser()
+			cancelAlloc()
+		}
+		if err := awaitWithDeadline(func() error { return chromedp.Run(browserCtx) }, chromeLaunchTimeout, watchdog); err != nil {
+			watchdog()
+			return browserSession{}, fmt.Errorf("连接已有 Chrome(%s) 失败（请确认该 Chrome 已带 --remote-debugging-port 启动）: %w", url, err)
+		}
+		return browserSession{allocCtx: allocCtx, cancelAlloc: cancelAlloc, browserCtx: browserCtx, cancelBrowser: cancelBrowser}, nil
+	}
+
 	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(), browserOpts()...)
 	browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
 	watchdog := func() {

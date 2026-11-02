@@ -313,35 +313,6 @@ func browserNavigate(args jsonx.Object, ctx *services.ToolContext) (string, erro
 	return jsonx.NewObject().Put("navigated", url).Put("ok", true).JSON(), nil
 }
 
-// snapshotJS 在页面内构建类似 nuphus 的「@N [role] name」无障碍快照。
-const snapshotJS = `(function(){
-  var els = document.querySelectorAll('a,button,input,select,textarea,img,h1,h2,h3,h4,li,[role]');
-  var lines = [];
-  var n = 0;
-  for (var i=0;i<els.length;i++){
-    var e = els[i];
-    var r = e.getAttribute('role') || e.tagName.toLowerCase();
-    var t = (e.value || e.innerText || e.alt || e.title || '').trim().split('\n')[0].slice(0,60);
-    if (!t && r!=='img') continue;
-    lines.push('@'+n+' ['+r+'] "'+t.replace(/"/g,'')+'"');
-    n++;
-  }
-  return lines.join('\n');
-})()`
-
-func browserSnapshot(args jsonx.Object, ctx *services.ToolContext) (string, error) {
-	tab, err := bm.currentTab()
-	if err != nil {
-		return "", err
-	}
-	var snap string
-	a := chromedp.Evaluate(snapshotJS, &snap)
-	if err := runBrowser(tab, ctx, 0, a); err != nil {
-		return "", err
-	}
-	return jsonx.NewObject().Put("snapshot", snap).JSON(), nil
-}
-
 func browserExec(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	script := args.Str("script")
 	if script == "" {
@@ -363,41 +334,24 @@ func browserExec(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 func browserClick(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	sel := args.Str("selector")
 	if sel == "" {
-		sel = args.Str("ref")
-	}
-	if sel == "" {
-		return "", fmt.Errorf("selector 或 ref 必填")
+		return "", fmt.Errorf("selector 必填")
 	}
 	tab, err := bm.currentTab()
 	if err != nil {
 		return "", err
 	}
-	opts := []chromedp.Action{}
-	click := chromedp.Click(sel, chromedp.ByQuery)
-	if args.Bool("trusted") {
-		// chromedp 默认即为可信 CDP 事件
-	}
-	opts = append(opts, click)
-	if args.BoolOr("snapshot", sel != "" && isLeft(args)) {
-		var snap string
-		opts = append(opts, chromedp.Evaluate(snapshotJS, &snap))
-	}
-	if err := runBrowser(tab, ctx, 0, opts...); err != nil {
+	// chromedp 派发的即为浏览器内可信 CDP 鼠标事件（等价 trusted），故不再设 trusted 分支。
+	if err := runBrowser(tab, ctx, 0, chromedp.Click(sel, chromedp.ByQuery)); err != nil {
 		return "", err
 	}
 	return jsonx.NewObject().Put("clicked", sel).Put("ok", true).JSON(), nil
 }
 
-func isLeft(args jsonx.Object) bool { return args.StrOr("button", "left") == "left" }
-
 func browserType(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	sel := args.Str("selector")
-	if sel == "" {
-		sel = args.Str("ref")
-	}
 	text := args.Str("text")
 	if sel == "" || text == "" {
-		return "", fmt.Errorf("selector/ref 与 text 必填")
+		return "", fmt.Errorf("selector 与 text 必填")
 	}
 	tab, err := bm.currentTab()
 	if err != nil {
@@ -680,12 +634,9 @@ func browserUpload(args jsonx.Object, ctx *services.ToolContext) (string, error)
 
 func browserDragFiles(args jsonx.Object, ctx *services.ToolContext) (string, error) {
 	sel := args.Str("selector")
-	if sel == "" {
-		sel = args.Str("ref")
-	}
 	raws := args.StrList("file_paths")
 	if sel == "" || len(raws) == 0 {
-		return "", fmt.Errorf("selector/ref 与 file_paths 必填")
+		return "", fmt.Errorf("selector 与 file_paths 必填")
 	}
 	// 容错：每个文件路径都经 resolveInputFile 解析到工作目录并校验存在（见 resolveInputFile）
 	files := make([]string, 0, len(raws))

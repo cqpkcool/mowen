@@ -54,7 +54,7 @@
     { key: 'design', label: '图片与设计', groups: ['media_image', 'design_draw', 'design_ps'] },
     { key: 'av', label: '音视频', groups: ['media_video'] },
     { key: 'browser', label: '浏览器', groups: ['nuphus_browser'] },
-    { key: 'desktop', label: '桌面与 UI 自动化', groups: ['nuphus_desktop', 'uia'] },
+    { key: 'desktop', label: '桌面与 UI 自动化', groups: ['nuphus_desktop', 'uia', 'agent_desktop'] },
     { key: 'perceive', label: '检索与感知', groups: ['search', 'context', 'perceive_nuphus', 'yolo'] },
     { key: 'ops', label: '运行与计划', groups: ['shell', 'plan', 'worker', 'core', 'studio', 'skill', 'mcp'] },
     { key: 'wechat', label: '微信', groups: ['wechat'] },
@@ -83,6 +83,7 @@
     perceive_nuphus: '感知与视觉',
     yolo: '目标检测与训练',
     uia: 'UI 自动化',
+    agent_desktop: '桌面自动化',
     search: '搜索',
     context: '上下文'
   };

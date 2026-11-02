@@ -3,13 +3,14 @@ package web
 import (
 	"database/sql"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/mowen/mowen-go/src/internal/applypilot"
 	agentimpl "github.com/mowen/mowen-go/src/internal/agent/impl"
 	agentsvc "github.com/mowen/mowen-go/src/internal/agent/services"
+	"github.com/mowen/mowen-go/src/internal/applypilot"
 	"github.com/mowen/mowen-go/src/internal/chat"
 	"github.com/mowen/mowen-go/src/internal/common"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
@@ -20,14 +21,14 @@ import (
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
 	mcp "github.com/mowen/mowen-go/src/internal/mcp"
 	msvc "github.com/mowen/mowen-go/src/internal/memory/services"
-	skillspi "github.com/mowen/mowen-go/src/internal/skill/spi"
 	"github.com/mowen/mowen-go/src/internal/schedule"
+	skillspi "github.com/mowen/mowen-go/src/internal/skill/spi"
 	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
-	"github.com/mowen/mowen-go/src/internal/workflow"
 	"github.com/mowen/mowen-go/src/internal/web/handler"
 	"github.com/mowen/mowen-go/src/internal/web/impl"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 	"github.com/mowen/mowen-go/src/internal/wechat"
+	"github.com/mowen/mowen-go/src/internal/workflow"
 )
 
 // nowMs 当前毫秒时间戳（对应 Java System.currentTimeMillis()）。
@@ -82,7 +83,6 @@ type Extensions struct {
 	// Debug 调试探针扩展。
 	Debug debugspi.DebugExtension
 }
-
 
 // OfExtensions 构造扩展聚合体，对应 Java WebExtensions.of(...)。
 func OfExtensions(tools tsvc.ToolRegistry, m mcp.Registry, skills skillspi.SkillRegistry,
@@ -190,8 +190,8 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		log.Warnf("[schedule] 建表失败，定时任务模块不可用：%v", err)
 	} else {
 		exec := schedule.NewExecutor(schedule.ExecutorDeps{
-			Runner:  d.LoopEngine,
-			Wechat:  wechatReaderAdapter{d.WechatMgr},
+			Runner: d.LoopEngine,
+			Wechat: wechatReaderAdapter{d.WechatMgr},
 		})
 		sched := schedule.NewScheduler(schedStore, exec)
 		sched.Start(15 * time.Second)
@@ -209,8 +209,9 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		log.Warnf("[workflow] 建表失败，工作流模块不可用：%v", err)
 	} else {
 		// 工作流执行体：把 applypilot 引擎接到 Executor，使「自动投简历」等内置工作流真正跑一轮。
-		// 安全默认：浏览器用 StubBrowser（绝不 headless 裸提交），策略用 DefaultStrategy（AutoSubmit=false，
-		// 一切值得投的职位先进人工审核闸门）；真正投递由用户显式开启 autoSubmit 或经审核确认触发。
+		// 安全默认：浏览器「未装配」（自动环节的投递一律如实转 needs_human，绝不假装成功），
+		// 策略用 DefaultStrategy（AutoSubmit=false，一切值得投的职位先进人工审核闸门）；
+		// 投递只由人工审核确认（or 显式开启 autoSubmit + 配好浏览器）触发。
 		//
 		// 持久化：默认用 SQLite（与 workflow 同库、全局单连接），使职位/投递/简历版本跨重启可累积；
 		// EnsureSchema 失败则回落内存版，保证模块不致命降级。
@@ -223,39 +224,56 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		}
 		// 招聘看板：从 <rootDir>/applypilot/boards.json 加载公开 posting API 接入（零 token 抓取）；
 		// 文件缺失则注册表为空适配器（安全：不联网、不裸爬）。
-		boardsPath := filepath.Join(d.Config.RootDir(), "applypilot", "boards.json")
+		boardsPath := filepath.Join(d.Config.RootDir(), common.ApplyPilotDirName, "boards.json")
 		boards, berr := applypilot.LoadBoards(boardsPath)
 		if berr != nil {
 			log.Warnf("[workflow] 读取 boards.json 失败：%v", berr)
 		}
 		wfRegistry := applypilot.BuildRegistry(boards, &http.Client{Timeout: 15 * time.Second})
 		wfStrategy := applypilot.DefaultStrategy()
-		wfBrowser := applypilot.StubBrowser{}
-		wfCandidate := loadApplyCandidate(d.Config.RootDir())
+		// 浏览器：默认「未装配」——任何自动投递都会如实转 needs_human，绝不假装成功；
+		// 需要真实投递的环境显式设 MOWEN_APPLYPILOT_BROWSER=playwright（要求 node + playwright）。
+		var wfBrowser applypilot.BrowserEngine = applypilot.UnavailableBrowser{}
+		if strings.EqualFold(os.Getenv("MOWEN_APPLYPILOT_BROWSER"), "playwright") {
+			wfBrowser = applypilot.NewPlaywrightDriver()
+		}
+		wfCandidate, wfCandidateCause := loadApplyCandidate(d.Config.RootDir())
+		// 没有档案时不拼 Query：runner 会以 RunSkipped 点名配置文件，而不是拿示例身份跑一轮。
+		var wfQuery applypilot.Query
+		if wfCandidate != nil {
+			wfQuery = applypilot.Query{
+				Keywords:  strings.Join(wfCandidate.Preferences.TargetRoles, " "),
+				Location:  strings.Join(wfCandidate.Preferences.Locations, " "),
+				Remote:    wfCandidate.Preferences.RemoteOK,
+				MinSalary: wfCandidate.Preferences.MinSalary,
+			}
+		}
 		wfAP := applypilot.New(applypilot.Deps{
 			Registry: wfRegistry,
 			Browser:  wfBrowser,
 			Strategy: wfStrategy,
 			Repo:     wfRepo,
-			LLM:      nil, // v1 不做 LLM 定制；接入 LLMRunner 后自动启用简历定制
+			// 简历定制：接全局默认模型 + docproc 的 Markdown→docx 写手。
+			// 花不花这份 token 由画布决定（有 wf_tailor 节点才跑，见 workflow.wantsTailor），
+			// 这里只负责「能不能跑」；没配全局默认模型时每一步都如实报错并回退档案原件。
+			LLM:      newApplyModelTailor(d.ModelConfigs, d.Config, common.LogOf("ApplyPilot")),
+			Renderer: newApplyDocxRenderer(d.Config),
 			Log:      common.LogOf("ApplyPilot"),
 		})
 		wfRunner := workflow.NewApplyPilotRunner(workflow.ApplyPilotRunnerDeps{
-			AutoPilot: wfAP,
-			Candidate: wfCandidate,
-			Query: applypilot.Query{
-				Keywords:  strings.Join(wfCandidate.Preferences.TargetRoles, " "),
-				Location:  strings.Join(wfCandidate.Preferences.Locations, " "),
-				Remote:    wfCandidate.Preferences.RemoteOK,
-				MinSalary: wfCandidate.Preferences.MinSalary,
-				Limit:     50,
-			},
-			Log: common.LogOf("WorkflowRunner"),
+			AutoPilot:      wfAP,
+			Candidate:      wfCandidate,
+			CandidateCause: wfCandidateCause,
+			Query:          wfQuery,
+			// 通用画布（没有投递节点的那些）真执行：与定时任务同一个派发入口，
+			// 把画布步骤交给工作流绑定的员工的 agentloop 画布去跑。
+			Loop: d.LoopEngine,
+			Log:  common.LogOf("WorkflowRunner"),
 		})
 		wfExec := workflow.NewExecutor(wfRunner).SetLogger(common.LogOf("WorkflowExecutor"))
 		wfSched := workflow.NewScheduler(wfStore, wfExec)
 		wfSched.Start(15 * time.Second)
-		workerHandler.SetWorkflow(wfStore, wfSched)
+		workerHandler.SetWorkflow(wfStore, wfSched, wfAP)
 	}
 	// 注入 worker 配置刷新器：使运行中 agent loop 每轮重新拉取最新 worker 配置（读穿缓存 + 保存失效），
 	// worker 保存后立即生效，无需新会话/重启。

@@ -1,9 +1,15 @@
-  /** 打开一份文件。enter 只给「已经决定了打开哪一份」的入口用（08k 的最近文件那一族）：
-   *  省略时 docx / xlsx 五形 / pptx 先落在那张 roe-office 白底页上，再点卡片进正文。 */
-  function openFile(path, enter) {
+  /** 打开一份文件。三条分派各按各的读者走：图片与 PDF 与其余文本仍是文件弹窗那一套，
+   *  而「办公三形」（docx / Excel 那一族 / pptx，判据只有一处＝officeKindByName）进整窗办公页。 */
+  function openFile(path) {
     if (!S.worker) return;
     if (isImageFile(path)) { FileModal.openImage(path); return; }
-    if (isDocFile(path)) { openDocMarkdown(path, enter); return; }
+    // 三形（docx / pptx 与新版 Excel 那一族六形）直接进办公窗，不再经过文件弹窗——
+    // 用户裁定：「在列表里点它们就进那一页」。判据只有一处——officeKindByName 反查 08e 那张读者表，
+    // 所以名单与「版式那一格有没有读者」同源：.doc（旧二进制，这一格没有读者）与 PDF（由浏览器画，
+    // 不是那一页的形状）都落不进来，仍走下面两条原路。新版 Excel 的另外四形与 .xls 会一起进来，
+    // 因为它们在 08e 那张表里就落在 xlsx 那一行（sheetproc 自己那一路 BIFF8 读者画得出它的网格）。
+    if (officeKindByName(path)) { OfficeView.open(path); return; }
+    if (isDocFile(path)) { openDocMarkdown(path); return; }
     if (isPdfFile(path)) { openDocument(path); return; }
     api('GET', API + '/' + S.worker.id + '/files/read?path=' + encodeURIComponent(path)).then(function (d) {
       FileModal.open(d.path, d.content || '', d.path, true);
@@ -45,17 +51,14 @@
     return body + lines.join('');
   }
 
-  /** 文档预览（Markdown 路）：点开即弹窗；正文什么时候取，见下面那两句。
-   *  enter 那一参只有「最近文件」那一族会传 true：那时用户点的就是「打开这一份」，
-   *  不该再在它前面盖一张白底页（白底页是「打开文件」的入口，不是「我已经决定了」的入口）。 */
-  function openDocMarkdown(path, enter) {
+  /** 文档预览（Markdown 路）：点开即弹窗；正文什么时候取，见下面那两句。 */
+  function openDocMarkdown(path) {
     if (!S.worker) return;
     var name = String(path || '').split('/').pop();
     $('#fmName').textContent = name;
     FileModal.state = { name: name, path: path, editable: false, binary: true, doc: true };
     var preview = $('#fmBodyPreview');
     preview.innerHTML = '';
-    fmRoLandingExit();
     var ta = $('#fmTextarea');
     ta.value = '';
     ta.readOnly = true;
@@ -63,16 +66,11 @@
     $('#fmSave').style.display = 'none';
     FileModal.switchTab('preview');
     $('#fileModal').classList.add('active');
-    // 白底落地页只盖在「正文读者与版式读者都在」的那三族上（判据见 08k 的 roLandingKind）：
-    // 旧版 .doc 直接进正文，.xls 与 PDF 本来就不走这一条。
-    var kind = roLandingKind(path);
-    if (kind && !enter) { fmRoLandingMount(preview, path); return; }
-    if (kind) roRecentRemember(path); // 「最近文件」点进来的那一份也要挪到最前
     fmDocMarkdownLoad(path);
   }
 
-  /** 取正文那一段（落地页点「打开文件...」也落到这里）。守卫按 path 比而不是按 state 对象：
-   *  白底页上连点两份最近文件时，先发的那一条响应可能后到——画到新文件上就是「点 A 打开的是 B」。 */
+  /** 取正文那一段。守卫按 path 比而不是按 state 对象：连点两份文件时，
+   *  先发的那一条响应可能后到——画到新文件上就是「点 A 打开的是 B」。 */
   function fmDocMarkdownLoad(path) {
     var preview = $('#fmBodyPreview');
     preview.innerHTML = '';
@@ -186,7 +184,6 @@
       fm.classList.remove('active');
       var preview = $('#fmBodyPreview');
       preview.innerHTML = ''; preview.classList.add('empty');
-      fmRoLandingExit(); // 白底落地页那个宿主类跟着这一格走，关窗必须一起摘（见 08k 顶部第 ④ 条）
       $('#fmTextarea').value = '';
       $('#fmLineNumbers').textContent = '';
       $('#fmBodyPreview').classList.remove('active');
