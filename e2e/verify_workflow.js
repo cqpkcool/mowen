@@ -3,14 +3,17 @@
 //   0) 更多菜单里有「工作流」入口
 //   1) 打开面板：空状态（#wfEmpty 可见、#wfEdit 隐藏、列表树为空——未播种任何内置工作流）
 //   2) 左栏头部 + 6px 拖动条 + 空提示居中（与工作台同款）
-//   3) 点「新建」：弹出默认画布（开始→模型思考→是否调用工具→执行工具→结束）+ 未落库只有 保存（删除/立即运行隐藏）；
-//      点标题带右端关闭 × 回空态；从右侧「节点」面板加 开始+模型思考+结束 成链（开始限 1，加了即隐藏）；
+//   3) 点「新建」：不弹任何窗，右栏直接铺开内联两枚节点（简历→招聘源，一条连线）且不落库（2026-11-04 裁定：
+//      类型 picker 与基本信息窗整族删除）+ 未落库只有 保存（删除/立即运行隐藏）；
+//      卡片 × 摘掉两枚后从右侧「节点」面板加 开始+模型思考+结束 成链（开始限 1，加了即隐藏）；
 //      卡片与节点面板复用 agentloop 那套 .rf-cnode / .rf-cpal-item（同构护栏）
 //   4) 任务标题带 42px（与左栏头部同高同色，带里只有关闭 ×）；名称/启用/删除/立即运行/保存住表单行；
 //      名称=320×36 定宽输入框、启用=38×22 开关药丸、「取消」已删除
 //   5) 编辑区四页签：画布 / 求职档案 / 招聘源 / 运行记录，默认停在画布、互斥显形
 //   6) 空名称直接保存 → 校验拦截（不出文字、名称框描红 + 焦点，不落库）；敲字即撤红框
-//   7) 双击节点弹属性弹窗（只读展示角色/提示词/工具）
+//   7) 新建态点关闭 × 回空态；再点「＋」重新铺同一张两节点画布（不弹层、名称是空的），
+//      摘掉两枚后由节点面板拼出通用画布（开始→模型思考→结束），再动态加一枚 wf_tailor 接在末节点后；
+//      双击节点弹属性弹窗（只读展示角色/提示词/工具）
 //   8) 保存：落库生效，GET 详情画布含 wf_start + wf_model + wf_end 节点
 //   9) 启停护栏：取消启用保存 → enabled=false；再启用 → enabled=true
 //  10) 立即运行：切到运行记录页签 → GET runs 至少一条、triggerReason=manual；面板渲染运行记录表
@@ -24,9 +27,10 @@
 //      写坏 boards.json 后：GET 回 500 病因、界面说「读不出来」、那一轮说「招聘源不能用」而不是「未配置」
 //  15) 端到端投递：浏览器点「通过并投递」→ 服务端真起 Chrome 填那张 greenhouse 形状的表 →
 //      假看板的收件回执证明字段与简历真的进了站点（applied 只证明点到了确认页，不算终点）
-//  16) 出厂那三步的可见证据（第 18 轮 Q-1/Q-2/Q-3）：新建先问类型 → 选「自动投递简历」弹基本信息窗
-//      （12 格 + 简历文件口）→ 确定后画布只两枚节点（简历 → 招聘源，一条连线），
-//      双击各能填/能上传，招聘源那枚右侧输出接口右击拿得到「生成工作流」，角标当场说「未生成」
+//  16) 出厂链路的可见证据（第 18 轮 Q-1/Q-2/Q-3，2026-11-04 裁定后落点换成内联新建——类型 picker 与
+//      基本信息窗整族没了）：「新建」只铺两枚节点（简历 → 招聘源，一条连线）且不落库，双击简历那枚走
+//      节点级「读取并生成」上传落档（合并不是抹档），双击招聘源那枚填四格 + 触发策略三格就在节点上，
+//      「每轮最多投几家」只剩档案一个写者，保存逐字落库；右击输出接口拿得到「生成工作流」，角标当场说「未生成」
 //  17) 生成 → 落库 → 回放整链（第 18 轮 Q-6）：右击那枚输出接口 → 后台 agentloop 用真 browser_*
 //      工具在本地假站上把投递真的走一遍（站点当场收到第一份）→ 库里那份序列与剧本逐字相等 →
 //      「立即运行」按那份原文重放（站点收到第二份）→ 界面上「已验证 N 步、回放成功 1 次」看得见
@@ -70,6 +74,23 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
     await sleep(stepMs);
   }
 };
+
+// 「＋ 新建」只铺投递那张两节点画布（2026-11-04 裁定：不再弹选择窗、也不给通用画布留界面入口）。
+// 第 4~11 节要打的是通用画布（开始→模型思考→结束），只能先把两枚投递节点用卡片上的 × 摘掉，
+// 再从右侧节点面板逐枚加。这两段动作在第 3、7 节各要走一次，各抽一处，免得两处走形。
+async function dropApplyNodes(page) {
+  await page.click('#wfCanvas .rf-cnode[data-node-type="wf_resume"] .wf-cnode-x');
+  await page.click('#wfCanvas .rf-cnode[data-node-type="wf_source"] .wf-cnode-x');
+  await page.waitForTimeout(200);
+}
+
+// 三枚各点一次；点完 wf_start 之后面板里那枚自己收起（开始节点全画布限 1），所以这一串只有第一下有副作用。
+async function addGenericChain(page) {
+  await page.click('#wfPalette .rf-cpal-item[data-wtype="wf_start"]');
+  await page.click('#wfPalette .rf-cpal-item[data-wtype="wf_model"]');
+  await page.click('#wfPalette .rf-cpal-item[data-wtype="wf_end"]');
+  await page.waitForTimeout(200);
+}
 
 (async () => {
   if (!WID) { console.error('缺少 workerId'); process.exitCode = 2; return; }
@@ -122,10 +143,9 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
       empty0.emptyShown && empty0.editHidden, JSON.stringify(empty0));
     H.check(results, '版式护栏：#wfEdit 隐藏时计算 display=none、.wf-body 为 row',
       empty0.editComputedDisplay === 'none' && empty0.bodyFlexDir === 'row', JSON.stringify(empty0));
-    H.check(results, '启动即空列表：不播种任何内置工作流（无「默认工作流/自动投简历」），树按触发方式分两类且均为空',
+    H.check(results, '启动即空列表：不播种任何内置工作流（无「默认工作流/自动投简历」），左栏是一棵空目录树加一句落点提示',
       empty0.listText.indexOf('默认工作流') < 0 && empty0.listText.indexOf('自动投简历') < 0
-        && empty0.listText.indexOf('手动触发') >= 0 && empty0.listText.indexOf('自动触发') >= 0
-        && empty0.listText.indexOf('（空）') >= 0,
+        && empty0.listText.indexOf('右键空白处可新建') >= 0,
       JSON.stringify(empty0));
 
     // ── 2) 左栏头部 + 拖动条 + 空提示 ──
@@ -188,65 +208,85 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
       parseInt(dragged.railVar, 10) >= rail.paneW + 55 && dragged.paneW === parseInt(dragged.railVar, 10),
       JSON.stringify(dragged) + ' 起始=' + rail.paneW);
 
-    // ── 3) 新建工作流：先问要建哪一种（第 18 轮 Q-1，口径来自用户需求第一句）──
-    // 「＋」不再直接铺默认画布：这一步的判据是「窗里两枚卡 + 画布此刻还没铺」，
-    // 后者必须量（#wfPalette 空），否则「点了新建就自己建了条默认画布」这种走形会一路绿。
+    // ── 3) 新建工作流：不弹窗，右栏直接铺那张两节点画布（2026-11-04 裁定）──
+    // 旧形状是「＋」弹一张选择窗（默认画布 / 自动投递简历两枚卡）再点一张；现在新建只有一条路：
+    // 直接铺「简历 + 招聘源」。这一节要钉的是三件事——
+    //   a) 页面上没有多出任何一层浮窗（旧窗若只是被隐藏没被删，残留样式迟早还会显形）；
+    //   b) 铺出来的是两枚节点与一条连线，且此刻还没落库（新建不该顺手 POST 一条半成品进库）；
+    //   c) 未落库时只有「保存」这一枚动作钮（删除 / 立即运行必须还藏着，否则点了就是对不存在的行操作）。
+    const wfCountBefore3 = ((await wfList()).workflows || []).length;
     await page.click('#wfNewWf');
-    await page.waitForSelector('body > .modal.dialog-overlay #wfPickApply', { state: 'visible', timeout: 5000 });
-    const pick = await page.evaluate(() => {
-      const ov = document.querySelector('body > .modal.dialog-overlay');
-      return {
-        cards: Array.from(document.querySelectorAll('.wf-pick-card')).map((b) => b.id),
-        names: Array.from(document.querySelectorAll('.wf-pick-card .wf-pick-name')).map((b) => (b.textContent || '').trim()),
-        editHidden: document.getElementById('wfEdit').hidden,
-        palCount: document.querySelectorAll('#wfPalette .rf-cpal-item').length,
-        z: ov ? getComputedStyle(ov).zIndex : ''
-      };
-    });
-    H.check(results, '「＋ 新建」先弹选择窗：两枚卡（默认画布 / 自动投递简历），此时画布还没铺',
-      pick.cards.join(',') === 'wfPickDefault,wfPickApply'
-        && pick.names.join(',') === '默认画布,自动投递简历'
-        && pick.editHidden === true && pick.palCount === 0, JSON.stringify(pick));
-    H.check(results, '选择窗叠在天花板那一档（z=10002）：画在工作台（z=50）底下就点了没反应',
-      pick.z === '10002', 'z=' + pick.z);
-    await page.click('#wfPickDefault');
     await page.waitForTimeout(300);
-    const newDefaults = await page.evaluate(() => {
+    const fresh = await page.evaluate(() => {
       const cards = Array.from(document.querySelectorAll('#wfCanvas .rf-cnode')).map((n) => n.getAttribute('data-node-type'));
       return {
+        overlays: document.querySelectorAll('body > .modal.dialog-overlay').length,
         editShown: !document.getElementById('wfEdit').hidden,
         emptyHidden: document.getElementById('wfEmpty').hidden,
         name: document.getElementById('wfName').value,
         enabled: document.getElementById('wfEnabled').checked,
         popHidden: document.getElementById('wfNodePop').hidden,
-        canvasEmpty: !!document.querySelector('#wfCanvas .wf-cv-empty'),
-        cardTypes: cards,
-        edgeCount: document.querySelectorAll('#wfCanvas .wf-cv-edge').length,
+        cards: cards,
+        edges: document.querySelectorAll('#wfCanvas .wf-cv-edge').length,
+        hasWorker: !!document.getElementById('wfWorker'),
+        // 画布上没有「开始」，所以面板里那枚 wf_start 必须还露着（限 1 的隐藏只在已存在开始节点时生效）
         startPaletteHidden: document.querySelector('#wfPalette .rf-cpal-item[data-wtype="wf_start"]').hidden,
-        // 同构护栏：加节点必须走 agentloop 的「节点面板条目」
         palItems: Array.from(document.querySelectorAll('#wfPalette .rf-cpal-item')).map((n) => n.getAttribute('data-wtype')),
         delDisplay: getComputedStyle(document.getElementById('wfDelete')).display,
         runDisplay: getComputedStyle(document.getElementById('wfRunNow')).display,
         saveDisplay: getComputedStyle(document.getElementById('wfSave')).display
       };
     });
-    H.check(results, '新建后编辑器可见、空状态隐藏',
-      newDefaults.editShown && newDefaults.emptyHidden, JSON.stringify(newDefaults));
-    H.check(results, '新建弹出默认画布（与 agentloop 默认画布同模式）：开始→模型思考→是否调用工具→执行工具→结束，5 节点 + 4 边',
-      !newDefaults.canvasEmpty
-        && newDefaults.cardTypes.join(',') === 'wf_start,wf_model,wf_classify,wf_discover,wf_end'
-        && newDefaults.edgeCount === 4,
-      JSON.stringify(newDefaults));
-    H.check(results, '已开始节点限 1：默认画布的「开始」在面板里被隐藏（避免重复添加）',
-      newDefaults.startPaletteHidden, JSON.stringify(newDefaults));
-    H.check(results, '新建默认：未落库只有 保存（删除/立即运行隐藏）',
-      newDefaults.delDisplay === 'none' && newDefaults.runDisplay === 'none'
-        && newDefaults.saveDisplay !== 'none',
-      JSON.stringify(newDefaults));
+    const wfCountAfter3 = ((await wfList()).workflows || []).length;
+    H.check(results, '「＋ 新建」不弹任何浮窗，右栏直接铺开编辑器（旧的选择窗 / 基本信息窗整族没了）',
+      fresh.overlays === 0 && fresh.editShown && fresh.emptyHidden && fresh.popHidden && fresh.hasWorker,
+      JSON.stringify(fresh));
+    H.check(results, '新建铺出来的是两枚节点（简历 → 招聘源）加一条连线',
+      fresh.cards.join(',') === 'wf_resume,wf_source' && fresh.edges === 1,
+      JSON.stringify({ cards: fresh.cards, edges: fresh.edges }));
+    H.check(results, '新建只铺画布不落库：库里一条都没多',
+      wfCountAfter3 === wfCountBefore3, 'count ' + wfCountBefore3 + '→' + wfCountAfter3);
+    H.check(results, '新建默认：名称空、启用勾上',
+      fresh.name === '' && fresh.enabled === true, JSON.stringify({ name: fresh.name, enabled: fresh.enabled }));
+    H.check(results, '未落库只有 保存（删除/立即运行隐藏）',
+      fresh.delDisplay === 'none' && fresh.runDisplay === 'none' && fresh.saveDisplay !== 'none',
+      JSON.stringify(fresh));
+    H.check(results, '画布上没有开始节点，所以节点面板里 wf_start 还露着（限 1 的隐藏只在已有开始节点时生效）',
+      fresh.startPaletteHidden === false, JSON.stringify({ startPaletteHidden: fresh.startPaletteHidden }));
     H.check(results, '加节点方式与 agentloop 同构：右侧节点面板渲染 .rf-cpal-item 12 类（含简历 / 招聘源）',
-      newDefaults.palItems.join(',') ===
+      fresh.palItems.join(',') ===
         'wf_start,wf_model,wf_classify,wf_discover,wf_match,wf_tailor,wf_review,wf_apply,wf_followup,wf_end,wf_resume,wf_source',
-      JSON.stringify(newDefaults.palItems));
+      JSON.stringify(fresh.palItems));
+
+    // 3b) 这一条画布是投递那张（没有开始节点），后面第 4~11 节要打的通用画布（开始→模型思考→结束）
+    // 只能由节点面板拼出来：先把两枚投递节点摘掉，再逐枚加 开始 / 模型思考 / 结束。
+    // 「摘掉」走的是卡片上那枚 × （.wf-cnode-x），这也是全套件唯一一处覆盖脱节点删除的地方。
+    await dropApplyNodes(page);
+    const emptied = await page.evaluate(() => ({
+      cards: document.querySelectorAll('#wfCanvas .rf-cnode').length,
+      edges: document.querySelectorAll('#wfCanvas .wf-cv-edge').length,
+      canvasEmpty: !!document.querySelector('#wfCanvas .wf-cv-empty')
+    }));
+    H.check(results, '卡片上那枚 × 真的脱节点：两枚都摘完画布空、连线跟着没、空态提示显形',
+      emptied.cards === 0 && emptied.edges === 0 && emptied.canvasEmpty, JSON.stringify(emptied));
+    await addGenericChain(page);
+    const chained = await page.evaluate(() => ({
+      cards: Array.from(document.querySelectorAll('#wfCanvas .rf-cnode')).map((n) => n.getAttribute('data-node-type')),
+      edges: document.querySelectorAll('#wfCanvas .wf-cv-edge').length,
+      ports: document.querySelectorAll('#wfCanvas .rf-cnode .rf-cport').length,
+      w: getComputedStyle(document.querySelector('#wfCanvas .rf-cnode')).width,
+      h: getComputedStyle(document.querySelector('#wfCanvas .rf-cnode')).height,
+      hasBody: !!document.querySelector('#wfCanvas .rf-cnode .rf-cbody .rf-cicon'),
+      startPaletteHidden: document.querySelector('#wfPalette .rf-cpal-item[data-wtype="wf_start"]').hidden
+    }));
+    H.check(results, '面板逐枚加出通用画布：开始→模型思考→结束 三枚两线（每加一枚自动接在上一枚后）',
+      chained.cards.join(',') === 'wf_start,wf_model,wf_end' && chained.edges === 2,
+      JSON.stringify(chained));
+    H.check(results, '卡片与 agentloop 同构：.rf-cnode 96×80 + .rf-cbody>.rf-cicon + 三枚共 6 端口',
+      chained.w === '96px' && chained.h === '80px' && chained.hasBody && chained.ports === 6,
+      JSON.stringify(chained));
+    H.check(results, '加完开始节点后限 1 生效：面板里那枚 wf_start 自己收起（点第二下也加不出第二个）',
+      chained.startPaletteHidden === true, JSON.stringify({ startPaletteHidden: chained.startPaletteHidden }));
 
     // ── 4) 工作流标题带 + 表单行 ──
     const band = await page.evaluate(() => {
@@ -391,7 +431,7 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
         errCls: n.classList.contains('err'),
         borderTop: getComputedStyle(n).borderTopColor,
         focused: document.activeElement === n,
-        itemCount: document.querySelectorAll('#wfWfList .wf-task-item').length
+        itemCount: document.querySelectorAll('#wfWfList .wf-tleaf').length
       };
     });
     H.check(results, '保存校验：名称为空 → 不出文字，名称框描红（rgb(240,82,79)）+ 焦点回到名称框，不落库',
@@ -411,7 +451,7 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
       !errCleared.errCls && errCleared.borderTop === 'rgb(74, 134, 232)', JSON.stringify(errCleared));
     await page.fill('#wfName', '');
 
-    // ── 7) 新建态点关闭 × = 丢弃新建，回空态 ──
+    // ── 7) 新建态点关闭 × = 丢弃新建，回空态；再点「＋」能重新铺出同一张画布 ──
     await page.click('#wfClose');
     await page.waitForTimeout(200);
     const afterClose = await page.evaluate(() => ({
@@ -421,11 +461,20 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
     H.check(results, '新建态点关闭 ×：回空态',
       afterClose.emptyShown && afterClose.editHidden, JSON.stringify(afterClose));
     await page.click('#wfNewWf');
-    await page.waitForSelector('body > .modal.dialog-overlay #wfPickDefault', { state: 'visible', timeout: 5000 });
-    await page.click('#wfPickDefault');
     await page.waitForTimeout(200);
+    const reopened = await page.evaluate(() => ({
+      overlays: document.querySelectorAll('body > .modal.dialog-overlay').length,
+      cards: Array.from(document.querySelectorAll('#wfCanvas .rf-cnode')).map((n) => n.getAttribute('data-node-type')),
+      name: document.getElementById('wfName').value
+    }));
+    H.check(results, '关闭之后再点「＋」：还是那两枚投递节点，不弹层、名称栏是空的（新建态不残留上一次输入）',
+      reopened.overlays === 0 && reopened.cards.join(',') === 'wf_resume,wf_source' && reopened.name === '',
+      JSON.stringify(reopened));
 
-    // 默认画布已铺 5 节点；先核验结构，再在它之上动态加一个节点（点右侧面板条目 wf_tailor），验证成链。
+    // 界面入口只铺投递那张，第 8~11 节要打的通用画布仍然只能由面板拼（同 3b）；
+    // 拼完在它之上动态加一个节点（点右侧面板条目 wf_tailor），验证自动接在末节点之后。
+    await dropApplyNodes(page);
+    await addGenericChain(page);
     const baseCanvas = await page.evaluate(() => {
       const c = document.querySelector('#wfCanvas .rf-cnode');
       const cs = c ? getComputedStyle(c) : null;
@@ -437,14 +486,14 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
         ports: document.querySelectorAll('#wfCanvas .rf-cnode .rf-cport').length
       };
     });
-    H.check(results, '默认画布含 5 节点（开始→模型思考→是否调用工具→执行工具→结束）',
-      baseCanvas.cards.join(',') === 'wf_start,wf_model,wf_classify,wf_discover,wf_end',
+    H.check(results, '重铺的画布含 3 节点（开始→模型思考→结束）',
+      baseCanvas.cards.join(',') === 'wf_start,wf_model,wf_end',
       JSON.stringify(baseCanvas));
-    H.check(results, '卡片与 agentloop 同构：.rf-cnode 96×80 + .rf-cbody>.rf-cicon + 5 节点共 10 端口',
-      baseCanvas.w === '96px' && baseCanvas.h === '80px' && baseCanvas.hasBody && baseCanvas.ports === 10,
+    H.check(results, '卡片与 agentloop 同构：.rf-cnode 96×80 + .rf-cbody>.rf-cicon + 3 节点共 6 端口',
+      baseCanvas.w === '96px' && baseCanvas.h === '80px' && baseCanvas.hasBody && baseCanvas.ports === 6,
       JSON.stringify(baseCanvas));
-    H.check(results, '默认画布自动成链：5 节点 4 条连线',
-      baseCanvas.edges === 4, JSON.stringify(baseCanvas));
+    H.check(results, '画布自动成链：3 节点 2 条连线',
+      baseCanvas.edges === 2, JSON.stringify(baseCanvas));
 
     await page.click('#wfPalette .rf-cpal-item[data-wtype="wf_tailor"]');
     await page.waitForTimeout(200);
@@ -452,8 +501,8 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
       cards: Array.from(document.querySelectorAll('#wfCanvas .rf-cnode')).map((n) => n.getAttribute('data-node-type')),
       edges: document.querySelectorAll('#wfCanvas .wf-cv-edge').length
     }));
-    H.check(results, '在默认画布上动态加节点：wf_tailor 入画布并自动接在末节点后',
-      added.cards.indexOf('wf_tailor') >= 0 && added.cards.length === 6 && added.edges === 5,
+    H.check(results, '在画布上动态加节点：wf_tailor 入画布并自动接在上一次落的末节点后',
+      added.cards.join(',') === 'wf_start,wf_model,wf_end,wf_tailor' && added.edges === 3,
       JSON.stringify(added));
 
     // ── 8) 双击节点弹属性弹窗（只读展示） ──
@@ -477,7 +526,7 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
     await page.click('#wfSave');
     const listReady = await page.waitForFunction(() => {
       const t = document.getElementById('wfWfList');
-      return t && t.querySelector('.wf-task-item');
+      return t && t.querySelector('.wf-tleaf');
     }, { timeout: 10000 }).then(() => true).catch(() => false);
     H.check(results, '保存后左侧工作流列表出现条目', listReady, 'listReady=' + listReady);
 
@@ -1083,90 +1132,50 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
 
     // ── 16) 「自动投递简历」那一支走完界面侧三步（第 18 轮 Q-1/Q-2/Q-3 的可见证据）──
     //
-    // 钉的是用户需求原话的前三段：新建先问类型 → 选投递弹一张基本信息窗 → 确定后画布只有两枚节点
-    // （简历 + 招聘源），双击各能填 / 能上传，且招聘源那枚的输出接口右击拿得到「生成工作流」。
+    // 钉的还是用户需求原话的前三段，但落点换了形：「新建先问类型 → 一张 12 格基本信息窗 → 确定后铺画布」
+    // 整族没了，「＋ 新建」直接把「简历 + 招聘源」铺在右栏（2026-11-04 裁定）。于是这一节判的是——
+    //   a) 铺出来就是两枚节点、一条连线，招聘源那枚带输出接口，角标当场说「未生成」，且此刻还没落库；
+    //   b) 双击各能填 / 能上传（简历那枚给文件口，招聘源那枚给四格录入 + 触发策略三格）；
+    //   c) 招聘源那枚的输出接口右击拿得到「生成工作流」。
+    // 旧窗里「名字空着点确定不许落库」那一条腿挪到第 6 节（现在拦它的是「保存」，不是窗体的确定）。
     // 刻意不真点那一枚去起生成：那要把这一轮派给员工的 agentloop 跑十几秒，且成败取决于模型回话，
-    // 「生成 → 落库 → 回放 → 站点收到」整条链归第 18 轮 Q-6（带假 BOSS 站那一支）。
+    // 「生成 → 落库 → 回放 → 站点收到」整条链归第 17 节（带假 BOSS 站那一支）。
     const btBefore = ((await wfList()).workflows || []).length;
     await page.click('#wfNewWf');
-    await page.waitForSelector('body > .modal.dialog-overlay #wfPickApply', { state: 'visible', timeout: 5000 });
-    await page.click('#wfPickApply');
-    await page.waitForSelector('body > .modal.dialog-overlay #wfBtUrl', { state: 'visible', timeout: 5000 });
-    const btForm = await page.evaluate(() => {
-      const ids = ['wfBtName', 'wfBtWorker', 'wfBtReal', 'wfBtMail', 'wfBtPhone', 'wfBtRole', 'wfBtCity',
-        'wfBtResume', 'wfBtUrl', 'wfBtSite', 'wfBtKey', 'wfBtLimit'];
+    await page.waitForTimeout(300);
+    const btCanvas = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('#wfCanvas .rf-cnode'));
+      const src = cards.filter((c) => c.getAttribute('data-node-type') === 'wf_source')[0];
       return {
-        here: ids.filter((id) => !!document.getElementById(id)),
-        workerOpts: Array.from(document.getElementById('wfBtWorker').options).map((o) => o.value),
-        resumeIsFile: document.getElementById('wfBtResume').type === 'file',
-        footBtns: Array.from(document.querySelectorAll('body > .modal.dialog-overlay .modal-foot .btn')).map((b) => (b.textContent || '').trim())
+        overlays: document.querySelectorAll('body > .modal.dialog-overlay').length,
+        types: cards.map((c) => c.getAttribute('data-node-type')).join(','),
+        edges: document.querySelectorAll('#wfCanvas .wf-cv-edge').length,
+        ports: src ? src.querySelectorAll('.rf-cport').length : -1,
+        outPort: !!src && !!src.querySelector('.rf-cport.rf-out'),
+        badge: src ? ((src.querySelector('.wf-flow-badge') || {}).textContent || '').trim() : '',
+        badgeCls: src ? ((src.querySelector('.wf-flow-badge') || {}).className || '') : '',
+        name: (document.getElementById('wfName') || {}).value || '',
+        editShown: !document.getElementById('wfEdit').hidden
       };
     });
-    H.check(results, '选「自动投递简历」弹基本信息窗：12 格齐（姓名/邮箱/电话/岗位/城市 + 简历文件 + 站点四格 + 每轮上限）',
-      btForm.here.length === 12 && btForm.resumeIsFile, JSON.stringify(btForm.here));
-    H.check(results, '窗里的员工候选借绑定行那一份（含「未绑定」空值 + 本轮那个员工），不再发第二次 workers 请求',
-      btForm.workerOpts.indexOf('') >= 0 && btForm.workerOpts.indexOf(WID) >= 0, JSON.stringify(btForm.workerOpts));
-
-    // 名字空着点确定：必须当面上屏那句原话，而且一条写侧请求都不许发（建一半的画布是脏数据）。
-    await page.click('body > .modal.dialog-overlay .modal-foot .btn.primary');
-    const btGate = await page.evaluate(() => ({
-      status: (document.getElementById('wfBtStatus').textContent || '').trim(),
-      stillOpen: !!document.getElementById('wfBtUrl')
-    }));
-    const btAfterGate = ((await wfList()).workflows || []).length;
-    H.check(results, '名字空着点确定：窗不关、状态行点名，且库里一条都没多（不许建出半张画布）',
-      btGate.status.indexOf('先给工作流起个名字') >= 0 && btGate.stillOpen && btAfterGate === btBefore,
-      JSON.stringify(btGate) + ' 列表 ' + btBefore + '→' + btAfterGate);
-
-    await page.fill('#wfBtName', 'e2e-boot');
-    await page.selectOption('#wfBtWorker', WID);
-    await page.fill('#wfBtReal', 'zhang san');
-    await page.fill('#wfBtRole', 'Go backend');
-    await page.fill('#wfBtCity', 'Shenzhen');
-    await page.fill('#wfBtUrl', 'https://www.zhipin.com/web/geek/job?query=Go&city=101280600');
-    await page.fill('#wfBtLimit', '7');
-    await page.click('body > .modal.dialog-overlay .modal-foot .btn.primary');
-    const btCanvas = await until(async () => {
-      const v = await page.evaluate(() => {
-        const cards = Array.from(document.querySelectorAll('#wfCanvas .rf-cnode'));
-        if (!cards.length) return null;
-        const src = cards.filter((c) => c.getAttribute('data-node-type') === 'wf_source')[0];
-        return {
-          types: cards.map((c) => c.getAttribute('data-node-type')).join(','),
-          edges: document.querySelectorAll('#wfCanvas .wf-cv-edge').length,
-          ports: src ? src.querySelectorAll('.rf-cport').length : -1,
-          outPort: !!src && !!src.querySelector('.rf-cport.rf-out'),
-          badge: src ? ((src.querySelector('.wf-flow-badge') || {}).textContent || '').trim() : '',
-          badgeCls: src ? ((src.querySelector('.wf-flow-badge') || {}).className || '') : '',
-          closed: !document.getElementById('wfBtUrl'),
-          name: (document.getElementById('wfName') || {}).value || ''
-        };
-      });
-      return v && v.closed ? v : null;
-    }, 20000);
-    H.check(results, '确定后画布只两枚节点：简历 → 招聘源，一条连线，窗自动关并把编辑器打开',
-      !!btCanvas && btCanvas.types === 'wf_resume,wf_source' && btCanvas.edges === 1
-        && btCanvas.name === 'e2e-boot', JSON.stringify(btCanvas || { timeout: true }));
+    const btAfterNew = ((await wfList()).workflows || []).length;
+    H.check(results, '「＋ 新建」当场铺两枚节点：简历 → 招聘源一条连线，不弹浮窗、不落库、编辑器已开',
+      btCanvas.overlays === 0 && btCanvas.editShown && btCanvas.types === 'wf_resume,wf_source'
+        && btCanvas.edges === 1 && btCanvas.name === '' && btAfterNew === btBefore,
+      JSON.stringify(btCanvas) + ' 列表 ' + btBefore + '→' + btAfterNew);
     H.check(results, '招聘源那枚卡片带右侧那枚输出接口（.rf-cport.rf-out），角标当场画「未生成」',
-      !!btCanvas && btCanvas.outPort && btCanvas.ports === 2 && btCanvas.badge === '未生成'
-        && btCanvas.badgeCls.indexOf('none') >= 0, JSON.stringify(btCanvas || {}));
+      btCanvas.outPort && btCanvas.ports === 2 && btCanvas.badge === '未生成'
+        && btCanvas.badgeCls.indexOf('none') >= 0, JSON.stringify(btCanvas));
 
-    const btWf = ((await wfList()).workflows || []).filter((t) => t.name === 'e2e-boot')[0] || {};
-    const btDetail = btWf.id ? await getJson(BASE + '/api/ai/workflows/' + btWf.id) : {};
-    const btNodes = btDetail.nodes || [];
-    const btRc = ((btNodes.filter((n) => n.type === 'wf_resume')[0] || {}).config) || {};
-    const btSc = ((btNodes.filter((n) => n.type === 'wf_source')[0] || {}).config) || {};
-    H.check(results, '简历节点只存档案引用（不存路径）：那份简历的单一真住在 candidate.json',
-      !!btRc.candidateId && !btRc.resumePath, JSON.stringify(btRc));
-    H.check(results, '招聘源那一格：站点按域名记（www 已去掉，同一个站不该记成两份），入口网址逐字存下',
-      btSc.site === 'zhipin.com'
-        && btSc.url === 'https://www.zhipin.com/web/geek/job?query=Go&city=101280600'
-        && btSc.city === 'Shenzhen' && Number(btSc.limit) === 7, JSON.stringify(btSc));
-    H.check(results, '窗里选的那个员工就是这条工作流绑定的员工（生成与回放都派给它，画布/模型/浏览器归它）',
-      btDetail.workerId === WID && btDetail.enabled === true && btDetail.trigger === 'auto',
-      'worker=' + btDetail.workerId + ' enabled=' + btDetail.enabled + ' trigger=' + btDetail.trigger);
+    // 档案基线：这一节两个落点都照它比对——节点级上传要证「合并不是抹档」，收尾要把 max_per_round
+    // 复原成本节开始盘上那个数（§17 的投递闸门读的就是档案里这一格，别替它改题）。
+    const CAND16 = BASE + '/api/ai/workflows/candidate';
+    const btArc0 = ((await getJson(CAND16)).candidate) || {};
+    const CAP16 = Number((btArc0.preferences || {}).max_per_round) || 0;
 
-    // 双击两枚节点：简历那枚给上传口，招聘源那枚给录入格 + 一行状态读数（口径②：「还没生成」要说得出下一步）。
+    // 双击两枚节点：简历那枚给上传口——基本信息窗删掉后（2026-11-04 裁定），节点级「读取并生成」
+    // 是画布上唯一的档案写入路径，此前整条链零覆盖，这一节把它接回真链路；
+    // 招聘源那枚给四格录入 + 触发策略三格（口径②：「还没生成」要说得出下一步）。
     await page.dblclick('#wfCanvas .rf-cnode[data-node-type="wf_resume"]');
     const btResumePop = await page.evaluate(() => ({
       file: !!document.getElementById('wfNodeResumeFile'),
@@ -1175,6 +1184,25 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
     }));
     H.check(results, '双击「简历」：属性窗里就是那枚上传口，且盘上那份档案现读上来',
       btResumePop.file && btResumePop.go && btResumePop.cand.length > 0, JSON.stringify(btResumePop));
+    // 上传的是 node 自己写进临时目录的一份 .md（只有脚本自己读得到绝对路径；界面上那枚文件口
+    // 收的是浏览器给出的同一份文件）。判据取盘上那份档案：换掉的只许是原件那一格——
+    // wfBootPutCandidate 在窗格全空（#wfBt* 整族没了）时逐格回带 base.*，id 与姓名与上限都得原样在。
+    const fsB5 = require('fs');
+    const osB5 = require('os');
+    const RES16 = path.join(osB5.tmpdir(), 'e2e-node-resume-16.md');
+    fsB5.writeFileSync(RES16, '# zhang san\nGo engineer, 6 years. Email zs@example.com, phone 13800000000.\n', 'utf8');
+    await page.setInputFiles('#wfNodeResumeFile', RES16);
+    await page.click('#wfNodeResumeGo');
+    const btArcUp = await until(async () => {
+      const c = ((await getJson(CAND16)).candidate) || {};
+      return (c.resume_path && c.resume_path !== (btArc0.resume_path || '')) ? c : null;
+    }, 60000);
+    H.check(results, '节点级「读取并生成」真的落盘：换掉的那一格是简历原件，id、姓名与单轮上限一格没被抹掉（合并不是直发覆盖）',
+      !!btArcUp && btArcUp.id === btArc0.id && btArcUp.name === 'zhang san' &&
+      Number((btArcUp.preferences || {}).max_per_round) === CAP16 &&
+      String(btArcUp.resume_path || '').indexOf('uploads') >= 0,
+      btArcUp ? ('换后 resume_path=' + String(btArcUp.resume_path).slice(0, 90) + ' id=' + btArcUp.id)
+        : '60s 内盘上那份的原件没换过（提取或合并 PUT 没走通）');
     await page.click('#wfNodePopCancel');
     await page.dblclick('#wfCanvas .rf-cnode[data-node-type="wf_source"]');
     const btSourcePop = await page.evaluate(() => {
@@ -1190,42 +1218,52 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
         wrapShown: !!document.getElementById('wfAutoWrap') && document.getElementById('wfAutoWrap').style.display !== 'none'
       };
     });
-    H.check(results, '双击「招聘源」：四格录入回填窗体填过的那份（www 已去掉），不是空表',
-      btSourcePop.site === 'zhipin.com' && btSourcePop.url.indexOf('zhipin.com/web/geek/job') >= 0
-        && btSourcePop.city === 'Shenzhen', JSON.stringify(btSourcePop));
+    H.check(results, '双击「招聘源」：四格录入全是空的——内联新建没有基本信息窗可回填（2026-11-04 裁定整窗删除），节点 config 那份空串才是真相',
+      btSourcePop.site === '' && btSourcePop.url === '' && btSourcePop.key === '' && btSourcePop.city === '',
+      JSON.stringify(btSourcePop));
     H.check(results, '属性窗那一行状态读数说的是「还没生成」并给出下一步（右击输出接口）',
       btSourcePop.line.indexOf('还没生成') >= 0 && btSourcePop.line.indexOf('输出接口') >= 0
         && btSourcePop.lineCls.indexOf('none') >= 0, JSON.stringify(btSourcePop));
-    H.check(results, '双击「招聘源」：触发策略那三格就在这枚节点上看得见（当前 auto + 间隔 3600），不是后台暗跑',
-      btSourcePop.hasSel && btSourcePop.hasCron && btSourcePop.trig === 'auto' && btSourcePop.iv === '3600' && btSourcePop.wrapShown,
+    H.check(results, '双击「招聘源」：触发策略那三格就在这枚节点上看得见，新建起点是 manual、间隔格摆着 300 而自动那一格收起（旧窗顺手交的 auto + 3600 没了）',
+      btSourcePop.hasSel && btSourcePop.hasCron && btSourcePop.trig === 'manual'
+        && btSourcePop.iv === '300' && btSourcePop.wrapShown === false,
       JSON.stringify(btSourcePop));
-    // 「改得了」要真接上监听：切到手动，间隔区必须自己收起（只画框不接监听会得到一个不动的空框）；
-    // 切回 auto 时那格值还在。这一段只动内存里的 wfEdit，页面没有 PUT，库里那一行不会被这次点击改掉。
+    // 「改得了」要真接上监听：切到自动，间隔区必须自己展开（只画框不接监听会得到一个不动的空框）；
+    // 切回手动再收起。新建的起点与旧窗相反（manual 而非 auto），所以这一腿的方向跟着反过来。
+    // 这一段只动内存里的 wfEdit，页面没有 PUT，库里那一行不会被这次点击改掉。
     const btTrigToggle = await page.evaluate(() => {
       const sel = document.getElementById('wfTrigSel');
       const wrap = document.getElementById('wfAutoWrap');
-      if (!sel || !wrap) return { hid: false, back: false, iv: '' };
-      sel.value = 'manual';
-      sel.dispatchEvent(new Event('change'));
-      const hid = wrap.style.display === 'none';
+      if (!sel || !wrap) return { shown: false, iv: '', back: false };
       sel.value = 'auto';
       sel.dispatchEvent(new Event('change'));
-      return { hid: hid, back: wrap.style.display !== 'none', iv: (document.getElementById('wfIntervalSec') || {}).value };
+      const shown = wrap.style.display !== 'none';
+      const iv = (document.getElementById('wfIntervalSec') || {}).value;
+      sel.value = 'manual';
+      sel.dispatchEvent(new Event('change'));
+      return { shown: shown, iv: iv, back: wrap.style.display === 'none' };
     });
-    H.check(results, '切「手动触发」间隔区真的收起、切回自动又回来（监听接上了，不是空框）',
-      btTrigToggle.hid === true && btTrigToggle.back === true && btTrigToggle.iv === '3600',
+    H.check(results, '切「自动触发」间隔区真的展开、那格摆着 300，切回手动又收起（监听接上了，不是空框）',
+      btTrigToggle.shown === true && btTrigToggle.iv === '300' && btTrigToggle.back === true,
       JSON.stringify(btTrigToggle));
+    // 四格逐字打进节点——故意带 www：产品没有任何域名规整（FlowInputFromNode 把这串逐字抄进
+    // 序列行、漂移比对也逐字比），旧窗那句「www 已去掉」在新链路只能是「打进去什么样就什么样」。
+    await page.fill('#wfNodeSite', 'www.zhipin.com');
+    await page.fill('#wfNodeUrl', 'https://www.zhipin.com/web/geek/job?query=Go&city=101280600');
+    await page.fill('#wfNodeKey', 'Go');
+    await page.fill('#wfNodeCity', 'Shenzhen');
     await page.click('#wfNodePopCancel');
 
     // 右击的落点是截图里那枚输出接口本身（不是卡片任意处），所以指针放在 .rf-cport.rf-out 的中心。
     // 「每轮最多投几家」在新链路上只认档案那一份：闸门读 max_per_round（workflow/runner_siteflow.go），
     // 画布上那份 config.limit 全仓没有读者——属性窗再挂一枚输入框就是装饰品。两半都要钉：
-    // 窗体填的 7 真的落进档案；属性窗那一行的数跟着档案走（这里把档案改成 3、画布照旧 7，那一行必须变成 3）。
-    const CAND17 = BASE + '/api/ai/workflows/candidate';
-    const btCapArc = ((await getJson(CAND17)).candidate) || {};
-    H.check(results, '基本信息窗那格「每轮最多投几家」真的落进档案（闸门读的就是它，不是画布上那份）',
-      ((btCapArc.preferences || {}).max_per_round) === 7, JSON.stringify(btCapArc.preferences || {}));
-    const btCapPut = (prefs) => fetch(CAND17, {
+    // 新建 + 节点上传这一路不许顺手写档案那一格（旧窗会：它把窗里的 7 直接落进 max_per_round，
+    // 窗删掉后「这一格的唯一写者是档案页」才是当前形状）；属性窗那一行的数跟着档案走
+    // （这里把档案改成 3、那一行必须变成 3）。
+    const btCapArc = ((await getJson(CAND16)).candidate) || {};
+    H.check(results, '「每轮最多投几家」只剩档案一个写者：新建到节点上传这一路一格没碰它（盘上照旧是第 14c 节留下的那个数）',
+      Number((btCapArc.preferences || {}).max_per_round) === CAP16, JSON.stringify(btCapArc.preferences || {}));
+    const btCapPut = (prefs) => fetch(CAND16, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(Object.assign({}, btCapArc, { preferences: prefs }))
     });
@@ -1245,7 +1283,36 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
       !!btCapPop && !btCapPop.hasInput && btCapPop.text.indexOf('本轮上限：3 条') >= 0,
       JSON.stringify(btCapPop || { timeout: true }));
     await page.click('#wfNodePopCancel');
-    await btCapPut(Object.assign({}, btCapArc.preferences || {}, { max_per_round: 7 }));
+    // 收尾复原成本节开始盘上那个数（不是抄旧窗的 7）——§17 的闸门与逐枚点名读的都是档案这一格。
+    await btCapPut(Object.assign({}, btCapArc.preferences || {}, { max_per_round: CAP16 }));
+
+    // 新形状里「保存」才是落库那一步（窗没了，窗体的「确定」也随之没了）：名称填 #wfName、
+    // 员工走绑定行 #wfWorker、点 #wfSave。空名称被拦那一腿已由第 6 节钉着，这里不重复打。
+    await page.fill('#wfName', 'e2e-boot');
+    const btOpt = await until(async () => {
+      return page.evaluate((w) => Array.from(document.querySelectorAll('#wfWorker option'))
+        .some((o) => o.value === w), WID);
+    }, 15000);
+    await page.selectOption('#wfWorker', WID);
+    await page.click('#wfSave');
+    const btWf = (await until(async () => {
+      const arr = ((await wfList()).workflows || []).filter((t) => t.name === 'e2e-boot');
+      return arr.length ? arr[0] : null;
+    }, 15000)) || {};
+    const btDetail = btWf && btWf.id ? await getJson(BASE + '/api/ai/workflows/' + btWf.id) : {};
+    const btNodes = btDetail.nodes || [];
+    const btRc = ((btNodes.filter((n) => n.type === 'wf_resume')[0] || {}).config) || {};
+    const btSc = ((btNodes.filter((n) => n.type === 'wf_source')[0] || {}).config) || {};
+    H.check(results, '保存把四格逐字落库（产品没有任何域名规整：打进去带 www，存下来就带 www——同一个站的两种写法各算两份，这正是漂移比对逐字比的依据）',
+      btSc.site === 'www.zhipin.com'
+        && btSc.url === 'https://www.zhipin.com/web/geek/job?query=Go&city=101280600'
+        && btSc.keywords === 'Go' && btSc.city === 'Shenzhen', JSON.stringify(btSc));
+    H.check(results, '简历节点只存档案引用（不存路径）：那份简历的单一真住在 candidate.json，引用正是上面节点级上传写进去的那一个',
+      btOpt === true && !!btRc.candidateId && btRc.candidateId === ((btArcUp || {}).id || '') && !btRc.resumePath,
+      JSON.stringify({ cfg: btRc, want: (btArcUp || {}).id, opt: btOpt }));
+    H.check(results, '绑定行选的那个员工就是这条工作流绑定的员工（生成与回放都派给它）；新建默认 enabled + manual（旧窗交的那份 auto 没了）',
+      btDetail.workerId === WID && btDetail.enabled === true && btDetail.trigger === 'manual',
+      'worker=' + btDetail.workerId + ' enabled=' + btDetail.enabled + ' trigger=' + btDetail.trigger);
 
     const btPort = await page.evaluate(() => {
       const p = document.querySelector('#wfCanvas .rf-cnode[data-node-type="wf_source"] .rf-cport.rf-out');
@@ -1260,14 +1327,14 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
       btMenu.indexOf('gen=生成工作流') >= 0 && btMenu.indexOf('detail=查看这一份站点工作流') >= 0, 'menu=' + btMenu);
     await page.evaluate(() => document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
-    // 收尾：这一节建的那条画布删掉，别留一条 enabled 的自动工作流给调度器（也留给最后那两条零噪音判据一个干净列表）。
+    // 收尾：这一节建的那条画布删掉，别留一条启用中的行给调度器（也留给最后那两条零噪音判据一个干净列表）。
     if (btWf.id) {
       const rm = await fetch(BASE + '/api/ai/workflows/' + btWf.id, { method: 'DELETE' });
-      H.check(results, '本节建的两节点画布已删干净（不留一条 enabled 的自动工作流给调度器）',
+      H.check(results, '本节建的两节点画布已删干净（不留一条启用中的行给调度器）',
         rm.status === 200, 'http=' + rm.status);
     } else {
-      H.check(results, '本节建的两节点画布已删干净（不留一条 enabled 的自动工作流给调度器）',
-        false, '按名字 e2e-boot 没找到那条：窗体提交那一步没落库');
+      H.check(results, '本节建的两节点画布已删干净（不留一条启用中的行给调度器）',
+        false, '按名字 e2e-boot 没找到那条：#wfSave 那一步没落库');
     }
 
     // ── 17) 生成 → 落库 → 回放 → 站点两次收到（第 18 轮 Q-6：这条链第一次端到端跑通）──
@@ -1315,26 +1382,35 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
       fsx.writeFileSync(path.join(wd2, RESUME17), RESUME_TEXT17, 'utf8');
       const resumeBytes17 = Buffer.byteLength(RESUME_TEXT17, 'utf8');
 
-      // 17b) 走界面建这条画布：员工选 WID2，入口网址指假站上那张真表单页。
+      // 17b) 按新形状走界面建这条画布（2026-11-04 裁定：类型 picker 与基本信息窗都删了，
+      // 「新建」直接落两节点内联画布）——入口网址这格改由双击招聘源节点进属性窗填。
+      // site 打进 '127.0.0.1'（假站主机）：产品对这四格逐字存逐字比——FlowInputFromNode
+      // （site_flow_gen.go）把节点 config 原样抄进序列行，SiteFlowTargetDrift（runner_siteflow.go）
+      // 拿节点与库里那行比同一串的 site/url——填什么存什么，绝不会被规整成别的写法；
+      // 17o 那段「同一站两枚」的比对基准就是这里存下的 config.site（SITE17o），非空即可。
       await page.click('#wfNewWf');
-      await page.waitForSelector('body > .modal.dialog-overlay #wfPickApply', { state: 'visible', timeout: 5000 });
-      await page.click('#wfPickApply');
-      await page.waitForSelector('body > .modal.dialog-overlay #wfBtUrl', { state: 'visible', timeout: 5000 });
-      await page.fill('#wfBtName', 'e2e-siteflow');
-      await page.selectOption('#wfBtWorker', WID2);
-      await page.fill('#wfBtReal', 'zhang san');
-      await page.fill('#wfBtMail', 'zs@example.com');
-      await page.fill('#wfBtPhone', '13800000000');
-      await page.fill('#wfBtRole', 'Go backend');
-      await page.fill('#wfBtCity', 'Shanghai');
-      await page.fill('#wfBtUrl', JOB17);
-      await page.click('body > .modal.dialog-overlay .modal-foot .btn.primary');
+      await page.waitForSelector('#wfCanvas .rf-cnode[data-node-type="wf_source"]',
+        { state: 'visible', timeout: 5000 });
+      await page.dblclick('#wfCanvas .rf-cnode[data-node-type="wf_source"]');
+      await page.waitForSelector('#wfNodeUrl', { state: 'visible', timeout: 5000 });
+      await page.fill('#wfNodeSite', '127.0.0.1');
+      await page.fill('#wfNodeUrl', JOB17);
+      await page.fill('#wfNodeKey', 'Go');
+      await page.fill('#wfNodeCity', 'Shanghai');
+      await page.click('#wfNodePopCancel');
+      await page.fill('#wfName', 'e2e-siteflow');
+      const opt17 = await until(async () => {
+        return page.evaluate((w) => Array.from(document.querySelectorAll('#wfWorker option'))
+          .some((o) => o.value === w), WID2);
+      }, 15000);
+      await page.selectOption('#wfWorker', WID2);
+      await page.click('#wfSave');
       const wf17 = await until(async () => {
         const arr = ((await wfList()).workflows || []).filter((t) => t.name === 'e2e-siteflow');
         return arr.length ? arr[0] : null;
       }, 20000);
       H.check(results, '两节点画布经界面建好并落库（本节后面按这条 id 生成与回放）',
-        !!wf17 && !!wf17.id, long(wf17 || { timeout: true }));
+        !!wf17 && !!wf17.id && opt17 === true, long(wf17 || { timeout: true }));
       const d17 = wf17 && wf17.id ? await wfDetail(wf17.id) : {};
       const src17 = (d17.nodes || []).filter((n) => n.type === 'wf_source')[0] || {};
       const nid17 = src17.id || '';
@@ -1453,7 +1529,7 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
         'fields=' + long(r2f) + ' resume=' + long(r2u));
 
       // 17j) 记账看得见：重新选中这条工作流（左树那一下会现读 site-flows），属性窗那一行要报「回放成功 1 次」。
-      await page.click('#wfWfList .wf-tree-leaf[data-id="' + wf17.id + '"]');
+      await page.click('#wfWfList .wf-tleaf[data-id="' + wf17.id + '"]');
       await page.waitForFunction(() => {
         const b = document.querySelector('#wfCanvas .rf-cnode[data-node-type="wf_source"] .wf-flow-badge');
         return !!b && /已验证/.test(b.textContent || '');
@@ -1611,7 +1687,7 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
 
       const beforeNoUp = (await applied17()).length;
       // 上一支的「立即运行」把编辑区切走了，右击之前先按页签切回画布（17l 记过同一条 UI 路径）。
-      await page.click('#wfWfList .wf-tree-leaf[data-id="' + wf17.id + '"]');
+      await page.click('#wfWfList .wf-tleaf[data-id="' + wf17.id + '"]');
       await page.click('#modalWorkflow .wf-tab[data-wftab="canvas"]');
       await page.waitForSelector('#wfCanvas .rf-cnode[data-node-type="wf_source"]',
         { state: 'visible', timeout: 10000 });
@@ -1672,7 +1748,7 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
         'files=' + long(g3.files || {}));
 
       // 界面上这一枚不再是「已验证」那一档。
-      await page.click('#wfWfList .wf-tree-leaf[data-id="' + wf17.id + '"]');
+      await page.click('#wfWfList .wf-tleaf[data-id="' + wf17.id + '"]');
       await page.click('#modalWorkflow .wf-tab[data-wftab="canvas"]');
       const badgeNoUp = await until(async () => {
         const t = await page.evaluate(() => {
@@ -1704,7 +1780,7 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
         planBack17.length === plan17.length,
         'sw=' + long(swOff.j) + ' plan=' + planBack17.length);
       const beforeBack17m = (await applied17()).length;
-      await page.click('#wfWfList .wf-tree-leaf[data-id="' + wf17.id + '"]');
+      await page.click('#wfWfList .wf-tleaf[data-id="' + wf17.id + '"]');
       await page.click('#modalWorkflow .wf-tab[data-wftab="canvas"]');
       await page.waitForSelector('#wfCanvas .rf-cnode[data-node-type="wf_source"]',
         { state: 'visible', timeout: 10000 });
@@ -1775,7 +1851,7 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
       // 重新点左树那一条：wfSelectWf 没有「同一条就跳过」的短路，所以它会照着再读一次 site-flows，
       // 这一趟既是「收回来」的起点，也是旧读数作废的唯一检验点（缓存不清就会一直挂着上一轮的绿）。
       const reselect17n = async () => {
-        await page.click('#wfWfList .wf-tree-leaf[data-id="' + wf17.id + '"]');
+        await page.click('#wfWfList .wf-tleaf[data-id="' + wf17.id + '"]');
         await page.waitForSelector('#wfCanvas .rf-cnode[data-node-type="wf_source"]',
           { state: 'visible', timeout: 10000 });
       };
@@ -1936,7 +2012,7 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
       // 每一次「立即运行」都把编辑区切到运行记录页签（17l 记过这条 UI 路径），读角标之前先按回画布；
       // 顺带重选左树那一条：wfSelectWf 会现读一次 site-flows，旧缓存跟着作废。
       const show17o = async () => {
-        await page.click('#wfWfList .wf-tree-leaf[data-id="' + wf17.id + '"]');
+        await page.click('#wfWfList .wf-tleaf[data-id="' + wf17.id + '"]');
         await page.click('#modalWorkflow .wf-tab[data-wftab="canvas"]');
         await page.waitForSelector(W2, { state: 'visible', timeout: 10000 });
       };
@@ -2502,7 +2578,7 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
       if (wfN7.id) {
         // 18a) N-7：读列表失败那一趟，左栏必须换成长相，而不是继续画着上一轮那棵树。
         await page.click('#wfReloadWfs');
-        await page.waitForSelector('#wfWfList .wf-tree-leaf[data-id="' + wfN7.id + '"]', { timeout: 10000 });
+        await page.waitForSelector('#wfWfList .wf-tleaf[data-id="' + wfN7.id + '"]', { timeout: 10000 });
         const beforeN7 = await treeText();
         await page.route(isListUrl, (route) => route.fulfill({
           status: 200, contentType: 'application/json',
@@ -2524,7 +2600,7 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
 
         // 18b) 摘掉注入后同一棵树要自己长回来：证明上面那次清零不是把左栏写死在病因文案上。
         await page.click('#wfReloadWfs');
-        await page.waitForSelector('#wfWfList .wf-tree-leaf[data-id="' + wfN7.id + '"]', { timeout: 10000 });
+        await page.waitForSelector('#wfWfList .wf-tleaf[data-id="' + wfN7.id + '"]', { timeout: 10000 });
         H.check(results, '摘掉注入后同一棵树又长回那条工作流（病因态不是一锤子把左栏清光）',
           (await treeText()).indexOf('e2e-stale-read') >= 0);
       }
@@ -2538,7 +2614,7 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
           body: JSON.stringify({ ok: false, code: 'WORKERS_LOAD_FAILED', message: WORKER_MSG })
         }));
         await page.click('#wfReloadWfs');
-        await page.click('#wfWfList .wf-tree-leaf[data-id="' + wfN7.id + '"]');
+        await page.click('#wfWfList .wf-tleaf[data-id="' + wfN7.id + '"]');
         await page.waitForFunction(() => {
           const s = document.getElementById('wfWorker');
           return !!s && s.disabled === true;
@@ -2556,7 +2632,7 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
         await page.unroute(isWorkersUrl);
         await page.evaluate(() => { if (window.S) S.workers = []; });
         await page.click('#wfReloadWfs');
-        await page.click('#wfWfList .wf-tree-leaf[data-id="' + wfN7.id + '"]');
+        await page.click('#wfWfList .wf-tleaf[data-id="' + wfN7.id + '"]');
         await page.waitForFunction(() => {
           const s = document.getElementById('wfWorker');
           return !!s && s.disabled === false && s.options.length > 1;
@@ -2626,8 +2702,8 @@ const until = async (fn, timeoutMs = 12000, stepMs = 400) => {
       // 打开这条工作流并双击「开始」节点：触发策略那三格就挂在这枚节点上（判据见 wfCarriesTriggerPolicy）。
       const open19 = async (id) => {
         await page.click('#wfReloadWfs');
-        await page.waitForSelector('#wfWfList .wf-tree-leaf[data-id="' + id + '"]', { timeout: 10000 });
-        await page.click('#wfWfList .wf-tree-leaf[data-id="' + id + '"]');
+        await page.waitForSelector('#wfWfList .wf-tleaf[data-id="' + id + '"]', { timeout: 10000 });
+        await page.click('#wfWfList .wf-tleaf[data-id="' + id + '"]');
         await page.waitForSelector('#wfCanvas .rf-cnode[data-node-type="wf_start"]', { timeout: 10000 });
         await page.dblclick('#wfCanvas .rf-cnode[data-node-type="wf_start"]');
         await page.waitForSelector('#wfTrigSel', { timeout: 10000 });

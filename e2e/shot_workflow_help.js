@@ -116,7 +116,9 @@ async function shot(page, name, to) {
     await page.waitForSelector('#modalWorkflow:not([hidden])', { timeout: 10000 });
     await page.waitForTimeout(400);
     await page.evaluate(() => {
-      const it = document.querySelector('#wfWfList .wf-task-item');
+      // 左树叶子那枚类的实名是 .wf-tleaf（2026-11-05 收尾扫到的陈旧选择器：
+      // .wf-task-item 只剩 CSS 围栏里的死样式，DOM 里早就不存在了）。
+      const it = document.querySelector('#wfWfList .wf-tleaf');
       if (it) it.click();
     });
     await page.waitForTimeout(600);

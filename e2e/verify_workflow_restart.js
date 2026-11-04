@@ -2,8 +2,8 @@
 //
 // 这一支分两种模式跑，中间那一下「杀进程 + 用同一份数据目录重开」由 run_workflow.sh 来做：
 //
-//   seed  —— 还在旧进程里：自己建一枚两节点画布（走界面那条「新建 → 自动投递简历 → 基本信息」的路，
-//            与第 17 节逐字同宽），右击那一路的后台入口（POST …/generate）点一次生成
+//   seed  —— 还在旧进程里：自己建一枚两节点画布（走界面那条「新建 → 内联画布 → 双击招聘源填四格 → 保存」的路，
+//            2026-11-04 裁定后基本信息窗整族没了，与第 17 节逐字同宽），右击那一路的后台入口（POST …/generate）点一次生成
 //            → 那一行当场变 generating → 把 (工作流 id, 节点 id) 写进 MOWEN_E2E_SEED_FILE。
 //            脚本一退，shell 立刻按端口杀掉服务进程：那一轮生成还没跑完就被打断，
 //            收尾那一步（finish）随进程一起没了 ⇒ 盘上就留下一枚没人认领的「生成中」。
@@ -26,7 +26,7 @@
 // 环境： MOWEN_E2E_BASE         服务基址
 //        MOWEN_E2E_SEED_FILE    两跑之间交接那份 (wfId, nodeId) 的文件（绝对路径）
 //        MOWEN_E2E_SERVER_LOG   重启那份实例的产品日志（check 模式读它核对那句清扫账）
-//        MOWEN_E2E_JOB_URL      假站那张真申请表单页（基本信息窗里「入口网址」那一格）
+//        MOWEN_E2E_JOB_URL      假站那张真申请表单页（双击招聘源节点进属性窗填的「入口网址」那一格）
 //        MOWEN_E2E_RESUME_NAME  简历夹具的文件名（与第 17 节、假模型剧本同一个字）
 process.env.NO_PROXY = '*';
 process.env.no_proxy = '*';
@@ -88,6 +88,16 @@ const wfByName = async () => {
   const hit = list.filter((t) => t.name === WF_NAME)[0] || null;
   return hit;
 };
+/** 同名那几条：一次多余的新建会让「按名字取第一条」读到没绑人的那行，这里能数出有几行。 */
+const wfRows = async () => {
+  const list = (await jf(BASE + '/api/ai/workflows')).data.workflows || [];
+  return list.filter((t) => t.name === WF_NAME);
+};
+/** 编辑区那一格保存提示的当前文字（前端校验拦下时病因只活在这里）。 */
+const saveHint = async (page) => page.evaluate(() => {
+  const h = document.getElementById('wfSaveHint');
+  return h ? (h.textContent || '').trim() : '(没有提示格)';
+});
 /** 那条画布上「招聘源」节点的 id（生成与后面每一格都按这一枚点名）。 */
 const srcNodeId = async (wfId) => {
   const d = (await jf(BASE + '/api/ai/workflows/' + wfId)).data;
@@ -110,55 +120,82 @@ async function seed() {
     fs.writeFileSync(path.join(wd, RESUME_NAME),
       'zhang san\nGo engineer, 6 years. Email zs@example.com, phone 13800000000.\n', 'utf8');
 
-    // 2) 走界面建这条画布（需求里那条路：新建 → 自动投递简历 → 填基本信息 → 确定）。
+    // 2) 按新形状走界面建这条画布（2026-11-04 裁定：类型 picker 与基本信息窗整族删除，
+    //    「新建」直接铺内联两节点画布；入口网址这类四格改双击招聘源节点进属性窗填）。
     await openWfModal(page);
     await page.click('#wfNewWf');
-    await page.waitForSelector('body > .modal.dialog-overlay #wfPickApply', { state: 'visible', timeout: 5000 });
-    await page.click('#wfPickApply');
-    await page.waitForSelector('body > .modal.dialog-overlay #wfBtUrl', { state: 'visible', timeout: 5000 });
-    await page.fill('#wfBtName', WF_NAME);
-    // 员工下拉那一份是复用绑定行 #wfWorker 已经拉好的选项（见 16j 的 wfOpenBootForm），
-    // 面板刚打开时那一列还在路上。不等就直接 selectOption 会撞在 30s 超时上，
+    await page.waitForSelector('#wfCanvas .rf-cnode[data-node-type="wf_source"]',
+      { state: 'visible', timeout: 5000 });
+    await page.dblclick('#wfCanvas .rf-cnode[data-node-type="wf_source"]');
+    await page.waitForSelector('#wfNodeUrl', { state: 'visible', timeout: 5000 });
+    // site 打假站主机：config.site 逐字存逐字比（FlowInputFromNode / SiteFlowTargetDrift），
+    // 这一节的靶子只要非空、与库里那行自洽即可。
+    await page.fill('#wfNodeSite', '127.0.0.1');
+    await page.fill('#wfNodeUrl', JOB_URL);
+    await page.fill('#wfNodeKey', 'Go');
+    await page.fill('#wfNodeCity', 'Shanghai');
+    await page.click('#wfNodePopCancel');
+    await page.fill('#wfName', WF_NAME);
+    // 绑定行 #wfWorker 的选项是面板打开后才拉回来的。不等就直接 selectOption 会撞在 30s 超时上，
     // 而超时那句话只说「did not find some options」——读的人分不清是没加载还是这名员工没了。
     const optsReady = await until(async () => {
-      const has = await page.evaluate((w) => Array.from(document.querySelectorAll('#wfBtWorker option'))
+      const has = await page.evaluate((w) => Array.from(document.querySelectorAll('#wfWorker option'))
         .some((o) => o.value === w), WID);
       return has ? true : null;
     }, 12000);
-    const seen = await page.evaluate(() => Array.from(document.querySelectorAll('#wfBtWorker option'))
-      .map((o) => o.value + '|' + (o.textContent || '').trim()).join(',') +
-      ' #wfWorker=' + Array.from(document.querySelectorAll('#wfWorker option'))
-        .map((o) => o.value + '|' + (o.textContent || '').trim()).join(','));
-    H.check(results, '基本信息窗里的「由哪个员工去跑」确实列出了这一节那名员工（下拉是复用绑定行那一份，不是第二条通道）',
+    const seen = await page.evaluate(() => Array.from(document.querySelectorAll('#wfWorker option'))
+      .map((o) => o.value + '|' + (o.textContent || '').trim()).join(','));
+    H.check(results, '绑定行「由哪个员工去跑」确实列出了这一节那名员工（下拉与旧基本信息窗复用同一份选项来源，不是第二条通道）',
       !!optsReady, 'options=' + seen);
     if (!optsReady) return;
-    // 反面对照（冷启动这一族的下半）：员工那一格还停在「（未绑定）」时就点确定。
-    // 旧形状会一路把档案落盘、建出一条 workerId 为空的画布——窗已经关了，
-    // 要到右击那枚输出接口才听见后端说「工作流没绑定员工」。拦下来必须看得见，且画布不许已经建出去。
-    await page.fill('#wfBtUrl', JOB_URL);
-    await page.click('body > .modal.dialog-overlay .modal-foot .btn.primary');
-    const blocked = await page.evaluate(() => {
-      const s = document.querySelector('#wfBtStatus');
-      return s ? (s.textContent || '').trim() : '';
-    });
-    const early = await wfByName();
-    H.check(results, '没选员工就点确定：状态行点名「先选一名员工」，且不建那条跑不了的画布（差分：旧形状窗关了才发现少绑了人）',
-      blocked.indexOf('先选一名员工') >= 0 && !early,
-      'status=' + blocked + ' 列表里=' + (early ? early.id : '没有'));
-    await page.selectOption('#wfBtWorker', WID);
-    await page.fill('#wfBtReal', 'zhang san');
-    await page.fill('#wfBtMail', 'zs@example.com');
-    await page.fill('#wfBtPhone', '13800000000');
-    await page.fill('#wfBtRole', 'Go backend');
-    await page.fill('#wfBtCity', 'Shanghai');
-    await page.fill('#wfBtUrl', JOB_URL);
-    await page.click('body > .modal.dialog-overlay .modal-foot .btn.primary');
-    const wf = await until(wfByName, 20000);
+    // 反面对照（冷启动这一族的下半）：旧形状是窗里没选员工就点「确定」被状态行拦下；
+    // 窗删掉后 wfSave 不管员工（handler.go 的 POST 也不在创建时设闸），空绑定画布照样落库——
+    // 闸门整个搬到了生成那一头：POST …/generate 必须 400 点名「工作流没绑定员工」，
+    // 且绝不先落一行跑不了的「生成中」再报错（handler 契约：输入不合法一律 400 带原话）。
+    // 这一腿钉的是当前真相：少绑了人会在主链上听见看得见的错，而不是静默生成。
+    await page.click('#wfSave');
+    const wfTmp = await until(wfByName, 20000);
+    const nidTmp = wfTmp && wfTmp.id ? await srcNodeId(wfTmp.id) : '';
+    const gen400 = wfTmp && wfTmp.id && nidTmp ? await jf(
+      BASE + '/api/ai/workflows/' + wfTmp.id + '/nodes/' + nidTmp + '/generate',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }) : null;
+    const row400 = gen400 ? (await jf(BASE + '/api/ai/workflows/' + wfTmp.id +
+      '/nodes/' + nidTmp + '/site-flow')).data : {};
+    H.check(results, '没选员工就去生成：400 点名「工作流没绑定员工」，且不先落一行跑不了的「生成中」（差分：旧形状窗关了才发现少绑了人）',
+      !!gen400 && gen400.status === 400 && String((gen400.j || {}).message || '').indexOf('没绑定员工') >= 0 && !row400.id,
+      gen400 ? ('http=' + gen400.status + ' msg=' + String((gen400.j || {}).message || '') +
+        ' row=' + long(row400)) : '没绑员工的空壳画布没能落库，生成无从问起：wfTmp=' + long(wfTmp || {}));
+    // POST 成功之后前端还有一段「重读列表 + 把那一行接管过来」的链（wfSave 的 .then 里
+    // wfLoadWfs().then(wfSelectWf)）。库里的行比那一段先落定，所以按名字轮询到行就动手会抢跑：
+    // 接管那一步是拿服务端那份重建 wfEdit 的（workerId 空），刚在下拉里选的人会被抹回「（未绑定）」，
+    // 第二次保存于是 PUT 出一条没绑员工的行——看着像「界面存不进员工」，其实是脚本抢跑。
+    // 等的是接管那一步自己的可见信号：删除与立即运行只在 wfEdit 有 id 时显形。
+    const taken = await until(async () => page.evaluate(() =>
+      getComputedStyle(document.getElementById('wfDelete')).display !== 'none'), 20000);
+    H.check(results, '新建那一次保存之后编辑器接管了那一行的 id（删除钮显形，改天再改绑定才是 PUT）',
+      taken === true, 'taken=' + taken);
+    if (!taken) return;
+    await page.selectOption('#wfWorker', WID);
+    await page.click('#wfSave');
+    // 第二次保存应当走 PUT（POST 成功后 wfSave 里那句 wfSelectWf(t.id) 已把那一行的 id 接管过来）。
+    // 判据刻意按「同名几条 + 各自绑了谁 + 提示格」点名，而不是只说「找不到」：只说找不到时，
+    // 红得看不出是这两种里的哪一种——第二次保存被前端校验拦下（病因只活在 #wfSaveHint 那格），
+    // 或 id 压根没被接管、又 POST 出一条同名空壳（同名两行，绑了人的那行不是第一行）。
+    const wf = await until(async () => {
+      const hit = (await wfRows()).filter((t) => String(t.workerId || '') === WID)[0] || null;
+      return hit;
+    }, 20000);
+    const rowsNow = await wfRows();
     H.check(results, '这一节自己的两节点画布经界面建好并落库（重启之后还要靠它画那一枚角标）',
-      !!wf && !!wf.id, wf ? long(wf) : '列表里没有 name=' + WF_NAME);
+      !!wf && !!wf.id,
+      '同名 ' + rowsNow.length + ' 行[' + rowsNow.map((t) => t.id + ':worker=' + (t.workerId || '空')).join(' , ') +
+        '] 提示格=' + await saveHint(page) + ' 期望=' + WF_NAME + ' 绑 ' + WID);
     if (!wf || !wf.id) return;
-    H.check(results, '建好的那条画布真的绑上了这名员工（workerId 逐字等于界面里选的那一枚，不是空壳）',
-      String(wf.workerId || '') === WID, 'workerId=' + JSON.stringify(wf.workerId) + ' 期望=' + WID);
+    // 第二次保存必须是 PUT：同名只该有一行。多出一行就是 wfEdit.id 没被接管（第二次又走 POST），
+    // 那条空壳会带着同一个名字活到重启之后，让后面每一格都在两张画布之间猜。
+    H.check(results, '改绑定那一次保存落在原来那一行上（同名只有一条，没有第二条空壳）',
+      rowsNow.length === 1, '同名 ' + rowsNow.length + ' 行[' +
+        rowsNow.map((t) => t.id + ':' + (t.workerId || '空')).join(' , ') + ']');
     const nid = await srcNodeId(wf.id);
     H.check(results, '画布上那枚「招聘源」节点的 id 读得到（生成的靶子就是它）', nid !== '', 'nodeId=' + nid);
     if (!nid) return;
@@ -231,7 +268,7 @@ async function check() {
   const { page, h } = await H.openApp(browser, BASE, WID);
   try {
     await openWfModal(page);
-    await page.click('#wfWfList .wf-tree-leaf[data-id="' + wfId + '"]');
+    await page.click('#wfWfList .wf-tleaf[data-id="' + wfId + '"]');
     await page.waitForSelector('#wfCanvas .rf-cnode[data-nid="' + nodeId + '"] .wf-flow-badge',
       { state: 'visible', timeout: 10000 });
 
