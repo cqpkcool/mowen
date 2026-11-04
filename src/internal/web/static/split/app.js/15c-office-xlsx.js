@@ -70,6 +70,82 @@
    *  放进 state 就要 08l 那张宿主表再添一个键，而 machinery 那一侧永远不会读它。 */
   var officeCellSel = null;
 
+  /** 选中区（合并用的跨格范围）：{sheet, a1, b2}（两枚都是 A1 形坐标串），null＝还没有区。
+   *  与 officeCellSel 分开记：officeCellSel 是「点着的那一格」（公式栏与样式控件的主语），
+   *  而合并要的是一片区——点一格再按住 Shift 点第二格就得到这片区。两件事主语不同，别并成一枚。 */
+  var officeCellRange = null;
+
+  /** 把一枚 A1 那种坐标解成 {col, row}（col 从 1 起，AB12 → {col:28,row:12}）。
+   *  解不出回 null（坐标头不是字母、或尾巴不是数字）——那时这片区就不算数，退回只选了一格。 */
+  function officeCellRefCR(ref) {
+    var m = /^([A-Za-z]+)(\d+)$/.exec((ref || '').trim());
+    if (!m) return null;
+    var col = 0;
+    var s = m[1].toUpperCase();
+    for (var i = 0; i < s.length; i++) col = col * 26 + (s.charCodeAt(i) - 64);
+    return { col: col, row: parseInt(m[2], 10) };
+  }
+
+  /** 列号翻回字母名（1→A，28→AB）：officeCellRefCR 的反函数，两枚一起才把 A1:B2 现算出来，
+   *  不在别处抄一份列名表（那张表一改、页面与后端分叉，症状是「合并后回执的跨度与读侧对不上」）。 */
+  function officeColName(col) {
+    var s = '';
+    while (col > 0) {
+      var r = (col - 1) % 26;
+      s = String.fromCharCode(65 + r) + s;
+      col = Math.floor((col - 1) / 26);
+    }
+    return s;
+  }
+
+  /** 这一片区的锚点串（表名!A1:B2，归一到两枚坐标各自的最小/最大）。
+   *  没区或区只盖一格时回空串——合并至少要两格，发一枚单格的 merge 后端会拒、页面上就成了「点了没反应」。 */
+  function officeCellRangeAnchor() {
+    if (!officeCellRange) return '';
+    var a = officeCellRefCR(officeCellRange.a1);
+    var b = officeCellRefCR(officeCellRange.b2);
+    if (!a || !b) return '';
+    if (a.col === b.col && a.row === b.row) return '';
+    var sc = Math.min(a.col, b.col), ec = Math.max(a.col, b.col);
+    var sr = Math.min(a.row, b.row), er = Math.max(a.row, b.row);
+    return (officeCellRange.sheet ? officeCellRange.sheet + '!' : '') +
+      officeColName(sc) + sr + ':' + officeColName(ec) + er;
+  }
+
+  /** 把选中区的格子挂上高亮（of-cell-sel），并清掉上一次的旧高亮。
+   *  只在这张表内找 td：一个工作簿里几张表的 A1 各自算各自的那一枚。找不到那张表就不动——
+   *  由调用方保证 sheet 是文件里真有的名字（officeCellSheet 给出的就是那个）。 */
+  function officeCellRangePaint() {
+    var paper = $('#ofPaper');
+    if (!paper) return;
+    var old = paper.querySelectorAll('td.ws-cell.of-cell-sel');
+    for (var i = 0; i < old.length; i++) old[i].classList.remove('of-cell-sel');
+    if (!officeCellRange) return;
+    var sec = paper.querySelector('section.ws-sheet[data-sheet=' + officeAttrSel(officeCellRange.sheet) + ']');
+    if (!sec) return;
+    var a = officeCellRefCR(officeCellRange.a1), b = officeCellRefCR(officeCellRange.b2);
+    if (!a || !b) return;
+    var sc = Math.min(a.col, b.col), ec = Math.max(a.col, b.col);
+    var sr = Math.min(a.row, b.row), er = Math.max(a.row, b.row);
+    var tds = sec.querySelectorAll('td.ws-cell[data-ref]');
+    for (var j = 0; j < tds.length; j++) {
+      var cr = officeCellRefCR(tds[j].getAttribute('data-ref'));
+      if (!cr) continue;
+      if (cr.col >= sc && cr.col <= ec && cr.row >= sr && cr.row <= er) {
+        tds[j].classList.add('of-cell-sel');
+      }
+    }
+  }
+
+  /** 丢掉选中区（换形/换文件/换单格时）：状态与高亮一起清，留着上一片的蓝框就是句假话。 */
+  function officeCellRangeForget() {
+    officeCellRange = null;
+    var paper = $('#ofPaper');
+    if (!paper) return;
+    var old = paper.querySelectorAll('td.ws-cell.of-cell-sel');
+    for (var i = 0; i < old.length; i++) old[i].classList.remove('of-cell-sel');
+  }
+
   /** 点格子时把那一格的地址与原文写进顶部那一行，并记住它好把改动写回去。
    *  只听 td.ws-cell：坐标槽（行号 / 列头 / 左上角那枚）不是'某一份内容'，
    *  把它们回显成 A1 那种地址就是句假话。
@@ -78,8 +154,30 @@
   function officeCellPick(ev) {
     var paper = $('#ofPaper');
     if (!paper) return;
+    // 折叠钮画在行头 <th> 里，不是格子。先按它认一遍：走到下面那句 td.ws-cell 的查找上，
+    // 这一击会因为「 closest 不到格子」直接 return，钮就成了看着能点、点了没反应的装饰。
+    var olBtn = ev.target && ev.target.closest ? ev.target.closest('span.ws-ol-btn') : null;
+    if (olBtn && paper.contains(olBtn)) {
+      officeOutlineToggle(olBtn);
+      return;
+    }
     var td = ev.target && ev.target.closest ? ev.target.closest('td.ws-cell') : null;
     if (!td || !paper.contains(td)) return;
+    // 按住 Shift 点第二格＝把选中区从已点着的那一格拉到这一格（合并要的是一片区，不是一格）。
+    // 没有已点着的那一格、或这一击与已点着的不是同一张表时，不当成拉区、退回普通点选。
+    if (ev.shiftKey && officeCellSel) {
+      var sheet = officeCellSheet(td);
+      if (sheet && sheet === officeCellSel.sheet) {
+        var ref = td.getAttribute('data-ref') || '';
+        if (ref && ref !== officeCellSel.ref) {
+          officeCellRange = { sheet: sheet, a1: officeCellSel.ref, b2: ref };
+          officeCellRangePaint();
+          officeEchoSet(officeCellEchoGroups(td));
+          return;
+        }
+      }
+    }
+    officeCellRangeForget();
     officeCellMark(td);
     officeCellShow(td);
     officeEchoSet(officeCellEchoGroups(td));
@@ -151,6 +249,7 @@
    *  或上限之后没画的那些行）。跟着把那一栏收回空值——留着上一格的读数就是句假话。 */
   function officeCellForget() {
     officeCellSel = null;
+    officeCellRangeForget();
     officeFormulaEcho('', '');
     officeFormulaGate();
   }
@@ -209,7 +308,7 @@
     officeFormulaGate();
   }
 
-  /** 点着一格后功能区那一排的读数：两组，组名抄 Calc 那页的 RibbonGroup（字体 / 对齐方式）。
+  /** 点着一格后功能区那一排的读数：三组，组名抄 Calc 那页的 RibbonGroup（字体 / 对齐方式 / 边框）。
    *  为什么只有这两组：这两组问的每一项都能在 td 自己的 style 属性里量到。
    *  '数字'那一组（千分位、小数位、货币）在后端是**格式号**，sheetproc 把它压成了显示值，
    *  DOM 里没有留任何一条可量的声明——那一组宁可不画，也不能凭显示值猜回格式。
@@ -245,6 +344,18 @@
           ['换行', officeWord(OF_WRAP, officeInline(td, 'white-space')) || '默认'],
         ],
       },
+      // 边框那一组：四条边各自的那一句 CSS 声明，量得到就照原文回显、量不到就说'无'。
+      // 这一组在 .xlsx 上是多余的（15h 那一排六枚钮的按下态读的就是同样那四句声明），
+      // 真正只有这一条出口的场合是 .xls——那份文件没有样式写侧，页面只能'说什么'而不能'改什么'。
+      {
+        name: '边框',
+        rows: [
+          ['上', officeInline(td, 'border-top') || '无'],
+          ['下', officeInline(td, 'border-bottom') || '无'],
+          ['左', officeInline(td, 'border-left') || '无'],
+          ['右', officeInline(td, 'border-right') || '无'],
+        ],
+      },
     ];
   }
 
@@ -270,6 +381,15 @@
     if (paper && !paper._ofCellBound) {
       paper._ofCellBound = true;
       paper.addEventListener('click', officeCellPick);
+      // 同一枚钮的键盘入口：Space 与 Enter 都照浏览器的钮那样按下去。
+      // 挂在纸面上而不是钮上——纸面每次重画都换掉整批节点，逐枚绑就成了'旧闭包动空气'。
+      paper.addEventListener('keydown', function (e) {
+        if (e.key !== ' ' && e.key !== 'Enter') return;
+        var btn = e.target && e.target.closest ? e.target.closest('span.ws-ol-btn') : null;
+        if (!btn || !paper.contains(btn)) return;
+        e.preventDefault();
+        officeOutlineToggle(btn);
+      });
     }
     var fx = $('#ofFormulaText');
     if (!fx || fx._ofFxBind) return;
@@ -284,4 +404,49 @@
       e.preventDefault();
       officeCellCommit();
     });
+  }
+
+  /** 折/展开一组行分组明细。只动**这一枚钮自己折住的那些行**。
+   *
+   * 为什么要把「谁折的」写在行上（data-ol-by）而不是数一遍区间：参考项目那边为此专门留了两本账
+   * （calc_outline.rs 的 CollapseTracker：hidden_rows 与 collapsed_groups 各一本），
+   * 理由同一条——展开一组不许把「因为别的原因藏着」的行一起放出来。这一族里那个「别的原因」
+   * 是文件里的 hidden="1"，而那些行我们压根没画进纸面（隐藏行不画是既有口径），
+   * 所以这里剩下的唯一来源就是上一枚钮：拿 data-ol-by 记它，正对应那两本账的第二本。
+   * 嵌套的两组（外层区间把内层连它的汇总行一起收进去）也靠它分开：外层的区间罩得住内层那一组，
+   * 不带归属地整段放开，就会把内层刚折起来的明细又放出来。
+   * 行号→<tr> 只在**这一张表**里找（section.ws-sheet）：一个工作簿里几张表的行号是各自数的。 */
+  function officeOutlineToggle(btn) {
+    var sec = btn.closest ? btn.closest('section.ws-sheet') : null;
+    if (!sec) return;
+    var sum = btn.getAttribute('data-ol-sum');
+    var a = parseInt(btn.getAttribute('data-ol-start'), 10);
+    var b = parseInt(btn.getAttribute('data-ol-end'), 10);
+    if (!(a >= 1) || !(b >= a)) return; // 区间读不出就不动：宁可钮没反应，也别把整张表藏掉
+    var folded = btn.getAttribute('data-ol-collapsed') === '1';
+    var n = 0;
+    for (var r = a; r <= b; r++) {
+      var tr = sec.querySelector('tr[data-row="' + r + '"]');
+      if (!tr) continue; // 文件里藏着的那一行本来就没画上纸（见包注释那条口径）
+      if (folded) {
+        if (tr.getAttribute('data-ol-by') === sum) {
+          tr.removeAttribute('hidden');
+          tr.removeAttribute('data-ol-by');
+          n++;
+        }
+      } else {
+        // 只折「此刻看得见」的行：已经被上一枚钮折住的那几行既不重写归属、也不计进这一趟。
+        // 照的是参考那边 collapse_group 的口径（源: slint-shell/src/main.rs 那一支——折叠时把
+        // currently_hidden_fn 递进闭包，只隐当下可见的行）。少这一句的后果是实打实的假账：
+        // 外层一折就把内层那两行的归属改成外层，再展开外层就把内层刚折的明细全放了出来。
+        if (tr.hasAttribute('hidden')) continue;
+        tr.setAttribute('hidden', '');
+        tr.setAttribute('data-ol-by', sum);
+        n++;
+      }
+    }
+    btn.setAttribute('data-ol-collapsed', folded ? '0' : '1');
+    btn.textContent = folded ? '−' : '+';
+    btn.setAttribute('aria-label', (folded ? '折叠第 ' : '展开第 ') + a + ' 到 ' + b + ' 行');
+    btn.setAttribute('data-ol-rows', String(n)); // 这枚钮真的动了几行：e2e 与页面都按它核对，不靠猜
   }

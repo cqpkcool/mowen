@@ -43,48 +43,11 @@ func pptxSlideParts(a *ooxml.Archive) []string {
 	return out
 }
 
-// pptxParagraphs 一枚 slide part 里可寻址的段落与其文本节点，均为文档顺序。
-//
-// 三条排除，读取侧与改写侧共用这一份判据：
-//   - a:tbl 里的段落：表格按网格渲染，单元格没有 run 级锚点，算进来会让段落号与网格对不上；
-//   - mc:Fallback 里的段落：那是同一份文字给「读不懂 Choice 的旧程序」准备的副本，
-//     算进来每个段落领两次号，改写会打到放映时看不见的那一份上；
-//   - a:extLst 里的段落：扩展列表是附加数据，PowerPoint 不把它当正文渲染。
-func pptxParagraphs(raw []byte) ([]ooxml.Element, []ooxml.TextRun, error) {
-	elems, runs, err := ooxml.Scan(raw, ooxml.LocalNames("t"))
-	if err != nil {
-		return nil, nil, err
-	}
-	var paras []ooxml.Element
-	for _, p := range ooxml.Filter(elems, "p") {
-		if pptxAddressable(elems, p) {
-			paras = append(paras, p)
-		}
-	}
-	var keep []ooxml.TextRun
-	for _, p := range paras {
-		keep = append(keep, ooxml.RunsInSpan(runs, p.Start, p.End)...)
-	}
-	return paras, keep, nil
-}
-
-// pptxAddressable 该段落是否进锚点体系（判据见 pptxParagraphs 的三条排除）。
-func pptxAddressable(elems []ooxml.Element, p ooxml.Element) bool {
-	for _, e := range elems {
-		switch e.Local {
-		case "tbl", "extLst", "Fallback":
-			if e.Start <= p.Start && p.End <= e.End {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // pptxParagraphNodes 子树里全部可寻址的 a:p（文档顺序）。
 //
 // 判据住在 ooxml.PptxAddressableParas：读取侧发号、改写侧定位与版式侧预览的 data-anchor
 // 是这一条规则的三个读者，各自写一遍排除清单迟早分叉，而分叉不报错。
+// 字节侧的那一份（改写与样式写侧吃的）住在 ooxml.PptxAddressableParaSpans。
 func pptxParagraphNodes(n *ooxml.Node) []*ooxml.Node {
 	return ooxml.PptxAddressableParas(n)
 }
@@ -114,7 +77,7 @@ func (e *pptxEngine) Read(path string, o spi.ReadOptions) (*spi.ReadResult, erro
 			d.warn("第 %d 张幻灯片解析失败：%s", i+1, err)
 			continue
 		}
-		paras, _, err := pptxParagraphs(raw)
+		paras, _, err := ooxml.PptxAddressableParaSpans(raw)
 		if err != nil {
 			d.warn("第 %d 张幻灯片段落枚举失败：%s", i+1, err)
 			continue
@@ -193,7 +156,7 @@ type pptxSlide struct {
 func (s *pptxSlide) visit(n *ooxml.Node) bool {
 	switch n.Local {
 	case "Fallback", "extLst":
-		return false // 与 pptxAddressable 同一条排除：两边必须走同一套判据
+		return false // 与 ooxml.PptxAddressableParaSpans 同一条排除：两边必须走同一套判据
 	case "sp", "cxnSp":
 		s.shape(n)
 		return false

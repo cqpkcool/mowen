@@ -51,7 +51,7 @@ func readPageKinds(d *document, ss *styleSheet, t *spi.StyleTemplate) []spi.Page
 	}
 	objs := newObjectsReader(d)
 	objs.buildImages(paraAt)
-	paras, err := measureParas(d, ss, lay, objs)
+	paras, err := measureParas(d, ss, loadNumbering(d), lay, objs)
 	if err != nil {
 		t.Warn("页面类型没判：正文段落读数失败（%s）。", err)
 		return nil
@@ -435,7 +435,7 @@ func hfLinesOf(d *document, ss *styleSheet, part string, lay *spi.Layout) ([]spi
 		return nil, []string{"这一枚部件读不出结构（" + err.Error() + "），只留路径"}
 	}
 	objs := newObjectsReader(hd)
-	paras, err := measureParas(hd, ss, lay, objs)
+	paras, err := measureParas(hd, ss, loadNumbering(d), lay, objs)
 	if err != nil {
 		return nil, []string{"这一枚部件的段落读数失败（" + err.Error() + "）"}
 	}

@@ -978,3 +978,91 @@ func TestFilesDocFormatRedoClearedByNewEdit(t *testing.T) {
 		t.Fatalf("重做快照已作废，应 400，实际 %d", st)
 	}
 }
+
+// xlsxMergeRefs 重开一份真 xlsx，把它的合并区读成大写区域串（A1:B2 那族形状）。
+// 判据打在「盘上真的多了一条 <mergeCell>」而不是「响应里 applied 非空」：
+// 后者只证明请求被接受了，前者证明文件真的变了——这正是这条端点唯一要保证的事。
+func xlsxMergeRefs(t *testing.T, path string) []string {
+	t.Helper()
+	f, err := excelize.OpenFile(path)
+	if err != nil {
+		t.Fatalf("重开 xlsx 失败：%v", err)
+	}
+	defer f.Close()
+	regions, err := f.GetMergeCells("Sheet1", true)
+	if err != nil || len(regions) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(regions))
+	for _, rg := range regions {
+		out = append(out, strings.ToUpper(rg.GetStartAxis()+":"+rg.GetEndAxis()))
+	}
+	return out
+}
+
+// TestFilesDocFormatMergeRoundTrip 一次合并改动真的落到盘上：重开文件能读到那条合并区。
+//
+// 夹具只填左上角 A1：区内除左上角外必须为空，否则会撞上引擎那条「合并会把内容真的丢掉」的拒法。
+// 把「文件真的变了」钉在 GetMergeCells 上，而不是钉在 applied 非空——后者只证明请求被接受。
+func TestFilesDocFormatMergeRoundTrip(t *testing.T) {
+	h, work := newSnapTestHandler(t)
+	xlsxIn(t, work, "merge.xlsx", func(f *excelize.File) {
+		_ = f.SetCellValue("Sheet1", "A1", "标题")
+	})
+	st, code, msg, data := docFormatPOST(t, h, `{"path":"merge.xlsx","merge":[{"anchor":"A1:B2"}]}`)
+	mustOK(t, st, code, msg, data)
+	if applied, _ := data["applied"].([]any); len(applied) == 0 {
+		t.Fatalf("应记下至少一条 applied，实际：%#v", data)
+	}
+	refs := xlsxMergeRefs(t, filepath.Join(work, "merge.xlsx"))
+	if len(refs) != 1 || refs[0] != "A1:B2" {
+		t.Fatalf("盘上应合并出 A1:B2，实际：%#v", refs)
+	}
+}
+
+// TestFilesDocFormatMergeUnmergeRoundTrip 合并之后再拆合，盘上的合并区消失。
+func TestFilesDocFormatMergeUnmergeRoundTrip(t *testing.T) {
+	h, work := newSnapTestHandler(t)
+	xlsxIn(t, work, "unmerge.xlsx", func(f *excelize.File) {
+		_ = f.SetCellValue("Sheet1", "A1", "标题")
+	})
+	_, code, msg, data := docFormatPOST(t, h, `{"path":"unmerge.xlsx","merge":[{"anchor":"A1:B2"}]}`)
+	mustOK(t, 200, code, msg, data)
+	st, code2, msg2, _ := docFormatPOST(t, h, `{"path":"unmerge.xlsx","merge":[{"anchor":"A1:B2","unmerge":true}]}`)
+	mustOK(t, st, code2, msg2, data)
+	if refs := xlsxMergeRefs(t, filepath.Join(work, "unmerge.xlsx")); len(refs) != 0 {
+		t.Fatalf("拆合之后盘上不应再有合并区，实际：%#v", refs)
+	}
+}
+
+// TestFilesDocFormatMergeRefusesFilledCovered 区里除左上角外有内容必须当场 400，而不是「响应看着像成功、文件没变」。
+func TestFilesDocFormatMergeRefusesFilledCovered(t *testing.T) {
+	h, work := newSnapTestHandler(t)
+	xlsxIn(t, work, "filled.xlsx", func(f *excelize.File) {
+		_ = f.SetCellValue("Sheet1", "A1", "左")
+		_ = f.SetCellValue("Sheet1", "B1", "右") // 非左上角有内容
+	})
+	st, _, msg, _ := docFormatPOST(t, h, `{"path":"filled.xlsx","merge":[{"anchor":"A1:B2"}]}`)
+	if st != 400 {
+		t.Fatalf("区里有内容应 400，实际 %d %q", st, msg)
+	}
+	if !strings.Contains(msg, "B1") {
+		t.Fatalf("拒绝语应点名那个有内容的格子，实际：%q", msg)
+	}
+	if refs := xlsxMergeRefs(t, filepath.Join(work, "filled.xlsx")); len(refs) != 0 {
+		t.Fatalf("被拒之后盘上不应出现合并区，实际：%#v", refs)
+	}
+}
+
+// TestFilesDocFormatMergeRejectsDoc docx 没有合并单元格这一格结构，编辑端点在格式闸上回 400。
+func TestFilesDocFormatMergeRejectsDoc(t *testing.T) {
+	h, work := newSnapTestHandler(t)
+	docxIn(t, work, "no.docx", "一段话。\n")
+	st, _, msg, _ := docFormatPOST(t, h, `{"path":"no.docx","merge":[{"anchor":"A1:B2"}]}`)
+	if st != 400 {
+		t.Fatalf("docx 走 merge 应 400，实际 %d %q", st, msg)
+	}
+	if !strings.Contains(msg, "merge") {
+		t.Fatalf("拒绝语应点名 merge 这一路，实际：%q", msg)
+	}
+}

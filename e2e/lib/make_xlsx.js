@@ -73,9 +73,11 @@ function sheetXML(sh) {
     `<col min="${c.min}" max="${c.max}" width="${c.width}" customWidth="1"/>`).join('');
   const heights = {};
   const hidden = {};
+  const levels = {};
   (sh.rows || []).forEach((r) => {
     if (r.height) heights[r.num] = r.height;
     if (r.hidden) hidden[r.num] = true;
+    if (r.outline) levels[r.num] = r.outline;
   });
   // 按行号分组 cells：写侧必须一行一个 <row>，且行号升序（乱序会让 excelize 的迭代趟数与行号错位，
   // 而 model.go 正是拿「迭代趟数」当 Excel 行号用的——错位的症状是 A3 画在第 2 道上）。
@@ -97,6 +99,9 @@ function sheetXML(sh) {
     const at = [];
     if (heights[rn]) at.push(`ht="${heights[rn]}"`, 'customHeight="1"');
     if (hidden[rn]) at.push('hidden="1"');
+    // 层级只写文件里真写了的那一枚：Excel 出厂的行没有 outlineLevel 属性，
+    // 而「没属性」与「属性=0」在读侧是同一件事（excelize 的 SetRowOutlineLevel 干脆拒绝写 0）。
+    if (levels[rn]) at.push(`outlineLevel="${levels[rn]}"`);
     return `<row r="${rn}"${at.length ? ' ' + at.join(' ') : ''}>${cs}</row>`;
   }).join('');
 
@@ -106,6 +111,10 @@ function sheetXML(sh) {
   const merges = (sh.merges || []).map((r) => `<mergeCell ref="${r}"/>`).join('');
   return XML_HEAD +
     `<worksheet xmlns="${NS_MAIN}" xmlns:r="${NS_REL}">` +
+    // 折叠方向住在 sheetPr/outlinePr@summaryBelow，且 <sheetPr> 必须排在 <sheetViews> 之前
+    // （CT_Worksheet 的 sequence）。写成 <worksheet> 的直接子元素会被 excelize 静默丢掉——
+    // 本机实测：那样 GetSheetProps 回 nil，页面照缺省的「汇总在下」画，钮就落在错的行上。
+    (sh.summaryBelow === false ? '<sheetPr><outlinePr summaryBelow="0"/></sheetPr>' : '') +
     `<sheetViews><sheetView${sh.first ? ' tabSelected="1"' : ''} workbookViewId="0">${pane}</sheetView></sheetViews>` +
     `<sheetFormatPr defaultColWidth="${DEFAULT_COL_CHARS}" defaultRowHeight="${DEFAULT_ROW_PT}"/>` +
     (cols ? `<cols>${cols}</cols>` : '') +
@@ -134,7 +143,7 @@ const THEME_XML = XML_HEAD +
 
 /**
  * 造一份 xlsx。
- * @param {{name:string, state?:string, cols?:{min:number,max:number,width:number}[], rows?:{num:number, height?:number, hidden?:boolean}[], freeze?:{rows:number, cols:number, topLeft:string}, merges?:string[], cells:{ref:string, text?:string, num?:number, s?:number}[]}[]} sheets 逐张表
+ * @param {{name:string, state?:string, cols?:{min:number,max:number,width:number}[], rows?:{num:number, height?:number, hidden?:boolean, outline?:number}[], summaryBelow?:boolean, freeze?:{rows:number, cols:number, topLeft:string}, merges?:string[], cells:{ref:string, text?:string, num?:number, s?:number}[]}[]} sheets 逐张表
  * @returns {Buffer}
  */
 function makeXlsx(sheets) {

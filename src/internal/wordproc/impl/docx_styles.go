@@ -53,6 +53,17 @@ type styleEntry struct {
 	name string
 	para spi.ParaPatch
 	char spi.CharPatch
+	// num 该样式 w:pPr 里写的那枚编号引用（没有则 nil）。
+	//
+	// 为什么单独一枚而不是并进 para：spi.ParaPatch 是**写侧**的可选集——每一枚字段都要
+	// 配一枚发射器与一条校验，而写侧这一族目前根本没有 w:numPr 的发射器（「给一段套上编号」
+	// 不在办公窗的旋钮清单里）。读侧要的只是「这一段该带哪个编号实例」，
+	// 那是 numbering.xml 的入口，不是可改的版式值。
+	//
+	// 为什么样式表里这一枚必须读：Word 写「列表」样式（List Paragraph / 列表段落）时，
+	// numPr 就住在样式里而正文段落只写 w:pStyle——不在这里接住，那一整份文档的列表
+	// 会一个标记都不画，而段落自己的 pPr 上确实一个字都没写。
+	num *wml.NumRef
 	// tabs 该样式 w:pPr/w:tabs 写的那几枚制表位。它与 para 分开走（见 docx_tabs.go 顶部
 	// 那条「不进 ParaPatch」的裁定），但取层次序完全跟着 para 那一条链。
 	tabs []spi.TabStop
@@ -73,6 +84,14 @@ type styleSheet struct {
 	// 出处：wordcraft crates/docx/src/read/mod.rs:733-741——没有字面 "Normal" 时，
 	// 把带 w:default="1" 的那条段落样式当 Normal。
 	normalID string
+	// theme 这份文档的主题两枚面（docx_theme.go）。样式链上每一层的 `*Theme` 记号都靠它解，
+	// 所以装载一次、整条链共用——分成两趟读就会出现「docDefaults 那层解得出、命名样式那层解不出」
+	// 那种半边生效的形状。
+	//
+	// 这一枚值参与 Defaults 那一格的读数：主题记号不是「没写」，写的是「跟着主题走」，
+	// 报出解出来的面名才是那句真话（与上面那条「不替 Word 补内置缺省」不冲突——
+	// 补缺省是替文件编一个它没写的值，解记号是把文件写的引用换成它自己给的名称）。
+	theme themeFaces
 }
 
 // defaultLayer 文档默认值的两种形状：稀疏补丁给合并用，稠密读数给回执与预览的「整篇默认」那一行。
@@ -80,6 +99,9 @@ type defaultLayer struct {
 	char spi.CharPatch
 	para spi.ParaPatch
 	read spi.DefaultsRead
+	// num 与 styleEntry.num 同一族：docDefaults 的 w:pPrDefault 里理论上可以写一枚 numPr，
+	// 那时它是整张链的底（段落自己与命名样式都没写才轮到它）。
+	num  *wml.NumRef
 	tabs []spi.TabStop
 }
 
@@ -90,6 +112,11 @@ type defaultLayer struct {
 // 报完就往下走——读数照旧给，缺了哪一层由警告说。
 func readStyleSheet(d *document, out *spi.Layout) *styleSheet {
 	ss := &styleSheet{byID: map[string]styleEntry{}, normalID: "Normal"}
+	// 主题那两枚面在**任何一条早退之前**就装好：样式表缺失的文档照样可能有主题，
+	// 而正文的直接格式里那枚 `w:asciiTheme` 必须解得开——早退时才没解，就是
+	// 「同一枚记号在有没有 styles.xml 的两种文件里给出两种字体」那种分叉。
+	// 关系表按 `d.part`（正文那份）查，不按样式表那份：theme 挂在 document.xml.rels 上。
+	ss.theme = readThemeFaces(d.a, d.part)
 	if !d.a.Has(ooxml.PartStyles) {
 		out.Warn("该文档没有 %s，整篇没有文档默认值可读；未写直接格式的段落按 Word 的内置缺省显示。", ooxml.PartStyles)
 		return ss
@@ -108,8 +135,9 @@ func readStyleSheet(d *document, out *spi.Layout) *styleSheet {
 	// 读侧与写侧（styleedit）走的是同一条链，两份清单就会有两份「默认值住在哪」的答案。
 	defPara := wml.Descend(root, wml.DefaultsParaChain)
 	ss.def = defaultLayer{
-		char: wml.ReadCharPr(sd.raw, wml.Descend(root, wml.DefaultsCharChain)),
+		char: wml.ReadCharPrTheme(sd.raw, wml.Descend(root, wml.DefaultsCharChain), ss.theme.latinOf),
 		para: wml.ReadParaPr(sd.raw, defPara),
+		num:  numRefIn(sd.raw, defPara),
 		tabs: readTabs(sd.raw, defPara),
 	}
 	// Defaults 那一格只报「样式表里真写了什么」，不替 Word 补内置缺省：
@@ -152,7 +180,8 @@ func readStyleSheet(d *document, out *spi.Layout) *styleSheet {
 			next:    styleRefOf(sd.raw, c, "next"),
 			name:    name,
 			para:    wml.ReadParaPr(sd.raw, pPr),
-			char:    wml.ReadCharPr(sd.raw, c.Child("rPr")),
+			num:     numRefIn(sd.raw, pPr),
+			char:    wml.ReadCharPrTheme(sd.raw, c.Child("rPr"), ss.theme.latinOf),
 			tabs:    readTabs(sd.raw, pPr),
 		}
 		ss.order = append(ss.order, id)
@@ -247,8 +276,9 @@ func (s *styleSheet) chainOf(id string) []styleEntry {
 	return out
 }
 
-// paraChain 段落样式链：kind 不是段落的那几条被丢掉（表样式与编号样式各走自己那一层，
-// 而这一轮它们还不参与——那两件事在 Layout 的警告里点名了）。
+// paraChain 段落样式链：kind 不是段落的那几条被丢掉（表样式那一族仍不参与，
+// 它的取层与条件格式在 Layout 的警告里点名；编号**定义**不走这条链，
+// 它由 numRefOf 在链上找最近的一枚 w:numPr，再去 numbering.xml 里取那一级的定义）。
 func (s *styleSheet) paraChain(styleID string) []styleEntry {
 	full := s.chainOf(styleID)
 	out := make([]styleEntry, 0, len(full))

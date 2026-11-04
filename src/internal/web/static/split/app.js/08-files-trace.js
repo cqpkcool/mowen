@@ -16,23 +16,17 @@
     }).catch(fail);
   }
 
-  // 文档预览两条路：docx/xlsx/pptx/doc 与新版 Excel 的另外四形由后端纯 Go 读成结构化 Markdown
-  // （files/doc → 这里 md() 渲染）；
+  // 正文那一路（files/doc → 这里 md() 渲染）此刻只剩一种文件还走它：旧版 .doc。
+  // docx / Excel 那一族六形 / pptx 都不再进这一条——它们在 openFile 上面一行就被办公窗接走了，
+  // 读侧与版式侧全由办公窗那一页出（判据只有一处：officeKindByName 反查 08e 那张读者表）。
   // PDF 走 files/pdf 直传 + 浏览器侧 PDF.js（见 openDocument / fillDocPdf / ensurePdfJs）。
-  // 服务端不再需要任何外部程序——原先那族「起 soffice 转 PDF」的依赖已整条退场。
-  // 这些格式在此之上多一枚「版式」页签（见 08e-doc-layout.js 那张渲染器表）：Markdown 装不下
-  // 字号、页边距、表格的列宽、幻灯片的版面框，也装不下一份 PDF 真实的分页——
-  // 那一格按扩展名换读者（docx/xlsx/pptx 各一棵后端发的 DOM，PDF 由浏览器自己画）。
+  // 服务端不再需要任何外部程序——原先那族"起 soffice 转 PDF"的依赖已整条退场。
   //
-  // Excel 那四形（xlsm/xlt/xltm/xlam）与 xlsx 是同一套包，读侧与版式侧都走 xlsx 那一条，
-  // 清单的唯一出处是后端 sheetproc.Family()；这一行只负责「在请求发出之前把这扇门开着」。
-  //
-  // .xls 也在这扇门里，但它只到得了「版式」那一格：旧版二进制的网格由 sheetproc 自己那一路
-  // BIFF8 读者画（08e 那张表里 xls→xlsx 那一行别名），而**正文**那一路（files/doc → docproc）
-  // 至今没有 BIFF 读者，所以点开一份 .xls 时，Markdown 那一格会老实写一句不支持，
-  // 切到「版式」才看得见表格。这一句不是漏了一半的功能：两路读者各自报自己的清单
-  // （sheetproc.Family() 不含 xls，LegacyFamily() 才含），谁画得出谁说话。
-  var DOC_EXT_RE = /\.(docx|xlsx|xlsm|xlt|xltm|xlam|xls|pptx|doc)$/i;
+  // .doc 留在这一条，是因为它压根没有版式读者：08e 那张表里没有 doc 那一行，点开它只有正文。
+  // 而正文侧对旧版二进制只能尽力抽字，所以这一形要额外插一句能力说明
+  // （isLegacyDocFile 与 fmDocLegacyNote，住在 08e，与 layoutReaderByName 同族）。
+  // 两路读者各自报自己读得动的清单，谁画得出谁说话；这一行只负责在请求发出之前把那扇门开着。
+  var DOC_EXT_RE = /\.doc$/i;
   var PDF_EXT_RE = /\.pdf$/i;
   function isDocFile(name) { return DOC_EXT_RE.test(name || ''); }
   function isPdfFile(name) { return PDF_EXT_RE.test(name || ''); }

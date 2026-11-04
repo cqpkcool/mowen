@@ -191,18 +191,7 @@
    *  它说的是'后端这一支没往 DOM 里写下这一条'，可能是文件里真没写，也可能是那一支不认这一型
    *  （图案填充、渐变以外的型、解不出的色号都走这一路）——回显行不替文件猜是哪一种。 */
   function officeShapeGroups(sh, picked) {
-    var gs = [{
-      name: '形状',
-      rows: [
-        ['序号', sh.getAttribute('data-shape') || ''],
-        ['名字', sh.getAttribute('data-name') || ''],
-        ['占位符', sh.getAttribute('data-ph') || ''],
-        ['宽', officeInline(sh, 'width')],
-        ['高', officeInline(sh, 'height')],
-        ['底色', officeShapeFill(sh)],
-        ['描边', officeInline(sh, 'border')],
-      ],
-    }];
+    var gs = [officeShapeGeomGroup(sh)];
     var p = picked || sh.querySelector('p.ws-p');
     var run = p ? p.querySelector('span:not(.ws-bu)') : null;
     if (!p) return gs; // 图片与表格那两支没有文字层：这两组整个不画，比一排'—'诚实
@@ -237,6 +226,26 @@
   function officeShapeFill(sh) {
     var v = officeInline(sh, 'background');
     return v === 'transparent' ? '无填充' : v;
+  }
+
+  /** 形状本体那一组读数（序号／名字／占位符／宽／高／底色／描边）。
+   *  这一组**没有写侧**，所以它是回显行与'开始'那一排控件（15i）共用的一份：
+   *  of-home-ctl 与 of-echo-on 互斥，控件行会把回显行整条顶掉——那时几何这几枚还得有地方说，
+   *  否则接通样式写侧反而让页面上读得到的数变少（那是倒退，不是进步）。
+   *  抽成一枚函数而不是在两处各抄一遍：抄的那一处迟早与这里不一样。 */
+  function officeShapeGeomGroup(sh) {
+    return {
+      name: '形状',
+      rows: [
+        ['序号', sh.getAttribute('data-shape') || ''],
+        ['名字', sh.getAttribute('data-name') || ''],
+        ['占位符', sh.getAttribute('data-ph') || ''],
+        ['宽', officeInline(sh, 'width')],
+        ['高', officeInline(sh, 'height')],
+        ['底色', officeShapeFill(sh)],
+        ['描边', officeInline(sh, 'border')],
+      ],
+    };
   }
 
   /** 装饰那一串可以并多条（后端就是这么攒的），所以按包含判，不按相等判。 */

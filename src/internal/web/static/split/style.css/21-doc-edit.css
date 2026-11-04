@@ -45,6 +45,14 @@
   margin-right: 4px;
   border-right: 1px solid var(--border);
 }
+/* 组里那一横排（08h 工厂裹出的控件带）：基态与组原本的形状逐字相同——弹窗与开始工具栏
+   两路换了包装而观感一字不动（用户裁定：原预览页一字不改）。办公窗 #ofTabCtl 那一格
+   把组本身竖排时，控件带仍吃这一条横排（29 片只补 flex:1 与折行，不重画这一条）。 */
+:is(#fmBodyLayout,#ofLayout) .fm-fmt-gbody {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
 /* 那一组的名字带（Word 功能区每段下面那条灰字）在**弹窗**里一律不显形——用户裁定原预览页的外观
    一字不改，而 08h 那个工厂是两面共用的，所以名字带由它照发、这里照藏，放出来那一手写在 29 片
    的 `#ofRibbon .fm-fmt-gname`（多一枚 id 就是多一级特异度，不需要在这里排宿主表）。

@@ -34,6 +34,11 @@ type document struct {
 	styleOnce bool
 	styleIDs  map[string]bool
 	styleErr  error
+
+	// 批注惰性读：一次预览会按正文＋页眉＋页脚把同一个 part 问好几遍（见 docx_comments.go），
+	// 而缺口那几句话只在出口打印一次，靠的就是这里只解一遍。
+	cmtOnce bool
+	cmt     *commentStore
 }
 
 func loadDocument(fileAbs string) (*document, error) {

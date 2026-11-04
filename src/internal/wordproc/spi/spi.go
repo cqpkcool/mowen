@@ -198,10 +198,26 @@ type CharLayout struct {
 	Color        string
 	Highlight    string
 	VertAlign    string
+	// Shade 是 w:rPr/w:shd@fill 那枚**任意色**的字符底纹（六位十六进制，不带 #；空＝文件没说）。
+	// 它和 Highlight 是两枚不同的东西：highlight 只能从 Word 那 16 枚具名色里挑，
+	// 而 w:shd 写的是任意色号——中文模板常用后者，只读前者的话那一层底色在预览里凭空消失。
+	// 只认实色（口径见 wml.ShadeFill）；样式表那一层写的底纹不参与，笔数由 Layout 的聚合警告说。
+	Shade string
 	// Href 只装关系表里 TargetMode="External" 的那类目标。
 	// 段内书签（w:anchor）**故意不进这一位**：预览页没有书签宿主，href="#x" 是一条点了不动的死链，
 	// 把死链画成蓝色下划线文字，比画成普通文字更骗人。缺席的条数由 Layout 那条聚合警告说明。
 	Href string
+	// Cmt 这一段文字被哪几枚批注的范围盖住（**root id**，按锚点起点次序；空＝没被批注）。
+	//
+	// 为什么存 id 而不存正文：正文与作者住在批注部件里，一份文档里同一枚批注可以盖住几十枚 run，
+	// 把文字抄进每一枚 run 就是把同一份事实存几十遍——而它一旦与 comments.xml 分叉，
+	// 高亮与气泡就会各说一套。参考侧同样是「坐标侧只带 comment_id、文本侧按 id 关联」
+	// （crates/doc-core/src/session.rs:3249-3254 那句「两者用 comment_id 关联，调用方自行拼装」）。
+	//
+	// 为什么是 root id：Word 的回复与父批注共用锚点区间的形状，参考侧在拼装那一步
+	// 就把命中里的回复 id 映射回根 id 并按根去重（crates/slint-shell/src/main.rs:2583-2597），
+	// 这一位沿用同一个归法，出口因此不需要再造第二次去重。
+	Cmt []string
 }
 
 // ImageLayout 段内一张图的读数。图本身不进这里——那属于一次渲染的产物，
@@ -229,11 +245,14 @@ type Border struct {
 
 // TableCell 表格里的一格。
 type TableCell struct {
-	From, To                                         int     // 本格自己的段落锚点区间（含嵌套表里的那些段落）
-	ColSpan                                          int     // w:gridSpan，1 起
-	Merge                                            string  // "" / "restart"（跨行起点）/ "continue"（被上一格接管，不该再出 td）
-	RowSpan                                          int     // 本格纵向接管几行（含自己）；1＝没合并
-	WidthPt                                          float64 // w:tcW 且 type＝dxa 时才有值；pct/auto 留 0 并由 ColWidthsPt 那条判据处理
+	From, To int     // 本格自己的段落锚点区间（含嵌套表里的那些段落）
+	ColSpan  int     // w:gridSpan，1 起
+	Merge    string  // "" / "restart"（跨行起点）/ "continue"（被上一格接管，不该再出 td）
+	RowSpan  int     // 本格纵向接管几行（含自己）；1＝没合并
+	WidthPt  float64 // w:tcW 且 type＝dxa 时才有值；pct/auto 留 0 并由 ColWidthsPt 那条判据处理
+	// Shade 是 w:tcPr/w:shd@fill 那枚格底实色（六位十六进制，不带 #；空＝文件没说）。
+	// 表头那几格的底色十有八九就在这儿——不读它，预览里的表格只剩线框。
+	Shade                                            string
 	BorderTop, BorderBottom, BorderLeft, BorderRight Border
 }
 
@@ -363,6 +382,30 @@ type ParaLayout struct {
 	// 那条 <w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="auto"/></w:pBdr>
 	// 全在 a3（w:name="header"）那枚样式上。不叠链就永远读不到，预览的每张纸于是少一条
 	// 页眉下方的横线——而 Word 的截图里它有。
+	// Shade 是 w:pPr/w:shd@fill 那枚段底实色（六位十六进制，不带 #；空＝文件没说）。
+	// 只认该段自己写的那一枚：docDefaults 与命名样式那两层的底纹不参与，原因见 wml.ShadeFill。
+	Shade string
+	// NumMarker 这一段在画面上应该带的那个编号标记（`1.`／`a)`／`•`…，%N 已经换成真数字）。
+	// 空＝不画：文件没写 numPr、numId="0"（明说不要编号）、w:numFmt="none"，
+	// 或引用解不开（那种情况由 Layout 的警告点名，不在这里沉默）。
+	//
+	// 为什么它是**读数**而不是前端自己按「第几段」数出来的：同一个列表在 Word 里数几号，
+	// 由 w:numId（哪一套计数器）、w:start、w:lvlRestart、w:startOverride 与段落的层级
+	// 共同决定，而这些全在 numbering.xml 里；前端只知道 DOM 里谁在谁后面。让出口自己数，
+	// 数出来的「第 3 条」会与 Word 报的第 5 条同时出现在两个地方，且没有任何一处会报错。
+	// 数数的这一趟在 impl 侧按文档顺序走一遍（docx_numbering.go 的 numWalker）。
+	NumMarker string
+	// NumSuff 标记与正文之间的那一段连接：tab（缺省）／space／nothing。
+	// 出处 ECMA-376 §17.3.2.31。它决定出口给标记多宽的盒子（tab 要顶到左缩进），
+	// 所以必须与标记一起递出来，不能让出口猜——猜成 space 的列表每行正文都不对齐。
+	NumSuff string
+	// CmtOpens 在这一段里**开头**的批注（root id）。气泡就挂在这些段的后面：
+	// 批注的锚点范围可以横跨几十段（实测 pandoc 的 comments.docx 里 w:id="1" 就是
+	// 一段「A comment across paragraphs.」跨了两段），而一份批注在页面上只该出现一枚气泡，
+	// 「开在哪一段」就是唯一的那个出现处——参考侧的锚点同样是范围起点那一行
+	// （crates/slint-shell/src/main.rs:2598 的 line_top_pt 取自命中区间的起始行）。
+	// 覆盖到本段的其余批注不在这里出现，它们在 CharLayout.Cmt 那一位上。
+	CmtOpens                                         []string
 	BorderTop, BorderBottom, BorderLeft, BorderRight Border
 	// w:pBdr 的另外两枚（w:tl2br / w:tr2bl 斜线）与 w:space（线与文字的间距，本仓文档里
 	// 都是 0～1pt）不参与：CSS 的 border 画不出对角斜线，1pt 的间隙量不出可见差别。

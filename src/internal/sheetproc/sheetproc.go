@@ -122,6 +122,14 @@ func Owns(path string) bool {
 	return containsExt(xlsxFamily, ext) || containsExt(legacyFamily, ext)
 }
 
+// OwnsOOXML 这一份文件是不是 OOXML 那一族（不含旧版二进制的 .xls）。
+// 与 Owns 的唯一区别在 .xls：办公窗的版式（layout）路由只认 OOXML 五形——旧版二进制在那枚
+// 路由上没有读者（见 doc_preview.go 的 layoutReaders 注释）；它本机有没有 BIFF8 读者是另一回事。
+func OwnsOOXML(path string) bool {
+	ext := strings.ToLower(strings.TrimPrefix(lastExt(path), "."))
+	return containsExt(xlsxFamily, ext)
+}
+
 // containsExt 扩展名（不含点、小写）在那份清单里。两份清单都问这一枚函数，
 // 免得「.xls 走哪一条」这种判据在 Owns 里长出一个专门的分支。
 func containsExt(list []string, ext string) bool {

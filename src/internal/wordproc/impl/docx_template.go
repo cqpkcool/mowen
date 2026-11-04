@@ -29,8 +29,9 @@ import (
 // templateCarryKinds 这一层搬得走的两个族。
 //
 // 表样式与编号样式只点名不搬：表样式的属性住在 w:tblPr 与 w:tblStylePr（条件格式那一族连
-// 读侧都还没参与，Measure 末尾那条警告点名过），编号样式的缩进住在 numbering.xml——
-// 两份都不在 StyleDef 的形状里，硬发就成了「声称搬走了其实没有」。
+// 读侧都还没参与，Measure 末尾那条警告点名过），编号那一族的定义住在 numbering.xml——
+// 读侧现在解得出标记与那一级的缩进（docx_numbering.go），但 StyleDef 的形状里没有对应字段，
+// 所以搬运这一族仍然只能点名：发出去就成了「声称搬走了其实没有」。
 var templateCarryKinds = map[string]bool{styleKindPara: true, styleKindChar: true}
 
 // ReadStyles 把 fileAbs 那份文档的样式表读成一张可直接发回 word_typeset 的模板表。
@@ -112,6 +113,12 @@ func collectStyles(ss *styleSheet, t *spi.StyleTemplate) []spi.StyleDef {
 		}
 		if n := len(en.tabs); n > 0 {
 			t.Drop(label, "制表位 "+strconv.Itoa(n)+" 枚（样式自带的制表位不在补丁形状里，搬不过去）")
+		}
+		if en.num != nil {
+			// 读数现在会吃这一枚（那条样式的段落因此带上编号标记），但交付的模板里没有
+			// 编号定义可搬——不点名的话，「样式搬全了」就成了假话。
+			t.Drop(label, "编号引用 w:numId="+en.num.NumID+"（编号的定义住在 numbering.xml，"+
+				"StyleDef 的形状里没有它，搬不走；套上这条样式的段落会失去标记）")
 		}
 		defs = append(defs, st)
 	}

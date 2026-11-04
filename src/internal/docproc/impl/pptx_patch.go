@@ -90,7 +90,7 @@ func (p *pptxPatcher) state(slideNo int) (*pptxSlideState, string, bool) {
 		return nil, part, false
 	}
 	st := &pptxSlideState{}
-	paras, runs, err := pptxParagraphs(raw)
+	paras, runs, err := ooxml.PptxAddressableParaSpans(raw)
 	if err != nil {
 		st.errMsg = err.Error()
 	}

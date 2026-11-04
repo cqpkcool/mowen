@@ -21,7 +21,8 @@
   // 两条口径：
   //   ① 可见性由**根上的类**说了算（of-tab-alt ＝那条能落盘的工具栏，of-echo-on ＝只读回显行，
   //      of-tab-ctl ＝这一页自己的控件行（它会顺手把工具栏藏掉），
-  //      of-start-ctl ＝docx'开始'那一页在工具栏下面多补的那一排），
+  //      of-start-ctl ＝docx'开始'那一页在工具栏下面多补的那一排，
+  //      of-home-ctl ＝xlsx'开始'那一页在**没有**工具栏时给的那一排样式控件（15h，与 of-echo-on 互斥）），
   //      不由 #ofRibbonBody 的 hidden 属性说了算。
   //      理由是这一格的工具栏归 08f 建：fmFmtMount 每次挂载都会写 bar.hidden = false，
   //      而它在'版式重画之后'也会被调一次——用 hidden 的话两条链会打架，
@@ -60,8 +61,8 @@
     公式: '这一页要插入函数，而这一版写不了公式：xlsx 那条定点通道只改格子里已有的值，' +
       '公式格由引擎点名拒改（改了值公式就失效）。',
     数据: '这一页是筛选与排序，它要重排整张表：xlsx 那条落盘通道只改格子里已有的值。',
-    动画: '这一页是动画，本版写不了动画：pptx 那条落盘通道只改段落的文字。',
-    切换: '这一页是切换效果，本版写不了切换：pptx 那条落盘通道只改段落的文字。',
+    动画: '这一页是动画，本版写不了动画：pptx 那两条落盘通道只改点着那一段的文字与样式。',
+    切换: '这一页是切换效果，本版写不了切换：pptx 那两条落盘通道只改点着那一段的文字与样式。',
   };
   var OFFICE_TAB_NOTE_FALLBACK = '这一页的改动本版还不能落盘（能落盘的都长在已经有控件的那几页上）。';
 
@@ -80,17 +81,22 @@
     return OFFICE_TAB_NOTE_KIND[kind + ':' + tab] || OFFICE_TAB_NOTE[tab] || OFFICE_TAB_NOTE_FALLBACK;
   }
 
-  /** '开始'那一页在这一形上到底有没有**这一排**能落盘的钮（决定这一枚按下去是换内容还是换说法）。
-   *  docx 有——08f 那条工具栏就是它的分组，一发一次真落盘。
-   *  xlsx / pptx 没有：那条工具栏由 fmFmtMount 建，而它只服务 docx，另两形那一路走的是
-   *  fmFmtUnmount（整条摘下）。这两形的'开始'于是给一条**只读回显行**（见下面那一族）：
-   *  点着一格、或点着一枚形状，就把文件里已经写着的那些数说一遍。
-   *  还没点过的时候回显行不出现，那一段时间由 #ofTabNote 那句只读说明占着——
+  /** '开始'那一页在这一形上到底挂不挂 **08f 那条共用工具栏**（决定'开始'那一枚按下去露出的是哪一路）。
+   *  docx 挂——那条工具栏就是它的分组，一发一次真落盘。
+   *  xlsx / pptx 不挂：那条工具栏由 fmFmtMount 建，而它只服务 docx，另两形那一路走的是
+   *  fmFmtUnmount（整条摘下）。
+   *  xlsx 的'开始'在 15h 里给一排**样式控件**（走 sheetproc 那一路 cell 数组），
+   *  pptx 的'开始'在 15i 里也给一排（走 slideproc 那一路 deck 数组，字号／字族那七枚是段落里
+   *  每一枚 run 的字符属性，对齐／行距／段前后／符号那五枚是段落属性）；
+   *  两排都只在**点着了主语**（一格 / 一段）且后端答「这一份有样式写侧」时才长出来，
+   *  否则退回这一片下面那条只读回显行（15d 的 officeShapeGroups）。
+   *  还没点过的时候两形都不显形，那一段时间由 #ofTabNote 那句只读说明占着——
    *  一排'默认'与一条空灰带是同一类东西，宁可不画。
    *
    *  这一枚**不是**'这一形能不能改'的尺子，只管'开始那一页挂不挂 08f 那排钮'。
-   *  另两形的写侧入口长在别处：xlsx 是顶部那条公式栏（改点着那一格），pptx 是'插入'那一页的
-   *  '改这段文字'。能改的判据由后端当场答（layoutEnvelope 的 canPatch），前端不抄扩展名清单。 */
+   *  另两形的写侧入口长在别处：xlsx 是顶部那条公式栏（改点着那一格的值）+ 15h 那一排（改样式），
+   *  pptx 是'插入'那一页的'改这段文字'（改字）+ 15i 那一排（改样式）。
+   *  能改的判据由后端当场答（layoutEnvelope 的 canPatch/canStyle），前端不抄扩展名清单。 */
   function officeHomeHasControls(kind) { return kind === 'docx'; }
 
   // ──── 只读回显行（xlsx 的一格 / pptx 的一枚形状）────
@@ -191,6 +197,103 @@
     return '"' + String(v == null ? '' : v).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
   }
 
+  /** 把 CSSOM 读回来的那一串颜色折成 input[type=color] 认的那一支。
+   *  为什么必须折：后端在 style 属性里写的是 #RRGGBB，而 `el.style.getPropertyValue('color')`
+   *  回的是**序列化后的** rgb(255, 136, 0)（CSSOM 对颜色只做这一种写法）。原生色块只接受
+   *  小写 #RRGGBB 那种「简单颜色」，递给它 rgb(...) 会被静默丢掉、值停在 #000000——
+   *  症状是「红色的格子在页面上显示成黑色」，而回显的那句说的是这一格的字色。
+   *  回空串＝这一项现在没颜色（或不是那三种写法），由调用方决定用哪一枚缺省色顶上。 */
+  function officeStyleHex(cssColor) {
+    var v = String(cssColor || '').trim();
+    if (!v) return '';
+    if (/^#[0-9a-fA-F]{6}$/.test(v)) return v.toLowerCase();
+    var m = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(v);
+    if (!m) return '';
+    function two(i) {
+      var n = Math.max(0, Math.min(255, parseInt(m[i], 10)));
+      var h = n.toString(16);
+      return h.length < 2 ? '0' + h : h;
+    }
+    return '#' + two(1) + two(2) + two(3);
+  }
+
+  // ──── '开始'那一页的三枚共用控件工厂（xlsx 在 15h、pptx 在 15i 都用这三枚）────
+  //
+  // 为什么从 15h 搬进这一片：那一页原本是 xlsx 独有的，第二条同款页签（pptx 的 15i）长出来时
+  // 若继续留在原处，15i 就要调用名字写着 xlsx 的工厂——名字说「这是 Excel 的」而 PPT 那一排
+  // 用的正是它，下一个人就会再画一族。这一片本来就住着两形共用的尺子（officeInline / officeAttrSel），
+  // 形状工厂与尺子同属「两形共用」那一族。
+  // 三枚都不读任何文档状态：主语、当前值、发什么都由调用方递进来，所以这一片不需要认识 slideproc。
+
+  /** 一枚开关钮（按下态由调用方当场烘焙）。label 用字母的那几枚沿用 Word 那张表的分工：
+   *  B／I／U 的图标就是那个字母，认字比认图形快（同一口径见 08h 的 FMT_ICONS 那段注释）。 */
+  function officeCtlToggle(o) {
+    var b = fmFmtButton({ key: o.key, label: o.label, svg: o.svg, title: o.title, onclick: o.onclick });
+    if (o.on) b.classList.add('on');
+    return b;
+  }
+
+  /** 一枚带小标签的输入框（字体名 / 字号 / 行距 / 段前段后）。
+   *  形状复用'布局'那一排的三枚类（.of-ctl-num/-k/-v），所以在办公功能区里它与那些输入框
+   *  是同一份外观——起了新类名就有了第二处观感出处。
+   *  落盘时机是 change（失焦或回车）而不是 keyup：逐键发就把一份文件重存十几遍，
+   *  而每一次都覆盖那唯一的撤销快照，用户看到的「上一步」会是他刚敲的半个数。 */
+  function officeCtlInput(o) {
+    var wrap = document.createElement('label');
+    wrap.className = 'of-ctl-num';
+    wrap.title = o.title || '';
+    var k = document.createElement('span');
+    k.className = 'of-ctl-k';
+    k.textContent = o.label;
+    var v = document.createElement('input');
+    v.type = 'text';
+    v.className = 'of-ctl-v' + (o.cls ? ' ' + o.cls : '');
+    v.spellcheck = false;
+    v.value = o.value || '';
+    v.addEventListener('change', function () {
+      var raw = String(v.value || '').trim();
+      var out = o.parse(raw);
+      if (out === null || out === undefined) {
+        // parse 回空＝这一串不成形：把框收回原来那一串，不发（发了也只是一次零改动，白留一份快照）。
+        v.value = o.value || '';
+        return;
+      }
+      o.send(out, raw);
+    });
+    wrap.appendChild(k);
+    wrap.appendChild(v);
+    return wrap;
+  }
+
+  /** 一枚颜色：色块 + 取消那一项的小钮。
+   *  色块用 input[type=color] 而不是自画一枚 swatch：原生那枚自带取色器，
+   *  而它的值就是这一路要的 #RRGGBB（引擎的色号尺认 6 位与 8 位，发 6 位就没有那次折叠）。
+   *  o.value 必须是**过一遍 officeStyleHex 的**读数，理由写在那一枚的注释里。
+   *  取消那一枚发的是**空串**而不是「没给」：空串＝明确取消（回缺省色／无填充），
+   *  没给＝这一项不动，这两件事在后端那句「在场 ≠ 非空」里是分开的。 */
+  function officeCtlColor(o) {
+    var wrap = document.createElement('label');
+    wrap.className = 'of-ctl-num';
+    wrap.title = o.title || '';
+    var k = document.createElement('span');
+    k.className = 'of-ctl-k';
+    k.textContent = o.label;
+    var row = document.createElement('span');
+    row.className = 'of-st-row';
+    var sw = document.createElement('input');
+    sw.type = 'color';
+    sw.className = 'of-st-color';
+    sw.value = o.value || o.blank;
+    sw.addEventListener('change', function () { o.send(sw.value); });
+    var off = fmFmtButton({ key: o.cancelKey, label: o.cancelLabel, title: o.cancelTitle,
+      onclick: function () { o.send(''); } });
+    row.appendChild(sw);
+    row.appendChild(off);
+    wrap.appendChild(k);
+    wrap.appendChild(row);
+    return wrap;
+  }
+
   /** 当前选中的那一枚页签名（每一形各自记住自己那行；换形时由 officeRibbonTabs 复位到'开始'）。
    *  存在这一片而不是 15 片的状态里：页签行的开与关只有这一处读者。 */
   var officeTabName = '开始';
@@ -279,11 +382,20 @@
     // '开始'且这一形真有能落盘的排 → 露出 08f 建的那条工具栏；
     // '开始'且点着过一格／一枚形状 → 露出只读回显行；
     // 其余页签里，只有那张表点到的（Word 的'插入''布局''视图'在 15e、Word 的'设计''审阅'在 15g、
-    // PPT 的'插入'在 15e、PPT 的'幻灯片放映'在 15f）→ 露出这一页自己的控件行；
-    // 三样都没有的才换成一句话。回显行只在 hasControls 为假时长，而 of-tab-ctl 只在非'开始'时长，
-    // 所以那三排彼此互斥——唯一的例外是下面这一条 of-start-ctl。
+    // PPT 的'插入'在 15e、PPT 的'幻灯片放映'在 15f、Excel 的'开始'在 15h）→ 露出这一页自己的控件行；
+    // 三样都没有的才换成一句话。回显行只在 hasControls 为假且这一页的样式控件画不出时增长，
+    // 而 of-tab-ctl 只在非'开始'时长——那三排彼此互斥。唯一的例外是下面那两条 of-start-ctl 与 of-home-ctl。
     var showBar = isHome && hasControls;
-    var showEcho = isHome && !hasControls && !!officeEcho;
+    // xlsx 的'开始'那一页在点着一格且这一份有样式写侧时给一排真控件（15h 现造，字段清单由围栏 ⑱ 现问 handler）。
+    // 它借同一格 #ofTabCtl 与同一族现造时机（paint-before-decide：builder 交空数组时 paint 回假，
+    // 这一格就退回只读回显行 / 那一句话——绝不留一条亮着的空行，空灰带与假旋钮同一类）。
+    // 与 of-echo-on 互斥：那一排控件已经把当前值烘焙在里面了（Word 那个字体框同一口径），
+    // 再挂一排'—'回显就是把同一件事说两遍，且两处各说各的迟早分叉。
+    var showHomeCtl = false;
+    if (isHome && !hasControls && !!officeTabCtlBuilder(kind, officeTabName)) {
+      showHomeCtl = officeTabCtlPaint(kind, officeTabName);
+    }
+    var showEcho = isHome && !hasControls && !showHomeCtl && !!officeEcho;
     var showCtl = !isHome && !!officeTabCtlBuilder(kind, officeTabName);
     // Word 的'开始'那一页多一排：15e 补的是后端早就支持、而共用工具栏没画的那 19 枚字段
     // （char/para 两张表剩下的那些）。它**与工具栏同时亮**，所以走一条独立根类，
@@ -291,10 +403,12 @@
     // 为什么不把这几枚并进 08f 那条工具栏：那条是文件弹窗与办公窗共用的 DOM，加钮就改了
     // 原预览页的外观（用户裁定：一字不改）。
     var showStart = showBar && !!officeTabCtlBuilder(kind, officeTabName);
-    win.classList.toggle('of-tab-alt', !(showBar || showEcho || showCtl || showStart));
+    win.classList.toggle('of-tab-alt', !(showBar || showEcho || showCtl || showStart || showHomeCtl));
     win.classList.toggle('of-echo-on', showEcho);
     win.classList.toggle('of-tab-ctl', showCtl);
     win.classList.toggle('of-start-ctl', showStart);
+    win.classList.toggle('of-home-ctl', showHomeCtl);
+    if (showHomeCtl) { officeTabSay('', ''); return; }
     if (showStart) {
       // 现造一次；造不出（这一格里没有 #ofTabCtl 那枚节点）就退回只有工具栏，
       // 而不是留一条亮着的空行——空灰带与假旋钮是同一类东西。
@@ -311,10 +425,21 @@
     }
     if (isHome) {
       // 这一句只说'这一排是读数'，不说'这一形改不动'——另两形的写侧入口各在别处
-      // （公式栏 / 插入那一页），在这儿写一句'没有写侧'就是把页面上按得动的那两处说成不存在。
-      officeTabSay('开始', kind === 'xlsx'
-        ? '这一排是点着那一格的读数，只读。要改这一格：在上面那条公式栏里改完按回车。'
-        : '这一排是点着那一枚形状的读数，只读。要改这一段文字：换到「插入」那一页。');
+      // （xlsx 的公式栏改值、15h 那一排改样式 / pptx 的'插入'那一页改文字），
+      // 在这儿写一句'没有写侧'就是把页面上按得动的那几处说成不存在。
+      //
+      // xlsx 这一句要分两档：canStyle 为假的那一份（旧版 .xls，BIFF8 记录里没有样式写回的机器）
+      // 与 canStyle 为真的那一族走的是同一个入口（公式栏），但只有后者在下一格里还能长出样式控件，
+      // 所以说辞必须对读者当下能按得动的东西负责——把'公式栏改值'单独一句留给 .xls，
+      // 而 xlsx 的话里要多提'点一格看下一排'那一路。
+      if (kind === 'xlsx') {
+        var canStyle = !!(OfficeView.state && OfficeView.state.canStyle);
+        officeTabSay('开始', canStyle
+          ? '点着一格，这一排就换成那一格的字体与对齐控件（在上面的公式栏里改的是值，在这一排改的是样式）。'
+          : '这一排是点着那一格的读数，只读。要改这一格：在上面那条公式栏里改完按回车。');
+        return;
+      }
+      officeTabSay('开始', '这一排是点着那一枚形状的读数，只读。要改这一段文字：换到「插入」那一页。');
       return;
     }
     officeTabSay(officeTabName, officeTabNoteText(kind, officeTabName));

@@ -117,6 +117,52 @@ func PptxAddressableParas(n *Node) []*Node {
 	return out
 }
 
+// PptxAddressableParaSpans 同一份判据的**扫描侧**产出：可寻址段落与其文本节点，带字节偏移。
+//
+// 为什么两套枚举都要有：树侧（上面那枚）够读——「这一段写着什么、穿什么衣服」不需要偏移；
+// 而定点改写与样式写侧必须知道那一段占 raw 的哪一段字节，才不会走 decode→改→encode
+// 那条把命名空间前缀重排、让 PowerPoint 判定文件损坏的路（见 scan.go 顶部那条不变量）。
+// 两边各数一遍就是给「锚点错位」留门：树侧第 3 段与字节侧第 3 段不是同一段时，
+// 读、写、预览三处各自都还能跑，只有用户看见改错了段落。
+//
+// 排除的**写法**与树侧不同而**判据**相同：这里是「该 p 整体落在 a:tbl／a:extLst／mc:Fallback
+// 的 span 里」，树侧是「走到那三种容器就停住不下探」。两种写法由两处测试共同钉住——
+// impl 的 Read 在两条枚举不等长时写 warnings，slideproc 的 TestRenderedRefsMatchDocprocAnchors
+// 拿预览的 data-anchor 对 docproc 的锚点。改了这里而没红那两处，说明那两处量的不是同一件事。
+//
+// 返回的 runs 只含落在可寻址段落里的那些：表格里那几段的文字同样有 a:t，
+// 但它们不在锚点体系里，递出去就会让按序取第 K 个 run 的调用方打到别人的段落上。
+func PptxAddressableParaSpans(raw []byte) (paras []Element, runs []TextRun, err error) {
+	elems, allRuns, err := Scan(raw, LocalNames("t"))
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, p := range Filter(elems, "p") {
+		if pptxParaExcluded(elems, p) {
+			continue
+		}
+		paras = append(paras, p)
+	}
+	var keep []TextRun
+	for _, p := range paras {
+		keep = append(keep, RunsInSpan(allRuns, p.Start, p.End)...)
+	}
+	return paras, keep, nil
+}
+
+// pptxParaExcluded 这一段是否被那三种容器整段包住（判据见 PptxAddressableParaSpans）。
+func pptxParaExcluded(elems []Element, p Element) bool {
+	for _, e := range elems {
+		switch e.Local {
+		case "tbl", "extLst", "Fallback":
+			if e.Start <= p.Start && p.End <= e.End {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // mediaMIME 表：包内媒体 part 的扩展名 → 允许内联的 MIME。
 // 名单外的（emf/wmf 这一族 PowerPoint 矢量格式尤其常见）一律回空串＝不内联：
 // 浏览器画不了它，而「先猜一个类型再写进 data: URI」等于把猜的类型当成可信声明。

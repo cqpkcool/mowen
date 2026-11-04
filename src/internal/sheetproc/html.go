@@ -50,6 +50,24 @@ func sheetHTML(m *sheetModel, d styler, out *Viewed) string {
 	if m.hiddenCols > 0 {
 		out.Warn("工作表 %s 有 %d 列在文件里被隐藏，预览同样跳过。", m.name, m.hiddenCols)
 	}
+	// 分级显示的读数：画了几枚折叠钮要说得出，一枚没画也要说得出为什么。
+	// levelsRead 为假＝这一趟压根没读行层级（只有 .xls 那条路会这样：这一族本批只接了 xlsx），
+	// 那种情况下沉默会让用户以为「表里没分组」，而真实原因是我们没接。
+	// 这里不能用 rowLevels==nil 代判：空的 xlsx 同样是 nil，那句警告就会对着 xlsx 说。
+	if !m.levelsRead {
+		out.Warn("工作表 %s 的行分组层级（分级显示）这一族只在 xlsx 上接了，.xls 还没接："+
+			"所以这里不会画折叠钮。要看或要改分组就在 Excel 里做。", m.name)
+	} else if m.outlineRows > 0 {
+		out.Warn("工作表 %s 有 %d 行写着分组层级，页面上给了 %d 枚折叠钮（折叠方向按文件里的 outlinePr@summaryBelow=%v）。",
+			m.name, m.outlineRows, m.collapseBtns, m.summaryBelow)
+		if m.collapsedGroups > 0 {
+			// 这一句是必须的：Excel 里「分组」这一步默认就把明细藏了，所以真稿子里
+			// 「有分组却没有钮」是常事。不点名的话用户只会以为我们没读。
+			out.Warn("工作表 %s 另有 %d 组在文件里就是折叠状态：那些明细行没读进预览，"+
+				"所以那几组没有钮（有钮才是假的——点开变不出内容）。要展开就在 Excel 里点那一组的加减号。",
+				m.name, m.collapsedGroups)
+		}
+	}
 	if m.indentCells > 0 {
 		out.Warn("工作表 %s 有 %d 格写着缩进级数：Excel 的一级等于几个字宽没有可读的出处，预览不猜这一条，"+
 			"所以那一格会贴着左边。", m.name, m.indentCells)
@@ -130,6 +148,12 @@ func sheetHTML(m *sheetModel, d styler, out *Viewed) string {
 	b.WriteString(`</tr></thead><tbody>`)
 
 	var topSum float64 // 冻结行的 sticky top：本行之前那些**画出来的**行的高度之和（全是磅，可加）
+	// 折叠钮按汇总行号查。清单是 loadSheet 里按整张表的行层级算好的（那边才看得见被跳过的隐藏行），
+	// 这一趟只负责落纸——在画的时候现算的话，手里只有当前这一行，每组会被重复数一遍。
+	olBtn := make(map[int]collapseGroup, len(m.collapse))
+	for _, g := range m.collapse {
+		olBtn[g.SumRow] = g
+	}
 	for _, r := range m.rows {
 		fr := frozenRow(m, r.num)
 		rs := &style{}
@@ -163,7 +187,19 @@ func sheetHTML(m *sheetModel, d styler, out *Viewed) string {
 		} else {
 			hs.force("z-index", "2")
 		}
-		fmt.Fprintf(&b, `<th class="ws-row-head" style="%s">%d</th>`, hs.String(), r.num)
+		// 行号格把 outlineLevel 一并递给页面：参考那边问层级是问内核（get_row_outline_level），
+		// 纸面上没有别的出口能说出「这一行属于第几级」，而用户要能核对钮画得对不对。
+		fmt.Fprintf(&b, `<th class="ws-row-head" style="%s" data-ol-level="%d">`, hs.String(), r.outline)
+		b.WriteString(strconv.Itoa(r.num))
+		// 钮只给「明细此刻看得见」的那一组（折叠钮的判据在 collapsePlan，方向按文件里的 summaryBelow）。
+		// 位置照参考的画法：画在最左可见列、贴右边界、外边距 1px、垂直居中（源: main.rs:1869-1876）。
+		// 尺寸取那条 clamp 的上界 16px——参考逐行量像素，浏览器这边行高由 CSS 定，没有可量的逐行像素。
+		if g, ok := olBtn[r.num]; ok && !g.CollapsedInFile {
+			fmt.Fprintf(&b, `<span class="ws-ol-btn" role="button" tabindex="0" aria-label="折叠第 %d 到 %d 行" `+
+				`data-ol-sum="%d" data-ol-start="%d" data-ol-end="%d">−</span>`,
+				g.Start, g.End, g.SumRow, g.Start, g.End)
+		}
+		b.WriteString(`</th>`)
 
 		for p, tr := range m.tracks {
 			if tr >= len(r.cells) {
@@ -314,6 +350,23 @@ func cellHTML(m *sheetModel, d styler, c *gridCell, st *cellStyle, row []gridCel
 	}
 	if !s.Empty() {
 		fmt.Fprintf(&b, ` style="%s"`, s.String())
+	}
+	// 增减小数位那两枚钮**各自要发出去的那一整条码**，由这里的引擎现算好挂在格子上（见 numfmtstep.go）。
+	// 为什么发成品而不是发当前码：那样页面就得自己数那几个 0——第二把尺子，而格式码有四族根本不该动
+	// （分号多段、引号字面、@ 文本、日期与科学计数那带字母的）。
+	// 为什么只在这一格「看得出是个数」时挂：普通文字与空白格挂上去，按下去改的是文件里的一个形状而
+	// 屏上什么都不会变，那是这一族反对的另一类钮；而这一格里文件明写着数的格式（numfmtIsNumeric）
+	// 或显示值本身是个数（general 对齐那条尺子用的同一个读数）时，那一位小数必然画得出来。
+	// 两个方向各算一次，且**只有真的换出一个样子的才挂**：`0%` 减一位还是 `0%`、常规减一位等于没改，
+	// 那时对应那一枚就不画（画一枚按下去文件里一个字节都不动的钮是本族反对的那类假旋钮）。
+	// 参考项目在同样的场合是「按下去直接 return」（calc_home.rs:772），这里把它前移到页面上看不见。
+	if st.numfmtIsNumeric || looksNumeric(c.text) {
+		if plus, ok := stepDecimals(st.numfmtCode, 1); ok && plus != st.numfmtCode {
+			fmt.Fprintf(&b, ` data-nf-plus="%s"`, escapeHTMLAttr(plus))
+		}
+		if minus, ok := stepDecimals(st.numfmtCode, -1); ok && minus != st.numfmtCode {
+			fmt.Fprintf(&b, ` data-nf-minus="%s"`, escapeHTMLAttr(minus))
+		}
 	}
 	fmt.Fprintf(&b, `>%s</td>`, escapeHTMLText(c.text))
 	return b.String()

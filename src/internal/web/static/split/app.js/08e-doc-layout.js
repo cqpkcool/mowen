@@ -350,6 +350,9 @@
     //    而那条 CSS 又活在被缩放的子树里——两头都乘，角标就会跑出纸外。
     var marked = pane.querySelectorAll('.wp-sec');
     for (var k = 0; k < marked.length; k++) docMarginVars(marked[k]);
+    // 批注气泡的纵向落位在**翻页之后**：翻页把整段连同它名下的气泡一起搬进新纸，
+    // 翻之前量的 offsetTop 到落定那一刻全错位（与角标那两条同一次序的道理）。
+    layoutDocComments(pane);
     docZoomResume(zoomPrev);
   }
 
@@ -362,6 +365,52 @@
     sec.style.setProperty('--pad-r', cs.paddingRight);
     sec.style.setProperty('--pad-b', cs.paddingBottom);
     sec.style.setProperty('--pad-l', cs.paddingLeft);
+  }
+
+  /** 批注气泡的避让排布，外加纸面右侧那条空白的预留。
+   *
+   *  分工照参考侧：内核给「哪一行」，壳负责排气泡（crates/slint-shell/src/main.rs:2582-2693）。
+   *  我们这层的「哪一行」只有浏览器量得出（与行网格、翻页、制表位同一族既有裁定），
+   *  所以后端只发 data-anchor、气泡宽度与左边线色，纵向落位在这一趟现量。
+   *
+   *  两枚数都不写死，都从后端发的那一枚元素上抄回来：
+   *  · 间距取气泡自己的 margin-left（后端按参考侧的 8pt 发出，见 docx_comments_html.go 的 cmtGapRightPt）；
+   *  · 右侧留白取 box.offsetWidth（那是后端发的 260pt 在页面上量出来的像素）。
+   *  在 JS 里再写一遍 8 或 260 就是第二把尺子——后端改了数而这里没跟着改时，
+   *  页面上只是「气泡离纸面远了一点」，没有任何一条判据会红。
+   *
+   *  逐页各起一个游标：翻页之后每一张纸是独立的 .wp-sec，气泡跟着它那一段走。
+   *  最后一行的气泡越过纸底是允许的（它落在纸与纸之间的桌面上，不压任何正文），
+   *  而为了不越过纸底去回压上面的气泡，就会把三条挤成一叠——那更糟。 */
+  function layoutDocComments(pane) {
+    var doc = pane.querySelector('.wp-doc');
+    if (!doc) return;
+    if (!pane.querySelectorAll('.wp-cmt-box').length) {
+      // 同一块纸面先看带批注的文件、再看没批注的：上一轮那条 padding-right 必须收回 0，
+      // 不然一份没有批注的文档会白让出半栏空白。
+      doc.style.paddingRight = '';
+      return;
+    }
+    var secs = pane.querySelectorAll('.wp-sec');
+    var gutter = 0;
+    for (var s = 0; s < secs.length; s++) {
+      var boxes = secs[s].querySelectorAll('.wp-cmt-box');
+      var prevBottom = -1e9;
+      for (var i = 0; i < boxes.length; i++) {
+        var box = boxes[i];
+        var gap = parseFloat(getComputedStyle(box).marginLeft) || 0;
+        // 落点＝开这一串的那一段的上沿（后端把气泡发在它所属的 <p> 里，parentElement 就是那一段；
+        // offsetTop 相对的是 .wp-sec——纸面是这棵树里唯一的定位宿主，段与格都不定位）。
+        var host = box.parentElement;
+        var top = host ? host.offsetTop : 0;
+        if (top < prevBottom + gap) top = prevBottom + gap;
+        box.style.top = top + 'px';
+        prevBottom = top + box.offsetHeight;
+        var need = box.offsetWidth + gap * 2;
+        if (need > gutter) gutter = need;
+      }
+    }
+    doc.style.paddingRight = Math.ceil(gutter) + 'px';
   }
 
   /** 量之前把显示缩放收回 1。缩放挂在 纸面那一格（ds('paper')） 的 --doc-zoom 上（见 23-doc-nav.css）。

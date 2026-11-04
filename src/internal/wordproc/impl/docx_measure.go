@@ -93,22 +93,37 @@ func (e *docxEngine) measureWithDoc(fileAbs string) (*spi.Layout, *document, err
 	out.Sections = measureSections(d, ss, paraAt, out)
 	objs := newObjectsReader(d)
 	objs.buildImages(paraAt)
-	paras, err := measureParas(d, ss, out, objs)
+	paras, err := measureParas(d, ss, loadNumbering(d), out, objs)
 	if err != nil {
 		return nil, nil, err
 	}
 	out.Paras = paras
 	out.Tables = objs.tables(paraAt)
 	objs.warn(out)
+	// 批注这一族的三句话（部件读不出／引到了却没那条／只写了开锚点没写收尾）在这里说一次。
+	// 挂在 measureWithDoc 而不是 measureParas：后者被正文、页眉、页脚、模板页型各走一遍，
+	// 同一句话会在一份文档的警告里出现四遍；挂在这里则正文 part 只走一次（d.comments() 惰性，
+	// 一份 part 只解一遍），而且 RenderHTML 本就继承了 lay.Warnings——
+	// 读数与预览拿到的是同一句话，不必两处各写一遍。
+	for _, w := range d.comments().cmtWarnTexts() {
+		out.Warn("%s", w)
+	}
 	// 样式链已经参与，剩下的那几层必须每次点名：预览与 Word 的差眼下全都住在这几层里，
 	// 不说就会被报成「读数错了」，而这一句是这一层唯一能给出的定位。
 	out.Warn("段落与 run 的版式读数按 ECMA-376 §17.7.2 取层：" +
-		"docDefaults → 命名样式（w:pStyle / w:rStyle 的 basedOn 链）→ 该段自己的直接格式；" +
+		"docDefaults → 命名样式（w:pStyle / w:rStyle 的 basedOn 链）→ 编号那一级的 w:pPr → 该段自己的直接格式；" +
 		"导航层级（data-outline）走同一条链，所以它与版式不会各说一套。" +
-		"仍不参与的四层：表格样式（w:tblStyle 及其条件格式）、编号样式给的缩进与制表位" +
-		"（w:numPr 与 numbering.xml）、缺省制表位格线（settings.xml 的 w:defaultTabStop——" +
+		"编号那一族现在参与（w:numPr 与 numbering.xml 一起解）：标记里的 %%1…%%9 换成真数字、" +
+		"起点（w:start 与实例级的 w:startOverride）、层级重置（w:lvlRestart）与标记到正文的连接（w:suff），" +
+		"加上那一级自带的缩进——它按 MS-ONESTATE 坐在样式链之后、段自己的直接格式之前，" +
+		"所以在 Word 里手动拖过标尺的那些段不会被编号盖回去。" +
+		"仍不参与的三层：表格样式（w:tblStyle 及其条件格式）、缺省制表位格线（settings.xml 的 w:defaultTabStop——" +
 		"显式制表位用尽时预览按 Word 内置的 36pt 落，而中文模板常写 420 twips＝21pt）、" +
-		"以及主题字体（w:rFonts 只认字面字体名，写 asciiTheme/eastAsiaTheme 时读不到字体）。")
+		"以及主题字体里**只有西文那两支**参与（w:asciiTheme / w:hAnsiTheme 按 theme1.xml 的" +
+		" fontScheme 的 major/minor 前缀解成面名，见 docx_theme.go）：" +
+		"中日韩那一支仍只认字面 w:eastAsia，因为真机主题的 <a:ea typeface=\"\"> 是空串、" +
+		"中文面孔住在逐字种的 <a:font script=\"Hans\"> 清单里，选哪一条要看这个 run 的语种，" +
+		"而语种不参与；复杂文种（w:cs / w:cstheme）同样不参与。")
 	return out, d, nil
 }
 
@@ -262,7 +277,7 @@ func pageDense(p spi.PagePatch) spi.PageSetup {
 //
 // objs 递进来而不是让 measureParas 自己找关系表：链接与图的宿主段落就是这里正在走的这一段，
 // 偏移与 run 序列在这一趟里同源，另开一趟数出来的「第几个 run」会和锚点 p:N.r:M 分家。
-func measureParas(d *document, ss *styleSheet, out *spi.Layout, objs *objectsReader) ([]spi.ParaLayout, error) {
+func measureParas(d *document, ss *styleSheet, nm *numbering, out *spi.Layout, objs *objectsReader) ([]spi.ParaLayout, error) {
 	res := make([]spi.ParaLayout, 0, len(d.paras))
 	fellBackToWordSize := false
 	// 目录域的边界：一趟一遍，因为条目里的 run 要靠它判「这枚超链接摘不摘样式」（见 docx_fields.go）。
@@ -270,6 +285,13 @@ func measureParas(d *document, ss *styleSheet, out *spi.Layout, objs *objectsRea
 	// 段内的跳位字符同样一趟取完：段落区间与元素序列都按文档顺序，游标只往前走（takeTabs）。
 	runTabsAll := runTabs(d)
 	ti := 0
+	// 编号的计数器必须与这一段**同趟**推进：它按文档顺序数同一个 numId 的第几次出现，
+	// 另开一趟的话两趟对「第 3 段属于哪个实例」的判断只要有一处口径不同，
+	// 画面上就会是「1. 2. 4.」。
+	numWalk := newNumWalker(nm)
+	// 批注这一族与本趟同源于同一个 document：锚点区间比的是字节偏移，而偏移只有在这一趟里
+	// 才是「与 d.paras/d.runs 同一份扫描」——另开一趟就会指到隔壁那一段，与编号那一条同理由。
+	cmts := d.comments()
 	for i := range d.paras {
 		n, p, err := d.paraNode(i)
 		if err != nil {
@@ -279,7 +301,23 @@ func measureParas(d *document, ss *styleSheet, out *spi.Layout, objs *objectsRea
 		own := wml.ReadParaPr(d.raw, pPr)
 		paraStyle := ss.resolveParaStyle(own)
 		base, charBase, tabBase := ss.paraBase(paraStyle)
-		merged := spi.OverlayPara(base, own)
+		// 编号引用两层各找一次：段自己写的 w:numPr 优先，没写才问样式链
+		// （Word 的「列表段落」样式把 numPr 全住在样式里，正文一个字不写）。
+		ref, hasRef := wml.NumPrOf(d.raw, pPr)
+		if !hasRef {
+			ref, hasRef = ss.numRefOf(paraStyle)
+		}
+		mk := numMark{}
+		if hasRef {
+			mk = numWalk.step(ref)
+		}
+		// 取层次序：docDefaults → 命名样式链 → 编号那一级的 w:pPr → 该段自己的直接格式。
+		// 最后一步必须是段自己的，否则「在 Word 里手动拖过标尺」的那些段会被编号的缩进盖回去。
+		merged := base
+		if mk.lvl {
+			merged = spi.OverlayPara(merged, mk.para)
+		}
+		merged = spi.OverlayPara(merged, own)
 		// 大纲级别这一对**只**报该段直接写的 w:outlineLvl：它是稀疏读数的形状，
 		// 与 doc_read 递给 word_format 的那一枚同源——把样式链给的层级混进这一对，
 		// 「改这一段的outline_level」就会去写一条文件里根本没有的直接属性，
@@ -287,6 +325,13 @@ func measureParas(d *document, ss *styleSheet, out *spi.Layout, objs *objectsRea
 		denseIn := merged
 		denseIn.OutlineLevel = own.OutlineLevel
 		pl := paraDense(spi.BlockOnly(i).String(), d.paragraphText(p), denseIn)
+		pl.Shade = wml.ShadeFill(d.raw, pPr)
+		// 编号标记：解出来才算画。marker 为空的一切情形（numId=0、fmt=none、解不开）
+		// 都留空串，出口就不会画那一格——「没画」与「画了个空的」在页面上是同一张脸，
+		// 但解不开的那些由 numWalk.warn 在文档级点名，不会没人知道。
+		if mk.on {
+			pl.NumMarker, pl.NumSuff = mk.marker, mk.suff
+		}
 		navLvl, hasNav := navLevelOf(own, merged)
 		pl.HasNavLevel, pl.NavLevel = hasNav, navLvl
 		pl.Kind = paraKind(n, own, hasNav)
@@ -296,7 +341,7 @@ func measureParas(d *document, ss *styleSheet, out *spi.Layout, objs *objectsRea
 		// 两套补法一分叉，「读数说的空行高」和「预览画的空行高」就会各长各的。
 		// 段末标记没有 w:rStyle 那一路：它在 Word 的界面里就是「这一段的段落标记」，
 		// 字符样式套不上去，所以基线用段落链那份而不是再走一次字符链。
-		markOwn := wml.ReadCharPr(d.raw, pPr.Child("rPr"))
+		markOwn := wml.ReadCharPrTheme(d.raw, pPr.Child("rPr"), ss.theme.latinOf)
 		markMerged := spi.OverlayChar(charBase, markOwn)
 		if markMerged.SizePt == nil {
 			pl.MarkSizePt = wordCharSizePt
@@ -324,10 +369,14 @@ func measureParas(d *document, ss *styleSheet, out *spi.Layout, objs *objectsRea
 			if owner := d.runOwner(tr); owner != nil {
 				rPr = owner.Child("rPr")
 			}
-			runOwn := wml.ReadCharPr(d.raw, rPr)
+			runOwn := wml.ReadCharPrTheme(d.raw, rPr, ss.theme.latinOf)
 			runMerged := spi.OverlayChar(ss.charBase(paraStyle, runCharStyle(d, ss, toc, tr, rPr)), runOwn)
 			cl := charDense(spi.Target{Block: i, Run: m}.String(), tr.Text, runMerged, true)
 			cl.Href = objs.hrefOf(tr)
+			cl.Shade = wml.ShadeFill(d.raw, rPr)
+			// 批注覆盖：这一枚 run 的起点落在哪几枚批注的区间里（比的是字节偏移，
+			// 与图/跳位同一把尺子）。区间可以跨段，所以这里不能按「这一段有没有开锚点」判。
+			cl.Cmt = cmts.covering(tr.Start)
 			// 三层都没写字号才用到内置缺省——写侧的校验保证真写过的字号不可能是 0，
 			// 所以这里判 nil 而不是判数值，免得把「文件写着 0」这种非法值也算成缺省。
 			fellBackToWordSize = fellBackToWordSize || runMerged.SizePt == nil
@@ -342,12 +391,17 @@ func measureParas(d *document, ss *styleSheet, out *spi.Layout, objs *objectsRea
 		pl.TabStops = resolveTabs(mergeTabs(tabBase, readTabs(d.raw, pPr)))
 		pl.TabMarks = tabMarksIn(segTabs, runs)
 		pl.Images = objs.imagesFor(i, runs)
+		// 这一段开了哪几枚批注：气泡的唯一出现处（一份批注在页面上只该有一枚，
+		// 而它的覆盖范围可以横跨几十段——那些段只带高亮，见 CharLayout.Cmt）。
+		pl.CmtOpens = cmts.opensIn(p.Start, p.End)
 		res = append(res, pl)
 	}
 	if fellBackToWordSize {
 		out.Warn("有 run 或段末标记既没写字号、docDefaults 也没写，读数按 wordcraft 解析层的缺省填 11pt" +
 			"（crates/doc/src/resolve.rs:74）；Word 用的是它模板里的字号，两处可以不一致。")
 	}
+	// 编号那一趟攒下的缺口（没有部件、悬空 numId、认不出的 numFmt、图片标记）在这里一次报完。
+	numWalk.warn(out)
 	return res, nil
 }
 

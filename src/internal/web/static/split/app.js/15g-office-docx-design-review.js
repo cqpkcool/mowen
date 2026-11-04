@@ -43,7 +43,7 @@
    *  已经有入口，而 Word 的'设计'那一页本来也只给到字体与间距这一档。 */
   var OFFICE_DEFAULT_CHARS = [
     { key: 'font', group: 'char', label: '默认西文字体', text: true,
-      title: '文档默认西文字体（w:docDefaults/w:rPrDefault/w:rPr/w:rFonts 的 @w:ascii 与 @w:hAnsi）：' +
+      title: '文档默认西文字体（w:docDefaults 的 w:rFonts 的 @w:ascii 与 @w:hAnsi；写的若是 @w:asciiTheme/@w:hAnsiTheme 主题记号，这里显示按 theme1.xml 解出来的面名）：' +
         '只改默认值——段落或 run 自己写了字体的那些仍然照自己那一条排' },
     { key: 'font_east_asia', group: 'char', label: '默认中文字体', text: true,
       title: '文档默认中日韩字体（同一枚 w:rFonts 的 @w:eastAsia）：混排文档里西文与中文是两枚字体，' +

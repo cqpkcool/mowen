@@ -46,7 +46,7 @@
   }
 
   var OfficeView = {
-    /** 当前这一份：{name, path, kind, canPatch, binary, doc}。
+    /** 当前这一份：{name, path, kind, canPatch, canStyle, binary, doc}。
      *  键名与 FileModal.state 那枚对齐是有意的——版式那一族取的就是这一枚（dsState() 按当前那张面递给它们），
      *  而它读的是 path；少一个键不会报错，只会让某一族在办公页里读到 undefined 然后画错。
      *  以前这里还挂着一枚 editable（kind === 'docx'）：从没有读者，而接通 CapPatch 之后
@@ -71,6 +71,9 @@
         // '输入框能打字，发出去回一句不支持'就是没这道闸的形状。
         // 这一枚只从版式响应里来（officeSyncKind），前端按扩展名判一遍就是第二把尺子。
         canPatch: false,
+        // 这一份有没有**样式**写侧（sheetproc.CanStyle）。与上面那枚同一把尺：只从版式响应来，
+        // 前端不再按扩展名判一遍。'开始'那一页给不给那一排钮问的就是它。
+        canStyle: false,
         binary: true,
         doc: true,
       };
@@ -199,8 +202,10 @@
     if (docSurfaceGet() !== 'office' || !OfficeView.state) return;
     if (!OFFICE_KIND_CLASS[kind]) return;
     OfficeView.state.kind = kind;
-    OfficeView.state.editable = kind === 'docx';
     OfficeView.state.canPatch = !!(d && d.canPatch);
+    // 样式写侧那一把闸同理（sheetproc.CanStyle 现答）：旧版 .xls 画得出网格、没有写回 BIFF 的机器，
+    // 于是'开始'那一页在这一份文件上只给只读回显行，不给那一排按得动的钮。
+    OfficeView.state.canStyle = !!(d && d.canStyle);
     officeChrome(kind);
   }
 

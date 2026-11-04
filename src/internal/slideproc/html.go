@@ -70,6 +70,13 @@ func shapeHTML(sh shape, d *deck) string {
 		st.add("border-radius", sh.radius)
 	}
 
+	// rot 与翻转是**版面框**的属性，五种出口都成立，所以这一条必须落在按 kind 分派之前：
+	// pic 与 table 各自收走这枚 style 再往外拼，写在那句 switch 之后就等于只给矩形一族发了旋转。
+	transform := rotateCSS(sh.frm)
+	if transform != "" {
+		st.force("transform", transform)
+	}
+
 	switch sh.kind {
 	case "hole":
 		return holeHTML(sh)
@@ -92,10 +99,6 @@ func shapeHTML(sh shape, d *deck) string {
 			st.force("white-space", "nowrap")
 		}
 		st.force("overflow", "hidden")
-	}
-	transform := rotateCSS(sh.frm)
-	if transform != "" {
-		st.force("transform", transform)
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `<div class="ws-sh ws-sh-%s"%s%s style="%s">`,
@@ -174,33 +177,47 @@ func rotateCSS(f frame) string {
 // holeHTML 画不出的那一族：按文件的版面框留一个虚线占位框，里面点名。
 // 位置与尺寸照文件——用户要的是「这里有一张图表，多大、在哪」，那两样我们真读得到。
 func holeHTML(sh shape) string {
+	// transform 由占位框自己拼：它不经 shapeHTML 那枚 style，而 rot 是版面框的属性——
+	// 框斜着的话「这里有一张图表，多大、在哪」那句话才指得准。
+	extra := ""
+	if tf := rotateCSS(sh.frm); tf != "" {
+		extra = ";transform:" + tf
+	}
 	return fmt.Sprintf(
-		`<div class="ws-hole"%s style="left:%s;top:%s;width:%s;height:%s"><span>%s</span></div>`,
-		shapeAttr(sh), ptCSS(sh.frm.x), ptCSS(sh.frm.y), ptCSS(sh.frm.w), ptCSS(sh.frm.h),
+		`<div class="ws-hole"%s style="left:%s;top:%s;width:%s;height:%s%s"><span>%s</span></div>`,
+		shapeAttr(sh), ptCSS(sh.frm.x), ptCSS(sh.frm.y), ptCSS(sh.frm.w), ptCSS(sh.frm.h), extra,
 		html.EscapeString(sh.label))
 }
 
-// lineHTML 一条线：文件的版面框是它的**外接框**，线本身走对角。
+// lineHTML 一条线：文件的版面框是它的**外接框**，线本身走对角，然后整根按 a:xfrm@rot 转过去。
 //
 // 为什么要现算长度与角度而不是摆一个矩形：把 w×h 的框画成两条边就凭空多出一笔，
 // 而 hypot/atan2 算出来的那一根正是 PowerPoint 画的那一根（它同样是按端点画的）。
+// 端点那一式照搬参考实现（roe-desktop/crates/slint-shell/src/geom.rs:141 line_endpoints）：
+// 先按 flipH/flipV 取那一对角、再绕**自身中心**转 rot。次序不是风格问题——参考 :140 那句注释
+// 写明「先翻转后旋转（与后端渲染一致）」，换序后起点与角度各差出去一大截（数字在判据那条注释里）。
 func lineHTML(sh shape, d *deck) string {
-	dx, dy := sh.frm.w, sh.frm.h
-	if sh.frm.flipH {
-		dx = -dx
+	// 未旋转时线就是外接框的那一对角线（flipH/flipV 决定哪一对），旋转绕框自己的中心。
+	// 于是端点＝中心 + R(rot)·(符号 · 半框对角)：先乘翻转符号、再乘旋转矩阵，与参考同序。
+	f := sh.frm
+	cx, cy := f.x+f.w/2, f.y+f.h/2
+	sx, sy := 1.0, 1.0
+	if f.flipH {
+		sx = -1
 	}
-	if sh.frm.flipV {
-		dy = -dy
+	if f.flipV {
+		sy = -1
 	}
-	x0, y0 := sh.frm.x, sh.frm.y
-	if sh.frm.flipH {
-		x0 += sh.frm.w
-	}
-	if sh.frm.flipV {
-		y0 += sh.frm.h
-	}
-	length := math.Hypot(dx, dy)
-	ang := math.Atan2(dy, dx) * 180 / mathPI
+	th := f.rot * mathPI / 180
+	cos, sin := math.Cos(th), math.Sin(th)
+	ax, ay := -f.w/2*sx, -f.h/2*sy
+	bx, by := f.w/2*sx, f.h/2*sy
+	x0 := cx + ax*cos - ay*sin
+	y0 := cy + ax*sin + ay*cos
+	x1 := cx + bx*cos - by*sin
+	y1 := cy + bx*sin + by*cos
+	length := math.Hypot(x1-x0, y1-y0)
+	ang := math.Atan2(y1-y0, x1-x0) * 180 / mathPI
 	w := sh.lineW
 	if w == 0 {
 		w = 1

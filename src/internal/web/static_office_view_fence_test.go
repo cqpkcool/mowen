@@ -42,11 +42,14 @@ import (
 	"testing"
 )
 
-// officeShards 办公窗这一族住的七片 JS（15 是骨架与开合，15b 功能区，15c/15d 两形各自读什么，
+// officeShards 办公窗这一族住的九片 JS（15 是骨架与开合，15b 功能区，15c/15d 两形各自读什么，
 // 15e 是 docx 的'插入／布局'两页控件——那一片的键名正是 ⑧ 要比对的东西；
 // 15f 是 pptx 的'幻灯片放映'那一页与放映本身，它一枚补丁都不发，改的是视图而不是文件；
 // 15g 是 docx 的'设计／审阅'两页与'插入'那一页补的符号组——那一片发的字段名由 ⑯ 比对
-// char／para 那两张表，与 ⑧ 比对 page 那张表同一件事）。
+// char／para 那两张表，与 ⑧ 比对 page 那张表同一件事；
+// 15h 是 xlsx 的'开始'那一页真控件——那一片发的样式字段名由 ⑱ 现问 handler 那份清单比对；
+// 15i 是 pptx 的'开始'那一页真控件——那一片发的样式字段名由 ⑲ 现问 handler 那份 deck 清单比对
+// （两套字段表只重合五枚，合成一份清单会让围栏读不出'某一形少一枚控件'，所以两张表各问各的）。
 var officeShards = []string{
 	"split/app.js/15-office-view.js",
 	"split/app.js/15b-office-ribbon.js",
@@ -55,6 +58,8 @@ var officeShards = []string{
 	"split/app.js/15e-office-docx-tabs.js",
 	"split/app.js/15f-office-show.js",
 	"split/app.js/15g-office-docx-design-review.js",
+	"split/app.js/15h-office-xlsx-style.js",
+	"split/app.js/15i-office-pptx-style.js",
 }
 
 // officeMarkupRel / modalMarkupRel 两枚宿主各自的 markup 分片（按分片读而不是按整份 index.html 读：

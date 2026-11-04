@@ -22,6 +22,10 @@ type cellStyle struct {
 	// numfmtIsNumeric：这个数字格式是不是数的格式（不是 @ 那种文本格式）。
 	// general 对齐下该不该靠右要用它，见 alignsRightGeneral。
 	numfmtIsNumeric bool
+	// numfmtCode 这一格实际用着的那一条格式码（文件的码优先，其次内置号表，两处都没有＝"General"）。
+	// 只有两枚增减小数位钮用它，而且只在渲染出口当场算成两条成品码发出去（见 numfmtstep.go 那段），
+	// 页面上不许出现第二份「数那几个 0」的实现。
+	numfmtCode string
 	// border 四边：下标 0 左、1 右、2 上、3 下，值形如 "1px solid #aabbcc"；空＝这条边文件里没写。
 	border [4]string
 }
@@ -159,7 +163,9 @@ func (d *styleDecoder) get(id int) *cellStyle {
 		s.halign, s.valign = a.Horizontal, a.Vertical
 		s.wrap, s.indent = a.WrapText, a.Indent
 	}
-	// 数字格式：走两种文件共用的那把尺子（见 numfmtNumeric）。
+	// 数字格式：走两种文件共用的那把尺子（见 numfmtNumeric）。码串同一次解出来，
+	// 两枚增减小数位的成品由渲染出口现算（numfmtstep.go）。
+	s.numfmtCode = numfmtCodeOf(st.NumFmt, derefStr(st.CustomNumFmt))
 	s.numfmtIsNumeric = numfmtNumeric(st.NumFmt, derefStr(st.CustomNumFmt))
 	for _, b := range st.Border {
 		// 对角线只有「有没有」，CSS 的边框没有这一型；画不出但必须数得出。

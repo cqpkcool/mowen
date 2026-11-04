@@ -3,14 +3,14 @@ package web
 // static_office_view_tab_fence_test.go — 办公窗里'那一枚钮按下去落不落得盘'这一族的契约围栏。
 //
 // 这是 static_office_view_fence_test.go 的同族另一半：那一份钉两枚宿主怎么接上、回显读的是不是
-// 文件里那条声明（编号 ①~⑥），这一份钉写侧那三族与页面上的入口／说法是否一致（编号 ⑦~⑫，
+// 文件里那条声明（编号 ①~⑥），这一份钉写侧那几族与页面上的入口／说法是否一致（编号 ⑦~⑫、⑱，
 // 编号连续不重排）。切在段落边界而不是往体量围栏登记 allowlist，是因为这两族问的确实是两件事：
 // 前一份坏了是'画错了'，这一份坏了是'按下去没反应，或页面说了一句假话'。
 //
 // '视图'那一页那一族（⑬⑭⑮）住在同目录的 static_office_view_skin_fence_test.go：
 // 加完它这一份就顶到 1,000 行的体量闸，而它问的确实是另一句话——那一页改的是看法，不是文件。
 //
-// 六格各钉一件：
+// 七格各钉一件：
 //  ⑦ '这一形的这一排按下去落不落得盘'必须与后端写侧的格式闸同判。写侧现在是两族：
 //     docx 走 wordproc（格式/排版/结构三族，"开始"那排工具栏吃的就是它），
 //     xlsx / pptx 走 docproc 的 CapPatch（只改已有格子的值／已有段落的文字，字节级 splice）。
@@ -27,9 +27,17 @@ package web
 //     defaults 另一个源，所以它不归这一格管——那一页由 ⑯ 单独钉，住在 static_office_docx_default_fence_test.go。）
 //  ⑫ pptx 的'幻灯片放映'那一页（15f）改的是视图而不是文件：它一枚补丁都不发、名单与序号现问
 //     导航口径、覆盖层每一枚门牌都在办公 markup 里，且换文件与换形两路都收放映、Esc 不冒泡。
+//  ⑱ xlsx 的'开始'那一页（15h）走 sheetproc 的样式写侧：每一枚 JS 发出的字段名必须与 handler 那份
+//     cellStyleFields 现问的清单对上（不抄），canStyle 只从版式响应来（前端不再按扩展名判一遍），
+//     且 builder 交空数组时 paint 必须回假——15b 的可见性判据在 paint 假时会退回只读回显行，
+//     任何'留一条亮着的空行'的写法就是那条口径破的第一道缝。
+//
+// 'pptx 的'开始'那一页'与色块读数那一族（⑲⑳）住在同目录的
+// static_office_deck_style_fence_test.go：加完 ⑱ 这一份就顶到 1,000 行的体量闸，
+// 而它问的确实是另一句话——那两格钉的是 deck 那一条通道与两形共用的那枚颜色读数。
 //
 // 与那一份同一条自我约束：这里不抄任何"期望值清单"，比的都是两侧现读的集合。
-// 共用的读者（jsCode / officeJs / jsBlock / jsFnBody）与七片名单（officeShards）住在那一份文件里，
+// 共用的读者（jsCode / officeJs / jsBlock / jsFnBody）与九片名单（officeShards）住在那一份文件里，
 // 建表与逐形名单的读者（officeCtlBuilderFns / officeCtlBuilderKeys / officeTabsPerKind /
 // splitOfficePairKey / officePatchKeys）这一份与那一族（⑬⑭⑮）共用——搬格时把读者留下了。
 
@@ -42,10 +50,11 @@ import (
 	"github.com/mowen/mowen-go/src/internal/docproc"
 	dpi "github.com/mowen/mowen-go/src/internal/docproc/spi"
 	toolimpl "github.com/mowen/mowen-go/src/internal/tool/impl"
+	"github.com/mowen/mowen-go/src/internal/web/handler"
 	"github.com/mowen/mowen-go/src/internal/wordproc"
 )
 
-// officeJsAll 七片拼成一份代码。⑦ 要问的那几个函数分住在两片里（xlsx 的回车那一排在 15c、
+// officeJsAll 九片拼成一份代码。⑦ 要问的那几个函数分住在两片里（xlsx 的回车那一排在 15c、
 // pptx 的改字在 15e），逐片拼一遍比在调用点各抄一份'哪个函数住哪一片'可靠——
 // 那份清单同样会随挪片落后，而落后之后这一格只会在'函数读不到'上 Fatal，报的是切法不是形状。
 func officeJsAll(t *testing.T) string {
@@ -808,5 +817,140 @@ func TestStaticOfficeShowPageIsPaperDrivenAndPatchless(t *testing.T) {
 	if !strings.Contains(esc[1], "stopPropagation") {
 		t.Errorf("officeShowKey 的 Escape 那一档里 %q 没有 stopPropagation：放映里那一下 Esc 会冒泡到 "+
 			"15 那片'Esc 关整张窗'那一条，退出放映顺带把编辑那一面也带走", strings.TrimSpace(esc[1]))
+	}
+}
+
+// reOfficeStyleSendCall 15h 里每一次 officeStyleSend 的第二个实参：那一对花括号里的样式字段清单。
+// 只吃'一层的字面量'（`{ key: expr, key: expr }`），里头不许再套花括号——嵌套就要走另一条切法，
+// 而这一族的每一枚发件都是一层浅表（值要么是三元要么是变量，没有再嵌对象）。
+var reOfficeStyleSendCall = regexp.MustCompile(`officeStyleSend\([^,]+,\s*\{([^{}]+)\}`)
+
+// reOfficeStyleKey 一次发件里的一枚键名。首字符必须是字母：
+// 值那一侧的三元里那种 `n > 2 ? 1 : 1` 会被 [a-z_0-9]+ 读成一枚键（`1:`），
+// 而 handler 那份 cellStyleFields 的每一枚都以下划线开头的小写字母起头（bold/family/h_align/size_pt…）。
+var reOfficeStyleKey = regexp.MustCompile(`([a-z][a-z_0-9]*)\s*:`)
+
+// officeStyleSendKeys 现读 15h 里所有 officeStyleSend 发出的键集合，返回 键 -> 出现次数。
+// 单独抽出以便正对照：切成空集合时判据循环根本不会跑，那一格就在'谁也不许发'上假绿。
+func officeStyleSendKeys(t *testing.T, src string) map[string]int {
+	t.Helper()
+	out := map[string]int{}
+	for _, m := range reOfficeStyleSendCall.FindAllStringSubmatch(src, -1) {
+		for _, k := range reOfficeStyleKey.FindAllStringSubmatch(m[1], -1) {
+			out[k[1]]++
+		}
+	}
+	return out
+}
+
+// TestStaticOfficeXlsxStyleKeysMatchWriteSide 钉文件头那一条 ⑱。
+//
+// xlsx 的'开始'那一页（15h）走的是**第三条**写侧：既不是 docx 那条 wordproc 三族、也不是
+// 另两形那条 docproc CapPatch，而是 sheetproc 的样式写回（handler 里那条 docFormatCellStyles）。
+// 三族各有一份字段清单，而 15h 发的那一份住在 JS 里、后端那一份住在 Go 里，两处分叉都不报错——
+// 后端读到未知字段就整批拒（"未知字段"），读到 15h 没发的字段就是"能改而页面上说不出"。
+//
+// 四件事必须同时成立，缺一件都是这一窗里说不出口的那种错：
+//
+//	① 键名与 handler 那份 cellStyleFields 现问的清单**逐字对齐**（比集合而不是抄清单，
+//	  与 ⑧ 那份 wordPageFields 同一口径）；
+//	② 这一份文件有没有样式写侧只从版式响应里那枚 canStyle 来（JS 里不许按扩展名或按 kind 再判一遍，
+//	  与 ⑦ 那条 canPatch 的纪律同一条尺）；
+//	③ 15h 的 builder 交空数组时 officeTabCtlPaint 必须回假——
+//	  15b 的可见性判据（showHomeCtl）就吃这一句；paint 无条件回真的话，
+//	  '还没点着一格'时会留下一条亮着的空行（空灰带与假旋钮是同一类东西）。
+//	④ 15h 里定义好的每一组工厂都必须真的挂进 officeCtlBuildXlsxStart：① 只看发件里的键名，
+//	  把某一组的调用从 builder 摘掉时键名一处不少——"接线在、灯没上"只有这一条腿抓得住。
+func TestStaticOfficeXlsxStyleKeysMatchWriteSide(t *testing.T) {
+	all := officeJsAll(t)
+	skel := officeJs(t, officeShards[0])
+	xlsxStyle := officeJs(t, officeShards[7])
+
+	// ① 键名与 handler 那份清单逐字对齐。
+	got := officeStyleSendKeys(t, xlsxStyle)
+	want := map[string]bool{}
+	for _, k := range handler.CellStyleFieldNames() {
+		want[k] = true
+	}
+	// 正对照：两头都必须非空——JS 侧读空时 unknown 与 missing 都会是空，那圈循环就在'谁也不许发'上假绿。
+	if len(got) < 5 || len(want) < 5 {
+		t.Fatalf("正对照失败：15h 认出 %d 枚样式字段、后端 cellStyleFields 报 %d 枚", len(got), len(want))
+	}
+	var unknown, missing []string
+	for k := range got {
+		if !want[k] {
+			unknown = append(unknown, k)
+		}
+	}
+	for k := range want {
+		if _, has := got[k]; !has {
+			missing = append(missing, k)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		t.Errorf("15h 发出的这几枚键不在 handler 那份 cellStyleFields 里：%v ——"+
+			"后端会整批顶回一句'未知字段'，页面上是'点了没反应而请求发出去了'", unknown)
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		t.Errorf("handler 的 cellStyleFields 里这几枚键 15h 没画控件：%v ——"+
+			"那一档在引擎里改得、在这一窗里说不出（暗参数）", missing)
+	}
+
+	// ② canStyle 只从版式响应来：任何写着它的行不许同时按形再判一次。
+	// 判据与 ⑦ 那条 canPatch 同一条尺（reKindCompare），因为这两枚都是"这一份文件有没有某一族写侧"，
+	// 真相住在后端，前端按扩展名重算就是第二把尺子——分叉的形状是"这一排按得动，发出去回一句这一层没机器"。
+	lines := 0
+	for _, l := range strings.Split(all, "\n") {
+		if !strings.Contains(l, "canStyle") {
+			continue
+		}
+		lines++
+		if reKindCompare.MatchString(l) {
+			t.Errorf("这一行把 canStyle 与按形判据写在了一起（%s）：'这一份有没有样式写侧'是后端按文件当场答的"+
+				"（sheetproc.CanStyle），JS 再算一遍就是第二把尺子", strings.TrimSpace(l))
+		}
+	}
+	if lines < 2 {
+		t.Fatalf("正对照失败：九片里只有 %d 行提到 canStyle（读法失效？还是响应那条链断了？）", lines)
+	}
+	if !strings.Contains(skel, "= !!(d && d.canStyle)") {
+		t.Error("15 片里找不到'canStyle 从版式响应取'那一句：这一枚现在是从哪儿来的？")
+	}
+
+	// ③ paint 在空 build 上必须回假——不然 15b 那句 showHomeCtl = paint(...) 会永远为真，
+	// 于是'还没点着一格'时 #ofTabCtl 亮着而里面空的（那条亮着的空行正是这一族最禁的一种假话）。
+	paint := jsFnBody(t, all, "officeTabCtlPaint", "15e-office-docx-tabs.js")
+	if !strings.Contains(paint, "if (!kids.length) return false") {
+		t.Errorf("officeTabCtlPaint 里没有'builder 交空数组就回假'那一条：15h 的 builder 在没点着一格时交空数组，"+
+			"而 paint 无条件回真的话，15b 的 showHomeCtl 会亮起 of-home-ctl 而那一格是空的——亮着的空行就是空灰带。\n读到的是：%s",
+			strings.TrimSpace(paint))
+	}
+	// 正对照：15h 的 builder 必须真交空数组（而不是'造一堆按下去不动的东西'或'造一句提示顶上去'）。
+	buildXlsx := jsFnBody(t, all, "officeCtlBuildXlsxStart", "15h-office-xlsx-style.js")
+	if !strings.Contains(buildXlsx, "return [];") {
+		t.Errorf("officeCtlBuildXlsxStart 里没有'主语不在场就交空数组'那一句：它现在靠什么说'这一页此刻没有能改的东西'？")
+	}
+
+	// ④ 定义了的每一组必须真的**挂进**'开始'那一排。① 比的是发件里的键名：把
+	// `officeXlsxBorderGroup(td, anchor),` 从 builder 摘掉时函数体还在文件里，键名一处不少，
+	// 于是「画了六枚钮而那一排永远不出现」这种坏法只有这一条腿抓得住。
+	// 名单由文件自己报（现读 `function officeXlsx…Group(` 那一族）——加一组不必改这条，少挂一组当场红。
+	reXlsxGroup := regexp.MustCompile(`(?m)^  function (officeXlsx\w*Group)\(`)
+	defined := reXlsxGroup.FindAllStringSubmatch(xlsxStyle, -1)
+	if len(defined) < 3 {
+		t.Fatalf("正对照失败：15h 只认出 %d 组工厂（这一族的分组读法失效？），④ 这条腿无从比对", len(defined))
+	}
+	var orphans []string
+	for _, m := range defined {
+		if !strings.Contains(buildXlsx, m[1]+"(") {
+			orphans = append(orphans, m[1])
+		}
+	}
+	if len(orphans) > 0 {
+		sort.Strings(orphans)
+		t.Errorf("%v 在 15h 里定义好了却没挂进 officeCtlBuildXlsxStart：那一组的钮画不出，"+
+			"而发件里的键名一处不少——① 查不出这种'接好线却没上灯'", orphans)
 	}
 }

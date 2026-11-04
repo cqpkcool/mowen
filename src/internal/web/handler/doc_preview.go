@@ -116,7 +116,7 @@ var layoutReaders = []struct {
 	owns   func(string) bool
 }{
 	{"docx", nil, func(p string) bool { return wordproc.Default().Supported(p) == nil }},
-	{"xlsx", append(sheetproc.Family(), sheetproc.LegacyFamily()...), sheetproc.Owns},
+	{"xlsx", append(sheetproc.Family(), sheetproc.LegacyFamily()...), sheetproc.OwnsOOXML},
 	{"pptx", nil, slideproc.Owns},
 }
 
@@ -141,15 +141,16 @@ func layoutKind(abs string) string {
 // 而绝大多数点开是来看文字的。并进去等于让每次预览都付两趟解析的代价，
 // 换来的是没人看的那一半响应体。
 //
-// 三条分支共用响应里那七个键（kind / path / html / warnings + 下面那三枚写侧读数），
+// 三条分支共用响应里那八个键（kind / path / html / warnings + 下面那四枚写侧可用态），
 // 各自的结构字段只在自己那一条上出现：sheets 只在 xlsx、slides 只在 pptx、
 // paraStyles/pages 只在 docx。前端按 kind 选渲染器，不去猜字段缺了什么。
 //
-// 那三枚写侧读数（canUndo / canRedo / canPatch）为什么三条分支都要给：
+// 那四枚写侧可用态（canUndo / canRedo / canPatch / canStyle）为什么三条分支都要给：
 // 快照是整个文件的字节，与哪种格式无关——xlsx 改一格同样撤得回来，只在 docx 那一条上回的话，
 // 另两形改完那两枚钮会一直灰着，而退路其实就在盘上。
-// 而「这一份能不能改」要**按文件判而不是按形判**：Excel 这一形里旧版二进制的 .xls
-// 没有定点改写引擎（docproc 那格只有 OOXML 五形），它在这条分支上照样画得出网格。
+// 而「这一份能不能改」要**按文件判而不是按形判**：Excel 这一形里旧版二进制的 .xls 没有定点改写引擎
+// （docproc 那格只有 OOXML 五形），且它在这条版式（layout）路由上没有读者——改走 sheetproc 自己的
+// BIFF8 网格，不进办公窗这枚分支；所以 .xls 在这一格里回一个干净的 400，而不是假装有网格。
 // 前端自己去抄那张扩展名清单就是第二把尺子，抄错的形状是「输入框能打字，发出去回 400」。
 func (h *FileHandler) filesDocLayout(c *services.Ctx) error {
 	abs, rel, info := h.docTarget(c)
@@ -239,7 +240,7 @@ func (h *FileHandler) layoutDeck(c *services.Ctx, abs, rel string) {
 	c.Ok(data)
 }
 
-// layoutEnvelope 三条分支共用的那七个键。收一处是为了让「kind 与 html/warnings 一定同在、
+// layoutEnvelope 三条分支共用的那八个键。收一处是为了让「kind 与 html/warnings 一定同在、
 // 且写侧读数一定同在场」成为结构事实——前端那格先按 kind 选渲染器，渲染器再读 warnings，
 // 少一个键就是整格空掉；少那三枚读数就是页面上那一排按得动的东西发不出请求。
 //
@@ -255,6 +256,11 @@ func (h *FileHandler) layoutEnvelope(kind, abs, rel, html string, warnings []str
 	data.Put("canRedo", fileExists(docRedoPath(abs)))
 	_, perr := docproc.Default().Pick(dpi.CapPatch, dpi.ExtOf(abs))
 	data.Put("canPatch", perr == nil)
+	// canStyle 问的是样式写侧此刻的答案（两把闸各问各自的引擎：sheetproc 管 Excel 的 OOXML 那一族，
+	// slideproc 管 .pptx；旧版 .xls／.ppt 都回错，docx 两把都不认）。
+	// 与 canPatch 同一个理由——前端抄一份扩展名清单就是第二把尺子，抄错的形状是
+	// 「『开始』那一页画了一排钮，点下去回 400」。
+	data.Put("canStyle", sheetproc.CanStyle(abs) == nil || slideproc.CanStyle(abs) == nil)
 	return data
 }
 
@@ -289,8 +295,14 @@ func (h *FileHandler) docTarget(c *services.Ctx) (string, string, os.FileInfo) {
 //      page:{…}, default_char:{…}, default_para:{…}, section:-1, undo:bool, redo:bool}
 //      edit:{texts:[{anchor,old_text,new_text}],inserts:[{anchor,before,text,break}],deletes:[{anchor,old_text}]}
 //      patch:[{anchor,old_text,new_text}]  ← 只有 xlsx/pptx 吃这一族（改字），docx 走上面那三族
+//      cell:[{anchor,style:{bold,italic,underline,family,size_pt,color,fill,h_align,v_align,wrap}}]
+//        ← 只有 Excel 的 OOXML 那一族吃（改单元格样式，见 docFormatCellStyles）
+//      deck:[{anchor,style:{bold,italic,underline,strike,size_pt,family,color,align,
+//             line_pct,space_before,space_after,bullet}}]
+//        ← 只有 .pptx 吃（改段落样式，锚点是预览里那段 p 的 data-anchor，见 docFormatDeckStyles）
+//      merge:[{anchor,unmerge}]  ← 只有 Excel 的 OOXML 那一族吃（合并／拆合，见 docFormatMerges）
 // 只有 chars/paras 走 Format，page/default_* 走 Type，edit 走 Edit；三族各判各的「一条都没给」。
-// patch 给到 xlsx/pptx 时走 docproc 的 CapPatch（那一格只有这一族）。
+// patch／cell／deck／merge 给到非 docx 时各走自己的通道；同批给两族以上会被拒（排不出先后）。
 // undo:true / redo:true 是**另一件事**：在两条字节快照之间倒一步（各只留一步，见下面那一段）。
 func (h *FileHandler) filesDocFormat(c *services.Ctx) error {
 	abs, rel, info := h.docTarget(c)
@@ -324,13 +336,58 @@ func (h *FileHandler) filesDocFormat(c *services.Ctx) error {
 	ext := dpi.ExtOf(abs)
 	_, wordErr := wordproc.Default().Pick(ext)
 	patchArgs := args.Arr("patch")
-	if wordErr != nil && len(patchArgs) == 0 {
+	cellArgs := args.Arr("cell")
+	deckArgs := args.Arr("deck")
+	mergeArgs := args.Arr("merge")
+	if wordErr != nil && len(patchArgs) == 0 && len(cellArgs) == 0 && len(deckArgs) == 0 && len(mergeArgs) == 0 {
 		panic(common.ErrBadRequest(wordErr.Error() + ": " + rel))
 	}
+	// docx 不吃 cell／deck／merge：那一形的字符与段落格式住在 chars／paras 那两族里，
+	// 字段表由 wordproc 与 tool/impl 共持；合并/拆合则是 OOXML 那一族 spreadsheetML 的私有结构，
+	// docx 的 OPC 包里压根没有 <mergeCell> 那一格记录。
+	// 静默忽略比报错更坏——页面上那排钮按下去了，响应回 200 而文件没动。
+	if wordErr == nil && len(cellArgs) > 0 {
+		panic(common.ErrBadRequest("cell 那一路只有 Excel 的 OOXML 那一族吃（docx 的字符格式走 chars）: " + rel))
+	}
+	if wordErr == nil && len(deckArgs) > 0 {
+		panic(common.ErrBadRequest("deck 那一路只有 .pptx 吃（docx 的段落格式走 paras）: " + rel))
+	}
+	if wordErr == nil && len(mergeArgs) > 0 {
+		panic(common.ErrBadRequest("merge 那一路只有 Excel 的 OOXML 那一族吃（docx 没有合并单元格这一格结构）: " + rel))
+	}
 
-	// xlsx / pptx 只有一族能落：改字。上面那道 undo 已经把它们放行了（快照是整个文件的字节，
-	// 与哪种格式无关），所以撤得回来这件事两形与 docx 同价。
+	// xlsx / pptx 到这里能落三族：改字（patch，docproc 的字节级 splice）、改单元格样式（cell，
+	// sheetproc 那条读—改—存）、改段落样式（deck，slideproc 那条 splice）。上面那道 undo 已经
+	// 把它们放行了（快照是整个文件的字节，与哪种格式无关），所以撤得回来这件事三形与 docx 同价。
 	if wordErr != nil {
+		// 三族不许同批发：三条通道的落盘方式不同（splice 只换那一枚 <c>、样式那条整包重存、
+		// deck 那条只重写那一段的字节），同批给谁也说不清先落哪一步、失败时哪一半已经动了。
+		// 分开两次请求，每步各有一条快照可撤。
+		var given []string
+		if len(patchArgs) > 0 {
+			given = append(given, "patch")
+		}
+		if len(cellArgs) > 0 {
+			given = append(given, "cell")
+		}
+		if len(deckArgs) > 0 {
+			given = append(given, "deck")
+		}
+		if len(mergeArgs) > 0 {
+			given = append(given, "merge")
+		}
+		if len(given) > 1 {
+			panic(common.ErrBadRequest(strings.Join(given, " 与 ") + " 不要同批发：改字与改样式与合并是不同通道，同批给排不出先后"))
+		}
+		if len(mergeArgs) > 0 {
+			return h.docFormatMerges(c, abs, rel, mergeArgs)
+		}
+		if len(deckArgs) > 0 {
+			return h.docFormatDeckStyles(c, abs, rel, deckArgs)
+		}
+		if len(cellArgs) > 0 {
+			return h.docFormatCellStyles(c, abs, rel, cellArgs)
+		}
 		return h.docFormatTextPatch(c, abs, rel, ext, patchArgs)
 	}
 
@@ -503,6 +560,218 @@ func (h *FileHandler) docFormatTextPatch(c *services.Ctx, abs, rel string, ext d
 	}
 	c.Ok(data)
 	return nil
+}
+
+// docFormatCellStyles xlsx 的「改样式」那一路：把办公窗「开始」那一页递来的 cell 数组
+// 交给 sheetproc 的样式写侧。
+//
+// 为什么要单开一条而不并进 patch：patch 是**字节级 splice**，只换那一枚 `<c>` 里的文本；
+// 样式根本不住在 `<c>` 里（它住在 xl/styles.xml，那一格只记一个样式号），splice 无从下手。
+// 这一条走 excelize 的读—改—存：读回那一格现有的整件衣服、只覆盖被点名的几处、再把整包重存一次。
+// 代价不同，所以页面上的说法与撤法也不同——两条通道各留一条快照，各撤各的那一步。
+//
+// 每一枚字段判「在场」而不是「非空」：引擎那边 nil＝这一项没被点名、空串＝明确取消
+// （取消加粗、清除底色、下划线回无）。把「取消」读成「没给」，症状是点下去什么都不动而响应回 200。
+//
+// 响应体与 patch 那一路逐键相同（path/canUndo/canRedo/applied/skipped/warnings/notes/mtime）。
+// skipped 这一路恒空：样式那条没有「跳过」这一档——任一条不成形就整批不落（见 ApplyCellStyles）。
+func (h *FileHandler) docFormatCellStyles(c *services.Ctx, abs, rel string, cellArgs jsonx.Array) error {
+	// 这一把闸用的是引擎自己那一条（不是这里抄的扩展名清单）：旧版 .xls 的样式住在 BIFF8 记录里，
+	// 这一层没有写回那一族的机器，页面上就不该长那一排钮。
+	if err := sheetproc.CanStyle(abs); err != nil {
+		panic(common.ErrBadRequest(err.Error() + ": " + rel))
+	}
+
+	edits := make([]sheetproc.CellStyleEdit, 0, len(cellArgs))
+	var bad []string
+	for i, v := range cellArgs {
+		o := jsonx.ToObject(v)
+		anchor := strings.TrimSpace(o.Str("anchor"))
+		if anchor == "" {
+			bad = append(bad, fmt.Sprintf("第 %d 条 cell 没有 anchor", i+1))
+			continue
+		}
+		st := o.Obj("style")
+		if st.IsEmpty() {
+			bad = append(bad, fmt.Sprintf("cell %s 的 style 里一个字段都没给（至少要点名一项：bold／fill／size_pt…）", anchor))
+			continue
+		}
+		edits = append(edits, sheetproc.CellStyleEdit{Anchor: anchor, Style: cellStyleFrom(st)})
+	}
+	if len(bad) > 0 {
+		panic(common.ErrBadRequest(strings.Join(bad, "；")))
+	}
+	if len(edits) == 0 {
+		panic(common.ErrBadRequest("cell 里一条样式改动都没有：至少要给一枚 {anchor, style:{…}}"))
+	}
+
+	// 快照仍是整个文件的字节：这一路虽然只动样式，落盘的却是一份重存过的包，
+	// 撤回去就是把改前那一份放回去——与 docx／patch 两条同一套退路。
+	canUndo := fmtSnapshot(abs, docUndoPath(abs)) == nil
+	_ = os.Remove(docRedoPath(abs))
+
+	rep, serr := sheetproc.ApplyCellStyles(abs, edits)
+	if serr != nil {
+		// 锚点解不出／色号不成形／取值不在册：引擎在落地之前就停了、原件一个字节没动，
+		// 回 500 会让人以为预览页坏了。真正算内部的只有「这份 Excel 读不出来」与「存不回去」。
+		if errors.Is(serr, sheetproc.ErrStyleRejected) {
+			panic(common.ErrBadRequest(serr.Error() + "（文件未改动）: " + rel))
+		}
+		panic(common.ErrInternal("样式改动失败: "+serr.Error(), serr))
+	}
+
+	data := jsonx.NewObject()
+	data.Put("path", rel)
+	data.Put("canUndo", canUndo)
+	data.Put("canRedo", false)
+	data.Put("applied", appendStrings(nil, rep.Applied))
+	var skipped, notes []any
+	warnings := appendStrings(nil, rep.Warnings)
+	data.Put("skipped", skipped)
+	data.Put("warnings", warnings)
+	data.Put("notes", notes)
+	if st, serr2 := os.Stat(abs); serr2 == nil {
+		data.Put("mtime", st.ModTime().UnixMilli())
+	}
+	c.Ok(data)
+	return nil
+}
+
+// docFormatMerges xlsx 的「合并／拆合」那一路：把办公窗「开始」那一页递来的 merge 数组
+// 交给 sheetproc 的结构写侧（ApplyMerges）。
+//
+// 为什么是单独一条通道、不与 cell 同批：合并动的是 xl/worksheets 里的 <mergeCell> 记录（整片区域），
+// 而 cell 动的是 xl/styles.xml 里的样式号——两者落盘的 part 不同，合一批就出现「先落哪一步」的问题，
+// 失败时哪一半已经动了没人说得清；所以同批给两族会被上面那段「given」拦下。
+//
+// 这一族只有两枚字段：anchor（区域，A1:B2 那族形状，反着给／带 $／带表名前缀都收）与
+// unmerge（true＝拆合、false＝合并）。不收「左上角 + 跨度」：读侧本来就把合并区的四条边现量出来了，
+// 递整片区域能让锚点解错当场暴露成拒绝，而不是静默合并到别的位置上。
+//
+// 落盘前的全部判据（与现有区叠、区内除左上角有内容、超上限、反着给、表名不存在、单格合并…）
+// 都在引擎里一次验完、任一不成形整批不落——所以响应没有 skipped 这一档（任一条拒就整批回 400，
+// 见下面 ErrStyleRejected 那条）。响应体与 cell 那一路逐键相同（path/canUndo/canRedo/applied/
+// skipped/warnings/notes/mtime），为的是前端那份回执渲染不必按格式分支（skipped/warnings/notes 恒空）。
+func (h *FileHandler) docFormatMerges(c *services.Ctx, abs, rel string, mergeArgs jsonx.Array) error {
+	// 这一把闸复用 CanStructure（它自己又复用了 CanStyle 那一条）：旧版 .xls 的结构住在 BIFF8 记录里，
+	// 这一层没有写回那一族的机器；.pptx 也不在 OOXML 那五形里（它有自己的 slideproc 通道）。
+	// 页面上不该给这两形长合并钮——而若真递了过来，这里回的是「这一格改不了」而不是 500。
+	if err := sheetproc.CanStructure(abs); err != nil {
+		panic(common.ErrBadRequest(err.Error() + ": " + rel))
+	}
+
+	edits := make([]sheetproc.MergeEdit, 0, len(mergeArgs))
+	var bad []string
+	for i, v := range mergeArgs {
+		o := jsonx.ToObject(v)
+		anchor := strings.TrimSpace(o.Str("anchor"))
+		if anchor == "" {
+			bad = append(bad, fmt.Sprintf("第 %d 条 merge 没有 anchor", i+1))
+			continue
+		}
+		edits = append(edits, sheetproc.MergeEdit{Anchor: anchor, Unmerge: o.Bool("unmerge")})
+	}
+	if len(bad) > 0 {
+		panic(common.ErrBadRequest(strings.Join(bad, "；")))
+	}
+	if len(edits) == 0 {
+		panic(common.ErrBadRequest("merge 里一条合并改动都没有：至少要给一枚 {anchor, unmerge?}"))
+	}
+
+	// 快照是整个文件的字节：合并虽然只动 mergeCell 记录，落盘的却是一份重存过的包，
+	// 撤回去就是把改前那一份放回去——与 cell／docx／patch 两条同一套退路。
+	canUndo := fmtSnapshot(abs, docUndoPath(abs)) == nil
+	_ = os.Remove(docRedoPath(abs))
+
+	rep, serr := sheetproc.ApplyMerges(abs, edits)
+	if serr != nil {
+		// 与现有区叠／区内除左上角有内容／超上限／表名不存在／锚点解不出：引擎在落地之前就停了、
+		// 原件一个字节没动，回 500 会让人以为预览页坏了。真正算内部的只有「这份 Excel 读不出来」与「存不回去」。
+		if errors.Is(serr, sheetproc.ErrStyleRejected) {
+			panic(common.ErrBadRequest(serr.Error() + "（文件未改动）: " + rel))
+		}
+		panic(common.ErrInternal("合并改动失败: "+serr.Error(), serr))
+	}
+
+	data := jsonx.NewObject()
+	data.Put("path", rel)
+	data.Put("canUndo", canUndo)
+	data.Put("canRedo", false)
+	data.Put("applied", appendStrings(nil, rep.Applied))
+	var skipped, warnings, notes []any
+	data.Put("skipped", skipped)
+	data.Put("warnings", warnings)
+	data.Put("notes", notes)
+	if st, serr2 := os.Stat(abs); serr2 == nil {
+		data.Put("mtime", st.ModTime().UnixMilli())
+	}
+	c.Ok(data)
+	return nil
+}
+
+// cellStyleField 一条样式字段：请求里那枚键名 + 把它并进 CellStyle 的那一步。
+type cellStyleField struct {
+	name string
+	// set 收到的 key 就是 name（闭包里再写一遍键名就会有两个出处，改名时只改一处会静默失配）。
+	// 指针由调用方给：每一枚都是「键在场才给指针」，缺席留 nil＝这一项没被点名。
+	set func(s *sheetproc.CellStyle, key string, o jsonx.Object)
+}
+
+// cellStyleFields 这条通道认得的字段清单——**键名只在这一处出现**。
+// cellStyleFrom 按它读，CellStyleFieldNames 按它报，而办公窗「开始」那一页每一枚控件发的那枚名字
+// 由围栏 ⑱（static_office_view_tab_fence_test.go）现问这一份清单比对。
+// 抄一份期望值清单的那天就是它比代码更可信的那天：页面发了表里没有的名字，后端整条顶回去，
+// 用户看到的是「点了没反应」；表里新增了名字而页面没跟上，那一档就成了暗参数。
+//
+// 每一枚写成 `{name: ..., set: ...}`（**具名字段**），不是位置化的 `{"bold", func...}`：
+// 那条 `reGoLayoutReader`（static_doc_preview_fence_test.go:201）读的是同文件里 `^\t\{"[a-z]+", `
+// 那族条目，位置化的写法会被它误认成第 4~10 条「后端 layoutReaders」。这一族条目与那一条路由表
+// 的判据都是「^\t\{ 紧跟一枚只含小写字母的字符串」——两份表放在同一文件里时，具名字段是唯一
+// 让两条不撞车的写法；把 cellStyleFields 挪到别的文件不算解决，那只是把这条撞车留给下一个人。
+var cellStyleFields = []cellStyleField{
+	{name: "bold", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Bool(key); s.Bold = &v }},
+	{name: "italic", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Bool(key); s.Italic = &v }},
+	{name: "wrap", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Bool(key); s.Wrap = &v }},
+	{name: "underline", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Str(key); s.Underline = &v }},
+	{name: "family", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Str(key); s.Family = &v }},
+	{name: "color", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Str(key); s.Color = &v }},
+	{name: "fill", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Str(key); s.Fill = &v }},
+	{name: "h_align", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Str(key); s.HAlign = &v }},
+	{name: "v_align", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Str(key); s.VAlign = &v }},
+	{name: "size_pt", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Float(key); s.Size = &v }},
+	{name: "num_fmt", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Str(key); s.NumFmt = &v }},
+	// 四条边各一枚平铺键：值是那档线型名（thin／medium／…／none／空串）。
+	// 与引擎里那四枚指针一一对上，前端那一排也是一枚钮管一条边——套一层对象就要为
+	// 「对象在场而里面少一枚」再造第二套并档规则，这条通道的并档语义按「键在场」算，不扩。
+	{name: "border_top", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Str(key); s.BorderTop = &v }},
+	{name: "border_bottom", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Str(key); s.BorderBottom = &v }},
+	{name: "border_left", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Str(key); s.BorderLeft = &v }},
+	{name: "border_right", set: func(s *sheetproc.CellStyle, key string, o jsonx.Object) { v := o.Str(key); s.BorderRight = &v }},
+}
+
+// CellStyleFieldNames 这条通道认得的样式字段名（前端围栏比对用的那份清单）。
+// 导出它而不是让测试去数源码：数源码的那一份会把注释里的 bold／fill 也算成键。
+func CellStyleFieldNames() []string {
+	out := make([]string, 0, len(cellStyleFields))
+	for _, f := range cellStyleFields {
+		out = append(out, f.name)
+	}
+	return out
+}
+
+// cellStyleFrom 把请求里那一份 style 摊成指针结构：**键在场才给指针**，不在场留 nil。
+//
+// 这一处是那条「在场 ≠ 非空」的闸口，所以每一枚都单独判 Has（Has 只在这一条循环里问一次）：
+// 折成一个「把所有键都抄上」的循环会把 null 与缺席读成同一个东西，
+// 而这两件事在这条通道上是两种意图（null/缺席＝不动，空串＝取消）。
+func cellStyleFrom(o jsonx.Object) sheetproc.CellStyle {
+	var s sheetproc.CellStyle
+	for _, f := range cellStyleFields {
+		if o.Has(f.name) {
+			f.set(&s, f.name, o)
+		}
+	}
+	return s
 }
 
 // appendPatchSkipped 把 docproc 的跳过清单摊成 {anchor,reason}（与 wordproc 那族同形）。

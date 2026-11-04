@@ -296,6 +296,7 @@ func (o *objectsReader) tableRows(tbl *wml.Node, cellParas map[int64][]int, tb t
 				}
 				c.Merge = vmergeOf(o.d.raw, tcPr)
 				cb = cellBordersOf(o.d.raw, tcPr)
+				c.Shade = wml.ShadeFill(o.d.raw, tcPr)
 			}
 			// 格边缺位时由表格的两条内线顶上，补完之后的缺席才是「文件真没写这条线」。
 			c.BorderTop, c.BorderBottom = borderOr(cb.top, tb.h), borderOr(cb.bottom, tb.h)

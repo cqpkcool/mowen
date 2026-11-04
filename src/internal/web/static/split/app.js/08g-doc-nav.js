@@ -199,9 +199,23 @@
     }
   }
 
-  /** 一段的可见文字：折行与连续空格压成一格（大纲是一行一条，原样画会把条目撑开）。 */
+  /** 一段的可见文字：折行与连续空格压成一格（大纲是一行一条，原样画会把条目撑开）。
+   *
+   *  编号标记不算「这段写的字」——它与字数、查找走同一条豁免（见 fmFindTextNodes）。
+   *  把它带进大纲的后果是两条尺子各说一套：大纲那一栏写「1. 概述」，
+   *  而按「概述」去搜命中的是同一段，两处的同一段文字对不上。 */
   function fmNavTextOf(p) {
-    return (p.textContent || '').replace(/\s+/g, ' ').trim();
+    var s = '';
+    for (var i = 0; i < p.childNodes.length; i++) {
+      var c = p.childNodes[i];
+      // wp-num 与 wp-cmt-box 都不是「这段写的字」：一枚是编号标记，一枚是挂在段尾的气泡
+      //（批注正文住在 comments.xml 里，不是正文）。带进大纲那一栏就会出现
+      //「搜得到、而大纲里多出一串没人写的字」。
+      if (c.nodeType === 1 && c.classList &&
+          (c.classList.contains('wp-num') || c.classList.contains('wp-cmt-box'))) continue;
+      s += c.textContent || '';
+    }
+    return s.replace(/\s+/g, ' ').trim();
   }
 
   function fmNavRender() {
@@ -377,7 +391,8 @@
   /** 状态栏那个「共几字」：按**行**数，不按文字节点数——与查找用的是同一把尺子（fmFindLines）。
    *  早先是逐节点数的，于是一个词被切成两条 run（Word 里加粗半截、PDF 里逐字定位）就会被算成两个词：
    *  同一份文件在预览里报的字数比 Word 自己报的多出一截，而多出来的那一截没有任何东西能解释。
-   *  页眉页脚每页都带一份、点线前导不是文件里的字，两样都不算（口径 ①，fmFindTextNodes 那一处已经拦了）。 */
+   *  页眉页脚每页都带一份、点线前导不是文件里的字、列表标记由 numbering.xml 生成而不是这段写的——
+   *  三样都不算（口径 ①，fmFindTextNodes 那一处一次拦住）。 */
   function fmNavCountWords() {
     var paper = fmNavPaper();
     var box = dsEl('words');
@@ -515,7 +530,10 @@
         for (var p = n.parentNode; p && p !== root; p = p.parentNode) {
           var cls = p.classList;
           if (!cls) continue;
-          if (cls.contains('wp-hf') || cls.contains('wp-tab')) return NodeFilter.FILTER_REJECT;
+          // wp-cmt-box 是气泡本体（批注的文字），wp-cmt 是被批注的正文——后者照旧要收：
+          // 那些字是文档正文，只是描了一层底色，把它剔掉就真成了「数据没显示」。
+          if (cls.contains('wp-hf') || cls.contains('wp-tab') ||
+              cls.contains('wp-num') || cls.contains('wp-cmt-box')) return NodeFilter.FILTER_REJECT;
         }
         return (n.data || '').length ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
       },

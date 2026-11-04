@@ -603,12 +603,15 @@ func tdAttr(t *testing.T, html, ref string) string {
 	return ""
 }
 
-var thRe = regexp.MustCompile(`<th class="ws-row-head" style="([^"]*)">([0-9]+)</th>`)
+// 行号格从批次 50 起的形状是 style、data-ol-level、行号，末尾**可能**再多一枚折叠钮。
+// 这条只负责「按行号找到那一格并取出 style」，所以收到行号为止，不写 </th>——
+// 写上就得为带钮的那一格再开一条分支，而钮该不该有是 outline_test.go 的判据，不是这把尺子的活。
+var thRe = regexp.MustCompile(`<th class="ws-row-head" style="([^"]*)" data-ol-level="([0-9]+)">([0-9]+)`)
 
 func thAttr(t *testing.T, html string, rowNum int) string {
 	t.Helper()
 	for _, m := range thRe.FindAllStringSubmatch(html, -1) {
-		if m[2] == itoa(rowNum) {
+		if m[3] == itoa(rowNum) {
 			return m[1]
 		}
 	}

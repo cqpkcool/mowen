@@ -179,8 +179,9 @@
    也只在功能区里加：它落在组的最下方、绝对定位，不占流，所以内容带要自己留出这一档高度。 */
 #ofRibbon .fm-fmt-group {
   /* 一组里那一排仍是横排（21 片那条就是 inline-flex 一行控件）：这一窗只换外距与分隔线画法。
-     别把它改成 column——名字带那一层是绝对定位的（见下面的 .fm-fmt-gname），组里并没有第二行，
-     竖排会把每一枚控件各占一行，功能区那条从 88px 被顶到 300px 上下。 */
+     组竖排只发生在 #ofTabCtl 那一格（见下面「按 Word 单条横带重排」那一条），而且竖的是
+     「控件带 + 名字带」两层，控件仍由 .fm-fmt-gbody 裹成一排——
+     把每一枚控件各占一行那种 column 仍然禁（功能区那条从 88px 被顶到 300px 上下）。 */
   align-items: center;
   align-self: stretch;
   gap: 1px;
@@ -371,6 +372,13 @@
   outline-offset: -2px;
 }
 
+/* 合并选区的跨格高亮（15c 的 officeCellRangePaint 给区里每一枚 td 挂这一枚 class）。
+   必须是 background 而不是 outline 占盒子：选区是若干枚格子成片，outline 只能描每枚的边框、
+   看不出「这是一片」。同样带 #ofLayout 前缀——办公窗外的那一份网格不该长出蓝片。 */
+#ofLayout td.ws-cell.of-cell-sel {
+  background: rgba(33, 115, 70, 0.18);
+}
+
 /* ──── 左栏按形换：哪一形有、多宽（口径③：只改位置与显隐，不碰纸面） ──── */
 
 /* Excel 那页没有左栏（图上就没有），23 片那条 208px 在这一形上是凭空多出来的一列。
@@ -512,8 +520,9 @@
 /* ──── 分组的名字带 + 那一排只读回显（xlsx 的一格 / pptx 的一枚形状） ──── */
 
 /* 名字带：Word / Calc / Impress 那三页的每一组底下都写着组名（源码 RibbonGroup@label）。
-   它绝对定位在组的最下 16px，不进流——组里只有「一行控件 + 一个名字」两档高度，若让它占流
-   就得把 .fm-fmt-group 改成 column，而那一改每枚控件各占一行（21 片那条就是横排一行控件）。
+   在**只有一排控件**的组（开始工具栏与回显行）里它绝对定位在组的最下 16px、不进流；
+   #ofTabCtl 那一格例外——那里的组竖排，名字带被下面那条 (2,1,0) 规则拉回文档流当组的最后一行，
+   这才有了「每一行的名字带都在同一底边」的 Word 观感（图1）。
    基态由 21 片那条 .fm-fmt-gname{display:none} 定：弹窗那一格永远不露它（用户裁定：原预览页一字不改）。 */
 #ofRibbon .fm-fmt-gname {
   display: block;
@@ -529,6 +538,39 @@
   overflow: hidden;
 }
 
+/* ──── #ofTabCtl 里那一格按 Word 单条横带重排（图1 观感） ────
+   开始工具栏（#ofRibbonBody）那一格维持原样：它只有一排控件，名字带绝对定位压在 88px 底缘刚好。
+   但补充排 #ofTabCtl 里每组控件高度不一（数字框两行、布尔钮一行、灰字多行），
+   绝对定位的名字带就各压各的、组与组底边对不齐（图2 的「明显没对齐」）。
+   Word 的做法是每组竖排：控件带在上、名字带落在组自己的下沿，组与组底边对齐靠 stretch。
+   所以这一格把 .fm-fmt-group 改成 column，名字带回归文档流（position:static）当组底的一行，
+   控件带 .fm-fmt-gbody 撑满剩余高度。特异度 (2,1,0) 盖过上面那条 #ofRibbon .fm-fmt-gname (1,1,0)。 */
+#ofRibbon #ofTabCtl .fm-fmt-group {
+  flex-direction: column;
+  align-items: stretch;
+  /* 名字带回到流里占自己那一行，不再靠组预留的 16px 底缘——把上面那条 padding-bottom 收回。 */
+  padding-bottom: 2px;
+}
+#ofRibbon #ofTabCtl .fm-fmt-gbody {
+  flex: 1 1 auto;
+  /* 控件带内部仍横排、可折行（数字框那一组两行就靠它；灰字说明已经不在这一层里了，见下面那条）。 */
+  flex-wrap: wrap;
+  align-content: center;
+}
+/* 一句灰字说明（.of-ctl-hint）落在**本组控件的下面一行**，不挨在按钮右边。
+   08h 的工厂把这种节点提到组的直接下一层，而这一格的组正是竖排，所以它天然成为第二层——
+   挨在右边时 xlsx 的「边框」那一组被撑到 597 宽、说明比按钮还高，那一屏就散成两列（用户：还是乱的）。
+   宽度仍吃基态那一条 max-width:320：段落自己按 320 折，组宽取「按钮带」与 320 的较大者，
+   于是同一组里说明与按钮共享一条左沿，读得出「这一组」指的是谁。 */
+#ofRibbon #ofTabCtl .fm-fmt-group > .of-ctl-hint {
+  align-self: flex-start;
+  margin: 2px 0 0;
+}
+#ofRibbon #ofTabCtl .fm-fmt-gname {
+  position: static;
+  /* 名字带现在是组里流上的最后一行，不再绝对定位；left/right/bottom 对它无效，不必清。 */
+  padding-top: 2px;
+}
 /* 只读回显行：点着一格／一枚形状之后，功能区那一档说的不是「能改什么」，而是「文件里写着什么」。
    基态不显形，露不露由根上的 of-echo-on 判（15b 口径①：与 of-tab-alt 同一族，绝不用 hidden 属性——
    那一枚属性归 08f 的 fmFmtMount 写，两处开关迟早分叉）。
@@ -556,6 +598,15 @@
    `:is(#fmBodyLayout,#ofLayout) .fm-fmt-bar{display:flex}` 的特异度是 (1,1,0)，
    单枚 id 的 (1,0,0) 顶不过它——症状是这一行在「开始」那一页也挂着，两排控件叠在一起。 */
 #ofRibbon #ofTabCtl { display: none; }
+/* 装不下时**整组挪到下一行**，而不是把最右那一组推进横向滚动区（21 片给 .fm-fmt-bar 的是
+   overflow-x:auto，窄窗口下那条缝没有可见的滚动条）。这一格的最后一组住的是
+   「这一页其余那几组本版做不到」那一句（15e／15g／15i 各挂一次）——它被推到看不见，
+   就等于这一页什么都没说，而页面上少一句真话与多一枚假旋钮是同一类东西。
+   wrap 只在真的装不下时才多出一行：1400 视口实测 xlsx 那一排（到 1175）与 Word 的补充排
+   仍是一行，只有 pptx 的'开始'（四组到 1662）折成两行。
+   特异度 (2,0,0)：21 片那条 :is(#fmBodyLayout,#ofLayout) .fm-fmt-bar 是 (1,1,0)，
+   且它压根没写 flex-wrap，所以这里不需要再多一枚类。 */
+#ofRibbon #ofTabCtl { flex-wrap: wrap; }
 /* 三枚 id（(3,1,0)）盖过上面那条把 .fm-fmt-bar 整条藏掉的 (2,2,0)：
    停在「布局」那一页时要藏的是 08f 那条开始工具栏，不是这一条。 */
 #officeView.of-tab-ctl #ofRibbon #ofTabCtl { display: flex; }
@@ -579,6 +630,17 @@
    两排同时亮着是这一页的形状，不是 bug；其余各页仍由上面那一组互斥规则管。
    特异度与上面那条 of-tab-ctl 同为 (3,1,0)，两枚类不会互相顶掉。 */
 #officeView.of-start-ctl #ofRibbon #ofTabCtl { display: flex; }
+
+/* ──── Excel '开始'那一页的样式控件行（同一格 #ofTabCtl，由 15h 现造） ──── */
+
+/* 与上面那两条不同源：of-tab-ctl 藏工具栏、of-start-ctl 与工具栏并存（Word 的开始页两组都在），
+   这一条是**替代回显行**（xlsx 开始页在没有样式控件时给的是 .of-echo 那一排读数，
+   有了样式控件之后回显行就不出场——officeTabApply 里 showEcho 那条判据带 !showHomeCtl）。
+   所以这一条只需要摆出 #ofTabCtl，不需要藏 08f 那条工具栏（xlsx 那一形从来没挂上它，
+   #ofRibbonBody 天生空的）、也不需要单独藏 .of-tab-note（of-tab-alt 在这条为真时是假，
+   那条注释只在根上亮 of-tab-alt 时才显形——基态永远是 display:none）。
+   特异度 (3,1,0) 与上面两条同档，三条类不会互相顶掉；officeTabApply 一次只点亮其中一枚。 */
+#officeView.of-home-ctl #ofRibbon #ofTabCtl { display: flex; }
 
 /* 一枚数字控件：标签压在输入框上面。Word 那一页把「上边距 3.18 厘米」这种量排成
    小标题 + 输入框两行，我们只有一行控件的高度（65px 内容带），竖排正好塞进去。
@@ -605,6 +667,30 @@
   background: #fff;
   color: #222222;
 }
+/* 「名 + 开/关」一行的布尔开关（15e 的 officeStartBoolPair 造）：
+   一排十枚长钮（'与下段同页：开'）撑歪整组，是图2 没对齐的最大来源。
+   现在一枚开关占一行：左列档名、右边两枚短钮各发 true/false（两枚而不是会猜当前值的开关，
+   那条口径没变，变的只是排版）。组内两列网格把 5 枚折成 3 行——带高贴近 Word 那一档。
+   类名刻意不叫 of-st-*：deck_style 围栏 ③ 拿那枚前缀做「JS 挂类 ↔ 皮有规则」双向配对，
+   而它的 JS 侧只读 15b/15h/15i 三片，15e 挂 of-st-* 会被判成死规则。 */
+.of-bools {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 2px 10px;
+  align-items: center;
+}
+.of-bool-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+.of-bool-k {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--text-dim);
+  min-width: 76px;
+}
 /* 那一排控件末尾的一句灰字：说的是「这一页还有什么本文件做不到」（表格、图片、超链接）。
    它不是控件：没有边框、没有 cursor，按下去不动——与回显行同一纪律。 */
 .of-ctl-hint {
@@ -616,6 +702,33 @@
   white-space: normal;
   max-width: 320px;
 }
+
+/* '开始'那一页**两形共用**的三档（xlsx 在 15h、pptx 在 15i，控件工厂本体也共用，住在 15b）：
+   字体名输入框（比 .of-ctl-v 那一档宽，因为 'Microsoft YaHei UI' 装不下 58px）
+   与'色块 + 取消那一项'那一横排（原生 color 输入 + 一枚小钮，共用 5px 缝）。
+   .of-st-color 是 input[type=color] 本身：Chromium 会给它一圈原生描边与内距，
+   这里改成与 .of-ctl-v 同档的 3px 圆角、1px var(--border) 描边，让两枚挨在一起读起来是一族东西。
+   类名里的 st 是 style（这一页的样式控件），不是某一形：名字写着 xs 而两形都挂它，
+   下一个人就会以为 pptx 那一排用的是另一族皮，于是再画一族。
+   取消那一路发的是空串（引擎里'空串＝明确取消这一项'，与'键没给＝这一项不动'是两种意图），
+   所以右边那一枚是**真钮**而不是灰标签——不是回显行里那种'按下去不动'的读数。 */
+.of-ctl-v.of-st-family { width: 132px; }
+.of-st-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.of-st-color {
+  width: 32px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: #fff;
+  cursor: pointer;
+}
+.of-st-color::-webkit-color-swatch-wrapper { padding: 2px; }
+.of-st-color::-webkit-color-swatch { border: none; }
 
 /* 一组里的读数排：这一组里没有按钮，所以组内不留缝（每条读数自己带 9px 左右内距，
    再加缝会把一组撑到下一组底下）。前缀要带 #ofRibbon：上面那条 `#ofRibbon .fm-fmt-group`

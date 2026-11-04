@@ -16,6 +16,7 @@ package slideproc
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -830,4 +831,178 @@ func TestNoDuplicatePropsAcrossObjectShapes(t *testing.T) {
 		}
 	}
 	noDuplicateProps(t, v.HTML)
+}
+
+// ── 直线连接符的 a:xfrm@rot：端点必须按参考那「先翻转后旋转」的一式算 ────
+
+// TestLineEndpointUsesXfrmRotLikeReference 钉住 lineHTML 把 rot 并进角度与起点。
+//
+// 期望值出自**参考实现自己的那一式**（roe-desktop/crates/slint-shell/src/geom.rs:141
+// line_endpoints；:140 那句注释「先翻转后旋转（与后端渲染一致）」就是次序的裁定），
+// 由 scratch/pptxrot/geom_oracle.py 逐行转写后现算，不是照 ECMA-376 叙述的另一版。
+//
+// 病是怎么来的：frame.rot 在 model.go:54 解析（度的 60000 分之一），矩形那一支经
+// rotateCSS（html.go:96）落到了页面上，而线那一支只按外接框对角取 atan2，rot 一个字没读
+// ⇒ 同一枚字段两处出口一处生效一处失踪：文件转了 30°，页面上那根线还是原角度，
+// 而且没有一条警告会说它没转（tally 只记画不出的轮廓，不记转没转）。
+func TestLineEndpointUsesXfrmRotLikeReference(t *testing.T) {
+	tagFor := func(rot float64, fh, fv bool) string {
+		return tagOf(t, fxRender(t, fx{slides: []fxSlide{{spTree: fxCxn("连接符",
+			fxBoxR(100, 50, 200, 100, rot, fh, fv)+fxGeom("line", "")+
+				fxLn(1, fxScheme("accent2")))}}}).HTML, "ws-sh ws-sh-line")
+	}
+	// 长度与 rot、flip 都无关：旋转与镜像都是保距变换，三个角度量的必须是同一根。
+	const diag = 223.60679774997897
+
+	t.Run("对照：rot=0 仍是外接框对角", func(t *testing.T) {
+		tag := tagFor(0, false, false)
+		wantNum(t, "left", cssNum(t, tag, "left"), 100)
+		wantNum(t, "top", cssNum(t, tag, "top"), 49.5)
+		wantNum(t, "长度", cssNum(t, tag, "width"), diag)
+		wantNum(t, "角度", rotateDeg(t, tag), 26.565051177077990)
+	})
+
+	t.Run("rot=30：角度加上去且起点绕自身中心转", func(t *testing.T) {
+		tag := tagFor(30, false, false)
+		// 夹具退化守卫：rot 没进版面框时 left 会退回对照那一格的 100，
+		// 那四条判据就变成「和自己的旧行为比」——先钉死它真转了。
+		if math.Abs(cssNum(t, tag, "left")-100) < 1e-9 {
+			t.Fatalf("起点没动（left 仍为 100）：夹具的 rot 没解析进来，这一格白写")
+		}
+		wantNum(t, "left", cssNum(t, tag, "left"), 138.397459621556123)
+		wantNum(t, "top", cssNum(t, tag, "top"), 6.198729810778069)
+		wantNum(t, "长度", cssNum(t, tag, "width"), diag)
+		wantNum(t, "角度", rotateDeg(t, tag), 56.565051177077983)
+	})
+
+	t.Run("rot=90：竖过来", func(t *testing.T) {
+		tag := tagFor(90, false, false)
+		wantNum(t, "left", cssNum(t, tag, "left"), 250)
+		wantNum(t, "top", cssNum(t, tag, "top"), -0.5)
+		wantNum(t, "长度", cssNum(t, tag, "width"), diag)
+		wantNum(t, "角度", rotateDeg(t, tag), 116.565051177077990)
+	})
+
+	// 次序是这一族的承重墙：换序（先旋转后翻转）后 left 与角度各差出去一大截
+	// （261.602540378443905 / 123.434948822922038，同一份 oracle 的 ORDER-SWAPPED 段），
+	// 所以这一格量的确实是次序，而不是只看长度。不带 flip 时两式同值（oracle 里
+	// rot30 noflip 那两行 left 相同）⇒ 只有 rot 叠 flip 才分得开，夹具必须两样都写。
+	t.Run("rot=30 且 flipH：先翻转再旋转", func(t *testing.T) {
+		tag := tagFor(30, true, false)
+		wantNum(t, "left", cssNum(t, tag, "left"), 311.602540378443905)
+		wantNum(t, "top", cssNum(t, tag, "top"), 106.198729810778062)
+		wantNum(t, "长度", cssNum(t, tag, "width"), diag)
+		wantNum(t, "角度", rotateDeg(t, tag), -176.565051177078004)
+	})
+
+	t.Run("rot=-45 且 flipV", func(t *testing.T) {
+		tag := tagFor(-45, false, true)
+		wantNum(t, "left", cssNum(t, tag, "left"), 164.644660940672622)
+		wantNum(t, "top", cssNum(t, tag, "top"), 205.566017177982133)
+		wantNum(t, "长度", cssNum(t, tag, "width"), diag)
+		wantNum(t, "角度", rotateDeg(t, tag), -71.565051177077990)
+	})
+}
+
+// ── rot 这一枚字段在每一支出口上都要生效 ────────────────────────────
+
+// TestRotAppliesToEveryDrawnKind 钉住图片、表格与占位框也吃到 a:xfrm@rot。
+//
+// 病与直线那一格同源，只是更隐蔽：rot 由 model.go:54 解析、由 rotateCSS（html.go:160）落成
+// CSS，而那一行**住在 kind 那个 switch 之后**——pic／table／hole 三支在 switch 里就 return 了，
+// 永远走不到它。真稿子的依据（scratch/pptxrot/rot_owner.py 现量）：12 枚 rot≠0 里
+// 3 枚是 p:pic（slide8 90°、slide14 10.693°、slide15 130.8°），9 枚是 p:sp 的预设轮廓。
+// 所以这不是假想形状：那份稿子里三张转过的图，页面上一直是横平竖直的。
+func TestRotAppliesToEveryDrawnKind(t *testing.T) {
+	// 图框那一族的版面框住在 p:graphicFrame 同级（写的是 <p:xfrm>，见 fxFrameBox 那条注释）。
+	frameBox := func(rotDeg int) string {
+		return fmt.Sprintf(`<p:xfrm rot="%d"><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></p:xfrm>`,
+			rotDeg*60000, fxEmu(60), fxEmu(40), fxEmu(300), fxEmu(150))
+	}
+	cases := []struct {
+		name, spTree, class string
+		media               map[string][]byte
+	}{
+		{"图片", fxPic("图片 1",
+			fxBoxR(40, 20, 100, 50, 90, false, false)+fxGeom("rect", ""),
+			fxBlip("embed", "rId2")+fxSrcRect(0, 0, 0, 0)+fxStretch(),
+		), "ws-sh ws-sh-pic", map[string][]byte{"ppt/media/image1.png": fxPNG}},
+		{"表格", fxFrame("表格", "", fxURITable,
+			fxTbl("", []int64{1270000}, fxRow(20, fxTc("", "", "", fxP("", "", fxRun("甲", ""))))),
+			frameBox(90)), "ws-tbl", nil},
+		{"画不出的占位框", fxFrame("图框", "", fxURIChart, `<a:hlinkClick r:id=""/>`,
+			frameBox(90)), "ws-hole", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := fx{media: c.media, slides: []fxSlide{{spTree: c.spTree}}}
+			tag := tagOf(t, fxRender(t, f).HTML, c.class)
+			if !hasCSS(tag, "transform") {
+				t.Fatalf("%s 的标签里根本没有 transform：rot 又被那一支提前 return 绕过了\n%s", c.name, tag)
+			}
+			if got := rotateDeg(t, tag); got != 90 {
+				t.Errorf("%s 的角度 = %v，期望 90", c.name, got)
+			}
+			// 对照：rot 不写时不该凭空多出一条 transform（恒有 transform 会让上面两条恒真）。
+			flat := fx{media: c.media, slides: []fxSlide{{spTree: strings.Replace(c.spTree,
+				fmt.Sprintf(` rot="%d"`, 90*60000), "", 1)}}}
+			if hasCSS(tagOf(t, fxRender(t, flat).HTML, c.class), "transform") {
+				t.Errorf("去掉 rot 之后仍写着 transform：那一条不是从 rot 来的")
+			}
+		})
+	}
+}
+
+// TestLineRotNotAppliedTwice 钉住直线只有一份旋转。
+//
+// 端点算式（lineHTML）已经把 rot 乘进去了，所以那支的 style 里再出现一条 rotate() 就是转两遍；
+// 而上一格刚把 transform 提到 kind 那个 switch **之前**——直线那一支现在也路过它了。
+// 两处的数还各不相同（一次 90 的偏差在这里是「角度 180、起点回原位」），单看页面不容易发现。
+func TestLineRotNotAppliedTwice(t *testing.T) {
+	tag := tagOf(t, fxRender(t, fx{slides: []fxSlide{{spTree: fxCxn("连接符",
+		fxBoxR(100, 50, 200, 100, 30, false, false)+fxGeom("line", "")+
+			fxLn(1, fxScheme("accent2")))}}}).HTML, "ws-sh ws-sh-line")
+	if n := strings.Count(tag, "rotate("); n != 1 {
+		t.Errorf("一条线里有 %d 枚 rotate(（期望 1 枚：rot 在端点里，不在 CSS 里）\n%s", n, tag)
+	}
+	wantNum(t, "角度", rotateDeg(t, tag), 56.565051177077983)
+}
+
+// TestFlipOrderMatchesReferenceCSS 钉住翻转那两枚落在 CSS 里的**写法与次序**。
+//
+// 为什么次序是判据而不是风格：CSS 的 transform 列表按「右起先作用」乘，
+// 于是 `rotate(θ) scaleX(-1)` 是 R·F（先翻再转），而 `scaleX(-1) rotate(θ)` 是 F·R（先转再翻）——
+// 两式对同一枚翻转过又转过的形状给出**不同**的落点。参考那侧同样把次序写成一次：
+// roe-desktop/crates/slint-shell/src/geom.rs:141 的 pt() 先乘符号再乘旋转矩阵，
+// :140 的注释「先翻转后旋转（与后端渲染一致）」点的就是这一条。
+// 四支出口（带正文的轮廓／图片／表格／占位框）都验一遍：这一族曾经只有第一支吃得到。
+func TestFlipOrderMatchesReferenceCSS(t *testing.T) {
+	// 30 度 + 左右翻 + 上下翻：三样都在一条 style 串里才看得出次序。
+	const want = "transform:rotate(30deg) scaleX(-1) scaleY(-1)"
+	boxR30 := fxBoxR(100, 50, 200, 100, 30, true, true)
+	frameR30 := fmt.Sprintf(`<p:xfrm rot="%d" flipH="1" flipV="1"><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></p:xfrm>`,
+		30*60000, fxEmu(60), fxEmu(40), fxEmu(300), fxEmu(150))
+	cases := []struct{ name, spTree, class string }{
+		{"带正文的那一支", fxShape("", boxR30+fxGeom("rect", ""), "", fxText("", "正文")), "ws-sh ws-sh-text"},
+		{"图片", fxPic("图片 1", boxR30+fxGeom("rect", ""),
+			fxBlip("embed", "rId2")+fxStretch()), "ws-sh ws-sh-pic"},
+		{"表格", fxFrame("表格", "", fxURITable,
+			fxTbl("", []int64{1270000}, fxRow(20, fxTc("", "", "", fxP("", "", fxRun("甲", ""))))),
+			frameR30), "ws-tbl"},
+		{"画不出的占位框", fxFrame("图框", "", fxURIChart, `<a:hlinkClick r:id=""/>`, frameR30), "ws-hole"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := fx{media: map[string][]byte{"ppt/media/image1.png": fxPNG},
+				slides: []fxSlide{{spTree: c.spTree}}}
+			tag := tagOf(t, fxRender(t, f).HTML, c.class)
+			if !strings.Contains(tag, want) {
+				t.Errorf("%s 的 transform 不是那一条次序\n期望含: %s\n标签: %s", c.name, want, tag)
+			}
+			// 反向：换序写出来的那一串一模一样的三个数都不许出现（浏览器按 F·R 乘，落点不同）。
+			if strings.Contains(tag, "scaleX(-1) rotate(30deg)") {
+				t.Errorf("%s 写成了先转后翻（F·R）：%s", c.name, tag)
+			}
+		})
+	}
 }

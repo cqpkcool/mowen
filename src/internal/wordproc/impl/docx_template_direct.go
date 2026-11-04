@@ -52,7 +52,7 @@ func readDirectSamples(d *document, ss *styleSheet, t *spi.StyleTemplate) []spi.
 	}
 	objs := newObjectsReader(d)
 	objs.buildImages(paraAt)
-	paras, err := measureParas(d, ss, lay, objs)
+	paras, err := measureParas(d, ss, loadNumbering(d), lay, objs)
 	if err != nil {
 		t.Warn("正文直接格式没采样：正文段落读数失败（%s）。", err)
 		return nil

@@ -368,6 +368,7 @@ func (d *biffStyler) get(id int) *cellStyle {
 	s.halign = biffHAlign(xf.halign())
 	s.valign = biffVAlign(xf.valign())
 	s.wrap, s.indent = xf.wrapped(), xf.indent
+	s.numfmtCode = numfmtCodeOf(xf.formatKey, d.st.formats[xf.formatKey])
 	s.numfmtIsNumeric = numfmtNumeric(xf.formatKey, d.st.formats[xf.formatKey])
 	d.bordersOf(xf, s)
 	d.byID[id] = s

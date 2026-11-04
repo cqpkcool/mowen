@@ -49,7 +49,7 @@ func (e *docxEngine) RenderHTML(fileAbs string, o spi.RenderOptions) (*spi.Rende
 	for _, sec := range lay.Sections {
 		out.Pages = append(out.Pages, sec.Page)
 	}
-	rc := &renderCtx{lay: lay, d: d, out: out, tblAt: map[int]int{}}
+	rc := &renderCtx{lay: lay, d: d, out: out, tblAt: map[int]int{}, cmt: d.comments()}
 	for i, t := range lay.Tables {
 		rc.tblAt[t.From] = i // 两张表不会共用同一段落号：From 取自各表自己的首段
 	}
@@ -102,6 +102,7 @@ func (e *docxEngine) RenderHTML(fileAbs string, o spi.RenderOptions) (*spi.Rende
 			break
 		}
 	}
+	// 批注那一族的缺口话不在这里重复：它们随 lay.Warnings 一起进来（measureWithDoc 里一处出处）。
 	out.HTML = b.String()
 	return out, nil
 }
@@ -121,6 +122,9 @@ type renderCtx struct {
 	// mergedText 被合并接管的格里有文字的那几格：Word 在合并时把文字搬进起点格，
 	// 所以预览不画它是对的，但一条都不说就成「预览吞了字」而无从查。
 	mergedText int
+	// cmt 本 part 的批注读数：正文那一段圈与页眉页脚那一段圈各拿自己那份（谁装载的 d 就问谁要），
+	// 两圈共用一份就是把页眉里的批注画进正文、或反过来。
+	cmt *commentStore
 }
 
 // imageBytes 一张图的字节与它作为 data: URI 时的 MIME。
@@ -199,7 +203,7 @@ func renderHfStory(part string, d *document, ss *styleSheet, out *spi.Layout) st
 	// 但取层次序与正文完全同一条（docDefaults → 命名样式链 → 部件里自己的直接格式），
 	// 所以走的是同一个 measureParas，不写第二套读数。
 	objs := newObjectsReader(hd)
-	paras, err := measureParas(hd, ss, out, objs)
+	paras, err := measureParas(hd, ss, loadNumbering(d), out, objs)
 	if err != nil {
 		out.Warn("页眉页脚部件 %s 段落读数失败（%s），这一节不画它。", part, err)
 		return ""
@@ -211,7 +215,7 @@ func renderHfStory(part string, d *document, ss *styleSheet, out *spi.Layout) st
 	// renderCtx.out 是 *spi.Rendered（paragraphHTML/imageHTML 写渲染期警告用），
 	// 与 measureParas 要的 *spi.Layout 不是同一个；这一层的渲染期警告并回调用方的 out。
 	rendered := &spi.Rendered{}
-	rc := &renderCtx{lay: lay, d: hd, out: rendered}
+	rc := &renderCtx{lay: lay, d: hd, out: rendered, cmt: hd.comments()}
 	var b strings.Builder
 	for i := range paras {
 		rc.paragraphHTML(&b, i)
@@ -380,6 +384,9 @@ func (rc *renderCtx) tableHTML(b *strings.Builder, self int, t spi.TableLayout) 
 			borderCSS(&cs, "right", c.BorderRight)
 			// 格内留白是预览自己的呼吸感，不是读数：Word 的缺省单元格边距住在表格样式里，
 			// 而样式链不参与。与空段那枚 &#160; 同一条理由——没有它就没法看，而不是它属于文档。
+			if hex := cssHexColor(c.Shade); hex != "" {
+				cs.add("background-color", hex)
+			}
 			cs.add("padding", "1pt 3pt")
 			fmt.Fprintf(b, `<td style="%s"`, cs.String())
 			if c.ColSpan > 1 {
@@ -532,6 +539,10 @@ func (rc *renderCtx) paragraphHTML(b *strings.Builder, i int) {
 	borderCSS(&s, "bottom", p.BorderBottom)
 	borderCSS(&s, "left", p.BorderLeft)
 	borderCSS(&s, "right", p.BorderRight)
+	// 段底实色：与边框同一处声明，取值还是同一把尺（cssHexColor）。
+	if hex := cssHexColor(p.Shade); hex != "" {
+		s.add("background-color", hex)
+	}
 
 	fmt.Fprintf(b, `<p data-anchor="%s" data-kind="%s"`, wml.EscapeAttr(p.Anchor), wml.EscapeAttr(p.Kind))
 	// 翻页与网格豁免是文件里写明的事实，以 data 属性递给预览页：
@@ -571,6 +582,9 @@ func (rc *renderCtx) paragraphHTML(b *strings.Builder, i int) {
 		// 而用户在 Word 里看得见那些空行。行高由段末标记的字号撑（见上面 font-size 那条）。
 		b.WriteString("&#160;")
 	}
+	// 编号标记排在正文之前、空段的 &#160; 之后：那一枚不换行空格只是「这一行有高度」，
+	// 而 Word 里空列表行的样子就是「标记 + 空的正文」，标记必须在它前面才看得见。
+	b.WriteString(numMarkerHTML(p))
 	// 图按 BeforeRun 插进 run 序列：那个位置是读数按字节偏移量出来的，
 	// 图与文字的前后在 Word 里就是这个前后。跳位字符同一口径（TabMarks），两串各自独立推进。
 	next := 0
@@ -584,13 +598,23 @@ func (rc *renderCtx) paragraphHTML(b *strings.Builder, i int) {
 			b.WriteString(tabHTML)
 			nt++
 		}
-		b.WriteString(runHTML(r))
+		// 批注底色：这一枚 run 被哪几串盖住就描哪一层（覆盖关系在读数里算好，这里只画）。
+		body := runHTML(r)
+		if len(r.Cmt) > 0 {
+			body = cmtHighlightHTML(r.Cmt, body, rc.cmt.colorOf(r.Cmt[0]))
+		}
+		b.WriteString(body)
 	}
 	for ; next < len(p.Images); next++ {
 		rc.imageHTML(b, p.Images[next])
 	}
 	for ; nt < len(p.TabMarks); nt++ {
 		b.WriteString(tabHTML)
+	}
+	// 批注气泡：在这一段开头的每一串都在这里画一枚（一份批注只此一枚气泡，
+	// 跨到别段的其余部分只带底色）。引到了但部件里没那条的画不出来——返回空串。
+	for _, id := range p.CmtOpens {
+		b.WriteString(cmtBubbleHTML(rc.cmt.thread(id), rc.cmt.colorOf(id), p.Anchor))
 	}
 	b.WriteString(`</p>`)
 }
@@ -605,6 +629,52 @@ func (rc *renderCtx) paragraphHTML(b *strings.Builder, i int) {
 // 样式全写在 inline：这一族不许往全局 CSS 写 .wp- 选择子（见 20-doc-layout.css 顶部那条裁定），
 // 否则同一份文档在预览与导出里会因全局样式改动而分叉。.wp-tab 这个类名只给查询用。
 const tabHTML = `<span class="wp-tab" style="display:inline-block;width:0;white-space:nowrap;overflow:hidden"></span>`
+
+// numMarkerHTML 一段的编号标记（`1.`／`a)`／`•`…），坐在正文之前。
+//
+// 盒子宽度取这一段的**悬挂量**（hanging，磅或「字符」按 indentCSS 那同一条取舍）：
+// Word 把标记放在「左缩进 − 悬挂」处，然后一步制表走到左缩进，正文的第一枚字就落在那儿。
+// 把标记做成恰好那么宽的一个 inline-block，同一形状不需要字体度量——宽度是文件里写的数，
+// 不是量出来的（与 .wp-tab 那一族「最后一公里在浏览器里算」正相反：这里没有最后一公里）。
+//
+// 取值域是读数里那两枚缩进，所以判据跟着 w:suff 的三档走（ECMA-376 §17.3.2.31）：
+//
+//	· tab（缺省）＋有悬挂 → 定宽盒子，正文落在左缩进上；
+//	· space → 标记后跟一枚真空格，正文紧接其后（Word 的「空格」档就是这个观感）；
+//	· nothing → 什么都不加，正文贴着标记。
+//
+// tab 而没有悬挂时不补盒子：那时「制表走到哪」由这份文档的制表位表决定，而本行没有位可落，
+// 硬造一个宽度就是替文件编一个它没写的数——留白比编数好，缺口由读数的警告说。
+//
+// 类名 .wp-num 是前端那两把尺子（字数与查找）的豁免标记：它不是正文写的字，
+// 与 .wp-hf（页眉页脚）和 .wp-tab（点线占位）同族。样式全写在 inline——这一族不许
+// 往全局 CSS 写 .wp- 选择子（见 20-doc-layout.css 顶部那条裁定）。
+func numMarkerHTML(p spi.ParaLayout) string {
+	if p.NumMarker == "" {
+		return ""
+	}
+	txt := wml.EscapeAttr(p.NumMarker)
+	// 悬挂量与它的单位：字符那一套在场就按字符判（indentCSS 同一取舍，两处不能各判一套），
+	// 否则看磅那一套。em 是「当前字号的一字宽」，与 w:*Chars 同轴。
+	hang, unit := "", ""
+	if p.IndentFirstChars != 0 {
+		if p.IndentFirstChars < 0 {
+			hang, unit = strconv.FormatFloat(-p.IndentFirstChars, 'f', -1, 64), "em"
+		}
+	} else if p.IndentFirstPt < 0 {
+		hang, unit = strconv.FormatFloat(-p.IndentFirstPt, 'f', -1, 64), "pt"
+	}
+	switch p.NumSuff {
+	case "space":
+		return `<span class="wp-num" style="white-space:pre">` + txt + " </span>"
+	case "nothing":
+		return `<span class="wp-num">` + txt + `</span>`
+	}
+	if hang == "" {
+		return `<span class="wp-num">` + txt + `</span>`
+	}
+	return `<span class="wp-num" style="display:inline-block;width:` + hang + unit + `">` + txt + `</span>`
+}
 
 // tabStopsAttr 制表位表压成一串属性值：每枚「位置,对齐,前导」，枚之间分号分隔。
 //
@@ -702,6 +772,11 @@ func runHTML(c spi.CharLayout) string {
 	}
 	if rgb, ok := spi.HighlightRGB(c.Highlight); ok {
 		s.add("background-color", fmt.Sprintf("#%06X", rgb))
+	}
+	// w:shd 的任意色底纹排在具名突出色之后：CSS 里同名属性后写的赢，而 Word 画的也是
+	// 底纹盖在突出色上头。两处各判一次「什么算合法色号」就会分叉，所以共用 cssHexColor。
+	if hex := cssHexColor(c.Shade); hex != "" {
+		s.add("background-color", hex)
 	}
 	// 上/下标只挪基线、不缩字号：缩一号会与读数里的字号打架，
 	// 而「这段是 12pt 的上标」在 Word 里本来就不是靠字号表达的。

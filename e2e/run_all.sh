@@ -24,12 +24,12 @@ HERE="$E2E_HERE"
 # ui_budget 排在最后：它断言的是「工作量上界」，与功能套件正交 —— 功能全绿但把热路径改回
 # 每 token 全量重写，只有这一套会红。J②③⑤ 修好前它按设计是红的（红才证明通道有牙），
 # 所以当初只允许点名跑；现已修绿（25 PASS / 0 FAIL），故按原计划挪进默认顺序。
-SUITES="harness_selfcheck defer_render frontend_diag compaction_ledger model_retry e2e_canvas_topology e2e_node_capability task_debug_modal verify_trace chat_rebuild quick_model image_preview round_detail mermaid_preview md_code_tools loop_lock compact_panel node_modal_foot canvas_edge_overlap edge_iface e2e_detail_panel local_queue turn_chips ui_budget canvas_flow ctx_usage_panel ctx_msgs user_memory role_preset_maint maint_tables cap_ocr_preview devenv_paths path_pickers branch_pop task_revert pwa_install instance_lock autostart desktop_autostart desktop_chrome tray render_parity idle_breath scheduled_tasks workflow file_tree file_tree_refresh doc_edit doc_layout_three doc_landing pdf_scroll history_paging resume_tpl resume_tpl_upload resume_tpl_kinds attachment_pdf"
+SUITES="harness_selfcheck defer_render frontend_diag compaction_ledger model_retry e2e_canvas_topology e2e_node_capability task_debug_modal verify_trace chat_rebuild quick_model image_preview round_detail mermaid_preview md_code_tools loop_lock compact_panel node_modal_foot canvas_edge_overlap edge_iface e2e_detail_panel local_queue turn_chips ui_budget canvas_flow ctx_usage_panel ctx_msgs user_memory role_preset_maint maint_tables cap_ocr_preview devenv_paths path_pickers branch_pop task_revert pwa_install instance_lock autostart desktop_autostart desktop_chrome tray render_parity idle_breath scheduled_tasks workflow file_tree file_tree_refresh pdf_scroll office_view history_paging resume_tpl resume_tpl_upload resume_tpl_kinds attachment_pdf"
 
 if [ $# -gt 0 ]; then SUITES="$*"; fi
 for s in $SUITES; do
   case "$s" in
-    harness_selfcheck|defer_render|frontend_diag|compaction_ledger|model_retry|e2e_canvas_topology|e2e_node_capability|task_debug_modal|verify_trace|chat_rebuild|quick_model|image_preview|round_detail|mermaid_preview|md_code_tools|loop_lock|compact_panel|node_modal_foot|canvas_edge_overlap|edge_iface|e2e_detail_panel|local_queue|turn_chips|ui_budget|canvas_flow|ctx_usage_panel|ctx_msgs|user_memory|role_preset_maint|maint_tables|cap_ocr_preview|devenv_paths|path_pickers|branch_pop|task_revert|pwa_install|instance_lock|autostart|desktop_autostart|desktop_chrome|tray|render_parity|idle_breath|scheduled_tasks|workflow|file_tree|file_tree_refresh|doc_edit|doc_layout_three|doc_landing|pdf_scroll|history_paging|resume_tpl|resume_tpl_upload|resume_tpl_kinds|attachment_pdf) ;;
+    harness_selfcheck|defer_render|frontend_diag|compaction_ledger|model_retry|e2e_canvas_topology|e2e_node_capability|task_debug_modal|verify_trace|chat_rebuild|quick_model|image_preview|round_detail|mermaid_preview|md_code_tools|loop_lock|compact_panel|node_modal_foot|canvas_edge_overlap|edge_iface|e2e_detail_panel|local_queue|turn_chips|ui_budget|canvas_flow|ctx_usage_panel|ctx_msgs|user_memory|role_preset_maint|maint_tables|cap_ocr_preview|devenv_paths|path_pickers|branch_pop|task_revert|pwa_install|instance_lock|autostart|desktop_autostart|desktop_chrome|tray|render_parity|idle_breath|scheduled_tasks|workflow|file_tree|file_tree_refresh|pdf_scroll|office_view|history_paging|resume_tpl|resume_tpl_upload|resume_tpl_kinds|attachment_pdf) ;;
     *) echo "[e2e] 未知套件: $s（可选：harness_selfcheck | defer_render | frontend_diag | compaction_ledger | model_retry | quick_model）"; exit 2 ;;
   esac
 done
@@ -100,7 +100,7 @@ for s in $SUITES; do
     tray)                PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8475} ${MOWEN_E2E_PORT2:-8476}";;
     # 「实时流 = 刷新流」终态同构（docs/render-stream-consistency.md §7）
     render_parity)       PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8431} ${MOWEN_FAKE_PORT:-8430}";;
-    # 刷新只取一页 + 上翻页 + DONE 只替换窗口（8484/8485 与 doc_layout_three 之后那批错开）
+    # 刷新只取一页 + 上翻页 + DONE 只替换窗口（8484/8485 与 后面那批错开）
     history_paging)      PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8485} ${MOWEN_FAKE_PORT:-8484}";;
     # 硬杀服务再重启：残留呼吸节点必须被熄灭（同文档 D9；脚本按端口挑 PID，只杀自己这两口）
     idle_breath)         PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8453} ${MOWEN_FAKE_PORT:-8452}";;
@@ -110,14 +110,10 @@ for s in $SUITES; do
     file_tree)           PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8460}";;
     # 工具写完文件后那一列树自己追平（真进程 + 真流式 tool_calls）：8463 被测服务，8462 假模型
     file_tree_refresh)   PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8463} ${MOWEN_FAKE_PORT:-8462}";;
-    # Word 预览（.doc/.docx 两种格式）+ 版式编辑工具栏：8367 被测服务，8366 假模型
-    doc_edit)            PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8367} ${MOWEN_FAKE_PORT:-8366}";;
-    # xlsx 网格 + pptx 幻灯片两条新版式路（同一格换读者）：8373 被测服务，8372 假模型
-    doc_layout_three)    PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8373} ${MOWEN_FAKE_PORT:-8372}";;
-    # 文档预览的落地页（roe-office 白底页：先落地、点卡片才进正文）：8375 被测服务，8374 假模型
-    doc_landing)         PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8375} ${MOWEN_FAKE_PORT:-8374}";;
     # 版式那格的 PDF 读者（连续滚动 + 懒画 + 文字层与查找）：8621 被测服务，8620 假模型
     pdf_scroll)          PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8621} ${MOWEN_FAKE_PORT:-8620}";;
+    # 办公窗（docx / xlsx / pptx 三形）：8641 被测服务，8640 假模型
+    office_view)         PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8641} ${MOWEN_FAKE_PORT:-8640}";;
     # 简历模板助手整链验收（成稿→约束生成→渲染并导出，JSON/HTML/pdf/docx/pptx 真落盘）：8449 被测服务，8448 假模型
     resume_tpl)          PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8449} ${MOWEN_FAKE_PORT:-8448}";;
     resume_tpl_upload)   PORTS_USED="$PORTS_USED ${MOWEN_E2E_PORT:-8451} ${MOWEN_FAKE_PORT:-8450}";;

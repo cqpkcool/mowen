@@ -64,7 +64,7 @@ func pptxP(attrs, pPrInner, runs string) string {
 	return "<a:p>" + ppr + runs + "</a:p>"
 }
 
-// pptxTable 一枚图形框表格（每行一个 []string）。单元格段落按 pptxParagraphs 的判据不进锚点体系。
+// pptxTable 一枚图形框表格（每行一个 []string）。单元格段落按 ooxml.PptxAddressableParaSpans 的判据不进锚点体系。
 func pptxTable(rows ...[]string) string {
 	var b strings.Builder
 	b.WriteString(`<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="表格"/>` +

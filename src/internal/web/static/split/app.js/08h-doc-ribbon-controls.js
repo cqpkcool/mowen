@@ -50,12 +50,25 @@
   /** 一组控件。name 是那一组的名字带（Word 功能区每段下面那一条灰字），只在**办公窗**里显形：
    *  文件弹窗那一条工具栏按用户裁定一字不改外观，所以这个名字带在弹窗里由 21 片整条藏掉
    *  （`.fm-fmt-gname{display:none}`），29 片再在 `#ofRibbon` 里放出来。
-   *  带子为什么是「最后一枚子节点 + 绝对定位」而不是把组改成竖排：组里那一横排是 21 片的
-   *  inline-flex 形状，改成 column 会让每一枚控件各占一行，功能区从 88px 被顶到 300px 上下。 */
+   *  控件不再直接挂在组上，而是裹进一枚 `.fm-fmt-gbody`：组本身在 `#ofTabCtl` 那一格要竖排
+   *  （控件带在上、名字带落到组底，与 Word 的 RibbonGroup 同形），若控件仍是组的直接子节点，
+   *  竖排会把每一枚各占一行（功能区从 88px 被顶到 300px 上下）；有了这一层，
+   *  「组怎么排」与「组里那一排怎么排」分家，弹窗与开始工具栏那两路吃到的是同一份横排基态。
+   *  灰字说明（.of-ctl-hint）不进控件带：它挨在按钮右边会把一组撑成两列宽（xlsx／pptx 那一屏
+   *  「还是乱」的来源就是这一条），而组本身在 #ofTabCtl 里是竖排，所以把它提到组的直接下一层，
+   *  天然落在本组控件的**下面一行**、与本组同宽。弹窗那一路没有这种节点，提到哪一层都不影响它。 */
   function fmFmtGroup(children, name) {
     var g = document.createElement('div');
     g.className = 'fm-fmt-group';
-    children.forEach(function (c) { g.appendChild(c); });
+    var body = document.createElement('div');
+    body.className = 'fm-fmt-gbody';
+    var notes = [];
+    children.forEach(function (c) {
+      if (c && c.classList && c.classList.contains('of-ctl-hint')) notes.push(c);
+      else body.appendChild(c);
+    });
+    g.appendChild(body);
+    notes.forEach(function (n) { g.appendChild(n); });
     if (name) {
       var cap = document.createElement('span');
       cap.className = 'fm-fmt-gname';

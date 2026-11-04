@@ -88,6 +88,37 @@
 /* 列字母那一行钉在整格顶上。sticky 的 top 归这里（界面量），而**冻结行**那些格的 top 由后端
    按 18 磅的列头高写进 inline——两边的刻度必须接得上，所以这一条只能钉 top:0，不许加空隙。 */
 :is(#fmBodyLayout,#ofLayout) .ws-head .ws-col-head { position: sticky; top: 0; z-index: 2; }
+
+/* 行分组（分级显示）那枚折叠钮的几何：贴行号格右边界、垂直居中、方形、外边距 1px——
+   四条都照参考项目画它的方法（源: slint-shell/src/main.rs:1869-1876：
+   btn_margin=1.0、bx=cw-btn-margin、by=(ch-btn)/2，且画在最左可见列）。
+   尺寸吃参考那条 clamp 的上界 16px：那边逐行量像素 ((ch_px-2).min(cw_px-2).clamp(4,16))，
+   浏览器这边行高归 CSS 管、没有逐行像素可量，于是取那条式子的上界定成一枚。
+   行号格在 inline 里就写着 position:sticky（源: html.go 那行无条件 force），sticky 与 relative 一样算已定位，正好当这只钮的定位父——所以这里不再重复写一条，免得留下第二个出处。 */
+:is(#fmBodyLayout,#ofLayout) .ws-ol-btn {
+  position: absolute;
+  right: 1px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  line-height: 14px;
+  text-align: center;
+  padding: 0;
+  border: 1px solid #b9bec7;
+  border-radius: 2px;
+  background: #ffffff;
+  color: #5a5f68;
+  font-size: 12px;
+  font-weight: 400;
+  cursor: pointer;
+  user-select: none;
+}
+:is(#fmBodyLayout,#ofLayout) .ws-ol-btn:hover { border-color: #7a828e; color: #24292f; }
+/* 这一族自带的两条围栏之一：折起来靠 tr[hidden]，而这里没有全局 [hidden] 兜底，
+   表格行的 display 一旦被哪条规则接走，hidden 就只是「看不见的一个念头」。 */
+:is(#fmBodyLayout,#ofLayout) .ws-tbl tr[hidden] { display: none !important; }
 /* 左上角那个交叉格：两个方向都要钉，层级压过行号槽（它只钉 left）与列头（只钉 top）。 */
 :is(#fmBodyLayout,#ofLayout) .ws-corner { position: sticky; top: 0; left: 0; z-index: 4; }
 

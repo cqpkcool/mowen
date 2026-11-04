@@ -157,11 +157,32 @@ func TestStaticDocPreviewCopySaysNoConversion(t *testing.T) {
 	if strings.Contains(js, "正在转换") {
 		t.Errorf("前端文案还在说「正在转换」，而 files/pdf 只做原样直传、files/doc 只做进程内解析")
 	}
-	// 扩展名清单与后端能力对齐：纯 Go 读得动这些（含只读正文的旧版 .doc、新版 Excel 的五形，
-	// 以及只有版式没有正文读者的旧版 .xls——那一枚走的是 sheetproc 自己那一路 BIFF8）。
-	for _, re := range []string{`DOC_EXT_RE = /\.(docx|xlsx|xlsm|xlt|xltm|xlam|xls|pptx|doc)$/i`, `PDF_EXT_RE = /\.pdf$/i`} {
+	// 正文那一路（files/doc → Markdown）此刻只收一种形状：旧版 .doc。
+	// docx / Excel 那一族 / pptx 的清单不在这一行——它们由办公窗认领，形状与后端读者表同源，
+	// 那一半由本文件下面几格拿 layoutReaderByName 与后端 layoutReaders 比。
+	for _, re := range []string{`DOC_EXT_RE = /\.doc$/i`, `PDF_EXT_RE = /\.pdf$/i`} {
 		if !strings.Contains(js, re) {
 			t.Errorf("前端扩展名清单缺 %s —— 与后端实际支持的集合分叉，症状是点开出 400", re)
+		}
+	}
+	// 三形不许回潮进这一条名单。这一格守的不是 400，是两枚宿主抢同一份文件：
+	// 办公窗与弹窗共用同一套版式 machinery（08e/08f/08g 那 46 处按面取元素），
+	// 一次只许一面活着；名单一放宽，同一份 docx 就同时归两条路，
+	// 症状是在办公窗里改字号而画到那张看不见的弹窗纸上——两边都不报错。
+	line := ""
+	if at := strings.Index(js, "DOC_EXT_RE = "); at >= 0 {
+		if nl := strings.Index(js[at:], "\n"); nl > 0 {
+			line = js[at : at+nl]
+		}
+	} else {
+		t.Fatal("读不到 DOC_EXT_RE 那一行：正文那一路的清单搬到别处去了，这一格要跟着搬")
+	}
+	if !strings.Contains(line, `\.doc$`) {
+		t.Errorf("正对照失败：那一行连 .doc 都不收了（%q）——名单整条删掉的话，下面三条禁句会在空清单上一直绿", line)
+	}
+	for _, kind := range []string{"docx", "xlsx", "xls", "pptx"} {
+		if strings.Contains(line, kind) {
+			t.Errorf("正文那一路的名单还收 %s：%q —— 这一形已由办公窗认领，两处同时认领就是两枚宿主抢一次渲染", kind, line)
 		}
 	}
 	for _, gone := range []string{"OFFICE_EXT_RE", "isOfficeFile"} {
@@ -619,6 +640,8 @@ var gateSentenceFiles = []string{
 	"../slideproc/html.go", "../slideproc/slideproc.go",
 	"../wordproc/impl/docx_html.go",
 	"handler/doc_preview.go",
+	// pptx 段落样式那一条通道（deck）搬到了同包的另一片，它同样往页面递话，所以一起扫。
+	"handler/doc_preview_deck.go",
 }
 
 // reGoStringLit 取 Go 源码里的双引号字面量（跳过反斜杠转义，不跨行）。

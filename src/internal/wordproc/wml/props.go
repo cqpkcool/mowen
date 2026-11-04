@@ -169,13 +169,70 @@ func toggleOf(raw []byte, container *Node, local string) *bool {
 
 // ──── 字符属性（CT_RPr）────
 
+// latinFontOf 西文这一支的取层次序，逐条照被移植那份（源: wordcraft
+// crates/docx/src/read/props.rs:145-165）：
+// `asciiTheme` → `ascii` → `hAnsiTheme` → `hAnsi` → 按 `w:hint` 顶替那两枚别族字体名。
+// 主题那一支解不出（没有 latinOf、或那一枚面是空串）就接着往下走，与那儿的 or_else 链同形。
+//
+// 最后那一支为什么要照搬：中文模板的 Normal 样式常常只写 `w:eastAsia` 与 `w:hint="eastAsia"`，
+// 一个字面西文名都不给。丢掉这一支就会把「这格其实指了宋体」读成「什么都没指」，
+// 于是整页落回浏览器的缺省面；而那一句注释在被移植那份里就写在代码上
+// （props.rs:156-160：只有 hint 指过去时才让别族字体名顶上来）。
+func latinFontOf(a AttrSet, latinOf func(string) string) string {
+	themed := func(name string) string {
+		if latinOf == nil {
+			return ""
+		}
+		return latinOf(a.Get(name))
+	}
+	hinted := func() string {
+		switch a.Get("hint") {
+		case "eastAsia":
+			return a.Get("eastAsia")
+		case "cs":
+			return a.Get("cs")
+		}
+		return ""
+	}
+	for _, step := range []func() string{
+		func() string { return themed("asciiTheme") },
+		func() string { return a.Get("ascii") },
+		func() string { return themed("hAnsiTheme") },
+		func() string { return a.Get("hAnsi") },
+		hinted,
+	} {
+		if s := strings.TrimSpace(step()); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// ReadCharPr 一个 w:rPr 的字符属性读数，**不**解主题（西文那一支只看字面名）。
+//
+// 谁该用它：写侧的合并底（docx_format.go 那处）与任何「文件原本写了什么」的读数。
+// 要按主题解出真字体名（预览、回显）用 ReadCharPrTheme。
 func ReadCharPr(raw []byte, rPr *Node) spi.CharPatch {
+	return ReadCharPrTheme(raw, rPr, nil)
+}
+
+// ReadCharPrTheme 与 ReadCharPr 同一条链，只多一枚主题解法。
+//
+// latinOf 把 `w:asciiTheme`／`w:hAnsiTheme` 那两枚记号解成字体名（解不出回空串）；传 nil 就是
+// 「这份文件没有主题」，读出的形状与 ReadCharPr 逐字相同。为什么要分这两个入口而不是在
+// ReadCharPr 里塞一个全局主题表：**写侧合并**用的是 ReadCharPr（docx_format.go 那处），
+// 它要是拿到解出来的字面名，那么下一次 patch 点到字体那一族（例如只改中日韩那一支）时，
+// 「等线」这样一枚 `w:ascii` 会被同一枚 w:rFonts 一起硬写进那一格——CharSlots 发射的是 merged 的全量
+// （源: emit.go 那句 `if patch.Font != nil || patch.FontEastAsia != nil`）。
+// 而文件原本说的是「跟着主题走」：改完主题名就跟着变的那种格，被钉死成一枚死字体。
+// 读侧（版式与回显）才传 latinOf。
+func ReadCharPrTheme(raw []byte, rPr *Node, latinOf func(string) string) spi.CharPatch {
 	var p spi.CharPatch
 	if rPr == nil {
 		return p
 	}
 	if a, ok := ChildAttrs(raw, rPr, "rFonts"); ok {
-		if s := a.Get("ascii"); s != "" {
+		if s := latinFontOf(a, latinOf); s != "" {
 			p.Font = PStr(s)
 		}
 		if s := a.Get("eastAsia"); s != "" {
@@ -229,6 +286,42 @@ func ReadCharPr(raw []byte, rPr *Node) spi.CharPatch {
 		}
 	}
 	return p
+}
+
+// ShadeFill 读一枚 w:shd 的实心底色，返回六位十六进制（不带 #）；读不出一句实话就回空串。
+//
+// 出处：ECMA-376 §17.3.2.28 的 CT_Shd 有三枚属性——w:val（图案名）、w:color（图案线色）、
+// w:fill（底色）。Word 的「底纹」对话框往这三处写：实色那一档是 val="clear" + fill=色号。
+// 这里只认实色那两档：val 缺省或 "clear" 才把 fill 当实心递出去；val 写着 pct25/diagStripe
+// 这类图案时 Word 画的是**筛着那层色的点子**，不是一块实心——版式 HTML 的 background-color
+// 只能表达实心，把图案冒充实色就是画假话，所以那种格子宁可不画。
+//
+// 取值还要过十六进制这道闸：这一串要直接落进 style 属性里，文件写着什么都不许越过那道闸。
+// w:fill="auto"（按文字色自动配底）也不参与：那是 Word 自己的算法，我们算不出同一枚色。
+func ShadeFill(raw []byte, parent *Node) string {
+	a, ok := ChildAttrs(raw, parent, "shd")
+	if !ok {
+		return ""
+	}
+	if v := a.Get("val"); v != "" && !strings.EqualFold(v, "clear") {
+		return ""
+	}
+	f := a.Get("fill")
+	if len(f) != 6 || !isHex6(f) {
+		return ""
+	}
+	return strings.ToUpper(f)
+}
+
+// isHex6 恰好六位十六进制数字。
+func isHex6(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 // ──── 段落属性（CT_PPrBase）────

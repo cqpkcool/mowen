@@ -58,6 +58,16 @@
     // 这一形**不挂收栏钮**：左栏在皮上就是 display:none（29 片那一条），挂一枚收不存在的栏就是假旋钮，
     // 而那一条现在由围栏 ⑭ 现读 CSS 盯着，不是靠这行注释。
     'xlsx:视图': officeCtlBuildSheetView,
+    // xlsx 的'开始'那一页（builder 住在 15h）：Calc 那页的前四组——字体、对齐方式、数字格式与边框，
+    // 发的是 sheetproc 样式写侧那一份字段清单（住在 handler 的 cellStyleFields，围栏 ⑱ 现问它）。
+    // 这一格与上面那六格的差别在于它**认主语**：还没点着一格、或这一份没有样式写侧时
+    // builder 交空数组，于是 paint 回假，15b 那一格退回只读回显行或那一句话。
+    'xlsx:开始': officeCtlBuildXlsxStart,
+    // pptx 的'开始'那一页（builder 住在 15i）：Impress 那页的中间两组——字体与段落，
+    // 发的是 slideproc 段落样式写侧那十三枚字段（一份清单住在 handler 的 deckStyleFields）。
+    // 与上面那一格同一形状：**认主语**，还没点着一段、或这一份没有样式写侧时交空数组，
+    // 于是 paint 回假，15b 那一格退回 15d 那条只读回显行或那一句话。
+    'pptx:开始': officeCtlBuildPptxStart,
   };
 
   /** 这一形这一页有没有真控件（15b 的那句可见性判据问的就是这一句）。
@@ -77,6 +87,10 @@
     officeCtlClampSection();
     box.innerHTML = '';
     var kids = build();
+    // builder 交空数组＝这一页此刻没有主语（xlsx 的'开始'还没点着一格、或这一份没有样式写侧）。
+    // 画不出节点就回假，让调用方撤下可见性、退回只读回显行或那一句话——
+    // 留一条亮着的空行就是空灰带（与假旋钮同一类；以前那一句无条件 return true 会把它放过）。
+    if (!kids.length) return false;
     for (var i = 0; i < kids.length; i++) box.appendChild(kids[i]);
     officeCtlEchoValues(); // 挂上之后才回填：那一排下拉先指着文件里真正写着的那一档
     return true;
@@ -412,10 +426,6 @@
       }
       for (var j = 0; j < OFFICE_PAGE_NUMS.length; j++) {
         if (OFFICE_PAGE_NUMS[j].group === name) kids.push(officeCtlNum(OFFICE_PAGE_NUMS[j]));
-      }
-      if (name === '节') {
-        kids.push(officeCtlHint('这一页说的是「文件里现在按什么排版」。一节一份页面设置；' +
-          '文件里没写的那几档，下面显示的是 Word 的缺省值（后端补齐的），不等于文件里写着这个数。'));
       }
       out.push(fmFmtGroup(kids, name));
     }
@@ -866,7 +876,10 @@
     officeStartEchoValues();
   }
 
-  /** 一枚开关的两颗钮（开 / 关）。派发名带 of- 前缀，与后端字段名区分开（围栏 ⑧ 那条判据）。 */
+  /** 一枚开关的一行（档名 + 开 / 关两枚短钮），回**一枚**节点而不是两枚：
+   *  两枚长字钮横排会把整组撑歪（图2 没对齐的最大来源），竖排又得让皮去猜哪两枚是一对。
+   *  派发名仍带 of- 前缀、仍是 -on / -off 两枚，与后端字段名区分开（围栏 ⑧ 那条判据）；
+   *  钮上只写「开 / 关」，档名挪到左边那一格——说的还是同一件事，占宽少了三分之二。 */
   function officeStartBoolPair(o) {
     var send = function (on) {
       var patch = {};
@@ -875,19 +888,26 @@
     };
     var why = '版式出口里没有这一档的投影，这一窗读不出文件里此刻是开是关——两枚钮各写一个确定的值，' +
       '不用一枚会猜当前值的开关';
-    return [
-      fmFmtButton({ key: 'of-st-' + o.key + '-on', label: o.label + '：开',
-        title: o.label + '，写 ' + o.key + '=true。' + why,
-        onclick: function () { send(true); } }),
-      fmFmtButton({ key: 'of-st-' + o.key + '-off', label: o.label + '：关',
-        title: o.label + '，写 ' + o.key + '=false（明写关掉，与没写不同一档）。' + why,
-        onclick: function () { send(false); } }),
-    ];
+    var row = document.createElement('span');
+    row.className = 'of-bool-row';
+    var k = document.createElement('span');
+    k.className = 'of-bool-k';
+    k.textContent = o.label;
+    row.appendChild(k);
+    row.appendChild(fmFmtButton({ key: 'of-st-' + o.key + '-on', label: '开',
+      title: o.label + '，写 ' + o.key + '=true。' + why,
+      onclick: function () { send(true); } }));
+    row.appendChild(fmFmtButton({ key: 'of-st-' + o.key + '-off', label: '关',
+      title: o.label + '，写 ' + o.key + '=false（明写关掉，与没写不同一档）。' + why,
+      onclick: function () { send(false); } }));
+    return row;
   }
 
-  /** '开始'那一页的补充控件行：六组各收 group 对上自己的那些枚，末尾一句灰字说清这一排怎么读。
+  /** '开始'那一页的补充控件行：六组各收 group 对上自己的那些枚；这一排只有那六组，没有说明带（对齐参照项目的 Word 画面）。
    *  按 group 走两张数字表 + 一张开关表，而不是各写一段 appendChild：添一枚键的人只需要在表里
-   *  添一行，不必记得还有第四处（组名单）要改。 */
+   *  添一行，不必记得还有第四处（组名单）要改。
+   *  开关那一族收进一枚 .of-bools 网格再作为**一个**孩子交给组：五枚一行横排会把组撑到
+   *  比邻居高三行（名字带各压各的），网格两列折行让同一组共享一个底边（图1 的 RibbonGroup 形状）。 */
   function officeCtlBuildStart() {
     var nums = OFFICE_START_PARA_NUMS.concat(OFFICE_START_CHAR_NUMS);
     var out = [];
@@ -897,15 +917,17 @@
       for (var i = 0; i < nums.length; i++) {
         if (nums[i].group === name) kids.push(officeStartNum(nums[i]));
       }
+      var bools = [];
       for (var j = 0; j < OFFICE_START_BOOLS.length; j++) {
-        if (OFFICE_START_BOOLS[j].group === name) kids = kids.concat(officeStartBoolPair(OFFICE_START_BOOLS[j]));
+        if (OFFICE_START_BOOLS[j].group === name) bools.push(officeStartBoolPair(OFFICE_START_BOOLS[j]));
+      }
+      if (bools.length) {
+        var col = document.createElement('div');
+        col.className = 'of-bools';
+        for (var b = 0; b < bools.length; b++) col.appendChild(bools[b]);
+        kids.push(col);
       }
       out.push(fmFmtGroup(kids, name));
     }
-    out.push(fmFmtGroup([officeCtlHint(
-      '这一排补的是后端早就支持、而上一条工具栏没画的字段。框里空着＝这一档读不出文件里此刻是什么' +
-      '（段前 / 段后与那三枚按磅写的缩进，是按光标段自己写的样式回显的；其余几枚版式出口里没有投影）。' +
-      '开关一律做成两枚钮，也是为了不用一枚会猜当前值的开关。先在纸面上点一段，这一排每一件都以它为准。')],
-      '这一排怎么读'));
     return out;
   }
