@@ -81,6 +81,14 @@ type WorkerHandler struct {
 	wfScheduler *workflow.Scheduler
 	// wfAP 投递引擎：人工审核队列与「审核通过真投递」的落点；为 nil 时这两组路由降级 503。
 	wfAP *applypilot.AutoPilot
+	// wfCand AI 求职员工档案（读 / AI 生成 / 保存）；为 nil 时那三条路由降级 503。
+	wfCand CandidateService
+	// wfBoards 招聘源清单（读 / 保存 / 试抓）；为 nil 时那三条路由降级 503。
+	wfBoards BoardService
+	// wfSiteGen / wfSiteFlows 站点工作流的生成链与存储（第 18 轮）；wfSiteFlowCause 建表失败的病因。
+	wfSiteGen       SiteFlowGeneratorService
+	wfSiteFlows     SiteFlowStoreService
+	wfSiteFlowCause string
 
 	// snapLive 在飞轮次的开工快照：sessionID -> liveSnap{dir, fromTree}。
 	// 只服务 workspace-diff（运行中的进度芯片）；轮次收尾即摘除，见 captureWorkspaceBefore。
@@ -480,7 +488,8 @@ func (h *WorkerHandler) Register(r *services.Router) {
 	NewFileHandler(h).register(r)
 	NewBackgroundTaskHandler(h).register(r)
 	NewScheduledTaskHandler(h.schedStore, h.scheduler).register(r)
-	NewWorkflowHandler(h.wfStore, h.wfScheduler, h.wfAP).register(r)
+	NewWorkflowHandler(h.wfStore, h.wfScheduler, h.wfAP).withCandidate(h.wfCand, h.config).withBoards(h.wfBoards).
+		withSiteFlow(h.wfSiteGen, h.wfSiteFlows, h.wfSiteFlowCause).register(r)
 }
 
 // SetWechatManager 注入微信监听管理器。由 factory 在装配点调用；不调用时
@@ -494,12 +503,22 @@ func (h *WorkerHandler) SetScheduler(store *schedule.Store, scheduler *schedule.
 	h.scheduler = scheduler
 }
 
-// SetWorkflow 注入工作流模块的存储、调度器与投递引擎。由 factory 在装配点调用；不调用时
+// SetWorkflow 注入工作流模块的存储、调度器、投递引擎、求职档案与招聘源清单。由 factory 在装配点调用；不调用时
 // 工作流路由统一返回「未装配」（降级不阻断启动）。
-func (h *WorkerHandler) SetWorkflow(store *workflow.Store, scheduler *workflow.Scheduler, ap *applypilot.AutoPilot) {
+func (h *WorkerHandler) SetWorkflow(store *workflow.Store, scheduler *workflow.Scheduler, ap *applypilot.AutoPilot, cand CandidateService, boards BoardService) {
 	h.wfStore = store
 	h.wfScheduler = scheduler
 	h.wfAP = ap
+	h.wfCand = cand
+	h.wfBoards = boards
+}
+
+// SetSiteFlow 注入「生成工作流」这一族（第 18 轮）：生成执行体、站点序列读侧、以及装配期建表失败的病因。
+// 单开一个 setter 而不是给 SetWorkflow 加参数：那个签名已被工厂与多处测试装配点用着，加参数等于波及全部投递语义的调用点。
+func (h *WorkerHandler) SetSiteFlow(gen SiteFlowGeneratorService, flows SiteFlowStoreService, cause string) {
+	h.wfSiteGen = gen
+	h.wfSiteFlows = flows
+	h.wfSiteFlowCause = cause
 }
 
 // ------------------------------------------------------------ ChatEngineOwner

@@ -56,30 +56,6 @@ func wfData(t *testing.T, out map[string]any) map[string]any {
 	return d
 }
 
-func TestWorkflowHandler_PresetsComeFromBackend(t *testing.T) {
-	srv := wfTestServer(t, nil)
-
-	def := wfData(t, wfCall(t, srv, "GET", "/api/ai/workflows/presets/default", 200))
-	if def["id"] != "" || def["builtin"] != false {
-		t.Fatalf("预设画布不该带 id / builtin（应由保存生成）: %v", def)
-	}
-	if nodes, _ := def["nodes"].([]any); len(nodes) != 5 {
-		t.Fatalf("默认预设应有 5 个节点（开始→模型→分类→工具→结束），实得 %d", len(nodes))
-	}
-
-	app := wfData(t, wfCall(t, srv, "GET", "/api/ai/workflows/presets/auto-apply", 200))
-	if app["trigger"] != "auto" {
-		t.Fatalf("自动投简历预设应为自动触发，实得 %v", app["trigger"])
-	}
-	nodes, _ := app["nodes"].([]any)
-	edges, _ := app["edges"].([]any)
-	if len(nodes) < 6 || len(edges) < 5 {
-		t.Fatalf("自动投简历画布节点/边过少: nodes=%d edges=%d", len(nodes), len(edges))
-	}
-
-	wfCall(t, srv, "GET", "/api/ai/workflows/presets/nope", 404)
-}
-
 func TestWorkflowHandler_ReviewQueueAndActions(t *testing.T) {
 	repo := workflow.NewMemRepo()
 	if err := repo.SaveCandidate(&applypilot.Candidate{ID: "c1", Name: "张三"}); err != nil {

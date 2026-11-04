@@ -214,6 +214,7 @@ func (r *SQLiteRepo) GetJob(id string) (JobPosting, bool, error) {
 // 单列查询是有意的：GetJob 那种整行 Scan 会因无关列（快照 JSON 那几列）坏掉而回 ok=false，
 // 那条路把「这一行读不出来」说成「职位不在库里」，上限还会少计——同一家就投过头了。
 // 取值：库里没这一行 → ("", false, nil)（真没有）；有这一行但读不出来 → ("", false, err)（病因回给调用方）。
+// 迭代中途断掉也算「读不出来」——少计一次上限，同一家公司就被投第二遍。
 func (r *SQLiteRepo) JobCompany(id string) (string, bool, error) {
 	rows, err := r.db.Query(`SELECT company FROM ap_jobs WHERE id=? LIMIT 1`, id)
 	if err != nil {
@@ -221,6 +222,9 @@ func (r *SQLiteRepo) JobCompany(id string) (string, bool, error) {
 	}
 	defer rows.Close()
 	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return "", false, err
+		}
 		return "", false, nil
 	}
 	var comp string

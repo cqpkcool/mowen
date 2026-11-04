@@ -18,6 +18,13 @@ import (
 // 注意：默认工作流的「执行工具」节点类型是 wf_discover（与自动投简历共用同一入口语义），
 // 但它不同时具备下列更具体的节点，因此不会被误判为投递工作流——投递工作流必须至少包含
 // match/tailor/review/apply/followup 之一。
+//
+// 第 18 轮起，这条判据排在「画布上有 wf_source」之后（见 RunWorkflow 与 isSiteFlowWorkflow）：
+// 出厂的两节点画布走确定性回放，不走这套「抓职位 → 评分 → 决策」。
+//
+// 历史：下列五类节点是第 17 轮之前那条「按 boards.json 里的公开 JSON 接口抓职位」的链路。
+// 用户已裁定改走真浏览器自动化，出厂画布不再播它们；这一族留着只为兼容存量画布与既有判据，
+// 一旦确认盘上没有用户手搭的这类画布，整族（含 boards 抓取与 Playwright 驱动）可以一并删掉。
 var applyStageTypes = map[string]bool{
 	NodeMatch:    true,
 	NodeTailor:   true,
@@ -28,7 +35,9 @@ var applyStageTypes = map[string]bool{
 
 // ApplyPilotRunner 把 applypilot 引擎接到 workflow.Executor：按画布语义驱动对应子 Agent。
 //
-// 两条路径：
+// 三条路径：
+//   - 站点回放（画布上有 wf_source，第 18 轮的出厂形状）：把 ap_site_flows 里那一份「在这个站上
+//     真跑通过」的浏览器序列交给 StepRunner 一步步重放，全程没有模型参与（见 runSiteFlow）。
 //   - 投递工作流（含 match/tailor/review/apply/followup 之一）：调用 applypilot.AutoPilot.Run 真正跑
 //     一轮「发现 → 评分 → 决策 →（闸口通过才）投递 → 记录」，全程受「绝不代投」策略约束。
 //   - 通用工作流（默认工作流 / 用户自建骨架）：**真**派发给工作流绑定的员工，走 agentloop 画布
@@ -39,24 +48,52 @@ type ApplyPilotRunner struct {
 	candidate *applypilot.Candidate
 	// candidateCause：档案在场却不能用时的病因（空 = 真的没配）。只用于跳过文案点名，不参与判定。
 	candidateCause string
-	query          applypilot.Query
-	loop           loopDispatcher
-	log            runnerLog
+	// candSrc 每轮现读档案与查询条件（生产装配走这一条）。为 nil 才退回下面那份装配期快照。
+	candSrc CandidateSource
+	query   applypilot.Query
+	loop    loopDispatcher
+	log     runnerLog
+	// flows：ap_site_flows 的读写面——一枚招聘源节点一行「在这个站上真跑通过」的序列。
+	// 为 nil 时整条回放路径判 skipped 并点名是没装配，绝不读成「用户还没生成」。
+	flows applypilot.SiteFlowStore
+	// flowsCause：装配那一刻建表失败的病因（空 = 表是好的）。带上它，跳过文案才说得出是哪一种坏。
+	flowsCause string
+	// stepRunnerFor 按工作流绑定的员工身份造回放执行器（真实现只在装配层拿得到工具注册表）。
+	// 为 nil 时把 nil 交给 applypilot.ReplayFlow——那句「浏览器执行器未装配」由它自己说，
+	// 这条病因就只有一个出处，不在 runner 与 replay 两处各写一遍。
+	stepRunnerFor func(workerID string) applypilot.StepRunner
 }
+
+// CandidateSource 每轮取一次「当前可用的求职档案 + 由它派生的检索条件 + 取不到时的病因」。
+//
+// 为什么必须现读而不是装配时读一次：档案是 <数据根>/applypilot/candidate.json 这个文件，
+// 界面上「保存」只改盘、不改内存里那份快照——旧形状下用户配完档案点「立即运行」照样回
+// 「无候选人配置」，只能重启进程。那一格空档会被读成「界面保存没生效」，而真凶是快照。
+// 病因（第三个返回值）非空表示「文件在、这一份读不出来」，文案必须与「没配」分开。
+type CandidateSource func() (*applypilot.Candidate, applypilot.Query, string)
 
 // ApplyPilotRunnerDeps 装配依赖。
 type ApplyPilotRunnerDeps struct {
 	AutoPilot      *applypilot.AutoPilot
 	Candidate      *applypilot.Candidate
 	CandidateCause string
-	Query          applypilot.Query
-	Loop           loopDispatcher
-	Log            runnerLog
+	// Candidates 每轮现读档案（界面上刚保存的那一份，下一轮就要生效）；nil 时退回上面的快照字段。
+	Candidates CandidateSource
+	Query      applypilot.Query
+	Loop       loopDispatcher
+	Log        runnerLog
+	// SiteFlows / SiteFlowsCause：站点序列的存储与「建不出来」那句病因（见 ApplyPilotRunner 同名字段）。
+	SiteFlows      applypilot.SiteFlowStore
+	SiteFlowsCause string
+	// StepRunners 按 workerID 造回放执行器；nil 时把 nil 交给 ReplayFlow，由它点名执行器未装配。
+	StepRunners func(workerID string) applypilot.StepRunner
 }
 
 // NewApplyPilotRunner 构造。
 func NewApplyPilotRunner(d ApplyPilotRunnerDeps) *ApplyPilotRunner {
-	return &ApplyPilotRunner{ap: d.AutoPilot, candidate: d.Candidate, candidateCause: d.CandidateCause, query: d.Query, loop: d.Loop, log: d.Log}
+	return &ApplyPilotRunner{ap: d.AutoPilot, candidate: d.Candidate, candidateCause: d.CandidateCause,
+		candSrc: d.Candidates, query: d.Query, loop: d.Loop, log: d.Log,
+		flows: d.SiteFlows, flowsCause: d.SiteFlowsCause, stepRunnerFor: d.StepRunners}
 }
 
 // loopDispatcher 派发员工画布的契约——与 schedule.Runner 同一形状、同一个生产实现
@@ -79,10 +116,30 @@ func (r *ApplyPilotRunner) RunWorkflow(ctx context.Context, wf *Workflow, reason
 		return RunFailed, "画布读不出来（库里那份 graph_json 解析失败" +
 			wf.GraphErr + "）：这一轮一个节点都没跑，先修库里的原文或在界面上重画"
 	}
+	// 站点回放排在投递之前：第 18 轮的出厂画布只有 wf_resume + wf_source 两枚节点，
+	// 一条都没碰 applyStageTypes；反过来老画布不含 wf_source，所以两条互不吃掉对方。
+	// 万一有人把两种节点都画上，按「有已验证序列就先重放」走——那条不花 token，也不抓职位列表。
+	if r.isSiteFlowWorkflow(wf) {
+		return r.runSiteFlow(ctx, wf)
+	}
 	if r.isApplyWorkflow(wf) {
 		return r.runApply(ctx, wf, reason)
 	}
 	return r.runGeneric(wf)
+}
+
+// isSiteFlowWorkflow 画布上是否有「招聘源」节点——即这一轮该不该走确定性回放那条路。
+//
+// 判据只看 wf_source 是否存在，和 runApply 那族一样刻意**不看**它的 flowStatus：状态是「还没生成」
+// 时也要进这条路径，因为只有这里的文案说得出「为什么这一轮什么都没投」；让它落到 runGeneric，
+// 画布就被当成普通步骤文本派给了员工，两节点画布看上去「跑成功了」。
+func (r *ApplyPilotRunner) isSiteFlowWorkflow(wf *Workflow) bool {
+	for _, n := range wf.Graph.Nodes {
+		if n.Type == NodeSource {
+			return true
+		}
+	}
+	return false
 }
 
 // isApplyWorkflow 是否包含自动投递工具链节点。
@@ -111,17 +168,27 @@ func (r *ApplyPilotRunner) runApply(ctx context.Context, wf *Workflow, reason st
 	if r.ap == nil {
 		return RunSkipped, "执行体未装配，跳过"
 	}
-	if r.candidate == nil {
-		if r.candidateCause != "" {
+	cand, query, cause := r.candidate, r.query, r.candidateCause
+	if r.candSrc != nil {
+		cand, query, cause = r.candSrc()
+	}
+	if cand == nil {
+		if cause != "" {
 			// 文件在、内容读不出来——这句必须与「没配」长得不一样，否则用户会去覆盖那份好档案。
-			return RunSkipped, "候选人档案不能用，跳过本轮：" + r.candidateCause
+			return RunSkipped, "候选人档案不能用，跳过本轮：" + cause +
+				"（这一份在盘上、只是读不出来：去工作流面板的「求职档案」看这句病因，或直接改 <数据根>/applypilot/candidate.json 的原文）"
 		}
-		return RunSkipped, "无候选人配置，跳过本轮（请在 <数据根>/applypilot/candidate.json 配置 AI 求职员工档案）"
+		return RunSkipped, "无候选人配置，跳过本轮（在工作流面板的「求职档案」里上传简历让 AI 生成，或直接写 <数据根>/applypilot/candidate.json）"
 	}
 	tailor := wantsTailor(wf)
-	apps, err := r.ap.RunRound(ctx, r.candidate, r.query, applypilot.RoundOptions{Tailor: tailor})
+	apps, err := r.ap.RunRound(ctx, cand, query, applypilot.RoundOptions{Tailor: tailor})
 	if err != nil {
 		switch {
+		case errors.Is(err, applypilot.ErrBoardsConfig):
+			// 「这份 boards.json 在、却一条都没接上」与「没配」是两句话（口径②）：
+			// 前者的下一步是去「招聘源」页签看那几条为什么接不上，后者的下一步才是去配一条。
+			return RunSkipped, "招聘源不能用，跳过本轮：" + err.Error() +
+				"（这一份在盘上、只是接不上：去工作流面板的「招聘源」看这几条，或改 <数据根>/applypilot/boards.json 的原文）"
 		case errors.Is(err, applypilot.ErrNoSources):
 			return RunSkipped, "未配置招聘源，跳过本轮：" + err.Error()
 		case errors.Is(err, applypilot.ErrAlreadyRunning):
@@ -132,6 +199,10 @@ func (r *ApplyPilotRunner) runApply(ctx context.Context, wf *Workflow, reason st
 	}
 	st := r.ap.Status()
 	summary := buildApplySummary(wf.Name, st.JobsFetched, apps, tailor, r.ap.TailorReady(), st.RoundCap, st.ProfileErrs, st.HistoryErr, st.Unpersisted)
+	// 配了却没接上的那几条单独追加在摘要末尾：它修正的是「抓取 N」的分母（用户配了 5 家，本轮只跑了 2 家）。
+	// 刻意不塞进 buildApplySummary 的参数表——那张表已经有三个「病因」位，再加一位要动十几处既有判据，
+	// 而这句只在「接上一部分」这一档出现，与整轮跳过那一档（ErrBoardsConfig）互斥。
+	summary += applySourcesNote(st.SourcesIssues)
 	r.log.Infof("[workflow] 工作流「%s」自动投递完成：%s", wf.Name, summary)
 	return RunOK, summary
 }
@@ -200,6 +271,18 @@ func buildApplySummary(name string, fetched int, apps []applypilot.Application, 
 		out += "（本轮档案读不出来：" + strings.Join(profileErrs, "；") + "）"
 	}
 	return out
+}
+
+// applySourcesNote 那几条「配了但本轮没接上」的看板，汇成摘要末尾的一句话（没坏时回空串，整段消失）。
+//
+// 为什么单独成一个函数（而不是把这句写在调用点的 if 里）：判据要能直接钉住这句话的形状，
+// 而 runApply 那条路上要凑出「引擎跑完 + 状态里有 issues」得装配一整套真抓取。
+func applySourcesNote(issues []string) string {
+	if len(issues) == 0 {
+		return ""
+	}
+	return "（另有 " + itoa(len(issues)) + " 条招聘源这条配置没接上，本轮只跑了剩下的那些：" +
+		strings.Join(issues, "；") + "——上面那个「抓取」数不是全部源的结果）"
 }
 
 // runGeneric 通用画布：把画布上的步骤真派发给工作流绑定的员工（agentloop 画布去执行）。

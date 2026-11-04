@@ -97,6 +97,11 @@ func (c *MockModelClient) ListModels() (jsonx.Object, error) {
 }
 
 func (c *MockModelClient) reply(req *model.ChatRequest) string {
+	// 固定回复：让「模型必须回某个形状」的那条链（简历正文抽档案要的是一个 JSON 对象）在离线
+	// 套件里真跑一遍。只在进程显式设了它时生效——不设时 mock 照旧回声，其余套件都吃那一条。
+	if v := os.Getenv("MOWEN_MOCK_REPLY"); v != "" {
+		return v
+	}
 	last := ""
 	if req != nil {
 		for _, m := range req.Messages {

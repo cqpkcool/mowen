@@ -153,6 +153,11 @@ type AutoPilotStatus struct {
 	// 这一头是「已经投了却记不住」——库里少那一行，下一轮的去重回问只会说「没投过」，同一个职位于是再投一遍。
 	// 摘要必须点名它，否则「投递 N 条」里混着库里查无此条的申请。
 	Unpersisted []string `json:"unpersisted"`
+	// SourcesIssues 本轮配了、却一条都没接上的看板（逐条一句，空 = 全都接上了）。
+	// 与 Cause 的分工：Cause 让整轮跳过，这一格是「接上了一部分」时那几条坏掉的——本轮照跑，
+	// 但摘要必须带上：半夜那一轮抓回 5 条，用户第二天读到的不该只是一个「抓取 5」，
+	// 那 3 家他配了却从来没被访问过。
+	SourcesIssues []string `json:"sources_issues"`
 }
 
 // NowMs 统一毫秒时间戳（测试可替换）。

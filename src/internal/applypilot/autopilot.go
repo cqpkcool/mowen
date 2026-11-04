@@ -3,6 +3,7 @@ package applypilot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -95,26 +96,55 @@ type Logger interface {
 // 一轮里的投递+写回也拿它（见 commit），避免同一条记录被人和机器各投一遍、或整行互相覆盖。
 type AutoPilot struct {
 	registry *Registry
+	// boards 每轮现读招聘源（见 BoardSource）；nil 时只用上面那份装配期注册表。
+	boards   BoardSource
 	browser  BrowserEngine
 	strategy Strategy
 	repo     Repo
-	llm      LLMRunner
-	renderer ResumeRenderer
-	log      Logger
-	status   AutoPilotStatus
-	mu       sync.Mutex
+	// repoVolatile 是「记录库没落成持久化」那句病因（空 = 会落盘），由装配层填（见 Deps）。
+	// 内存版仓库的每一条读都「成功」，所以口径 A 那条「快照读不出来就转人工」的闸永远不会响——
+	// 跨轮去重与每家公司上限对着一份重启即忘的表说话，同一批职位就会被投第二遍（投出去收不回来）。
+	repoVolatile string
+	llm          LLMRunner
+	renderer     ResumeRenderer
+	log          Logger
+	status       AutoPilotStatus
+	mu           sync.Mutex
 
 	runMu    sync.Mutex
 	reviewMu sync.Mutex
 }
 
+// BoardsRead 一轮开跑前对 boards.json 的一次现读结果。
+type BoardsRead struct {
+	Registry *Registry
+	// Cause 非空 = 这一轮**一个源都没接上**（文件读不出来，或写进去的几条全不认识）。
+	// 整轮必须跳过并原样带出这句，不许并入 ErrNoSources 的「未配置任何招聘源」（见 ErrBoardsConfig）。
+	Cause string
+	// Issues 接上了一部分时，那些没接上的逐条病因：本轮照跑，但摘要与「招聘源」页签都得看得见——
+	// 半夜那一轮抓回 5 条时，用户第二天读到的不该只是一个「抓取 5」。
+	Issues []string
+}
+
+// BoardSource 每轮取一次「当前可用的招聘源 + 接不上的说法」。
+//
+// 与 CandidateSource 同一条理由：boards.json 是盘上的一个文件，界面上「保存」只改盘、
+// 不改内存里那份装配期注册表。旧形状下用户加完看板点「立即运行」照样回「未配置招聘源」，
+// 只能重启进程——那格空档会被读成「界面保存没生效」，真凶是快照。
+type BoardSource func() BoardsRead
+
 // Deps AutoPilot 依赖装配。
 type Deps struct {
 	Registry *Registry
+	// Boards 每轮现读招聘源；nil 时退回上面那份装配期注册表（单测与不接文件的调用方）。
+	Boards   BoardSource
 	Browser  BrowserEngine
 	Strategy Strategy
 	Repo     Repo
-	LLM      LLMRunner
+	// RepoVolatileCause：Repo 是内存版（建表失败回落）时点名它为什么没落成盘上的。非空即每一轮
+	// 的自动提交一律降级成需人工，并把这句病因带进那条记录的备注与本轮摘要——见 AutoPilot.repoVolatile。
+	RepoVolatileCause string
+	LLM               LLMRunner
 	// Renderer 定制简历落盘器：LLM 非空但它为空时，定制文本只入库、投递仍用档案原件（并如实记一笔）。
 	Renderer ResumeRenderer
 	Log      Logger
@@ -131,13 +161,15 @@ func New(d Deps) *AutoPilot {
 		log = discardLogger{}
 	}
 	return &AutoPilot{
-		registry: d.Registry,
-		browser:  b,
-		strategy: d.Strategy,
-		repo:     d.Repo,
-		llm:      d.LLM,
-		renderer: d.Renderer,
-		log:      log,
+		registry:     d.Registry,
+		boards:       d.Boards,
+		browser:      b,
+		strategy:     d.Strategy,
+		repo:         d.Repo,
+		repoVolatile: d.RepoVolatileCause,
+		llm:          d.LLM,
+		renderer:     d.Renderer,
+		log:          log,
 	}
 }
 
@@ -161,7 +193,19 @@ func (a *AutoPilot) RunRound(ctx context.Context, c *Candidate, q Query, opt Rou
 	if c == nil {
 		return nil, nil
 	}
-	if a.registry == nil {
+	// 招聘源每轮现读（接了 Boards 就用现读的，否则退回装配期那份快照）。
+	reg, boardsCause, boardsIssues := a.registry, "", []string(nil)
+	if a.boards != nil {
+		rd := a.boards()
+		reg, boardsCause, boardsIssues = rd.Registry, rd.Cause, rd.Issues
+	}
+	if boardsCause != "" {
+		// 「文件在、一条都接不上」必须与「没配」分开说（见 ErrBoardsConfig）。
+		// 排在 TryLock 之前：一个源都没接上的一轮不该把状态翻成 running 再翻回来，
+		// 也不该占住整轮互斥——与 ErrAlreadyRunning 那条同一形状。
+		return nil, fmt.Errorf("%w：%s", ErrBoardsConfig, boardsCause)
+	}
+	if reg == nil {
 		return nil, ErrNoSources
 	}
 	if !a.runMu.TryLock() {
@@ -176,7 +220,9 @@ func (a *AutoPilot) RunRound(ctx context.Context, c *Candidate, q Query, opt Rou
 	roundCap := 0
 	// historyErr 本轮那份「跨轮去重 + 每家公司上限」读数的病因（空 = 读得出来）。与 roundCap
 	// 一样排在收尾的 setStatus 之前声明：状态是在 defer 里一次写全的。
-	historyErr := ""
+	// 初值取装配层那句「记录库没落成持久化」：内存版的每一条读都成功，下面那道闸因此永远不响，
+	// 而真相就是这份快照看不见上一轮——把它当成初值，降级与点名那条通路就一字不改地覆盖这种坏法。
+	historyErr := a.repoVolatile
 	// unpersisted 本轮那些「已经发出去、记录却没写进库」的条（收尾时一次写进状态）。
 	var unpersisted []string
 	a.setStatus(func(st *AutoPilotStatus) {
@@ -201,6 +247,8 @@ func (a *AutoPilot) RunRound(ctx context.Context, c *Candidate, q Query, opt Rou
 			st.HistoryErr = historyErr
 			// 落不进库的那几条同理跟着状态走：本轮全落库时它是 nil，正好把上一轮的账清掉，不跨轮残留。
 			st.Unpersisted = unpersisted
+			// 本轮那些「配了但没接上」的看板同理：一条都没配坏时是 nil，正好清掉上一轮的读数。
+			st.SourcesIssues = boardsIssues
 			st.UpdatedAt = nowMs()
 		})
 		a.log.Infof("[applypilot] 本轮：抓取 %d / 投递 %d / 人工 %d / 跳过 %d", fetched, applied, human, skipped)
@@ -211,7 +259,7 @@ func (a *AutoPilot) RunRound(ctx context.Context, c *Candidate, q Query, opt Rou
 			a.log.Warnf("[applypilot] 候选人档案写库失败（本轮照跑，重启后档案会退回旧版）：%v", err)
 		}
 	}
-	jobs, err := a.registry.AutoApplying(ctx, nil, q)
+	jobs, err := reg.AutoApplying(ctx, nil, q)
 	if err != nil {
 		// 有源失败但别家取回了职位：那一份照用，失败原因必须看得见（否则读起来像「今天没职位」）。
 		if len(jobs) == 0 {
@@ -625,8 +673,9 @@ func (a *AutoPilot) Skip(appID string) (Application, error) {
 
 // resumePath 定这一趟上传哪一份简历，并带回「为什么不是定制件」那一句（空串 = 用的就是钉住的那份）。
 //
-// 四种回退必须分头说：定制记录读不出来（库故障，重试可能好）／库里没有这一版（当时写库失败）／
-// 这一版没落盘（渲染器没给路径）／文件已被清走（盘上没了）。并成一句「文件不可用」就是把库故障
+// 五种回退必须分头说：定制记录读不出来（库故障，重试可能好）／库里没有这一版（当时写库失败）／
+// 这一版没落盘（渲染器没给路径）／文件已被清走（盘上确实没有）／文件读不到（Stat 自己坏了：
+// 名字非法、没权限、IO 故障——东西在，是我们看不见）。并成一句「文件不可用」就是把库故障
 // 伪装成材料问题（裁定③：批准轮用记录钉住的那份，文件没了才回退原件并说明）。
 func (a *AutoPilot) resumePath(rvID string, c *Candidate) (string, string) {
 	if rvID == "" {
@@ -650,8 +699,15 @@ func (a *AutoPilot) resumePath(rvID string, c *Candidate) (string, string) {
 		return c.ResumePath, "定制简历没有落盘文件（" + rvID + "），本次上传档案原件"
 	}
 	if _, err := os.Stat(rv.StoragePath); err != nil {
-		a.log.Warnf("[applypilot] 定制简历文件已不存在（rv=%s, path=%s）：%v", rvID, rv.StoragePath, err)
-		return c.ResumePath, "定制简历文件已不存在（" + rv.StoragePath + "），本次上传档案原件"
+		if os.IsNotExist(err) {
+			a.log.Warnf("[applypilot] 定制简历文件已不存在（rv=%s, path=%s）", rvID, rv.StoragePath)
+			return c.ResumePath, "定制简历文件已不存在（" + rv.StoragePath + "），本次上传档案原件"
+		}
+		// Stat 失败还可能是名字非法／没权限／IO 坏了——那一刻文件很可能在盘上好好待着。
+		// 说成「已被清走」会把人支去重传原件，而该查的是这一条路径为什么读不到（五档点名的最后一刀）。
+		a.log.Warnf("[applypilot] 定制简历文件读不到（rv=%s, path=%s）：%v", rvID, rv.StoragePath, err)
+		return c.ResumePath, "定制简历文件读不到（" + rv.StoragePath + "：" + err.Error() +
+			"），本次上传档案原件——这不是「文件被删了」"
 	}
 	return rv.StoragePath, ""
 }

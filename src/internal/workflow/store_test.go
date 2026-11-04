@@ -22,39 +22,10 @@ func newTestStore(t *testing.T) *Store {
 	return s
 }
 
-func TestStore_SeedBuiltins_Idempotent(t *testing.T) {
-	s := newTestStore(t)
-	if err := s.SeedBuiltins(); err != nil {
-		t.Fatalf("SeedBuiltins#1: %v", err)
-	}
-	// 第二次播种应幂等：不报错且仍只有两条内置。
-	if err := s.SeedBuiltins(); err != nil {
-		t.Fatalf("SeedBuiltins#2: %v", err)
-	}
-	all, err := s.List()
-	if err != nil {
-		t.Fatalf("List: %v", err)
-	}
-	if len(all) != 2 {
-		t.Fatalf("内置工作流数量应为 2，实际 %d", len(all))
-	}
-	// 校验两条内置 id 与触发方式。
-	byID := map[string]Workflow{}
-	for _, w := range all {
-		byID[w.ID] = w
-	}
-	def, ok := byID[BuiltinDefaultID]
-	if !ok || !def.Builtin || def.Trigger != TriggerManual {
-		t.Fatalf("默认工作流不符合预期: %+v", def)
-	}
-	app, ok := byID[BuiltinAutoApplyID]
-	if !ok || !app.Builtin || app.Trigger != TriggerAuto || app.IntervalSec <= 0 {
-		t.Fatalf("自动投简历工作流不符合预期: %+v", app)
-	}
-	if len(app.Graph.Nodes) < 6 || len(app.Graph.Edges) < 5 {
-		t.Fatalf("自动投简历画布节点/边过少: nodes=%d edges=%d", len(app.Graph.Nodes), len(app.Graph.Edges))
-	}
-}
+// 内置工作流（「默认工作流」/「自动投简历」）已于 2026-11-04 整族删除，播种入口、Builtin 列与两枚
+// 出厂模板随之消失，只围绕内置的用例（TestStore_SeedBuiltins_Idempotent、
+// TestStore_TemplatesAreFreshAndNonBuiltin）一并作废。
+// 老库里残留的两行由 EnsureSchema 里那两条按固定 id 的 DELETE 清扫（见 store.go）。
 
 func TestStore_CRUD_AndRuns(t *testing.T) {
 	s := newTestStore(t)
@@ -115,16 +86,19 @@ func TestStore_CRUD_AndRuns(t *testing.T) {
 	}
 }
 
-func TestStore_DeleteLeavesBuiltinUntouched(t *testing.T) {
+func TestStore_DeleteRemovesDefinition(t *testing.T) {
 	s := newTestStore(t)
-	_ = s.SeedBuiltins()
-	// 删除内置：store 不拦截（由 handler 拦截），这里只验证 store 本身行为一致。
-	if err := s.Delete(BuiltinDefaultID); err != nil {
-		t.Fatalf("Delete builtin at store level: %v", err)
+	// 自建工作流删除后取回应为 nil。
+	w := &Workflow{Name: "待删"}
+	if err := s.Save(w); err != nil {
+		t.Fatalf("Save: %v", err)
 	}
-	got, _ := s.Get(BuiltinDefaultID)
+	if err := s.Delete(w.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	got, _ := s.Get(w.ID)
 	if got != nil {
-		t.Fatal("store 层未拦截内置删除（预期 handler 层拦截，store 不强制）——此处仅确认行为一致")
+		t.Fatal("删除后仍可取回")
 	}
 }
 
@@ -204,28 +178,6 @@ func TestStore_SaveSetsCreatedAt(t *testing.T) {
 	got, _ := s.Get(w.ID)
 	if got.CreatedAt != created {
 		t.Fatalf("更新不应改 created_at：%d -> %d", created, got.CreatedAt)
-	}
-}
-
-func TestStore_TemplatesAreFreshAndNonBuiltin(t *testing.T) {
-	def := DefaultWorkflowTemplate()
-	if def.ID != "" || def.Builtin {
-		t.Fatalf("默认工作流模板不应带内置 id/标记：%+v", def)
-	}
-	if len(def.Graph.Nodes) != 5 {
-		t.Fatalf("默认画布应 5 个节点，实得 %d", len(def.Graph.Nodes))
-	}
-	ap := AutoApplyWorkflowTemplate()
-	if ap.ID != "" || ap.Builtin || ap.Trigger != TriggerAuto || ap.IntervalSec <= 0 {
-		t.Fatalf("自动投简历模板不符合预期：%+v", ap)
-	}
-	if len(ap.Graph.Nodes) < 6 {
-		t.Fatalf("自动投简历画布节点过少：%d", len(ap.Graph.Nodes))
-	}
-	// 每次调用都应是独立副本：改一份不应污染下一次。
-	ap.Graph.Nodes[0].Name = "被改坏"
-	if again := AutoApplyWorkflowTemplate(); again.Graph.Nodes[0].Name == "被改坏" {
-		t.Fatal("模板不是独立副本")
 	}
 }
 

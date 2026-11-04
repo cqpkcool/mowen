@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -200,9 +202,34 @@ func (d *PlaywrightDriver) exec(ctx context.Context, script string) error {
 		return err
 	}
 	defer os.Remove(tmp)
-	_, err := d.runner(ctx, node, tmp)
-	return err
+	out, err := d.runner(ctx, node, tmp)
+	if err == nil {
+		return nil
+	}
+	// 脚本把精确病因写在 console.error（「找不到表单字段：#first_name」「提交后未检测到成功确认（可能被验证码或必填项拦下）」），
+	// 而非零退出交给 Go 的只有 exit status 1。丢掉那份输出 = 三种完全不同的故障（选择器改版、被验证码拦下、node 没装）
+	// 在审核队列里读起来同一句，口径②要的「点名原因」停在 node 的 stdout 里没走出来。
+	return withNodeOutput(err, out)
 }
+
+// withNodeOutput 把命令输出的尾部（脚本那句病因，它总是打在最后）并进错误。
+//
+// 只留尾部、且按 rune 截：Playwright 的 dump 能到几百 KB，整份塞进库里那条备注会把界面那一行撑坏；
+// 按字节切会把中文截成半个字（备注里出现乱码比少几个字更糟）。空白压成一格是因为备注是单行文本。
+func withNodeOutput(err error, out []byte) error {
+	tail := strings.Join(strings.Fields(string(out)), " ")
+	if tail == "" {
+		return err
+	}
+	r := []rune(tail)
+	if len(r) > nodeErrTailRunes {
+		tail = "…" + string(r[len(r)-nodeErrTailRunes:])
+	}
+	return fmt.Errorf("%w：%s", err, tail)
+}
+
+// nodeErrTailRunes 是并进错误的那句输出的上限（与 filesnap.briefOut 同一档，够装下一整句 console.error）。
+const nodeErrTailRunes = 200
 
 // playwrightScript 生成单会话脚本：launch 一次 → goto → 逐条动作 → click 提交 → 校验成功文案 → close。
 //
@@ -210,9 +237,22 @@ func (d *PlaywrightDriver) exec(ctx context.Context, script string) error {
 //   - 填表 / 上传找不到控件就抛错（站点计划给出的选择器是必需项，静默跳过等于漏填后照交）；
 //   - 提交按钮找不到同样抛错，不拿「页面上恰好有别的 submit」蒙混；
 //   - 配了成功文案就必须在提交后的页面里命中一条，否则以非零退出——「按钮点到了」不是投递成功。
+//
+// 引擎来源与浏览器本体（两条都得由脚本自己认，缺一枚就永远投不出去）：
+//   - require 先认 playwright（自带下载的浏览器），再认 playwright-core（只有引擎、浏览器用机器上已有的）。
+//     只认前者的那份装配在「装了 core 没装全」的环境里每次投递都只回一句 Cannot find module 'playwright'，
+//     而那台机器其实完全能投；两档都认不出时脚本自己点名该装哪个，不留在 node 的栈里。
+//   - MOWEN_CHROME 给出可执行文件路径时按它启动（与 e2e 那套 harness 同一个变量名）。playwright 自带的那枚
+//     浏览器版本钉死，装不上它就该用系统 Chrome，而不是让用户去猜哪一枚浏览器没下载。
 func playwrightScript(spec []byte) string {
 	return "const s=" + string(spec) + ";" +
-		"require('playwright').chromium.launch().then(async b=>{try{const p=await b.newPage();" +
+		"const pw=(function(){try{return require('playwright')}" +
+		"catch(e){try{return require('playwright-core')}" +
+		"catch(e2){console.error('投递引擎没装：装 playwright 或 playwright-core 任一（npm i playwright-core），" +
+		"或把 node_modules 指到装有它们的那一份（NODE_PATH）。node 报的是 '+e2.message);process.exit(1)}}})();" +
+		"const opt={headless:true};" +
+		"if(process.env.MOWEN_CHROME)opt.executablePath=process.env.MOWEN_CHROME;" +
+		"pw.chromium.launch(opt).then(async b=>{try{const p=await b.newPage();" +
 		"if(s.url)await p.goto(s.url,{waitUntil:'domcontentloaded'});" +
 		"for(const a of (s.actions||[])){if(a.kind==='fill'){const loc=p.locator(a.selector).first();if(!(await loc.count()))throw new Error('找不到表单字段：'+a.selector);await loc.fill(a.value);}" +
 		"else if(a.kind==='upload'){const loc=p.locator(a.selector||'input[type=file]').first();if(!(await loc.count()))throw new Error('找不到上传控件：'+(a.selector||'input[type=file]'));await loc.setInputFiles(a.path);}}" +

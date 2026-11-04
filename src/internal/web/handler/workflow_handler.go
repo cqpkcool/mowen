@@ -3,8 +3,12 @@ package handler
 import (
 	"errors"
 	"strings"
+	"time"
+
+	cfg "github.com/mowen/mowen-go/src/internal/config"
 
 	"github.com/mowen/mowen-go/src/internal/applypilot"
+	"github.com/mowen/mowen-go/src/internal/common"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/schedule"
 	"github.com/mowen/mowen-go/src/internal/web/services"
@@ -23,6 +27,19 @@ type WorkflowHandler struct {
 	store     *workflow.Store
 	scheduler *workflow.Scheduler
 	ap        *applypilot.AutoPilot
+	// cand / candCfg：AI 求职员工档案的读写与提取，以及取 UploadsDir 的配置。
+	// 为 nil 时三条档案出口统一 503（档案面板打不开，但工作流其余部分照跑）。
+	cand    CandidateService
+	candCfg cfg.ConfigService
+	// boards：招聘源清单（boards.json）的读写与试抓。为 nil 时那三条出口统一 503，
+	// 与档案同一形状——招聘源面板打不开，工作流其余部分照跑。
+	boards BoardService
+	// siteGen / siteFlows 站点工作流（一个招聘源一份已验证序列）的生成链与读侧。
+	// siteFlowCause 装配时建表失败的那句病因：非空时三条出口统一 503 并把它带回界面，
+	// 不许读成「这个招聘源还没生成过工作流」。
+	siteGen       SiteFlowGeneratorService
+	siteFlows     SiteFlowStoreService
+	siteFlowCause string
 }
 
 // NewWorkflowHandler 构造。
@@ -32,18 +49,26 @@ func NewWorkflowHandler(store *workflow.Store, scheduler *workflow.Scheduler, ap
 
 func (h *WorkflowHandler) register(r *services.Router) {
 	// 字面段路由在前：Router 按段数匹配，但保持「具体段先于 :id」这条本仓既有口径。
-	r.Get("/api/ai/workflows/presets/:name", h.preset)
+	// 档案三条必须先注册：/api/ai/workflows/candidate 与 /:id 同段数，字面段要排在通配之前。
+	h.registerCandidateRoutes(r)
+	h.registerBoardRoutes(r)
 	r.Get("/api/ai/workflows/applications", h.applications)
 	r.Post("/api/ai/workflows/applications/:appId/approve", h.approveApp)
 	r.Post("/api/ai/workflows/applications/:appId/skip", h.skipApp)
 	r.Get("/api/ai/workflows", h.list)
 	r.Post("/api/ai/workflows", h.create)
+	// 目录四条必须排在 /:id 之前：/folders 与 /:id 同段数，字面段先注册才不会被通配吃掉。
+	r.Get("/api/ai/workflows/folders", h.listFolders)
+	r.Post("/api/ai/workflows/folders", h.createFolder)
+	r.Put("/api/ai/workflows/folders/:fid", h.updateFolder)
+	r.Delete("/api/ai/workflows/folders/:fid", h.deleteFolder)
 	r.Get("/api/ai/workflows/:id", h.get)
 	r.Put("/api/ai/workflows/:id", h.update)
 	r.Delete("/api/ai/workflows/:id", h.delete)
 	r.Post("/api/ai/workflows/:id/toggle", h.toggle)
 	r.Post("/api/ai/workflows/:id/run", h.runNow)
 	r.Get("/api/ai/workflows/:id/runs", h.runs)
+	h.registerSiteFlowRoutes(r)
 }
 
 // ready 未装配（store 为 nil）时统一降级返回 503。
@@ -64,7 +89,103 @@ func (h *WorkflowHandler) list(c *services.Ctx) error {
 	for i := range wfs {
 		arr.Add(h.wfJSON(&wfs[i]))
 	}
-	c.Ok(jsonx.NewObject().Put("workflows", arr))
+	// 左栏是「任意目录树」：目录必须与工作流一起下发，否则前端拼不出层次。
+	// 目录读失败不许当成「没有目录」（否则用户建的分类会凭空消失），单独回 500 点名。
+	folders, ferr := h.store.ListFolders()
+	if ferr != nil {
+		c.Fail(500, "WORKFLOW_FOLDERS_FAILED", ferr.Error())
+		return nil
+	}
+	farr := jsonx.NewArray()
+	for i := range folders {
+		farr.Add(folderJSON(&folders[i]))
+	}
+	c.Ok(jsonx.NewObject().Put("workflows", arr).Put("folders", farr))
+	return nil
+}
+
+// folderJSON 目录的外部形状：前端按 parentId 组建任意层级树。
+func folderJSON(f *workflow.Folder) jsonx.Object {
+	return jsonx.NewObject().Put("id", f.ID).Put("name", f.Name).Put("parentId", f.ParentID)
+}
+
+// listFolders 单独列目录（列表接口已一并下发，这条留给「只刷新目录」的场合）。
+func (h *WorkflowHandler) listFolders(c *services.Ctx) error {
+	if !h.ready() {
+		c.Fail(503, "WORKFLOW_NOT_READY", "工作流模块未装配")
+		return nil
+	}
+	fs, err := h.store.ListFolders()
+	if err != nil {
+		c.Fail(500, "WORKFLOW_FOLDERS_FAILED", err.Error())
+		return nil
+	}
+	arr := jsonx.NewArray()
+	for i := range fs {
+		arr.Add(folderJSON(&fs[i]))
+	}
+	c.Ok(jsonx.NewObject().Put("folders", arr))
+	return nil
+}
+
+// createFolder 新建目录（name + 可选 parentId，parentId 空=根层）。
+func (h *WorkflowHandler) createFolder(c *services.Ctx) error {
+	if !h.ready() {
+		c.Fail(503, "WORKFLOW_NOT_READY", "工作流模块未装配")
+		return nil
+	}
+	body := c.Body()
+	name := strings.TrimSpace(body.Str("name"))
+	if name == "" {
+		c.Fail(400, "WORKFLOW_FOLDER_NAME_EMPTY", "目录名不能为空")
+		return nil
+	}
+	f := &workflow.Folder{Name: name, ParentID: body.Str("parentId")}
+	if err := h.store.SaveFolder(f); err != nil {
+		c.Fail(common.ErrHTTPStatus(err), "WORKFLOW_FOLDER_SAVE_FAILED", err.Error())
+		return nil
+	}
+	c.Ok(folderJSON(f))
+	return nil
+}
+
+// updateFolder 重命名目录（parentId 不在这条里改：左栏菜单只给「重命名」，移动另开入口再说）。
+func (h *WorkflowHandler) updateFolder(c *services.Ctx) error {
+	if !h.ready() {
+		c.Fail(503, "WORKFLOW_NOT_READY", "工作流模块未装配")
+		return nil
+	}
+	f, err := h.store.GetFolder(c.Param("fid"))
+	if err != nil {
+		c.Fail(common.ErrHTTPStatus(err), "WORKFLOW_FOLDER_GET_FAILED", err.Error())
+		return nil
+	}
+	if f == nil {
+		c.Fail(404, "WORKFLOW_FOLDER_NOT_FOUND", "目录不存在")
+		return nil
+	}
+	if v := strings.TrimSpace(c.Body().Str("name")); v != "" {
+		f.Name = v
+	}
+	if err := h.store.SaveFolder(f); err != nil {
+		c.Fail(common.ErrHTTPStatus(err), "WORKFLOW_FOLDER_SAVE_FAILED", err.Error())
+		return nil
+	}
+	c.Ok(folderJSON(f))
+	return nil
+}
+
+// deleteFolder 删除空目录（非空时 400 点名让用户先清空，见 store.DeleteFolder）。
+func (h *WorkflowHandler) deleteFolder(c *services.Ctx) error {
+	if !h.ready() {
+		c.Fail(503, "WORKFLOW_NOT_READY", "工作流模块未装配")
+		return nil
+	}
+	if err := h.store.DeleteFolder(c.Param("fid")); err != nil {
+		c.Fail(common.ErrHTTPStatus(err), "WORKFLOW_FOLDER_DELETE_FAILED", err.Error())
+		return nil
+	}
+	c.Ok(jsonx.NewObject().Put("ok", true))
 	return nil
 }
 
@@ -85,13 +206,12 @@ func (h *WorkflowHandler) create(c *services.Ctx) error {
 	}
 	w := &workflow.Workflow{
 		Name:        name,
-		Builtin:     false,
 		Enabled:     true,
 		Trigger:     body.Str("trigger"),
 		Cron:        body.Str("cron"),
 		IntervalSec: body.IntOr("intervalSec", 0),
 		WorkerID:    body.Str("workerId"),
-		LoopType:    body.Str("loopType"),
+		FolderID:    body.Str("folderId"),
 		Graph:       graph,
 	}
 	if w.Trigger == "" {
@@ -167,10 +287,11 @@ func (h *WorkflowHandler) update(c *services.Ctx) error {
 	if body.Has("workerId") {
 		w.WorkerID = body.Str("workerId")
 	}
-	if body.Has("loopType") {
-		w.LoopType = body.Str("loopType")
+	// folderId 同 workerId：Has 判有没有表达，空串 = 移回根层。
+	if body.Has("folderId") {
+		w.FolderID = body.Str("folderId")
 	}
-	// 画布按「有没有传这一格」判，而不是「传过来有没有节点」：与上面 workerId/loopType 同口径。
+	// 画布按「有没有传这一格」判，而不是「传过来有没有节点」：与上面 workerId/folderId 同口径。
 	// 旧写法 len(g.Nodes)>0 会把「存一份空画布」当成「没传」而保留旧图——将来若有清空白板的入口，
 	// 界面会表现为「怎么清都清不掉」，而接口层面看是保存成功。
 	if body.Has("graph") {
@@ -191,19 +312,10 @@ func (h *WorkflowHandler) update(c *services.Ctx) error {
 	return nil
 }
 
-// delete 删除工作流（内置件不可删）。
+// delete 删除工作流。
 func (h *WorkflowHandler) delete(c *services.Ctx) error {
 	if !h.ready() {
 		c.Fail(503, "WORKFLOW_NOT_READY", "工作流模块未装配")
-		return nil
-	}
-	w, err := h.store.Get(c.Param("id"))
-	if err != nil {
-		c.Fail(500, "WORKFLOW_GET_FAILED", err.Error())
-		return nil
-	}
-	if w != nil && w.Builtin {
-		c.Fail(400, "WORKFLOW_BUILTIN_PROTECTED", "内置工作流不可删除")
 		return nil
 	}
 	if err := h.store.Delete(c.Param("id")); err != nil {
@@ -288,25 +400,6 @@ func (h *WorkflowHandler) runs(c *services.Ctx) error {
 			Put("status", r.Status).Put("summary", r.Summary).Put("durationMs", r.DurationMs))
 	}
 	c.Ok(jsonx.NewObject().Put("runs", arr))
-	return nil
-}
-
-// preset 取一份出厂画布（前端「新建」与「自动投简历」按钮共用同一出处，不再各写一份节点表）。
-//
-// 名字只认两条：default（通用画布）与 auto-apply（投递画布）。模板不带 id，前端把它铺进
-// 编辑器后照常走 POST 保存，id 由 Store.Save 生成。
-func (h *WorkflowHandler) preset(c *services.Ctx) error {
-	var w workflow.Workflow
-	switch c.Param("name") {
-	case "default":
-		w = workflow.DefaultWorkflowTemplate()
-	case "auto-apply":
-		w = workflow.AutoApplyWorkflowTemplate()
-	default:
-		c.Fail(404, "WORKFLOW_PRESET_NOT_FOUND", "预设工作流不存在")
-		return nil
-	}
-	c.Ok(h.wfJSON(&w))
 	return nil
 }
 
@@ -566,12 +659,17 @@ func (h *WorkflowHandler) wfJSON(w *workflow.Workflow) jsonx.Object {
 	for _, e := range w.Graph.Edges {
 		edges.Add(jsonx.NewObject().Put("id", e.ID).Put("from", e.From).Put("to", e.To))
 	}
+	// nextRunCause 是**读时派生**的病因（不入库）：cron / 间隔是用户随时会改的两格，
+	// 落库的那句话必然滞后。为空 = 触发策略正常；非空 = 这一条自动触发退化了，界面必须原样画出，
+	// 否则「写法合法却永不命中的 cron」在界面上和「还没到点」长得一模一样（口径②：降级要点名）。
+	_, cause := workflow.NextTriggerWithCause(w, time.Now())
 	return jsonx.NewObject().
-		Put("id", w.ID).Put("name", w.Name).Put("builtin", w.Builtin).Put("enabled", w.Enabled).
+		Put("id", w.ID).Put("name", w.Name).Put("enabled", w.Enabled).
 		Put("trigger", w.Trigger).Put("cron", w.Cron).Put("intervalSec", w.IntervalSec).
-		Put("workerId", w.WorkerID).Put("loopType", w.LoopType).
+		Put("workerId", w.WorkerID).Put("folderId", w.FolderID).
 		Put("nodes", nodes).Put("edges", edges).
 		Put("graphUnreadable", w.GraphUnreadable).Put("graphErr", w.GraphErr).
 		Put("lastRunAt", w.LastRunAt).Put("lastStatus", w.LastStatus).
-		Put("lastSummary", w.LastSummary).Put("nextRunAt", w.NextRunAt)
+		Put("lastSummary", w.LastSummary).Put("nextRunAt", w.NextRunAt).
+		Put("nextRunCause", cause)
 }

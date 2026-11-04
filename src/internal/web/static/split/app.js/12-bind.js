@@ -159,7 +159,6 @@
       });
     });
     $('#wfNewWf').addEventListener('click', wfNewWf);
-    $('#wfNewApply').addEventListener('click', wfNewApplyWf);
     $('#wfReloadWfs').addEventListener('click', function () { wfLoadWfs(); });
     $('#wfWfSearch').addEventListener('input', function () { wfFilterList(this.value); });
     bindWfRailResizer();

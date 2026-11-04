@@ -49,6 +49,9 @@ type BoardSpec struct {
 // 只有「这个文件不存在」才等于没配（返回空清单且 err==nil，安全：不联网、不裸爬）；
 // 文件在却读不出来（权限/IO/盘坏）必须把错误带回去——不然它会被叫成「未配置招聘源」，
 // 用户去核对文件内容，而该核对的是权限（口径②：降级必须点名）。
+//
+// 认不出的那几条**照原样交出**，不再在这里悄悄丢掉：丢掉就没人看得见它，界面也就没法让用户去改
+// 一条自己读不到的配置（与「部分读数」同一口径）。谁能用、谁不能用由 BoardIssue 逐条说。
 func LoadBoards(path string) ([]BoardSpec, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -65,15 +68,116 @@ func LoadBoards(path string) ([]BoardSpec, error) {
 	for _, s := range specs {
 		s.Type = strings.ToLower(strings.TrimSpace(s.Type))
 		s.Token = strings.TrimSpace(s.Token)
-		if s.Type == "" || s.Token == "" {
-			continue
-		}
 		if s.Limit <= 0 {
 			s.Limit = 50
 		}
 		out = append(out, s)
 	}
 	return out, nil
+}
+
+// 三种「这一条用不了」的病因（唯一出处：界面横幅、PUT 校验、每轮现读三处共用同一把尺）。
+const (
+	boardIssueNoType  = "没写类型（type 只认 greenhouse / lever / ashby）"
+	boardIssueBadType = "类型不认识（内置抓取器只有 greenhouse / lever / ashby 三家）"
+	boardIssueNoToken = "没写看板标识（token：greenhouse 的 board token，lever·ashby 的公司名）"
+)
+
+// BoardIssue 一条看板配置为什么用不了；空串 = 能用。
+//
+// 为什么逐条说：boards.json 里写了三条而 type 全拼错时注册表是空的，空注册表只会回一句
+// 「未配置任何招聘源」——用户明明配过，读到这句会以为保存没生效，于是再配一遍、再听一遍那句谎话。
+func BoardIssue(s BoardSpec) string {
+	t := strings.ToLower(strings.TrimSpace(s.Type))
+	if t == "" {
+		return boardIssueNoType
+	}
+	s.Type = t
+	if boardFetch(s, nil) == nil {
+		return boardIssueBadType
+	}
+	if strings.TrimSpace(s.Token) == "" {
+		return boardIssueNoToken
+	}
+	return ""
+}
+
+// BoardIssues 逐条点名「哪几条用不了」，按清单里的行序（第 1 条起算，界面上就按这个序画行）。
+func BoardIssues(specs []BoardSpec) []string {
+	var out []string
+	for i, s := range specs {
+		if why := BoardIssue(s); why != "" {
+			out = append(out, fmt.Sprintf("第 %d 条：%s", i+1, why))
+		}
+	}
+	return out
+}
+
+// UsableBoards 清单里真正能用的那几条（注册表与「配了几家」的读数共用这一处判定）。
+func UsableBoards(specs []BoardSpec) []BoardSpec {
+	out := make([]BoardSpec, 0, len(specs))
+	for _, s := range specs {
+		if BoardIssue(s) == "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// BoardsBlock 这一轮是不是一个源都没接上；回空串表示至少接上一条（可以跑）。
+//
+// 三种形状各说一句，且都不许并进 ErrNoSources 那句「未配置任何招聘源」：
+// 清单为空（文件不在）→ 空串，由 ErrNoSources 去点名那个文件——那句在这一格是对的；
+// 写了 N 条、一条都不认得 → 点名「N 条没一条接上」加逐条原因；
+// 文件读不出来 → 调用方自己带 IO/JSON 的原文，不走这里。
+func BoardsBlock(specs []BoardSpec) string {
+	if len(specs) == 0 || len(UsableBoards(specs)) > 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d 条没一条接上（%s）", len(specs), strings.Join(BoardIssues(specs), "；"))
+}
+
+// NewBoardSource 造一个「每次调用现读这个文件」的 BoardSource（生产装配用它；路径由调用方给，
+// 本包不认识数据根）。三态在这里一次收敛，界面上与摘要里那三句话因此是同一把尺：
+// 文件不在 → 空注册表 + 无病因（让 ErrNoSources 去点名那个文件）；
+// 文件在、读不出来 → 只回病因，整轮跳过；
+// 文件在、全接不上 → 病因；接上一部分 → 注册表照用，坏的那几条进 Issues 让摘要点名。
+func NewBoardSource(path func() string, client *http.Client) BoardSource {
+	return func() BoardsRead {
+		if path == nil {
+			return BoardsRead{Registry: BuildRegistry(nil, client)}
+		}
+		p := path()
+		if p == "" {
+			return BoardsRead{Registry: BuildRegistry(nil, client)}
+		}
+		specs, err := LoadBoards(p)
+		if err != nil {
+			return BoardsRead{Cause: "boards.json 读不出来：" + err.Error()}
+		}
+		reg := BuildRegistry(specs, client)
+		if block := BoardsBlock(specs); block != "" {
+			return BoardsRead{Registry: reg, Cause: block}
+		}
+		return BoardsRead{Registry: reg, Issues: BoardIssues(specs)}
+	}
+}
+
+// ProbeBoard 现抓一块看板一次，只回「取回几条」，不入库也不评分。
+//
+// 界面上那枚「试抓」用的就是它：token 拼错、站点换了接口这类事，应该在用户按下保存的这一分钟
+// 说破，而不是等下一轮调度在日志里悄悄失败——那时界面上只会多一条「本轮没职位」。
+// 失败时也把已取回的条数带回去：一家挂了但它先返回过一半职位，两个数都要看得见。
+func ProbeBoard(ctx context.Context, s BoardSpec, client *http.Client) (int, error) {
+	f := boardFetch(s, client)
+	if f == nil {
+		return 0, fmt.Errorf("这条看板用不了：%s", BoardIssue(s))
+	}
+	js, err := f(ctx, Query{})
+	if err != nil {
+		return len(js), err
+	}
+	return len(js), nil
 }
 
 // BuildRegistry 按看板清单构建带真实抓取实现的注册表；清单为空时返回仅含空适配器的注册表（安全默认）。
@@ -88,10 +192,10 @@ func BuildRegistry(specs []BoardSpec, client *http.Client) *Registry {
 	byType := map[string][]FetchFunc{}
 	var order []string // 首次出现的类型顺序：注册顺序即 List() 顺序，保持稳定可测
 	for _, s := range specs {
-		f := boardFetch(s, client)
-		if f == nil {
-			continue
+		if BoardIssue(s) != "" {
+			continue // 用不了的那条不注册：判据与界面上的横幅是同一句（见 BoardIssue）
 		}
+		f := boardFetch(s, client)
 		if _, ok := byType[s.Type]; !ok {
 			order = append(order, s.Type)
 		}

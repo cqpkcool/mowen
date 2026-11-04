@@ -199,11 +199,11 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	}
 
 	// 工作流模块（模仿定时任务）：store + 执行器 + 进程级调度器（无任值守）。
-	// 执行器的 Runner 由 applypilot 引擎驱动（自动投简历等内置工作流真正跑一轮投递）；
+	// 执行器的 Runner 由 applypilot 引擎驱动（自动投简历等工作流真正跑一轮投递）；
 	// 用户自建工作流走通用图遍历记录执行。
-	// ⚠ 刻意不自动播种内置工作流：启动后工作流列表为空，由用户点击「新建」弹出默认画布自行搭建
-	// （与 agentloop「加载默认画布」同一模式）。SeedBuiltins / defaultWorkflowDef / autoApplyWorkflowDef
-	// 仍保留给单测与未来按需播种使用。
+	// ⚠ 刻意不预置任何工作流：老版本的两条内置（「默认工作流」/「自动投简历」）已整族删除
+	// （2026-11-04 用户裁定「一点用也没有」，EnsureSchema 里按固定 id 清扫旧库残留行），
+	// 启动后工作流列表是空树，由用户右键新建分类 / 工作流。
 	wfStore := workflow.NewStore(d.DB)
 	if err := wfStore.EnsureSchema(); err != nil {
 		log.Warnf("[workflow] 建表失败，工作流模块不可用：%v", err)
@@ -215,18 +215,46 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		//
 		// 持久化：默认用 SQLite（与 workflow 同库、全局单连接），使职位/投递/简历版本跨重启可累积；
 		// EnsureSchema 失败则回落内存版，保证模块不致命降级。
+		// 回落这件事不能只停在日志里：内存版的每一条读都「成功」，跨轮去重与每家公司上限于是对着一份
+		// 重启即忘的表说话，同一批职位会被投第二遍。把病因交给 AutoPilot，每一轮的自动提交一律降级为需人工。
 		wfRepo := applypilot.Repo(workflow.NewMemRepo())
+		wfRepoVolatile := ""
 		sr := applypilot.NewSQLiteRepo(d.DB)
 		if serr := sr.EnsureSchema(); serr == nil {
 			wfRepo = sr
 		} else {
+			wfRepoVolatile = "投递记录库没落成持久化（" + serr.Error() + "），上一轮投过的记录不在这份表里"
 			log.Warnf("[workflow] applypilot SQLite 建表失败，回落内存仓储：%v", serr)
 		}
-		// 招聘看板：从 <rootDir>/applypilot/boards.json 加载公开 posting API 接入（零 token 抓取）；
-		// 文件缺失则注册表为空适配器（安全：不联网、不裸爬）。
-		boardsPath := filepath.Join(d.Config.RootDir(), common.ApplyPilotDirName, "boards.json")
+		// 招聘看板：从 <rootDir>/applypilot/boards.json 加载公开 posting API 接入（零 token 抓取）。
+		// 这一份只当装配期兜底快照（单测与没接现读的裁剪构建走它）；生产每一轮现读见 wfBoards.Source()——
+		// 界面上「保存」只改盘，快照跟不上（与档案那一族同一个病根，第 15 轮）。
+		wfBoards := newApplyBoardService(func() string {
+			return filepath.Join(d.Config.RootDir(), common.ApplyPilotDirName, "boards.json")
+		}, &http.Client{Timeout: 15 * time.Second}, common.LogOf("ApplyBoards"))
+		// 站点工作流（第 18 轮）：ap_site_flows 与投递记录同一条连接，建表单独试一次。
+		// 建不出来必须把病因带到 HTTP 层——否则界面上「这个招聘源还没生成工作流」会把库的故障说成用户没操作。
+		var wfSiteFlows applypilot.SiteFlowStore
+		wfSiteFlowCause := ""
+		if ferr := sr.EnsureSiteFlowSchema(); ferr != nil {
+			wfSiteFlowCause = ferr.Error()
+			log.Warnf("[workflow] 站点工作流建表失败：%v", ferr)
+		} else {
+			wfSiteFlows = sr
+			// 上一进程被杀留下的「生成中」行在这一轮开工之前收成失败并点名（见那一条的注释）。
+			// 排在服务开始接请求之前是承重的：界面上那一枚角标读的就是这一行，
+			// 晚一步就等于让第一次 GET 先把那句「跑完自动更新」的谎话画到屏幕上。
+			if n, serr := sr.SettleStaleSiteFlowGenerating(); serr != nil {
+				log.Warnf("[workflow] 站点工作流的残留「生成中」行没收成：%v", serr)
+			} else if n > 0 {
+				log.Infof("[workflow] 站点工作流启动清扫：把上一轮残留的「生成中」%d 份收成失败（这个进程在那一轮跑完之前重启过）", n)
+			}
+		}
+		boardsPath := wfBoards.boardPath()
 		boards, berr := applypilot.LoadBoards(boardsPath)
 		if berr != nil {
+			// 只进日志就够了：这一轮的病因由现读那条通道画到界面上（见 BoardsRead.Cause），
+			// 装配期这里说什么都不会与那句分叉，因为判定不读这份快照。
 			log.Warnf("[workflow] 读取 boards.json 失败：%v", berr)
 		}
 		wfRegistry := applypilot.BuildRegistry(boards, &http.Client{Timeout: 15 * time.Second})
@@ -237,22 +265,20 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		if strings.EqualFold(os.Getenv("MOWEN_APPLYPILOT_BROWSER"), "playwright") {
 			wfBrowser = applypilot.NewPlaywrightDriver()
 		}
+		// 装配期那一份档案与由它派生的抓取条件，只作兜底快照（每轮现读见 Candidates）。
 		wfCandidate, wfCandidateCause := loadApplyCandidate(d.Config.RootDir())
 		// 没有档案时不拼 Query：runner 会以 RunSkipped 点名配置文件，而不是拿示例身份跑一轮。
-		var wfQuery applypilot.Query
-		if wfCandidate != nil {
-			wfQuery = applypilot.Query{
-				Keywords:  strings.Join(wfCandidate.Preferences.TargetRoles, " "),
-				Location:  strings.Join(wfCandidate.Preferences.Locations, " "),
-				Remote:    wfCandidate.Preferences.RemoteOK,
-				MinSalary: wfCandidate.Preferences.MinSalary,
-			}
-		}
+		wfQuery := applyCandidateQuery(wfCandidate)
 		wfAP := applypilot.New(applypilot.Deps{
 			Registry: wfRegistry,
+			// 招聘源每轮现读：界面上加完看板点「立即运行」就要真抓到，不必重启（第 15 轮）。
+			// 不接这一根线时，装配期那份注册表会一直赖在判定里，读起来像「保存没生效」。
+			Boards:   wfBoards.Source(),
 			Browser:  wfBrowser,
 			Strategy: wfStrategy,
 			Repo:     wfRepo,
+			// 建表失败那句病因（空 = 记录会落盘）：非空时每一轮自动提交一律降级为需人工并点名（见 N-4）。
+			RepoVolatileCause: wfRepoVolatile,
 			// 简历定制：接全局默认模型 + docproc 的 Markdown→docx 写手。
 			// 花不花这份 token 由画布决定（有 wf_tailor 节点才跑，见 workflow.wantsTailor），
 			// 这里只负责「能不能跑」；没配全局默认模型时每一步都如实报错并回退档案原件。
@@ -264,16 +290,34 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 			AutoPilot:      wfAP,
 			Candidate:      wfCandidate,
 			CandidateCause: wfCandidateCause,
-			Query:          wfQuery,
+			// 每轮现读档案：界面上「保存」只改盘，内存里那份装配期快照跟不上——
+			// 不接这一根线，用户配完档案点「立即运行」照样回「无候选人配置」。
+			Candidates: applyCandidateSource(d.Config.RootDir),
+			Query:      wfQuery,
 			// 通用画布（没有投递节点的那些）真执行：与定时任务同一个派发入口，
 			// 把画布步骤交给工作流绑定的员工的 agentloop 画布去跑。
 			Loop: d.LoopEngine,
 			Log:  common.LogOf("WorkflowRunner"),
+			// 站点回放（第 18 轮两节点画布）：读的是与生成链同一张 ap_site_flows、同一条连接。
+			// 建表失败那句病因一并递给 Runner，让「这一轮没投」说的是库坏了，不是用户没生成（口径②）。
+			SiteFlows:      wfSiteFlows,
+			SiteFlowsCause: wfSiteFlowCause,
+			// 执行器按每一轮那条工作流自己绑定的员工身份现造：文件参数（简历路径、截图）是相对
+			// 该员工工作目录解析的，装配期钉死一个身份会让两个员工的画布读到同一个目录。
+			StepRunners: func(workerID string) applypilot.StepRunner {
+				return NewBrowserStepRunner(d.Ext.Tools, d.Config, d.Workers, workerID)
+			},
 		})
 		wfExec := workflow.NewExecutor(wfRunner).SetLogger(common.LogOf("WorkflowExecutor"))
 		wfSched := workflow.NewScheduler(wfStore, wfExec)
 		wfSched.Start(15 * time.Second)
-		workerHandler.SetWorkflow(wfStore, wfSched, wfAP)
+		// 档案服务：读盘上的 candidate.json、把简历正文交给模型抽草稿、原子落盘。
+		wfCand := newApplyCandidateService(d.Config.RootDir, d.ModelConfigs, d.Config, common.LogOf("ApplyCandidate"))
+		workerHandler.SetWorkflow(wfStore, wfSched, wfAP, wfCand, wfBoards)
+		// 生成链复用同一个 agentloop 派发入口（与通用画布同一执行路径），跑完自己把状态写回 ap_site_flows。
+		workerHandler.SetSiteFlow(
+			workflow.NewSiteFlowGenerator(workflow.SiteFlowGeneratorDeps{
+				Loop: d.LoopEngine, Flows: wfSiteFlows, Log: common.LogOf("SiteFlowGen")}), wfSiteFlows, wfSiteFlowCause)
 	}
 	// 注入 worker 配置刷新器：使运行中 agent loop 每轮重新拉取最新 worker 配置（读穿缓存 + 保存失效），
 	// worker 保存后立即生效，无需新会话/重启。

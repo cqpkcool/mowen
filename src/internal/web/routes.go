@@ -91,8 +91,14 @@ var RouteTable = []RouteDef{
 
 	// 工作流模块（模仿定时任务）：无任值守的一张带触发策略的画布（默认工作流 / 自动投简历 / 用户自建）。
 	// 仅管工作流的 CRUD、启停、立即运行与执行记录；真正的「到点触发画布」由后端 workflow.Scheduler 周期执行。
-	// 预设画布（default / auto-apply）：前端「新建」与「自动投简历」按钮共用的节点表唯一出处。
-	{"GET", "/api/ai/workflows/presets/:name", "workflow"},
+	// AI 求职员工档案：读现状 / 上传简历让模型抽草稿 / 保存落盘。
+	{"GET", "/api/ai/workflows/candidate", "workflow"},
+	{"PUT", "/api/ai/workflows/candidate", "workflow"},
+	{"POST", "/api/ai/workflows/candidate/extract", "workflow"},
+	// 招聘源清单（boards.json）：读现状 / 整批保存 / 逐行试抓一次。盘上那份每轮现读，存完不必重启。
+	{"GET", "/api/ai/workflows/boards", "workflow"},
+	{"PUT", "/api/ai/workflows/boards", "workflow"},
+	{"POST", "/api/ai/workflows/boards/probe", "workflow"},
 	// 人工审核闭环：投递记录队列（读）+ 审核通过真投递 / 跳过（写）。
 	{"GET", "/api/ai/workflows/applications", "workflow"},
 	{"POST", "/api/ai/workflows/applications/:appId/approve", "workflow"},
@@ -105,6 +111,15 @@ var RouteTable = []RouteDef{
 	{"POST", "/api/ai/workflows/:id/toggle", "workflow"},
 	{"POST", "/api/ai/workflows/:id/run", "workflow"},
 	{"GET", "/api/ai/workflows/:id/runs", "workflow"},
+	// 站点工作流（第 18 轮）：一个招聘源适配一份在该站上真跑通过的浏览器操作序列。生成挂在节点上，读侧给画布角标。
+	{"POST", "/api/ai/workflows/:id/nodes/:nid/generate", "workflow"},
+	{"GET", "/api/ai/workflows/:id/site-flows", "workflow"},
+	{"GET", "/api/ai/workflows/:id/nodes/:nid/site-flow", "workflow"},
+	// 工作流目录树（2026-11-04）：任意层级分类，工作流按 folderId 挂在分类之下。
+	{"GET", "/api/ai/workflows/folders", "workflow"},
+	{"POST", "/api/ai/workflows/folders", "workflow"},
+	{"PUT", "/api/ai/workflows/folders/:fid", "workflow"},
+	{"DELETE", "/api/ai/workflows/folders/:fid", "workflow"},
 
 	// 状态流必须注册在 GET /:id 之前，否则 /api/ai/workers/status-stream 会被 :id 捕获为 workerId 而 404。
 	{"GET", "/api/ai/workers/status-stream", "worker"},

@@ -35,33 +35,11 @@
 .wf-task-item { padding: 9px 10px; border-radius: var(--radius); cursor: pointer; border: 1px solid transparent; margin-bottom: 6px; background: var(--panel-2); }
 .wf-task-item:hover { background: var(--hover-bg); }
 .wf-task-item.active { background: var(--list-active-bg); border-color: transparent; }
-.wf-task-name { font-weight: 600; color: var(--text-strong); margin-bottom: 2px; display: flex; align-items: center; gap: 6px; }
-.wf-task-cron { font-family: var(--mono); font-size: 11px; color: var(--text-dim); }
-.wf-task-meta { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
-.wf-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-.wf-dot.on { background: var(--success); }
-.wf-dot.off { background: var(--text-dim); opacity: .5; }
 
-/* 左栏工作流列表：树形（参照能力树 cap-parent/cap-group 的视觉：类别头 caret + 名称 + 数量徽标，可折叠）。
-   两类固定：手动触发 / 自动触发；叶子为工作流项。折叠态记在容器 _wfCollapsed，跨重绘保留。 */
-.wf-tree-leaf-empty { font-size: 12px; color: var(--text-dim); padding: 8px 10px; }
-.wf-tree-cat { width: 100%; box-sizing: border-box; }
-.wf-tree-cat-head {
-  display: flex; align-items: center; gap: 6px;
-  padding: 4px 9px; border-radius: 6px; cursor: pointer; user-select: none;
-}
-.wf-tree-cat-head:hover { background: var(--panel-2); }
-.wf-caret {
-  display: inline-flex; align-items: center; justify-content: center;
-  flex: 0 0 14px; width: 14px; height: 14px; color: var(--text-dim);
-  transition: transform .15s ease, color .12s;
-}
-.wf-caret svg { display: block; }
-.wf-caret-open { transform: rotate(90deg); }
-.wf-tree-cat-name { font-size: 12.5px; color: var(--text); font-weight: 600; letter-spacing: .02em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wf-tree-cat-count { flex: 0 0 auto; font-size: 10.5px; color: var(--text-dim); margin-left: auto; }
-.wf-tree-cat-body { display: flex; flex-direction: column; min-height: 0; }
-.wf-tree-cat-body-collapsed { display: none; }
+/* 左栏工作流列表：任意层级目录树（2026-11-04 裁定）。目录按 parentId 嵌套、工作流按 folderId 挂在目录之下；
+   折叠态记在容器 _wfCollapsed，跨重绘保留。结构由 16k-workflow-tree.js 渲染，类名 wf-trow / wf-tfolder /
+   wf-tleaf / wf-tcaret / wf-tname / wf-tdot / wf-tico / wf-ttag；选中行复用 .wf-trow.wf-tsel 读 --list-active-bg。
+   该族新规则集中在文件末尾（wf-t* 一节）。 */
 /* 叶子沿用 .wf-task-item 底色，加缩进让它与类别头落在同一条竖线上（与能力树第三级同档）。 */
 .wf-tree-leaf { margin-left: 14px; margin-right: 2px; }
 
@@ -101,7 +79,7 @@
 .wf-form #wfDelete:hover:not(:disabled) { color: var(--error); }
 .wf-form #wfSave { margin-left: 8px; }
 
-/* 绑定行（员工 + agentloop 下拉）：沿用上一行的横向节奏，只收掉上半内边距不另起一段。
+/* 绑定行（员工下拉）：沿用上一行的横向节奏，只收掉上半内边距不另起一段。
    select 自己写死高度/边框——全局只给 input 兜了底，裸 select 会被各自浏览器的默认样式撑歪。 */
 .wf-form-bind { padding-top: 0; }
 .wf-bind-lb { flex: 0 0 auto; font-size: 12.5px; color: var(--text-dim); white-space: nowrap; }
@@ -114,12 +92,6 @@
 .wf-bind-sel:hover { border-color: var(--text-dim); }
 .wf-bind-sel:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(74, 134, 232, .22); }
 .wf-bind-sel:disabled { opacity: .55; cursor: not-allowed; }
-/* .wf-form 带 gap:6px：空提示是个 span，不写 :empty 会白占一格空隙把右端顶开。 */
-.wf-bind-hint {
-  flex: 1 1 auto; min-width: 0; font-size: 11.5px; color: var(--text-dim);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.wf-bind-hint:empty { display: none; }
 
 /* 保存校验提示（内联红字）。 */
 .wf-save-hint { font-size: 12px; color: var(--cv-err, #f0524f); padding: 0 10px 6px; }
@@ -147,7 +119,7 @@
 /* 内容两格：默认全隐藏，只有 .active 那格显形（互斥由 16f 的 wfSwitchTab 切换）。 */
 .wf-pane { display: none; flex: 1; min-height: 0; }
 .wf-pane.active { display: flex; flex-direction: column; }
-.wf-pane[data-wfpane="canvas"], .wf-pane[data-wfpane="runs"] { background: var(--editor-bg); padding: 12px 18px 16px 0; }
+.wf-pane[data-wfpane="canvas"], .wf-pane[data-wfpane="profile"], .wf-pane[data-wfpane="runs"] { background: var(--editor-bg); padding: 12px 18px 16px 0; }
 .wf-pane[data-wfpane="runs"] { gap: 10px; overflow-y: auto; }
 .wf-pane[data-wfpane="runs"] .btn { align-self: flex-start; }
 
@@ -172,6 +144,10 @@
 .wf-cv-world { position: relative; min-width: 100%; min-height: 100%; }
 /* ⚠ 连线层整块必须 pointer-events:none：它 z-index 5 > 卡片 3，且 <svg> 的盒子覆盖整个世界层，
    只要它还吃事件，双击卡片就永远被挡掉。只有「命中层」把事件开回来（pointer-events:stroke）。 */
+/* 命中层单独一棵 svg，z-index 1 落在卡片（.rf-cnode 的 z-index:3，那条规则在 style.css/06）之下。
+   端口圆点是卡片的孩子、跟着卡片那棵子树一起排在 z3：命中层若与可见线同待在 z5，出边起点那条
+   透明命中带就压在端口圆点上把事件抢走（为什么拆两棵而不是整层压低，见 16f 的 wfRenderCanvas）。 */
+.wf-canvas .wf-cv-edges-hit { position: absolute; top: 0; left: 0; overflow: visible; z-index: 1; pointer-events: none; }
 .wf-canvas .wf-cv-edges { position: absolute; top: 0; left: 0; overflow: visible; z-index: 5; pointer-events: none; }
 .wf-canvas .wf-cv-edge { fill: none; stroke: var(--cv-line-2); stroke-width: 2; stroke-linecap: round; pointer-events: none; }
 .wf-canvas .wf-cv-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; pointer-events: stroke; }
@@ -219,6 +195,8 @@
 .wf-nc-head { font-weight: 600; color: var(--text-strong); margin-bottom: 6px; }
 .wf-nc-body { font-size: 13px; color: var(--text); line-height: 1.6; }
 .wf-nc-note { font-size: 11px; color: var(--text-dim); margin-top: 6px; line-height: 1.5; }
+/* 自动触发排不出点时的那句病因：只借文字色示警（淡底/描边留给按钮那一族），字号与读数行一致 */
+.wf-trig-cause { color: var(--warning); }
 .wf-nc-body code, .wf-nc-note code { font-family: var(--mono); background: var(--editor-bg); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; color: var(--accent); }
 
 /* 运行记录 */
@@ -251,3 +229,145 @@
 /* 开始节点属性里的触发策略控件（原生 select / number 也要吃同一套深色输入底色）。 */
 .wf-np-body select, .wf-np-body input[type="number"] { height: 30px; padding: 0 8px; border: 1px solid var(--border-strong);
   border-radius: 4px; background: var(--input-bg); color: var(--text); font-size: 13px; }
+
+/* ---- 求职档案格（宿主：app.js/16h-workflow-candidate.js） ----
+     状态行是三态的：读出来 / 真没建过 / 读不出来——三句都画在同一格，靠色相分不开，
+     所以 .err 必须比正文重（用户 2026-11-02 口径②：降级要看得见，不只是 toast 一闪）。 */
+.wf-cand { display: flex; flex-direction: column; gap: 10px; padding: 4px 24px 18px 24px; overflow-y: auto; min-height: 0; }
+.wf-cand-status { font-size: 12.5px; line-height: 1.6; color: var(--text-dim); }
+.wf-cand-status.ok { color: var(--success); }
+.wf-cand-status.warn { color: var(--warning); }
+.wf-cand-status.err { color: var(--error); font-weight: 600; }
+.wf-cand-note { font-size: 11.5px; line-height: 1.7; color: var(--text-faint); }
+.wf-cand-missing { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.wf-cand-missing[hidden] { display: none; }
+.wf-cand-missing-lb { color: var(--error); }
+.wf-cand-chip { padding: 1px 8px; border: 1px solid var(--stroke); border-radius: 10px;
+  background: var(--panel-2); color: var(--text-strong); font-size: 11.5px; }
+.wf-cand-path { font-size: 11.5px; font-family: var(--mono); color: var(--text-dim); word-break: break-all; }
+.wf-cand-path.dim { opacity: .75; }
+.wf-cand-file { padding-left: 0; flex-wrap: wrap; }
+.wf-cand-input { font-size: 12px; color: var(--text); max-width: 360px; }
+.wf-cand-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; }
+.wf-cand-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 11.5px; color: var(--text-dim); }
+.wf-cand-field input { height: 30px; box-sizing: border-box; padding: 0 8px; font-size: 13px; outline: none;
+  border: 1px solid var(--border-strong); border-radius: 4px; background: var(--input-bg); color: var(--text); }
+.wf-cand-field input:focus { border-color: var(--accent); }
+.wf-cand-wide { grid-column: 1 / -1; }
+.wf-cand-check { align-self: start; font-size: 12.5px; color: var(--text); }
+.wf-cand-foot { padding-left: 0; }
+.wf-cand-hint { font-size: 12px; color: var(--text-dim); }
+@media (max-width: 900px) { .wf-cand-grid { grid-template-columns: 1fr; } }
+
+/* ---- 招聘源格（宿主：app.js/16i-workflow-boards.js） ----
+     一张三列可编辑的表 + 每行一枚「试抓」。状态行与档案那格同一套三态色（读出来 / 真没配 / 读不出来），
+     「这几行接不上」的横幅必须可见——它说的是本轮实际跑了几个源，不是一条被吞掉的配置。 */
+.wf-brd { display: flex; flex-direction: column; gap: 10px; padding: 4px 24px 18px 24px; overflow-y: auto; min-height: 0; }
+.wf-brd-status { font-size: 12.5px; line-height: 1.6; color: var(--text-dim); }
+.wf-brd-status.ok { color: var(--success); }
+.wf-brd-status.warn { color: var(--warning); }
+.wf-brd-status.err { color: var(--error); font-weight: 600; }
+.wf-brd-note { font-size: 11.5px; line-height: 1.7; color: var(--text-faint); }
+.wf-brd-issues { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.wf-brd-issues[hidden] { display: none; }
+.wf-brd-issues-lb { color: var(--error); }
+.wf-brd-chip { padding: 1px 8px; border: 1px solid var(--stroke); border-radius: 10px;
+  background: var(--panel-2); color: var(--text-strong); font-size: 11.5px; }
+/* 表头与每一行共用同一条 grid-template-columns：两处不一致时列会错位，
+   而那正是「看不出哪一格没填」的形状——所以只用一份定义，两行一起改。 */
+.wf-brd-head, .wf-brd-row { display: grid; gap: 8px; align-items: center;
+  grid-template-columns: 120px minmax(160px, 1.4fr) 74px minmax(160px, 1.4fr) 56px 40px minmax(120px, 1fr); }
+.wf-brd-head { font-size: 11.5px; color: var(--text-dim); font-weight: 600; }
+/* 表体与列：读数那一列（试抓那一句）与输入框的字体各自定，
+   标识与基址要能逐字符核对（token 少一位与多一位在正文字体里看不出来）。 */
+.wf-brd-rows { display: flex; flex-direction: column; gap: 2px; }
+.wf-brd-head span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-brd-token, .wf-brd-base { font-family: var(--mono); }
+.wf-brd-limit { text-align: right; }
+.wf-brd-probe-btn, .wf-brd-del { justify-self: start; }
+
+.wf-brd-row { padding: 3px 0; }
+.wf-brd-row select, .wf-brd-row input { height: 30px; box-sizing: border-box; padding: 0 8px; font-size: 12.5px; outline: none;
+  border: 1px solid var(--border-strong); border-radius: 4px; background: var(--input-bg); color: var(--text); min-width: 0; }
+.wf-brd-row select:focus, .wf-brd-row input:focus { border-color: var(--accent); }
+.wf-brd-read { font-size: 11.5px; color: var(--text-faint); overflow-wrap: anywhere; }
+.wf-brd-read.filled { color: var(--text-strong); }
+.wf-brd-empty { grid-column: 1 / -1; font-size: 12px; color: var(--text-faint); padding: 6px 0; }
+.wf-brd-foot { padding-left: 0; }
+.wf-brd-hint { font-size: 12px; color: var(--text-dim); }
+@media (max-width: 1100px) {
+  .wf-brd-head { display: none; }
+  .wf-brd-head, .wf-brd-row { grid-template-columns: 110px minmax(120px, 1fr) 64px minmax(120px, 1fr) 52px 36px; }
+  .wf-brd-read { grid-column: 1 / -1; }
+}
+
+/* ============ 第 18 轮：新建选择窗 / 基本信息窗 / 招聘源角标（逻辑在 app.js/16j） ============ */
+/* 两枚选择卡片竖排：选中哪一类就建哪一类，文案写清差别（一张默认画布 vs 简历+招聘源）。
+   新建已改为 16k 的右键「新建工作流」内联铺画布、不再走选择窗，这里只留卡片文案那两枚样式。 */
+.wf-pick-card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; height: auto; padding: 10px 12px; text-align: left; }
+.wf-pick-name { font-size: 13px; font-weight: 600; color: var(--text-strong); }
+
+/* 基本信息窗：正文与脚注沿用 .modal-body / .modal-foot，这里只管自己的排布与状态行。
+   .modal-body 的内距唯一出处是那 3px，别在这里另起一套（弹窗内距基线）。 */
+.wf-boot-body { max-height: 62vh; }
+.wf-boot-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.wf-boot-foot { padding-left: 0; }
+
+/* 招聘源卡片上的适配状态角标：脱流挂在卡片右下角，不动卡片尺寸（96×80 是 .rf-cnode 的硬形状）。
+   未生成也要显出来 —— 用户得知道这一枚还没去适配那个站，而不是「节点还没配好」。 */
+.wf-flow-badge { position: absolute; right: 4px; bottom: 4px; z-index: 2; padding: 1px 5px; border-radius: 8px;
+  font-size: 10px; line-height: 1.5; white-space: nowrap; pointer-events: none;
+  background: var(--hover-bg); color: var(--text-dim); border: 1px solid var(--border); }
+.wf-flow-badge.ok { color: var(--success); border-color: var(--success); }
+.wf-flow-badge.bad { color: var(--error); border-color: var(--error); }
+.wf-flow-badge.busy { color: var(--warning); border-color: var(--warning); }
+/* 指向核对不过（库里那行照旧 ready）：换一档形状，不能继续显绿底「已验证 N 步」。
+   颜色只借画布那套 --cv-info，弹窗外自动回落到 --text-dim；承重的是这条虚线边——
+   它在任何主题下都与 busy 的实线橙、bad 的实线红分得开。 */
+.wf-flow-badge.stale { color: var(--cv-info, var(--text-dim)); border-color: var(--cv-info, var(--text-dim)); border-style: dashed; }
+
+/* 属性弹窗里那行站点序列读数：与 .wf-cand-status 同口径，坏因必须比正文重。 */
+.wf-flow-line { font-size: 12px; color: var(--text-dim); line-height: 1.5; margin-top: 8px; overflow-wrap: anywhere; }
+.wf-flow-line.ok { color: var(--success); }
+.wf-flow-line.bad { color: var(--error); font-weight: 600; }
+.wf-flow-line.busy { color: var(--warning); }
+.wf-flow-line.stale { color: var(--cv-info, var(--text-dim)); font-weight: 600; }
+
+/* 「查看这一份站点工作流」那张步骤表：逐步列，参数列可能很长（选择器），允许任意处折。 */
+.wf-flow-steps { width: 100%; border-collapse: collapse; font-size: 12px; }
+.wf-flow-steps th, .wf-flow-steps td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.wf-flow-steps th { color: var(--text-dim); font-weight: 600; }
+.wf-flow-args { font-family: var(--mono); color: var(--text-faint); overflow-wrap: anywhere; }
+
+/* ---- 左栏目录树（2026-11-04 裁定：任意分类层级 + 工作流挂在分类之下，操作走右键菜单，不弹窗）----
+   行是 .wf-list（#wfWfList）的直接孩子，缩进靠行内 padding-left（每层 +14px）实现层级。文件树式：
+   目录行 .wf-tfolder（caret + 文件夹图标 + 名）整行点一下切折叠；工作流行 .wf-tleaf（隐 caret 占位 +
+   启停圆点 + 名 + 仅「自动」时一枚小标签）点一下打开。类名 wf-trow / wf-tfolder / wf-tleaf / wf-tcaret /
+   wf-tico / wf-tname / wf-tdot / wf-ttag；选中行复用 .wf-trow.wf-tsel 读 --list-active-bg。 */
+.wf-trow { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 6px;
+  cursor: pointer; user-select: none; border: 1px solid transparent; box-sizing: border-box; }
+.wf-trow:hover { background: var(--panel-2); }
+.wf-trow.wf-tsel { background: var(--list-active-bg); border-color: transparent; }
+.wf-tcaret { flex: 0 0 14px; width: 14px; height: 14px; color: var(--text-dim);
+  display: inline-flex; align-items: center; justify-content: center; transition: transform .15s ease; }
+.wf-tcaret svg { display: block; }
+.wf-tcaret-open { transform: rotate(90deg); }
+.wf-tcaret.leaf { visibility: hidden; }
+.wf-tico { flex: 0 0 14px; width: 14px; height: 14px; color: var(--cv-muted, var(--text-dim));
+  display: inline-flex; align-items: center; justify-content: center; }
+.wf-tico svg { display: block; }
+.wf-tname { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; flex: 1 1 auto; min-width: 0; }
+.wf-tdot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; margin: 0 1px; }
+.wf-tdot.on { background: var(--success); }
+.wf-tdot.off { background: var(--text-dim); opacity: .5; }
+/* 文件树叶子的轻量触发标签：只在「自动」时显（手动/自动这一档必须看得见），不挤 cron / 上次状态。 */
+.wf-ttag { flex: 0 0 auto; margin-left: auto; padding: 0 6px; font-size: 10px; line-height: 16px;
+  border-radius: 8px; color: var(--cv-info, var(--text-dim)); border: 1px solid var(--cv-line-2, var(--border));
+  white-space: nowrap; }
+.wf-tinput { width: 100%; height: 26px; box-sizing: border-box; padding: 0 6px; font-size: 12.5px;
+  border: 1px solid var(--accent); border-radius: 4px; background: var(--input-bg); color: var(--text); outline: none; }
+.wf-tinput:focus { box-shadow: 0 0 0 2px rgba(74, 134, 232, .22); }
+/* 就地新增 / 重命名目录时的输入框那一行：沿用 .wf-trow 的 flex 与底色，只把内距收一点夹住输入框。 */
+.wf-tinput-row { padding: 3px 8px; }
+.wf-tempty { font-size: 12px; color: var(--text-dim); padding: 8px 10px; }

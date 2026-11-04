@@ -5,7 +5,7 @@
   // wf_review / wf_apply / wf_followup / wf_end，对齐 agentloop 默认画布与 applypilot 子 Agent）。
   // 画布与 agentloop / 定时任务同构：复用 .rf-cnode / .rf-cpal 那套全局卡片（style.css/06），
   // 可拖拽移动、从输出端口拖到另一节点输入端口连线、单击连线删除、× 移除节点、双击看属性。
-  // 内置两个工作流：默认工作流（开始→模型→分类→工具→结束）与自动投简历（发现/匹配/定制/审核/投递/跟进）。
+  // 新建工作流已改为内联：右键菜单「新建工作流」直接在右栏铺「简历 + 招聘源」两节点画布（见 16k），不弹窗。
   //
   // 住 IIFE 内、编号 16f：同 16e 的理由——掉到 IIFE 外就拿不到 api()/toast()/el()/$ 这些闭包符号。
 
@@ -34,6 +34,8 @@
   // 编辑器本地状态：wfEdit.nodes（含 x/y）+ wfEdit.edges；wfSeq 供新节点编号。
   var wfEdit = null;
   var wfWfs = [];
+  var wfFolders = []; // 左栏目录树：{id,name,parentId}，前端按 parentId 拼任意层级
+  var wfWfsReadCause = ''; // 非空＝这一趟列表压根没读到；左栏必须说病因，不许留着上一轮那棵树
   var wfSelectedNode = null;
   var wfSeq = 0;
   var wfDrag = null;
@@ -48,115 +50,52 @@
     var em = $('#wfEmpty'); if (em) em.hidden = false;
     var q = $('#wfWfSearch'); if (q) q.value = '';
     wfSwitchTab('canvas');
-    wfBindRow(); // 员工 / agentloop 下拉（幂等，见函数处说明）
+    wfBindRow(); // 员工 / agentloop 下拉的监听（幂等，见函数处说明）
+    // 只接监听不填候选是不够的：填候选原先只在 wfRenderEditor 里被叫到，也就是「打开了某条工作流」之后。
+    // 盘上一条工作流都没有时（新装用户的第一次）那一列始终是空的，16j 的基本信息窗抄过去的也就是空——
+    // 「新建 → 自动投递简历 → 填基本信息 → 两节点画布」这一步在本机走不下去，而界面说的却是「没有可选员工」。
+    wfSyncBindRow();
     wfLoadWfs().catch(fail);
   }
 
   /** 拉工作流列表并渲染左栏。 */
   function wfLoadWfs() {
     return api('GET', '/api/ai/workflows').then(function (d) {
+      wfWfsReadCause = '';
       wfWfs = (d && d.workflows) || [];
+      wfFolders = (d && d.folders) || [];
       wfRenderList();
-    }).catch(fail);
+    }).catch(function (e) {
+      // toast 散了以后左栏还是上一轮那棵树（连「上次：xxx」和两枚类别徽标上的数字都是旧的），
+      // 用户会照着一条可能已经被别处删掉的工作流去点。读失败与「一条工作流也没有」必须长得不一样。
+      wfWfsReadCause = (e && e.message) || '服务未响应';
+      wfWfs = [];
+      wfRenderList();
+      fail(e);
+    });
   }
 
-  /** 渲染左栏工作流列表为树（参照能力树的视觉：类别头 caret + 名称 + 数量徽标，可折叠；叶子为工作流）。
-   *  按触发方式分两类：手动触发 / 自动触发。折叠态由 box._wfCollapsed 记忆，跨重绘保留。 */
+  /** 渲染左栏工作流列表为「任意目录树 + 树下的工作流」：目录是 workflow_folders（parentId 任意层级），
+   *  工作流按 folderId 挂在对应目录之下、folderId 为空则挂在根层。折叠态记在 box._wfCollapsed（按 id），
+   *  跨重绘保留。真正的树形 HTML 与右键菜单住在 16k-workflow-tree.js（16f 已顶到千行围栏，这片只转交）。
+   *  读失败与「一条工作流也没有」必须长得不一样：前者说病因，后者说树是空的。 */
   function wfRenderList() {
     var box = $('#wfWfList');
     if (!box) return;
-    if (!box._wfCollapsed) box._wfCollapsed = {};
-    var cats = [
-      { trig: 'manual', label: '手动触发' },
-      { trig: 'auto',   label: '自动触发' }
-    ];
-    var byTrig = { manual: [], auto: [] };
-    wfWfs.forEach(function (t) {
-      var k = (t.trigger === 'auto') ? 'auto' : 'manual';
-      (byTrig[k] || (byTrig[k] = [])).push(t);
-    });
-
-    var html = '';
-    cats.forEach(function (c) {
-      var items = byTrig[c.trig] || [];
-      var collapsed = !!box._wfCollapsed[c.trig];
-      html += '<div class="wf-tree-cat" data-trig="' + c.trig + '">';
-      html += '<div class="wf-tree-cat-head">';
-      html += '<span class="wf-caret' + (collapsed ? '' : ' wf-caret-open') + '">' + CARET_SVG + '</span>';
-      html += '<span class="wf-tree-cat-name">' + esc(c.label) + '</span>';
-      html += '<span class="wf-tree-cat-count">' + items.length + '</span>';
-      html += '</div>';
-      html += '<div class="wf-tree-cat-body' + (collapsed ? ' wf-tree-cat-body-collapsed' : '') + '">';
-      if (!items.length) {
-        html += '<div class="wf-tree-leaf-empty">（空）</div>';
-      } else {
-        items.forEach(function (t) {
-          var active = wfEdit && wfEdit.id === t.id ? ' active' : '';
-          var dot = t.enabled ? '<span class="wf-dot on"></span>' : '<span class="wf-dot off"></span>';
-          var trig = t.trigger === 'auto' ? '自动' : '手动';
-          var last = t.lastStatus ? ('上次：' + esc(t.lastStatus)) : '';
-          html += '<div class="wf-tree-leaf wf-task-item' + active + '" data-id="' + esc(t.id) + '"' +
-            ' data-name="' + esc((t.name || '').toLowerCase()) + '" data-trig="' + esc(trig) + '">' + dot +
-            '<div class="wf-task-name">' + esc(t.name || '未命名') + '</div>' +
-            '<div class="wf-task-cron">' + trig +
-              (t.cron ? (' · ' + esc(t.cron)) : (t.intervalSec ? (' · 每 ' + t.intervalSec + 's') : '')) + '</div>' +
-            '<div class="wf-task-meta">' + esc(last) + '</div>' +
-            '</div>';
-        });
-      }
-      html += '</div></div>';
-    });
-    box.innerHTML = html;
-
-    box.querySelectorAll('.wf-tree-cat-head').forEach(function (h) {
-      h.addEventListener('click', function () {
-        var cat = h.parentNode;
-        var trig = cat.getAttribute('data-trig');
-        var body = cat.querySelector('.wf-tree-cat-body');
-        var caret = h.querySelector('.wf-caret');
-        var collapsed = body.classList.toggle('wf-tree-cat-body-collapsed');
-        if (caret) caret.classList.toggle('wf-caret-open', !collapsed);
-        box._wfCollapsed[trig] = collapsed;
-      });
-    });
-    box.querySelectorAll('.wf-tree-leaf').forEach(function (it) {
-      it.addEventListener('click', function () { wfSelectWf(it.getAttribute('data-id')); });
-    });
-    var q = $('#wfWfSearch');
-    wfFilterList(q ? q.value : '');
-  }
-
-  /** 按名称 / 触发过滤工作流树：命中叶子显示并强制展开其类别；清空则按折叠记忆还原。 */
-  function wfFilterList(kw) {
-    kw = (kw || '').toLowerCase().trim();
-    var box = document.getElementById('wfWfList');
-    if (!box) return;
-    if (!kw) {
-      box.querySelectorAll('.wf-tree-leaf').forEach(function (it) { it.style.display = ''; });
-      box.querySelectorAll('.wf-tree-cat').forEach(function (cat) {
-        var trig = cat.getAttribute('data-trig');
-        var body = cat.querySelector('.wf-tree-cat-body');
-        var collapsed = !!(box._wfCollapsed && box._wfCollapsed[trig]);
-        body.classList.toggle('wf-tree-cat-body-collapsed', collapsed);
-        var caret = cat.querySelector('.wf-caret');
-        if (caret) caret.classList.toggle('wf-caret-open', !collapsed);
-      });
+    if (wfWfsReadCause) {
+      box.innerHTML = '<div class="wf-tempty">工作流列表读不出来：' + esc(wfWfsReadCause) +
+        '（这一栏现在没有数，这不是「还没有工作流」）</div>';
       return;
     }
-    box.querySelectorAll('.wf-tree-cat').forEach(function (cat) {
-      var body = cat.querySelector('.wf-tree-cat-body');
-      var anyVisible = false;
-      body.querySelectorAll('.wf-tree-leaf').forEach(function (it) {
-        var hit = (it.getAttribute('data-name') || '').indexOf(kw) >= 0
-          || (it.getAttribute('data-trig') || '').indexOf(kw) >= 0;
-        it.style.display = hit ? '' : 'none';
-        if (hit) anyVisible = true;
-      });
-      cat.style.display = anyVisible ? '' : 'none';
-      body.classList.remove('wf-tree-cat-body-collapsed');
-      var caret = cat.querySelector('.wf-caret');
-      if (caret) caret.classList.add('wf-caret-open');
-    });
+    wfRenderTreeInto(box);
+  }
+
+  /** 按名称过滤目录树：命中叶子（工作流）显示并强制展开其所在目录；目录名命中则整目录显示。
+   *  清空则按折叠记忆还原。树形具体结构由 16k 的 wfFilterTree 处理。 */
+  function wfFilterList(kw) {
+    var box = document.getElementById('wfWfList');
+    if (!box) return;
+    wfFilterTree(kw || '');
   }
 
   /** 左栏与编辑器之间那根 6px 拖动条。 */
@@ -201,66 +140,15 @@
       wfSwitchTab('canvas');
       wfRenderList();
       wfLoadRuns(id);
+      if (typeof wfLoadSiteFlows === 'function') wfLoadSiteFlows(id);
     }).catch(fail);
   }
 
-  /** 新建工作流时的默认画布（与 agentloop「加载默认画布」同一模式）：开始 → 模型思考 → 是否调用工具 → 执行工具 → 结束。
-   *  用户在此基础上增删节点 / 改连线 / 改名即可。节点 id 用语义名（与后端 defaultWorkflowDef 同一套词表），
-   *  调用方负责把 wfSeq 置为 5，使随后从面板加的节点从 n6 起号、不与语义 id 撞名。 */
-  function wfDefaultGraph() {
-    return {
-      nodes: [
-        wfNormNode({ id: 'n_start',    type: 'wf_start',    x: 60,  y: 140, config: {} }),
-        wfNormNode({ id: 'n_model',    type: 'wf_model',    x: 260, y: 140, config: {} }),
-        wfNormNode({ id: 'n_classify', type: 'wf_classify', x: 460, y: 140, config: {} }),
-        wfNormNode({ id: 'n_tool',     type: 'wf_discover', x: 680, y: 140, config: {} }),
-        wfNormNode({ id: 'n_end',      type: 'wf_end',      x: 900, y: 140, config: {} })
-      ],
-      edges: [
-        { id: 'e1', from: 'n_start',    to: 'n_model' },
-        { id: 'e2', from: 'n_model',    to: 'n_classify' },
-        { id: 'e3', from: 'n_classify', to: 'n_tool' },
-        { id: 'e4', from: 'n_tool',     to: 'n_end' }
-      ]
-    };
-  }
-
-  /** 新建工作流：弹出一份默认画布供用户修改/选择（与 agentloop 加载默认画布同一模式），而非空白画布。 */
-  function wfNewWf() {
-    var g = wfDefaultGraph();
-    wfSeq = 5;
-    wfEdit = {
-      id: '', name: '', enabled: true, trigger: 'manual', cron: '', intervalSec: 0,
-      workerId: '', loopType: '',
-      nodes: g.nodes, edges: g.edges,
-      nextRunAt: '', lastStatus: '', lastSummary: '', lastRunAt: ''
-    };
-    wfSelectedNode = null;
-    wfRenderEditor();
-    wfSwitchTab('canvas');
-    wfRenderList();
-    toast('已新建：默认画布已铺好，可在画布上增删节点、改连线、改名后保存', 'ok');
-  }
-
-  /** 从后端预设载入画布（「自动投简历」等复杂画布的节点表唯一出处在后端，前端不另写一份）。
-   *  载入后不落库：用户改名 / 改连线，再点保存才生成新工作流。 */
-  function wfNewFromPreset(name, msg) {
-    api('GET', '/api/ai/workflows/presets/' + name).then(function (t) {
-      wfEdit = wfParseFromWf(t);
-      wfEdit.id = '';
-      wfEdit.builtin = false;
-      wfSeq = 20; // 预设节点用语义 id（n_start / n_discover…），后续新节点从 n21 起号，不撞名
-      wfSelectedNode = null;
-      wfRenderEditor();
-      wfSwitchTab('canvas');
-      wfRenderList();
-      toast(msg, 'ok');
-    }).catch(fail);
-  }
-
-  /** 新建「自动投简历」工作流：载入投递画布（发现→匹配→定制→审核→投递→跟进）。 */
-  function wfNewApplyWf() {
-    wfNewFromPreset('auto-apply', '已载入「自动投简历」画布：改名后保存，即成为可无任值守运行的工作流');
+  /** 新建工作流：直接在工作流面板右栏铺一张「简历 + 招聘源」两节点画布（内联，不弹窗）。
+   *  folderId 取调用方给的目录（右键「在此新建工作流」带过来；头部的「＋」为根层）。
+   *  两节点的具体结构与站点序列的出口都复用 16j 的那一套（wf_resume / wf_source）。 */
+  function wfNewWf(folderId) {
+    wfNewWfInline(folderId || '');
   }
 
   /** 后端 Workflow → 编辑器本地副本。 */
@@ -282,10 +170,10 @@
       id: t.id, name: t.name, enabled: t.enabled !== false, trigger: t.trigger || 'manual',
       cron: t.cron || '', intervalSec: t.intervalSec || 0,
       // 工作流只编排工作流本身；agentloop 是员工名下那张已设计好的画布，这里存的是「引用」。
-      workerId: t.workerId || '', loopType: t.loopType || '',
-      builtin: !!t.builtin,
+      workerId: t.workerId || '', folderId: t.folderId || '',
       nodes: nodes, edges: edges,
-      nextRunAt: t.nextRunAt, lastStatus: t.lastStatus, lastSummary: t.lastSummary,
+      nextRunAt: t.nextRunAt, nextRunCause: t.nextRunCause || '',
+      lastStatus: t.lastStatus, lastSummary: t.lastSummary,
       lastRunAt: t.lastRunAt
     };
   }
@@ -366,27 +254,26 @@
     wfRenderCanvas();
   }
 
-  // ---------- 绑定行：员工 + 该员工的 agentloop ----------
+  // ---------- 绑定行：员工 ----------
   //
   // 工作流画布只编排「工作流」本身；agentloop 是员工（worker）名下那张画布、在 worker 那边
-  // 已经设计好了，这里不做二次设计，只从下拉里选一个引用进来。引用分两层：
-  //   工作流级（这里的两个下拉）= 整条工作流的默认值；
-  //   节点级（属性弹窗里的 loopType 覆盖）= 单个节点可另选，空则跟随工作流。
+  // 已经设计好了，这里不做二次设计。绑定行只留一枚员工下拉：它决定这一轮派发给谁、
+  // 文件参数按谁的工作目录解析。曾经的第二枚「AgentLoop 类型」下拉与节点级覆盖格已于
+  // 2026-11-05 删除——引擎按 worker 取他自己那张画布，RunOptions 里没有这一维，选了不改变任何事。
 
   var wfWorkers = [];   // 员工下拉的当前候选
-  var wfLoopTypes = []; // agentloop 下拉的当前候选
-
-  /** 绑定行那行灰字提示（空串即隐藏，见 style.css/23 的 .wf-bind-hint:empty）。 */
-  function wfBindHint(msg) {
-    var el = $('#wfBindHint'); if (el) el.textContent = msg || '';
-  }
 
   /** 填员工下拉：优先复用已加载的全局 S.workers，还没有就现拉一次。 */
   function wfLoadWorkers() {
+    // sel 声明在函数顶层：catch 那一份引用的是 fill 的局部量，运行时 ReferenceError 把整段错误处理
+    // 炸掉，而 wfSyncBindRow 那句 p.catch(function () {}) 又把它静静吞了——「员工列表加载失败」从来没画上页。
+    var sel = $('#wfWorker');
     function fill(list) {
       wfWorkers = list || [];
-      var sel = $('#wfWorker');
       if (!sel) return null;
+      // 读成功就必须把那枚控件收回来：失败态置过 disabled，不收就等于
+      // 一次坏读永久接管这个旋钮（后面无论读到多少员工都改不了绑定）。
+      sel.disabled = false;
       var keep = wfEdit ? (wfEdit.workerId || '') : '';
       sel.innerHTML = '<option value="">（未绑定）</option>' + wfWorkers.map(function (w) {
         return '<option value="' + esc(w.id) + '">' + esc(w.name || w.id) + '</option>';
@@ -394,96 +281,52 @@
       sel.value = keep;
       // 换了一批候选后 keep 可能已不存在（value 赋值会被静默忽略），以落定后的值为准。
       if (wfEdit) wfEdit.workerId = sel.value || '';
-      return wfLoadLoopTypes(sel.value || '');
+      return null;
     }
     if (Array.isArray(S.workers) && S.workers.length) return fill(S.workers);
     return api('GET', '/api/ai/workers').then(fill).catch(function (e) {
       // 读失败与「一个员工也没有」以前长一模一样：下拉只剩「（未绑定）」，用户去新建员工，而该核的是服务。
+      if (!sel) return null;
       sel.disabled = true;
       sel.innerHTML = '<option value="">（员工列表加载失败：' + esc((e && e.message) || '服务未响应') + '）</option>';
-      return wfLoadLoopTypes('');
-    });
-  }
-
-  /** 按员工拉 agentloop：候选来自模板清单，默认选中值取该员工画布当前的 loopType。 */
-  function wfLoadLoopTypes(workerId) {
-    var sel = $('#wfLoopType');
-    if (!sel) return null;
-    var keep = wfEdit ? (wfEdit.loopType || '') : '';
-    if (!workerId) {
-      wfLoopTypes = [];
-      sel.innerHTML = '<option value="">（先选员工）</option>';
-      sel.disabled = true;
-      wfBindHint('');
-      return null;
-    }
-    sel.disabled = true;
-    sel.innerHTML = '<option value="">加载中…</option>';
-    var base = '/api/ai/workers/' + encodeURIComponent(workerId) + '/agentloop';
-    // 两份并行拿：模板清单给候选、画布当前类型给「跟随员工画布」那一项的显示名。
-    var errOf = function (e) { return { wfErr: (e && e.message) || '服务未响应' }; };
-    return Promise.all([
-      api('GET', base + '/templates').catch(errOf),
-      api('GET', base).catch(errOf)
-    ]).then(function (r) {
-      var templates = Array.isArray(r[0]) ? r[0] : [];
-      var failed = (r[0] && r[0].wfErr) || (r[1] && r[1].wfErr) || '';
-      wfLoopTypes = templates;
-      var cur = (r[1] && r[1].loopType) || '';
-      sel.disabled = false;
-      sel.innerHTML = '<option value="">（跟随员工画布' + (cur ? '：' + esc(cur) : '') + '）</option>' +
-        wfLoopTypes.map(function (t) {
-          return '<option value="' + esc(t.type) + '">' + esc(t.label || t.type) + '</option>';
-        }).join('');
-      sel.value = keep || '';
-      if (wfEdit) wfEdit.loopType = sel.value || '';
-      // 「暂无可选」是一句关于员工的话，只有真读到空清单才许说；读不出来那一句必须点名病因。
-      wfBindHint(failed ? 'agentloop 清单读不出来：' + esc(failed)
-                         : (wfLoopTypes.length ? '' : '该员工暂无可选 agentloop'));
       return null;
     });
   }
 
-  /** 换员工：候选整批换掉，原 loopType 已不属于这个员工，清掉重来。 */
+  /** 换员工：选中值写进本地副本，保存时随 body 一起发。 */
   function wfOnWorkerChange() {
     if (!wfEdit) return;
     var sel = $('#wfWorker');
     wfEdit.workerId = sel ? (sel.value || '') : '';
-    wfEdit.loopType = '';
-    wfLoadLoopTypes(wfEdit.workerId);
   }
 
-  /** 改 agentloop：存进本地副本，保存时随 body 一起发。 */
-  function wfOnLoopTypeChange() {
-    if (!wfEdit) return;
-    var sel = $('#wfLoopType');
-    wfEdit.loopType = sel ? (sel.value || '') : '';
-  }
-
-  /** 打开/切换工作流后把绑定行同步到当前 wfEdit（回填两个下拉）。 */
+  /** 打开/切换工作流后把绑定行同步到当前 wfEdit（回填员工下拉）。 */
   function wfSyncBindRow() {
     var p = wfLoadWorkers();
     return p && p.catch ? p.catch(function () {}) : null;
   }
 
-  /** 绑定行两枚下拉的接线。
+  /** 绑定行那枚下拉的接线。
    *  不挂在 12-bind.js：那一片是全局接线中心、已经顶到千行围栏（repo_size_fence_test.go），
    *  再往里加行就撞闸。改在每次打开工作流面板时接，靠幂等标记保证只挂一次。 */
   function wfBindRow() {
-    var ws = $('#wfWorker'), ls = $('#wfLoopType');
-    if (!ws || !ls) return;
-    // ⚠ 幂等标记必带：这两枚下拉是常驻 DOM，而 openWorkflowModal 每开一次面板就走到这里，
-    // 不加标记会一层层叠监听——换一次员工触发 N 次候选重载。
+    var ws = $('#wfWorker');
+    if (!ws) return;
+    // ⚠ 幂等标记必带：这枚下拉是常驻 DOM，而 openWorkflowModal 每开一次面板就走到这里，
+    // 不加标记会一层层叠监听——换一次员工触发 N 次重载。
     if (ws._wfBound) return;
     ws._wfBound = true;
-    // 换员工要整批换 agentloop 候选；改 agentloop 只存进本地副本，保存时才随 body 发出去。
     ws.addEventListener('change', wfOnWorkerChange);
-    ls.addEventListener('change', wfOnLoopTypeChange);
   }
 
-  /** 编辑区页签：画布 / 运行记录。 */
+  /** 编辑区页签：画布 / 求职档案 / 招聘源 / 运行记录。 */
   function wfSwitchTab(name) {
-    if (name !== 'canvas' && name !== 'runs') return;
+    if (name !== 'canvas' && name !== 'profile' && name !== 'boards' && name !== 'runs') return;
+    // 档案那一格显示的是盘上的那一份，不是内存里任何东西：每次切进来都重读一次。
+    // 否则「别处刚存过」与「这一格还画着上一次那一份」会在屏上并存，而用户按新的那份去点运行。
+    if (name === 'profile') wfLoadCandidate();
+    // 招聘源同理：这一格是 boards.json 的编辑入口，每轮现读的就是盘上那一份。
+    if (name === 'boards') wfLoadBoards();
     document.querySelectorAll('#modalWorkflow .wf-tab').forEach(function (b) {
       b.classList.toggle('active', b.getAttribute('data-wftab') === name);
     });
@@ -546,16 +389,22 @@
     var maxX = 0, maxY = 0;
     wfEdit.nodes.forEach(function (n) { maxX = Math.max(maxX, n.x + WF_CV_W); maxY = Math.max(maxY, n.y + WF_CV_H); });
     var worldW = maxX + 220, worldH = maxY + 200;
+    // 连线拆两棵 svg，形状照 agentloop 画布（.rf-cv-edges-hit z1 / .rf-cv-edges z5）：吃点击的命中层
+    // 落在卡片（.rf-cnode z3）之下，可见线与箭头留在卡片之上。合成一棵会出两条真坏——出边的起点就是
+    // 端口圆心，那条 14px 宽的透明命中带把 12px 的端口整个盖住：①「右击输出接口」落在 path 上、
+    // 认不出卡片，菜单呼不出来；②在端口上按下再松开算一次 click，wfRemoveEdge 把这条连线当场点没。
+    var hitSvg = '<svg class="wf-cv-edges-hit" width="' + worldW + '" height="' + worldH + '">';
     var svg = '<svg class="wf-cv-edges" width="' + worldW + '" height="' + worldH + '">';
     wfEdit.edges.forEach(function (e) {
       var g = wfEdgeGeom(e);
       if (!g) return;
-      svg += '<path class="wf-cv-hit" data-eid="' + esc(e.id) + '" d="' + g.d + '"></path>' +
-        '<path class="wf-cv-edge" d="' + g.d + '"></path>' +
-        '<polygon class="wf-cv-arrow" points="' + g.arrow + '"></polygon>';
+      hitSvg += '<path class="wf-cv-hit" data-eid="' + esc(e.id) + '" d="' + g.d + '"></path>';
+      svg += '<path class="wf-cv-edge" data-eid="' + esc(e.id) + '" d="' + g.d + '"></path>' +
+        '<polygon class="wf-cv-arrow" data-eid="' + esc(e.id) + '" points="' + g.arrow + '"></polygon>';
     });
+    hitSvg += '</svg>';
     svg += '</svg>';
-    var html = '<div class="wf-cv-world" style="width:' + worldW + 'px; height:' + worldH + 'px;">' + svg;
+    var html = '<div class="wf-cv-world" style="width:' + worldW + 'px; height:' + worldH + 'px;">' + hitSvg + svg;
     wfEdit.nodes.forEach(function (n) {
       var m = WF_NODE_META[n.type] || { rf: 'model', cat: 'chat', label: n.type, brief: '' };
       var desc = m.brief;
@@ -584,6 +433,9 @@
     box.querySelectorAll('.wf-cv-hit').forEach(function (p) {
       p.addEventListener('click', function () { wfRemoveEdge(p.getAttribute('data-eid')); });
     });
+    // 右击卡片出「生成工作流」，以及招聘源卡片上的适配状态角标；两件事都住在 16j 那一片。
+    if (typeof wfBindNodeMenu === 'function') wfBindNodeMenu(box);
+    if (typeof wfPaintFlowBadges === 'function') wfPaintFlowBadges();
     box.onpointerdown = function (e) {
       var port = e.target.closest ? e.target.closest('.rf-cport') : null;
       var card = e.target.closest ? e.target.closest('.rf-cnode') : null;
@@ -616,14 +468,17 @@
     return { d: d, arrow: arrow };
   }
 
-  /** 只重画连线（拖卡片时用，不重建 DOM）。 */
+  /** 只重画连线（拖卡片时用，不重建 DOM）。
+   *  命中线在 .wf-cv-edges-hit 那棵、可见线与箭头在 .wf-cv-edges 那棵，三件各按 data-eid 现找：
+   *  两棵 svg 里它们不再是邻居，原来那串 nextElementSibling 会把可见线认成 undefined。 */
   function wfPaintEdges() {
     var box = $('#wfCanvas'); if (!box) return;
     wfEdit.edges.forEach(function (e) {
       var g = wfEdgeGeom(e); if (!g) return;
-      var hit = box.querySelector('.wf-cv-hit[data-eid="' + e.id + '"]');
-      var path = hit && hit.nextElementSibling;
-      var arrow = path && path.nextElementSibling;
+      var eid = '[data-eid="' + e.id + '"]';
+      var hit = box.querySelector('.wf-cv-edges-hit .wf-cv-hit' + eid);
+      var path = box.querySelector('.wf-cv-edges .wf-cv-edge' + eid);
+      var arrow = box.querySelector('.wf-cv-edges .wf-cv-arrow' + eid);
       if (hit) hit.setAttribute('d', g.d);
       if (path) path.setAttribute('d', g.d);
       if (arrow) arrow.setAttribute('points', g.arrow);
@@ -710,6 +565,33 @@
     var pop = $('#wfNodePop'); if (pop) pop.hidden = true;
   }
 
+  /** 这枚节点的属性窗要不要带「触发方式 / cron / 间隔」那三格。
+   *
+   *  通用画布的触发策略挂在开始节点上，而「自动投递简历」那张根本没有开始节点
+   *  （只有简历 + 招聘源两枚，由 16k 的 wfNewWfInline 铺出）。少了这一格，基本信息窗
+   *  建它的时候交的是 trigger=auto / intervalSec=3600，于是后台每小时真的自己去站点
+   *  投一份，而界面上没有一格写着这件事、也没有一格能把它改掉。看不见、改不了的
+   *  自动投递比没有自动投递更糟，所以招聘源节点也带这三格。
+   *  渲染处与接监听处用同一个判据：只换一处会得到一个没监听的空框。 */
+  function wfCarriesTriggerPolicy(node) {
+    return !!node && (node.type === 'wf_start' || node.type === 'wf_source');
+  }
+
+  /** 自动触发那一格的读数回带：「下一次是什么时候」+「排不出点的话，病因是什么」。
+   *
+   *  两个读数都来自后端工作流本身（wfJSON 的 nextRunAt / nextRunCause），前端不重算 cron：
+   *  两处各算一份迟早分叉，而分叉的表现正是界面上写着「每天 9 点」、后台其实从没跑过。
+   *  病因那一行是本轮的主案发现场——「写法合法却日历上找不到那天」（如 2 月 30 日）保存校验拦不住
+   *  （语法确实没错），旧形状是这一条静默永不触发、与「还没到点」在界面上长得一模一样。 */
+  function wfTriggerReadbackHtml() {
+    var at = Number(wfEdit && wfEdit.nextRunAt) || 0;
+    var html = '<div class="wf-nc-note" id="wfTrigReadback">下次自动触发：' +
+      (at > 0 ? esc(fmtTime(at)) : esc('暂未排上（保存后约 15 秒内由后台调度器排定）')) + '</div>';
+    var cause = (wfEdit && wfEdit.nextRunCause) || '';
+    if (cause) html += '<div class="wf-nc-note wf-trig-cause" id="wfTrigCause">' + esc(cause) + '</div>';
+    return html;
+  }
+
   /** 属性弹窗正文：展示该节点的语义信息（role / prompt / tools 是自动投简历子 Agent 的承载字段）。 */
   function wfRenderNodePopBody(node) {
     var box = $('#wfNodePopBody'); if (!box) return;
@@ -722,9 +604,9 @@
       var tools = Array.isArray(node.config.tools) ? node.config.tools : [];
       html += '<div class="form-group"><label>工具</label><div class="wf-nc-note">' + (tools.length ? esc(tools.join('、')) : '无') + '</div></div>';
     }
-    // 开始节点承载触发策略（工作流级：手动 / 自动 + 间隔）——没有它，面板里没有任何入口能把工作流
-    // 从「手动」切到「无任值守」。改完由「保存」统一落库。
-    if (node.type === 'wf_start') {
+    // 触发策略是工作流级的（手动 / 自动 + 间隔），开始节点与招聘源节点都带这一格，判据见 wfCarriesTriggerPolicy
+    // ——少了它，「自动投递简历」那张画布的每小时自动投递就没有一格看得见、也没有一格改得掉。改完由「保存」统一落库。
+    if (wfCarriesTriggerPolicy(node)) {
       var auto = wfEdit.trigger === 'auto';
       html += '<div class="form-group"><label>触发方式</label><select id="wfTrigSel">' +
         '<option value="manual"' + (auto ? '' : ' selected') + '>手动触发（点「立即运行」）</option>' +
@@ -736,40 +618,15 @@
         '<div class="wf-nc-note">填了 cron 就按日历执行（例：<b>0 9 * * *</b> 每天 9 点；<b>*/30 * * * *</b> 每 30 分钟）；留空则按下方间隔。</div></div>' +
         '<div class="form-group"><label>间隔（秒，最小 30；cron 留空时生效）</label>' +
         '<input id="wfIntervalSec" type="number" min="30" step="30" value="' + (wfEdit.intervalSec || 300) + '" /></div>' +
+        wfTriggerReadbackHtml() +
         '</div>' +
         '<div class="wf-nc-note">自动触发由后端调度器执行；cron 与间隔都留空时不允许启用；改完点「保存」生效。</div>';
     }
-    // 节点级 agentloop 覆盖：留空 = 沿用工作流默认（绑定行那两个下拉）。
-    // 开始/结束是结构性节点，没有「交给哪个 agentloop 跑」这回事，不给这一格。
-    if (node.type !== 'wf_start' && node.type !== 'wf_end') {
-      var curLoop = (node.config && node.config.loopType) || '';
-      var wfDefLoop = (wfEdit && wfEdit.loopType) || '';
-      var loopOpts = '';
-      if (!wfLoopTypes.length) {
-        loopOpts = '<option value="">（未绑定员工，先在上方选员工）</option>';
-      } else {
-        loopOpts = '<option value="">跟随工作流（' + esc(wfDefLoop || '未指定') + '）</option>' +
-          wfLoopTypes.map(function (t) {
-            return '<option value="' + esc(t.type) + '"' + (t.type === curLoop ? ' selected' : '') +
-              '>' + esc(t.label || t.type) + '</option>';
-          }).join('');
-      }
-      html += '<div class="form-group"><label>AgentLoop 覆盖</label><select id="wfNodeLoopType"' +
-        (wfLoopTypes.length ? '' : ' disabled') + '>' + loopOpts + '</select></div>' +
-        '<div class="wf-nc-note">留空表示沿用工作流默认的 agentloop；单节点另选后以本格为准，' +
-        '改完点「保存」落库。</div>';
-    }
+    // 简历 / 招聘源两枚节点的专属格（上传简历、录站点信息、显示那份站点序列的状态）。
+    if (typeof wfNodePopExtraHtml === 'function') html += wfNodePopExtraHtml(node);
     box.innerHTML = html;
-    if (node.type !== 'wf_start' && node.type !== 'wf_end') {
-      // innerHTML 换过 DOM，监听必须在这里重接（旧节点连同旧监听一起没了）。
-      var nl = $('#wfNodeLoopType');
-      if (nl) nl.addEventListener('change', function () {
-        if (!node.config) node.config = {};
-        if (nl.value) node.config.loopType = nl.value;
-        else delete node.config.loopType;
-      });
-    }
-    if (node.type === 'wf_start') {
+    if (typeof wfNodePopExtraBind === 'function') wfNodePopExtraBind(node);
+    if (wfCarriesTriggerPolicy(node)) {
       var sel = $('#wfTrigSel');
       if (sel) sel.addEventListener('change', function () {
         wfEdit.trigger = sel.value;
@@ -825,17 +682,21 @@
     if (!wfEdit) return;
     wfEdit.name = $('#wfName').value.trim();
     wfEdit.enabled = $('#wfEnabled').checked;
-    // 绑定行两格也并进本次保存（下拉的 change 已经写进 wfEdit，这里再兜一次防漏）。
-    var wsel = $('#wfWorker'), lsel = $('#wfLoopType');
+    // 绑定行那格也并进本次保存（下拉的 change 已经写进 wfEdit，这里再兜一次防漏）。
+    var wsel = $('#wfWorker');
     wfEdit.workerId = wsel ? (wsel.value || '') : (wfEdit.workerId || '');
-    wfEdit.loopType = lsel ? (lsel.value || '') : (wfEdit.loopType || '');
     if (!wfEdit.name) { wfFlagNameError(); return; }
     var starts = wfEdit.nodes.filter(function (n) { return n.type === 'wf_start'; }).length;
-    if (starts !== 1) { wfShowHint('画布需要恰好 1 个「开始」节点'); return; }
-    if (wfEdit.nodes.length < 2) { wfShowHint('画布至少需要「开始」与后续一个节点'); return; }
-    var seen = wfReachable();
-    var orphan = wfEdit.nodes.filter(function (n) { return n.type !== 'wf_start' && !seen[n.id]; });
-    if (orphan.length) { wfShowHint('有 ' + orphan.length + ' 个节点没连到「开始」（拖输出端口连线）'); return; }
+    // 「自动投递简历」那张画布只有简历 + 招聘源两枚实体节点，没有开始/结束：它的入口是右击输出接口去适配
+    // 那个站点，不是等调度器把步骤派给员工。没有开始节点时「可达性」这条判据无从谈起，与它一起跳过。
+    var sourceOnly = starts === 0 && wfEdit.nodes.some(function (n) { return n.type === 'wf_source'; });
+    if (starts !== 1 && !sourceOnly) { wfShowHint('画布需要恰好 1 个「开始」节点'); return; }
+    if (wfEdit.nodes.length < 2) { wfShowHint('画布至少需要两枚节点'); return; }
+    if (!sourceOnly) {
+      var seen = wfReachable();
+      var orphan = wfEdit.nodes.filter(function (n) { return n.type !== 'wf_start' && !seen[n.id]; });
+      if (orphan.length) { wfShowHint('有 ' + orphan.length + ' 个节点没连到「开始」（拖输出端口连线）'); return; }
+    }
     if (wfEdit.trigger === 'auto' && !wfEdit.cron && !wfEdit.intervalSec) {
       wfShowHint('自动触发需要填 cron 表达式，或设置一个大于 0 的间隔（秒）');
       return;
@@ -844,7 +705,8 @@
     var body = {
       name: wfEdit.name, enabled: wfEdit.enabled,
       trigger: wfEdit.trigger, cron: wfEdit.cron, intervalSec: wfEdit.intervalSec,
-      workerId: wfEdit.workerId || '', loopType: wfEdit.loopType || '',
+      workerId: wfEdit.workerId || '',
+      folderId: wfEdit.folderId || '',
       graph: wfBuildGraph()
     };
     var p = wfEdit.id
@@ -868,11 +730,9 @@
     wfRenderList();
   }
 
-  /** 删除当前工作流（内置件不可删，后端会拦）。
-   *  确认走全局 confirmDialog（dialog-overlay 自带高层级，能压过本弹窗；原生 confirm 被围栏禁）。 */
+  /** 删除当前工作流。确认走全局 confirmDialog（dialog-overlay 自带高层级，能压过本弹窗；原生 confirm 被围栏禁）。 */
   function wfDelete() {
     if (!wfEdit || !wfEdit.id) return;
-    if (wfEdit.builtin) { toast('内置工作流不可删除', 'warn'); return; }
     confirmDialog('确定删除该工作流？').then(function (ok) {
       if (!ok) return;
       api('DELETE', '/api/ai/workflows/' + wfEdit.id).then(function () {

@@ -27,23 +27,27 @@ func (r *stubRunner) RunWorkflow(_ context.Context, wf *Workflow, _ string) (str
 	return RunOK, "stub-ok"
 }
 
+// TestScheduler_RunNowRecordsRun 手动运行一条工作流：执行记录、收尾回填、下次触发点各钉一条。
+//
+// 夹具自建（内置工作流已在 2026-11-04 整族删除，播种入口随之消失）。
 func TestScheduler_RunNowRecordsRun(t *testing.T) {
 	s := newTestStore(t)
-	if err := s.SeedBuiltins(); err != nil {
-		t.Fatalf("SeedBuiltins: %v", err)
+	w := &Workflow{Name: "自动投简历", Enabled: true, Trigger: TriggerAuto, IntervalSec: 3600}
+	if err := s.Save(w); err != nil {
+		t.Fatalf("Save: %v", err)
 	}
 	stub := &stubRunner{delay: 20 * time.Millisecond}
 	exec := NewExecutor(stub)
 	sched := NewScheduler(s, exec)
 
-	// 立即运行内置「自动投简历」。
-	if err := sched.RunNow(BuiltinAutoApplyID); err != nil {
+	// 立即运行这一条。
+	if err := sched.RunNow(w.ID); err != nil {
 		t.Fatalf("RunNow: %v", err)
 	}
 	// 等异步 goroutine 收尾。
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		runs, _ := s.ListRuns(BuiltinAutoApplyID, 10)
+		runs, _ := s.ListRuns(w.ID, 10)
 		if len(runs) >= 1 {
 			break
 		}
@@ -52,14 +56,14 @@ func TestScheduler_RunNowRecordsRun(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	runs, _ := s.ListRuns(BuiltinAutoApplyID, 10)
+	runs, _ := s.ListRuns(w.ID, 10)
 	if runs[0].Status != RunOK || runs[0].TriggerReason != "manual" {
 		t.Fatalf("执行记录不符: %+v", runs[0])
 	}
 	if runs[0].DurationMs < 15 {
 		t.Fatalf("执行耗时未落库（DurationMs=%d）", runs[0].DurationMs)
 	}
-	wf, _ := s.Get(BuiltinAutoApplyID)
+	wf, _ := s.Get(w.ID)
 	if wf.LastStatus != RunOK {
 		t.Fatalf("lastStatus 未回填: %+v", wf)
 	}
@@ -69,16 +73,15 @@ func TestScheduler_RunNowRecordsRun(t *testing.T) {
 	}
 }
 
+// TestScheduler_TickFiresAuto 到点的自动工作流必须被 tick 派发，且记录写成 auto 触发。
 func TestScheduler_TickFiresAuto(t *testing.T) {
 	s := newTestStore(t)
-	if err := s.SeedBuiltins(); err != nil {
-		t.Fatalf("SeedBuiltins: %v", err)
+	w := &Workflow{Name: "自动投简历", Enabled: true, Trigger: TriggerAuto, IntervalSec: 60} // 间隔足够大，避免与下方手工置过去时间冲突
+	if err := s.Save(w); err != nil {
+		t.Fatalf("Save: %v", err)
 	}
-	app, _ := s.Get(BuiltinAutoApplyID)
-	app.IntervalSec = 60 // 间隔足够大，避免与下方手工置过去时间冲突
-	_ = s.Save(app)
 	// 把下次触发设为过去，使 tick 立即触发（确定性，不依赖定时器时序）。
-	if err := s.SetNextRunAt(BuiltinAutoApplyID, time.Now().Add(-time.Second).UnixMilli()); err != nil {
+	if err := s.SetNextRunAt(w.ID, time.Now().Add(-time.Second).UnixMilli()); err != nil {
 		t.Fatalf("SetNextRunAt: %v", err)
 	}
 
@@ -89,7 +92,7 @@ func TestScheduler_TickFiresAuto(t *testing.T) {
 	// 等待 fire 的异步 goroutine 收尾。
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		runs, _ := s.ListRuns(BuiltinAutoApplyID, 50)
+		runs, _ := s.ListRuns(w.ID, 50)
 		if len(runs) >= 1 {
 			break
 		}
@@ -98,7 +101,7 @@ func TestScheduler_TickFiresAuto(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	runs, _ := s.ListRuns(BuiltinAutoApplyID, 50)
+	runs, _ := s.ListRuns(w.ID, 50)
 	if runs[0].TriggerReason != "auto" || runs[0].Status != RunOK {
 		t.Fatalf("自动触发记录不符: %+v", runs[0])
 	}

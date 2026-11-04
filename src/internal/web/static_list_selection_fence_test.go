@@ -50,6 +50,8 @@ var listSelRules = []string{
 	".st-task-item.active",
 	// 工作流列表的当前项（叶子沿用 .wf-task-item 底色）。
 	".wf-task-item.active",
+	// 工作流目录树（2026-11-04）的当前选中行：左栏那棵任意层级分类树，选中那一行整行铺同一枚 token。
+	".wf-trow.wf-tsel",
 	".slash-item.active",
 	".qm-submenu .qm-sub-opt.selected",
 	".role-preset-item.active",

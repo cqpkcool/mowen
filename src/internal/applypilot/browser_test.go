@@ -57,7 +57,7 @@ func TestPlaywrightDriver_OneBrowserPerApplication(t *testing.T) {
 	}
 	script := d.LastScript()
 	for _, want := range []string{
-		"chromium.launch()", "p.goto", "a.selector", "setInputFiles", "p.click",
+		"chromium.launch(opt)", "p.goto", "a.selector", "setInputFiles", "p.click",
 		"https://jobs.example/apply", // 目标页
 		`#email, input[name=\"email\"]`,
 		"#submit_app",           // 计划给的提交按钮

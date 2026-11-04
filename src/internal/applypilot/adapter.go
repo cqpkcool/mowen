@@ -9,7 +9,14 @@ import (
 )
 
 // ErrNoSources 注册表里没有任何「带抓取实现」的适配器：boards.json 缺失/为空时不再假装成功。
-var ErrNoSources = errors.New("未配置任何招聘源（<数据根>/applypilot/boards.json 为空或未接入）")
+var ErrNoSources = errors.New("未配置任何招聘源（<数据根>/applypilot/boards.json 不存在，或清单里一条都没写）")
+
+// ErrBoardsConfig 那份 boards.json **在**、却一条都接不上（JSON 坏掉／权限读不出来／type 全不认识）。
+//
+// 为什么单独开一个哨兵：这三种形状过去全被压成 ErrNoSources 那一句「未配置任何招聘源」，
+// 而用户明明配过——他会去新建一份覆盖掉那个本来还能救的文件（口径②：降级必须点名，
+// 且「没配」与「在但读不出来」不许共用一句）。
+var ErrBoardsConfig = errors.New("招聘源配置不能用")
 
 // SiteAdapter 招聘站点 / ATS 的插件化适配器接口。
 //

@@ -1,7 +1,6 @@
 <!-- ========================= 弹窗：工作流（无任值守的一张带触发策略的画布） =========================
-     模仿定时任务面板（01c）的布局：左栏工作流列表 + 右栏「画布为主」编辑器。
-     内置两个工作流：默认工作流（开始→模型→分类→工具→结束，对齐 agentloop 默认画布）与
-     自动投简历（开始→模型→分类→发现/匹配/定制/审核/投递/跟进→结束，复用 applypilot 子 Agent）。
+     左栏是任意分类目录树（可建任意层级，工作流挂在分类之下），操作走右键菜单，新建不弹窗、直接在右栏铺画布；
+     右栏「画布为主」编辑器。没有内置工作流——首次打开是空树，右键空白处新建分类 / 工作流。
      后端：src/internal/workflow（store/scheduler/executor）+ handler/workflow_handler.go，路由 /api/ai/workflows。
      画布复用 agentloop 的 .rf-cnode / .rf-cpal 那套全局卡片词汇（style.css/06），本片只加 wf- 前缀的
      布局类与节点属性弹窗。逻辑住在 app.js/16f 分片。 -->
@@ -16,8 +15,7 @@
             <input id="wfWfSearch" type="text" placeholder="搜索工作流" aria-label="搜索工作流（按名称 / 触发过滤）" autocomplete="off" autocorrect="off" spellcheck="false" />
           </div>
           <div class="session-header-btns">
-            <button class="session-hbtn hbtn-new" id="wfNewWf" type="button" title="新建工作流（默认画布）" aria-label="新建工作流">+</button>
-            <button class="session-hbtn hbtn-new" id="wfNewApply" type="button" title="新建自动投简历工作流" aria-label="新建自动投简历工作流">投</button>
+            <button class="session-hbtn hbtn-new" id="wfNewWf" type="button" title="新建工作流（也可在左栏右键空白处）" aria-label="新建工作流">+</button>
             <button class="session-hbtn hbtn-refresh" id="wfReloadWfs" type="button" title="刷新工作流列表" aria-label="刷新工作流列表">↻</button>
           </div>
         </div>
@@ -41,19 +39,18 @@
             <button class="btn ghost" id="wfRunNow" type="button" hidden>立即运行</button>
             <button class="btn primary" id="wfSave" type="button">保存</button>
           </div>
-          <!-- 绑定行：员工 + 该员工的 agentloop。工作流画布只编排工作流本身，agentloop 是员工名下
-               那张已设计好的画布，这里从下拉里选一个引用即可；单个节点可在属性弹窗里覆盖这默认值。 -->
+          <!-- 绑定行：员工。工作流画布只编排工作流本身，agentloop 是员工名下那张已设计好的画布，
+               这一格只决定「这一轮派发给谁」。 -->
           <div class="wf-form wf-form-bind">
             <label class="wf-bind-lb" for="wfWorker">员工</label>
-            <select id="wfWorker" class="wf-bind-sel" aria-label="绑定员工（决定 agentloop 候选）"></select>
-            <label class="wf-bind-lb" for="wfLoopType">AgentLoop</label>
-            <select id="wfLoopType" class="wf-bind-sel" aria-label="工作流默认 agentloop"></select>
-            <span class="wf-bind-hint" id="wfBindHint"></span>
+            <select id="wfWorker" class="wf-bind-sel" aria-label="绑定员工（决定这一轮派发给谁）"></select>
           </div>
           <div class="wf-save-hint" id="wfSaveHint" hidden></div>
-          <!-- 编辑区页签：画布 / 运行记录 -->
+          <!-- 编辑区页签：画布 / 求职档案 / 招聘源 / 运行记录 -->
           <nav class="wf-tabs">
             <button class="wf-tab active" type="button" data-wftab="canvas">画布</button>
+            <button class="wf-tab" type="button" data-wftab="profile">求职档案</button>
+            <button class="wf-tab" type="button" data-wftab="boards">招聘源</button>
             <button class="wf-tab" type="button" data-wftab="runs">运行记录</button>
           </nav>
           <!-- 画布格：画布 + 右侧常驻节点面板 -->
@@ -78,6 +75,74 @@
                 <div class="rf-cpal-list" id="wfPalette"></div>
                 <div class="wf-cpal-hint">单击加入画布（自动接在选中节点后）· 也可拖到画布任意位置 ·
                   拖卡片可移动 · 从右侧端口拖到另一节点左侧端口连线 · 单击连线删除</div>
+              </div>
+            </div>
+          </section>
+          <!-- 求职档案格：AI 求职员工的那一份 candidate.json 的唯一编辑入口。
+               三条出口在后端 handler/workflow_candidate_handler.go，逻辑住在 app.js/16h 分片。
+               「立即运行」那句「无候选人配置」就是从这里治的：这一格保存的那一份，下一轮现读。 -->
+          <section class="wf-pane" data-wfpane="profile">
+            <div class="wf-cand">
+              <div class="wf-cand-status" id="wfCandStatus">正在读取盘上的档案…</div>
+              <div class="wf-cand-missing" id="wfCandMissing" hidden></div>
+              <div class="wf-form wf-cand-file">
+                <input type="file" id="wfCandFile" class="wf-cand-input"
+                       accept=".pdf,.docx,.doc,.pptx,.xlsx,.html,.htm,.txt,.md" aria-label="选择简历文件" />
+                <button class="btn primary" id="wfCandExtract" type="button">上传简历 · AI 生成档案</button>
+              </div>
+              <div class="wf-cand-note">能读正文的格式：pdf / docx / doc / pptx / xlsx / html / txt / md
+                （旧版 .xls、.ppt 没有正文读者，请先转存）。生成的是草稿：它会真被填进招聘站点的表单，
+                必须逐项核对后再保存。模型只从简历正文里取事实，没写的一律留空。</div>
+              <div class="wf-cand-grid">
+                <label class="wf-cand-field"><span>姓名</span><input id="wfCandName" type="text" maxlength="60" /></label>
+                <label class="wf-cand-field"><span>邮箱</span><input id="wfCandEmail" type="text" maxlength="120" /></label>
+                <label class="wf-cand-field"><span>电话</span><input id="wfCandPhone" type="text" maxlength="40" /></label>
+                <label class="wf-cand-field"><span>常居城市</span><input id="wfCandLocation" type="text" maxlength="60" /></label>
+                <label class="wf-cand-field"><span>目标头衔</span><input id="wfCandTitle" type="text" maxlength="80" /></label>
+                <label class="wf-cand-field"><span>工作年限（整数）</span><input id="wfCandYears" type="number" min="0" max="60" step="1" /></label>
+                <label class="wf-cand-field wf-cand-wide"><span>技能（逗号分隔）</span><input id="wfCandSkills" type="text" /></label>
+                <label class="wf-cand-field wf-cand-wide"><span>目标职位（逗号分隔，抓取按它搜）</span><input id="wfCandRoles" type="text" /></label>
+                <label class="wf-cand-field wf-cand-wide"><span>可接受城市（逗号分隔）</span><input id="wfCandLocs" type="text" /></label>
+                <label class="wf-cand-field wf-cand-wide"><span>排除词（逗号分隔，命中即跳过）</span><input id="wfCandExclude" type="text" /></label>
+                <label class="worker-check wf-cand-check"><input type="checkbox" id="wfCandRemote" /> <span>接受远程</span></label>
+                <label class="wf-cand-field"><span>最低年薪（元，0 = 不限）</span><input id="wfCandMinSalary" type="number" min="0" step="1000" /></label>
+                <label class="wf-cand-field"><span>自动投阈值（0~1）</span><input id="wfCandMinScore" type="number" min="0" max="1" step="0.05" /></label>
+                <label class="wf-cand-field"><span>每家上限（份，0 = 按缺省）</span><input id="wfCandMaxCompany" type="number" min="0" step="1" /></label>
+                <label class="wf-cand-field"><span>单轮上限（条，0 = 按缺省 20）</span><input id="wfCandMaxRound" type="number" min="0" step="1" /></label>
+              </div>
+              <div class="wf-cand-path" id="wfCandPath" hidden></div>
+              <div class="wf-form wf-cand-foot">
+                <button class="btn primary" id="wfCandSave" type="button">保存档案</button>
+                <button class="btn ghost" id="wfCandReload" type="button">重新读取</button>
+                <span class="wf-cand-hint" id="wfCandHint"></span>
+              </div>
+            </div>
+          </section>
+          <!-- 招聘源格：boards.json 的唯一编辑入口（三列一张表，逐行试抓）。
+               三条出口在后端 handler/workflow_boards_handler.go，逻辑住在 app.js/16i 分片。
+               行由 JS 现画：条数、哪几条接不上、试抓读数都来自服务端回包，写进静态标记就会与实读脱节。 -->
+          <section class="wf-pane" data-wfpane="boards">
+            <div class="wf-brd">
+              <div class="wf-brd-status" id="wfBoardsStatus">正在读取盘上的招聘源…</div>
+              <div class="wf-brd-issues" id="wfBoardsIssues" hidden></div>
+              <div class="wf-brd-note">每一行是一块<b>公开职位 API</b>（greenhouse 的 board token /
+                lever·ashby 的公司标识），只读列表、不碰任何站点页面。按下「试抓」当场敲这一行一次，
+                token 拼错与这家换了接口都会当场说破。保存只改盘，下一轮运行现读它（不必重启）。</div>
+              <div class="wf-brd-head">
+                <span>类型</span>
+                <span>看板标识</span>
+                <span>上限</span>
+                <span>API 基址（自托管才填）</span>
+                <span>试抓</span>
+                <span>删</span>
+                <span>这一行的回话</span>
+              </div>
+              <div class="wf-brd-rows" id="wfBoardsRows"></div>
+              <div class="wf-form wf-brd-foot">
+                <button class="btn ghost" id="wfBoardsAdd" type="button">加一行</button>
+                <button class="btn primary" id="wfBoardsSave" type="button">保存全部</button>
+                <button class="btn ghost" id="wfBoardsReload" type="button">重新读取</button>
+                <span class="wf-brd-hint" id="wfBoardsHint"></span>
               </div>
             </div>
           </section>

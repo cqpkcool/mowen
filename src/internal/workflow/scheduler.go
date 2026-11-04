@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -34,16 +35,46 @@ type Scheduler struct {
 	// readBroken 记「工作流表这一圈读/写是坏的」这句话已经说过没有（见 noteBrokenRead）。
 	// 只在 s.mu 里读写。
 	readBroken bool
+	// notedCause 记每条工作流**上一次说出口的那句触发病因**（见 noteTriggerCause）。
+	// 只在 s.mu 里读写。键是工作流 id，条数上限就是工作流条数，不随时间增长。
+	notedCause map[string]string
 }
 
 // NewScheduler 构造。
 func NewScheduler(store *Store, exec *Executor) *Scheduler {
 	return &Scheduler{
-		store:    store,
-		exec:     exec,
-		log:      common.LogOf("WorkflowScheduler"),
-		stop:     make(chan struct{}),
-		inflight: map[string]bool{},
+		store:      store,
+		exec:       exec,
+		log:        common.LogOf("WorkflowScheduler"),
+		stop:       make(chan struct{}),
+		inflight:   map[string]bool{},
+		notedCause: map[string]string{},
+	}
+}
+
+// noteTriggerCause 把「这一条工作流的自动触发退化了」说出口，且同一句病因只说一遍。
+//
+// 为什么必须有个闸：推不出触发点时 next_run_at 存的是 0，而 tick 对 next_run_at==0 的行
+// 每圈（15 秒）都重算一次——不设闸的话同一条坏配置一天要叫 5,760 遍，把日志里别家有用的行埋掉。
+// 为什么又不能不说：无任值守下没人盯着日志，「这一条从来没自动跑过」在界面上和「还没到点」
+// 长得一模一样，读不出是配置坏了。
+//
+// 病因变空（改好了）时再说一次「恢复」：降级的一半是「收回来」，否则日志只记录了坏、
+// 没记录好，事后读日志会以为它一直坏着。
+func (s *Scheduler) noteTriggerCause(id, name, cause string) {
+	s.mu.Lock()
+	prev := s.notedCause[id]
+	if prev == cause {
+		s.mu.Unlock()
+		return
+	}
+	s.notedCause[id] = cause
+	s.mu.Unlock()
+	switch {
+	case cause == "":
+		s.log.Infof("[workflow] 触发策略已恢复：%s 现在能按配置正常排下次触发", name)
+	default:
+		s.log.Warnf("[workflow] 自动触发退化（%s）：%s", name, cause)
 	}
 }
 
@@ -146,31 +177,71 @@ func (s *Scheduler) tick() {
 }
 
 // NextTriggerAt 按触发策略算下一次自动触发时刻（毫秒）；manual / 停用 / 无有效策略返回 0。
-//
-// cron 优先于 interval：填了 cron 就按日历点跑（与定时任务模块共用 schedule.ParseCron，
-// 不在这里另写一套解析器）。cron 非法时退回 interval——存量库里可能躺着旧版本写进去的坏表达式，
-// 让整条工作流停摆比按间隔继续跑更糟；保存路径会先做校验，新写入的坏表达式根本进不了库。
 func NextTriggerAt(w *Workflow, from time.Time) int64 {
+	next, _ := NextTriggerWithCause(w, from)
+	return next
+}
+
+// NextTriggerWithCause 与 NextTriggerAt 同一条推算，额外带出「为什么排不出触发点」那句话。
+//
+// 病因是**读时派生**的（不入库）：cron 与间隔是用户随时会改的两格，落库的病因必然滞后于落库的
+// 触发点；派生一次只是几次位运算（见 schedule.NextAfter 的按天跳），换到的是界面上的说法
+// 永远与那两格当前值一致。
+//
+// 三种退化各说各的：
+//   - 表达式合法却两年内没有任何命中时刻（如「0 0 30 2 *」）：保存校验拦不住它（语法是好的），
+//     旧实现直接 return 0，**连已设的间隔都不看**——那条工作流就静默永不触发。现在回落按间隔跑，
+//     并把「已改按间隔触发」说清；没设间隔就直说这一条不会自动触发。
+//   - 表达式非法（存量库里旧版本写进去的坏值）：同样回落间隔 + 点名。让整条工作流停摆比按间隔继续跑更糟。
+//   - 自动触发却两格都空：只有存量行会走到这（保存路径已 400 拦住新写入），点名「不会自动触发」。
+//
+// 返回空病因 = 一切正常（含 manual / 停用：那不是缺陷，是配置）。
+func NextTriggerWithCause(w *Workflow, from time.Time) (int64, string) {
 	if w == nil || !w.Enabled || w.Trigger != TriggerAuto {
+		return 0, ""
+	}
+	byInterval := func() int64 {
+		if w.IntervalSec > 0 {
+			return from.Add(time.Duration(w.IntervalSec) * time.Second).UnixMilli()
+		}
 		return 0
 	}
-	if expr := strings.TrimSpace(w.Cron); expr != "" {
-		if spec, err := schedule.ParseCron(expr); err == nil {
-			if next, ok := spec.NextAfter(from); ok {
-				return next.UnixMilli()
-			}
-			return 0
+	expr := strings.TrimSpace(w.Cron)
+	if expr == "" {
+		if w.IntervalSec > 0 {
+			return byInterval(), ""
 		}
+		return 0, "自动触发既没填 cron 表达式也没设间隔 ⇒ 这一条不会自动触发"
+	}
+	spec, err := schedule.ParseCron(expr)
+	if err != nil {
+		cause := fmt.Sprintf("cron 表达式「%s」不合法（%v）", expr, err)
+		if next := byInterval(); next > 0 {
+			return next, cause + fmt.Sprintf(" ⇒ 已改按间隔 %d 秒触发", w.IntervalSec)
+		}
+		return 0, cause + " ⇒ 这一条不会自动触发，请改表达式或设一个间隔"
+	}
+	if next, ok := spec.NextAfter(from); ok {
+		return next.UnixMilli(), ""
 	}
 	if w.IntervalSec > 0 {
-		return from.Add(time.Duration(w.IntervalSec) * time.Second).UnixMilli()
+		return byInterval(), cronNeverFires(expr) + fmt.Sprintf(" ⇒ 已改按间隔 %d 秒触发", w.IntervalSec)
 	}
-	return 0
+	return 0, cronNeverFires(expr) + " ⇒ 这一条不会自动触发，请改表达式或设一个间隔"
+}
+
+// cronNeverFires 说「语法没问题、但日历上找不到那一天」。措辞要和「不合法」分开：
+// 用户看到「不合法」会去查写法，看到「找不到命中日」才知道要查的是日期本身（2 月 30 日那种）。
+func cronNeverFires(expr string) string {
+	return fmt.Sprintf("cron 表达式「%s」写法合法，但近两年内没有任何命中日子（例如指定了 2 月 30 日这类不存在的日期）", expr)
 }
 
 // setNext 推算下一次触发时刻并写回；推不出来（manual/无策略）时清 0，不留旧触发点。
 func (s *Scheduler) setNext(w *Workflow, from time.Time) {
-	next := NextTriggerAt(w, from)
+	next, cause := NextTriggerWithCause(w, from)
+	// 退化必须点名：next 为 0 时这一条永远不会自己跑，而画布上「自动触发」那颗单选钮是选中的——
+	// 只有日志和界面能说出这两者的矛盾（界面上那一半见 handler 的 nextRunCause）。
+	s.noteTriggerCause(w.ID, w.Name, cause)
 	// 写回失败必须点名：库里 next_run_at 还停在 0/旧点，这一条工作流就永远排不上触发，
 	// 而内存里 w.NextRunAt 已经推进了——界面上看到的倒计时是真的，库里那个不是。
 	if err := s.store.SetNextRunAt(w.ID, next); err != nil {
@@ -256,7 +327,12 @@ func (s *Scheduler) fire(w *Workflow, fireMs int64, reason string) {
 		res := s.exec.Execute(live, reason)
 		// 下一跳从「本轮结束」往后算：interval 漂移成「跑完 + 间隔」而不是追赶风暴；
 		// cron 则交给日历，跑过点就自然跳到下一个命中时刻。
-		nextMs := NextTriggerAt(live, time.Now())
+		// 走带病因的那一份：本轮可能已经花了 token，跑完之后「下一轮排不出来」是最贵的一种静默，
+		// 必须在结果日志旁边就说清（同一句病因只说一遍，见 noteTriggerCause）。
+		nextMs, cause := NextTriggerWithCause(live, time.Now())
+		if cause != "" {
+			s.noteTriggerCause(live.ID, live.Name, cause)
+		}
 		// 两条落库失败都要点名，不许静默吞掉：这一轮可能已经花了 token（画布上有 wf_tailor），
 		// 写失败却在「运行记录」里什么都不留，用户读成「这一轮没跑」，会去手动再点一次——
 		// 于是同一批职位投了两遍。日志是这条链路唯一还看得见故障的地方。

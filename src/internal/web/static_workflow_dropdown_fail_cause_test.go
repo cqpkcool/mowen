@@ -5,13 +5,13 @@ import (
 	"testing"
 )
 
-// 画布编辑器那两枚下拉（员工 / agentloop）所在的分片。
+// 画布编辑器绑定行那枚员工下拉所在的分片。
 const wfDropdownShard = "static/split/app.js/16f-workflow.js"
 
 // TestStatic_WorkflowDropdownFailuresAreNamed 钉住「读失败被画成没有数据」这一族的形状：
-// 员工列表读不出来时下拉只剩「（未绑定）」，用户会去新建员工，而该核的是服务；
-// agentloop 两份读失败时那句「该员工暂无可选 agentloop」是对员工的断言，却是我们没读到。
-// 两处必须各自点名，而「真读到空清单」那句原话不许一起删掉——它是唯一能让用户相信「确实没配画布」的话。
+// 员工列表读不出来时下拉只剩「（未绑定）」，用户会去新建员工，而该核的是服务。
+// 第二枚 agentloop 下拉连同它的「清单读不出来」那一句已于 2026-11-05 整族删除（运行期没人读），
+// 员工这一支的三条判据原样保留。
 func TestStatic_WorkflowDropdownFailuresAreNamed(t *testing.T) {
 	src := readSplitShard(t, wfDropdownShard)
 
@@ -45,20 +45,5 @@ func TestStatic_WorkflowDropdownFailuresAreNamed(t *testing.T) {
 	}
 	if !strings.Contains(seg, "sel.disabled = true") {
 		t.Fatal("读失败时下拉仍可点：选中值会被当成「不绑定员工」存下去")
-	}
-
-	// ③ agentloop 那一支：失败标记要能在 then 里认出来，且「暂无可选」只许在真读到空清单时说。
-	if n := strings.Count(src, "wfErr"); n < 3 {
-		t.Fatalf("两份并行读的失败标记只剩 %d 处（错误被丢回 [] 就等于没发生）", n)
-	}
-	if !strings.Contains(src, "wfBindHint(failed ? 'agentloop 清单读不出来：'") {
-		// 只钉「有这句话」不够：那句挂在三元表达式的哪一支才是病灶——永远走另一支时，读失败仍被说成「这个员工没画布」。
-		t.Fatal("「agentloop 清单读不出来」那一句不是由 failed 把关的（读失败与真读到空清单又并成一支）")
-	}
-	if !strings.Contains(src, "该员工暂无可选 agentloop") {
-		t.Fatal("真读到空清单那句原话被删了：读失败与「这个员工没画布」又不能区分了")
-	}
-	if !strings.Contains(src, "Array.isArray(r[0])") {
-		t.Fatal("失败支回的是标记对象而不是数组，没做 Array.isArray 就把对象当清单去 map")
 	}
 }
