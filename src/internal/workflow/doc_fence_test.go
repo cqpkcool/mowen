@@ -202,59 +202,56 @@ func TestJudgeGateCountIsFiveInBothPlaces(t *testing.T) {
 	}
 }
 
-// TestManualWorkerCellShapesComeFromTheProduct 使用手册里关于「由哪个员工去跑」那一格的每一句话，
-// 必须是 16j 当头发射的形状（第 31 轮 N-17）。
+// TestManualWorkerCellShapesComeFromTheProduct 使用手册里凡是直接引界面原话的那几格，
+// 必须能在产品当头发射的形状里逐字找到（第 31 轮 N-17 立，第 37 轮 N-22 换靶）。
 //
-// 为什么要有这一条：N-17 之前手册 §1 教用户的正是产品那句谎——「下拉显示（没有可选员工…）就是还没有」。
-// 盘上其实有员工，只是那一列还没被读到（填候选的那一句当时只挂在「打开某条工作流」之后）。
-// 前端修完，这句话若还留在手册里，等于把同一枚谎交回用户手上：他会把一个还在读（或读断）的界面
-// 当成「一名员工也没有」，跑去新建员工。手册是被用户照着做的，它引的每一档都得能对着产品现算。
+// 为什么要有这一条：手册是被用户照着做的。N-17 那次产品把「还没读到」画成「没有」，手册也照着写了
+// 同一句谎；而 11-04 那一批把「基本信息窗」整族换成「新建即铺两节点画布」之后，窗里那四档抄写口
+// （还在读 / 读断 / 真没有 / 真清单）连同提交闸一起没了，手册若继续教用户认那几句界面话，
+// 他会在页面上永远等不到它们——同一族缺陷的另一种走形：教的是一张已经不存在的窗。
 //
-// 抽取口径刻意不用中文 needle：字面选项与状态行原话都从 16j 的结构里现抽，改文案会两边一起动；
-// 而那句被禁的旧谎只有一处出处——internal/web 那条围栏的原始字符串，这里从它抽，不手抄第二份。
+// 抽取口径刻意不手抄文案：从手册里现抽「（…）」那类直接引界面原话的括号段，逐段回问产品侧。
+// 只挑与员工那一格相关的（含「员工 / 未绑定 / 清单 / 加载失败」这些字），其余括号段是散文补充，
+// 不是界面话。比对按前缀：界面会在那句话后面拼病因、或以「…」收尾表示截断，
+// 所以取到第一个「：」之前的部分（没有冒号就剥掉尾部「…」），拿这一段去产品侧逐字找。
 func TestManualWorkerCellShapesComeFromTheProduct(t *testing.T) {
 	root := repoRootFromPkg(t)
 	man := readRepoFileOrDie(t, root, "docs/workflow/自动投递简历-使用手册.md")
-	site := readRepoFileOrDie(t, root, "src/internal/web/static/split/app.js/16j-workflow-siteflow.js")
-	fence := readRepoFileOrDie(t, root, "src/internal/web/static_workflow_worker_coldstart_test.go")
+	// 员工那一格唯一的发射器是绑定行那一段（16f 的 wfLoadWorkers：一支填候选、一支写失败态）。
+	// 靶子刻意不收整包五片：16j 在「已交给员工 …」那句 toast 里也写着（未绑定），拿整包当靶子时
+	// 把 16f 那一格改坏照样绿——本批变异实测存活过一次，故收窄到这一片。
+	product := readRepoFileOrDie(t, root, "src/internal/web/static/split/app.js/16f-workflow.js")
 
-	// ① 抄写口里那两枚字面选项（「还在读」与「真没有」）：手册必须逐枚引到。
-	//    其余两档是 `wfBootWorkerOpts(wsel)`（真清单、读断都抄绑定行当日的原文），不在此列。
-	i := strings.Index(site, "function wfBootWorkerCopy() {")
-	j := strings.Index(site[i:], "\n  }\n")
-	if i < 0 || j < 0 {
-		t.Fatal("找不到 wfBootWorkerCopy 的函数体，这一族的靶子没了")
-	}
-	lits := regexp.MustCompile(`<option value="">([^<]+)</option>`).FindAllStringSubmatch(site[i:i+j], -1)
-	if len(lits) != 2 {
-		t.Fatalf("抄写口里抽出 %d 枚字面选项（应为 2：还在读 / 真没有），形状变了", len(lits))
-	}
-	for _, ms := range lits {
-		if !strings.Contains(man, ms[1]) {
-			t.Error("使用手册没有讲这一档界面话：「" + ms[1] + "」——用户会把它当成另一种意思")
+	// 只认被「」整对包住的那一段：手册里「（…）」这种写法就是「界面原话」的记法，
+	// 而散文中夹杂的括号（「（两处共用一份清单…）」）不是要用户去页面上找的话。
+	quotes := regexp.MustCompile(`「（(.+?)）」`).FindAllStringSubmatch(man, -1)
+	var hits []string
+	for _, ms := range quotes {
+		q := "（" + ms[1] + "）"
+		if strings.Contains(q, "员工") || strings.Contains(q, "未绑定") ||
+			strings.Contains(q, "清单") || strings.Contains(q, "加载失败") {
+			hits = append(hits, q)
 		}
 	}
-
-	// ② 确定键拦下时说的那句原话。
-	g := strings.Index(site, "if (!wfBootVal('#wfBtWorker'))")
-	if g < 0 {
-		t.Fatal("找不到那条提交闸，手册里关于「没选员工」的话就没了对照对象")
+	// 空转闸：一条都没抽到就说明手册不再引任何界面原话（或抽取式被改坏），那时这条围栏什么都不会查。
+	if len(hits) < 3 {
+		t.Fatalf("从手册里只抽出 %d 段与员工那一格相关的界面原话（少于 3 段），这条围栏失效", len(hits))
 	}
-	m2 := regexp.MustCompile(`wfBootStatus\(st, '([^']+)'`).FindStringSubmatch(site[g : g+520])
-	if m2 == nil {
-		t.Fatal("提交闸里认不出那句状态行原话")
-	}
-	if !strings.Contains(man, m2[1]) {
-		t.Error("使用手册没引确定键那句原话：「" + m2[1] + "」")
-	}
-
-	// ③ 那句谎：唯一出处是 internal/web 围栏里的原始字符串，手册里一处都不许出现。
-	lie := regexp.MustCompile("`'<option value=\"\">([^`]*)`").FindStringSubmatch(fence)
-	if lie == nil {
-		t.Fatal("认不出 internal/web 围栏里被禁的那句话，这条对照失效")
-	}
-	if n := strings.Count(man, lie[1]); n != 0 {
-		t.Error("使用手册里还引着那句谎（命中 " + strconv.Itoa(n) + " 处）：「" + lie[1] +
-			"」——它会教用户把「还没读到」当成「一名也没有」")
+	for _, q := range hits {
+		// 稳定前缀：取第一个「：」之前，并剥掉表示截断的尾部「…」。界面会在那句话后面拼病因
+		// （「（员工列表加载失败：＋病因）」），也会在手册里以「…」收尾省略后半句。
+		// 「…」必须在补上左括号之前就从引文里剥掉——它住在括号内部，先套括号就永远剥不掉。
+		inner := strings.TrimSuffix(strings.TrimPrefix(q, "（"), "）")
+		if k := strings.Index(inner, "："); k >= 0 {
+			inner = inner[:k]
+		}
+		needle := "（" + strings.TrimSuffix(inner, "…")
+		if needle == "（" {
+			continue
+		}
+		if !strings.Contains(product, needle) {
+			t.Errorf("手册引的这句界面话在绑定行那一片里找不到：「%s」（前缀 %q 不是 16f 发射的形状）。"+
+				"要么界面已改成别的说法、手册还在教旧的那句，要么产品丢了一档该点名的读数", q, needle)
+		}
 	}
 }

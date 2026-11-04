@@ -8,8 +8,9 @@
   //      按 (workflow_id, node_id) 存进 ap_site_flows；界面上用角标显示 未生成 / 生成中 / 已验证 N 步 / 失败，
   //      并把病因原样挂在 title 上（口径②：降级必须点名，这里连「还没生成」与「读不出来」都不许混）。
   //
-  // 为什么单开一片而不是塞进 16f：16f 已经 927 行，仓库根那条 1000 行围栏（web/repo_size_fence_test.go）
-  // 只留七十来行余量，而这里连窗体带轮询要两百多行。分片是拼接进同一个 IIFE 的（webstatic.Read 按文件名
+  // 为什么单开一片而不是塞进 16f：这两枚节点连窗体带轮询要两百多行，而 16f 受仓库那条 1000 行围栏
+  // （web/repo_size_fence_test.go）约束——余量由 `TestDocFrontendFenceMarginIsLive` 现量现钉，别在这里抄一份行数。
+  // 分片是拼接进同一个 IIFE 的（webstatic.Read 按文件名
   // 升序拼），所以函数声明会提前提升，16f 与各分片之间能直接互调。
   //
   // 不许在这里再造第二份档案真相：简历那一格写的是 PUT /api/ai/workflows/candidate 那一份 candidate.json

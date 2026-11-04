@@ -50,10 +50,10 @@
     var em = $('#wfEmpty'); if (em) em.hidden = false;
     var q = $('#wfWfSearch'); if (q) q.value = '';
     wfSwitchTab('canvas');
-    wfBindRow(); // 员工 / agentloop 下拉的监听（幂等，见函数处说明）
+    wfBindRow(); // 员工下拉的监听（幂等，见函数处说明）
     // 只接监听不填候选是不够的：填候选原先只在 wfRenderEditor 里被叫到，也就是「打开了某条工作流」之后。
-    // 盘上一条工作流都没有时（新装用户的第一次）那一列始终是空的，16j 的基本信息窗抄过去的也就是空——
-    // 「新建 → 自动投递简历 → 填基本信息 → 两节点画布」这一步在本机走不下去，而界面说的却是「没有可选员工」。
+    // 盘上一条工作流都没有时（新装用户的第一次）绑定行那一列始终是空的，而新建现在是「＋」下去直接铺画布——
+    // 用户第一件事就是在那一格选员工，看到的却是「（未绑定）」，与盘上真有员工这件事长一模一样。
     wfSyncBindRow();
     wfLoadWfs().catch(fail);
   }
@@ -145,7 +145,10 @@
   }
 
   /** 新建工作流：直接在工作流面板右栏铺一张「简历 + 招聘源」两节点画布（内联，不弹窗）。
-   *  folderId 取调用方给的目录（右键「在此新建工作流」带过来；头部的「＋」为根层）。
+   *  folderId 取调用方给的目录（右键「在此新建工作流」带过来；头部的「＋」为根层，传空串）。
+   *  头部那一枚必须包一层再绑：第一形参是目录 id，addEventListener 直接把 wfNewWf 挂上去等于把
+   *  MouseEvent 当目录传进来，那枚事件对象会被 JSON.stringify 成 {"isTrusted":true} 落进
+   *  workflow_defs.folder_id，新建的工作流从此挂在一个不存在的目录上（12-bind 的绑定点同此）。
    *  两节点的具体结构与站点序列的出口都复用 16j 的那一套（wf_resume / wf_source）。 */
   function wfNewWf(folderId) {
     wfNewWfInline(folderId || '');

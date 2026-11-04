@@ -29,9 +29,28 @@ func TestStatic_WorkerDropdownIsFilledOnPanelOpen(t *testing.T) {
 	}
 	body := canvas[i : i+j]
 	if !strings.Contains(body, "wfBindRow();") {
-		t.Fatal("面板打开时不再接绑定行的监听（换员工就不会整批改 agentloop 候选）")
+		t.Fatal("面板打开时不再接绑定行的监听（换员工就不接那一格的 change）")
 	}
 	if !strings.Contains(body, "wfSyncBindRow();") {
 		t.Fatal("面板打开时不读员工清单：零条工作流的新装用户，绑定行会一直是空的")
+	}
+}
+
+// TestStatic_NewWfHeaderEntryPassesNoEvent 钉「＋ 新建」这一枚入口的实参（第 37 轮 N-22）。
+//
+// 病因形状：wfNewWf(folderId) 的第一形参是**目录 id**，而头部那枚「＋」把它直接交给
+// addEventListener——于是点一次就是 MouseEvent 对象当 folderId 传进去，一路 JSON.stringify
+// 成 {"isTrusted":true} 落进 workflow_defs.folder_id（探针实测回包就是这个字面值），
+// 新建的工作流从此挂在一个不存在的目录上。右键「在此新建工作流」那条传的是真目录 id，
+// 所以只有头部这一枚坏——坏得还看不见（画布照样铺、保存照样成）。
+//
+// 判据按整类给：整份绑定分片里凡「把 wfNewWf 直接当监听器递出去」的形状一律为零。
+func TestStatic_NewWfHeaderEntryPassesNoEvent(t *testing.T) {
+	bind := readSplitShard(t, "static/split/app.js/12-bind.js")
+	if n := strings.Count(bind, "addEventListener('click', wfNewWf)"); n != 0 {
+		t.Errorf("「＋ 新建」又把点击事件当目录 id 递进去了（命中 %d 处）：库里那枚 folder_id 会存成 {\"isTrusted\":true}", n)
+	}
+	if n := strings.Count(bind, "wfNewWf('')"); n != 1 {
+		t.Errorf("「＋ 新建」包一层传空目录这一句出现 %d 次，应为 1（头部按钮建到根层）", n)
 	}
 }

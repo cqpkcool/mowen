@@ -158,7 +158,7 @@
         if (willOpen) par.classList.add('open');
       });
     });
-    $('#wfNewWf').addEventListener('click', wfNewWf);
+    $('#wfNewWf').addEventListener('click', function () { wfNewWf(''); });
     $('#wfReloadWfs').addEventListener('click', function () { wfLoadWfs(); });
     $('#wfWfSearch').addEventListener('input', function () { wfFilterList(this.value); });
     bindWfRailResizer();

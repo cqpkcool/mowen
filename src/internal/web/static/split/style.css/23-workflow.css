@@ -301,13 +301,11 @@
   .wf-brd-read { grid-column: 1 / -1; }
 }
 
-/* ============ 第 18 轮：新建选择窗 / 基本信息窗 / 招聘源角标（逻辑在 app.js/16j） ============ */
-/* 两枚选择卡片竖排：选中哪一类就建哪一类，文案写清差别（一张默认画布 vs 简历+招聘源）。
-   新建已改为 16k 的右键「新建工作流」内联铺画布、不再走选择窗，这里只留卡片文案那两枚样式。 */
-.wf-pick-card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; height: auto; padding: 10px 12px; text-align: left; }
-.wf-pick-name { font-size: 13px; font-weight: 600; color: var(--text-strong); }
+/* ============ 第 18 轮：招聘源角标 + 窗体内距（逻辑在 app.js/16j） ============ */
+/* 「新建选择窗」那两枚卡片样式（.wf-pick-card / .wf-pick-name）已随窗删除：
+   新建走 16k 的 wfNewWfInline 右栏直接铺画布，页面上不再有卡片可画。 */
 
-/* 基本信息窗：正文与脚注沿用 .modal-body / .modal-foot，这里只管自己的排布与状态行。
+/* 通用窗体与节点属性窗的正文：沿用 .modal-body / .modal-foot，这里只管自己的排布与状态行。
    .modal-body 的内距唯一出处是那 3px，别在这里另起一套（弹窗内距基线）。 */
 .wf-boot-body { max-height: 62vh; }
 .wf-boot-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
