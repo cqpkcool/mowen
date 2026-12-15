@@ -85,30 +85,28 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
-  // UI 字段 → 存储键的小字标识
+  // UI 字段 → 存储键的悬停提示
   //
-  // 用户需求：每个配置项下面加一行小字，告诉「这个 UI 字段对应到 SQLite / JSON 里的什么 key」。
-  // 范围：本轮覆盖三处模型配置面（与截图一致），不含运行参数/能力/组织配置面板
-  //       （那部分走 renderConfigFields + schema，未来统一扩展时再单独处理）。
+  // 用户需求（2026-11-11 改版）：配置项不再显示「key: …」小字行，
+  // 存储键信息改为鼠标悬停提示（原生 title tooltip）。
+  // 范围：三处模型配置面（全局默认 / worker / 古董 modalModel），与旧版一致。
   // ────────────────────────────────────────────────────────────────────────────
 
-  /** 给 form 内每个已知字段 form-group 末尾追加一行 key 小字。幂等：重复调用会先清掉本函数上次产物。 */
+  /** 给 form 内每个已知字段挂 title 悬停提示（存储键）。幂等：重复调用直接覆盖 title。
+   *  旧版曾在字段末尾注入 .cfg-key 小字节点，这里保留一行清理，防老结构残留。 */
   function applyCfgKeyHints(formRoot, keymap) {
     if (!formRoot || !keymap) return;
-    // 先清掉旧注入（防 modal 多次打开叠加）
+    // 清掉旧版注入的 .cfg-key 小字节点（升级兼容）
     formRoot.querySelectorAll('.cfg-key[data-cfg-key]').forEach(function (n) { n.remove(); });
     Object.keys(keymap).forEach(function (id) {
       var inp = document.getElementById(id);
       if (!inp) return;
       if (!formRoot.contains(inp)) return;
-      // 取最近的容器：worker 表单走 .form-group；mtForm 单元格走 .mf-cell
-      var wrap = inp.closest('.form-group, .mf-cell');
-      if (!wrap) wrap = inp.parentNode;
-      var hint = document.createElement('div');
-      hint.className = 'cfg-key';
-      hint.setAttribute('data-cfg-key', '1');   // 标识来源，方便后续清掉
-      hint.textContent = 'key: ' + keymap[id];
-      wrap.appendChild(hint);
+      var tip = '存储键: ' + keymap[id];
+      inp.setAttribute('title', tip);
+      // 勾选类控件（.switch 包裹）把提示同时挂到外层 label，扩大悬停命中面积
+      var sw = inp.closest('.switch, .worker-check, .chk-label');
+      if (sw) sw.setAttribute('title', tip);
     });
   }
 

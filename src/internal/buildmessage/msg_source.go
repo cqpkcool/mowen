@@ -27,6 +27,10 @@ const (
 	BlockTodo        = "[任务进度]"
 	BlockConstraints = "[关键约束]"
 	BlockCompacted   = "[上下文已压缩]"
+	// BlockExperienceGuidance 工作流「应用到当前会话」写进 messages 的 system 指引。
+	// 字面量住在这里而不是 compaction：压缩侧按 buildmessage.BlockXxx 别名认块，
+	// 注入侧（workflow 包）与读数侧共用同一份头部，改字不会两处各认各的。
+	BlockExperienceGuidance = "[已验证执行经验]"
 )
 
 // 来源标签的取值：面板上那枚芯片的文本，按「族:成员」形状给。
@@ -43,6 +47,7 @@ const (
 	SrcTodo         = "compact:todo"
 	SrcConstraints  = "compact:constraints"
 	SrcCompacted    = "compact:reminder"
+	SrcExperience   = "workflow:experience"
 )
 
 // injectedBlockSources 块头部 → 来源标签。两种族合并在一张表里判，是因为判据同一条：
@@ -58,6 +63,7 @@ var injectedBlockSources = []struct {
 	{BlockTodo, SrcTodo},
 	{BlockConstraints, SrcConstraints},
 	{BlockCompacted, SrcCompacted},
+	{BlockExperienceGuidance, SrcExperience},
 	{BlockUserMemory, SrcUserMemory},
 	{BlockAnchor, SrcAnchor},
 	{BlockRecall, SrcRecall},

@@ -33,7 +33,7 @@ import (
 const wtUpWorkerID = "wk-wt-upload"
 
 // wtUpEnv 一次模板上传请求的环境：真 router + 指向临时目录的 worker 工作目录
-//（工作目录只用来核对「这条路由真的没碰它」，不再是落点）。
+// （工作目录只用来核对「这条路由真的没碰它」，不再是落点）。
 type wtUpEnv struct {
 	router  *services.Router
 	workDir string

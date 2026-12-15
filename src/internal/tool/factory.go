@@ -54,6 +54,10 @@ func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfig
 	// recall_context：把副仓（context_archives）里被截断/清理掉的历史工具输出原文**寻址取回**。
 	// 只读工具，DAO 从 ToolContext 拿（构造期无会话），因此始终注册。
 	reg.Register(impl.NewRecallContextTool(config))
+	// find_tools：工具发现（元工具），让模型按关键词/分组检索本表里的 function calling，
+	// 或凭精确工具名取回完整参数 schema。传的是**同一张 reg**，所以后续 ReplaceGroup 灌进来的
+	// mcp / skill 与 web 侧注册的经验四枚工具，运行期都能被它查到（构造期拷快照则查不到）。
+	reg.Register(impl.NewFindToolsTool(reg))
 	if config != nil && workers != nil {
 		reg.Register(impl.NewCreateWorkerTool(config, workers, modelConfigs))
 	}
@@ -147,6 +151,11 @@ func Create(config config.ConfigService, workers daosvc.IWorkersDao, modelConfig
 	// 跨平台「计算机使用」能力：无障碍树 observe → act → verify 循环，随包内嵌固定版本 DLL。
 	// 仅 Windows 启用（DLL 可用时注册）；随接入逐步替代 uia_*（后者为 Windows 专用 UIA 控件树）。
 	agentdesktop.Register(reg)
+	// ── 小红书自动化族（18 枚，xhs 分组）──
+	// 进程内直接调用仓库根 xiaohongshu-mcp/xhslib 的能力（非 MCP / 非 HTTP 代理）：
+	// 登录二维码 / cookies 复用、图文与视频发布、搜索、详情、互动、用户资料、通知。
+	// 注册进同一张表后，/api/tools、Function Graph、agentloop、工作流 pipe_tool 均可选可调。
+	impl.RegisterXhsTools(reg)
 	// 仅 e2e 护栏验证（配合 MOWEN_MOCK_LOOP 环境变量）注册测试工具，正常路径不暴露
 	if os.Getenv("MOWEN_MOCK_LOOP") != "" {
 		reg.Register(impl.NewMockEchoTool())

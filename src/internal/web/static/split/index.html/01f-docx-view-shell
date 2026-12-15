@@ -1,0 +1,142 @@
+<!-- ========================= 首页标签式 Word 预览：一枚可复用的外壳模板 =========================
+     每打开一份 .docx，16l 就从这里 clone 一份，挂进顶栏标签栏（12f）对应的一张整窗面板。
+     外观按图 1 的 Microsoft Word「开始」页：白色功能区八枚页签 + 五组控件 + 白纸 + 底部状态栏。
+     除「切页签 / 缩放 / 滚动报页数」以外，控件都是纯外观，不接写侧——这是 2026-11-05 的裁定
+     （「全按图1，连落不了盘的控件也画上」）；旧的「只画真做事的钮」三条裁定同时作废。
+     纸面正文由后端独立的 docxview 读者供 /files/docx-view，不复用 wordproc 的 RenderHTML。 -->
+<template id="dvShell">
+  <div class="dv-root">
+    <div class="dv-tabbar" role="tablist" aria-label="功能区页签">
+      <button type="button" class="dv-rtab active" data-dv-tab="home" role="tab" aria-selected="true">开始</button>
+      <button type="button" class="dv-rtab" data-dv-tab="insert" role="tab" aria-selected="false">插入</button>
+      <button type="button" class="dv-rtab" data-dv-tab="design" role="tab" aria-selected="false">设计</button>
+      <button type="button" class="dv-rtab" data-dv-tab="layout" role="tab" aria-selected="false">布局</button>
+      <button type="button" class="dv-rtab" data-dv-tab="references" role="tab" aria-selected="false">引用</button>
+      <button type="button" class="dv-rtab" data-dv-tab="mailings" role="tab" aria-selected="false">邮件</button>
+      <button type="button" class="dv-rtab" data-dv-tab="review" role="tab" aria-selected="false">审阅</button>
+      <button type="button" class="dv-rtab" data-dv-tab="view" role="tab" aria-selected="false">视图</button>
+      <span class="dv-tabbar-tail"></span>
+    </div>
+
+    <div class="dv-ribbon">
+      <!-- 开始：剪贴板 / 字体 / 段落 / 样式 / 编辑，共五组 -->
+      <div class="dv-ribbon-page" data-dv-page="home">
+        <div class="dv-group dv-g-clipboard">
+          <div class="dv-group-body">
+            <button type="button" class="dv-big" data-dv-a="paste" title="粘贴">
+              <span class="dv-big-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="18" rx="2"/><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h6"/></svg></span>
+              <span class="dv-big-text">粘贴 <span class="dv-caret">▾</span></span>
+            </button>
+            <div class="dv-stack">
+              <button type="button" class="dv-mini" data-dv-a="cut"><span class="dv-glyph">✂</span>剪切</button>
+              <button type="button" class="dv-mini" data-dv-a="copy"><span class="dv-glyph">⧉</span>复制</button>
+              <button type="button" class="dv-mini" data-dv-a="brush"><span class="dv-glyph">⌁</span>格式刷</button>
+            </div>
+          </div>
+          <div class="dv-group-label">剪贴板</div>
+        </div>
+
+        <div class="dv-group dv-g-font">
+          <div class="dv-group-body dv-col">
+            <div class="dv-row">
+              <select class="dv-font-family" aria-label="字体"><option>等线 (中文正文)</option><option>等线 Light</option><option>宋体</option><option>黑体</option><option>微软雅黑</option><option>Calibri</option><option>Arial</option><option>Times New Roman</option></select>
+              <select class="dv-font-size" aria-label="字号"><option>15</option><option>10.5</option><option>12</option><option>14</option><option>16</option><option>18</option><option>20</option><option>22</option><option>24</option><option>28</option><option>36</option><option>48</option><option>72</option></select>
+              <button type="button" class="dv-ico" data-dv-a="grow" title="增大字号">A<sup>▲</sup></button>
+              <button type="button" class="dv-ico" data-dv-a="shrink" title="减小字号">A<sup>▼</sup></button>
+              <button type="button" class="dv-ico" data-dv-a="case" title="更改大小写">Aa <span class="dv-caret">▾</span></button>
+              <button type="button" class="dv-ico" data-dv-a="clear" title="清除所有格式">⌫</button>
+            </div>
+            <div class="dv-row">
+              <button type="button" class="dv-ico dv-b" data-dv-a="bold" title="加粗 (Ctrl+B)">B</button>
+              <button type="button" class="dv-ico dv-i" data-dv-a="italic" title="倾斜 (Ctrl+I)">I</button>
+              <button type="button" class="dv-ico dv-u" data-dv-a="underline" title="下划线 (Ctrl+U)">U <span class="dv-caret">▾</span></button>
+              <button type="button" class="dv-ico" data-dv-a="strike" title="删除线"><s>ab</s></button>
+              <button type="button" class="dv-ico" data-dv-a="sub" title="下标">X<sub>2</sub></button>
+              <button type="button" class="dv-ico" data-dv-a="sup" title="上标">X<sup>2</sup></button>
+              <button type="button" class="dv-ico" data-dv-a="effect" title="文字效果和版式">A<span class="dv-caret">▾</span></button>
+              <button type="button" class="dv-ico dv-highlight" data-dv-a="highlight" title="文本突出显示颜色"><span class="dv-hl-a">ab</span><span class="dv-caret">▾</span></button>
+              <button type="button" class="dv-ico dv-fcolor" data-dv-a="color" title="字体颜色">A<span class="dv-colorbar"></span><span class="dv-caret">▾</span></button>
+            </div>
+          </div>
+          <div class="dv-group-label">字体</div>
+        </div>
+
+        <div class="dv-group dv-g-para">
+          <div class="dv-group-body dv-col">
+            <div class="dv-row">
+              <button type="button" class="dv-ico" data-dv-a="bullets" title="项目符号">≡<span class="dv-caret">▾</span></button>
+              <button type="button" class="dv-ico" data-dv-a="numbering" title="编号">1.<span class="dv-caret">▾</span></button>
+              <button type="button" class="dv-ico" data-dv-a="multilevel" title="多级列表">≡<span class="dv-caret">▾</span></button>
+              <button type="button" class="dv-ico" data-dv-a="outdent" title="减少缩进">⇤</button>
+              <button type="button" class="dv-ico" data-dv-a="indent" title="增加缩进">⇥</button>
+              <button type="button" class="dv-ico" data-dv-a="sort" title="排序">↕</button>
+              <button type="button" class="dv-ico" data-dv-a="borders" title="边框">▦<span class="dv-caret">▾</span></button>
+              <button type="button" class="dv-ico" data-dv-a="marks" title="显示/隐藏编辑标记">¶</button>
+            </div>
+            <div class="dv-row">
+              <button type="button" class="dv-ico active" data-dv-a="align-left" title="左对齐">≡</button>
+              <button type="button" class="dv-ico" data-dv-a="align-center" title="居中">≡</button>
+              <button type="button" class="dv-ico" data-dv-a="align-right" title="右对齐">≡</button>
+              <button type="button" class="dv-ico" data-dv-a="align-justify" title="两端对齐">≡</button>
+              <button type="button" class="dv-ico" data-dv-a="align-dist" title="分散对齐">≡</button>
+              <button type="button" class="dv-ico" data-dv-a="linespace" title="行和段落间距">↕<span class="dv-caret">▾</span></button>
+              <button type="button" class="dv-ico" data-dv-a="shading" title="底纹">▨<span class="dv-caret">▾</span></button>
+            </div>
+          </div>
+          <div class="dv-group-label">段落</div>
+        </div>
+
+        <div class="dv-group dv-g-styles">
+          <div class="dv-group-body dv-col">
+            <div class="dv-style-gallery">
+              <button type="button" class="dv-style-card active" data-dv-a="style-normal"><span class="dv-style-name">正文</span><span class="dv-style-demo">AaBbCcDc</span></button>
+              <button type="button" class="dv-style-card" data-dv-a="style-h1"><span class="dv-style-name">标题 1</span><span class="dv-style-demo dv-demo-h1">AaBb</span></button>
+              <button type="button" class="dv-style-card" data-dv-a="style-h2"><span class="dv-style-name">标题 2</span><span class="dv-style-demo dv-demo-h2">AaBb</span></button>
+            </div>
+            <div class="dv-style-nav"><button type="button" data-dv-a="style-up">⌃</button><button type="button" data-dv-a="style-down">⌄</button><button type="button" data-dv-a="style-more">⌄</button></div>
+          </div>
+          <div class="dv-group-label">样式</div>
+        </div>
+
+        <div class="dv-group dv-g-edit">
+          <div class="dv-group-body">
+            <div class="dv-stack">
+              <button type="button" class="dv-mini" data-dv-a="find"><span class="dv-glyph">⌕</span>查找</button>
+              <button type="button" class="dv-mini" data-dv-a="replace"><span class="dv-glyph">⇄</span>替换</button>
+              <button type="button" class="dv-mini" data-dv-a="select"><span class="dv-glyph">▭</span>选择 <span class="dv-caret">▾</span></button>
+            </div>
+          </div>
+          <div class="dv-group-label">编辑</div>
+        </div>
+      </div>
+
+      <!-- 其余七枚页签：按图 1 只画页签，切过去给一行同皮的示意控件（纯外观，不接写侧） -->
+      <div class="dv-ribbon-page dv-other-page" data-dv-page="other" hidden>
+        <div class="dv-other-groups"></div>
+      </div>
+    </div>
+
+    <div class="dv-workspace">
+      <div class="dv-scroll" tabindex="0">
+        <!-- 这张 dv-measure 不是第「几」页，是量高通道：正文先落在这里，dvReflow 再按块铺成真纸。 -->
+        <div class="dv-paper-stack">
+          <div class="dv-paper dv-measure" aria-hidden="true"><div class="dv-body dv-doc"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="dv-status">
+      <span class="dv-status-file"></span>
+      <span class="dv-status-pages">第 1 页, 共 1 页</span>
+      <span class="dv-status-words">字数: 0</span>
+      <span class="dv-status-warn" hidden></span>
+      <span class="dv-status-spacer"></span>
+      <div class="dv-zoom">
+        <button type="button" data-dv-zoom="out" title="缩小">−</button>
+        <span class="dv-zoom-track"><span class="dv-zoom-thumb"></span></span>
+        <button type="button" data-dv-zoom="in" title="放大">+</button>
+        <span class="dv-zoom-value">97%</span>
+      </div>
+    </div>
+  </div>
+</template>

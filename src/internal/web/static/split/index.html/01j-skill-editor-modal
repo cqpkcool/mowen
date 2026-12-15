@@ -1,0 +1,98 @@
+<!-- ========================= 覆盖区：技能编辑器（可视化编辑技能） =========================
+     「更多 → 自动化」下与工作流 / Function Graph 并列，走同一套 WORK_TABS 标签栏开合
+     （12f-work-tabs.js 的 { key:'sk', sel:'#modalSkillEditor' }）。
+     左栏树带右键菜单（增删改查 / 在资源管理器中定位 / URL 安装 / 网上技能检索），
+     头部两枚按钮是「查网上技能」与「通过 URL 安装技能」的常驻入口。
+     形状照 #modalWorkflow：.modal.region.tabbed 铺满工作区，不自带标题条与 ✕ ——
+     标题与出口都在顶栏那枚标签上（static_work_tabs_fence_test.go 钉着这条）。
+     两栏：左＝技能目录树（按发现根分组、目录任意层级嵌套、SKILL.md 为叶子，展示嵌套关系），
+     右＝编辑区（工具栏 新建/保存/删除/预览/导入/导出 + 表单/源码/预览 三页签）。
+     后端：仅扩展已有 SkillHandler（/api/skills/*），新增 tree/source/preview/create/save/delete；
+     落盘位置＝配置里的主技能目录 <rootDir>/skills（impl/writer.go 的 safePath 防越界）。 -->
+<div class="modal region tabbed" id="modalSkillEditor" hidden>
+  <div class="sk-wrap">
+    <!-- 左栏：技能目录树；头部复用工作台 .session-header 那一套（标题 + 搜索 + 新建/刷新） -->
+    <div class="wf-list-pane sk-left">
+      <div class="session-header">
+        <span class="session-header-title">技能</span>
+        <div class="session-header-search">
+          <input id="skSearch" type="text" placeholder="搜索技能 / 目录" aria-label="搜索技能（按名称 / 描述过滤）" autocomplete="off" autocorrect="off" spellcheck="false" />
+        </div>
+        <div class="session-header-btns">
+          <button class="session-hbtn hbtn-new" id="skNew" type="button" title="新建技能" aria-label="新建技能">+</button>
+          <button class="session-hbtn hbtn-new" id="skNewFolder" type="button" title="在选中目录下新建子目录" aria-label="新建目录">▤</button>
+          <button class="session-hbtn hbtn-new" id="skUrlInstall" type="button" title="通过 URL 安装技能（SKILL.md 直链 / zip / GitHub 仓库目录）" aria-label="通过 URL 安装技能">⇩</button>
+          <button class="session-hbtn hbtn-new" id="skOnline" type="button" title="查网上技能（skills.sh）" aria-label="查网上技能">⌕</button>
+          <button class="session-hbtn hbtn-refresh" id="skReload" type="button" title="刷新技能树" aria-label="刷新技能树">↻</button>
+        </div>
+      </div>
+      <div class="wf-tree sk-tree" id="skTree"></div>
+    </div>
+
+    <!-- 左栏与编辑区之间的拖动条：拖拽改 .sk-wrap 上的 --sk-rail-w -->
+    <div class="wf-resizer sk-resizer" id="skResizer" title="拖动调整左栏宽度"></div>
+
+    <!-- 右栏：编辑器 -->
+    <div class="wf-edit-pane sk-right">
+      <div class="wf-empty sk-empty" id="skEmpty">
+        <div class="sk-empty-inner">
+          <div class="sk-empty-title">选择一项技能开始编辑</div>
+          <div class="sk-empty-hint">左侧是按目录分组的技能树；点「＋」新建技能，或点已有 SKILL.md 打开。</div>
+        </div>
+      </div>
+      <div class="sk-edit" id="skEdit" hidden>
+        <!-- 编辑区工具条：这一屏唯一的一排动作；没有第二层标题带 -->
+        <div class="wf-toolbar sk-toolbar">
+          <span class="wf-toolbar-node sk-title" id="skTitle"></span>
+          <button class="btn ghost" id="skImport" type="button" title="从本地 .md 文件导入源码">导入</button>
+          <button class="btn ghost" id="skExport" type="button" title="导出当前 SKILL.md">导出</button>
+          <button class="btn ghost" id="skDelete" type="button" title="删除当前技能">删除</button>
+          <button class="btn primary" id="skSave" type="button" title="保存当前技能">保存</button>
+        </div>
+        <!-- 校验/读失败/保存结果唯一落点：平时 hidden，收成 0 高 -->
+        <div class="sk-hint" id="skHint" hidden></div>
+        <!-- 表单 / 源码 / 预览 三页签：only 决定屏上此刻放哪一格，互斥由 JS 的 skSwitchTab 切 -->
+        <nav class="wf-tabs sk-tabs" aria-label="技能编辑页签">
+          <button class="wf-tab active" type="button" data-sktab="form">表单</button>
+          <button class="wf-tab" type="button" data-sktab="source">源码</button>
+          <button class="wf-tab" type="button" data-sktab="preview">预览</button>
+        </nav>
+        <!-- 表单页签：元数据 + 正文；字段多，独立滚动 -->
+        <div class="sk-pane active" data-skpane="form">
+          <div class="sk-form" id="skForm">
+            <div class="sk-field"><label class="sk-label" for="skFName">名称（slug）</label><input class="input sk-input" id="skFName" type="text" autocomplete="off" spellcheck="false" /></div>
+            <div class="sk-field"><label class="sk-label" for="skFDisplay">显示名</label><input class="input sk-input" id="skFDisplay" type="text" autocomplete="off" /></div>
+            <div class="sk-field sk-field-wide"><label class="sk-label" for="skFDesc">描述</label><textarea class="input sk-input sk-textarea-sm" id="skFDesc" rows="2"></textarea></div>
+            <div class="sk-field"><label class="sk-label" for="skFShort">短描述</label><input class="input sk-input" id="skFShort" type="text" autocomplete="off" /></div>
+            <div class="sk-field"><label class="sk-label" for="skFAuthor">作者</label><input class="input sk-input" id="skFAuthor" type="text" autocomplete="off" /></div>
+            <div class="sk-field sk-field-wide"><label class="sk-label" for="skFArg">参数提示（argument-hint）</label><input class="input sk-input" id="skFArg" type="text" autocomplete="off" /></div>
+            <div class="sk-field sk-field-wide"><label class="sk-label" for="skFWhen">何时使用（when-to-use）</label><textarea class="input sk-input sk-textarea-sm" id="skFWhen" rows="2"></textarea></div>
+            <div class="sk-field sk-field-wide"><label class="sk-label" for="skFExamples">示例（每行一条）</label><textarea class="input sk-input sk-textarea-sm" id="skFExamples" rows="2"></textarea></div>
+            <div class="sk-checks">
+              <label class="sk-check"><input type="checkbox" id="skFUser" checked /> 允许用户调用（user-invocable）</label>
+              <label class="sk-check"><input type="checkbox" id="skFNoModel" /> 禁止模型自动调用</label>
+            </div>
+            <div class="sk-field sk-field-body"><label class="sk-label" for="skFBody">指令正文（Markdown）</label><textarea class="input sk-input sk-textarea-body" id="skFBody" spellcheck="false" rows="16"></textarea></div>
+          </div>
+        </div>
+        <!-- 源码页签：完整 SKILL.md 原文（含 frontmatter），可原样编辑 -->
+        <div class="sk-pane" data-skpane="source">
+          <div class="sk-source-wrap">
+            <textarea class="input sk-source" id="skSource" spellcheck="false" aria-label="SKILL.md 源码"></textarea>
+          </div>
+        </div>
+        <!-- 预览页签：套用参数后的渲染结果；参数框 + 只读结果 -->
+        <div class="sk-pane" data-skpane="preview">
+          <div class="sk-preview-wrap">
+            <div class="sk-preview-bar">
+              <label class="sk-label" for="skPreviewArgs">参数（args）</label>
+              <input class="input sk-input" id="skPreviewArgs" type="text" autocomplete="off" spellcheck="false" placeholder="如：foo bar，用于 $ARGUMENTS / $1" />
+              <button class="btn ghost" id="skPreviewRun" type="button">刷新预览</button>
+            </div>
+            <pre class="sk-preview-out" id="skPreviewOut"></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

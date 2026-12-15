@@ -24,6 +24,11 @@ const (
 	// 「生成工作流」——一个招聘源适配一份在该站上真跑通过的操作序列（见 applypilot.SiteFlow）。
 	NodeResume = "wf_resume"
 	NodeSource = "wf_source"
+	// NodeInput 「聊天录入」节点：工作流的可复用入口。它存一段默认录入内容，
+	// 立即运行时可以改成任何新需求；不改就按默认内容执行（＝重放原任务）。
+	// 它不是 workloop 节点，回放时 ReplaySnapshotFromWorkflow 会自然跳过它，
+	// 只有「入口文本」这一格参与执行。
+	NodeInput = "wf_input"
 )
 
 // 触发方式。
@@ -33,10 +38,26 @@ const (
 )
 
 // 运行结果状态。
+//
+// 2026-11-07 语义收敛：workflow_runs 从「派发日志」升级为「执行台账」。
+// RunDispatched 是**在飞**态——派发成功那一刻只写它，agentloop 跑完由 OnComplete 回写终态；
+// 过去异步派发一返回就写 RunOK，模型失败/被终止/超限在运行记录里照样是绿色「成功」。
+// RunAborted / RunLimit / RunInterrupted 分别对应引擎的 aborted / limit 与服务重启时的滞留行。
 const (
-	RunOK      = "ok"
-	RunFailed  = "failed"
-	RunSkipped = "skipped"
+	RunOK          = "ok"
+	RunFailed      = "failed"
+	RunSkipped     = "skipped"
+	RunDispatched  = "dispatched"
+	RunAborted     = "aborted"
+	RunLimit       = "limit"
+	RunInterrupted = "interrupted"
+)
+
+// 执行台账的阶段：在飞 / 已收尾。与 Status 分开是为了「这一行还会不会再变」有一个
+// 不依赖状态枚举的判据（新增终态时不用回头改调度器的判断）。
+const (
+	PhaseDispatched = "dispatched"
+	PhaseFinal      = "final"
 )
 
 // GraphNode 工作流画布的一个节点。
@@ -50,10 +71,13 @@ type GraphNode struct {
 }
 
 // GraphEdge 节点间有向边。
+// Seq 是同一源节点上多条出边的求值顺序：workloop 的 branch / intent 选边靠它，
+// 固化一张回放画布时若丢掉，多分支画布的走向就会被重排。普通画布不写，默认 0。
 type GraphEdge struct {
 	ID   string `json:"id"`
 	From string `json:"from"`
 	To   string `json:"to"`
+	Seq  int    `json:"seq,omitempty"`
 }
 
 // WorkflowGraph 工作流画布的完整图（节点 + 边）。与 agentloop / 定时任务画布同表达范式。
@@ -93,7 +117,11 @@ type Workflow struct {
 	NextRunAt       int64
 }
 
-// Run 一次触发的执行记录。
+// Run 一次触发的执行记录（= 执行台账的一行）。
+//
+// LoopRunID 是这一轮真正跑模型的 agentloop_runs.id：过去两表之间没有任何可 join 的字段，
+// 事后想补账都补不上；终止按钮也只能按员工扫全部在飞 run，容易误伤同员工别的工作流。
+// FinishedAt 为 0 = 还没收尾；Phase 为 dispatched 的行会被启动清扫收成 interrupted。
 type Run struct {
 	ID            string
 	WorkflowID    string
@@ -102,6 +130,9 @@ type Run struct {
 	Status        string
 	Summary       string
 	DurationMs    int64
+	LoopRunID     string
+	Phase         string
+	FinishedAt    int64
 }
 
 // Folder 工作流左栏的一个目录节点（用户自建的任意分类层级）。
@@ -130,6 +161,14 @@ var wfDefCols = []struct{ col, ddl string }{
 	{"folder_id", "TEXT NOT NULL DEFAULT ''"},
 }
 
+// wfRunCols 执行台账升级要补的三列。老库 CREATE TABLE IF NOT EXISTS 不会动已存在的表，
+// 缺一列就是「派发成功写进去、读回来恒为空」，且不报错——这条迁移是承重件。
+var wfRunCols = []struct{ col, ddl string }{
+	{"loop_run_id", "TEXT NOT NULL DEFAULT ''"},
+	{"phase", "TEXT NOT NULL DEFAULT 'final'"},
+	{"finished_at", "INTEGER NOT NULL DEFAULT 0"},
+}
+
 // wfDefDropCols 需幂等删除的列（2026-11-05 用户裁定：界面与代码都不再读的旋钮不留库上）。
 //
 // loop_type 的读者只有当年的绑定行第二枚下拉；引擎的 RunOptions 没有这一维，选了不改变任何事。
@@ -146,6 +185,19 @@ func (s *Store) ensureColumn(col, ddl string) {
 		return
 	}
 	common.LogOf("workflow").Infof("迁移：为 workflow_defs 补列 %s", col)
+}
+
+// ensureRunColumn 与 ensureColumn 同形，只是目标是 workflow_runs。
+func (s *Store) ensureRunColumn(col, ddl string) {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(1) FROM pragma_table_info('workflow_runs') WHERE name=?`, col).Scan(&n); err != nil || n > 0 {
+		return
+	}
+	if _, err := s.db.Exec(`ALTER TABLE workflow_runs ADD COLUMN ` + col + ` ` + ddl); err != nil {
+		common.LogOf("workflow").Errorf("迁移补列失败 workflow_runs.%s: %v", col, err)
+		return
+	}
+	common.LogOf("workflow").Infof("迁移：为 workflow_runs 补列 %s", col)
 }
 
 // dropColumn 幂等删一列：不存在则跳过。
@@ -191,9 +243,17 @@ func (s *Store) EnsureSchema() error {
 			trigger_reason TEXT NOT NULL DEFAULT '',
 			status TEXT NOT NULL DEFAULT '',
 			summary TEXT NOT NULL DEFAULT '',
-			duration_ms INTEGER NOT NULL DEFAULT 0
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			loop_run_id TEXT NOT NULL DEFAULT '',
+			phase TEXT NOT NULL DEFAULT 'final',
+			finished_at INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_workflow_runs_wf ON workflow_runs(workflow_id, trigger_at)`,
+		// ⚠ phase 索引不在这张表里建：老库 CREATE TABLE IF NOT EXISTS 不会动已有表，
+		// phase 是下面 wfRunCols 的 ALTER 补出来的。把索引排在补列之前，SQLite 会报
+		// "no such column: phase"，EnsureSchema 整体失败 ⇒ factory 不 SetWorkflow ⇒
+		// 工作流与经验提炼一起降级「未装配」（2026-11-07 线上事故，见
+		// TestStore_EnsureSchemaMigratesLegacyRunsTable）。
 		// 左栏目录：用户自建的任意分类层级，父节点用 parent_id 指回另一行（空 = 根层）。
 		`CREATE TABLE IF NOT EXISTS workflow_folders (
 			id TEXT PRIMARY KEY,
@@ -219,8 +279,25 @@ func (s *Store) EnsureSchema() error {
 	for _, c := range wfDefCols {
 		s.ensureColumn(c.col, c.ddl)
 	}
+	for _, c := range wfRunCols {
+		s.ensureRunColumn(c.col, c.ddl)
+	}
 	for _, col := range wfDefDropCols {
 		s.dropColumn(col)
+	}
+	// 在飞行按阶段检索：启动清扫与调度器每圈的滞留检查都按这两列过滤，没有这个索引时
+	// 工作流跑久了每 15s 要全表扫一次执行历史。必须排在 wfRunCols 补列**之后**（phase 是补出来的）。
+	// 索引只是性能、不是正确性前提：建不上只记日志，绝不把整个工作流模块带走。
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_workflow_runs_phase ON workflow_runs(phase, trigger_at)`); err != nil {
+		common.LogOf("workflow").Warnf("执行台账阶段索引没建成（不阻断启动，查询退化为全表扫）：%v", err)
+	}
+	// 进程重启时，上一进程派发出去却没收到 OnComplete 的台账行不可能再有结果了。
+	// 不收成 interrupted 就会永远挂着「派发中」，而真实情况是那一轮随进程一起没了。
+	// cutoff=0 = 所有在飞行（启动时刻还没有本进程的在飞 run）。
+	if stale, err := s.MarkStaleDispatched(0); err != nil {
+		common.LogOf("workflow").Warnf("启动清扫滞留执行台账失败：%v", err)
+	} else if len(stale) > 0 {
+		common.LogOf("workflow").Infof("启动清扫：%d 条上一进程没跑完的执行台账已标为中断", len(stale))
 	}
 	return nil
 }
@@ -374,7 +451,25 @@ func (s *Store) Delete(id string) error {
 	return nil
 }
 
-// AddRun 写入一条执行记录。
+// wfRunSelectCols 执行台账的列序（与 wfScanRun 的 Scan 顺序一一对应）。
+//
+// ⚠ 加列六处联动：DDL / wfRunCols 迁移 / 这里 / wfScanRun / AddRun 的列清单与占位符 /
+// AddRun 的 ON CONFLICT DO UPDATE SET。漏任何一处都是静默的（保存不报错、读回来是空）。
+const wfRunSelectCols = `id,workflow_id,trigger_at,trigger_reason,status,summary,duration_ms,loop_run_id,phase,finished_at`
+
+func wfScanRun(sc func(dest ...any) error) (Run, error) {
+	var r Run
+	if err := sc(&r.ID, &r.WorkflowID, &r.TriggerAt, &r.TriggerReason, &r.Status, &r.Summary,
+		&r.DurationMs, &r.LoopRunID, &r.Phase, &r.FinishedAt); err != nil {
+		return r, err
+	}
+	return r, nil
+}
+
+// AddRun 写入一条执行台账。Phase 空时按 Status 归一：dispatched 是唯一会在飞的状态。
+//
+// ON CONFLICT 是刻意的：调度器会预先生成 run id（同时作为 agentloop 的 TaskID 与会话后缀），
+// 极端情况下（同一 id 被重复写）应当覆盖成最新读数，而不是让 INSERT 报错后整轮记录消失。
 func (s *Store) AddRun(r *Run) error {
 	if r.ID == "" {
 		r.ID = common.IDOf("wr")
@@ -382,12 +477,99 @@ func (s *Store) AddRun(r *Run) error {
 	if r.TriggerAt == 0 {
 		r.TriggerAt = time.Now().UnixMilli()
 	}
-	_, err := s.db.Exec(`INSERT INTO workflow_runs (id,workflow_id,trigger_at,trigger_reason,status,summary,duration_ms) VALUES (?,?,?,?,?,?,?)`,
-		r.ID, r.WorkflowID, r.TriggerAt, r.TriggerReason, r.Status, r.Summary, r.DurationMs)
+	if r.Phase == "" {
+		r.Phase = PhaseFinal
+		if r.Status == RunDispatched {
+			r.Phase = PhaseDispatched
+		}
+	}
+	_, err := s.db.Exec(`INSERT INTO workflow_runs
+		(id,workflow_id,trigger_at,trigger_reason,status,summary,duration_ms,loop_run_id,phase,finished_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET
+		status=excluded.status, summary=excluded.summary, duration_ms=excluded.duration_ms,
+		loop_run_id=excluded.loop_run_id, phase=excluded.phase, finished_at=excluded.finished_at`,
+		r.ID, r.WorkflowID, r.TriggerAt, r.TriggerReason, r.Status, r.Summary, r.DurationMs,
+		r.LoopRunID, r.Phase, r.FinishedAt)
 	if err != nil {
 		return common.ErrInternal("写入工作流执行记录失败", err)
 	}
 	return nil
+}
+
+// FinishRun 把一条在飞台账收成终态。按 (id, workflow_id) 联合条件，避免跨工作流改错行。
+// 只在 phase=dispatched 时生效：已经收尾的行不许被迟到的 OnComplete 再改一遍。
+func (s *Store) FinishRun(workflowID, runID, status, summary string, durationMs, finishedAt int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE workflow_runs SET status=?,summary=?,duration_ms=?,phase=?,finished_at=?
+		WHERE id=? AND workflow_id=? AND phase=?`,
+		status, summary, durationMs, PhaseFinal, finishedAt, runID, workflowID, PhaseDispatched)
+	if err != nil {
+		return false, common.ErrInternal("收尾工作流执行台账失败", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, common.ErrInternal("读取台账收尾结果失败", err)
+	}
+	return n > 0, nil
+}
+
+// MarkStaleDispatched 把滞留的「派发中」行收成 interrupted，返回受影响的工作流 id 列表
+// （调度器据此释放对应的 inflight 位）。cutoff<=0 表示不限时间（启动清扫用）。
+//
+// 病因必须写进摘要：只改状态，用户看到「中断」却不知道是服务重启还是那一轮真跑挂了。
+func (s *Store) MarkStaleDispatched(cutoffMs int64) ([]string, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT workflow_id FROM workflow_runs WHERE phase=? AND (?<=0 OR trigger_at<?)`,
+		PhaseDispatched, cutoffMs, cutoffMs)
+	if err != nil {
+		return nil, common.ErrInternal("查询滞留执行台账失败", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, common.ErrInternal("扫描滞留执行台账失败", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, common.ErrInternal("读取滞留执行台账中断", err)
+	}
+	_ = rows.Close() // SQLite 单连接：rows.Next 期间禁 Exec，先关再做下面的 UPDATE。
+	if len(ids) == 0 {
+		return ids, nil
+	}
+	res, err := s.db.Exec(`UPDATE workflow_runs SET status=?, phase=?, finished_at=?,
+		summary=summary || '（服务重启或执行超时，这一轮没有拿到执行结果）'
+		WHERE phase=? AND (?<=0 OR trigger_at<?)`,
+		RunInterrupted, PhaseFinal, time.Now().UnixMilli(), PhaseDispatched, cutoffMs, cutoffMs)
+	if err != nil {
+		return nil, common.ErrInternal("清扫滞留执行台账失败", err)
+	}
+	if _, err := res.RowsAffected(); err != nil {
+		return nil, common.ErrInternal("读取清扫结果失败", err)
+	}
+	return ids, nil
+}
+
+// PruneRuns 每个工作流只留最近 keep 条执行台账。返回值是删掉的行数。
+// 跑得久的自动工作流过去会无限增长 runs 表；ListRuns 有 LIMIT 却拦不住盘上的堆积。
+func (s *Store) PruneRuns(workflowID string, keep int) (int64, error) {
+	if keep <= 0 {
+		keep = 200
+	}
+	res, err := s.db.Exec(`DELETE FROM workflow_runs WHERE workflow_id=? AND id NOT IN
+		(SELECT id FROM workflow_runs WHERE workflow_id=? ORDER BY trigger_at DESC LIMIT ?)`,
+		workflowID, workflowID, keep)
+	if err != nil {
+		return 0, common.ErrInternal("淘汰工作流执行记录失败", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, common.ErrInternal("读取淘汰结果失败", err)
+	}
+	return n, nil
 }
 
 // ListRuns 取某工作流最近 limit 条执行记录（倒序）。
@@ -395,20 +577,53 @@ func (s *Store) ListRuns(workflowID string, limit int) ([]Run, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.Query(`SELECT id,workflow_id,trigger_at,trigger_reason,status,summary,duration_ms FROM workflow_runs WHERE workflow_id=? ORDER BY trigger_at DESC LIMIT ?`, workflowID, limit)
+	rows, err := s.db.Query(`SELECT `+wfRunSelectCols+` FROM workflow_runs WHERE workflow_id=? ORDER BY trigger_at DESC LIMIT ?`, workflowID, limit)
 	if err != nil {
 		return nil, common.ErrInternal("列举工作流执行记录失败", err)
 	}
 	defer rows.Close()
 	var out []Run
 	for rows.Next() {
-		var r Run
-		if err := rows.Scan(&r.ID, &r.WorkflowID, &r.TriggerAt, &r.TriggerReason, &r.Status, &r.Summary, &r.DurationMs); err != nil {
+		r, err := wfScanRun(rows.Scan)
+		if err != nil {
 			return nil, common.ErrInternal("扫描工作流执行记录失败", err)
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// DeleteRun 删某工作流下的一条执行记录，返回是否真删掉一行。
+//
+// 归属必须一起判：run id 全局唯一，但接口路径里带着 workflow id，只按 id 删就成了
+// 「拿 A 工作流的路径删掉 B 的记录」。删不到（id 不存在 / 不属于这条工作流）由 handler 回 404，
+// 不静默报成功——用户会以为那条记录已经清掉了。
+func (s *Store) DeleteRun(workflowID, runID string) (bool, error) {
+	res, err := s.db.Exec(`DELETE FROM workflow_runs WHERE id=? AND workflow_id=?`, runID, workflowID)
+	if err != nil {
+		return false, common.ErrInternal("删除工作流执行记录失败", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, common.ErrInternal("读取删除结果失败", err)
+	}
+	return n > 0, nil
+}
+
+// ClearRuns 清空某工作流全部执行记录。
+//
+// 刻意不动 workflow_defs 的 last_* / next_run_at：那几格是「上次运行」读数与调度器的下一次触发时间，
+// 用户清的是运行记录列表，不是改调度结论。混在一起清会让自动触发的工作流凭空错过一轮。
+func (s *Store) ClearRuns(workflowID string) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM workflow_runs WHERE workflow_id=?`, workflowID)
+	if err != nil {
+		return 0, common.ErrInternal("清空工作流执行记录失败", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, common.ErrInternal("读取清空结果失败", err)
+	}
+	return n, nil
 }
 
 // UpdateAfterRun 一次触发收尾：回填 last_* 与 next_run_at。

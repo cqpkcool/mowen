@@ -61,6 +61,10 @@
       if (!kind) return;
       var win = $('#officeView');
       if (!win) return;
+      // 办公窗不是从标签栏开的，但顶栏那条标签栏仍是「谁在台上」的唯一读者：
+      // 从一份 docx 标签切到 xlsx/pptx 时，把标签收回首页、所有 docx 面板一并收起。
+      // 由 12f 统一收口，不在这里自己改 hidden。
+      if (typeof workTabActivate === 'function') workTabActivate('home');
       // 先换面，后画：从这一句起，08e/08f/08g 那三族读的全是 of* 那批 id。
       docSurfaceSet('office');
       this.state = {

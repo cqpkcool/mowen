@@ -33,8 +33,8 @@ func TestWorkerQueryHandler_deleteUploadFiles(t *testing.T) {
 
 	h := &WorkerQueryHandler{owner: &WorkerHandler{config: cfg.Create(dir)}}
 	h.owner.deleteUploadFiles(map[string]bool{
-		"up_1.pdf":      true, // 真实附件 → 删
-		"../secret.txt": true, // 越界（目录穿越）→ 拒绝
+		"up_1.pdf":       true, // 真实附件 → 删
+		"../secret.txt":  true, // 越界（目录穿越）→ 拒绝
 		"up_missing.pdf": true, // 已不存在 → 静默跳过
 	})
 
@@ -57,12 +57,12 @@ func TestWorkerQueryHandler_deleteUploadFiles_SkipsBadNames(t *testing.T) {
 	h := &WorkerQueryHandler{owner: &WorkerHandler{config: cfg.Create(dir)}}
 	// 全部是非法名，一个真实文件都不该被碰
 	h.owner.deleteUploadFiles(map[string]bool{
-		"":             true,
-		"a/b.pdf":      true, // 含 /
-		"a\\b.pdf":     true, // 含 \
-		"a:b.pdf":      true, // 含 :
-		"..%2f.pdf":    true,
-		"../../x.pdf":  true,
+		"":            true,
+		"a/b.pdf":     true, // 含 /
+		"a\\b.pdf":    true, // 含 \
+		"a:b.pdf":     true, // 含 :
+		"..%2f.pdf":   true,
+		"../../x.pdf": true,
 	})
 	if _, err := os.Stat(keep); err != nil {
 		t.Fatalf("合法附件不应被非法名列表波及：%v", err)

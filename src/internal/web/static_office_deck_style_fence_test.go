@@ -66,7 +66,7 @@ var reOfficeStClassSel = regexp.MustCompile(`of-st-[a-z-]+`)
 
 // TestStaticOfficeDeckStyleKeysMatchWriteSide 钉文件头那一条 ⑲。
 func TestStaticOfficeDeckStyleKeysMatchWriteSide(t *testing.T) {
-	deckStyle := officeJs(t, officeShards[8])
+	deckStyle := officeJs(t, officeShards[7])
 	tabs := officeJs(t, officeShards[4])
 	all := officeJsAll(t)
 
@@ -209,8 +209,8 @@ func TestStaticOfficeDeckStyleKeysMatchWriteSide(t *testing.T) {
 // 而 input[type=color] 只认 #rrggbb——赋一个它认不出的串不报错、不留痕迹，色块停在 #000000，
 // 于是那一格从'读数'变成了'替文件调一种颜色'。
 func TestStaticOfficeStyleColorReadoutGoesThroughHex(t *testing.T) {
-	xlsxStyle := officeJs(t, officeShards[7])
-	deckStyle := officeJs(t, officeShards[8])
+	xlsxStyle := officeJs(t, officeShards[6])
+	deckStyle := officeJs(t, officeShards[7])
 	ribbon := officeJs(t, officeShards[1])
 	both := xlsxStyle + "\n" + deckStyle
 

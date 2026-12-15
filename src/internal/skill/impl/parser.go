@@ -38,8 +38,12 @@ func ParseWithLimit(file string, scope model.SkillScope, maxNameLen, maxDescLen 
 	if err != nil {
 		return nil, fmt.Errorf("读取 skill 文件失败: %s: %w", file, err)
 	}
-	content := string(contentBytes)
+	return ParseContent(string(contentBytes), file, scope, maxNameLen, maxDescLen)
+}
 
+// ParseContent 解析内存中的 SKILL.md 文本（编辑器「源码」页签预览用），file 仅作路径/兜底名来源。
+// 与 ParseWithLimit 共用同一套解析逻辑，保证「编辑预览」与「落盘后加载」看到的是同一份元数据。
+func ParseContent(content, file string, scope model.SkillScope, maxNameLen, maxDescLen int) (*model.SkillInfo, error) {
 	fallbackName := dirName(file)
 	body := extractBody(content)
 	fm := parseFrontmatter(content, fallbackName)
@@ -57,8 +61,8 @@ func ParseWithLimit(file string, scope model.SkillScope, maxNameLen, maxDescLen 
 		description = description[:maxDescLen]
 	}
 
-	displayName := ""
-	if fm.name != "" && fm.name != name {
+	displayName := fm.displayName
+	if displayName == "" && fm.name != "" && fm.name != name {
 		displayName = fm.name
 	}
 
@@ -89,6 +93,7 @@ func ParseWithLimit(file string, scope model.SkillScope, maxNameLen, maxDescLen 
 
 type frontmatter struct {
 	name                   string
+	displayName            string // metadata.display-name：可视化编辑器的显示名，不改 name slug
 	description            string
 	shortDescription       string
 	author                 string
@@ -122,6 +127,9 @@ func parseFrontmatter(content, fallbackName string) *frontmatter {
 	parseYamlBlock(yaml, scalars, metadata)
 
 	fm.name = scalars["name"]
+	// display-name 是可视化编辑器写入 metadata 的人类可读名：name 仍是 slug，
+	// 展示名另走这一键，避免中文/空格显示名把 slug 冲掉（往返漂移）。
+	fm.displayName = metadata["display-name"]
 	fm.description = scalars["description"]
 	fm.whenToUse = pick(scalars, "when-to-use", "when_to_use")
 	fm.argumentHint = scalars["argument-hint"]

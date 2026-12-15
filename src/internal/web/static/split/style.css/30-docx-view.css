@@ -1,0 +1,258 @@
+/* ===================== 首页标签式 Word 预览（图 1 的白色真 Word 皮） =====================
+   这一族与暗色办公窗彻底分家：整张覆盖区、功能区、纸面、状态栏一律白底深字，
+   色号按图 1 抄（功能区 #fff、分隔 #e1e1e1、工作区 #f2f2f2、纸白 #fff、Word 蓝 #2b579a）。
+   控件除切页签 / 缩放 / 滚动报页数外都是纯外观，不接写侧（2026-11-05 裁定）。 */
+
+.dv-panel.modal.region.tabbed {
+  background: #f2f2f2;
+  border-left: 1px solid #d6d6d6;
+  padding: 0;
+}
+.dv-panel.modal.region.tabbed[hidden] { display: none !important; }
+
+.dv-root {
+  display: flex; flex-direction: column;
+  width: 100%; height: 100%; min-height: 0;
+  background: #f2f2f2;
+  color: #222; font: 12px/1.4 "Segoe UI", "Microsoft YaHei", "等线", sans-serif;
+  user-select: none;
+}
+.dv-root button, .dv-root select { font-family: inherit; color: #222; }
+
+/* ── 功能区页签：白底，当前那枚下沿一条 Word 蓝线 ── */
+.dv-tabbar {
+  display: flex; align-items: stretch; flex: 0 0 auto;
+  height: 30px; padding: 0 8px; gap: 0;
+  background: #fff; border-bottom: 1px solid #e1e1e1;
+}
+.dv-tabbar-tail { flex: 1 1 auto; }
+.dv-rtab {
+  border: none; background: transparent; cursor: pointer;
+  padding: 0 13px; font-size: 12px; color: #3b3b3b;
+  border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.dv-rtab:hover { background: #f3f6fb; }
+.dv-rtab.active { color: #2b579a; font-weight: 600; border-bottom-color: #2b579a; }
+
+/* ── 功能区：固定 92px，五组之间一条竖线 ── */
+.dv-ribbon {
+  flex: 0 0 auto; height: 92px; box-sizing: border-box;
+  background: #fff; border-bottom: 1px solid #d6d6d6;
+  overflow: hidden;
+}
+.dv-ribbon-page { display: flex; align-items: stretch; height: 100%; }
+.dv-ribbon-page[hidden] { display: none !important; }
+.dv-group {
+  display: flex; flex-direction: column; flex: 0 0 auto;
+  padding: 4px 7px 0; position: relative;
+  border-right: 1px solid #e6e6e6;
+}
+.dv-group-body { display: flex; align-items: center; gap: 3px; flex: 1 1 auto; min-height: 0; }
+.dv-group-body.dv-col { flex-direction: column; align-items: flex-start; justify-content: center; gap: 5px; }
+.dv-group-label {
+  flex: 0 0 auto; text-align: center; font-size: 10px; color: #8a8a8a;
+  height: 16px; line-height: 16px;
+}
+.dv-row { display: flex; align-items: center; gap: 3px; }
+.dv-stack { display: flex; flex-direction: column; gap: 1px; }
+
+.dv-big {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  width: 52px; height: 62px; gap: 2px;
+  border: 1px solid transparent; border-radius: 2px; background: transparent; cursor: pointer;
+}
+.dv-big:hover, .dv-mini:hover, .dv-ico:hover, .dv-style-card:hover, .dv-style-nav button:hover,
+.dv-zoom button:hover { background: #eaf1fb; border-color: #c9dcf3; }
+.dv-big-ico svg { width: 24px; height: 24px; fill: none; stroke: #4a6b9c; stroke-width: 1.5; }
+.dv-big-text { font-size: 11px; white-space: nowrap; }
+.dv-caret { font-size: 8px; color: #666; }
+
+.dv-mini {
+  display: flex; align-items: center; gap: 5px; justify-content: flex-start;
+  height: 20px; padding: 0 7px 0 4px; min-width: 74px;
+  border: 1px solid transparent; border-radius: 2px; background: transparent;
+  font-size: 11px; cursor: pointer; white-space: nowrap;
+}
+.dv-glyph { display: inline-block; width: 15px; text-align: center; font-size: 13px; color: #4a6b9c; }
+
+.dv-ico {
+  display: inline-flex; align-items: center; justify-content: center; gap: 1px;
+  height: 23px; min-width: 25px; padding: 0 3px;
+  border: 1px solid transparent; border-radius: 2px; background: transparent;
+  font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.dv-ico sup, .dv-ico sub { font-size: 8px; }
+.dv-ico.active { background: #dce9f9; border-color: #b9d3f2; }
+.dv-b { font-weight: 700; }
+.dv-i { font-style: italic; font-family: Georgia, serif; }
+.dv-u { text-decoration: underline; }
+.dv-hl-a { background: #ff0; padding: 0 1px; }
+.dv-colorbar { display: inline-block; width: 12px; height: 3px; background: #c00; margin-left: 1px; }
+
+.dv-g-clipboard { min-width: 128px; }
+.dv-g-font { min-width: 268px; }
+.dv-g-para { min-width: 226px; }
+.dv-g-edit { min-width: 92px; }
+.dv-highlight .dv-hl-a { box-shadow: inset 0 -3px 0 #ff0; }
+.dv-fcolor { position: relative; }
+.dv-fcolor .dv-colorbar { position: absolute; left: 8px; bottom: 3px; }
+
+.dv-font-family, .dv-font-size {
+  height: 22px; border: 1px solid #c5c5c5; border-radius: 2px; background: #fff;
+  font-size: 11px; padding: 0 3px; cursor: pointer;
+}
+.dv-font-family { width: 132px; }
+.dv-font-size { width: 46px; }
+
+.dv-g-styles .dv-group-body { flex-direction: row; align-items: center; gap: 4px; }
+.dv-style-gallery { display: flex; align-items: stretch; gap: 2px; }
+.dv-style-card {
+  display: flex; flex-direction: column; justify-content: space-between;
+  width: 62px; height: 56px; padding: 3px 5px; box-sizing: border-box;
+  border: 1px solid #d9d9d9; border-radius: 1px; background: #fff; cursor: pointer; text-align: left;
+}
+.dv-style-card.active { border-color: #8fb4e3; background: #f2f7fd; }
+.dv-style-name { font-size: 10px; color: #444; }
+.dv-style-demo { font-size: 15px; color: #222; white-space: nowrap; overflow: hidden; }
+.dv-demo-h1 { font-size: 18px; font-weight: 600; color: #2b579a; }
+.dv-demo-h2 { font-size: 15px; font-weight: 600; color: #2e75b6; }
+.dv-style-nav { display: flex; flex-direction: column; gap: 1px; }
+.dv-style-nav button {
+  width: 16px; height: 18px; padding: 0; border: 1px solid transparent;
+  background: transparent; cursor: pointer; font-size: 10px; line-height: 1;
+}
+
+.dv-other-page { align-items: center; }
+.dv-other-groups { display: flex; align-items: stretch; height: 100%; }
+.dv-other-group {
+  display: flex; flex-direction: column; padding: 6px 10px 0;
+  border-right: 1px solid #e6e6e6;
+}
+.dv-other-group .dv-other-btns { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; }
+.dv-other-btn {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  min-width: 46px; height: 56px; padding: 0 5px;
+  border: 1px solid transparent; background: transparent; cursor: pointer; font-size: 11px;
+}
+.dv-other-btn:hover { background: #eaf1fb; border-color: #c9dcf3; }
+.dv-other-ico { font-size: 19px; color: #4a6b9c; }
+
+/* ── 工作区：灰底居中一张 A4 白纸（尺寸由后端给的 page.w/h 写成 CSS 变量） ── */
+.dv-workspace { flex: 1 1 auto; min-height: 0; background: #f2f2f2; }
+.dv-scroll {
+  width: 100%; height: 100%; overflow: auto; outline: none;
+  box-sizing: border-box; padding: 18px 0 40px;
+}
+.dv-paper-stack { display: flex; flex-direction: column; align-items: center; gap: 18px; width: max-content; min-width: 100%; position: relative; }
+.dv-paper {
+  box-sizing: border-box; flex: 0 0 auto;
+  width: var(--dv-pw, 794px); min-height: var(--dv-ph, 1123px);
+  padding: var(--dv-mt, 96px) var(--dv-mr, 96px) var(--dv-mb, 96px) var(--dv-ml, 96px);
+  background: #fff; box-shadow: 0 1px 5px rgba(0,0,0,.22);
+  color: #111; font-family: var(--dv-ff, "等线", "Microsoft YaHei", Calibri, sans-serif);
+  font-size: var(--dv-fs, 15px); line-height: 1.5;
+  user-select: text;
+}
+/* 块流分页（16l 的 dvReflow）：块整块落页，落不进剩下的空间就整块翻到下一页。
+   dv-measure 是那条量高通道——它常驻纸叠，只是被移出流外且不显示；正文的块从纸上进出它，
+   所以「插一枚分页符」重排的是屏上真实的那一份，用户改过的字不会被后端 HTML 洗掉。 */
+.dv-paper.dv-paged { height: var(--dv-ph, 1123px); min-height: 0; overflow: hidden; position: relative; }
+.dv-paper.dv-measure {
+  position: absolute; left: -20000px; top: 0; visibility: hidden; pointer-events: none;
+  height: auto; min-height: 0; box-shadow: none;
+}
+.dv-paper.dv-paged .dv-body { min-height: 0; }
+.dv-body { min-height: 100%; }
+/* 比一页还高的普通块：切成几片、每片一张纸，片内按整页高上移（副本，底本留在通道里）。 */
+.dv-slice { position: relative; overflow: hidden; }
+/* 读取中/读取失败那一页是真纸而不是隐藏通道里的字：dvSay 画的，用户第一眼看到的就它。 */
+.dv-paper.dv-msg .dv-body { padding-top: 42%; text-align: center; color: #666; }
+/* 页眉页脚带：住在页边距里（真 Word 的位置），不占正文高度；那条页码是 PAGE 域的读数。 */
+.dv-head, .dv-foot {
+  position: absolute; left: var(--dv-ml, 96px); right: var(--dv-mr, 96px);
+  text-align: center; color: #555; font-size: .85em;
+}
+.dv-head { top: 34px; }
+.dv-foot { bottom: 34px; }
+.dv-hf { margin: 0; }
+.dv-pagenum { display: block; }
+/* 分页符本身在成品视图里不画（真 Word 的「打印视图」也看不见它），
+   只有「显示/隐藏编辑标记」亮着时才现形——那条开关早就在这族里。 */
+.dv-page-break { height: 0; }
+.dv-root.ov-marks-on .dv-page-break {
+  height: 14px; border-top: 1px dashed #b0b0b0; color: #b0b0b0; font-size: 10px;
+}
+.dv-root.ov-marks-on .dv-page-break::after { content: '分页符'; }
+
+/* ── 插入族在纸面上的形状（16u）：每一件都是真块，能在 dvReflow 里整块落页 ── */
+/* 封面页：一整页只有标题与副标题，字都能点进去录（走 .dv-p 同一套焦点机制）。 */
+.dv-cover { display: block; padding-top: 30%; text-align: center; }
+.dv-cover-title, .dv-cover-sub { margin: 0 0 .6em; }
+.dv-cover-title { font-size: 2.6em; font-weight: 600; color: #2b579a; }
+.dv-cover-sub { font-size: 1.3em; color: #555; }
+/* 空白页中间那一段：没有内容也要占一行高，否则三枚分页符会被压成同一页。 */
+.dv-blank { min-height: 1.5em; }
+/* 目录：条目 + 引导点 + 现算的页码，点一条跳过去（页码来自 dvReflow 后的真实页序）。 */
+.dv-toc { display: block; margin: 0 0 1em; }
+.dv-toc-title { font-size: 1.4em; font-weight: 600; text-align: center; margin-bottom: .6em; }
+.dv-toc-row { display: flex; align-items: baseline; gap: 4px; cursor: pointer; }
+.dv-toc-row:hover { background: #eef3fa; }
+.dv-toc-text { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-toc-dots { flex: 1 1 auto; border-bottom: 1px dotted #999; transform: translateY(-3px); }
+.dv-toc-page { flex: 0 0 auto; color: #444; }
+.dv-toc-extra { border: 1px dashed #b8c6da; min-height: 1.5em; }
+/* 题注：图号在前，后面那条空的可直接录字。 */
+.dv-caption { margin: .2em 0 .8em; text-align: center; color: #333; font-size: .9em; }
+.dv-cap-label { font-weight: 600; }
+/* 脚注/尾注：标记是上标真节点（在流里，重排不丢）；注 body 由 dvAnnotate 每次重排回画。 */
+.dv-fn-ref { font-size: .7em; vertical-align: super; color: #0563c1; cursor: pointer; }
+.dv-fn-area {
+  position: absolute; left: var(--dv-ml, 96px); right: var(--dv-mr, 96px); bottom: 60px;
+  border-top: 1px solid #999; padding-top: 4px; font-size: .8em; color: #333;
+}
+.dv-en-area { margin-top: 1.5em; border-top: 1px solid #999; padding-top: 4px; font-size: .8em; }
+.dv-fn { margin: 0 0 2px; }
+.dv-fn-no { font-size: .75em; vertical-align: super; }
+/* 书签锚与交叉引用：一个不显形（真 Word 一致），一个显形成可点的引用文字。 */
+.dv-anchor { display: inline; width: 0; }
+.dv-xref { color: #0563c1; text-decoration: underline; cursor: pointer; }
+
+/* 纸面内容：类名与后端 docxview 的出口一一对应 */
+.dv-doc { word-break: break-word; }
+.dv-p { margin: 0 0 .5em; }
+.dv-h, .dv-doc h1, .dv-doc h2, .dv-doc h3, .dv-doc h4, .dv-doc h5, .dv-doc h6 {
+  margin: .6em 0 .35em; font-weight: 600; line-height: 1.25;
+}
+.dv-doc h1 { font-size: 1.9em; }
+.dv-doc h2 { font-size: 1.6em; }
+.dv-doc h3 { font-size: 1.35em; }
+.dv-doc h4, .dv-doc h5, .dv-doc h6 { font-size: 1.15em; }
+.dv-break-before { break-before: page; }
+.dv-page-break { display: block; break-after: page; }
+.dv-tbl { border-collapse: collapse; width: 100%; margin: .4em 0; font-size: .95em; }
+.dv-tbl td { border: 1px solid #9a9a9a; padding: 3px 5px; vertical-align: top; }
+.dv-tbl .dv-p:last-child { margin-bottom: 0; }
+.dv-doc img { max-width: 100%; }
+.dv-body a { color: #0563c1; text-decoration: underline; }
+
+/* ── 状态栏：左页数/字数/警告，右缩放 ── */
+.dv-status {
+  display: flex; align-items: center; gap: 14px; flex: 0 0 auto;
+  height: 24px; padding: 0 10px; box-sizing: border-box;
+  background: #fff; border-top: 1px solid #d6d6d6;
+  font-size: 11px; color: #555;
+}
+.dv-status-file { color: #2b579a; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-status-pages, .dv-status-words { white-space: nowrap; }
+.dv-status-warn { color: #a33; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-status-warn[hidden] { display: none !important; }
+.dv-status-spacer { flex: 1 1 auto; }
+.dv-zoom { display: flex; align-items: center; gap: 6px; }
+.dv-zoom button {
+  width: 18px; height: 18px; padding: 0; border: 1px solid transparent;
+  background: transparent; cursor: pointer; font-size: 13px; line-height: 1;
+}
+.dv-zoom-track { position: relative; width: 90px; height: 3px; background: #d8d8d8; border-radius: 2px; }
+.dv-zoom-track::after { content: ''; position: absolute; left: 0; top: 0; width: var(--dv-zoom-fill, 60%); height: 100%; background: #2b579a; border-radius: 2px; }
+.dv-zoom-thumb { position: absolute; left: var(--dv-zoom-fill, 60%); top: -4px; width: 8px; height: 11px; margin-left: -4px; background: #2b579a; border-radius: 2px; }
+.dv-zoom-value { min-width: 34px; text-align: right; }

@@ -18,6 +18,15 @@ import (
 // 字面量住在 buildmessage：那是「这条消息是谁造的」判据与压缩侧共用的同一份头部。
 const compactReminderPrefix = buildmessage.BlockCompacted
 
+// experienceGuidancePrefix 「应用到当前会话」写进 messages 的 system 指引头部。
+//
+// 它与压缩自己造的那几块不同：内容不是压缩器生成的，是用户从工作流应用进来的，
+// 但同样必须**原样跨压缩携带**——否则一次 fullReplace 把 marker 摘要成一句转述，
+// 「移除指引」按前缀再也找不到那一行，变成静默空操作；反复应用/移除还在库里累加行。
+// 登记进 deterministicBlockPrefixes 是为了让它不进摘要器 feed，重建由
+// attachExperienceGuidance 从源消息里逐字取回（两条压缩路径都调）。
+const experienceGuidancePrefix = buildmessage.BlockExperienceGuidance
+
 // compactReminder 构造压缩后的一次性提醒。
 //
 // 注入位置是**尾部**（不动 system 前缀，保 prompt cache）；生命周期为一次性：
@@ -38,6 +47,7 @@ func compactReminder() model.ChatMessage {
 // 两处各列一遍就会有一处漏掉某一种块（漏了 [任务进度] 就已经把它摘要成一段散文了）。
 var deterministicBlockPrefixes = []string{
 	ledgerPrefix, readPrefix, queriesPrefix, todoPrefix, constraintPatchPrefix, compactReminderPrefix,
+	experienceGuidancePrefix,
 }
 
 // isDeterministicBlock 判定一条消息是不是压缩自己造出来的确定性块。
@@ -54,6 +64,38 @@ func isDeterministicBlock(m model.ChatMessage) bool {
 		}
 	}
 	return false
+}
+
+// carriedExperienceGuidance 从**源消息**里逐字取回经验指引块（按内容去重，保序）。
+//
+// 这类块的内容不是压缩器生成的，不能像 [工作台账] 那样由状态重建，只能原样搬回来。
+// 去重是必要的：用户在同一会话里反复「应用 / 移除」会留下多条内容相同的行，
+// 原样全搬就会每压一次翻一倍，正好把上下文撑爆。
+func carriedExperienceGuidance(src []model.ChatMessage) []model.ChatMessage {
+	seen := map[string]bool{}
+	out := make([]model.ChatMessage, 0, 2)
+	for _, m := range src {
+		if m.Role != model.RoleSystem || !strings.HasPrefix(strings.TrimSpace(m.Content), experienceGuidancePrefix) {
+			continue
+		}
+		key := strings.TrimSpace(m.Content)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, m)
+	}
+	return out
+}
+
+// attachExperienceGuidance 把原样携带块插回 out 的 pos 处（紧随摘要 / head 之后）。
+// 必须在 enforceBudget 之后调：预算兜底只管历史，注入块不该被它裁掉。
+func attachExperienceGuidance(out, src []model.ChatMessage, pos int) []model.ChatMessage {
+	for _, m := range carriedExperienceGuidance(src) {
+		out = insertAt(out, pos, m)
+		pos++
+	}
+	return out
 }
 
 // stripDeterministicBlocks 剔掉列表里的确定性块，其余消息保持原顺序。

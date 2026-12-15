@@ -181,6 +181,9 @@ func (c *DefaultCompactor) fullReplace(src []model.ChatMessage, req buildmessage
 	// P0-6(a)：提醒块紧随摘要（而非整个上下文的末尾）——末尾必须留给「最近的工作成果」，
 	// 模型读到最新工具结果时注意力最强；把提醒塞到最后会挤掉这个位置。
 	out = append(out, compactReminder())
+	// 工作流「应用到当前会话」的指引：已在 splitBlocks 里从 feed 剔出，
+	// 这里逐字搬回，别让 fullReplace 把 marker 摘要成一句转述（撤销会变成空操作）。
+	out = attachExperienceGuidance(out, src, 2)
 	// P0-3：验收仍不足时把缺失约束的**原句**贴回上下文（确定性补块）。
 	// D-30：本轮新补在前、上一轮携带的在后，整句去重后封顶——原块已从 feed 与 kept 里剔除，
 	// 这里是它唯一的出处，所以「约束活不过第二次压缩」和「块每轮长一截」两个缺陷在同一条上收口。
@@ -717,6 +720,9 @@ func (c *DefaultCompactor) structuralCompact(history []model.ChatMessage, req bu
 	assembled = c.attachWorkLedger(assembled, history, r)
 	// P0-4：任务进度快照（同 fullReplace 路径，两条压缩路径必须同构，否则回退路径会丢失进度防护）。
 	assembled = c.attachTodoSnapshot(assembled, history, r)
+	// 与 fullReplace 同构：回退路径也必须把经验指引原样带回来，否则两条路径交替发生时
+	// 指引会在某一次回退里悄悄消失。
+	assembled = attachExperienceGuidance(assembled, history, pos)
 
 	r.Kept = len(assembled)
 	r.EstimatedChars = size(assembled)

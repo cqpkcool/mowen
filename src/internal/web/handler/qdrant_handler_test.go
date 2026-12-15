@@ -472,7 +472,7 @@ func TestQdrantRoutesRegisteredInProductionFactory(t *testing.T) {
 // TestQdrantDataRootWiredInAssembly kbConf.DataRoot 必须真在 app 的装配里递上。
 //
 // 为什么静态判：数据根没递时实现类退化成「未装配」解释器，而它说的是**一句合理的话**
-//（推不出 qdrant.exe 在哪儿）——行为用例只会照抄那句合理的话并全绿。
+// （推不出 qdrant.exe 在哪儿）——行为用例只会照抄那句合理的话并全绿。
 // 唯一能抓住「漏递」的就是直接扫装配点。
 func TestQdrantDataRootWiredInAssembly(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "..", "app", "impl.go"))

@@ -1,0 +1,248 @@
+/* ===================== 首页标签式 Excel 预览（白底真 Excel 皮） =====================
+   与暗色办公窗彻底分家：整张覆盖区、功能区、编辑栏、白底网格、表签栏、状态栏一律白底深字，
+   主色用 Excel 的 #217346。控件除切页签 / 选表 / 选格回显编辑栏 / 缩放外都是纯外观。
+   文件里读出来的数（列宽/行高/字体/底色/边框/对齐）一律住在后端写的 inline style 里；
+   这一片只管界面 chrome：行列坐标槽、格线、白纸身份与缺省内距。 */
+
+.xv-panel.modal.region.tabbed {
+  background: #f2f2f2;
+  border-left: 1px solid #d6d6d6;
+  padding: 0;
+}
+.xv-panel.modal.region.tabbed[hidden] { display: none !important; }
+
+.xv-root {
+  display: flex; flex-direction: column;
+  width: 100%; height: 100%; min-height: 0;
+  background: #f2f2f2;
+  color: #222; font: 12px/1.4 "Segoe UI", "Microsoft YaHei", "等线", sans-serif;
+  user-select: none;
+}
+.xv-root button, .xv-root select, .xv-root input { font-family: inherit; color: #222; }
+
+/* ── 功能区页签：白底，当前那枚下沿一条 Excel 绿线 ── */
+.xv-tabbar {
+  display: flex; align-items: stretch; flex: 0 0 auto;
+  height: 30px; padding: 0 8px; gap: 0;
+  background: #fff; border-bottom: 1px solid #e1e1e1;
+}
+.xv-tabbar-tail { flex: 1 1 auto; }
+.xv-rtab {
+  border: none; background: transparent; cursor: pointer;
+  padding: 0 13px; font-size: 12px; color: #3b3b3b;
+  border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.xv-rtab:hover { background: #eaf3ee; }
+.xv-rtab.active { color: #217346; font-weight: 600; border-bottom-color: #217346; }
+
+/* ── 功能区：固定 92px，七组之间一条竖线 ── */
+.xv-ribbon {
+  flex: 0 0 auto; height: 92px; box-sizing: border-box;
+  background: #fff; border-bottom: 1px solid #d6d6d6;
+  overflow: hidden;
+}
+.xv-ribbon-page { display: flex; align-items: stretch; height: 100%; }
+.xv-ribbon-page[hidden] { display: none !important; }
+.xv-group {
+  display: flex; flex-direction: column; flex: 0 0 auto;
+  padding: 4px 7px 0; position: relative;
+  border-right: 1px solid #e6e6e6;
+}
+.xv-group-body { display: flex; align-items: center; gap: 3px; flex: 1 1 auto; min-height: 0; }
+.xv-group-body.xv-col { flex-direction: column; align-items: flex-start; justify-content: center; gap: 5px; }
+.xv-group-label {
+  flex: 0 0 auto; text-align: center; font-size: 10px; color: #8a8a8a;
+  height: 16px; line-height: 16px;
+}
+.xv-ribbon .xv-row { display: flex; align-items: center; gap: 3px; }
+.xv-stack { display: flex; flex-direction: column; gap: 1px; }
+
+.xv-big {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  width: 58px; height: 62px; gap: 2px;
+  border: 1px solid transparent; border-radius: 2px; background: transparent; cursor: pointer;
+}
+.xv-big:hover, .xv-mini:hover, .xv-ico:hover, .xv-other-btn:hover,
+.xv-zoom button:hover { background: #e2f0e8; border-color: #a9d3bd; }
+.xv-big-ico svg { width: 24px; height: 24px; fill: none; stroke: #217346; stroke-width: 1.5; }
+.xv-big-ico { font-size: 20px; color: #217346; line-height: 1; }
+.xv-big-text { font-size: 11px; white-space: nowrap; text-align: center; line-height: 1.2; }
+.xv-caret { font-size: 8px; color: #666; }
+
+.xv-mini {
+  display: flex; align-items: center; gap: 5px; justify-content: flex-start;
+  height: 20px; padding: 0 7px 0 4px; min-width: 92px;
+  border: 1px solid transparent; border-radius: 2px; background: transparent;
+  font-size: 11px; cursor: pointer; white-space: nowrap;
+}
+.xv-glyph { display: inline-block; width: 15px; text-align: center; font-size: 13px; color: #217346; }
+
+.xv-ico {
+  display: inline-flex; align-items: center; justify-content: center; gap: 1px;
+  height: 23px; min-width: 25px; padding: 0 3px;
+  border: 1px solid transparent; border-radius: 2px; background: transparent;
+  font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.xv-ico sup, .xv-ico sub { font-size: 8px; }
+.xv-ico.active { background: #dcefe4; border-color: #9ec9b1; }
+.xv-b { font-weight: 700; }
+.xv-i { font-style: italic; font-family: Georgia, serif; }
+.xv-u { text-decoration: underline; }
+.xv-hl-a { background: #ff0; padding: 0 1px; }
+.xv-colorbar { display: inline-block; width: 12px; height: 3px; background: #c00; margin-left: 1px; }
+
+.xv-g-clipboard { min-width: 128px; }
+.xv-g-font { min-width: 246px; }
+.xv-g-align { min-width: 196px; }
+.xv-g-number { min-width: 168px; }
+.xv-g-styles { min-width: 184px; }
+.xv-g-cells { min-width: 104px; }
+.xv-g-edit { min-width: 128px; }
+.xv-fcolor { position: relative; }
+.xv-fcolor .xv-colorbar { position: absolute; left: 8px; bottom: 3px; }
+
+.xv-font-family, .xv-font-size, .xv-numfmt {
+  height: 22px; border: 1px solid #c5c5c5; border-radius: 2px; background: #fff;
+  font-size: 11px; padding: 0 3px; cursor: pointer;
+}
+.xv-font-family { width: 132px; }
+.xv-font-size { width: 46px; }
+.xv-numfmt { width: 136px; }
+
+.xv-other-page { align-items: center; }
+.xv-other-groups { display: flex; align-items: stretch; height: 100%; }
+.xv-other-group {
+  display: flex; flex-direction: column; padding: 6px 10px 0;
+  border-right: 1px solid #e6e6e6;
+}
+.xv-other-group .xv-other-btns { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; }
+.xv-other-btn {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  min-width: 46px; height: 56px; padding: 0 5px;
+  border: 1px solid transparent; background: transparent; cursor: pointer; font-size: 11px;
+}
+.xv-other-btn:hover { background: #e2f0e8; border-color: #a9d3bd; }
+.xv-other-ico { font-size: 19px; color: #217346; }
+
+/* ── 编辑栏：名称框 + fx + 只读输入框 ── */
+.xv-formula {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 0;
+  height: 26px; box-sizing: border-box;
+  background: #fff; border-bottom: 1px solid #d6d6d6;
+}
+.xv-namebox {
+  flex: 0 0 84px; height: 100%; box-sizing: border-box;
+  border-right: 1px solid #d6d6d6; padding: 0 8px;
+  display: flex; align-items: center; font-size: 11px; color: #333;
+}
+.xv-fx {
+  flex: 0 0 34px; text-align: center; font: italic 12px Georgia, serif; color: #217346;
+  border-right: 1px solid #e6e6e6;
+}
+.xv-formula-input {
+  flex: 1 1 auto; min-width: 0; height: 100%; box-sizing: border-box;
+  border: none; outline: none; padding: 0 8px; background: #fff;
+  font-size: 12px; color: #222; user-select: text;
+}
+
+/* ── 主体：白底网格，唯一滚动容器 ── */
+.xv-workspace { flex: 1 1 auto; min-height: 0; min-width: 0; background: #fff; }
+.xv-scroll { width: 100%; height: 100%; overflow: auto; outline: none; }
+.xv-stage { display: inline-block; min-width: 100%; padding: 10px 12px 24px; box-sizing: border-box; }
+.xv-book, .xv-book-holder { display: block; }
+.xv-sheet { display: block; background: #fff; color: #000; }
+.xv-sheet[hidden] { display: none !important; }
+.xv-sheet[data-xv-hidden] { outline: 1px dashed #b6595c; }
+.xv-tbl {
+  border-collapse: separate; border-spacing: 0; table-layout: fixed; width: max-content;
+  font-size: 11pt; line-height: 1.2; background: #fff;
+}
+.xv-gutter { width: 46px; }
+.xv-tbl .xv-col { box-sizing: border-box; }
+.xv-head { position: sticky; top: 0; z-index: 2; }
+.xv-row-head, .xv-col-head, .xv-corner {
+  box-sizing: border-box; background: #f3f3f3; color: #444;
+  border-right: 1px solid #c9ccd2; border-bottom: 1px solid #c9ccd2;
+  font-weight: 400; font-size: 11px; text-align: center;
+  position: sticky; z-index: 1;
+}
+.xv-corner { left: 0; top: 0; z-index: 3; }
+.xv-col-head { height: 20px; min-width: 24px; }
+.xv-row-head { left: 0; width: 46px; min-width: 46px; height: 20px; }
+.xv-cell {
+  box-sizing: border-box; padding: 0 2px; vertical-align: bottom;
+  border-right: 1px solid #e2e2e2; border-bottom: 1px solid #e2e2e2;
+  background: #fff; color: #000; white-space: nowrap; overflow: hidden;
+  min-width: 24px; height: 20px; user-select: text; cursor: cell;
+}
+.xv-cell.xv-sel { outline: 2px solid #217346; outline-offset: -1px; z-index: 1; }
+.xv-empty { color: #888; font-size: 13px; padding: 20px; }
+/* 旧版 .xls 那一路转画出来的 ws-* 网格：24-doc-grid.css 的皮只挂在 #fmBodyLayout/#ofLayout
+   两个老宿主上，这一窗不在其中，所以界面 chrome 得在这里补一份（文件里的数仍是 inline）。 */
+.xv-legacy .ws-doc { padding: 0; }
+.xv-legacy .ws-wrap { display: block; }
+.xv-legacy .ws-sheet { background: #fff; color: #000; line-height: 1.2; margin-bottom: 18px; }
+.xv-legacy .ws-sheet[hidden] { display: none !important; }
+.xv-legacy .ws-sheet[data-sheet-hidden] { outline: 1px dashed #b6595c; }
+.xv-legacy .ws-tbl { border-collapse: separate; border-spacing: 0; background: #fff; font-size: 11pt; }
+.xv-legacy .ws-tbl tr[hidden] { display: none !important; }
+.xv-legacy .ws-row-head, .xv-legacy .ws-col-head, .xv-legacy .ws-corner {
+  box-sizing: border-box; background: #f3f3f3; color: #444;
+  border-right: 1px solid #c9ccd2; border-bottom: 1px solid #c9ccd2;
+  font-weight: 400; font-size: 11px; text-align: center;
+}
+.xv-legacy .ws-corner { position: sticky; top: 0; left: 0; z-index: 4; }
+.xv-legacy .ws-col-head { height: 20px; }
+.xv-legacy .ws-row-head { position: sticky; left: 0; z-index: 1; width: 46px; }
+.xv-legacy .ws-cell {
+  box-sizing: border-box; padding: 0 2px; vertical-align: bottom;
+  border-right: 1px solid #e2e2e2; border-bottom: 1px solid #e2e2e2;
+  background: #fff; color: #000; white-space: nowrap; overflow: hidden;
+}
+.xv-legacy .ws-cell.xv-sel { outline: 2px solid #217346; outline-offset: -1px; }
+.xv-legacy .ws-rh-col { width: 46px; }
+
+/* ── 底部工作表标签栏 ── */
+.xv-sheetbar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 4px;
+  height: 28px; padding: 0 8px; box-sizing: border-box;
+  background: #fff; border-top: 1px solid #d6d6d6;
+}
+.xv-sheet-nav { font-size: 11px; color: #888; letter-spacing: 2px; }
+.xv-sheet-add {
+  width: 22px; height: 20px; padding: 0; border: 1px solid transparent;
+  background: transparent; cursor: pointer; color: #217346; font-size: 15px;
+}
+.xv-sheet-tabs { display: flex; align-items: stretch; height: 100%; }
+.xv-sheet-tab {
+  min-width: 64px; padding: 0 12px; border: none; border-right: 1px solid #e6e6e6;
+  background: transparent; cursor: pointer; font-size: 11px; color: #444;
+  border-bottom: 2px solid transparent;
+}
+.xv-sheet-tab:hover { background: #eaf3ee; }
+.xv-sheet-tab.active { color: #217346; font-weight: 600; border-bottom-color: #217346; background: #fff; }
+.xv-sheet-tab-hidden { color: #a33; text-decoration: line-through; }
+.xv-sheetbar-tail { flex: 1 1 auto; }
+
+/* ── 状态栏：左就绪/文件/计数/警告，右缩放 ── */
+.xv-status {
+  display: flex; align-items: center; gap: 14px; flex: 0 0 auto;
+  height: 24px; padding: 0 10px; box-sizing: border-box;
+  background: #f7f7f7; border-top: 1px solid #d6d6d6;
+  font-size: 11px; color: #555;
+}
+.xv-status-ready { color: #217346; white-space: nowrap; }
+.xv-status-file { color: #217346; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xv-status-counts { white-space: nowrap; }
+.xv-status-warn { color: #a33; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xv-status-warn[hidden] { display: none !important; }
+.xv-status-spacer { flex: 1 1 auto; }
+.xv-zoom { display: flex; align-items: center; gap: 6px; }
+.xv-zoom button {
+  width: 18px; height: 18px; padding: 0; border: 1px solid transparent;
+  background: transparent; cursor: pointer; font-size: 13px; line-height: 1;
+}
+.xv-zoom-track { position: relative; width: 90px; height: 3px; background: #d8d8d8; border-radius: 2px; }
+.xv-zoom-track::after { content: ''; position: absolute; left: 0; top: 0; width: var(--xv-zoom-fill, 33%); height: 100%; background: #217346; border-radius: 2px; }
+.xv-zoom-thumb { position: absolute; left: var(--xv-zoom-fill, 33%); top: -4px; width: 8px; height: 11px; margin-left: -4px; background: #217346; border-radius: 2px; }
+.xv-zoom-value { min-width: 34px; text-align: right; }

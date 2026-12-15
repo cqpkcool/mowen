@@ -35,7 +35,9 @@ var applyStageTypes = map[string]bool{
 
 // ApplyPilotRunner 把 applypilot 引擎接到 workflow.Executor：按画布语义驱动对应子 Agent。
 //
-// 三条路径：
+// 四条路径：
+//   - 线性调用流水线（2026-11-07 用户裁定「整体替换」后新生成的工作流）：固化的是那次执行
+//     真实发生过的调用序列，按序直调工具 / 单次调用模型，不进 agentloop 思考循环（见 runPipeline）。
 //   - 站点回放（画布上有 wf_source，第 18 轮的出厂形状）：把 ap_site_flows 里那一份「在这个站上
 //     真跑通过」的浏览器序列交给 StepRunner 一步步重放，全程没有模型参与（见 runSiteFlow）。
 //   - 投递工作流（含 match/tailor/review/apply/followup 之一）：调用 applypilot.AutoPilot.Run 真正跑
@@ -62,6 +64,9 @@ type ApplyPilotRunner struct {
 	// 为 nil 时把 nil 交给 applypilot.ReplayFlow——那句「浏览器执行器未装配」由它自己说，
 	// 这条病因就只有一个出处，不在 runner 与 replay 两处各写一遍。
 	stepRunnerFor func(workerID string) applypilot.StepRunner
+	// pipelineExec 线性调用流水线的执行缝（工具直调 + 必需的那次模型调用）。
+	// 为 nil 时 runPipeline 明确报「执行器未装配」，绝不回落到旧的 GraphOverride 思考循环。
+	pipelineExec PipelineExecutor
 }
 
 // CandidateSource 每轮取一次「当前可用的求职档案 + 由它派生的检索条件 + 取不到时的病因」。
@@ -87,13 +92,16 @@ type ApplyPilotRunnerDeps struct {
 	SiteFlowsCause string
 	// StepRunners 按 workerID 造回放执行器；nil 时把 nil 交给 ReplayFlow，由它点名执行器未装配。
 	StepRunners func(workerID string) applypilot.StepRunner
+	// Pipeline 线性流水线的工具/模型执行器（2026-11-07 整体替换后新生成的工作流都走它）。
+	Pipeline PipelineExecutor
 }
 
 // NewApplyPilotRunner 构造。
 func NewApplyPilotRunner(d ApplyPilotRunnerDeps) *ApplyPilotRunner {
 	return &ApplyPilotRunner{ap: d.AutoPilot, candidate: d.Candidate, candidateCause: d.CandidateCause,
 		candSrc: d.Candidates, query: d.Query, loop: d.Loop, log: d.Log,
-		flows: d.SiteFlows, flowsCause: d.SiteFlowsCause, stepRunnerFor: d.StepRunners}
+		flows: d.SiteFlows, flowsCause: d.SiteFlowsCause, stepRunnerFor: d.StepRunners,
+		pipelineExec: d.Pipeline}
 }
 
 // loopDispatcher 派发员工画布的契约——与 schedule.Runner 同一形状、同一个生产实现
@@ -116,6 +124,28 @@ func (r *ApplyPilotRunner) RunWorkflow(ctx context.Context, wf *Workflow, reason
 		return RunFailed, "画布读不出来（库里那份 graph_json 解析失败" +
 			wf.GraphErr + "）：这一轮一个节点都没跑，先修库里的原文或在界面上重画"
 	}
+	// 「成功执行经验」生成的画布排在一切之前。2026-11-07 用户裁定：固化对象不是员工当时那张
+	// workloop 配置图（那会让模型重新思考、重新决定调什么工具，等于把重复提示词再提交一次），
+	// 而是那次执行真实发生过的调用序列——每一步提交了什么确切数据给模型、模型返回了什么、
+	// 调了哪个工具的哪些参数。新格式按一条无回边的线性流水线逐格执行；旧格式明确拒跑，
+	// 绝不回落到 GraphOverride 让引擎再走一遍思考循环。
+	switch WorkflowFormat(wf) {
+	case FormatPipeline:
+		bp, err := PipelineFromWorkflow(wf)
+		if err != nil {
+			return RunFailed, "线性流水线读不出来（" + err.Error() +
+				"）：这一轮一步都没跑，先在节点属性里修好那一格的原文"
+		}
+		if bp == nil || len(bp.Steps) == 0 {
+			return RunFailed, "这条工作流被标成线性流水线却没有步骤，拒绝执行" +
+				"（否则「立即运行」一步没做却报成功）"
+		}
+		return r.runPipeline(ctx, wf, bp)
+	case FormatLegacy:
+		return RunFailed, "这是旧格式的工作流（生成时固化的是 workloop 画布配置，执行会让模型重新思考、" +
+			"自己再决定调什么工具，等于把重复提示词又提交了一遍）：这一轮一步都没跑。" +
+			"已整体替换成线性调用流水线，请删掉它、重新从一条成功的执行记录提炼"
+	}
 	// 站点回放排在投递之前：第 18 轮的出厂画布只有 wf_resume + wf_source 两枚节点，
 	// 一条都没碰 applyStageTypes；反过来老画布不含 wf_source，所以两条互不吃掉对方。
 	// 万一有人把两种节点都画上，按「有已验证序列就先重放」走——那条不花 token，也不抓职位列表。
@@ -125,7 +155,7 @@ func (r *ApplyPilotRunner) RunWorkflow(ctx context.Context, wf *Workflow, reason
 	if r.isApplyWorkflow(wf) {
 		return r.runApply(ctx, wf, reason)
 	}
-	return r.runGeneric(wf)
+	return r.runGeneric(ctx, wf)
 }
 
 // isSiteFlowWorkflow 画布上是否有「招聘源」节点——即这一轮该不该走确定性回放那条路。
@@ -176,9 +206,9 @@ func (r *ApplyPilotRunner) runApply(ctx context.Context, wf *Workflow, reason st
 		if cause != "" {
 			// 文件在、内容读不出来——这句必须与「没配」长得不一样，否则用户会去覆盖那份好档案。
 			return RunSkipped, "候选人档案不能用，跳过本轮：" + cause +
-				"（这一份在盘上、只是读不出来：去工作流面板的「求职档案」看这句病因，或直接改 <数据根>/applypilot/candidate.json 的原文）"
+				"（这一份在盘上、只是读不出来：去工作流面板的「简历」看这句病因，或直接改 <数据根>/applypilot/candidate.json 的原文）"
 		}
-		return RunSkipped, "无候选人配置，跳过本轮（在工作流面板的「求职档案」里上传简历让 AI 生成，或直接写 <数据根>/applypilot/candidate.json）"
+		return RunSkipped, "无候选人配置，跳过本轮（在工作流面板的「简历」里上传简历让 AI 生成，或直接写 <数据根>/applypilot/candidate.json）"
 	}
 	tailor := wantsTailor(wf)
 	apps, err := r.ap.RunRound(ctx, cand, query, applypilot.RoundOptions{Tailor: tailor})
@@ -186,7 +216,7 @@ func (r *ApplyPilotRunner) runApply(ctx context.Context, wf *Workflow, reason st
 		switch {
 		case errors.Is(err, applypilot.ErrBoardsConfig):
 			// 「这份 boards.json 在、却一条都没接上」与「没配」是两句话（口径②）：
-			// 前者的下一步是去「招聘源」页签看那几条为什么接不上，后者的下一步才是去配一条。
+			// 前者的下一步是去「招聘源」节点窗看那几条为什么接不上，后者的下一步才是去配一条。
 			return RunSkipped, "招聘源不能用，跳过本轮：" + err.Error() +
 				"（这一份在盘上、只是接不上：去工作流面板的「招聘源」看这几条，或改 <数据根>/applypilot/boards.json 的原文）"
 		case errors.Is(err, applypilot.ErrNoSources):
@@ -285,12 +315,90 @@ func applySourcesNote(issues []string) string {
 		strings.Join(issues, "；") + "——上面那个「抓取」数不是全部源的结果）"
 }
 
+// runReplay 按生成时固化的整张 workloop 画布回放一次成功执行。
+//
+// 与 runGeneric 的差别只有一处、但正是需求本身：GraphOverride 让引擎本轮跳过「读员工当前画布」，
+// 直接用快照里的节点（全部属性：系统提示词 / 工具白名单 / 分支规则 / 判定阈值 / 反思配置）
+// 与连线（含 seq 出边顺序）逐节点执行。任务文本用原任务原文，模型节点收到的输入与上次一致。
+//
+// ⚠ 连线必须保留原样的回环（tools→model / branch→model）。上一版把它线性化成
+// 「每个节点跑一次」，真机上回放只调 1 次模型、第一轮工具结果没迭代完就 end 了，
+// 用户报「生成的流程立即执行没有原来的效果」。详见 replay_linear.go 的事故复盘。
+// replayRunOptions 工作流派发出去的那一轮 agentloop run 的公共运行参数。
+//
+// ⚠ CancelCh / CancelKey 是「运行记录页的终止执行」能不能真停下来的关键：engine_run.go 只在
+// opts.CancelCh != nil 时把 run 登记进取消索引。空 RunOptions 派出去的 run，三个 Cancel*
+// 全是空操作。现在会话键按 **本轮台账 id** 生成（p.SessionKey），所以同工作流连跑两次、
+// 或同员工被多条工作流同时派发时，取消键也互不重叠，不会误伤。
+//
+// OnComplete 把 agentloop 的终态接回执行台账——这是本模块状态闭环的落点，照抄
+// site_flow_gen.go 的 finish（回调里绝不抛、失败只落库）。没有 p 的旧调用点（直接测 runner）
+// 不注册回调，保持原行为。
+func replayRunOptions(wf *Workflow, workerID string, p *RunProgress) (loopsvc.RunOptions, string) {
+	sid := "wf-" + wf.ID
+	if p != nil {
+		sid = p.SessionKey(wf.ID)
+	}
+	opts := loopsvc.RunOptions{
+		CancelCh:  make(chan struct{}),
+		CancelKey: loopsvc.CancelKey(workerID, sid),
+	}
+	if p != nil {
+		opts.TaskID = p.ID // 台账 id 写进 LoopRun.TaskID，agentloop run 与台账行天然可关联
+		opts.OnComplete = func(run *loopdao.LoopRun) { p.finish(run) }
+	}
+	return opts, sid
+}
+
+func (r *ApplyPilotRunner) runReplay(ctx context.Context, wf *Workflow, snap *loopdao.GraphSnapshot) (string, string) {
+	if r.loop == nil {
+		return RunSkipped, "回放的执行引擎未装配（agentloop 引擎没接进工作流），这一轮一个节点都没跑"
+	}
+	workerID := strings.TrimSpace(wf.WorkerID)
+	if workerID == "" {
+		return RunSkipped, "工作流没绑定员工（回放要借某位员工的模型与工具权限），这一轮一个节点都没跑"
+	}
+	p := RunProgressFrom(ctx)
+	// 录入节点本轮的文本：空＝按默认内容重放，非空＝用户写的新需求走同一套流程。
+	input := RunInputFrom(ctx)
+	task := ReplayTaskWithInput(wf, input)
+	// 固化图就是上次跑通的那张 workloop 画布：保留它原有的 model↔tools 回环，
+	// 只补一条到 end 的兜底出边。执行身份仍是绑定的员工（工作目录 / 模型 / 工具权限
+	// 都从他身上取），但引擎这一轮用的是固化图，不读他当前那张画布、也不 seeds。
+	graph, err := ReplayGraphForRun(snap)
+	if err != nil {
+		return RunFailed, "固化流程构造失败（" + err.Error() + "）：这一轮一个节点都没跑"
+	}
+	opts, sid := replayRunOptions(wf, workerID, p)
+	opts.GraphOverride = graph.ForWorker(workerID)
+	base := "已按生成时固化的 " + itoa(len(snap.Nodes)) + " 个 workloop 节点 / " +
+		itoa(len(snap.Edges)) + " 条连线回放「" + wf.Name + "」" +
+		"（员工 " + workerID + "；节点属性与原连线全取快照，按原分支规则迭代工具直到收敛）" +
+		"；本轮输入：" + workflowInputLabel(input)
+	// ⚠ 必须在 RunForWorkerAsync 之前登记：它一返回就可能已经起了执行 goroutine，
+	// 极快的一轮会先 OnComplete 再走到下面的 attach（见 RunProgress.beginDispatch）。
+	p.beginDispatch(base)
+	run, err := r.loop.RunForWorkerAsync(workerID, task, sid, opts)
+	if err != nil {
+		return RunFailed, "回放派发失败（员工 " + workerID + "）：" + err.Error()
+	}
+	if p != nil {
+		id := ""
+		if run != nil {
+			id = run.ID
+		}
+		p.attach(id, base)
+		return RunDispatched, base + "；已派发，等 agentloop 跑完才知道结果"
+	}
+	return RunOK, base + "；异步执行，逐节点结果看该员工的执行记录"
+}
+
 // runGeneric 通用画布：把画布上的步骤真派发给工作流绑定的员工（agentloop 画布去执行）。
 //
 // 三条「跑不动」的形状各点名一处，绝不回 RunOK：引擎没装配、没绑员工、画布只有开始/结束。
 // 派发是异步的（与定时任务同一条入口的既有语义）：这里说的是「已交给哪个员工」，
 // 不是「员工跑完了」——那一轮做了什么去该员工的执行记录里看，摘要里写明这一点。
-func (r *ApplyPilotRunner) runGeneric(wf *Workflow) (string, string) {
+func (r *ApplyPilotRunner) runGeneric(ctx context.Context, wf *Workflow) (string, string) {
 	if r.loop == nil {
 		return RunSkipped, "通用画布的执行引擎未装配（agentloop 引擎没接进工作流），这一轮一个节点都没跑"
 	}
@@ -302,12 +410,25 @@ func (r *ApplyPilotRunner) runGeneric(wf *Workflow) (string, string) {
 	if workerID == "" {
 		return RunSkipped, "工作流没绑定员工（画布要靠某个员工的 agentloop 跑），这一轮一个节点都没跑"
 	}
+	p := RunProgressFrom(ctx)
+	opts, sid := replayRunOptions(wf, workerID, p)
 	task := renderCanvasTask(wf, steps)
-	if _, err := r.loop.RunForWorkerAsync(workerID, task, "wf-"+wf.ID, loopsvc.RunOptions{}); err != nil {
+	base := "通用工作流「" + wf.Name + "」已派发给员工 " + workerID +
+		"（" + itoa(len(steps)) + " 个步骤）"
+	p.beginDispatch(base)
+	run, err := r.loop.RunForWorkerAsync(workerID, task, sid, opts)
+	if err != nil {
 		return RunFailed, "派发员工「" + workerID + "」失败：" + err.Error()
 	}
-	return RunOK, "通用工作流「" + wf.Name + "」已派发给员工 " + workerID +
-		"（" + itoa(len(steps)) + " 个步骤；异步执行，这一轮做了什么看该员工的执行记录）"
+	if p != nil {
+		id := ""
+		if run != nil {
+			id = run.ID
+		}
+		p.attach(id, base)
+		return RunDispatched, base + "；已派发，等 agentloop 跑完才知道结果"
+	}
+	return RunOK, base + "；异步执行，这一轮做了什么看该员工的执行记录"
 }
 
 // canvasSteps 画布上可执行的节点，**按连线走出来的顺序**（开始/结束只是入口与汇合，不是要干的活）。

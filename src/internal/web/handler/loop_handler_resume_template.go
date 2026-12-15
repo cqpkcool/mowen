@@ -407,7 +407,8 @@ func (h *AgentLoopHandler) getResumeTemplateSource(c *services.Ctx) error {
 // 盘上有就交盘上那一版（那是人改过的准的那一版），没有才按模板字节现推一份出来。
 //
 // ⚠ 顺序不能倒过来（先推再被文件盖 vs 先认文件）：每打开一次就用模板重推一遍盖掉文件，
-//    会把人改过的规则静默冲掉，而「改了没生效、也没报错」正是这一栏最贵的那种错。
+//
+//	会把人改过的规则静默冲掉，而「改了没生效、也没报错」正是这一栏最贵的那种错。
 //
 // 只读：不发任何写。现推那一支由 render.DocSchemaOf 按模板**字节**的 sha256 缓存
 // （源编辑器改过版式立刻换一份），与执行链路约束节点吃的那一把是同一只手——
@@ -504,7 +505,8 @@ func (h *AgentLoopHandler) saveResumeTemplateSchema(c *services.Ctx) error {
 //     那一说；`ReleaseBuiltinTemplates` 只补缺失、从不盖已存在，所以改过的那一版重启还在。
 //
 // ⚠ 这一层不做「像不像模板」的判据（那是 render / tplimport 的活）：手改代码是用户自己的地盘，
-//    改出一版解析不过的模板也该让他存下去——保存那一刻不是渲染时刻，报错该由预览那一次给。
+//
+//	改出一版解析不过的模板也该让他存下去——保存那一刻不是渲染时刻，报错该由预览那一次给。
 func (h *AgentLoopHandler) saveResumeTemplateSource(c *services.Ctx) error {
 	wid := c.Param("workerId")
 	if h.owner.WorkerByID(wid) == nil {

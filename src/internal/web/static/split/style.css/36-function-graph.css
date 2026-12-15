@@ -1,0 +1,500 @@
+/* Function Graph 模块 —— 视觉基准：skill-node-editor.html（技能编辑器 / 节点工作流）。
+   用户 2026-11-11 裁定「录入框、节点字体、按钮、布局都按这个页面风格」：石板蓝深色、
+   12px 微软雅黑、40px 工具条、36px 面板头、4px 圆角灰按钮、深色凹输入框、彩色标题条
+   节点卡、点阵画布、三块独立面板之间 4px 间隙。色板收在下面这一组 --sk-* 变量里，
+   **不覆盖 :root 的 Darcula 变量** —— 帮助 / 模板库弹窗挂在 body 上、不在这个面板里，
+   它们靠本片里的 .fg-help / .fg-preset-* 规则显式引用同一组 --sk-* 达到同款，
+   全站其它模块一律不受影响。 */
+:root {
+  --sk-font: "Microsoft YaHei", "微软雅黑", Arial, sans-serif;
+  --sk-app: #11171c;          /* 三块面板之间的缝 */
+  --sk-bg: #171d22;           /* 顶栏外的底 */
+  --sk-panel: #20282e;
+  --sk-panel-head: #303b42;
+  --sk-line: #354149;
+  --sk-line-soft: #303a41;
+  --sk-node-line: #46535a;
+  --sk-input: #11191f;
+  --sk-input-line: #3b4851;
+  --sk-btn: #303a42;
+  --sk-btn-line: #46525b;
+  --sk-btn-hover: #3a4851;
+  --sk-btn-line-hover: #71838e;
+  --sk-primary: #3c574f;
+  --sk-primary-line: #6fa99b;
+  --sk-primary-hover: #4a7063;
+  --sk-text: #d7e0e4;
+  --sk-text-strong: #e1e9ec;
+  --sk-muted: #8d9aa2;
+  --sk-faint: #71838e;
+  --sk-mint: #9bd5c9;
+  --sk-mint-dim: #80b9ae;
+  --sk-blue: #85b7d0;
+  --sk-gold: #d6bd83;
+  --sk-purple: #c4a0c9;
+  --sk-green: #9bc9a7;
+  --sk-red: #d08a85;
+  --sk-canvas: #151e24;
+  /* 无限画布自己的一层底色/格线：与 agentloop 的 .rf-cv-viewport 同值（#1a1b1e / #34353b），
+     但不复用它的 class —— 那套变量挂在别的面板作用域里，跨模块耦合会让改一处带崩两处。 */
+  --sk-cv-canvas: #1a1b1e;
+  --sk-cv-line: #34353b;
+  --sk-cv-line-2: #44454c;
+  --sk-node: #222c33;
+  --sk-row-hover: #29353c;
+  --sk-head-blue: #354e5e;
+  --sk-head-green: #3c4a40;
+  --sk-head-gold: #554a36;
+  --sk-head-purple: #4c3d50;
+  --sk-head-cond: #3d4b55;
+}
+
+/* ⚠ 几何第一因：.modal 基类是 display:flex（主轴水平），.modal.region 只改了
+   align-items/justify-content、没改 flex-direction。直接放 .fg-wrap 会被当成横向
+   flex item，按内容宽收缩 —— 实测 1398px 的面板只铺了 1059px，右侧空出 339px。
+   与能力自检窗同一口径：面板改纵向 flex，并显式钉死 [hidden]（display:flex 会压过
+   .modal[hidden] 那条 0,2,0 规则）。 */
+#modalFunctionGraph { font-family: var(--sk-font); font-size: 12px; color: var(--sk-text); }
+#modalFunctionGraph.modal.region.tabbed { display: flex; flex-direction: column; padding: 0; }
+#modalFunctionGraph.modal.region.tabbed[hidden] { display: none !important; }
+
+.fg-wrap { display: flex; flex-direction: column; width: 100%; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; background: var(--sk-app); }
+
+/* 参考页的 .editorbar：40px 定高、单行不换行。2026-11-22 用户裁定去掉底部横向滚动条：
+   状态文字已整段移除，按钮本身排得下；overflow-x 收成 hidden，窗口再窄也不露滚动条。 */
+.fg-bar { height: 40px; flex: 0 0 40px; box-sizing: border-box; display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; overflow-x: hidden; overflow-y: hidden; padding: 0 10px; border-bottom: 1px solid var(--sk-line-soft); background: #1b2228; box-shadow: 0 2px 8px #0005; }
+.fg-bar > * { flex: 0 0 auto; }
+.fg-brand { font-weight: 600; font-size: 12px; color: var(--sk-text-strong); margin-right: 6px; }
+.fg-sub { font-size: 10px; color: var(--sk-muted); margin-right: 8px; }
+/* 计数/动作行＝左栏页签下面那一条 36px 头：标题已搬进页签，这里只放动作键或灰色统计。 */
+.fg-countbar { height: 36px; flex: 0 0 36px; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--sk-line); white-space: nowrap; overflow: hidden; }
+.fg-countbar .fg-sub { margin: 0; font-size: 10px; font-weight: 400; color: var(--sk-muted); overflow: hidden; text-overflow: ellipsis; }
+/* 按钮：参考页所有按钮都是同一枚 #303a42 / #46525b / 4px 圆角 / 5px 10px。
+   ghost 不再透明，primary 是唯一一支薄荷强调；写 #modalFunctionGraph 前缀才压得过
+   01 分片里 .btn:hover:not(:disabled) 那几条的 0,3,0 特异性。 */
+#modalFunctionGraph .btn { background: var(--sk-btn); border: 1px solid var(--sk-btn-line); border-radius: 4px; padding: 5px 10px; color: var(--sk-text); font-family: var(--sk-font); font-size: 12px; line-height: 1.3; box-shadow: none; transition: background .12s, border-color .12s; }
+#modalFunctionGraph .btn.ghost { background: var(--sk-btn); border-color: var(--sk-btn-line); color: var(--sk-text); }
+#modalFunctionGraph .btn:hover:not(:disabled),
+#modalFunctionGraph .btn.ghost:hover:not(:disabled) { background: var(--sk-btn-hover); border-color: var(--sk-btn-line-hover); color: var(--sk-text-strong); }
+#modalFunctionGraph .btn.primary { background: var(--sk-primary); border-color: var(--sk-primary-line); color: #eafff8; }
+#modalFunctionGraph .btn.primary:hover:not(:disabled) { background: var(--sk-primary-hover); border-color: var(--sk-mint); color: #fff; }
+#modalFunctionGraph .btn:disabled { opacity: .4; cursor: not-allowed; }
+
+/* 录入框：深色凹底 + 4px 圆角 + 薄荷色聚焦边，字体跟全局走微软雅黑（不再等宽）。 */
+#modalFunctionGraph input:not([type=checkbox]):not([type=range]):not([type=file]),
+#modalFunctionGraph textarea,
+#modalFunctionGraph select { font-family: var(--sk-font); color: var(--sk-text); background: var(--sk-input); border: 1px solid var(--sk-input-line); border-radius: 4px; outline: none; box-sizing: border-box; }
+/* 上面那条统一规则带了三枚 :not()（1,3,0），focus 必须把同样的链补齐才压得过它，
+   否则聚焦边写上了却永远不生效 —— 实测过 getComputedStyle 仍回 #3b4851。 */
+#modalFunctionGraph input:not([type=checkbox]):not([type=range]):not([type=file]):focus,
+#modalFunctionGraph textarea:focus,
+#modalFunctionGraph select:focus { border-color: var(--sk-mint-dim); }
+#modalFunctionGraph ::placeholder { color: var(--sk-faint); }
+#modalFunctionGraph input[type=checkbox], #modalFunctionGraph input[type=range] { accent-color: var(--sk-mint); }
+
+/* ⚠ 几何第二因：只写 grid-template-columns 时，唯一的隐式行是 auto，123 枚工具
+   会把整行撑到 6750px，各栏一起跑出屏幕、自己的滚动条全部失效。
+   minmax(0,1fr) 把行钉死在父级给的可用高度上，滚动交回各栏内部。
+   分栏拖拽条仍是第 2 列（宽度不改，拖动手感与坐标计算保持原样）。
+   2026-11-12 起右栏属性面板取消，只剩「左树 + 中间画布」两格，画布吃满剩余宽度。 */
+.fg-main { display: grid; grid-template-columns: var(--fg-left-w, 236px) 6px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; overflow: hidden; padding: 4px; background: var(--sk-app); }
+
+/* 左栏容器复用工作流的 .wf-list-pane（23-workflow.css）：flex 列、--panel 底、无边框/无阴影。
+   2026-11-11 起两块分区改成互斥页签（见下面「左栏两页签」那段），内部滚动仍由
+   .fg-canvas-tree / .fg-tree 的 overflow:auto 负责。 */
+.fg-search { height: 38px; flex: 0 0 38px; box-sizing: border-box; display: flex; align-items: center; gap: 7px; padding: 0 8px; border-bottom: 1px solid var(--sk-line); }
+.fg-search-ico { color: var(--sk-muted); font-size: 14px; }
+.fg-search-input { flex: 1; min-width: 0; height: 26px; padding: 4px 8px; font-size: 12px; }
+.fg-tree { flex: 1; overflow: auto; padding: 4px 0; }
+
+/* 左栏树（2026-11-11）：扁行 —— 三角 + 彩色分类图标 + 粗体名 + 灰计数；
+   盒子那族（描边 / 圆角 / 底色 / 行间距）与胶囊计数整族撤掉，hover 只留一层淡色。
+   层级靠 padding-left 递进 6 / 20 / 34px（步长沿用 01c 的 MOWEN_TREE_INDENT=14）。 */
+.fg-parent, .fg-group { display: block; }
+.fg-parent-row, .fg-group-row {
+  display: flex; align-items: center; gap: 6px; padding: 6px 9px;
+  border-radius: 0; cursor: pointer; user-select: none; font-size: 12px; color: var(--sk-text);
+}
+.fg-parent-row:hover, .fg-group-row:hover { background: var(--sk-row-hover); }
+.fg-parent-row { padding-left: 6px; }
+.fg-group-row { padding-left: 20px; }
+.fg-arrow { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 14px; width: 14px; height: 14px; color: var(--sk-muted); transition: transform .15s ease; }
+.fg-arrow .trace-caret { display: block; }
+.fg-arrow-leaf { visibility: hidden; }
+.fg-open { transform: rotate(90deg); }
+.fg-row-name { font-weight: 600; color: var(--sk-text-strong); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fg-group-row .fg-row-name { font-weight: 500; color: var(--sk-text); }
+.fg-group-row[data-fg-group-row^="toolcat_"] .fg-row-name { font-weight: 600; color: var(--sk-text-strong); }
+.fg-cnt { flex: 0 0 auto; font-size: 10px; color: var(--sk-muted); }
+.fg-children[hidden] { display: none; }
+.fg-children { display: block; }
+.fg-ico { display: inline-flex; align-items: center; flex: 0 0 auto; }
+.fg-ico .cap-ico { opacity: 1; }
+.fg-subhead { display: flex; align-items: center; gap: 6px; padding: 3px 9px 3px 34px; font-size: 10px; color: var(--sk-muted); }
+.fg-subhead-cnt { margin-left: auto; color: var(--sk-faint); }
+
+.fg-leaf { display: flex; align-items: center; gap: 6px; margin: 0; padding: 3px 9px 3px 34px; border: 0; border-radius: 0; background: transparent; cursor: grab; font-size: 12px; }
+.fg-leaf:hover { background: var(--sk-row-hover); }
+.fg-leaf:active { cursor: grabbing; }
+.fg-dragging { opacity: .45; }
+.fg-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 0; overflow: hidden; }
+.fg-name { font-weight: 500; font-size: 12px; color: var(--sk-text); line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fg-desc { font-size: 10px; color: var(--sk-muted); line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fg-leaf-btn { flex: none; background: var(--sk-btn); border: 1px solid var(--sk-btn-line); color: var(--sk-text); border-radius: 4px; padding: 2px 6px; font-size: 10px; cursor: pointer; }
+.fg-leaf-btn:hover { border-color: var(--sk-mint); color: var(--sk-mint); }
+.fg-empty-note { padding: 4px 9px 4px 34px; font-size: 11px; color: var(--sk-muted); line-height: 1.5; }
+
+.fg-cfg { display: flex; align-items: center; gap: 6px; padding: 4px 9px 4px 34px; font-size: 11px; }
+.fg-cfg-label { width: 56px; flex: none; color: var(--sk-muted); text-align: right; }
+.fg-cfg-input { flex: 1; min-width: 0; padding: 4px 7px; font-size: 11px; }
+.fg-cfg-check { width: auto; margin: 0; }
+
+/* 左栏拖动条复用工作流的 .wf-resizer（23-workflow.css：--titlebar 底、col-resize、hover/dragging 降不透明度），不再单独定义。 */
+.fg-drop-on { outline: 2px dashed var(--sk-mint); outline-offset: -4px; }
+
+/* 无限画布（2026-11-11 用户改裁定：不要带虚线框的有界点阵矩形，照 Worker Agent Loop
+   那张画布的外观）：1px 细线织成 24px 方格，铺满整格、无边框无内阴影；拖空白平移、滚轮缩放。
+   格距与偏移由 17-function-graph-view.js 的 fgApplyTransform 按 scale/tx/ty 换算，
+   少那一对赋值就是「节点动、格线不动」，缩放后网格密度与节点脱节。 */
+.fg-canvas { position: relative; min-height: 0; overflow: hidden; border: 0; box-shadow: none;
+  background-color: var(--sk-cv-canvas);
+  background-image: linear-gradient(to right, var(--sk-cv-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--sk-cv-line) 1px, transparent 1px);
+  background-size: 24px 24px; cursor: grab; }
+.fg-canvas.fg-panning { cursor: grabbing; }
+/* 世界层：唯一被 translate/scale 的容器。固定 8000×8000 让 SVG 的 100% 宽高有确定宿主，
+   节点坐标一律世界坐标；viewport 的 overflow:hidden 负责裁掉视野外的部分。 */
+.fg-cv-world { position: absolute; top: 0; left: 0; width: 8000px; height: 8000px; transform-origin: 0 0; }
+.fg-edges { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+/* 连线层（SVG）在节点层下面，但 × 删边 /「是·否」标签必须能点。
+   .fg-nodes 是铺满整块画布的透明 div：若它自己吃 pointer，所有 SVG 命中都会被它抢走
+   （删边、切分支全部无效）。整层放空、只把节点本身压回来，事件照样从 .fg-node 冒泡到
+   #fgNodes 的 pointerdown 委托，拖节点 / 拖叶子落点都不受影响。 */
+.fg-nodes { position: absolute; inset: 0; pointer-events: none; }
+.fg-empty { position: absolute; top: 50%; left: 0; right: 0; transform: translateY(-50%); padding: 0 24px; text-align: center; color: var(--sk-muted); font-size: 12px; pointer-events: none; }
+.fg-empty[hidden] { display: none; }
+.fg-empty-card { display: inline-block; max-width: 560px; text-align: left; border: 1px solid var(--sk-line); border-radius: 7px; background: var(--sk-panel); padding: 14px 18px; box-shadow: 0 5px 14px #0006; }
+.fg-empty-title { font-size: 13px; font-weight: 700; color: var(--sk-mint); margin-bottom: 8px; }
+.fg-empty-steps { margin: 0; padding-left: 18px; color: var(--sk-text); font-size: 12px; line-height: 1.8; }
+.fg-empty-steps b { color: var(--sk-mint); }
+.fg-empty-foot { margin-top: 9px; font-size: 10px; color: var(--sk-muted); line-height: 1.7; }
+.fg-empty-card code { font-family: var(--sk-font); color: var(--sk-mint); }
+
+.fg-help { font-family: var(--sk-font); font-size: 12px; color: var(--sk-text); line-height: 1.8; }
+.fg-help .fg-empty-card { display: block; max-width: none; }
+.fg-help details { margin-top: 10px; }
+.fg-help summary { cursor: pointer; color: var(--sk-mint); font-size: 11px; margin-bottom: 6px; }
+.fg-help p { margin: 0 0 10px; }
+.fg-help ol { margin: 0 0 10px; padding-left: 20px; }
+.fg-help li { margin-bottom: 6px; }
+.fg-help b { color: var(--sk-mint); }
+.fg-help code { font-family: var(--sk-font); color: var(--sk-mint); }
+.fg-help-tip { padding: 8px 10px; border-left: 3px solid var(--sk-mint); background: var(--sk-panel-head); color: var(--sk-muted); font-size: 11px; line-height: 1.7; }
+
+/* 节点卡：参考页 .node —— #222c33 底 / 7px 圆角 / 30px 彩色标题条 / 9px 端口。 */
+/* 整张卡都可拖（端口 / × 除外），光标跟着给 grab；点一下则开窗编属性，见 17-function-graph-node-dialog.js。 */
+.fg-node { position: absolute; width: 172px; border: 1px solid var(--sk-node-line); border-radius: 7px; background: var(--sk-node); box-shadow: 0 5px 14px #0006; font-size: 12px; font-family: var(--sk-font); color: var(--sk-text); overflow: visible; pointer-events: auto; cursor: grab; }
+.fg-node:active { cursor: grabbing; }
+.fg-node-io .fg-nhead { background: var(--sk-head-blue); }
+.fg-node-func .fg-nhead { background: var(--sk-head-purple); }
+.fg-node-tool .fg-nhead { background: var(--sk-head-green); }
+.fg-node-llm .fg-nhead { background: var(--sk-head-gold); }
+.fg-node-cond .fg-nhead { background: var(--sk-head-cond); }
+.fg-nsel { border-color: var(--sk-gold); outline: none; box-shadow: 0 0 0 1px #d0b98255, 0 6px 18px #0008; }
+.fg-nhead { height: 30px; box-sizing: border-box; display: flex; align-items: center; gap: 5px; padding: 0 10px; background: var(--sk-panel-head); border-bottom: 1px solid var(--sk-node-line); border-radius: 6px 6px 0 0; cursor: grab; }
+.fg-nh-ico { color: var(--sk-mint); font-weight: 700; font-size: 12px; }
+.fg-nh-title { flex: 1; min-width: 0; font-weight: 600; font-size: 12px; color: var(--sk-text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fg-nh-x { flex: none; border: 0; background: transparent; color: var(--sk-muted); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
+.fg-nh-x:hover { color: var(--sk-red); }
+.fg-nbody { padding: 10px 11px 12px; }
+/* 旧的「一行摘要」三枚（.fg-nrow / .fg-nk / .fg-nv）随属性上节点退役：
+   节点正文改由 .fg-nprops 逐条列出，留着无生产者的规则会被死 class 围栏判红。 */
+.fg-nstub { color: var(--sk-faint); font-size: 10px; line-height: 1.6; padding-top: 2px; }
+.fg-port { position: absolute; width: 9px; height: 9px; border-radius: 50%; background: var(--sk-mint); border: 2px solid var(--sk-canvas); top: calc(50% - 5px); cursor: crosshair; z-index: 3; }
+.fg-port-in { left: -5px; }
+.fg-port-out { right: -5px; }
+.fg-port:hover { background: var(--sk-text-strong); }
+.fg-node-io .fg-port { background: var(--sk-blue); }
+.fg-node-tool .fg-port { background: var(--sk-green); }
+.fg-node-func .fg-port { background: var(--sk-purple); }
+.fg-node-llm .fg-port { background: var(--sk-gold); }
+.fg-node-cond .fg-port { background: var(--sk-mint); }
+
+/* marker 的几何（refX / 尺寸）由 17-function-graph.js 的 fgEdgeHtml 定义；这里只负责把它挂到落定的边上。
+   路径终点已提前 8px 让出 .fg-port（z-index:3 的 9px 圆点），三角尖端正好落在终点、紧贴端口，
+   线不再从箭头里穿出去。拖拽接线的临时预览线走下面的 .fg-edge-temp（橙虚线），不带箭头。 */
+.fg-edge-line { fill: none; stroke: var(--sk-mint-dim); stroke-width: 2.2; stroke-linecap: round; opacity: .92; marker-end: url(#fgArrow); }
+.fg-edge-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; }
+.fg-edge-del { fill: var(--sk-node); stroke: var(--sk-muted); stroke-width: 1; font-size: 12px; cursor: pointer; pointer-events: all; }
+.fg-edge-grp:hover .fg-edge-line { stroke: var(--sk-mint); stroke-width: 2.6; }
+.fg-edge-label { pointer-events: all; cursor: pointer; }
+.fg-edge-label-box { fill: var(--sk-panel-head); stroke: var(--sk-mint-dim); stroke-width: 1; }
+.fg-edge-label-no { stroke: var(--sk-muted); }
+.fg-edge-label-txt { fill: var(--sk-text-strong); font-size: 10px; font-weight: 600; }
+.fg-edge-label:hover .fg-edge-label-box { fill: var(--sk-head-blue); }
+.fg-skip { color: var(--sk-faint); font-style: italic; }
+
+/* 拖拽连线时的临时预览线：对齐工作流画布的 .rf-cv-tmpedge —— 橙色虚线 + 命中反馈，
+   与已落定的薄荷色实线边（.fg-edge-line，带数据流向箭头）区分，明确「正在连线」这一态。 */
+.fg-edge-temp { fill: none; stroke: #ff7a45; stroke-width: 2.2; stroke-dasharray: 5 4; opacity: .95; }
+.fg-edge-temp.fg-ok { stroke: var(--sk-green); }
+.fg-edge-temp.fg-err { stroke: var(--sk-red); }
+/* 连线拖动时端口高亮（对齐工作流 .rf-cport.rf-hot / .rf-hot-ok / .rf-hot-err）：
+   悬停任意端口＝橙，命中合法入端口＝绿，命中非法入端口＝红。放在默认 :hover 之后才压得过它。 */
+.fg-port.fg-hot { background: #ff7a45; border-color: #ff7a45; }
+.fg-port.fg-hot-ok { background: var(--sk-green); border-color: var(--sk-green); }
+.fg-port.fg-hot-err { background: var(--sk-red); border-color: var(--sk-red); }
+
+/* 右栏＝参考页 .properties：薄荷色小标题 + 10px 11px 的分节留白。 */
+.fg-right { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--sk-line); box-shadow: inset 0 1px #ffffff08; background: var(--sk-panel); }
+.fg-ins { flex: 0 1 auto; min-height: 0; max-height: 62%; overflow: auto; }
+.fg-run { flex: 1 1 auto; min-height: 80px; padding: 10px 11px; border-top: 1px solid var(--sk-line); overflow: auto; }
+.fg-sec { border-bottom: 1px solid var(--sk-line); }
+.fg-sh { padding: 10px 11px 7px; font-size: 12px; font-weight: 700; color: var(--sk-mint); background: transparent; }
+.fg-sb { padding: 10px 11px; }
+.fg-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
+.fg-field label { font-size: 11px; color: var(--sk-muted); }
+.fg-field input, .fg-field textarea { width: 100%; box-sizing: border-box; padding: 5px 8px; font-size: 12px; resize: vertical; }
+.fg-field select { width: 100%; box-sizing: border-box; padding: 5px 8px; font-size: 12px; }
+.fg-hintline { font-size: 10px; color: var(--sk-faint); line-height: 1.7; margin: 4px 0 8px; }
+.fg-note { font-size: 11px; color: var(--sk-muted); line-height: 1.7; padding: 4px 0; }
+.fg-runbar { display: flex; gap: 7px; flex-wrap: wrap; }
+
+.fg-result { margin-bottom: 8px; border: 1px solid var(--sk-node-line); border-radius: 4px; background: var(--sk-node); overflow: hidden; }
+.fg-res-ok { border-left: 3px solid var(--sk-green); }
+.fg-res-err { border-left: 3px solid var(--sk-red); }
+.fg-res-head { display: flex; justify-content: space-between; padding: 5px 8px; font-size: 10px; color: var(--sk-muted); background: var(--sk-panel-head); }
+.fg-pre { margin: 0; padding: 8px 10px; font-family: var(--sk-font); font-size: 11px; color: var(--sk-text); white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow: auto; }
+.fg-res-args { padding: 4px 8px; font-family: var(--sk-font); font-size: 10px; color: var(--sk-muted); word-break: break-all; border-bottom: 1px dashed var(--sk-line); }
+
+.fg-gen { display: flex; flex-direction: column; gap: 6px; }
+.fg-gen textarea, .fg-gen input { width: 100%; box-sizing: border-box; padding: 6px 8px; font-size: 12px; }
+
+/* 优化层：汇总条与画布右下角小工具条。 */
+.fg-run-sum { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; padding: 5px 7px; border: 1px solid var(--sk-line); border-radius: 4px; background: var(--sk-panel-head); }
+.fg-run-sum-txt { flex: 1; min-width: 0; font-size: 11px; color: var(--sk-text); }
+.fg-canvas-tools { position: absolute; right: 10px; bottom: 10px; z-index: 2; display: flex; gap: 7px; }
+/* 缩放条：左下角常驻，与 agentloop 画布顶部那组「− 100% ＋」同款职能；读数兼作「缩放 N%」提示。
+   小地图钉在右下角工具条上方，两者不叠。二者都在 viewport 层，不随 world 缩放。 */
+.fg-cv-zoombar { position: absolute; left: 10px; bottom: 10px; z-index: 6; display: flex; align-items: center; gap: 3px;
+  padding: 3px; border: 1px solid var(--sk-line); border-radius: 6px; background: #20282eee; box-shadow: 0 3px 10px #0007; }
+.fg-cv-zbtn { min-width: 24px; height: 22px; box-sizing: border-box; border: 1px solid var(--sk-btn-line); border-radius: 4px;
+  background: var(--sk-btn); color: var(--sk-text); font-family: var(--sk-font); font-size: 12px; line-height: 1; cursor: pointer; }
+.fg-cv-zbtn:hover { background: var(--sk-btn-hover); border-color: var(--sk-btn-line-hover); color: var(--sk-text-strong); }
+.fg-cv-zbtn.fg-cv-fit { padding: 0 7px; font-size: 11px; }
+.fg-cv-zoom { min-width: 64px; text-align: center; color: var(--sk-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.fg-cv-mini { position: absolute; right: 10px; bottom: 52px; z-index: 6; width: 160px; height: 104px;
+  border: 1px solid var(--sk-cv-line-2); border-radius: 8px; background: #161719d9; overflow: hidden; pointer-events: none; }
+.fg-cv-mini-svg { display: block; width: 100%; height: 100%; }
+/* 小按钮沿用同一枚按钮皮，只收字号/内边距；带 #modalFunctionGraph 前缀才压得过上面那条。 */
+#modalFunctionGraph .fg-empty .btn { pointer-events: auto; font-size: 10px; padding: 2px 7px; }
+#modalFunctionGraph .fg-canvas-tools .btn { font-size: 11px; padding: 4px 9px; }
+#modalFunctionGraph .fg-run-sum .btn { padding: 3px 8px; font-size: 10px; }
+#modalFunctionGraph .fg-llm-insert .btn { font-size: 11px; padding: 4px 9px; }
+
+/* 内置模板：左侧树里的模板叶 +「▤ 模板库」弹窗里的卡片墙（弹窗在 body 上，靠 --sk-* 同款）。 */
+.fg-preset-leaf { cursor: pointer; }
+.fg-preset-leaf:hover { background: var(--sk-row-hover); }
+.fg-preset-list { max-height: 60vh; overflow: auto; padding: 2px; font-family: var(--sk-font); font-size: 12px; color: var(--sk-text); }
+.fg-preset-sec { margin-bottom: 12px; }
+.fg-preset-h { font-size: 12px; font-weight: 700; color: var(--sk-mint); padding: 6px 2px; border-bottom: 1px solid var(--sk-line); }
+.fg-preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.fg-preset-card { display: flex; flex-direction: column; gap: 4px; padding: 9px 10px; border: 1px solid var(--sk-node-line); border-radius: 7px; background: var(--sk-node); }
+.fg-preset-name { font-size: 12px; font-weight: 600; color: var(--sk-text-strong); }
+.fg-preset-desc { font-size: 11px; color: var(--sk-muted); line-height: 1.5; }
+.fg-preset-chain { font-size: 10px; color: var(--sk-faint); font-family: var(--sk-font); word-break: break-all; }
+.fg-preset-card .btn { align-self: flex-start; margin-top: 2px; background: var(--sk-btn); border: 1px solid var(--sk-btn-line); border-radius: 4px; color: var(--sk-text); font-family: var(--sk-font); font-size: 11px; padding: 4px 9px; }
+.fg-preset-card .btn:hover { background: var(--sk-btn-hover); border-color: var(--sk-btn-line-hover); }
+
+.fg-preset-tools { display: flex; flex-direction: column; gap: 7px; margin-bottom: 10px; }
+.fg-preset-search { width: 100%; box-sizing: border-box; background: var(--sk-input); border: 1px solid var(--sk-input-line); color: var(--sk-text); border-radius: 4px; padding: 6px 9px; font-size: 12px; font-family: var(--sk-font); outline: none; }
+.fg-preset-search:focus { border-color: var(--sk-mint-dim); }
+.fg-preset-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.fg-preset-chip { border: 1px solid var(--sk-btn-line); background: var(--sk-btn); color: var(--sk-muted); border-radius: 12px; padding: 3px 9px; font-size: 11px; cursor: pointer; }
+.fg-preset-chip:hover { border-color: var(--sk-mint); color: var(--sk-text); }
+.fg-preset-chip-on { border-color: var(--sk-mint); background: var(--sk-primary); color: var(--sk-text-strong); }
+.fg-preset-recent-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.fg-preset-recent-label { font-size: 10px; color: var(--sk-muted); margin-right: 2px; }
+.fg-preset-recent { border: 1px solid var(--sk-btn-line); background: var(--sk-panel); color: var(--sk-muted); border-radius: 4px; padding: 3px 8px; font-size: 11px; cursor: pointer; }
+.fg-preset-recent:hover { border-color: var(--sk-green); color: var(--sk-text); }
+.fg-preset-none { padding: 16px 8px; text-align: center; font-size: 11px; color: var(--sk-muted); }
+/* ⚠ .fg-preset-card 是 display:flex，作者样式会压过 UA 的 [hidden]{display:none}；
+   不加这条，筛选出来的卡片依然全显示在屏幕上。 */
+.fg-preset-none[hidden], .fg-preset-card[hidden], .fg-preset-sec[hidden] { display: none !important; }
+
+/* LLM / 条件节点：色条不再画在卡片左边缘（参考页靠标题条配色区分），
+   检视器里的说明块改成 .prop-desc 那种浅色小字，格栅几何保持不动。 */
+.fg-llm-leaf .fg-name { color: var(--sk-text-strong); font-weight: 600; }
+.fg-cond-leaf .fg-name { color: var(--sk-text-strong); font-weight: 600; }
+.fg-llm-badge { margin-bottom: 8px; padding: 4px 7px; border-left: 3px solid var(--sk-gold); background: var(--sk-panel-head); color: var(--sk-muted); font-size: 10px; line-height: 1.6; }
+.fg-cond-badge { margin-bottom: 8px; padding: 4px 7px; border-left: 3px solid var(--sk-mint); background: var(--sk-panel-head); color: var(--sk-muted); font-size: 10px; line-height: 1.6; }
+.fg-llm-insert { margin: 2px 0 6px; }
+.fg-llm-grid { display: grid; grid-template-columns: minmax(0, 1fr) 74px 82px; gap: 6px; }
+.fg-llm-grid .fg-field { min-width: 0; }
+.fg-llm-grid .fg-field input { font-size: 11px; padding: 4px 6px; }
+.fg-cond-grid { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 6px; }
+.fg-cond-grid .fg-field { min-width: 0; }
+.fg-cond-grid .fg-field input, .fg-cond-grid .fg-field select { font-size: 11px; padding: 4px 6px; }
+
+/* FG 那五扇 wfDialog 弹窗（用法 / 模板库 / AI 生成 / 载入确认 / 画布树）2026-11-12 起
+   与全站运行时弹窗一起吃文末「节点化皮肤」：外壳方角、蓝绿 32px 标题条、同高底栏、
+   底栏按钮方角同款。下面这几条是 2026-11-11 那轮围栏钉住的选择器，值必须与文末通用段
+   保持一致，别在这里另造一套皮；录入框那条特异性链是 FG 专属（要压回 04 的蓝边），保留。 */
+.modal.dialog-overlay.fg-dialog > .modal-box { background: var(--sk-panel); border: 1px solid var(--sk-node-line); border-radius: 0; box-shadow: 0 12px 36px #0008; }
+/* 04 分片有两族会压过来：.modal-body input[type=text]（0,2,1）给灰底、
+   .modal.dialog-overlay > .modal-box > .modal-body input:focus（0,4,1）给蓝边 + 蓝光晕。
+   把同样的长辈链补齐才收得回录入框，模板库筛选框与 AI 生成那两枚输入都靠这条。 */
+.modal.dialog-overlay.fg-dialog > .modal-box > .modal-body input:not([type=checkbox]):not([type=radio]),
+.modal.dialog-overlay.fg-dialog > .modal-box > .modal-body textarea,
+.modal.dialog-overlay.fg-dialog > .modal-box > .modal-body select {
+  background: var(--sk-input); border: 1px solid var(--sk-input-line); border-radius: 4px;
+  color: var(--sk-text); font-family: var(--sk-font); font-size: 12px; padding: 5px 8px;
+  outline: none; box-sizing: border-box;
+}
+.modal.dialog-overlay.fg-dialog > .modal-box > .modal-body input:focus,
+.modal.dialog-overlay.fg-dialog > .modal-box > .modal-body textarea:focus,
+.modal.dialog-overlay.fg-dialog > .modal-box > .modal-body select:focus { border-color: var(--sk-mint-dim); box-shadow: none; }
+.fg-dialog ::placeholder { color: var(--sk-faint); }
+.fg-dialog .modal-foot .btn { height: 24px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--sk-btn-line); border-radius: 0; background: transparent; color: var(--sk-text); font-family: var(--sk-font); font-size: 12px; }
+.fg-dialog .modal-foot .btn:hover:not(:disabled) { background: var(--sk-btn-hover); border-color: var(--sk-btn-line-hover); color: var(--sk-text-strong); }
+.fg-dialog .modal-foot .btn.primary { border-color: var(--sk-primary-line); background: #ffffff08; color: var(--sk-mint); }
+.fg-dialog .modal-foot .btn.primary:hover:not(:disabled) { background: var(--sk-primary-hover); border-color: var(--sk-mint); color: #fff; }
+
+/* ───────────────── 左栏两页签「我的画布 / 资源树」（2026-11-11 用户裁定）─────────────────
+   皮肤整族复用工作流 .wf-tabs / .wf-tab / .wf-tab.active（23-workflow.css:133-149），
+   这里只补两件事：① 窄栏里两枚页签平分宽度；② 两格互斥显形（hidden 必须显式钉 display:none，
+   否则 .fg-tabpane 的 display:flex 会盖过浏览器默认的 [hidden] 规则）。
+   旧的上/下两块分区与分隔条已整族退役：页签自身就是标题，不再重复一行面板标题。 */
+.fg-tabs { flex: 0 0 auto; padding-left: 6px; padding-right: 6px; }
+.fg-tabs .wf-tab { flex: 1 1 0; min-width: 0; text-align: center; padding-left: 6px; padding-right: 6px; }
+.fg-tabpane { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.fg-tabpane[hidden] { display: none !important; }
+/* 左栏「我的画布」＝文件管理器式目录树（2026-11-11 用户裁定，照参考截图）：
+   26px 行、4px 圆角、hover 一层淡底；文件夹＝展开箭头 + 蓝色细描边图标 + 蓝字选中态，
+   画布＝细描边文档图标。层级靠 JS 写的 padding-left（8 + 16*depth）递进，
+   子项容器 .fg-fgroup 用 hidden 折叠；右键菜单挂在 body 上，不随树滚动。 */
+.fg-canvas-tree { flex: 1 1 auto; overflow: auto; padding: 4px 6px 6px; font-family: var(--sk-font); font-size: 12px; }
+.fg-tree-actions { margin-left: auto; display: inline-flex; gap: 4px; }
+.fg-mini-btn { background: var(--sk-btn); border: 1px solid var(--sk-btn-line); border-radius: 4px; color: var(--sk-text); font-family: var(--sk-font); font-size: 11px; line-height: 1; padding: 2px 6px; cursor: pointer; }
+.fg-mini-btn:hover { background: var(--sk-btn-hover); border-color: var(--sk-btn-line-hover); color: var(--sk-text-strong); }
+.fg-folder-row, .fg-canvas-item { display: flex; align-items: center; gap: 6px; height: 26px; box-sizing: border-box; padding-right: 8px; border-radius: 4px; cursor: pointer; user-select: none; color: var(--sk-text); white-space: nowrap; }
+.fg-folder-row:hover, .fg-canvas-item:hover { background: #2a3036; }
+.fg-fcaret { width: 12px; flex: none; text-align: center; font-size: 10px; color: var(--sk-faint); }
+.fg-fcaret:hover { color: var(--sk-text-strong); }
+.fg-fico { width: 14px; height: 14px; flex: none; display: inline-flex; align-items: center; }
+.fg-fico-folder { color: #5b9dff; }
+.fg-fico-doc { color: #7d8790; }
+.fg-fname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fg-folder-row.fg-fsel { background: #232a31; }
+.fg-folder-row.fg-fsel .fg-fname { color: #6fb0ff; font-weight: 600; }
+.fg-canvas-item.fg-canvas-on { background: var(--sk-primary); }
+.fg-canvas-item.fg-canvas-on .fg-fname, .fg-canvas-item.fg-canvas-on .fg-fico-doc { color: #eafff8; }
+.fg-fgroup[hidden] { display: none !important; }
+.fg-tree-empty { color: var(--sk-faint); font-size: 11px; padding: 10px 10px; line-height: 1.5; }
+.fg-tree-foot { flex: 0 0 24px; box-sizing: border-box; padding: 5px 10px 0; border-top: 1px solid var(--sk-line-soft); color: var(--sk-faint); font-size: 10px; }
+.fg-name-input { width: 100%; box-sizing: border-box; background: var(--sk-input); border: 1px solid var(--sk-input-line); border-radius: 4px; color: var(--sk-text); font-family: var(--sk-font); font-size: 12px; padding: 6px 8px; outline: none; }
+.fg-name-input:focus { border-color: var(--sk-mint-dim); }
+
+/* 右键上下文菜单：fixed 挂在 body 上，z-index 必须压过 .modal.region.tabbed 那层覆盖区，
+   否则菜单会画在面板底下、看着像「右键没反应」。 */
+.fg-ctxmenu { position: fixed; z-index: 12000; min-width: 178px; box-sizing: border-box; padding: 4px; background: #252b31; border: 1px solid #3a444d; border-radius: 6px; box-shadow: 0 10px 28px #000a; font-family: var(--sk-font); font-size: 12px; }
+.fg-ctxmenu-head { padding: 3px 10px 6px; margin-bottom: 3px; border-bottom: 1px solid var(--sk-line); color: var(--sk-faint); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fg-ctxmenu-item { display: block; width: 100%; box-sizing: border-box; padding: 6px 10px; border: 0; border-radius: 4px; background: transparent; color: var(--sk-text); font-family: var(--sk-font); font-size: 12px; text-align: left; cursor: pointer; }
+.fg-ctxmenu-item:hover { background: #35404a; color: var(--sk-text-strong); }
+.fg-ctxmenu-item.fg-ctxmenu-danger { color: #e89a9a; }
+.fg-ctxmenu-item.fg-ctxmenu-danger:hover { background: #5a2b2b; color: #ffd0d0; }
+.fg-ctxmenu-sep { height: 1px; margin: 4px 6px; background: var(--sk-line); }
+
+/* ───────── 运行时弹窗「节点化」皮肤（2026-11-12 用户裁定）────────────────────────
+   三张截图的口径：① 这类弹出窗要能拖 —— 接线在 app.js/02-dialogs-ctx-usage.js 的
+   bindRuntimeDialogDrag，document 委托覆盖 wfDialog / confirmDialog / promptDialog 全部；
+   ② 标题条照画布节点卡 .fg-nhead 那款：蓝绿底 + 薄荷三角 + 粗体名 + 细 ×，整窗方角、
+   不要圆角与金色描边框；③ 底栏与标题条同高同色，底栏按钮方角同款、收成 24px 高。
+   只命中 .modal.dialog-overlay（运行时造的窗）：静态表单小窗与整屏覆盖区一律不动。
+   色板取本片 :root 的 --sk-*（那组变量本来就挂全局），不覆盖 Darcula 变量。
+   04 分片那三条 :is() 已把 .modal.dialog-overlay 摘掉，否则 ID 级特异性会压住这里的
+   标题字号与 × 尺寸（见 04 分片 797 行附近注释）。 */
+.modal.dialog-overlay > .modal-box,
+.modal.dialog-overlay.wf-dialog-scoped > .modal-box {
+  background: var(--sk-panel);
+  border: 1px solid var(--sk-node-line);
+  border-radius: 0;
+  box-shadow: 0 12px 36px #0008;
+}
+.modal.dialog-overlay.wf-dialog-scoped > .modal-box { box-shadow: none; }
+.modal.dialog-overlay > .modal-box > .modal-head {
+  height: 32px; box-sizing: border-box; flex: 0 0 32px;
+  padding: 0 12px; gap: 6px;
+  background: var(--sk-head-blue); border-bottom: 1px solid var(--sk-node-line);
+  font-family: var(--sk-font); font-size: 12px; font-weight: 600;
+  letter-spacing: 0; color: var(--sk-text-strong);
+  cursor: grab; user-select: none;
+}
+.modal.dialog-overlay > .modal-box > .modal-head::before {
+  content: '◀'; flex: none; color: var(--sk-mint); font-size: 11px; font-weight: 700;
+}
+.modal.dialog-overlay > .modal-box > .modal-head .x {
+  display: block; flex: 0 0 auto; width: auto; height: auto;
+  margin-left: auto; border: 0; border-radius: 0; background: none; padding: 0 2px;
+  font-size: 14px; line-height: 1; color: var(--sk-muted);
+}
+.modal.dialog-overlay > .modal-box > .modal-head .x:hover { background: none; color: var(--sk-red); }
+.modal.dialog-overlay > .modal-box > .modal-body { background: var(--sk-panel); }
+.modal.dialog-overlay > .modal-box > .modal-foot {
+  height: 32px; box-sizing: border-box; flex: 0 0 32px;
+  padding: 0 12px; align-items: center;
+  background: var(--sk-head-blue); border-top: 1px solid var(--sk-node-line);
+}
+.modal.dialog-overlay > .modal-box > .modal-foot .btn {
+  height: 24px; box-sizing: border-box; padding: 0 12px;
+  border: 1px solid var(--sk-btn-line); border-radius: 0;
+  background: transparent; color: var(--sk-text);
+  font-family: var(--sk-font); font-size: 12px;
+}
+.modal.dialog-overlay > .modal-box > .modal-foot .btn:hover:not(:disabled) {
+  background: var(--sk-btn-hover); border-color: var(--sk-btn-line-hover); color: var(--sk-text-strong);
+}
+.modal.dialog-overlay > .modal-box > .modal-foot .btn.primary {
+  border-color: var(--sk-primary-line); background: #ffffff08; color: var(--sk-mint);
+}
+.modal.dialog-overlay > .modal-box > .modal-foot .btn.primary:hover:not(:disabled) {
+  background: var(--sk-primary-hover); border-color: var(--sk-mint); color: #fff;
+}
+.modal.dialog-overlay > .modal-box.dlg-dragging { user-select: none; }
+.modal.dialog-overlay > .modal-box.dlg-dragging > .modal-head { cursor: grabbing; }
+
+/* ───────── 2026-11-12 用户裁定「取消属性面板，把属性都放到节点上」─────────────
+   节点卡正文从「一行摘要」换成逐条属性；点节点弹一扇 fg-dialog 窗体编辑，窗里同时
+   承载原先右栏下半的逐步运行结果。弹窗挂在 document.body 上，不吃 #modalFunctionGraph
+   那组 ID 前缀规则，所以按钮皮要在这里按 .fg-dialog 作用域补一份（其余 .fg-* 规则
+   本来就不带 ID 前缀，两边共用）。 */
+.fg-nprops { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.fg-nprop { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 10px; line-height: 1.35; }
+.fg-nprop-k { flex: 0 0 48px; max-width: 48px; color: var(--sk-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fg-nprop-v { flex: 1 1 auto; min-width: 0; color: var(--sk-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fg-nprop-v.fg-nprop-empty { color: var(--sk-faint); font-style: italic; }
+.fg-nprop-more { color: var(--sk-faint); font-size: 10px; text-align: right; }
+.fg-nedit { margin-top: 6px; padding-top: 5px; border-top: 1px dashed var(--sk-line-soft); color: var(--sk-faint); font-size: 10px; text-align: center; }
+.fg-node:hover .fg-nedit { color: var(--sk-mint); }
+
+.fg-node-dlg { display: flex; flex-direction: column; gap: 0; max-height: 70vh; }
+.fg-node-dlg-ins { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+.fg-run.fg-node-dlg-run { flex: 0 0 auto; min-height: 96px; max-height: 26vh; margin-top: 10px;
+  border: 1px solid var(--sk-line); border-radius: 4px; background: var(--sk-node); }
+.fg-node-dlg-empty { color: var(--sk-faint); font-size: 11px; line-height: 1.6; }
+.modal.dialog-overlay.fg-dialog > .modal-box > .modal-body .btn {
+  background: var(--sk-btn); border: 1px solid var(--sk-btn-line); border-radius: 4px;
+  padding: 5px 10px; color: var(--sk-text); font-family: var(--sk-font); font-size: 12px;
+  line-height: 1.3; box-shadow: none;
+}
+.modal.dialog-overlay.fg-dialog > .modal-box > .modal-body .btn:hover:not(:disabled) {
+  background: var(--sk-btn-hover); border-color: var(--sk-btn-line-hover); color: var(--sk-text-strong);
+}
+.modal.dialog-overlay.fg-dialog > .modal-box > .modal-body .btn.primary {
+  background: var(--sk-primary); border-color: var(--sk-primary-line); color: #eafff8;
+}
+.modal.dialog-overlay.fg-dialog > .modal-box > .modal-body .btn.primary:hover:not(:disabled) {
+  background: var(--sk-primary-hover); border-color: var(--sk-mint); color: #fff;
+}
+.modal.dialog-overlay.fg-dialog > .modal-box > .modal-body .fg-run-sum .btn { padding: 3px 8px; font-size: 10px; }
+

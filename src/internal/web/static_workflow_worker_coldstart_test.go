@@ -12,13 +12,15 @@ import (
 // 「没有可选员工，先在别处建一个员工」——员工其实存在（本机实测：HTTP 建了两名，下拉仍为 0 项），
 // 这句话把「没读到」说成了「没有」。
 //
-// 修复：openWorkflowModal 里显式调一次 wfSyncBindRow()，面板一开就把清单读回来。这一条钉的就是
-// 那两个调用是否还在 openWorkflowModal 里（接监听 wfBindRow + 读候选 wfSyncBindRow）。
+// 现在的落点（批次 11，2026-11-06）：编辑器里的绑定行整族删除，员工候选只被
+// 「新建工作流 / 基本信息」那一扇窗消费（16k 的 wfInfoDialog → 16f 的 wfWorkerOptsHtml）。
+// 而窗是按需才开的，所以这一条判据换成两问：
+//  ① openWorkflowModal 里那一次预取还在不在（面板一开就把清单读回来，窗随后随时开得动）；
+//  ② 那一扇窗自己会不会在候选没备好时现拉（预取还在路上就点「＋ 新建」是冷启动的正命现场）。
 func TestStatic_WorkerDropdownIsFilledOnPanelOpen(t *testing.T) {
 	canvas := readSplitShard(t, wfCanvasShard2)
 
-	// ① 打开面板这一路：接监听 + 读候选，两句都要在。
-	//    次序不钉——一句只加监听、一句只填候选，谁先谁后都不影响结果，钉它就是在钉一个等价形状。
+	// ① 打开面板这一路：预取员工清单这一句必须在。
 	i := strings.Index(canvas, "function openWorkflowModal() {")
 	if i < 0 {
 		t.Fatal("找不到 openWorkflowModal——面板入口改名了，这一族的判据要跟着重定")
@@ -28,11 +30,20 @@ func TestStatic_WorkerDropdownIsFilledOnPanelOpen(t *testing.T) {
 		t.Fatal("openWorkflowModal 的函数体收不出来")
 	}
 	body := canvas[i : i+j]
-	if !strings.Contains(body, "wfBindRow();") {
-		t.Fatal("面板打开时不再接绑定行的监听（换员工就不接那一格的 change）")
+	if !strings.Contains(body, "wfLoadWorkers();") {
+		t.Fatal("面板打开时不预读员工清单：零条工作流的新装用户，新建窗里那枚下拉会一直空着")
 	}
-	if !strings.Contains(body, "wfSyncBindRow();") {
-		t.Fatal("面板打开时不读员工清单：零条工作流的新装用户，绑定行会一直是空的")
+	// 绑定行那两枚旧函数已经随控件删掉；留着调用就是绑一枚不存在的下拉（绑空）。
+	for _, gone := range []string{"wfBindRow();", "wfSyncBindRow();"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("openWorkflowModal 还在叫 %s：那一枚常驻下拉已经不在这页上了", gone)
+		}
+	}
+
+	// ② 窗里那枚下拉在候选为空时要自己补一次现拉。
+	tree := readSplitShard(t, "static/split/app.js/16k-workflow-tree.js")
+	if !strings.Contains(tree, "wfLoadWorkers().then(function () {") {
+		t.Error("窗打开时不补现拉：预取还在路上就点「＋ 新建」，那一枚下拉只有「（请选择员工）」")
 	}
 }
 

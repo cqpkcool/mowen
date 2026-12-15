@@ -27,6 +27,15 @@
     { key: 'cfg', label: '全局默认配置', sel: '#modalBasicInfo' },
     { key: 'tasks', label: '定时任务', sel: '#modalScheduledTasks' },
     { key: 'workflow', label: '工作流', sel: '#modalWorkflow' },
+    // 员工群聊：左下角「更多 → 服务 → 群聊」，面板 #modalGroupChat/01k；
+    // 每次切回来重拉群列表与账本（服务端轮次是异步的，DOM 常驻但读数会过期）。
+    { key: 'chat', label: '群聊', sel: '#modalGroupChat', onShow: function () { gcOnShow(); } },
+    // Function Graph：与工作流并列挂在「更多 → 自动化」下的模块（面板 #modalFunctionGraph/01i）。
+    // onShow 每次切回来重拉一次工具清单，能力自检那边新挂的工具不用手动刷新就能看见。
+    { key: 'fgraph', label: 'Function Graph', sel: '#modalFunctionGraph', onShow: function () { fgOnShow(); } },
+    // 技能编辑器：与 Function Graph 同组（面板 #modalSkillEditor/01j）。onShow 每次切回来重拉目录树，
+    // 外部改动（命令行/其它标签写的 SKILL.md）不用手动刷新就能看见。
+    { key: 'sk', label: '技能编辑器', sel: '#modalSkillEditor', onShow: function () { skOnShow(); } },
     {
       key: 'cap', label: '能力自检', sel: '#capabilityTestModal',
       onShow: function () { capSelfTestOnShow(); }
@@ -49,6 +58,11 @@
     for (var i = 0; i < WORK_TABS.length; i++) {
       if (WORK_TABS[i].key === key) return WORK_TABS[i];
     }
+    // 首页文件标签（16l 的 docxview / 16m 的 pptxview 预览）是运行时按文件追加的，
+    // 不在这张静态表里。var 提升保证这一句在两片尚未执行时也只是读到 undefined，不会炸掉第一帧。
+    if (typeof docxTabDefs !== 'undefined' && docxTabDefs[key]) return docxTabDefs[key];
+    if (typeof pptxTabDefs !== 'undefined' && pptxTabDefs[key]) return pptxTabDefs[key];
+    if (typeof xlsxTabDefs !== 'undefined' && xlsxTabDefs[key]) return xlsxTabDefs[key];
     return null;
   }
 
@@ -112,6 +126,10 @@
     WORK_TABS.forEach(function (d) {
       if (d.key !== 'home') workTabShowPanel(d, d.key === key);
     });
+    // 动态文件标签各挂一张自己的面板；静态表循环盖不到它们，换页时由这两句统一互斥。
+    if (typeof docxTabApply === 'function') docxTabApply(key);
+    if (typeof pptxTabApply === 'function') pptxTabApply(key);
+    if (typeof xlsxTabApply === 'function') xlsxTabApply(key);
     workTabCur = key;
     workTabRender();
     if (def.onShow) def.onShow();

@@ -1,9 +1,21 @@
 <!-- ========================= 弹窗：工作流（无任值守的一张带触发策略的画布） =========================
-     左栏是任意分类目录树（可建任意层级，工作流挂在分类之下），操作走右键菜单，新建不弹窗、直接在右栏铺画布；
-     右栏「画布为主」编辑器。没有内置工作流——首次打开是空树，右键空白处新建分类 / 工作流。
+     左栏是任意分类目录树（可建任意层级，工作流挂在分类之下），操作走右键菜单，新建走一扇窗录「名称 + 执行员工」（2026-11-06 裁定），
+     右栏是编辑区：简历与招聘源的录入各自**双击节点在那一格内联展开的录入区里就地做**，
+     画布 / 人工审核 / 运行记录三格摆成互斥页签（2026-11-06 批次 12 裁定，取代那条常驻在画布下面的运行带）。
+     2026-11-05 用户裁定「弹出窗体覆盖在这个区域，不要弹出窗体」——录入区从此不悬浮、不脱流。
+     2026-11-06 又裁定「录入简历覆盖区域应该到新建工作流打开的整个 panel 上」＋「一切节点展开都铺满」：
+     它展开时 #wfEdit 里其余每一格（标题带 / 页签条 / 画布那一格）一起退场，录入区吃满整块编辑面板。
+     铺满靠的是别的格子让位，不是它自己盖上去——position 仍是 relative，那条判据没变。
+     2026-11-06 批次 13 又裁定「框起来的这些内容都不要……按钮都放到工具栏，样式改成图2这种工具栏」：
+     录入区正文里那两条常驻读数（「已配置…」与「这几项空着…」）整族退役，
+     提示改在保存／执行那一刻落在工具栏下方唯一那一格，运行记录里有问题的行画成报错档；
+     窗级钮也全部搬进工具栏。
+     页签不是录入入口——2026-11-05 那条「把 tab 页都去了，录入用双击节点来录入对应数据」里
+     「录入走双击」那一半照旧生效，批次 12 只把「三格读数摆不摆成 tab」这一半换回原样。
      后端：src/internal/workflow（store/scheduler/executor）+ handler/workflow_handler.go，路由 /api/ai/workflows。
      画布复用 agentloop 的 .rf-cnode / .rf-cpal 那套全局卡片词汇（style.css/06），本片只加 wf- 前缀的
-     布局类与节点属性弹窗。逻辑住在 app.js/16f 分片。 -->
+     布局类与节点录入区。简历那张表由 app.js/16h 现画、招聘源那一格里的看板表由 16i 现画——
+     那一格里的格子（几段经历、缺哪几项、哪几块看板接得上）全部来自服务端回包，写进静态标记就会与实读脱节。 -->
 <div class="modal region tabbed" id="modalWorkflow" hidden>
   <div class="modal-box">
     <div class="modal-body wf-body">
@@ -27,47 +39,48 @@
       <div class="wf-edit-pane">
         <div class="wf-empty" id="wfEmpty"></div>
         <div class="wf-edit" id="wfEdit" hidden>
-          <!-- 顶部标题带：42px、--titlebar 底、下沿 1px --stroke；右端一枚关闭 × -->
+          <!-- 顶部标题带：42px、--titlebar 底、下沿 1px --stroke；左端是这一张画布的动作，右端一枚关闭 ×。
+               2026-11-06 批次 11：名称行与员工行整族删除——「工作流名称 + 执行员工」在点「新建工作流」
+               弹出的那一扇窗里录（用户裁定），之后换员工/启用停用开同一扇窗（「基本信息」），
+               改名字走左栏右键「重命名」。这一带因此只剩动作，没有任何一格是数据入口。
+               「保存」管画布那一族（节点、连线、触发三格、站点四格）；录入区展开时这一带照旧常驻，
+               画布那一族在屏上就只有这一枚出口（录入区底带那条已整族退役）。
+               左端那组现在只在「招聘源」里现填两枚：简历那一排已按 2026-11-07 裁定搬回录入区。 -->
           <div class="wf-toolbar">
+            <span class="wf-toolbar-node" id="wfToolbarNode"></span>
+            <button class="btn ghost" id="wfBasicInfo" type="button">基本信息</button>
+            <button class="btn ghost" id="wfDelete" type="button">删除</button>
+            <button class="btn ghost" id="wfRunNow" type="button">立即运行</button>
+            <!-- 只在选中「由成功执行经验生成」的工作流时露出（16k-workflow-experience.js 的
+                 wfRenderExperienceToolbar 控制 hidden）；手建工作流不显示这一枚。 -->
+            <button class="btn ghost" id="wfApplyExp" type="button" hidden>应用到当前会话</button>
+            <button class="btn primary" id="wfSave" type="button">保存</button>
             <button class="session-hbtn" id="wfClose" type="button" title="关闭编辑器" aria-label="关闭编辑器">×</button>
           </div>
-          <!-- 表单行：名称输入 + 启用开关 + 操作（删除/立即运行/保存，未落库时隐藏） -->
-          <div class="wf-form">
-            <input id="wfName" type="text" maxlength="60" placeholder="请输入工作流名称（例：每日早报推送）" />
-            <label class="worker-check wf-enabled-chk"><input type="checkbox" id="wfEnabled" checked /> <span>启用</span></label>
-            <button class="btn ghost" id="wfDelete" type="button" hidden>删除</button>
-            <button class="btn ghost" id="wfRunNow" type="button" hidden>立即运行</button>
-            <button class="btn primary" id="wfSave" type="button">保存</button>
-          </div>
-          <!-- 绑定行：员工。工作流画布只编排工作流本身，agentloop 是员工名下那张已设计好的画布，
-               这一格只决定「这一轮派发给谁」。 -->
-          <div class="wf-form wf-form-bind">
-            <label class="wf-bind-lb" for="wfWorker">员工</label>
-            <select id="wfWorker" class="wf-bind-sel" aria-label="绑定员工（决定这一轮派发给谁）"></select>
-          </div>
+          <!-- 校验与坏读的唯一落点：保存被拦下、或库里那份读不出来时写在这一格。
+               它平时带 hidden，被 .wf-save-hint[hidden] 收成 0 高。 -->
           <div class="wf-save-hint" id="wfSaveHint" hidden></div>
-          <!-- 编辑区页签：画布 / 求职档案 / 招聘源 / 运行记录 -->
+          <!-- 回放工作流的「执行包」说明：固化边界 + 换模型后的漂移提示（16w 现画）。
+               平时 hidden，不占工具栏那一带的位置。 -->
+          <div class="wf-exec-note" id="wfExecNote" hidden></div>
+          <!-- 编辑区三页签（2026-11-06 批次 12 用户裁定「画布、人工审核、运行记录还是做成以前 tab 样式」）。
+               它不是录入入口——录入仍是双击节点在那一格内联展开（2026-11-05 那条裁定没动，那几格一行没改）；
+               页签只决定屏上此刻放哪一格读数。互斥由 16f 的 wfSwitchTab 切，静态标记里没有任何 active 逻辑。
+               审核那一枚带角标：那条常驻带退役后「有 N 条等你」不能再靠切进去才看得见，
+               角标与格内那句读数由 16g 同一枚 total、同一档条件画出来（两处不是两把写者）。 -->
           <nav class="wf-tabs">
             <button class="wf-tab active" type="button" data-wftab="canvas">画布</button>
-            <button class="wf-tab" type="button" data-wftab="profile">求职档案</button>
-            <button class="wf-tab" type="button" data-wftab="boards">招聘源</button>
+            <button class="wf-tab" type="button" data-wftab="review">人工审核<span class="wf-tab-badge" id="wfReviewTabBadge" hidden></span></button>
             <button class="wf-tab" type="button" data-wftab="runs">运行记录</button>
           </nav>
-          <!-- 画布格：画布 + 右侧常驻节点面板 -->
-          <section class="wf-pane active" data-wfpane="canvas">
+          <!-- 画布那一格：左画布（可滚动世界层）+ 右常驻节点面板。
+               简历与招聘源两枚的录入都在双击节点之后那一格内联展开（见下面 wfNodePop 那一块）；
+               2026-11-06 裁定铺满整块面板之后，录入区展开时页签条与这一格一起退场。
+               旧形状是把它压成一条 240px 的矮画布，两块各占半屏。 -->
+          <div class="wf-pane active" data-wfpane="canvas">
             <div class="wf-canvas-wrap">
               <div class="wf-cv-main">
                 <div class="wf-canvas" id="wfCanvas"></div>
-                <div class="wf-node-pop" id="wfNodePop" hidden>
-                  <div class="wf-np-head">
-                    <span id="wfNodePopTitle">节点属性</span>
-                    <button class="wf-np-x" id="wfNodePopClose" type="button" title="关闭" aria-label="关闭">×</button>
-                  </div>
-                  <div class="wf-np-body" id="wfNodePopBody"></div>
-                  <div class="wf-np-foot">
-                    <button class="btn ghost" id="wfNodePopCancel" type="button">关闭</button>
-                  </div>
-                </div>
               </div>
               <!-- 节点面板：点击加到画布 / 拖到画布落点 -->
               <div class="wf-cpal">
@@ -77,90 +90,50 @@
                   拖卡片可移动 · 从右侧端口拖到另一节点左侧端口连线 · 单击连线删除</div>
               </div>
             </div>
-          </section>
-          <!-- 求职档案格：AI 求职员工的那一份 candidate.json 的唯一编辑入口。
-               三条出口在后端 handler/workflow_candidate_handler.go，逻辑住在 app.js/16h 分片。
-               「立即运行」那句「无候选人配置」就是从这里治的：这一格保存的那一份，下一轮现读。 -->
-          <section class="wf-pane" data-wfpane="profile">
-            <div class="wf-cand">
-              <div class="wf-cand-status" id="wfCandStatus">正在读取盘上的档案…</div>
-              <div class="wf-cand-missing" id="wfCandMissing" hidden></div>
-              <div class="wf-form wf-cand-file">
-                <input type="file" id="wfCandFile" class="wf-cand-input"
-                       accept=".pdf,.docx,.doc,.pptx,.xlsx,.html,.htm,.txt,.md" aria-label="选择简历文件" />
-                <button class="btn primary" id="wfCandExtract" type="button">上传简历 · AI 生成档案</button>
-              </div>
-              <div class="wf-cand-note">能读正文的格式：pdf / docx / doc / pptx / xlsx / html / txt / md
-                （旧版 .xls、.ppt 没有正文读者，请先转存）。生成的是草稿：它会真被填进招聘站点的表单，
-                必须逐项核对后再保存。模型只从简历正文里取事实，没写的一律留空。</div>
-              <div class="wf-cand-grid">
-                <label class="wf-cand-field"><span>姓名</span><input id="wfCandName" type="text" maxlength="60" /></label>
-                <label class="wf-cand-field"><span>邮箱</span><input id="wfCandEmail" type="text" maxlength="120" /></label>
-                <label class="wf-cand-field"><span>电话</span><input id="wfCandPhone" type="text" maxlength="40" /></label>
-                <label class="wf-cand-field"><span>常居城市</span><input id="wfCandLocation" type="text" maxlength="60" /></label>
-                <label class="wf-cand-field"><span>目标头衔</span><input id="wfCandTitle" type="text" maxlength="80" /></label>
-                <label class="wf-cand-field"><span>工作年限（整数）</span><input id="wfCandYears" type="number" min="0" max="60" step="1" /></label>
-                <label class="wf-cand-field wf-cand-wide"><span>技能（逗号分隔）</span><input id="wfCandSkills" type="text" /></label>
-                <label class="wf-cand-field wf-cand-wide"><span>目标职位（逗号分隔，抓取按它搜）</span><input id="wfCandRoles" type="text" /></label>
-                <label class="wf-cand-field wf-cand-wide"><span>可接受城市（逗号分隔）</span><input id="wfCandLocs" type="text" /></label>
-                <label class="wf-cand-field wf-cand-wide"><span>排除词（逗号分隔，命中即跳过）</span><input id="wfCandExclude" type="text" /></label>
-                <label class="worker-check wf-cand-check"><input type="checkbox" id="wfCandRemote" /> <span>接受远程</span></label>
-                <label class="wf-cand-field"><span>最低年薪（元，0 = 不限）</span><input id="wfCandMinSalary" type="number" min="0" step="1000" /></label>
-                <label class="wf-cand-field"><span>自动投阈值（0~1）</span><input id="wfCandMinScore" type="number" min="0" max="1" step="0.05" /></label>
-                <label class="wf-cand-field"><span>每家上限（份，0 = 按缺省）</span><input id="wfCandMaxCompany" type="number" min="0" step="1" /></label>
-                <label class="wf-cand-field"><span>单轮上限（条，0 = 按缺省 20）</span><input id="wfCandMaxRound" type="number" min="0" step="1" /></label>
-              </div>
-              <div class="wf-cand-path" id="wfCandPath" hidden></div>
-              <div class="wf-form wf-cand-foot">
-                <button class="btn primary" id="wfCandSave" type="button">保存档案</button>
-                <button class="btn ghost" id="wfCandReload" type="button">重新读取</button>
-                <span class="wf-cand-hint" id="wfCandHint"></span>
-              </div>
-            </div>
-          </section>
-          <!-- 招聘源格：boards.json 的唯一编辑入口（三列一张表，逐行试抓）。
-               三条出口在后端 handler/workflow_boards_handler.go，逻辑住在 app.js/16i 分片。
-               行由 JS 现画：条数、哪几条接不上、试抓读数都来自服务端回包，写进静态标记就会与实读脱节。 -->
-          <section class="wf-pane" data-wfpane="boards">
-            <div class="wf-brd">
-              <div class="wf-brd-status" id="wfBoardsStatus">正在读取盘上的招聘源…</div>
-              <div class="wf-brd-issues" id="wfBoardsIssues" hidden></div>
-              <div class="wf-brd-note">每一行是一块<b>公开职位 API</b>（greenhouse 的 board token /
-                lever·ashby 的公司标识），只读列表、不碰任何站点页面。按下「试抓」当场敲这一行一次，
-                token 拼错与这家换了接口都会当场说破。保存只改盘，下一轮运行现读它（不必重启）。</div>
-              <div class="wf-brd-head">
-                <span>类型</span>
-                <span>看板标识</span>
-                <span>上限</span>
-                <span>API 基址（自托管才填）</span>
-                <span>试抓</span>
-                <span>删</span>
-                <span>这一行的回话</span>
-              </div>
-              <div class="wf-brd-rows" id="wfBoardsRows"></div>
-              <div class="wf-form wf-brd-foot">
-                <button class="btn ghost" id="wfBoardsAdd" type="button">加一行</button>
-                <button class="btn primary" id="wfBoardsSave" type="button">保存全部</button>
-                <button class="btn ghost" id="wfBoardsReload" type="button">重新读取</button>
-                <span class="wf-brd-hint" id="wfBoardsHint"></span>
-              </div>
-            </div>
-          </section>
-          <!-- 运行记录格：人工审核队列在上（待处理时才有人看），执行历史在下 -->
-          <section class="wf-pane" data-wfpane="runs">
+          </div>
+          <!-- 人工审核那一格：读法（待操作 / 全部记录）、翻页与每行动作都由 16g 现画。
+               条数、按钮可用性、每行回话都来自服务端回包，写进静态标记就会与实读脱节。 -->
+          <div class="wf-pane" data-wfpane="review">
             <div class="wf-review">
               <div class="wf-review-head">
                 <span>人工审核 · 投递队列</span>
                 <span class="wf-review-count" id="wfReviewCount"></span>
               </div>
-              <!-- 读法与翻页由 JS 现画（16f-workflow.js 的 wfRenderReviewBar）：条数与按钮可用性
-                   都来自服务端回包，写进静态标记就会和实读脱节 -->
               <div class="wf-review-bar" id="wfReviewBar"></div>
               <div class="wf-review-list" id="wfReviews"></div>
             </div>
-            <button class="btn tiny ghost" id="wfRefreshRuns" type="button">刷新</button>
+          </div>
+          <!-- 运行记录那一格：表体由 16f 的 wfLoadRuns 现画（含读失败那句病因），头部只留标题与刷新钮。 -->
+          <div class="wf-pane" data-wfpane="runs">
+            <div class="wf-runs-head">
+              <span class="wf-runs-title">运行记录</span>
+              <button class="btn tiny ghost" id="wfRefreshRuns" type="button">刷新</button>
+              <button class="btn tiny ghost" id="wfClearRuns" type="button">清空记录</button>
+            </div>
+            <!-- 绑定员工此刻的运行状态：读的是执行台账（phase=dispatched 才是在飞），
+                 不再按员工扫全部 agentloop run。表里的「派发中」会由 agentloop 的完成回调
+                 收成 成功 / 失败 / 已终止 / 超限；「终止执行」按台账上的 loopRunId 精确寻址。
+                 状态条与表格共用 16f 的 wfLoadRuns 回包，由 16x 的 wfRenderRunState 现画。 -->
+            <div class="wf-run-worker" id="wfRunWorkerState"></div>
             <div class="wf-runs" id="wfRuns"></div>
-          </section>
+          </div>
+          <!-- 节点录入区：双击画布上的节点展开这一格。它不是浮层窗——用户 2026-11-05 裁定「不要弹出窗体」，
+               它不脱流；而 2026-11-06 又裁定「录入简历覆盖区域应该到新建工作流打开的整个 panel 上」＋
+               「一切节点展开都铺满」，所以它展开时上面那几格（动作带 / 页签条 / 画布那一格）
+               一起退场，这一格吃满整块编辑面板——铺满靠别的格子让位，不靠它盖上去。
+               简历与招聘源两枚的整张录入表（分节字段 + 常驻预览 + 看板表）与其余节点的只读语义同住这一格。 -->
+          <div class="wf-node-pop" id="wfNodePop" hidden>
+            <div class="wf-np-head">
+              <span id="wfNodePopTitle">节点属性</span>
+              <button class="wf-np-x" id="wfNodePopClose" type="button" title="关闭" aria-label="关闭">×</button>
+            </div>
+            <div class="wf-np-body" id="wfNodePopBody"></div>
+            <!-- 底部那条常驻动作带已于 2026-11-06 批次 13 整族删除；2026-11-07 用户又判
+                 「框起来的部分不要放工具栏调整到下面来」，简历那一排（版式 / 预览 / 下载 / 重新读取）
+                 回到正文里由 16h 现画的 .wf-rs-tools，不再由 16f 填进上方那条工具栏。
+                 招聘源那两枚仍在顶栏；两族各自的写盘不再单挂一枚钮（批次 14），
+                 「保存这张画布」也不再单独存在——顶栏那枚 #wfSave 常驻之后就是画布唯一的出口。 -->
+          </div>
         </div>
       </div>
     </div>

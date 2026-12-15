@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	"github.com/mowen/mowen-go/src/internal/common"
-	"github.com/mowen/mowen-go/src/internal/filesnap"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	"github.com/mowen/mowen-go/src/internal/filesnap"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )

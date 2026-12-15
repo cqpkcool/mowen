@@ -83,12 +83,13 @@ func TestFilesDocLayoutCarriesPageSetups(t *testing.T) {
 // TestFilesDocLayoutCarriesDefaults 办公窗「设计」那一页每一枚控件的可回显与可落盘前提。
 //
 // 三条判据各钉一处断口：
-//  ① 写了要能原样读回来（默认字号、默认西文字体、默认段后距、行距那一对）——读不回就是按下去不动；
-//  ② 递出的每一枚键名必须在写侧那两张字段表里（现问 impl.CharFieldKeys()/ParaFieldKeys()，
-//     不在这里抄清单）：抄的那份会落后，而落后的清单在测试里比代码更可信，是最难查的假绿；
-//  ③ 值里不许出现 0 与空串。读数侧那一格是 builtin=false 的形状（只报 styles.xml 真写了的），
-//     零值就是「文件没说」——把它当内容递出去，前端那一框就分不开「读不出」与「文件里真写了 0」，
-//     而页面上那句「这份文件写着 11 磅」成了假话（11pt 是 Word 自己的行为缺省，不是内容）。
+//
+//	① 写了要能原样读回来（默认字号、默认西文字体、默认段后距、行距那一对）——读不回就是按下去不动；
+//	② 递出的每一枚键名必须在写侧那两张字段表里（现问 impl.CharFieldKeys()/ParaFieldKeys()，
+//	   不在这里抄清单）：抄的那份会落后，而落后的清单在测试里比代码更可信，是最难查的假绿；
+//	③ 值里不许出现 0 与空串。读数侧那一格是 builtin=false 的形状（只报 styles.xml 真写了的），
+//	   零值就是「文件没说」——把它当内容递出去，前端那一框就分不开「读不出」与「文件里真写了 0」，
+//	   而页面上那句「这份文件写着 11 磅」成了假话（11pt 是 Word 自己的行为缺省，不是内容）。
 func TestFilesDocLayoutCarriesDefaults(t *testing.T) {
 	h, work := newSnapTestHandler(t)
 	docxIn(t, work, "defaults.docx", "正文一段。\n")
@@ -129,7 +130,7 @@ func TestFilesDocLayoutCarriesDefaults(t *testing.T) {
 	// ③ 不许把「没说」递成 0 或空串。
 	for k, v := range obj {
 		if v == nil || v == "" || v == 0.0 {
-			t.Errorf("defaults 里 %s 递了 %v：文件没说这一档时这一枚键根本不许出现，" +
+			t.Errorf("defaults 里 %s 递了 %v：文件没说这一档时这一枚键根本不许出现，"+
 				"前端要拿'键不在'画空框（0 与'读不出'必须分家）", k, v)
 		}
 	}

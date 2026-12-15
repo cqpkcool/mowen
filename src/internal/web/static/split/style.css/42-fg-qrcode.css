@@ -1,0 +1,20 @@
+/* 42-fg-qrcode.css — 小红书登录二维码运行弹窗（17-function-graph-qrcode.js）
+   配色一律走 --sk-* / --dlg-* 色板；按钮尺寸由 37-control-skin.css 统一管，这里不碰。 */
+
+.fg-qr { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 4px 2px 2px; }
+.fg-qr-tip {
+  width: 100%; box-sizing: border-box; font-size: 12px; line-height: 1.6;
+  color: var(--sk-muted); background: var(--sk-node); border: 1px solid var(--sk-line-soft);
+  border-radius: 5px; padding: 8px 10px;
+}
+.fg-qr-tip b { color: var(--sk-text-strong); }
+.fg-qr-imgbox {
+  width: 240px; height: 240px; display: flex; align-items: center; justify-content: center;
+  background: #ffffff; border: 1px solid var(--sk-line); border-radius: 6px; overflow: hidden;
+}
+.fg-qr-imgbox img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.fg-qr-status {
+  width: 100%; text-align: center; font-size: 12px; color: var(--sk-muted);
+  min-height: 18px;
+}
+.fg-qr-foot { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }

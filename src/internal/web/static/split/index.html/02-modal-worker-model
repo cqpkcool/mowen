@@ -127,19 +127,15 @@
             </nav>
             <div class="cap-sub-body">
               <div class="cap-sub-pane active" data-sub="schedule">
-                <div class="maint-form-subtitle">调度与连接参数</div>
                 <div id="workerCfgFieldsSchedule" class="cfg-fields"></div>
               </div>
               <div class="cap-sub-pane" data-sub="chatmode">
-                <div class="maint-form-subtitle">对话模式配置</div>
                 <div id="workerCfgFieldsChatmode" class="cfg-fields"></div>
               </div>
               <div class="cap-sub-pane" data-sub="context">
-                <div class="maint-form-subtitle">上下文与工具配置</div>
                 <div id="workerCfgFieldsContext" class="cfg-fields"></div>
               </div>
               <div class="cap-sub-pane" data-sub="guard">
-                <div class="maint-form-subtitle">死循环 / 停滞防护与输出截断</div>
                 <div id="workerCfgFieldsGuard" class="cfg-fields"></div>
               </div>
             </div>

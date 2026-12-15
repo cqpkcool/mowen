@@ -13,9 +13,9 @@ import (
 	"strings"
 
 	"github.com/mowen/mowen-go/src/internal/common"
-	"github.com/mowen/mowen-go/src/internal/subproc"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
+	"github.com/mowen/mowen-go/src/internal/subproc"
 	tsvc "github.com/mowen/mowen-go/src/internal/tool/services"
 	"github.com/mowen/mowen-go/src/internal/web/services"
 )
@@ -38,6 +38,9 @@ func (h *FileHandler) register(r *services.Router) {
 		r.Get(p+"/:id/files/pdf", h.filesPdf)
 		r.Get(p+"/:id/files/doc", h.filesDoc)
 		r.Get(p+"/:id/files/doc-layout", h.filesDocLayout)
+		r.Get(p+"/:id/files/docx-view", h.filesDocxView)
+		r.Get(p+"/:id/files/pptx-view", h.filesPptxView)
+		r.Get(p+"/:id/files/xlsx-view", h.filesXlsxView)
 		r.Post(p+"/:id/files/doc-format", h.filesDocFormat)
 		r.Post(p+"/:id/files/write", h.filesWrite)
 		r.Post(p+"/:id/files/delete", h.filesDelete)

@@ -8,6 +8,18 @@
     // 所以名单与「版式那一格有没有读者」同源：.doc（旧二进制，这一格没有读者）与 PDF（由浏览器画，
     // 不是那一页的形状）都落不进来，仍走下面两条原路。新版 Excel 的另外四形与 .xls 会一起进来，
     // 因为它们在 08e 那张表里就落在 xlsx 那一行（sheetproc 自己那一路 BIFF8 读者画得出它的网格）。
+    // .docx 从 2026-11-05 起走首页标签式 Word 预览（16l + 独立的 docxview 读者），
+    // 不再进下面那一格办公窗：那条旧链是暗色三形共用的，留在那里就不是「删了重做」。
+    // .pptx 同日同样改走首页标签式 PowerPoint 预览（16m + 独立的 pptxview 读者），
+    // 两枚入口都排在 officeKindByName 之前：旧办公窗那张 kind 表还留着 pptx 一行，
+    // 但 layoutReaderByName 已不认这两形，于是它再也接不到它们（老预览只留壳，不再可达）。
+    // .xlsx 那一族六形（新版 OOXML 五形 + 旧版 .xls）同日改走首页标签式 Excel 预览
+    // （16n + 独立的 xlsxview 读者）：旧办公窗那张 kind 表还留着 xlsx 一行，但
+    // layoutReaderByName 已不认这六形，于是它再也接不到它们。判据只有一处——
+    // 下面那个正则与 08e 的 LAYOUT_EXT_KIND 是同一份清单的两次读法。
+    if (/\.(xlsx|xlsm|xlt|xltm|xlam|xls)$/i.test(path || '')) { xlsxViewOpen(path); return; }
+    if (/\.docx$/i.test(path || '')) { docxViewOpen(path); return; }
+    if (/\.pptx$/i.test(path || '')) { pptxViewOpen(path); return; }
     if (officeKindByName(path)) { OfficeView.open(path); return; }
     if (isDocFile(path)) { openDocMarkdown(path); return; }
     if (isPdfFile(path)) { openDocument(path); return; }
@@ -409,6 +421,18 @@
         openTraceModal(t.id, preview);
       });
       btns.appendChild(traceBtn);
+      // 提炼为工作流：把这条任务（含派生链）的成功执行轨迹归纳成一条可复用的工作流，
+      // 生成后直接出现在工作流列表里。失败/未完成的任务由后端判掉并给出病因。
+      var expBtn = el('button', 'pdel-btn exp-btn', '✦');
+      expBtn.title = '从这条成功任务提炼执行经验，生成工作流';
+      expBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        openExperienceDialog({
+          workerId: S.worker && S.worker.id, sessionId: S.sessionId,
+          taskId: t.id, taskText: t.userText || ''
+        });
+      });
+      btns.appendChild(expBtn);
       // 产物按钮
       var artBtn = el('button', 'pdel-btn artifacts-btn', ''); // 查看产出
       artBtn.innerHTML = TK_ART_SVG;

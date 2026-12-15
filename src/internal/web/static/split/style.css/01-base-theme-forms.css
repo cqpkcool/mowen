@@ -434,7 +434,8 @@ body {
 .tool-menu-popup .ctx-item:hover { background: var(--popup-hover-bg); color: var(--popup-text-strong); }
 .tool-menu-popup .ctx-item .i-svg { width: 14px; height: 14px; color: var(--popup-text-dim); }
 
-/* 2026-11-02 用户裁定：菜单分类（三枚父类各带一层子菜单，默认收起、点父行展开）。
+/* 2026-11-02 用户裁定：菜单分类（默认收起、点父行展开）。2026-11-07 起共四枚父类：
+   「服务」与「自动化」拆开后，四行不再共用一个 .ctx-sub；手风琴仍只开一组。
    子项内联缩进在父行下方；展开让弹层长高，由既有 ResizeObserver(placeTsMenu) 自动重摆，
    这里不写任何定位 —— 摆放只有一个出口（12-bind 的 placeTsMenu）。 */
 .tool-menu-popup .ctx-parent-row { cursor: pointer; }
@@ -912,32 +913,8 @@ body {
   margin-top: 4px;
 }
 
-/* UI 字段对应的存储键标识（小字、灰、等宽、自动换行） */
-.cfg-key {
-  font-size: 11px;
-  color: var(--text-dim, #777);
-  margin-top: 3px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  letter-spacing: 0;
-  user-select: all;
-  opacity: 0.85;
-  white-space: normal;          /* 长 key 自动换行 */
-  word-break: break-all;        /* 防止长串撑破 .mf-cell */
-  overflow-wrap: anywhere;      /* 兜底：无空格长串也能断行 */
-  line-height: 1.4;
-}
-/* 存储键前缀的「钥匙」：彩色 emoji 退役后换成线性图标，用 mask 让它跟随文字颜色。
-   形状与 app.js 里 ICO_*_SVG 同族（24 网格、描边 2、圆头）；-webkit- 前缀给老 Chromium 内核。 */
-.cfg-key::before {
-  content: '';
-  display: inline-block;
-  width: 10px; height: 10px;
-  margin-right: 4px;
-  opacity: 0.7;
-  background-color: currentColor;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.778-7.778zm0 0L15.5 7.5m0 0l3 3L22 4l-3-3l-3.5 3.5'/%3E%3C/svg%3E") no-repeat center / contain;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.778-7.778zm0 0L15.5 7.5m0 0l3 3L22 4l-3-3l-3.5 3.5'/%3E%3C/svg%3E") no-repeat center / contain;
-}
+/* UI 字段对应的存储键标识：小字行已于 2026-11-11 整族退役，
+   信息改为挂在字段/label 上的原生 title 悬停提示（见 applyCfgKeyHints）。 */
 .mf-row { display: flex; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; align-items: center; }
 .mf-cell { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .mf-cell-sm { flex: 0 0 38%; }

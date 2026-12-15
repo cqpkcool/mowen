@@ -1,3 +1,51 @@
+  // ==================== 运行时弹窗整扇可拖（2026-11-12 用户裁定）====================
+  // 截图里的「弹出工具栏」＝ .modal.dialog-overlay 这一类运行时造的窗（用法 / 模板库 /
+  // 工作流属性 / 确认 / 输入…）。拖它的 .modal-head，整扇 .modal-box 跟着走。
+  // 走 document 委托而不是在 wfDialog / confirmDialog / promptDialog 三个工厂各接一遍：
+  // 以后新加的入口只要沿用这套 DOM 就自动可拖，不会出现「换了皮却拖不动」的半截窗。
+  // 位移只写 transform，不动 .modal 的 flex 居中布局流；关闭整扇时 .modal-box 一起移除，
+  // 不留全局监听状态（pointermove 里用 isConnected 兜住「拖到一半被关掉」）。
+  (function bindRuntimeDialogDrag() {
+    var st = null;
+    function finish() {
+      if (!st) return;
+      st.box.classList.remove('dlg-dragging');
+      st = null;
+    }
+    document.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0 || st || !e.target || !e.target.closest) return;
+      // × / 输入框 / 链接自有语义，别把它们的点击吞成拖动起点。
+      if (e.target.closest('button, a, input, select, textarea, label, [contenteditable]')) return;
+      var head = e.target.closest('.modal.dialog-overlay > .modal-box > .modal-head');
+      if (!head) return;
+      var box = head.parentElement;
+      if (!box || !box.classList || !box.classList.contains('modal-box')) return;
+      var m = /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\)/.exec(box.style.transform || '');
+      var x = m ? parseFloat(m[1]) : 0, y = m ? parseFloat(m[2]) : 0;
+      st = { head: head, box: box, sx: e.clientX, sy: e.clientY, bx: x, by: y, dx: x, dy: y };
+      try { head.setPointerCapture(e.pointerId); } catch (_) { /* 老 WebView 没这 API 也能靠委托收 move */ }
+      box.classList.add('dlg-dragging');
+      e.preventDefault();
+    });
+    document.addEventListener('pointermove', function (e) {
+      if (!st) return;
+      if (!st.head.isConnected) { finish(); return; }
+      var nx = st.bx + e.clientX - st.sx, ny = st.by + e.clientY - st.sy;
+      var px = st.dx, py = st.dy;
+      st.dx = nx; st.dy = ny;
+      st.box.style.transform = 'translate(' + nx + 'px, ' + ny + 'px)';
+      // 至少留 80px 标题条在视口里，别把窗拖得找不回来；越界就退回上一帧。
+      var r = st.box.getBoundingClientRect();
+      if (r.right < 80 || r.left > window.innerWidth - 80 ||
+          r.bottom < 40 || r.top > window.innerHeight - 40) {
+        st.dx = px; st.dy = py;
+        st.box.style.transform = 'translate(' + px + 'px, ' + py + 'px)';
+      }
+    });
+    document.addEventListener('pointerup', finish);
+    document.addEventListener('pointercancel', finish);
+  })();
+
   // ==================== 自定义对话框（替代原生 confirm / prompt）====================
 
   /**
@@ -24,7 +72,8 @@
       head.appendChild(closeBtn);
 
       var body = el('div', 'modal-body');
-      body.style.padding = '20px 14px';
+      // 内距不再在这里 inline 写死：2026-11-08 起 .modal.dialog-overlay 这一族统一走
+      // style.css/04 末尾的 --dlg-body-pad（18px），与 wfDialog / promptDialog 同一套皮。
       body.style.fontSize = '14px';
       body.style.lineHeight = '1.6';
       body.style.color = 'var(--text)';
@@ -551,6 +600,15 @@
     });
   }
 
+  /** 面板/子页签切换后立即重排录入区（2026-11-21 用户报「上下文与工具有重复数据」）。
+   *  真相不是数据重复：同一批字段在隐藏面板里没被量过，切换露出后 align 还靠
+   *  MutationObserver 的 60ms 防抖，于是先按单列画一帧、再跳成多列，看着像画了两遍。
+   *  切换是同步事件，这里直接调一次同步对齐，让新面板在下一帧就是最终布局，
+   *  不再闪那个单列中间态。16z 尚未 boot 时（页面还在加载）静默跳过，靠观察器兜底。 */
+  function realignVisibleForm() {
+    try { if (typeof window.faAlignNow === 'function') window.faAlignNow(); } catch (e) {}
+  }
+
   /** worker 弹窗左侧分类导航切换（2026-10-13 换成全局默认配置同款两栏后，
    *  旧的顶部八枚横页签 switchWorkerTab 退场：结构与 switchGlobalCat 同形 ——
    *  左栏 .wm-cat-item[data-cat] ↔ 右栏 .wm-pane[data-panel]，标题头跟着导航项走）。 */
@@ -567,6 +625,7 @@
         if (header && navItem) header.textContent = navItem.textContent;
       }
     });
+    realignVisibleForm();
   }
 
   /** 全局配置弹窗左侧分类导航切换。 */
@@ -583,6 +642,7 @@
         if (header && navItem) header.textContent = navItem.textContent;
       }
     });
+    realignVisibleForm();
   }
 
   /** 两栏弹窗共用的分类栏宽度拖动条（2026-10-12 起，与「知识库管理」那根同族；
@@ -625,6 +685,7 @@
     document.querySelectorAll('#modalBasicInfo [data-panel="runtime"] .cap-sub-pane').forEach(function (p) {
       p.classList.toggle('active', p.getAttribute('data-sub') === sub);
     });
+    realignVisibleForm();
   }
 
   /** modalWorker「运行参数」面板子导航切换（调度与连接 / 对话模式 / 上下文与工具 / 护栏与安全）。 */
@@ -635,6 +696,7 @@
     document.querySelectorAll('#modalWorker [data-panel="runtime"] .cap-sub-pane').forEach(function (p) {
       p.classList.toggle('active', p.getAttribute('data-sub') === sub);
     });
+    realignVisibleForm();
   }
 
   /** modalWorker「能力」面板子导航切换（工具 / 技能 / MCP）——与全局默认配置那格同形。 */
@@ -645,6 +707,7 @@
     document.querySelectorAll('#modalWorker [data-panel="capabilities"] .cap-sub-pane').forEach(function (p) {
       p.classList.toggle('active', p.getAttribute('data-sub') === sub);
     });
+    realignVisibleForm();
   }
 
   /** 默认记忆与能力面板内部子分类切换（记忆 / 工具 / 技能 / MCP）。 */
@@ -655,6 +718,7 @@
     document.querySelectorAll('#modalBasicInfo [data-panel="capabilities"] .cap-sub-pane').forEach(function (p) {
       p.classList.toggle('active', p.getAttribute('data-sub') === sub);
     });
+    realignVisibleForm();
   }
 
   // 暴露到 window 供 HTML inline onclick 使用

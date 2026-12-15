@@ -1,0 +1,123 @@
+<!-- ========================= 覆盖区：Function Graph（2026-11-09）=========================
+     与「工作流」并列挂在「更多 → 自动化」组下，走同一套 WORK_TABS 标签栏开合
+     （12f-work-tabs.js 的 { key:'fgraph', sel:'#modalFunctionGraph' }）。
+     形状照 #modalWorkflow：.modal.region.tabbed 铺满工作区，不自带标题条与 ✕ ——
+     标题与出口都在顶栏那枚标签上（static_work_tabs_fence_test.go 钉着这条）。
+     两栏：左＝配置/能力/工具三级树（可拖叶子进画布），右＝铺满的无限节点画布 + SVG 连线。
+     2026-11-12 用户裁定「取消属性面板，把属性都放到节点上」：节点卡直接列出自身属性，
+     点节点卡上的「✎ 点击编辑属性」才弹一扇窗体编辑；卡片其余位置按住即拖动节点，运行结果不进弹窗，而是落在画布下方常驻结果坞 #fgRunDock
+     （#fgRun 仍在主面板里，主片那些 getElementById 一处不用改）。
+     2026-11-22 用户裁定「点运行测试不该弹窗体」：工具栏那枚运行键只展开结果坞，不另开 wfDialog；
+     从节点属性窗里点运行也先收窗，再让结果坞显示。二维码登录仍走专用二维码弹窗（用户上一轮明确要求）。
+     画布存档落服务端 SQLite（/api/ai/fgraph/*），浏览器仅留会话态；
+     后端只提供：GET /api/tools（工具清单）、POST /api/tools/execute（逐步测试）、
+     POST /api/ai/fgraph/generate（function calling 造函数）、
+     POST /api/ai/fgraph/llm（LLM 节点：系统角色 + 提示词 + 上游产出）。
+     参数 JSON 预览复用 16y 的 wfJsonExplorer（jsonflow 那棵数据浏览器），不另造第二套皮。 -->
+<div class="modal region tabbed" id="modalFunctionGraph" hidden>
+  <div class="fg-wrap">
+    <!-- 工具栏：这一屏唯一的一排动作；没有第二层标题带。 -->
+    <div class="fg-bar">
+      <span class="fg-brand">Function Graph</span>
+      <button class="btn ghost" id="fgAddInput" type="button">＋ 输入节点</button>
+      <button class="btn ghost" id="fgAddOutput" type="button">＋ 输出节点</button>
+      <button class="btn ghost" id="fgAddLLM" type="button">✦ LLM 节点</button>
+      <button class="btn primary" id="fgAiGen" type="button">✨ AI 生成函数</button>
+      <button class="btn ghost" id="fgPresets" type="button">▤ 模板库</button>
+      <button class="btn primary" id="fgRunNow" type="button" data-fg-run="1">▶ 运行测试</button>
+      <button class="btn ghost" id="fgPreview" type="button">预览参数 JSON</button>
+      <button class="btn ghost" id="fgExport" type="button">导出工程</button>
+      <button class="btn ghost" id="fgImport" type="button">导入工程</button>
+      <button class="btn ghost" id="fgClear" type="button">清空</button>
+      <button class="btn ghost" id="fgHelp" type="button">? 用法</button>
+    </div>
+    <div class="fg-main">
+      <!-- 左：2026-11-11 用户裁定「我的画布 / 资源树 改成两个 tab，样式统一用工作流那套」。
+           页签整族复用 .wf-tabs/.wf-tab（23-workflow.css，画布/人工审核/运行记录同一张皮），
+           两格互斥显形；按钮、搜索、两棵树的 id 一个不改，切页只 hidden 另一格，不重绘、不丢状态。 -->
+      <div class="wf-list-pane" id="fgLeftPane">
+        <nav class="wf-tabs fg-tabs" aria-label="左栏页签">
+          <button class="wf-tab active" type="button" data-fgtab="canvases">我的画布</button>
+          <button class="wf-tab" type="button" data-fgtab="resources">资源树</button>
+        </nav>
+        <div class="fg-tabpane" data-fgpane="canvases">
+          <div class="fg-countbar">
+            <span class="fg-tree-actions">
+              <button class="fg-mini-btn" id="fgNewFolder" type="button" title="新建目录">＋目录</button>
+              <button class="fg-mini-btn" id="fgNewCanvas" type="button" title="新建画布">＋画布</button>
+              <button class="fg-mini-btn" id="fgSave" type="button" title="保存当前画布到服务端（首次保存会请录入名称）">保存</button>
+            </span>
+          </div>
+          <!-- 文件树：文件夹行带展开箭头＋蓝色文件夹图标，子项缩进＋文档图标；
+               空白处/目录/画布上右键可做新建子目录、新建画布、重命名、删除。 -->
+          <div class="fg-canvas-tree" id="fgCanvasTree"></div>
+          <div class="fg-tree-foot">右键：新建 · 重命名 · 删除 · 展开/折叠</div>
+        </div>
+        <div class="fg-tabpane" data-fgpane="resources" hidden>
+          <div class="fg-countbar"><span class="fg-sub" id="fgCount"></span></div>
+          <div class="fg-search">
+            <span class="fg-search-ico">⌕</span>
+            <input type="text" class="fg-search-input" id="fgSearch" placeholder="搜索工具 / 函数 / 分类 / 模板…" autocomplete="off" spellcheck="false" aria-label="搜索工具、函数、分类或模板">
+          </div>
+          <div class="fg-tree" id="fgTree"></div>
+        </div>
+      </div>
+      <div class="wf-resizer" id="fgResizer" title="拖动调整左栏宽度"></div>
+      <!-- 中：无限画布（2026-11-11 用户裁定：照 Worker Agent Loop 画布的外观）。
+           #fgCanvas 是 viewport：24px 方格铺满整格、无边框、overflow:hidden，网格随视图偏移缩放；
+           #fgWorld 是唯一被 translate/scale 的世界层，SVG 连线与节点卡都在里面，节点 n.x/n.y 存世界坐标。
+           缩放条 / 小地图 / 空画布提示 / 右下工具条都留在 viewport 层，不跟着世界一起放大。 -->
+      <div class="fg-canvas" id="fgCanvas">
+        <div class="fg-cv-world" id="fgWorld">
+          <svg class="fg-edges" id="fgEdges"></svg>
+          <div class="fg-nodes" id="fgNodes"></div>
+        </div>
+        <div class="fg-cv-zoombar">
+          <button class="fg-cv-zbtn" id="fgZoomOut" type="button" title="缩小">−</button>
+          <span class="fg-cv-zoom" id="fgZoomVal">缩放 100%</span>
+          <button class="fg-cv-zbtn" id="fgZoomIn" type="button" title="放大">＋</button>
+          <button class="fg-cv-zbtn fg-cv-fit" id="fgZoomFit" type="button" title="重置视图：把全部节点框进视口居中">⤾ 重置视图</button>
+        </div>
+        <div class="fg-cv-mini" id="fgMini" title="小地图：整张画布的节点缩位与当前视野"><svg class="fg-cv-mini-svg" id="fgMiniSvg"></svg></div>
+        <div class="fg-canvas-tools">
+          <button class="btn ghost" id="fgAddCond" type="button" title="加一格按上游产出判断「是 / 否」的条件节点">◇ 条件节点</button>
+          <button class="btn ghost" id="fgLayout" type="button" title="按拓扑分层重排所有节点">⤢ 整理布局</button>
+        </div>
+        <!-- 四步引导卡已搬到「? 用法」弹窗（见 17-function-graph-extra.js 的 fgHelpDialog）；
+             空画布只留一行短提示，不再让大卡片长期占着画布中心。 -->
+        <div class="fg-empty" id="fgEmpty">
+          <div class="fg-empty-note">空画布 · 从左侧拖工具或模板进来，或点 <button class="btn ghost" id="fgEmptyHelp" type="button">? 用法</button> 看四步说明</div>
+        </div>
+      </div>
+      <!-- 2026-11-22：运行结果坞。点「▶ 运行测试」只展开这一格，不再弹 wfDialog。
+           #fgRun 是逐步结果的唯一宿主（主片 fgAppendResult 仍按 id 写入），
+           #fgRunDockClose 只收起结果坞，不动节点属性窗与画布。 -->
+      <div class="fg-run-dock" id="fgRunDock" hidden>
+        <div class="fg-run-dock-head">
+          <span class="fg-run-dock-title">运行测试 · 逐步结果</span>
+          <span class="fg-run-dock-sub">节点在画布上高亮；这里看每一步的入参与返回</span>
+          <button class="btn ghost" id="fgRunDockClose" type="button" title="收起结果面板">收起结果</button>
+        </div>
+        <div class="fg-run fg-run-dock-body" id="fgRun">
+          <div class="fg-node-dlg-empty">点「▶ 运行测试」后，这里逐格显示实际入参与返回值。</div>
+        </div>
+      </div>
+      <!-- 右栏已取消（2026-11-12）：属性在点节点弹出的窗体里，运行结果在画布下方的结果坞。 -->
+    </div>
+  </div>
+  <!-- 四步引导卡唯一正本：画布不再常驻，点「? 用法」时 fgHelpDialog 把这份 template clone 进弹窗。
+       内容与界面只此一份，改文案不必两处同步。 -->
+  <template id="fgHelpCard">
+    <div class="fg-empty-card">
+      <div class="fg-empty-title">搭一张函数图 · 四步</div>
+      <ol class="fg-empty-steps">
+        <li><b>加输入</b>：点「＋ 输入节点」，再点这枚节点，在弹出的属性窗体里填入口参数（如 <code>text</code>）。</li>
+        <li><b>摆处理节点</b>：把左侧「工具」树里的叶子拖进画布；点「✦ LLM 节点」或拖「能力 → 大模型节点」的角色，加一格可定义系统角色、提示词（含 <code>${upstream}</code> 上个节点产出）的模型调用；点右下「◇ 条件节点」按上游产出走「是 / 否」两条分支；「✨ AI 生成函数」用 function calling 造一枚可复用函数。</li>
+        <li><b>连线</b>：从上游节点右侧圆点拖到下游节点左侧圆点；条件格拉出的第一条边是「是」、第二条是「否」，点边上的标签可切换，最后加「＋ 输出节点」收结果。</li>
+        <li><b>配参并测试</b>：点节点卡上的「✎ 点击编辑属性」打开属性窗体填参数（卡片其余位置按住即拖动节点）；<code>${input.text}</code> / <code>${upstream}</code> / <code>${step.N}</code> 引用上游，点「▶ 运行测试」后属性窗自动收起，画布上节点逐格高亮，画布下方的结果坞显示实际入参与返回值；未命中的分支会被跳过。节点卡上直接列出已配的属性。</li>
+      </ol>
+      <div class="fg-empty-foot">不想从零搭：点「▤ 模板库」或左侧「模板」树，29 张内置图（含读取图片做 OCR、大模型链路与条件分支）可搜索、按分类筛，点一下整张载入并自动选中入口格，改完路径直接「▶ 运行测试」。<br>「预览参数 JSON」看整图调用序列（选中节点时「预览本节点」看单格）；运行结果可复制 / 导出；「⤢ 整理布局」按拓扑重排。</div>
+    </div>
+  </template>
+  <input type="file" id="fgFileInput" accept=".json,application/json" hidden>
+</div>

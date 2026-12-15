@@ -162,19 +162,23 @@
     $('#wfReloadWfs').addEventListener('click', function () { wfLoadWfs(); });
     $('#wfWfSearch').addEventListener('input', function () { wfFilterList(this.value); });
     bindWfRailResizer();
-    // 编辑区页签（画布 / 运行记录）：按钮常驻 DOM，直接绑（切换逻辑在 16f 的 wfSwitchTab）
+    // 编辑区三页签（画布 / 人工审核 / 运行记录）：2026-11-06 批次 12 用户裁定「还是做成以前 tab 样式」，
+    // 那条常驻带退役后审核与运行各成一格。按钮常驻 DOM，直接绑（切换逻辑在 16f 的 wfSwitchTab）。
+    // 页签不是录入入口：录入仍走双击节点，那两扇窗的监听各自的宿主开窗时现绑（见 16h / 16i）。
     document.querySelectorAll('#modalWorkflow .wf-tab').forEach(function (b) {
       b.addEventListener('click', function () { wfSwitchTab(b.getAttribute('data-wftab')); });
     });
     $('#wfSave').addEventListener('click', wfSave);
-    // 名称缺失的报错只描红 + 聚焦（与定时任务同一裁定，见 16f 的 wfFlagNameError）；一敲键盘就撤红
-    $('#wfName').addEventListener('input', wfClearNameError);
+    // 「基本信息」= 给已经存在的那一条换执行员工 / 启用停用，开的是与「新建」同一扇窗（16k 的 wfInfoDialog）。
+    // 名称行与员工行整族删除（批次 11）之后这里不再有 #wfName 可绑：窗是现造的，
+    // 它的描红、撤红与读数格都归窗自己，全局绑一枚不常驻的控件就是绑空。
+    $('#wfBasicInfo').addEventListener('click', wfBasicInfoDialog);
     $('#wfDelete').addEventListener('click', wfDelete);
     $('#wfRunNow').addEventListener('click', wfRunNow);
     $('#wfRefreshRuns').addEventListener('click', function () { if (wfEdit && wfEdit.id) wfLoadRuns(wfEdit.id); else wfLoadReviews(); });
-    // 节点属性弹窗关闭 / 编辑器标题 × 关闭
+    $('#wfClearRuns').addEventListener('click', wfClearRuns);
+    // 录入区的关闭出口只有窗头这一枚 ×（底部那条带 2026-11-06 起交给自己那枚保存，不再放第二枚关闭）
     $('#wfNodePopClose').addEventListener('click', wfCloseNodePop);
-    $('#wfNodePopCancel').addEventListener('click', wfCloseNodePop);
     $('#wfClose').addEventListener('click', wfCloseEditor);
     $('#stNewTask').addEventListener('click', stNewTask);
     // 左栏头部（2026-10-31 换形成工作台员工栏那一套）：搜索按名称/cron 过滤、「↻」重拉列表、

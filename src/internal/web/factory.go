@@ -16,6 +16,8 @@ import (
 	cfg "github.com/mowen/mowen-go/src/internal/config"
 	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
 	debugspi "github.com/mowen/mowen-go/src/internal/debug/spi"
+	"github.com/mowen/mowen-go/src/internal/functiongraph"
+	"github.com/mowen/mowen-go/src/internal/groupchat"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
@@ -179,6 +181,9 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 		d.Conversations, d.Memory, d.Agent, d.Tasks, events)
 	// 注入 agentloop 运行 DAO：任务列表给 failed 任务附带失败详情（点「失败」徽章展开）。
 	workerHandler.SetLoopRunDao(d.LoopRuns)
+	// 节点运行 DAO 必须在这里（Register 之前）注入：经验提炼在 Register 里就把它收进字段，
+	// 晚一步落进 SetLoopEngine 那条线，生成侧会一律报「读不到逐步请求与返回」。
+	workerHandler.SetLoopNodeRunDao(d.LoopNodeRuns)
 	// 注入微信监听管理器：wechat start/stop/status 三条路由的落点（nil 时路由降级返回未装配）。
 	workerHandler.SetWechatManager(d.WechatMgr)
 
@@ -207,6 +212,9 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 	wfStore := workflow.NewStore(d.DB)
 	if err := wfStore.EnsureSchema(); err != nil {
 		log.Warnf("[workflow] 建表失败，工作流模块不可用：%v", err)
+		// 模块降级时把病因递到 HTTP 层：否则界面只会说「未装配」，用户对着一句
+		// 无从排查的话，日志里那句真实原因（往往是老库迁移失败）根本看不见。
+		workerHandler.SetWorkflowCause(err.Error())
 	} else {
 		// 工作流执行体：把 applypilot 引擎接到 Executor，使「自动投简历」等内置工作流真正跑一轮。
 		// 安全默认：浏览器「未装配」（自动环节的投递一律如实转 needs_human，绝不假装成功），
@@ -307,6 +315,10 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 			StepRunners: func(workerID string) applypilot.StepRunner {
 				return NewBrowserStepRunner(d.Ext.Tools, d.Config, d.Workers, workerID)
 			},
+			// 线性调用流水线（2026-11-07 整体替换）：工具步骤直调全局注册表上的那一枚工具，
+			// 模型步骤用固化的实发 request 单次生成。两者的员工工作目录 / 模型身份都现取，
+			// 与「按第几步执行」无关，故这里只接一个执行器而不是按 workerID 造一堆。
+			Pipeline: newWorkflowPipelineExecutor(d.Ext.Tools, d.Config, d.Workers, d.ModelConfigs),
 		})
 		wfExec := workflow.NewExecutor(wfRunner).SetLogger(common.LogOf("WorkflowExecutor"))
 		wfSched := workflow.NewScheduler(wfStore, wfExec)
@@ -319,12 +331,39 @@ func Create(d Deps) (services.WebServer, *handler.WorkerHandler) {
 			workflow.NewSiteFlowGenerator(workflow.SiteFlowGeneratorDeps{
 				Loop: d.LoopEngine, Flows: wfSiteFlows, Log: common.LogOf("SiteFlowGen")}), wfSiteFlows, wfSiteFlowCause)
 	}
+
+	// Function Graph 服务端存档（2026-11-11）：与工作流同一套装配口径——建表成功才 Set，
+	// 失败把病因递到 HTTP 层，界面才不会只说一句无从排查的「未装配」。
+	fgStore := functiongraph.NewStore(d.DB)
+	if err := fgStore.EnsureSchema(); err != nil {
+		log.Warnf("[functiongraph] 建表失败，Function Graph 服务端存档不可用：%v", err)
+		workerHandler.SetFunctionGraphCause(err.Error())
+	} else {
+		workerHandler.SetFunctionGraphStore(fgStore)
+	}
+
+	// 群聊模块（2026-11-18）：与 Function Graph 同一装配口径——先建自己的三张表，
+	// 再把 Engine 注入 WorkerHandler。resolver 用 worker DAO（成员名/存活），hub 复用状态流事件总线，
+	// runner 直接传 LoopEngine（RunForWorker 满足 groupchat.Runner）。任一建表失败则模块降级 503。
+	gcStore := groupchat.NewStore(d.DB)
+	if err := gcStore.EnsureSchema(); err != nil {
+		log.Warnf("[groupchat] 建表失败，群聊模块不可用：%v", err)
+	} else {
+		resolver := &groupchat.DAOResolver{Workers: d.Workers}
+		hub := &groupchat.BusHub{Events: events}
+		workerHandler.SetGroupChatEngine(groupchat.NewEngine(gcStore, resolver, d.LoopEngine, hub))
+	}
+
 	// 注入 worker 配置刷新器：使运行中 agent loop 每轮重新拉取最新 worker 配置（读穿缓存 + 保存失效），
 	// worker 保存后立即生效，无需新会话/重启。
 	if da, ok := d.Agent.(*agentimpl.DefaultAgent); ok {
 		da.SetWorkerReloader(workerHandler.WorkerByID)
 	}
 	workerHandler.Register(router)
+	// 经验提炼的四枚辅助能力做成 function calling 工具，注册进全局 ToolRegistry：
+	// 工具管理面板可见 / 可勾选，模型也能按 tool_calls 驱动「读轨迹 → 整理 → 试跑 → 修复」。
+	// 必须排在 Register 之后（经验 handler 在 Register 里才构造出来）。
+	workerHandler.RegisterExperienceTools(d.Ext.Tools)
 
 	// ConfigHandler: AI 配置相关 API（Provider 列表、模型配置 CRUD、连通性探测）
 	handler.NewConfigHandler(d.ModelConfigs, d.Workers).Register(router)

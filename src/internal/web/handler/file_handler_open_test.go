@@ -15,14 +15,14 @@ func TestLoopbackHost(t *testing.T) {
 		host string
 		want bool
 	}{
-		{"", false},               // 相对地址：由调用方另行放行，这里只判 host
-		{"localhost", true},       // 裸环回
-		{"localhost:8788", true},  // 带端口
-		{"127.0.0.1", true},       // 裸环回 IP
-		{"127.0.0.1:8788", true},  // 带端口
-		{"::1", true},             // 裸 IPv6 环回
-		{"[::1]:8788", true},      // IPv6 环回带端口
-		{"example.com", false},    // 外链
+		{"", false},              // 相对地址：由调用方另行放行，这里只判 host
+		{"localhost", true},      // 裸环回
+		{"localhost:8788", true}, // 带端口
+		{"127.0.0.1", true},      // 裸环回 IP
+		{"127.0.0.1:8788", true}, // 带端口
+		{"::1", true},            // 裸 IPv6 环回
+		{"[::1]:8788", true},     // IPv6 环回带端口
+		{"example.com", false},   // 外链
 		{"evil.example:8788", false},
 	}
 	for _, c := range cases {

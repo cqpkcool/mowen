@@ -2,7 +2,7 @@
      section.layout 里：覆盖层必须是 .layout 的网格子节点，所以它们不再住在 body 下面。 -->
 <div id="toasts" class="toasts"></div>
 
-<script src="app.js?v=20261102v4"></script>
+<script src="app.js?v=20261122v15"></script>
 <script src="agentloop.js?v=20261102v1"></script>
 <script src="trace.js?v=20261022v1"></script>
 </body>

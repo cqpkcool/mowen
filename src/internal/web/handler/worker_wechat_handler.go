@@ -2,8 +2,8 @@ package handler
 
 import (
 	"github.com/mowen/mowen-go/src/internal/jsonx"
-	"github.com/mowen/mowen-go/src/internal/wechat"
 	"github.com/mowen/mowen-go/src/internal/web/services"
+	"github.com/mowen/mowen-go/src/internal/wechat"
 )
 
 // WorkerWechatHandler 微信监听生命周期路由：worker 编辑窗「启动/停止微信监听」按钮的落点。

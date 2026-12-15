@@ -14,8 +14,10 @@ import (
 	"github.com/mowen/mowen-go/src/internal/client/model"
 	"github.com/mowen/mowen-go/src/internal/common"
 	cfg "github.com/mowen/mowen-go/src/internal/config"
-	daosvc "github.com/mowen/mowen-go/src/internal/dao/services"
+	daosvc 	"github.com/mowen/mowen-go/src/internal/dao/services"
 	"github.com/mowen/mowen-go/src/internal/filesnap"
+	"github.com/mowen/mowen-go/src/internal/functiongraph"
+	"github.com/mowen/mowen-go/src/internal/groupchat"
 	"github.com/mowen/mowen-go/src/internal/jsonx"
 	loopdao "github.com/mowen/mowen-go/src/internal/loop/dao"
 	loopsvc "github.com/mowen/mowen-go/src/internal/loop/services"
@@ -29,19 +31,18 @@ import (
 // PREFIXES worker 路由前缀（历史别名 /api/ai/employees 已废弃移除）。
 var PREFIXES = []string{"/api/ai/workers"}
 
-
 // WorkerHandler worker（单聊）HTTP 层入口与协调器，同时是 chat.ChatEngineOwner 的实现（桥接）。
 // 对应 Java com.mowen.chatroom.web.handler.WorkerHandler。
 type WorkerHandler struct {
-	config            cfg.ConfigService
-	modelConfigs      daosvc.IModelConfigDao
-	workers           daosvc.IWorkersDao
-	sessions          daosvc.IWorkerSessionDao
-	conversations     daosvc.IConversationDao
-	memory            msvc.MemoryStore
-	agent             agentsvc.Agent
-	cancels           *chat.CancelRegistry
-	tasks             daosvc.ITaskDao
+	config        cfg.ConfigService
+	modelConfigs  daosvc.IModelConfigDao
+	workers       daosvc.IWorkersDao
+	sessions      daosvc.IWorkerSessionDao
+	conversations daosvc.IConversationDao
+	memory        msvc.MemoryStore
+	agent         agentsvc.Agent
+	cancels       *chat.CancelRegistry
+	tasks         daosvc.ITaskDao
 
 	bus        *chat.SessionOutputBus
 	dispatcher *chat.ChatSessionManager
@@ -61,6 +62,9 @@ type WorkerHandler struct {
 	// loopRuns agentloop 运行记录 DAO，仅用于任务列表给 failed 任务附带失败详情（error_msg）。
 	// 可为 nil（未装配时失败徽章点击显示兜底文案）。
 	loopRuns loopdao.LoopRunDao
+	// loopNodeRuns 每节点那轮真实提交/返回（request_json / response_json）。经验提炼靠它整理流水线；
+	// 单独注入是因为 Register 早于 SetLoopEngine（见 factory.go），那时引擎还是 nil。
+	loopNodeRuns loopdao.LoopNodeRunDao
 
 	// fileSnap 工作区影子快照器：量出「这一轮对话改了哪些文件、各多少行」。
 	// 为 nil 或本机无 git 时整条改动芯片静默关闭（宁缺不假）。
@@ -79,6 +83,13 @@ type WorkerHandler struct {
 	// 为 nil 时工作流路由返回「未装配」降级（不影响其它模块）。
 	wfStore     *workflow.Store
 	wfScheduler *workflow.Scheduler
+	// wfInitCause 建表/迁移失败的原句。factory 只在 EnsureSchema 成功时 SetWorkflow，
+	// 失败时模块降级；把这句带给 HTTP 层，界面才不会只说一句无从排查的「未装配」。
+	wfInitCause string
+	// fgStore / fgInitCause 是 Function Graph 服务端存档（目录 + 画布）的存储与降级病因，
+	// 与 wfStore / wfInitCause 同一套装配口径：factory 建表成功才 Set，失败把病因递下来。
+	fgStore     *functiongraph.Store
+	fgInitCause string
 	// wfAP 投递引擎：人工审核队列与「审核通过真投递」的落点；为 nil 时这两组路由降级 503。
 	wfAP *applypilot.AutoPilot
 	// wfCand AI 求职员工档案（读 / AI 生成 / 保存）；为 nil 时那三条路由降级 503。
@@ -89,6 +100,11 @@ type WorkerHandler struct {
 	wfSiteGen       SiteFlowGeneratorService
 	wfSiteFlows     SiteFlowStoreService
 	wfSiteFlowCause string
+	// experience 是 Register 时构造出的经验提炼 handler；工具注册复用同一份装配（另造的没接 DAO / 试跑器）。
+	experience *WorkflowExperienceHandler
+
+	// groupEngine 群聊运行时（groupchat.Engine），由 factory 建表成功后注入；nil 时群聊路由 503。
+	groupEngine *groupchat.Engine
 
 	// snapLive 在飞轮次的开工快照：sessionID -> liveSnap{dir, fromTree}。
 	// 只服务 workspace-diff（运行中的进度芯片）；轮次收尾即摘除，见 captureWorkspaceBefore。
@@ -106,6 +122,9 @@ type WorkerHandler struct {
 // SetLoopRunDao 注入 agentloop 运行记录 DAO，供任务列表给 failed 任务附带失败详情。
 // 由 factory 在装配点调用；不调用时失败徽章点击显示兜底文案。
 func (h *WorkerHandler) SetLoopRunDao(d loopdao.LoopRunDao) { h.loopRuns = d }
+
+// SetLoopNodeRunDao 注入节点运行 DAO（经验提炼读逐步请求与返回）；必须排在 Register 之前。
+func (h *WorkerHandler) SetLoopNodeRunDao(d loopdao.LoopNodeRunDao) { h.loopNodeRuns = d }
 
 // deleteUploadFiles 删除指定孤儿上传附件（位于数据根 uploads/ 下）。供「清空会话 / 删除会话 / 删除员工」
 // 在级联清完关联表数据之后统一调用，把磁盘上的孤儿物理文件收掉。
@@ -241,15 +260,15 @@ func NewWorkerHandler(bus *chat.SessionOutputBus,
 		bus = &chat.SessionOutputBus{}
 	}
 	h := &WorkerHandler{
-		config:            config,
-		modelConfigs:      modelConfigs,
-		workers:           workers,
-		sessions:          sessions,
-		conversations:     conversations,
-		memory:            memory,
-		agent:             agent,
-		tasks:             tasks,
-		events:            events,
+		config:        config,
+		modelConfigs:  modelConfigs,
+		workers:       workers,
+		sessions:      sessions,
+		conversations: conversations,
+		memory:        memory,
+		agent:         agent,
+		tasks:         tasks,
+		events:        events,
 	}
 	h.bus = bus
 	h.cancels = chat.NewCancelRegistry()
@@ -488,9 +507,30 @@ func (h *WorkerHandler) Register(r *services.Router) {
 	NewFileHandler(h).register(r)
 	NewBackgroundTaskHandler(h).register(r)
 	NewScheduledTaskHandler(h.schedStore, h.scheduler).register(r)
+	// 经验提炼的字面段 experience* 必须先于 workflow 的 /:id 通配注册；复用本 handler 已装配的 DAO，nil 装配下各出口自己降级。
+	h.experience = NewWorkflowExperienceHandler(h)
+	h.experience.register(r)
 	NewWorkflowHandler(h.wfStore, h.wfScheduler, h.wfAP).withCandidate(h.wfCand, h.config).withBoards(h.wfBoards).
-		withSiteFlow(h.wfSiteGen, h.wfSiteFlows, h.wfSiteFlowCause).register(r)
+		withSiteFlow(h.wfSiteGen, h.wfSiteFlows, h.wfSiteFlowCause).withWorkers(h.workers).
+		withWorkerFingerprint(h.workerModelFingerprint).withInitCause(h.wfInitCause).register(r)
+	// Function Graph（「更多 → 自动化」下与工作流并列的模块）：只有一条生成出口，
+	// 工具清单与逐步测试复用 /api/tools、/api/tools/execute，nil 装配下各出口自己降级。
+	NewFunctionGraphHandler(h).register(r)
+	// 群聊模块：web 层薄壳，真正的编排在 groupchat.Engine（factory 装配后注入）。
+	NewGroupChatHandler(h).register(r)
 }
+
+// SetGroupChatEngine 注入群聊运行时（factory 建表成功后调；nil 时路由统一 503 降级）。
+func (h *WorkerHandler) SetGroupChatEngine(e *groupchat.Engine) { h.groupEngine = e }
+
+// SetWorkflowCause 记下工作流建表/迁移失败的病因，供两个工作流 handler 的 503 原样上屏。
+func (h *WorkerHandler) SetWorkflowCause(cause string) { h.wfInitCause = cause }
+
+// SetFunctionGraphStore 注入 Function Graph 服务端存档的存储实例（factory 建表成功后调）。
+func (h *WorkerHandler) SetFunctionGraphStore(s *functiongraph.Store) { h.fgStore = s }
+
+// SetFunctionGraphCause 记下 Function Graph 建表/迁移失败的病因，供存档组路由的 503 原样上屏。
+func (h *WorkerHandler) SetFunctionGraphCause(cause string) { h.fgInitCause = cause }
 
 // SetWechatManager 注入微信监听管理器。由 factory 在装配点调用；不调用时
 // wechat start/stop/status 路由统一返回「未装配」（降级不阻断启动）。
@@ -646,7 +686,6 @@ func (h *WorkerHandler) workerModelConfig(w *daosvc.Worker) cfg.ModelConfig {
 	return cfg.DefaultModelConfig().Merge(o)
 }
 
-
 // ------------------------------------------------------------ 公共助手
 
 func (h *WorkerHandler) mustWorker(c *services.Ctx) *daosvc.Worker {
@@ -688,11 +727,12 @@ func (h *WorkerHandler) mustOwnedSession(c *services.Ctx, w *daosvc.Worker, sid 
 // history 端点过去把请求里的 sessionId 直接交给 DAO 取数，拿 A 的 workerId 配 B 的 sid 就能把 B 的对话
 // 读出来画进 A 的聊天区；同文件的 clear 早就走 mustOwnedSession，读侧一直是漏的那半边。
 // 三条分支各有各的理由，别把它们并成一条：
-//   · 行属于本 worker ⇒ true；
-//   · 行属于别的 worker ⇒ 403（与 clear 同一口径的 panic）：越权读必须可见地拒绝，
-//     不许伪装成「这个会话没有历史」——那样调用方会以为自己把数据读对了；
-//   · 行不存在或已软删 ⇒ false（调用方回空页）：不给 404 是因为「刷新一个刚被清掉的会话」是正常操作，
-//     404 会让整块聊天区空白，而前端无从区分「没有历史」和「取历史失败」。
+//
+//	· 行属于本 worker ⇒ true；
+//	· 行属于别的 worker ⇒ 403（与 clear 同一口径的 panic）：越权读必须可见地拒绝，
+//	  不许伪装成「这个会话没有历史」——那样调用方会以为自己把数据读对了；
+//	· 行不存在或已软删 ⇒ false（调用方回空页）：不给 404 是因为「刷新一个刚被清掉的会话」是正常操作，
+//	  404 会让整块聊天区空白，而前端无从区分「没有历史」和「取历史失败」。
 func (h *WorkerHandler) historySessionVisible(w *daosvc.Worker, sid string) bool {
 	s, err := h.sessions.FindByID(sid)
 	if err != nil {
@@ -885,7 +925,6 @@ func (h *WorkerHandler) historyJson(sid string, limit, offset int) jsonx.Array {
 	}
 	return arr
 }
-
 
 // historyJsonPage 刷新分页版历史：最新 limit 行（硬天花板，页边界可切在一轮中间）+ 页外是否还有更旧的。
 //

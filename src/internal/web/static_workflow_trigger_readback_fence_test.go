@@ -53,9 +53,12 @@ func TestStatic_TriggerCauseLineIsPaintedOnlyWhenThereIsOne(t *testing.T) {
 // 而那条读数此时根本不该存在。
 func TestStatic_TriggerReadbackIsCarriedAndRendered(t *testing.T) {
 	src := readSplitShard(t, wfCanvasShard2)
-	// 接字段：从工作流读回那一格（新建的空白板上也必须有个空串，不能留 undefined）。
-	// 新建那一份 wfEdit 的初值在 16k 的 wfNewWfInline 里（内联新建不再走 16f 的 wfNewWf）。
-	countNeedle(t, readSplitShard(t, wfTreeShard), "nextRunAt: '', nextRunCause: '',", 1)
+	// 接字段：从工作流读回那一格。批次 11 之后编辑器状态只有这一个出生地——
+	// 「新建」先把行 POST 进库、再 wfSelectWf 读回来，所以连新建的空白板也走这条读回，
+	// nextRunAt/nextRunCause 由这同一处补空串，不会再出现「另一个构造点漏了初值」的 undefined。
+	countNeedle(t, src, "wfEdit = wfParseFromWf(t);", 1)
+	// 16k 里再出现一枚手拼的 wfEdit 就是第二个写者：它绕开读回，那两格初值只能自己抄一遍。
+	countNeedle(t, readSplitShard(t, wfTreeShard), "wfEdit = {", 0)
 	countNeedle(t, src, "nextRunCause: t.nextRunCause || '',", 1)
 	pop := wfBetweenN67(t, src, "  function wfRenderNodePopBody(node) {", "  function wfSave() {")
 	countNeedle(t, pop, "wfTriggerReadbackHtml() +", 1)

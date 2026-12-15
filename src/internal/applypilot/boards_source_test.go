@@ -194,7 +194,7 @@ func TestRunRound_BoardsSourceTakesEffectWithoutRestart(t *testing.T) {
 }
 
 // TestRunRound_CorruptBoardsIsNotNoSources 坏文件那一轮的错误必须带病因、且不带「未配置」那句。
-// runner 靠 errors.Is(ErrBoardsConfig) 把它翻成「去招聘源页签看这句」，而不是「去配一份」。
+// runner 靠 errors.Is(ErrBoardsConfig) 把它翻成「去招聘源节点窗看这句」，而不是「去配一份」。
 func TestRunRound_CorruptBoardsIsNotNoSources(t *testing.T) {
 	p := boardsFile(t, `[{"type":`)
 	ap := New(Deps{
@@ -216,7 +216,7 @@ func TestRunRound_CorruptBoardsIsNotNoSources(t *testing.T) {
 }
 
 // TestRunRound_NoRegistrySaysNoSourcesNotBadConfig 「压根没有源」这一支（注册表与现读闭包都没接上）
-// 说的是「没配」那一句，不许混进「配置不能用」。两句各指各的路径：前者让用户去「招聘源」页签加一行，
+// 说的是「没配」那一句，不许混进「配置不能用」。两句各指各的路径：前者让用户去「招聘源」节点窗里那张表加一行，
 // 后者让用户去改那份已经存在、却一条都接不上的文件。把它们并成一句，用户就会去修一份不存在的文件。
 func TestRunRound_NoRegistrySaysNoSourcesNotBadConfig(t *testing.T) {
 	ap := New(Deps{

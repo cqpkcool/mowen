@@ -1,0 +1,125 @@
+/* ==================================================================================
+   jsonflow「数据浏览」窗（宿主：app.js/16y-json-explorer.js）
+   ----------------------------------------------------------------------------------
+   交互形状照参考页 json_explorer.html，皮按本系统：wfDialog 那一族居中卡片
+   （.modal.dialog-overlay 的 --dlg-* 内距 + 圆角投影）、Darcula 变量、.btn 按钮族、
+   --mono 等宽字体。这里不引入任何浅色底，也不写 inline padding。
+   ⚠ .wf-boot-body 有 max-height:62vh（style.css/23），不顶掉的话树区会被夹成一条；
+     .modal-body 的 --dlg-body-pad:18px 也要收成 0，让工具栏/树区各自贴边排版。
+   ================================================================================== */
+.wjx-overlay > .modal-box > .wjx-body {
+  padding: 0; gap: 0; max-height: none;
+  overflow: hidden; display: flex; flex-direction: column;
+}
+
+/* 标题行：左标题 + 副说明，右 PREVIEW 角标（参考页同一读法，颜色换成本系统的层级色）。 */
+.wjx-intro {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--panel-2);
+}
+.wjx-intro-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wjx-intro-main b { font-size: 13px; font-weight: 600; color: var(--text-strong); }
+.wjx-intro-main span { font-size: 11px; color: var(--text-dim); }
+.wjx-tag {
+  flex: 0 0 auto; font-size: 10px; letter-spacing: .12em; color: var(--text-dim);
+  border: 1px solid var(--border-strong); border-radius: 4px; padding: 2px 6px;
+}
+
+/* 工具栏：搜索框吃剩余宽度，四枚动作键沿用 .btn.tiny。 */
+.wjx-tools {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  padding: 10px 14px; border-bottom: 1px solid var(--border);
+}
+.wjx-tools .btn { flex: 0 0 auto; }
+.wjx-search { flex: 1 1 220px; min-width: 180px; position: relative; }
+.wjx-search-ico {
+  position: absolute; left: 9px; top: 3px; font-size: 17px; line-height: 24px;
+  color: var(--text-dim); pointer-events: none;
+}
+.wjx-search .wjx-q {
+  width: 100%; height: 30px; box-sizing: border-box; outline: none;
+  border: 1px solid var(--border-strong); border-radius: var(--radius);
+  background: var(--input-bg); color: var(--text); font-size: 12px; padding: 0 10px 0 28px;
+}
+.wjx-search .wjx-q:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(74, 134, 232, .22); }
+.wjx-search .wjx-q::placeholder { color: var(--text-dim); }
+
+/* 统计 + 状态：数值用强字色，状态靠右。 */
+.wjx-stats {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 16px;
+  padding: 8px 14px; border-bottom: 1px solid var(--border);
+  font-size: 11px; color: var(--text-dim);
+}
+.wjx-stats b { margin-left: 3px; color: var(--text-strong); font-weight: 600; }
+.wjx-status { margin-left: auto; color: #8FBF73; }
+.wjx-crumb {
+  flex: 0 0 auto; padding: 7px 14px; border-bottom: 1px solid var(--border);
+  font: 11px/1.6 var(--mono); color: var(--text-dim); white-space: nowrap; overflow: auto;
+}
+
+/* 树 / 原始视图共用这一块滚动区。 */
+.wjx-view { flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--editor-bg); }
+.wjx-tree {
+  padding: 12px 14px 24px; min-height: 100%; box-sizing: border-box;
+  font: 12px/1.8 var(--mono); color: var(--text);
+}
+.wjx-node { position: relative; }
+.wjx-row {
+  display: flex; align-items: flex-start; gap: 5px; min-height: 24px;
+  padding: 1px 5px 1px 0; border-radius: 4px; cursor: pointer;
+}
+.wjx-row:hover { background: var(--hover-bg); }
+/* 搜索命中：橙底 + 左缘那道竖条，与 --warning 同族，不用参考页那档浅黄。 */
+.wjx-row.wjx-hit, .wjx-row.wjx-hit:hover {
+  background: rgba(204, 120, 50, .16); box-shadow: inset 2px 0 0 var(--warning);
+}
+.wjx-toggle { flex: 0 0 14px; width: 14px; text-align: center; user-select: none; color: var(--text-dim); }
+.wjx-toggle:hover { color: var(--accent-hover); }
+.wjx-key { color: var(--accent-hover); }
+.wjx-colon { color: var(--text-dim); margin-right: 2px; }
+.wjx-root { color: var(--text-dim); font-style: italic; }
+.wjx-type {
+  flex: 0 0 auto; font: 10px/16px Inter, "Segoe UI", "Microsoft YaHei", sans-serif;
+  border-radius: 4px; padding: 0 5px; margin: 3px 3px 0 1px;
+  background: var(--panel-3); color: var(--text-dim);
+}
+.wjx-t-object, .wjx-t-array { background: rgba(128, 86, 199, .22); color: #C6A7F7; }
+.wjx-t-string { background: rgba(80, 135, 60, .22); color: #8FBF73; }
+.wjx-t-number { background: rgba(204, 120, 50, .2); color: #E0A266; }
+.wjx-t-boolean { background: rgba(74, 134, 232, .2); color: #82B4FF; }
+.wjx-t-null { background: rgba(199, 84, 80, .2); color: #E08A87; }
+.wjx-summary { color: var(--text-dim); font-style: italic; }
+.wjx-val { word-break: break-word; overflow-wrap: anywhere; white-space: pre-wrap; }
+.wjx-v-string { color: #8FBF73; }
+.wjx-v-number { color: #E0A266; }
+.wjx-v-boolean { color: #82B4FF; }
+.wjx-v-null { color: #E08A87; font-style: italic; }
+.wjx-more {
+  border: 0; background: none; color: var(--accent-hover);
+  cursor: pointer; font-size: 11px; padding: 0 3px;
+}
+.wjx-more:hover { text-decoration: underline; }
+.wjx-acts { margin-left: auto; flex: 0 0 auto; opacity: 0; }
+.wjx-row:hover > .wjx-acts { opacity: 1; }
+.wjx-mini {
+  border: 0; background: transparent; color: var(--text-dim); cursor: pointer;
+  font-size: 10px; padding: 1px 5px; border-radius: 3px;
+}
+.wjx-mini:hover { color: var(--text-strong); background: var(--hover-bg); }
+.wjx-children { margin-left: 17px; border-left: 1px solid var(--border); padding-left: 12px; }
+.wjx-hide { display: none !important; }
+.wjx-empty { padding: 60px 20px; text-align: center; color: var(--text-dim); }
+.wjx-empty-ico { font-size: 32px; margin-bottom: 8px; }
+.wjx-raw {
+  margin: 0; padding: 16px 18px; min-height: 100%; box-sizing: border-box;
+  background: var(--editor-bg); color: var(--editor-text);
+  font: 12px/1.7 var(--mono); white-space: pre;
+}
+/* 复制兜底用的临时 textarea：absolute 而不是 fixed —— 贴顶的 fixed 层会被
+   static_topbar_region_test.go 当成「盖住无边框壳顶栏」的整屏层。 */
+.wjx-clip { position: absolute; left: -9999px; top: 0; opacity: 0; }
+
+/* 两枚入口所在的行：提炼弹窗的 jsonflow 段落 / 流水线节点属性窗。 */
+.wjx-entry { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 2px 0 6px; }
+.wjx-entry .btn { flex: 0 0 auto; }
+.wjx-entry-note { font-size: 11px; color: var(--text-dim); }

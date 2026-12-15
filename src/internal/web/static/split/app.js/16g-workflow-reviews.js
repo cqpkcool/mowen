@@ -35,7 +35,13 @@
       wfRenderReviewBar(total, list.length, partial);
       var cnt = $('#wfReviewCount');
       // 计数徽标只在「待操作」档亮（它的意思是「有 N 条等你」）；全部记录档里它就是历史条数，不该报警。
-      if (cnt) cnt.textContent = (wfReviewFilter === '' && total && !partial) ? (total + ' 条') : '';
+      // 这一句现在有两个落点：格内那枚读数 + 页签条上那枚角标（2026-11-06 批次 12 那条常驻带退役后，
+      // 不切进审核那一格也得看得见「有 N 条等你」）。两处吃同一枚 total、同一档条件，只由下面这一个
+      // 表达式算一次——各写一把迟早分叉，而分叉的形状正是角标说 3 条、格内说 5 条那种打脸。
+      var waitText = (wfReviewFilter === '' && total && !partial) ? (total + ' 条') : '';
+      if (cnt) cnt.textContent = waitText;
+      var badge = $('#wfReviewTabBadge');
+      if (badge) { badge.textContent = waitText; badge.hidden = !waitText; }
       if (!list.length) {
         box.innerHTML = '<div class="wf-nc-note">' + (partial
           ? ('这一页没读到完整记录：' + esc(partial))
@@ -88,6 +94,8 @@
         esc((e && e.message) || '服务未响应') + '</div>';
       wfRenderReviewBar(0, 0);
       var cnt = $('#wfReviewCount'); if (cnt) cnt.textContent = '';
+      // 角标跟着一起清：读不出来却留着一个旧数字，等于催用户去处理一批此刻证明不了还在的投递。
+      var badge = $('#wfReviewTabBadge'); if (badge) { badge.textContent = ''; badge.hidden = true; }
     });
   }
 

@@ -1,0 +1,91 @@
+/* 43-fg-live.css — Function Graph「看得见」三件套样式
+ * ① 节点执行高亮三态 ② 结构化数据表格/卡片 ③ 导出 Word 按钮
+ * 只做配色与布局，不声明任何控件尺寸（尺寸唯一出处 = 37-control-skin.css）。
+ */
+
+/* ---------- ① 节点执行动态高亮 ---------- */
+@keyframes fgLivePulse {
+  0%, 100% { box-shadow: 0 0 0 2px var(--sk-mint-dim); }
+  50%      { box-shadow: 0 0 0 5px var(--sk-mint); }
+}
+/* 待运行：点击运行就亮，登录门禁/排队阶段也能看见整条链已启动（比 running 更淡）。 */
+.fg-node.fg-live-pending {
+  outline: 1px dashed var(--sk-mint-dim) !important;
+  outline-offset: 1px;
+  animation: fgLivePulse 1.8s ease-in-out infinite;
+  z-index: 5;
+}
+.fg-node.fg-live-running {
+  outline: 2px solid var(--sk-mint) !important;
+  outline-offset: 1px;
+  animation: fgLivePulse 1.1s ease-in-out infinite;
+  z-index: 6;
+}
+.fg-node.fg-live-ok   { outline: 2px solid var(--sk-green) !important; outline-offset: 1px; }
+.fg-node.fg-live-err  { outline: 2px solid var(--sk-red)   !important; outline-offset: 1px; }
+.fg-node.fg-live-skip { outline: 1px dashed var(--sk-muted)!important; outline-offset: 1px; opacity: .6; }
+.fg-node .fg-live-badge {
+  position: absolute; top: -8px; right: -8px;
+  min-width: 16px; height: 16px; line-height: 16px; text-align: center;
+  font-size: 10px; font-weight: 700; border-radius: 50%;
+  background: var(--sk-mint); color: var(--sk-app);
+  border: 1px solid var(--sk-node-line); pointer-events: none; z-index: 7;
+}
+.fg-node.fg-live-pending .fg-live-badge { background: var(--sk-mint-dim); color: var(--sk-app); }
+.fg-node.fg-live-ok   .fg-live-badge { background: var(--sk-green); color: #fff; }
+.fg-node.fg-live-err  .fg-live-badge { background: var(--sk-red);   color: #fff; }
+.fg-node.fg-live-skip .fg-live-badge { background: var(--sk-muted); color: var(--sk-app); }
+
+/* ---------- ② 结构化数据展示 ---------- */
+.fg-data-cap { font-size: 10px; color: var(--sk-mint); padding: 4px 8px 2px; }
+.fg-data-empty { font-size: 11px; color: var(--sk-muted); padding: 8px 10px; font-style: italic; }
+.fg-data-scroll { max-height: 240px; overflow: auto; }
+.fg-data-table { width: 100%; border-collapse: collapse; font-size: 10px; font-family: var(--sk-font); }
+.fg-data-table th, .fg-data-table td {
+  border: 1px solid var(--sk-node-line); padding: 4px 6px;
+  text-align: left; vertical-align: top; word-break: break-all; color: var(--sk-text);
+}
+.fg-data-table thead th { background: var(--sk-panel-head); color: var(--sk-mint); position: sticky; top: 0; }
+.fg-data-table tbody tr:nth-child(even) { background: var(--sk-row-hover); }
+.fg-data-kv th { width: 110px; color: var(--sk-muted); font-weight: 600; background: var(--sk-panel-head); }
+.fg-data-list { padding: 4px 8px; }
+.fg-data-li { font-size: 10px; color: var(--sk-text); padding: 3px 0; border-bottom: 1px solid var(--sk-line-soft); }
+
+/* ---------- ②b 小红书笔记卡片列表（标题/作者/互动数，人话字段） ---------- */
+.fg-xhs-list { display: flex; flex-direction: column; gap: 4px; padding: 4px 6px; }
+.fg-xhs-item { display: flex; gap: 8px; align-items: center; padding: 5px 6px; border: 1px solid var(--sk-node-line); border-radius: 4px; background: var(--sk-node); }
+.fg-xhs-cover { width: 40px; height: 40px; object-fit: cover; border-radius: 3px; flex: 0 0 40px; background: var(--sk-panel-head); }
+.fg-xhs-main { min-width: 0; flex: 1; }
+.fg-xhs-title { font-size: 11px; font-weight: 600; color: var(--sk-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fg-xhs-meta { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 2px; font-size: 10px; color: var(--sk-muted); }
+.fg-xhs-author { color: var(--sk-mint); }
+.fg-xhs-type { color: var(--sk-gold); }
+
+/* ---------- ③ 运行结果坞：点运行不弹窗体 ---------- */
+/* .fg-main 本来只有一行（左树 + 拖动条 + 画布）；结果坞展开时切成两行，
+   让画布自己让出高度，避免浮层盖住缩放条 / 小地图。只改排布，不声明控件尺寸。 */
+.fg-main.fg-main-with-results { grid-template-rows: minmax(0, 1fr) minmax(160px, 34vh); }
+.fg-run-dock {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--sk-line);
+  background: var(--sk-panel);
+  overflow: hidden;
+}
+.fg-run-dock[hidden] { display: none !important; }
+.fg-run-dock-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--sk-line-soft);
+  background: var(--sk-panel-head);
+}
+.fg-run-dock-title { font-size: 11px; font-weight: 700; color: var(--sk-text-strong); }
+.fg-run-dock-sub { flex: 1 1 auto; min-width: 0; font-size: 10px; color: var(--sk-muted); }
+.fg-run-dock-body { border-top: 0; padding: 6px 10px; }
+.fg-run-dock-body .fg-pre { max-height: none; }

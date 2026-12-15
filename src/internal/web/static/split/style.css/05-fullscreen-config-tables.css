@@ -189,12 +189,12 @@
 /* 上面那句「内距归外壳」要落到 .modal-body 这一层才成立：.modal-box 从来没有 padding，
    全族基线只有 04 那条 .modal-body{padding:3px}。少了这一条，正文四边就贴住卡片
    （2026-10-12 用户截图报「弹出窗体缺少 padding」，实测四边 3~4px）。
-   12px 14px 与同族 .modal-foot 同一档。#modalModel 是同一病的另一张表单小窗（古董入口：
-   只在 MODEL_NOT_CONFIGURED 那条 toast 路径里开），按整类一起给。
+   2026-11-08 起这一族并入「居中浮层对话框统一皮肤」（style.css/04 末尾）：内距改读
+   --dlg-body-pad，卡片族统一发 18px，默认值 12px 14px 只留给没挂上那套皮的窗体。
    判据：e2e/verify_maint_tables.js 的 T9e/T9f，量正文矩形对卡片外壳的四边。
    #modalRpCreate / #modalRpEdit 是同批换形的另两张（同一个病、同一个数），所以一起挂在这条上。 */
 #modalModelForm .modal-body, #modalModel .modal-body,
-#modalRpCreate .modal-body, #modalRpEdit .modal-body { padding: 12px 14px; }
+#modalRpCreate .modal-body, #modalRpEdit .modal-body { padding: var(--dlg-body-pad, 12px 14px); }
 
 /* ---- 角色预设：AI 新建与编辑各是一张弹式窗体，叠在上面那张覆盖区列表之上 ---- */
 /* .rp-create-hint 已按 2026-10-31 用户要求撤掉：那句说明压进了 #rpCName 的占位符。 */

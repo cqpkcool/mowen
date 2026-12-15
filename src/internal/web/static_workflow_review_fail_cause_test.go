@@ -42,17 +42,50 @@ func TestStatic_WorkflowReviewFailureRendersServerCause(t *testing.T) {
 	if strings.Contains(body, "审核队列加载失败</div>") {
 		t.Errorf("失败文案又变回光秃秃的「审核队列加载失败」（后面没接病因）")
 	}
-	// ③ 旧读数要清掉：翻页条归零 + 计数徽标清空，否则上方挂着上一次成功加载的「共 N 条」。
+	// ③ 旧读数要清掉：翻页条归零 + 计数徽标清空 + 页签角标收起，否则上方挂着上一次成功加载的「共 N 条」，
+	// 而页签条上那枚角标还会继续催用户去处理一批此刻证明不了还在的投递。
 	if got := strings.Count(body, "wfRenderReviewBar(0, 0)"); got != 1 {
 		t.Errorf("失败支没把翻页读数清零：wfRenderReviewBar(0, 0) 出现 %d 次，应为 1", got)
 	}
 	if got := strings.Count(body, "cnt.textContent = ''"); got != 1 {
 		t.Errorf("失败支没清计数徽标：cnt.textContent = '' 出现 %d 次，应为 1（旧条数会挂在「待操作」那枚钮上）", got)
 	}
+	if got := strings.Count(body, "badge.textContent = ''; badge.hidden = true;"); got != 1 {
+		t.Errorf("失败支没收起页签角标：那一句出现 %d 次，应为 1（读不出来却挂着旧数字＝催人去处理一批说不清还在不在的投递）", got)
+	}
 	// ④ 两条成功路径的空态文案还在（读失败与真没记录是两件事，谁也不能顶掉谁）。
 	for _, s := range []string{"还没有任何投递记录", "暂无待审核的投递"} {
 		if !strings.Contains(src, s) {
 			t.Errorf("空态文案「%s」没了：读失败与真没记录这两种读数会混成一句", s)
 		}
+	}
+}
+
+// TestStatic_ReviewWaitCountIsOneExpressionTwoLandingPoints 「有 N 条等你」这句读数只有一个算处、两个落点。
+//
+// 批次 12（2026-11-06）那条常驻带退役后，审核那一格平时藏在页签背后，「有 N 条等你」不能再靠切进去才看得见，
+// 于是页签上多了一枚角标。风险很具体：两处各写一把 `total + ' 条'` 迟早分叉（换档条件、partial 那一路的处置
+// 都是两处要改的旋钮），而分叉的形状正是角标说 3 条、格内说 5 条那种当面打脸。
+// 所以判据按枚数给：那句带条件的表达式恰好一处，两个落点各自只是把这一个值抄给自己。
+func TestStatic_ReviewWaitCountIsOneExpressionTwoLandingPoints(t *testing.T) {
+	src := readSplitShard(t, wfReviewsShard)
+	body := wfShardWindow(t, src, "function wfLoadReviews", "wfLoadReviews")
+
+	countNeedle(t, body, "(wfReviewFilter === '' && total && !partial) ? (total + ' 条') : ''", 1)
+	countNeedle(t, body, "var waitText = (wfReviewFilter === '' && total && !partial) ? (total + ' 条') : '';", 1)
+	// 两个落点：格内那枚读数 + 页签上那枚角标，都吃 waitText，不再各自算一遍。
+	countNeedle(t, body, "cnt.textContent = waitText;", 1)
+	countNeedle(t, body, "badge.textContent = waitText;", 1)
+	// 没有待处理（含「全部记录」档与部分读数两路）时角标整枚收起，而不是留一个空胶囊。
+	countNeedle(t, body, "badge.hidden = !waitText;", 1)
+
+	// 角标住在「人工审核」那一枚页签里：排在别的钮上就等于给一个不会变的数挂警示。
+	html := readSplitShard(t, wfResumeHTML)
+	countNeedle(t, html, `id="wfReviewTabBadge"`, 1)
+	if wfOrder(html, `data-wftab="review"`, `id="wfReviewTabBadge"`) < 0 {
+		t.Error("角标不在「人工审核」那枚页签之后：它挂在了别的钮上")
+	}
+	if wfOrder(html, `id="wfReviewTabBadge"`, `data-wftab="runs"`) < 0 {
+		t.Error("角标超出了「人工审核」那枚页签的范围（跑到运行记录那一枚之后）：位置一错，警示就在说别的钮的事")
 	}
 }

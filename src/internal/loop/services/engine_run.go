@@ -39,6 +39,10 @@ type RunOptions struct {
 	// 空 = 不登记此索引。留空且自己 close(CancelCh) 就是 close-of-closed channel panic 的来源：
 	// 引擎的 CancelByWorker 与调用方的轮询会各自关掉同一个通道。
 	CancelKey string
+	// GraphOverride 非 nil 时，本轮不再读员工的当前画布，改按这份固化快照跑。
+	// 唯一调用方是工作流的「按成功执行经验回放」：那张图是生成工作流那一刻存下来的，
+	// 员工后来把画布改成什么样都与这次回放无关。nil = 原有行为（读当前画布 + 必要时 seeds）。
+	GraphOverride *loopdao.GraphSnapshot
 }
 
 // ensureRunnableGraph 保证 worker 手上有「一份可运行的画布」，返回 (画布, 节点, 连线)。
@@ -49,7 +53,12 @@ type RunOptions struct {
 //
 // seeds 类型优先沿用画布自身的 loop_type（用户选定的默认类型），回退 standard；
 // seeds 后仍校验不通过时再用 standard 兜底 seeds 一次。
-func (e *Engine) ensureRunnableGraph(workerID string) (*loopdao.AgentLoop, []*loopdao.LoopNode, []*loopdao.LoopEdge, error) {
+func (e *Engine) ensureRunnableGraph(workerID string, override *loopdao.GraphSnapshot) (*loopdao.AgentLoop, []*loopdao.LoopNode, []*loopdao.LoopEdge, error) {
+	// 回放路径排在最前：它既不能读当前画布，也不能 seeds，否则「按上次过程回放」会
+	// 静默变成「按员工现在那张图跑」。三条红线见 engine_replay.go 的 graphForOverride。
+	if override != nil {
+		return e.graphForOverride(workerID, override)
+	}
 	loop, err := e.deps.Loops.GetByWorker(workerID)
 	if err != nil {
 		return nil, nil, nil, err
@@ -152,7 +161,7 @@ func (e *Engine) ensureRunnableGraph(workerID string) (*loopdao.AgentLoop, []*lo
 
 // startRun 同步/异步统一的运行入口：先完成校验与会话构造，再按 sync 决定是原地执行还是后台执行。
 func (e *Engine) startRun(workerID, task, chatSessionID string, opts RunOptions, sync bool) (*loopdao.LoopRun, error) {
-	loop, nodes, edges, err := e.ensureRunnableGraph(workerID)
+	loop, nodes, edges, err := e.ensureRunnableGraph(workerID, opts.GraphOverride)
 	if err != nil {
 		return nil, err
 	}

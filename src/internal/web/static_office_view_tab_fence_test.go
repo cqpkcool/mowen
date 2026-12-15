@@ -24,7 +24,7 @@ package web
 //  ⑪ docx 那两族字段（字符 16 枚 + 段落 21 枚）必须全部有**直接格式那一路**的页面入口，且在那一路里
 //     每一枚只有一个入口：08f 那条共用工具栏画的那批 + 15e 在'开始'那一页补的那批，两头与 toolimpl
 //     那两张表逐字对齐。（'设计'那一页也发同名的字段，但它写的是 w:docDefaults 另一个宿主、读的是
-//     defaults 另一个源，所以它不归这一格管——那一页由 ⑯ 单独钉，住在 static_office_docx_default_fence_test.go。）
+//     defaults 另一个源，所以它不归这一格管；那一页的真控件已随首页标签式预览一起退场。）
 //  ⑫ pptx 的'幻灯片放映'那一页（15f）改的是视图而不是文件：它一枚补丁都不发、名单与序号现问
 //     导航口径、覆盖层每一枚门牌都在办公 markup 里，且换文件与换形两路都收放映、Esc 不冒泡。
 //  ⑱ xlsx 的'开始'那一页（15h）走 sheetproc 的样式写侧：每一枚 JS 发出的字段名必须与 handler 那份
@@ -639,9 +639,9 @@ func officePatchKeys(code string) map[string]bool {
 // 页面上那些枚由 JS 的补丁字面量与那三张表切出来。没有一枚期望值是手抄的。
 // 再钉一条'直接格式那一路一枚字段只许有一个入口'：同一枚在两处各画一枚控件时，回显读的是其中一处、
 // 发回去的是另一处，那正是 ⑧ 里'重复键'那条判据在字符/段落这两族上的同一件事。
-// 只有**同一路**才算重复：'设计'那一页（15g）发的 default_char / default_para 写的是 w:docDefaults
-// 另一个宿主，officePatchKeys 那两条式子（char:/para: 字面量与 fmFmtApplyChar/Para 调用点）读不到它，
-// 所以它不会把这一格判红，也不该被这一格判红——那一页的字段名、族别与回显源由 ⑯ 钉。
+// 只有**同一路**才算重复：文档默认值那一族（docx'设计'页原来的 default_char / default_para）
+// 写的是 w:docDefaults 另一个宿主，officePatchKeys 那两条式子读不到它；那一族的真控件已随
+// 首页标签式预览退场，这一格现在只需核住『开始』那一排与 08f 那条工具栏同源。
 func TestStaticOfficeCharParaKeysMatchWriteSide(t *testing.T) {
 	const what = "15e-office-docx-tabs.js"
 	tabs := officeJs(t, officeShards[4])
@@ -864,7 +864,7 @@ func officeStyleSendKeys(t *testing.T, src string) map[string]int {
 func TestStaticOfficeXlsxStyleKeysMatchWriteSide(t *testing.T) {
 	all := officeJsAll(t)
 	skel := officeJs(t, officeShards[0])
-	xlsxStyle := officeJs(t, officeShards[7])
+	xlsxStyle := officeJs(t, officeShards[6])
 
 	// ① 键名与 handler 那份清单逐字对齐。
 	got := officeStyleSendKeys(t, xlsxStyle)

@@ -1,0 +1,209 @@
+/* 37-control-skin.css — 全站「录入交互 / 按钮 / 弹出窗体栏」的尺寸规格统一层
+ * ==================================================================================
+ * 视觉基准：C:/Users/alen/Downloads/skill-node-editor.html（技能编辑器 · 节点工作流）
+ *   body font:12px；button padding:5px 10px / radius:4px / 1px 描边 → 实测 26px 高；
+ *   input,select padding:5px 8px / radius:4px；.editorbar input height:26px；
+ *   .editorbar 40px(padding 0 9px, gap 8px) / .map-toolbar 38px(0 8px, gap 7px) /
+ *   .graph-actions 34px(0 9px, gap 7px) / .panel-head 36px(0 10px) /
+ *   .map-footer 27px(0 12px, font-size:10px)；.node-row margin:8px 0、select 25px。
+ *
+ * 用户 2026-11-12 裁定（AskUserQuestion）：
+ *   ① **只改尺寸，保留现有 Darcula 配色** ⇒ 本片一条颜色声明都不写，底色 / 字色 /
+ *      border-color / accent-color / focus 光晕 / hover 全部沿用前 36 片各自的原值；
+ *   ② **弹出窗体标题条（工具栏）38px / 底栏（状态栏）27px**，底栏按钮收成 22px 小钮；
+ *   ③ 范围仅「录入交互 + 按钮风格 + 弹出窗体状态栏 / 工具栏」：主界面版式、消息气泡、
+ *      画布节点与连线、Office 三形白底仿真皮（.dv-root/.pv-root/.xv-root）一律不碰。
+ *
+ * 为什么是最后一片 + !important：前 36 片里每个模块都给自己的 .btn / .qp-btn / input
+ * 写了一份数字（36px 输入、42px 工具条、12px 圆角小窗、32px 运行时弹窗头……），
+ * 局部选择器特指度普遍高于一条全局规则。统一层挂在 37（按文件名升序最后拼接），
+ * 用 !important 把**尺寸类属性**收成一份；颜色属性不出现，所以局部皮肤继续生效。
+ *
+ * ⚠ 36 分片末尾「运行时弹窗节点化皮肤」仍写着 head 32px / foot 32px / 底栏按钮 24px，
+ *   静态围栏 static_dialog_drag_node_skin_test.go 钉着那几条字面串，所以没有去改它；
+ *   那三档几何由本片后加载的 !important 接管（38 / 27 / 22）。要调栏高只改本片，
+ *   不要在 36 分片里再写第二份数字。
+ * ================================================================================== */
+
+:root {
+  --ui-fs: 12px;              /* 参考页 body 字号 */
+  --ui-lh: 14px;              /* 12px 字的 normal 行高；5px*2 + 14px + 1px*2 = 26px */
+  --ui-radius: 4px;           /* button / input / select 同款圆角 */
+  --ui-ctrl-h: 26px;          /* .editorbar input 的 26px，按钮同高 */
+  --ui-in-pad: 5px 8px;       /* input,select,textarea */
+  --ui-btn-pad: 5px 10px;     /* button */
+  --ui-gap: 7px;              /* .map-toolbar / .graph-actions 的列距 */
+  --ui-tool-h: 38px;          /* 弹出窗体标题条 / 工具条 */
+  --ui-tool-pad: 0 8px;
+  --ui-status-h: 27px;        /* 弹出窗体底栏 / 状态栏 */
+  --ui-status-pad: 0 12px;
+  --ui-status-fs: 10px;
+  --ui-foot-btn-h: 22px;      /* 27px 状态条里装得下的小操作钮 */
+}
+
+/* 三形预览（白底 Word / PPT / Excel 仿真皮）整体排除：那一片是刻意抄 Office 的浅色
+   ribbon 几何（52×62 大按钮、20px mini 行、92px 功能区），压成 26px 会毁掉整张仿真窗。
+   选择器写成 :is(...) * 是「祖先在浅色根内」的意思，Chrome/WebView 88+ 支持 :not() 收复杂选择器
+   （本仓库 01 分片已经在用 :has()，同一代内核）。 */
+/* 纯图标 / 方形 / 圆形按钮保留各自几何（30×30 图标格、24×24 关闭钮、× 字形尺寸、缩放钮），
+   它们不是「文字按钮」，压成 26px 高的横条会把图标挤歪。这一串放在 :where() 里，
+   不抬特指度：下面「底栏 22px 小钮」等后写规则仍能凭选择器赢过通用按钮规则。 */
+
+/* ───────────────────────────── ① 录入控件 ─────────────────────────────
+   文本框 / 下拉 / 文本域：12px 字、26px 高、4px 圆角、5px 8px 内距、1px 描边（颜色不动）。
+   checkbox / radio / range / file / 各类按钮型 input 不吃这条：它们是另一族形状，
+   见下面单独一段；颜色同样一律不写，focus 的 border-color 与光晕照旧由原分片给。 */
+input:not(:is(.dv-root, .pv-root, .xv-root) *):where(:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=color]):not([type=button]):not([type=submit]):not([type=reset]):not([type=hidden]):not([type=image])),
+select:not(:is(.dv-root, .pv-root, .xv-root) *),
+textarea:not(:is(.dv-root, .pv-root, .xv-root) *) {
+  font-size: var(--ui-fs) !important;
+  line-height: var(--ui-lh) !important;
+  height: var(--ui-ctrl-h) !important;
+  min-height: 0 !important;
+  padding: var(--ui-in-pad) !important;
+  border-width: 1px !important;
+  border-style: solid !important;
+  border-radius: var(--ui-radius) !important;
+  box-sizing: border-box !important;
+}
+
+/* 文本域：参考页没有多行框，按同一枚 5px 8px 内距 / 4px 圆角收成三行起高，
+   高度交还内容（不能吃上面那条 26px），纵向拉伸照旧。 */
+textarea:not(:is(.dv-root, .pv-root, .xv-root) *) {
+  height: auto !important;
+  min-height: 64px !important;
+  line-height: 1.5 !important;
+  padding: var(--ui-in-pad) !important;
+  resize: vertical !important;
+}
+
+/* 勾选 / 单选：统一 14×14（参考 .node-row 那枚原生框的档位）。
+   ⚠ 只收 width/height/padding，**不碰 margin**：14c 三级工具树的 .cap-leaf > input 用
+   margin-top:2px 对齐组头图标，.cap-tree-cb 又刻意归零，两处口径不同但都是对的。 */
+input:not(:is(.dv-root, .pv-root, .xv-root) *):where([type=checkbox], [type=radio]) {
+  width: 14px !important;
+  height: 14px !important;
+  min-width: 14px !important;
+  padding: 0 !important;
+  box-sizing: border-box !important;
+}
+input:not(:is(.dv-root, .pv-root, .xv-root) *):where([type=range]) { padding: 0 !important; }
+
+/* 录入行的呼吸：参考 .node-row margin:8px 0、工具条 gap:7px。
+   只动 gap / 标签字号 / 标签下留白，两列对齐层（35 分片）的 grid 与 margin 一律不碰
+   —— 它自己用 !important 钉着 margin-bottom:0，特指度也比这里高。 */
+.form { gap: 10px !important; }
+.worker-form { gap: 8px !important; }
+:is(.worker-input-row, .worker-form-mode-row, .cap-tools-bar) { gap: var(--ui-gap) !important; }
+.form-group > label,
+.form-group .form-group-label {
+  font-size: var(--ui-fs) !important;
+  margin-bottom: 4px !important;
+  letter-spacing: 0 !important;
+}
+.modal-body .form-group { row-gap: 5px !important; }
+
+/* ───────────────────────────── ② 按钮 ─────────────────────────────
+   所有文字按钮（不带 class 的原生 button、.btn、.qp-btn、.modal-btn、.wf-*……）
+   收成参考页那枚：12px / 26px 高 / 5px 10px / 4px 圆角 / 1px 描边。
+   底色、字色、primary/danger/ghost、hover、disabled 的配色全部留给原分片。 */
+button:not(:is(.dv-root, .pv-root, .xv-root) *):where(:not(:is(
+  .btn-icon, .app-icon, .ts-btn, .ts-menu-btn, .session-hbtn, .hbtn-new, .hbtn-refresh,
+  .wt-x, .x, .qp-close, .close-btn, .icon-btn, .sb-btn,
+  .wx-avatar-sm, .wx-delete, .role-preset-btn, .mode-pick,
+  .fg-mini-btn, .fg-cv-zbtn, .fg-leaf-btn, .fm-zoom-btn,
+  .al-number-btn, .md-code-btn, .ctx-folded-btn
+))) {
+  font-size: var(--ui-fs) !important;
+  line-height: var(--ui-lh) !important;
+  height: var(--ui-ctrl-h) !important;
+  min-height: var(--ui-ctrl-h) !important;
+  padding: var(--ui-btn-pad) !important;
+  border-width: 1px !important;
+  border-style: solid !important;
+  border-radius: var(--ui-radius) !important;
+  box-sizing: border-box !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+/* 表格行内那枚 .btn.tiny 仍是同一族，只是小一号：20px 高、2px 8px 内距、11px 字。 */
+button.btn.tiny:not(:is(.dv-root, .pv-root, .xv-root) *) {
+  height: 20px !important;
+  min-height: 20px !important;
+  padding: 2px 8px !important;
+  font-size: 11px !important;
+  line-height: var(--ui-lh) !important;
+}
+
+/* ───────────────────── ③ 弹出窗体：工具栏 / 状态栏 ─────────────────────
+   标题条与工具条：38px（参考 .map-toolbar）、0 8px 内距、7px 列距、12px 字。
+   .modal-head 是覆盖区与居中卡片共用的那一枚，qp/wp/维护窗的派生头一并收口。
+   36 分片的 .fg-bar 40px / .fg-search 38px / .fg-countbar 36px 本来就是参考页的主工具条
+   与面板头两档，不在本清单里，保持不动。 */
+/* ⚠ .n8n-debug-toolbar 不在此列：它是 .n8n-debug-head 里的三枚按钮组（margin-left:auto
+   推到标题右侧），不是一条独立工具条。曾误列在此被钉成 flex-basis:38px，两个汉字的
+   「测试 / 复杂 / 复制」被挤成竖排（2026-11-12 用户截图）。头部按钮组几何见 39 分片。 */
+:is(.modal-head, .qp-head, .wp-head, .cmm-add-modal-head,
+    .st-toolbar, .maint-toolbar, .ct-json-toolbar) {
+  height: var(--ui-tool-h) !important;
+  flex: 0 0 var(--ui-tool-h) !important;
+  min-height: var(--ui-tool-h) !important;
+  padding: var(--ui-tool-pad) !important;
+  gap: var(--ui-gap) !important;
+  font-size: var(--ui-fs) !important;
+  box-sizing: border-box !important;
+}
+.modal-head .qp-title { font-size: var(--ui-fs) !important; }
+
+/* .wf-toolbar 允许换行（工具栏按钮多，固定高会把第二行裁掉）：只钉最小高与内距。 */
+.wf-toolbar {
+  height: auto !important;
+  flex: 0 0 auto !important;
+  min-height: var(--ui-tool-h) !important;
+  padding: 4px 8px !important;
+  gap: var(--ui-gap) !important;
+}
+
+/* 弹窗内的面板头：参考 .panel-head 36px / 0 10px。 */
+.modal .panel-head {
+  height: 36px !important;
+  flex: 0 0 36px !important;
+  padding: 0 10px !important;
+  font-size: var(--ui-fs) !important;
+  box-sizing: border-box !important;
+}
+
+/* 底栏 / 状态栏：27px（参考 .map-footer）、0 12px 内距、7px 列距、10px 状态字。
+   这里覆盖 04 的 --dlg-foot-pad（13/18px 那档）与 36 的运行时窗 32px 底栏：
+   用户本轮裁定「按参考分高」，覆盖区与运行时窗一律同款。 */
+:is(.modal-foot, .qp-foot, .wp-foot, .cxh-foot,
+    .kbmp-foot, .kbmp-dfoot, .st-np-foot, .cmm-add-modal-foot) {
+  height: var(--ui-status-h) !important;
+  flex: 0 0 var(--ui-status-h) !important;
+  min-height: var(--ui-status-h) !important;
+  padding: var(--ui-status-pad) !important;
+  gap: var(--ui-gap) !important;
+  align-items: center !important;
+  font-size: var(--ui-status-fs) !important;
+  box-sizing: border-box !important;
+}
+
+/* 27px 状态条里的操作钮：22px 高、2px 8px 内距、11px 字（同族小号，配色照旧）。
+   选择器比上面的通用按钮规则更特指，后写 + !important 收得住。 */
+:is(.modal-foot, .qp-foot, .wp-foot, .cxh-foot,
+    .kbmp-foot, .kbmp-dfoot, .st-np-foot, .cmm-add-modal-foot) button:where(:not(:is(
+  .btn-icon, .app-icon, .ts-btn, .wt-x, .x, .qp-close, .close-btn, .icon-btn,
+  .sb-btn, .fg-mini-btn, .fg-cv-zbtn
+))) {
+  height: var(--ui-foot-btn-h) !important;
+  min-height: var(--ui-foot-btn-h) !important;
+  padding: 2px 8px !important;
+  font-size: 11px !important;
+  line-height: var(--ui-lh) !important;
+}
+
+/* 底栏列距只有一处出处（容器 gap:7px）：04 那条 .modal-foot .btn + .btn{margin-left:8px}
+   是旧的「没有 gap 的年代」留下的，留着会变成 7+8=15px 的双份间距。 */
+.modal-foot .btn + .btn { margin-left: 0 !important; }

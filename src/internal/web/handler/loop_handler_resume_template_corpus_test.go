@@ -115,7 +115,7 @@ func rtCorpus() []rtCorpusEntry {
 			wantSkeleton: `{"footer":"","items":[{"date":"","name":""}],"title":""}`,
 			pageMust:     []string{"2026 Q3 季度纪要", "上线两次", "由平台自动汇总"},
 			pageBan:      []string{"map[]"},
-			docMust: []string{"2026 Q3 季度纪要", "上线两次", "由平台自动汇总"},
+			docMust:      []string{"2026 Q3 季度纪要", "上线两次", "由平台自动汇总"},
 		},
 		{
 			desc: "if 条件栏与 with 绑定（形状要跟着走进体里）",
@@ -190,11 +190,11 @@ func rtCorpus() []rtCorpusEntry {
 			// 这一枚证的是 2026-10-25 那次换尺：栏目名不再从出厂那 10 枚里挑，而是照文档自己的章节抽，
 			// 于是「床带数据推入」这种键会真出现在模板引用与配套数据里。旧尺（docKeyRe）把它当不合格键拒掉，
 			// 换尺那一条待裁项就此落地——**上一版本批曾在 rejects 里钉住它被拒**，现在钉它被收下。
-			file: "床带接口.html",
-			uploaded: `<h1>{{.文档标题}}</h1><ul>{{range .床带数据推入}}<li>{{.接口地址}}</li>{{end}}</ul>`,
-			answerTpl:    `<h1>{{.文档标题}}</h1><!--DECOY-CN-TOPKEY-MUST-NOT-LAND-->`,
+			file:      "床带接口.html",
+			uploaded:  `<h1>{{.文档标题}}</h1><ul>{{range .床带数据推入}}<li>{{.接口地址}}</li>{{end}}</ul>`,
+			answerTpl: `<h1>{{.文档标题}}</h1><!--DECOY-CN-TOPKEY-MUST-NOT-LAND-->`,
 			data: map[string]any{
-				"文档标题":     "智能看护系统开放接口",
+				"文档标题":   "智能看护系统开放接口",
 				"床带数据推入": []any{map[string]any{"接口地址": "/api/v1/bed/put"}},
 			},
 			wantMode:     "template",

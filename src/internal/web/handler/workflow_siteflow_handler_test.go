@@ -52,6 +52,8 @@ func (f *fakeSiteFlows) ListSiteFlows(string) ([]*applypilot.SiteFlow, error) {
 	return f.rows, f.listEr
 }
 
+func (f *fakeSiteFlows) DeleteSiteFlowsByWorkflow(string) error { return nil }
+
 // sfServer 起一条只装了两枚节点的工作流，返回 HTTP 服务与两个替身。
 func sfServer(t *testing.T, gen SiteFlowGeneratorService, flows SiteFlowStoreService, cause string) (*httptest.Server, string) {
 	t.Helper()

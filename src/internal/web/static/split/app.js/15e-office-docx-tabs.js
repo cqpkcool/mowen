@@ -38,11 +38,6 @@
     'docx:开始': officeCtlBuildStart,
     'docx:布局': officeCtlBuildLayout,
     'docx:插入': officeCtlBuildInsert,
-    // docx 的'设计'与'审阅'两页（builder 住在 15g）：那一页发的是文档默认值（default_char /
-    // default_para，后端 planDefaults 那条链早就接得通），这一页一枚补丁都不发、只把 08g 那把
-    // 字数尺换成功能区里看得见的几行读数。表仍然只有这一张——15b 的可见性判据与围栏问的都是它。
-    'docx:设计': officeCtlBuildDesign,
-    'docx:审阅': officeCtlBuildReview,
     'pptx:插入': officeCtlBuildPptx,
     // 放映那一页的 builder 住在 15f（那一页一枚补丁都不发，画的是覆盖层，与这一片'每枚钮都要在
     // 后端字段表里查到'的那条口径不是同一件事）；表还是这一张——15b 的可见性判据与围栏问的都是它，

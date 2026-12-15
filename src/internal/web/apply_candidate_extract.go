@@ -29,6 +29,10 @@ const candidateExtractTextCap = 6000
 
 // candidateSystemPrompt 提取档案的系统提示。承重的是「只许用材料里出现过的事实」那一句：
 // 这张档案之后会被真投递使用（姓名/邮箱/电话会填进招聘站点的表单），编一个邮箱就是替用户造假。
+//
+// 2026-11-05 起多要一份 **resume_data**（简历的结构化正文）：界面上的录入表单、预览与导出读的都是
+// 它，而上面那批平铺字段只服务评分与投递那两件事。两份都要的理由不是重复——
+// 平铺那几格装不下「几段经历、每段哪几条职责」这种形状，硬塞就会把简历压成一句话。
 const candidateSystemPrompt = `你是简历信息抽取助手。把下面这份简历正文抽成一张求职者档案，**只输出一个 JSON 对象**，不要解释、不要代码块围栏、不要结尾说明。
 
 字段（全部顶层键）：
@@ -48,11 +52,20 @@ const candidateSystemPrompt = `你是简历信息抽取助手。把下面这份�
   · min_score：0 到 1 的小数，自动投递的匹配分闸门；用户没明示就填 0.6
   · max_per_company：整数，每家公司累计投递上限；没明示填 2
   · max_per_round：整数，单轮最多评估多少条职位；没明示填 20
+- resume_data：这份简历的结构化正文（用来渲染预览和导出 Word/PDF），对象，含下面这些键
+  · basic：对象，含 name（姓名）、title（头衔）、email、phone、location（照抄正文写法，没有的给 ""）
+  · experience：数组，每段工作经历一个对象，含 company（公司）、position（职位）、
+    date（起止，照抄正文那一段，如 "2021.03 - 2024.06"）、details（该段职责，多条用换行分隔）
+  · projects：数组，每个项目一个对象，含 name、role、date、description、link（简历没有项目就给 []）
+  · customData：对象，键是栏目名、值是条目数组；**教育经历必须写成 customData["教育经历"]**，
+    每条含 title（学校）、subtitle（专业与学历）、dateRange（起止）、description（在校经历，没有给 ""）
+  · selfEvaluationContent：字符串，「个人优势 / 自我评价」那一段的全文（没有给 ""）
 
 规则：
 1) 只能使用简历正文里出现过的事实。正文没有的字段一律留空（字符串给 ""、数组给 []、数字给 0），**绝不猜测、绝不补全、绝不按常见情况推断**。
 2) 不要把 JSON 之外的任何字符写进回复。
-3) 拿不准的写法按原文照抄，不要翻译或改写姓名、公司名、技能名。`
+3) 拿不准的写法按原文照抄，不要翻译或改写姓名、公司名、技能名。
+4) resume_data 里每个栏目都要给（没内容就给 [] 或 ""），不要整个键省掉——省掉等于这份简历少了那一栏。`
 
 // applyCandidateService 档案的读写与 AI 提取。
 type applyCandidateService struct {
@@ -161,6 +174,11 @@ func (s *applyCandidateService) Extract(_ context.Context, resumeText, resumePat
 	c.ID = ""
 	c.ResumeText = text
 	c.ResumePath = strings.TrimSpace(resumePath)
+	// 模型没按格式回 resume_data（只回了平铺那几格、或回了一枚空对象）时，用平铺字段搭一份
+	// **最小的**结构化正文，而不是把一张空白表单交回用户。
+	if blankJSON(c.ResumeData) {
+		c.ResumeData = fallbackResumeData(&c)
+	}
 	c.ColumnErrs = nil
 	s.log.Infof("[applypilot] 简历正文 %d 字已交全局默认模型「%s」抽取档案", len([]rune(text)), mc.Model)
 	return &applypilot.CandidateDraft{Candidate: &c, Model: mc.Model, Missing: c.MissingSubmitFields()}, nil
@@ -192,4 +210,36 @@ func candidateUserPrompt(text string, maxRunes int) string {
 		body = string(r[:maxRunes]) + fmt.Sprintf("\n……（正文共 %d 字，已截到前 %d 字）", len(r), maxRunes)
 	}
 	return "简历正文：\n" + body + "\n\n现在只输出一个 JSON 对象。"
+}
+
+// blankJSON 这一格是不是「没有内容」：没给、给成 null、或给了一枚空对象 {} 都算。
+//
+// {} 是最容易被漏的一档：模型照着提示写了 resume_data 却一个键都没填，
+// 只看 len(raw)>0 就会把它当成「这份简历有了」，界面上看到的仍是一张空白表单。
+func blankJSON(raw []byte) bool {
+	s := strings.TrimSpace(string(raw))
+	return s == "" || s == "null" || s == "{}"
+}
+
+// fallbackResumeData 用平铺那几格搭一份**最小的**结构化正文（模型没回 resume_data 时的回落）。
+//
+// 为什么要这一手而不是让它空着：录入表单、预览、导出读的都是 resume_data，
+// 空着等于「上传完简历却看到一张空白表单」，而实际是模型没按格式回话——那条静默失败会被读成
+// 我们的抽取整件没工作。搭出来的这份只含平铺字段里真有的那几格，经历与教育照实给空数组，
+// 一个栏目都不替用户编（口径②：走不通就说清是哪一种走不通，而不是假装完整）。
+func fallbackResumeData(c *applypilot.Candidate) []byte {
+	out := map[string]any{
+		"basic": map[string]any{"name": c.Name, "title": c.Title, "email": c.Email,
+			"phone": c.Phone, "location": c.Location},
+		"experience":            []any{},
+		"customData":            map[string]any{},
+		"selfEvaluationContent": "",
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		// 这份对象是自己搭的（全是标量与空集合），理论上编不坏；真坏了就留空，
+		// 由界面那句「还没录入简历」如实说，不塞一份半截 JSON 进去。
+		return nil
+	}
+	return b
 }

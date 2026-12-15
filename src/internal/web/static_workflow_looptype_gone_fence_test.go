@@ -40,20 +40,28 @@ func TestWorkflowLoopTypeGone_Frontend(t *testing.T) {
 	}
 }
 
-// TestWorkflowBindRowHasOneSelect 绑定行的当且仅当形状：一枚 select，id 是 wfWorker。
+// TestWorkflowBindRowHasOneSelect 员工这一格的当且仅当形状（批次 11 换形，2026-11-06）。
 //
-// 上一族（删干净）与下一族（又长回来）都由这一条兜：数 select 的枚数而不是找某个 id 不在，
-// 因为「换成另一枚名字不同的下拉」同样违反裁定，却躲得过按名字找的判据。
+// 旧形状是编辑器顶上一枚常驻下拉；用户裁定基础数据只在「新建工作流」弹出的那一扇窗里录，
+// 于是绑定行整族删除。这一条跟着换成两问，仍然按「数枚数」而不是「找某个 id 不在」——
+// 上一族（删干净）与下一族（又长回来）都由它兜，换成另一枚名字不同的控件同样躲不过。
+//  ① 编辑器静态标记里一枚 select 都没有：留着就是第二把写者，窗里改了、保存用的还是表单那一份；
+//  ② 那一扇窗只构造唯一一枚 #wfDlgWorker：两枚下拉各选各的，历史上被点过名（预览窗里那枚版式下拉同因）。
 func TestWorkflowBindRowHasOneSelect(t *testing.T) {
 	html := readSplitShard(t, wfBindHTMLShard)
-	// 终点锚取绑定行下面那一格保存提示（整份 HTML 里唯一）：这行内没有嵌套 div，
-	// 但 `</div>` 有 47 处，拿它当锚会被 wfBetweenN67 的唯一性闸直接拦下。
-	row := wfBetweenN67(t, html, `<div class="wf-form wf-form-bind">`, `<div class="wf-save-hint" id="wfSaveHint"`)
-	if c := strings.Count(row, "<select"); c != 1 {
-		t.Errorf("绑定行有 %d 枚 select，应为 1（只留员工那一格）", c)
+	if c := strings.Count(html, "<select"); c != 0 {
+		t.Errorf("工作流编辑器的静态标记里有 %d 枚 select，应为 0：员工这一格只住在那一扇窗里", c)
 	}
-	if !strings.Contains(row, `id="wfWorker"`) {
-		t.Error("绑定行那唯一一枚不是 #wfWorker：员工这一格才是运行期真正有人读的那一格")
+	if c := strings.Count(html, `id="wfName"`); c != 0 {
+		t.Errorf("编辑器里又出现 id=\"wfName\"（%d 处）：改名字只有左栏右键「重命名」一把，"+
+			"两处都能改姓名就是串台的起点", c)
+	}
+	tree := readSplitShard(t, "static/split/app.js/16k-workflow-tree.js")
+	if c := strings.Count(tree, `<select id="wfDlgWorker"`); c != 1 {
+		t.Errorf("窗里那枚员工下拉构造 %d 处，应为 1（多一处就是两把写者，少一处窗开起来是空的）", c)
+	}
+	if c := strings.Count(tree, `<input id="wfDlgName"`); c != 1 {
+		t.Errorf("窗里那枚名称输入构造 %d 处，应为 1（只在 mode=new 那一支画）", c)
 	}
 }
 

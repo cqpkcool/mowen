@@ -1,7 +1,18 @@
 /* ============================================================ 工作流面板（无任值守的画布）
    2026-10-31 仿定时任务面板（22）布局：左栏工作流列表 + 右栏「画布为主」编辑器：
-   42px 标题带（右端一枚关闭 ×）+ 名称/操作表单行 + 画布/运行记录两页签。节点属性不常驻——
-   双击节点弹出属性配置（.wf-node-pop）。全部复用主题 CSS 变量，色 token 复制自 22（--cv-* / --c-*）。 */
+   42px 标题带（右端一枚关闭 ×）+ 名称/操作表单行 + 画布 + 画布下方一条常驻运行条（.wf-runstrip）。
+   2026-11-05 用户裁定两轮：①编辑区不留页签，录入走双击节点；②「不要弹出窗体」——
+   录入区（.wf-node-pop）从此是画布下方内联展开的一条，不悬浮、不脱流，盖不住画布与右栏节点面板。
+   2026-11-06 批次 12 把 ① 收回一半：画布 / 人工审核 / 运行记录三格重新摆成页签，那条常驻带整族退役；
+   「录入走双击节点、不弹窗」那一半照旧。下面凡提到「运行条」的注释读作「页签条 + 那一格」。
+   2026-11-06 又裁一轮：③「录入简历覆盖区域应该到新建工作流打开的整个 panel 上」＋「一切节点展开都铺满」——
+   录入区展开时 #wfEdit 里其余每一格退场，它吃满整块编辑面板。②那条仍然成立：铺满靠别的格子让位，
+   不靠录入区脱流盖上去（position 仍是 relative，e2e 两头一起量）。
+   2026-11-06 批次 13 又裁一轮：「框起来的这些内容都不要……按钮都放到工具栏，样式改成图2这种工具栏」——
+   工具栏从此是这一族唯一的按钮落点、且录入区展开时不再退场（见下面 :not() 那三条豁免）；录入区底部
+   那条带与窗里「已配置…」「这几项空着…」那两行常驻读数整族退役。话只剩三处出口：保存那一刻、
+   执行前那一现读（两处都写工具栏下方那一格），以及运行记录里坏的那一轮（那一行自己变红）。
+   简历那张表与站点四格＋看板表各自住进双击后的那一格。全部复用主题 CSS 变量，色 token 复制自 22（--cv-* / --c-*）。 */
 
 /* 本窗住 .modal.region（覆盖区模式，同定时任务）：.modal.region > .modal-box 已把几何钉成 100%/100%，
    这里不另写宽高（写了也会被那条 0,2,0 选择器盖掉）。
@@ -43,61 +54,82 @@
 /* 叶子沿用 .wf-task-item 底色，加缩进让它与类别头落在同一条竖线上（与能力树第三级同档）。 */
 .wf-tree-leaf { margin-left: 14px; margin-right: 2px; }
 
-/* 右：画布为主编辑器。内距全部归零。空态仍是灰底空区、无提示文字。 */
+/* 右：画布为主编辑器。内距全部归零。空态仍是灰底空区、无提示文字。
+   这里刻意没有 position:relative——它以前只给那扇 absolute 的属性窗当定位父级，窗改成内联区之后
+   这一格就是死样式（本仓那条死 CSS 评分账会记它一笔）。 */
 .wf-edit-pane { flex: 1; min-width: 0; overflow-y: auto; padding: 0; display: flex; flex-direction: column; }
 .wf-empty { margin: auto; }
 .wf-empty[hidden] { display: none; }
 .wf-edit { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .wf-edit[hidden] { display: none; }
 
-/* 任务标题带：42px、--titlebar 底、下沿 1px --stroke，与左栏 .session-header 同高同色。 */
-.wf-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 0 0 42px; height: 42px; padding: 0 10px 0 0; background: var(--titlebar); border-bottom: 1px solid var(--stroke); }
-/* 表单行（标题带正下方、页签正上方）：名称 → 启用 → 删除/立即运行/保存。 */
-.wf-form { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; padding: 12px 18px 12px 24px; }
-.wf-form #wfName { flex: 0 0 320px; height: 36px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--input-bg); color: var(--text); font-size: 13px; font-weight: 400; outline: none; text-overflow: ellipsis; transition: border-color .15s, box-shadow .15s; }
-.wf-form #wfName::placeholder { color: var(--text-dim); }
-.wf-form #wfName:hover { border-color: var(--text-dim); }
-.wf-form #wfName:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(74, 134, 232, .22); }
-.wf-form #wfName.err { border-color: var(--cv-err, #f0524f); box-shadow: 0 0 0 2px rgba(240, 82, 79, .18); }
-.wf-form .btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; height: 36px; box-sizing: border-box; padding: 0 18px; font-size: 13px; white-space: nowrap; }
-.wf-form .wf-enabled-chk { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; margin-left: 8px; color: var(--text); font-size: 13px; white-space: nowrap; }
-.wf-form .wf-enabled-chk input[type="checkbox"] {
+/* 动作带：--titlebar 底、下沿 1px --stroke，与左栏 .session-header 同色。
+   2026-11-06 批次 11 起这一带只有动作（基本信息 / 删除 / 立即运行 / 保存 / ×），没有任何一格是数据
+   入口——名称与员工住在「新建工作流」那一扇窗里。批次 13 把窗级钮搬进左端那一组；2026-11-07 用户
+   又框着那一排判「框起来的部分不要放工具栏调整到下面来」，简历那一排回到录入区顶部 .wf-rs-tools，
+   左端那一组只剩「招聘源」那一类现填的两枚。整条带仍允许折行（flex-wrap），单行高度照旧现算：
+   钮 28 + 上下内距 6+6 + 下沿描边 1 = 41，落在 42 的下限上
+   （全局 *{box-sizing:border-box}，所以 min-height 含内距与描边）⇒ 整条带恰为 42px，
+   与左栏 .session-header（height:42px 同档）逐像素齐平；内距再多 1px 就变 43，那条齐平就斩了。 */
+.wf-toolbar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; row-gap: 6px; flex: 0 0 auto; min-height: 42px; padding: 6px 10px; background: var(--titlebar); border-bottom: 1px solid var(--stroke); }
+.wf-toolbar .btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; height: 28px; box-sizing: border-box; padding: 0 12px; font-size: 12.5px; white-space: nowrap; }
+.wf-toolbar #wfDelete:hover:not(:disabled) { color: var(--error); }
+/* ⚠ 本 app 无全局 [hidden] 兜底，.wf-toolbar .btn 自写了 display:inline-flex，
+   不补这一条「应用到当前会话」按钮 hidden 了还照样占一格。 */
+#wfApplyExp[hidden] { display: none; }
+/* 左端那一组：内容随节点类型现填（构造器见 16f 的 wfRenderToolbarActions），别的类型是空的。
+   margin-right:auto 把固定那五枚推到右端——图2 的形状就是「左录入钮 · 右窗级钮」。 */
+.wf-toolbar-node { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-right: auto; }
+/* 那条「表单行」.wf-form 随批次 13 整族退役：它最后的宿主是录入区底带与看板出口条，两处都搬进了
+   工具栏；2026-11-07 简历那一排又回到正文顶部，于是固定动作钮的尺寸归 .wf-toolbar 里的 .btn，
+   简历工具行的尺寸归下面 .wf-rs-tools 里的 .btn。留一条没宿主的规则就是死 CSS。 */
+
+/* 基础数据那一扇窗（16k 的 wfInfoDialog）里的两枚控件。名称行与员工行整族删除之后，
+   「工作流名称」与「执行员工」唯一的家就是这扇窗，尺寸照旧 36px、左缘对齐同一竖线。
+   选择器用 id（特异性 1,0,0）而不是类：全局 .modal-body input / .modal-body select 是 0,1,1，
+   裸类名会被那两条的 padding 与 font-size:inherit 挤歪（绑定行当年就是靠 #modalWorkflow 前缀压住的，
+   窗不住在 #modalWorkflow 里，那一招在这里不成立）。 */
+#wfDlgName { display: block; width: 100%; height: 36px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--input-bg); color: var(--text); font-size: 13px; font-weight: 400; outline: none; text-overflow: ellipsis; transition: border-color .15s, box-shadow .15s; }
+#wfDlgName::placeholder { color: var(--text-dim); }
+#wfDlgName:hover { border-color: var(--text-dim); }
+#wfDlgName:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(74, 134, 232, .22); }
+#wfDlgName.err { border-color: var(--cv-err, #f0524f); box-shadow: 0 0 0 2px rgba(240, 82, 79, .18); }
+#wfDlgWorker { display: block; width: 100%; height: 36px; box-sizing: border-box; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--input-bg); color: var(--text); font-size: 13px; line-height: 34px; outline: none; transition: border-color .15s, box-shadow .15s; }
+#wfDlgWorker:hover { border-color: var(--text-dim); }
+#wfDlgWorker:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(74, 134, 232, .22); }
+/* 这里没有 :disabled 那一条：读不出员工清单时旧顶行下拉靠禁用示警，窗里换成了「确定」按下去点名病因
+   （16k 的 okBtn → 判据见 static_workflow_dropdown_fail_cause_test.go），留一条没人触发的样式就是死规则。 */
+/* 启用/停用那枚开关（现在住在「基本信息」窗里）：形状与工作台员工栏那套开关同源。 */
+.wf-enabled-chk { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; white-space: nowrap; }
+.wf-enabled-chk input[type="checkbox"] {
   appearance: none; -webkit-appearance: none;
   position: relative; flex: 0 0 auto; width: 38px; height: 22px; margin: 0;
   border: none; border-radius: 999px; background: var(--panel-3);
   cursor: pointer; transition: background-color .18s;
 }
-.wf-form .wf-enabled-chk input[type="checkbox"]::after {
+.wf-enabled-chk input[type="checkbox"]::after {
   content: ""; position: absolute; top: 2px; left: 2px;
   width: 18px; height: 18px; border-radius: 50%; background: #fff;
   transition: transform .18s;
 }
-.wf-form .wf-enabled-chk input[type="checkbox"]:checked { background: var(--accent); }
-.wf-form .wf-enabled-chk input[type="checkbox"]:checked::after { transform: translateX(16px); }
-.wf-form .wf-enabled-chk input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgba(74, 134, 232, .35); }
-.wf-form .btn[hidden] { display: none; }
-.wf-form #wfDelete:hover:not(:disabled) { color: var(--error); }
-.wf-form #wfSave { margin-left: 8px; }
+.wf-enabled-chk input[type="checkbox"]:checked { background: var(--accent); }
+.wf-enabled-chk input[type="checkbox"]:checked::after { transform: translateX(16px); }
+.wf-enabled-chk input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgba(74, 134, 232, .35); }
 
-/* 绑定行（员工下拉）：沿用上一行的横向节奏，只收掉上半内边距不另起一段。
-   select 自己写死高度/边框——全局只给 input 兜了底，裸 select 会被各自浏览器的默认样式撑歪。 */
-.wf-form-bind { padding-top: 0; }
-.wf-bind-lb { flex: 0 0 auto; font-size: 12.5px; color: var(--text-dim); white-space: nowrap; }
-.wf-bind-sel {
-  flex: 0 0 auto; height: 30px; max-width: 240px; box-sizing: border-box;
-  padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 6px;
-  background: var(--input-bg); color: var(--text); font-size: 12.5px; outline: none;
-  transition: border-color .15s, box-shadow .15s;
-}
-.wf-bind-sel:hover { border-color: var(--text-dim); }
-.wf-bind-sel:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(74, 134, 232, .22); }
-.wf-bind-sel:disabled { opacity: .55; cursor: not-allowed; }
-
-/* 保存校验提示（内联红字）。 */
-.wf-save-hint { font-size: 12px; color: var(--cv-err, #f0524f); padding: 0 10px 6px; }
+/* 工具栏下方那一格：录入区里所有「此刻有话要说」的唯一出口，写者只有 16f 的 wfShowHint 一枚
+   （保存读数、执行前缺项、读盘病因、看板接不上的行四族共用它，档位由 kind 带进来）。
+   批次 13 之前它只有红字一档——那时它真的只被 wfSave 的校验失败写；现在它照旧收 ok 与 warn，
+   缺省那一档绝不能是报错色，否则「正在读取…」看着像崩了。err 比正文重是口径②（降级要看得见）。 */
+.wf-save-hint { font-size: 12px; line-height: 1.6; color: var(--text-dim); padding: 7px 10px; word-break: break-all; }
+.wf-save-hint.ok { color: var(--success); }
+.wf-save-hint.warn { color: var(--warning); }
+.wf-save-hint.err { color: var(--error); font-weight: 600; }
 .wf-save-hint[hidden] { display: none; }
 
-/* 编辑区页签（画布 / 运行记录）。 */
+/* 编辑区三页签（画布 / 人工审核 / 运行记录）——2026-11-06 批次 12 用户裁定「画布、人工审核、运行记录
+   还是做成以前 tab 样式」，取代旧那条常驻在画布下面的 .wf-runstrip（整族退役，两族读数各成一格）。
+   页签不是录入入口：录入照旧走双击节点在那一格内联展开（2026-11-05 那条裁定没动）。
+   互斥由 app.js/16f 的 wfSwitchTab 切 .active，静态标记里只有画布那一枚带 active。 */
 .wf-tabs { display: flex; gap: 4px; padding: 6px 0 0; background: var(--panel); border-bottom: 1px solid var(--border); flex: 0 0 auto; }
 .wf-tab {
   padding: 6px 14px;
@@ -115,16 +147,27 @@
 }
 .wf-tab:hover { color: var(--text); background: rgba(255, 255, 255, .05); }
 .wf-tab.active { background: var(--editor-bg); border-color: var(--border); color: var(--text-strong); font-weight: 600; }
+/* 「人工审核」那枚页签上的待处理角标：那条常驻带退役后，「有 N 条等你」不能再靠切进去才看得见。
+   数字由 16g 与格内那句读数同一枚 total、同一档条件画出来（两处不是两把写者）；没有待处理时整枚收起。
+   本仓没有全局 [hidden] 兜底：这里自写了 display:inline-flex，就得自己配那一条收起规则。 */
+.wf-tab-badge { align-self: center; display: inline-flex; align-items: center; margin-left: 6px; padding: 0 6px;
+  border-radius: 8px; font-size: 10.5px; line-height: 15px; font-weight: 600; white-space: nowrap;
+  color: var(--warning); border: 1px solid var(--warning); background: var(--panel-2); }
+.wf-tab-badge[hidden] { display: none; }
 
-/* 内容两格：默认全隐藏，只有 .active 那格显形（互斥由 16f 的 wfSwitchTab 切换）。 */
+/* 三格内容：默认全隐藏，只有 .active 那一格显形（互斥由 16f 的 wfSwitchTab 切换）。
+   画布那一格不自己滚——滚的是画布世界层（.wf-canvas 的 overflow:auto），给它内距就多一条滚动口；
+   审核与运行两格是长表，格自己滚。 */
 .wf-pane { display: none; flex: 1; min-height: 0; }
 .wf-pane.active { display: flex; flex-direction: column; }
-.wf-pane[data-wfpane="canvas"], .wf-pane[data-wfpane="profile"], .wf-pane[data-wfpane="runs"] { background: var(--editor-bg); padding: 12px 18px 16px 0; }
-.wf-pane[data-wfpane="runs"] { gap: 10px; overflow-y: auto; }
-.wf-pane[data-wfpane="runs"] .btn { align-self: flex-start; }
+.wf-pane[data-wfpane="canvas"] { background: var(--editor-bg); padding: 12px 18px 16px 0; }
+.wf-pane[data-wfpane="review"], .wf-pane[data-wfpane="runs"] {
+  background: var(--editor-bg); padding: 12px 24px 16px 24px; gap: 10px; overflow-y: auto; }
+/* 窗里那一枚读数格借同一族颜色，但内距交给窗自己的正文：卡片底部内距已经够，再钉一条 6px 就是双重。 */
+.wf-dlg-hint { padding: 6px 0 0; }
 
-/* 画布区：左画布（可滚动世界层）+ 右常驻节点面板。属性弹窗（.wf-node-pop）盖在画布上。 */
-.wf-canvas-wrap { position: relative; flex: 1; min-height: 340px; display: flex; flex-direction: row; }
+/* 画布区：左画布（可滚动世界层）+ 右常驻节点面板。录入区（.wf-node-pop）排在它下面，不盖任何东西。 */
+.wf-canvas-wrap { position: relative; flex: 1 1 auto; min-height: 340px; display: flex; flex-direction: row; }
 .wf-cv-main { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
 
 /* 画布：新建时为空（.wf-cv-empty 引导）；节点多了可滚动（.wf-cv-world 撑出真实尺寸）。 */
@@ -171,22 +214,43 @@
 .rf-cnode:hover .wf-cnode-x { opacity: 1; }
 .wf-cnode-x:hover { color: var(--cv-err); border-color: var(--cv-err); }
 
-/* 节点属性弹窗：双击节点弹出，盖在画布上方（不遮工具条与运行记录之外整屏）。 */
+/* 节点录入区：双击节点展开的那一格，铺满整块编辑面板（用户 2026-11-06 裁定「录入简历覆盖区域应该到
+   新建工作流打开的整个 panel 上」，下一句「一切节点展开都铺满」把这条定给所有节点类型，一条规则不分档）。
+   它是 .wf-edit 的 flex 子项，别的格子退场后吃满整幅（见下面那条 :not() 规则）；整区自己不滚，
+   滚的是正文那一格——标题带与出口钮都在它外面（批次 13 起钮只住工具栏），正文再长也不需要一条常驻脚。 */
+/* position:relative 只干一件事：给「预览成稿」点出来的那扇窗当定位父级（那扇窗的覆盖范围就是这一块，
+   见本片末尾那三条 .wf-dialog-scoped）。它本身仍在流里、仍不脱流——批次 6 那条判据量的是「盖没盖住
+   画布」，不是这个关键字；e2e 那一格现在两头一起量：位置是 relative，画布那一片是退场而不是被罩住。 */
 .wf-node-pop {
-  position: absolute; z-index: 6;
-  top: 50%; left: 50%; transform: translate(-50%, -50%);
-  width: 460px; max-width: calc(100% - 32px);
-  max-height: calc(100% - 24px); overflow-y: auto;
-  background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius);
-  box-shadow: 0 8px 28px rgba(0,0,0,.35);
+  position: relative;
+  flex: 1 1 auto; min-height: 260px; overflow: hidden;
   display: flex; flex-direction: column;
+  background: var(--panel); border-top: 1px solid var(--stroke); border-bottom: 1px solid var(--stroke);
 }
 .wf-node-pop[hidden] { display: none; }
+.wf-node-pop .wf-np-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+/* 录入区展开时整块编辑面板归它：#wfEdit 里除三格豁免之外的每一格（页签条、画布那一格）全部退场。
+   上一版是「画布收成 240px 一条 + 运行条夹到 22vh」，实测录入区只有 419px（编辑面板 860px 的 49%），
+   用户据此裁定要铺满整块。
+   三格豁免各有一条不能弯的理由：
+   ① .wf-toolbar——批次 13 裁「按钮都放到工具栏」，唯一的按钮落点要是跟着退场，「保存」「立即运行」
+      就在窗展开那一刻一起消失，铺满变成「铺满但什么都按不到」；
+   ② .wf-node-pop——它自己；
+   ③ .wf-save-hint——窗里所有「此刻有话」的出口，跟着退场就成了「点了钮、什么也没说」。它平时带
+      hidden 属性、被下面那条 [hidden] 收成 0 高，所以常态下录入区照旧吃满整幅 860px。
+   选择器用 :not() 逐格豁免，是因为 :where() 那一档特异性（0,2,0）压不住 .wf-toolbar 那一条
+   0,1,0 的 display:flex —— 要的是整格退场，不是被盖住。将来 #wfEdit 里多出一格也自动退场，
+   不必回来补名单（除非它和前两格一样是常驻出口）。 */
+.wf-edit.wf-form-open > :not(.wf-node-pop):not(.wf-save-hint):not(.wf-toolbar) { display: none; }
+/* 旧那条 order:1 随底部出口带一起退役：它把提示搬到录入区下沿，是因为那里住着「保存这张画布」；
+   现在钮在顶栏、提示就在顶栏正下方——DOM 次序本身就是对的，不需要再排。 */
+/* 两张整表本来是「页签格」的画法（自带内距 + 自己滚）。现在住进内联区，
+   内距交给 .wf-np-body 那一层，滚动也归它——留着就是区里套一层滚动条、两侧各多 24px 空边。 */
+.wf-node-pop .wf-rs, .wf-node-pop .wf-brd { padding: 0; overflow: visible; }
 .wf-np-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--border); font-weight: 600; color: var(--text-strong); }
 .wf-np-x { border: none; background: transparent; color: var(--text-dim); cursor: pointer; font-size: 17px; line-height: 1; padding: 2px 6px; border-radius: 4px; }
 .wf-np-x:hover { color: var(--error); background: var(--hover-bg); }
 .wf-np-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
-.wf-np-foot { padding: 10px 14px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; }
 .wf-np-body .form-group { display: flex; flex-direction: column; gap: 4px; }
 .wf-np-body .form-group > label { font-size: 12px; color: var(--text-dim); }
 .wf-np-body textarea { width: 100%; resize: vertical; font-family: var(--mono); font-size: 13px; }
@@ -199,12 +263,26 @@
 .wf-trig-cause { color: var(--warning); }
 .wf-nc-body code, .wf-nc-note code { font-family: var(--mono); background: var(--editor-bg); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; color: var(--accent); }
 
-/* 运行记录 */
+/* 运行记录那一格的头部行：标题在左、刷新在右（旧形状里它是常驻带 .wf-runstrip 的脚）。 */
+.wf-runs-head { display: flex; align-items: center; gap: 8px; }
+.wf-runs-title { font-size: 12px; font-weight: 600; color: var(--text-strong); }
 .wf-runs { overflow-x: auto; }
 .wf-runs-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .wf-runs-table th, .wf-runs-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); color: var(--text); white-space: nowrap; }
 .wf-runs-table th { color: var(--text-dim); font-weight: 600; }
-.wf-runs-table td:last-child { white-space: normal; max-width: 360px; color: var(--text-dim); }
+.wf-runs-table td.wf-run-summary { white-space: normal; max-width: 360px; color: var(--text-dim); }
+.wf-runs-table td.wf-run-acts { white-space: nowrap; }
+/* 绑定员工此刻的运行状态：工作流派发是异步的，表里的「成功」不等于员工跑完。
+   状态条与表头同处一格，不另起窗；运行中才现「终止执行」按钮。 */
+.wf-run-worker { display: flex; align-items: center; gap: 10px; padding: 6px 2px 8px; font-size: 12px; }
+.wf-run-worker-name { color: var(--text-strong); font-weight: 600; }
+.wf-run-worker-busy { color: var(--warning); }
+.wf-run-worker-idle { color: var(--text-dim); }
+/* 批次 13 裁「运行记录里面如果有问题，以报错形式提示」：坏的那一轮整行打标，摘要那一列（后端逐枚
+   点名的病因）换成报错色。状态那一列本来就有自己的三档色，这条把「这一行有问题」提到整行尺度上——
+   读病因不必先把目光对准第三列。skipped 也打标：那一档说的是「一枚都没跑成」，与「跑成了但没投」
+   在屏上不该长成一个样。特异性 (0,3,2) 压得住上面那条 (0,2,1)。 */
+.wf-runs-table tr.wf-run-bad td.wf-run-summary { color: var(--error); }
 .wf-run-ok { color: var(--success); }
 .wf-run-skip { color: var(--warning); }
 .wf-run-fail { color: var(--error); }
@@ -230,49 +308,115 @@
 .wf-np-body select, .wf-np-body input[type="number"] { height: 30px; padding: 0 8px; border: 1px solid var(--border-strong);
   border-radius: 4px; background: var(--input-bg); color: var(--text); font-size: 13px; }
 
-/* ---- 求职档案格（宿主：app.js/16h-workflow-candidate.js） ----
-     状态行是三态的：读出来 / 真没建过 / 读不出来——三句都画在同一格，靠色相分不开，
-     所以 .err 必须比正文重（用户 2026-11-02 口径②：降级要看得见，不只是 toast 一闪）。 */
-.wf-cand { display: flex; flex-direction: column; gap: 10px; padding: 4px 24px 18px 24px; overflow-y: auto; min-height: 0; }
-.wf-cand-status { font-size: 12.5px; line-height: 1.6; color: var(--text-dim); }
-.wf-cand-status.ok { color: var(--success); }
-.wf-cand-status.warn { color: var(--warning); }
-.wf-cand-status.err { color: var(--error); font-weight: 600; }
+/* ---- 简历格（宿主：app.js/16h-workflow-candidate.js） ----
+   批次 13 之前这一格顶上挂着三行常驻读数（「已配置…」状态行、「这几项空着…」缺项横幅、「这枚节点
+   指向档案 id…」引用行），用户当日框掉它们：首屏三行字段被顶到滚动口以下，而且每双击一次就在
+   同一屏重述一遍。话一句没丢，只是挪了时机——保存那一刻、执行前那一现读，落点都是工具栏下方那一格。
+   版式照用户 2026-11-05 给的那张「入职信息登记」，三处形状是照它对齐的：
+   分节是一枚坐在整宽下划线上的实心色块 tab（旧那种「左端一道竖条 + 一行小字」不是它），
+   字段整屏三列等宽、标签在格子正上方，两张行表带表头行与序号列。
+   预览不占这一格的地皮——它改成点「预览成稿」弹出的一扇只读窗，所以这张表吃得到整幅宽度。 */
+.wf-rs { display: flex; flex-direction: column; gap: 12px; padding: 4px 24px 18px 24px; overflow-y: auto; min-height: 0; }
+/* 简历那一排工具（从文档导入 · AI 抽取 / 版式 / 预览成稿 / 下载 Word / 下载 PDF / 重新读取）：
+   2026-11-07 用户框着顶栏那一整排判「框起来的部分不要放工具栏调整到下面来」，它们回到录入区，
+   坐在 .wf-rs 最上面、顶栏以下。整行允许折行；按钮与下拉同高 28px，下沿那道描边把它与「基本信息」那一节分开。
+   导入那一枚的文件口是 hidden input：作者侧 display 会把 UA 的 [hidden]{display:none} 顶掉，这一条把它按死，
+   否则屏上多出一枚「选择文件」控件，两枚并见正是用户要合并掉的形状。 */
+.wf-rs-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 0 0 10px 0; border-bottom: 1px solid var(--border); }
+.wf-rs-tools .btn { height: 28px; padding: 0 12px; font-size: 12.5px; }
+/* 上面那条 padding 简写（0,2,0）会盖掉全局 .btn-loading 的左内距（0,1,0），spinner 就压在字上：
+   这一条 0,3,0 把左侧让出来，复用全局 @keyframes spin 那一枚转圈的 ::before。 */
+.wf-rs-tools .btn.btn-loading { padding-left: 22px; }
+.wf-rs-file[hidden] { display: none; }
 .wf-cand-note { font-size: 11.5px; line-height: 1.7; color: var(--text-faint); }
-.wf-cand-missing { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
-.wf-cand-missing[hidden] { display: none; }
-.wf-cand-missing-lb { color: var(--error); }
-.wf-cand-chip { padding: 1px 8px; border: 1px solid var(--stroke); border-radius: 10px;
-  background: var(--panel-2); color: var(--text-strong); font-size: 11.5px; }
 .wf-cand-path { font-size: 11.5px; font-family: var(--mono); color: var(--text-dim); word-break: break-all; }
-.wf-cand-path.dim { opacity: .75; }
-.wf-cand-file { padding-left: 0; flex-wrap: wrap; }
-.wf-cand-input { font-size: 12px; color: var(--text); max-width: 360px; }
-.wf-cand-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; }
-.wf-cand-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 11.5px; color: var(--text-dim); }
-.wf-cand-field input { height: 30px; box-sizing: border-box; padding: 0 8px; font-size: 13px; outline: none;
-  border: 1px solid var(--border-strong); border-radius: 4px; background: var(--input-bg); color: var(--text); }
-.wf-cand-field input:focus { border-color: var(--accent); }
-.wf-cand-wide { grid-column: 1 / -1; }
 .wf-cand-check { align-self: start; font-size: 12.5px; color: var(--text); }
-.wf-cand-foot { padding-left: 0; }
-.wf-cand-hint { font-size: 12px; color: var(--text-dim); }
-@media (max-width: 900px) { .wf-cand-grid { grid-template-columns: 1fr; } }
+
+.wf-rs-theme { display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
+  color: var(--text-dim); white-space: nowrap; }
+.wf-rs-sel, .wf-rs-field input, .wf-rs-field textarea, .wf-rs-text, .wf-rs-row > input { box-sizing: border-box; min-width: 0;
+  padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 4px;
+  background: var(--input-bg); color: var(--text); font-size: 13px; outline: none; }
+.wf-rs-sel { height: 32px; min-width: 200px; max-width: 300px; padding: 0 6px; }
+/* 工具行里的版式下拉：28px 与同排按钮齐肩、宽度收到一挡（0,2,0 压得住上面那条 0,1,0）。 */
+.wf-rs-tools .wf-rs-sel { height: 28px; min-width: 130px; max-width: 180px; }
+.wf-rs-sel:focus, .wf-rs-field input:focus, .wf-rs-field textarea:focus, .wf-rs-text:focus,
+.wf-rs-row > input:focus { border-color: var(--accent); }
+
+/* 分节头：实心色块 + 一道整宽下划线，色块右侧那段用斜纹补足（与参照图那几节栏目同形）。
+   tab 与斜纹是这一条 flex 行里的两个孩子：下划线归 .wf-rs-sec 自己，色块坐在它上面。 */
+.wf-rs-sec { display: flex; align-items: flex-end; gap: 10px; margin-top: 2px;
+  border-bottom: 1px solid var(--border-strong); }
+.wf-rs-tab { flex: 0 0 auto; padding: 4px 14px; font-size: 13px; font-weight: 600; line-height: 1.3;
+  color: #fff; background: var(--accent); border-radius: 4px 4px 0 0; }
+.wf-rs-rule { flex: 1 1 auto; min-width: 24px; height: 14px;
+  background: repeating-linear-gradient(115deg, var(--border-strong) 0 1px, transparent 1px 8px); }
+/* 节标题下那一行说明：长标签从这里读，不再塞进每格上方那行小字（参照图「从最高学历填起」的位置）。 */
+.wf-rs-hint { font-size: 12px; line-height: 1.6; color: var(--text-faint); }
+
+/* 「＋ 添加」排在表格下方（参照图也是这个次序：先看清表，再决定加不加行）。 */
+.wf-rs-add { align-self: flex-start; height: 24px; padding: 0 10px; font-size: 12px; line-height: 22px;
+  color: var(--success); background: transparent; border: 1px solid var(--stroke); border-radius: 3px; cursor: pointer; }
+.wf-rs-add:hover { border-color: var(--success); }
+
+/* 字段本身：一条小标签 + 一格输入。列宽由外面的 grid 定，这里只管纵向。
+   标签 11.5px→12.5px、格高 30px→32px：整屏铺开以后三列各有一大截地皮，不必再缩字号挤成一坨。 */
+.wf-rs-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12.5px; color: var(--text-dim); }
+.wf-rs-field input { height: 32px; }
+.wf-rs-field textarea { padding: 6px 8px; font-family: inherit; line-height: 1.6; resize: vertical; }
+.wf-rs-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 18px; }
+@media (max-width: 900px) { .wf-rs-grid { grid-template-columns: 1fr; } }
+
+/* 行表：表头那一行与每一行共用同一条 grid，列数由 JS 按列 spec 写进 --wf-rs-cols。
+   两边各自写死数字的话，加一栏就会把表头与行错开半格——那正是「画得出来存不进去」的样式版。
+   第一列是序号，最后一列是行尾那枚 ×。 */
+.wf-rs-table { display: flex; flex-direction: column; gap: 6px; }
+.wf-rs-thead, .wf-rs-row { display: grid; align-items: center; gap: 8px 10px;
+  grid-template-columns: 28px repeat(var(--wf-rs-cols), minmax(0, 1fr)) 28px; }
+.wf-rs-thead { padding: 0 0 4px; font-size: 12px; color: var(--text-dim); border-bottom: 1px solid var(--stroke); }
+.wf-rs-row { padding: 2px 0; }
+.wf-rs-row > input { height: 32px; }
+.wf-rs-idx { text-align: center; font-size: 12px; color: var(--text-faint); }
+.wf-rs-rows-empty { font-size: 11.5px; line-height: 1.6; color: var(--text-faint); }
+.wf-rs-wide { grid-column: 1 / -1; }
+.wf-rs-del { width: 28px; height: 32px; padding: 0; font-size: 15px; line-height: 28px;
+  color: var(--text-dim); background: transparent; border: 1px solid var(--stroke); border-radius: 4px; cursor: pointer; }
+.wf-rs-del:hover { color: var(--error); border-color: var(--error); }
+.wf-rs-text { padding: 6px 8px; font-family: inherit; line-height: 1.6; resize: vertical; }
+
+/* 预览那一侧：它现在只住在「预览成稿」弹出的那一扇窗里（app.js/16h 的 wfRsBuildPreview）。
+   读数条三态 + 那张纸；iframe 里是简历自己的白底版式，外壳不再涂色。
+   高度给 vh 再加一条下限：窗正文那格被 .wf-boot-body 夹在 62vh，纯 vh 在矮屏上会把纸压成一条。 */
+.wf-rs-preview { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.wf-rs-view-head { font-size: 12px; line-height: 1.6; color: var(--text-dim); }
+.wf-rs-notice { font-size: 11.5px; line-height: 1.6; color: var(--text-dim); word-break: break-all; }
+.wf-rs-notice[hidden] { display: none; }
+.wf-rs-notice.ok { color: var(--success); }
+.wf-rs-notice.warn { color: var(--warning); }
+.wf-rs-notice.err { color: var(--error); font-weight: 600; }
+.wf-rs-frame { flex: 0 0 auto; min-height: 480px; height: 56vh; width: 100%; box-sizing: border-box;
+  border: 1px solid var(--stroke); border-radius: 5px; background: #fff; }
+
+/* 「预览成稿」点出来的那一扇窗只盖录入区这一块（app.js/16h 的 wfRsBuildPreview 交第四个参数）。
+   它仍走 .modal.dialog-overlay 那一档的遮罩与 Esc 走法（层序唯一出处在 style.css/05，这里不另起一档），
+   只把定位从「钉在视口」换成「钉在那一格」——左栏工作流列表与整个工作台的外壳留在窗外面，
+   与 2026-11-05 那句「一屏看得见全局」同口径；整片工作台被盖住那种走形由 e2e 的窗矩形判据拦着。
+   录入区自 2026-11-06 起铺满整块编辑面板，所以这扇窗的范围也就是整块面板——页签条与画布那一格此刻本就退场
+   （见上面那条 :not() 规则），不需要再为窗压一条矮画布，旧那三条 :has() 档位因此是死样式，已删。 */
+.modal.wf-dialog-scoped { position: absolute; inset: 0; align-items: stretch; }
+.modal.wf-dialog-scoped .modal-box { width: 100%; max-width: none; max-height: none; border-radius: 0; }
+.modal.wf-dialog-scoped .wf-boot-body { max-height: none; }
+.modal.wf-dialog-scoped .wf-rs-preview { flex: 1 1 auto; }
+.modal.wf-dialog-scoped .wf-rs-frame { flex: 1 1 auto; min-height: 0; height: auto; }
 
 /* ---- 招聘源格（宿主：app.js/16i-workflow-boards.js） ----
-     一张三列可编辑的表 + 每行一枚「试抓」。状态行与档案那格同一套三态色（读出来 / 真没配 / 读不出来），
-     「这几行接不上」的横幅必须可见——它说的是本轮实际跑了几个源，不是一条被吞掉的配置。 */
+   一张七列可编辑的表 + 每行一枚「试抓」。批次 13 之前它顶上同样挂着两行常驻读数（「盘上有 N 行…」
+   与「这几行接不上…」横幅），用户当日一并框掉；那两句话改在现读与保存那一刻落到工具栏下方那一格。
+   与简历那族刻意不同的一档也留在 16i 里说明过：坏行必须现读当场说破，因为一块 token 拼错的行与
+   一填对的行在屏上一模一样，不当场点破就等于不说。 */
 .wf-brd { display: flex; flex-direction: column; gap: 10px; padding: 4px 24px 18px 24px; overflow-y: auto; min-height: 0; }
-.wf-brd-status { font-size: 12.5px; line-height: 1.6; color: var(--text-dim); }
-.wf-brd-status.ok { color: var(--success); }
-.wf-brd-status.warn { color: var(--warning); }
-.wf-brd-status.err { color: var(--error); font-weight: 600; }
 .wf-brd-note { font-size: 11.5px; line-height: 1.7; color: var(--text-faint); }
-.wf-brd-issues { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
-.wf-brd-issues[hidden] { display: none; }
-.wf-brd-issues-lb { color: var(--error); }
-.wf-brd-chip { padding: 1px 8px; border: 1px solid var(--stroke); border-radius: 10px;
-  background: var(--panel-2); color: var(--text-strong); font-size: 11.5px; }
 /* 表头与每一行共用同一条 grid-template-columns：两处不一致时列会错位，
    而那正是「看不出哪一格没填」的形状——所以只用一份定义，两行一起改。 */
 .wf-brd-head, .wf-brd-row { display: grid; gap: 8px; align-items: center;
@@ -293,8 +437,6 @@
 .wf-brd-read { font-size: 11.5px; color: var(--text-faint); overflow-wrap: anywhere; }
 .wf-brd-read.filled { color: var(--text-strong); }
 .wf-brd-empty { grid-column: 1 / -1; font-size: 12px; color: var(--text-faint); padding: 6px 0; }
-.wf-brd-foot { padding-left: 0; }
-.wf-brd-hint { font-size: 12px; color: var(--text-dim); }
 @media (max-width: 1100px) {
   .wf-brd-head { display: none; }
   .wf-brd-head, .wf-brd-row { grid-template-columns: 110px minmax(120px, 1fr) 64px minmax(120px, 1fr) 52px 36px; }
@@ -303,13 +445,22 @@
 
 /* ============ 第 18 轮：招聘源角标 + 窗体内距（逻辑在 app.js/16j） ============ */
 /* 「新建选择窗」那两枚卡片样式（.wf-pick-card / .wf-pick-name）已随窗删除：
-   新建走 16k 的 wfNewWfInline 右栏直接铺画布，页面上不再有卡片可画。 */
+   页面上不再有卡片可画。批次 11（2026-11-06）新建改回一扇窗，但窗里画的是两格表单
+   （#wfDlgName / #wfDlgWorker），不是卡片——那一族样式别再按旧名字找回来。 */
 
 /* 通用窗体与节点属性窗的正文：沿用 .modal-body / .modal-foot，这里只管自己的排布与状态行。
    .modal-body 的内距唯一出处是那 3px，别在这里另起一套（弹窗内距基线）。 */
 .wf-boot-body { max-height: 62vh; }
 .wf-boot-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
 .wf-boot-foot { padding-left: 0; }
+/* 「常用招聘网站」那枚下拉（选项来自 GET /api/ai/workflows/site-presets）。
+   必须两条类名一起写：.modal-body select（style.css/04，特异性 0,1,1）给裸 select 钉了
+   padding:7px 9px + font:inherit，特异性 0,1,0 的单类压不过它，下拉里的文字会被挤成中间一条带
+   （与 #wfDlgWorker 那条同一个坑）。 */
+.wf-boot-body .wf-boot-sel { box-sizing: border-box; width: 100%; min-width: 0; height: 32px;
+  padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 4px;
+  background: var(--input-bg); color: var(--text); font-size: 12.5px; line-height: 30px; outline: none; }
+.wf-boot-body .wf-boot-sel:focus { border-color: var(--accent); }
 
 /* 招聘源卡片上的适配状态角标：脱流挂在卡片右下角，不动卡片尺寸（96×80 是 .rf-cnode 的硬形状）。
    未生成也要显出来 —— 用户得知道这一枚还没去适配那个站，而不是「节点还没配好」。 */
@@ -324,7 +475,9 @@
    它在任何主题下都与 busy 的实线橙、bad 的实线红分得开。 */
 .wf-flow-badge.stale { color: var(--cv-info, var(--text-dim)); border-color: var(--cv-info, var(--text-dim)); border-style: dashed; }
 
-/* 属性弹窗里那行站点序列读数：与 .wf-cand-status 同口径，坏因必须比正文重。 */
+/* 属性弹窗里那行站点序列读数：坏因必须比正文重（口径②）。它曾是窗内那几行常驻读数的同族，
+   批次 13 之后窗里只剩这一行还常驻——因为它说的是「这一枚节点指向的那份序列到底对不对」，
+   双击开窗要回答的正是这句话，挪到保存那一刻等于不答。 */
 .wf-flow-line { font-size: 12px; color: var(--text-dim); line-height: 1.5; margin-top: 8px; overflow-wrap: anywhere; }
 .wf-flow-line.ok { color: var(--success); }
 .wf-flow-line.bad { color: var(--error); font-weight: 600; }
@@ -369,3 +522,33 @@
 /* 就地新增 / 重命名目录时的输入框那一行：沿用 .wf-trow 的 flex 与底色，只把内距收一点夹住输入框。 */
 .wf-tinput-row { padding: 3px 8px; }
 .wf-tempty { font-size: 12px; color: var(--text-dim); padding: 8px 10px; }
+
+/* ── 从任务 / 会话提炼成功执行经验（16w 那一片的弹窗与列表入口） ──
+   这几枚 class 只在这一族里出现：归纳结果的预览块要能滚（步骤最多 12 条 + 避坑点），
+   任务行那枚 ✦ 复用 pdel-btn 的尺寸、只补一个字形大小。 */
+.exp-btn { font-size: 13px; line-height: 1; }
+.wf-exp-preview { max-height: 260px; overflow-y: auto; margin-top: 8px; padding: 8px 10px;
+  box-sizing: border-box; background: var(--editor-bg); border: 1px solid var(--stroke); border-radius: 4px; }
+.wf-exp-summary { font-size: 12px; line-height: 1.6; color: var(--text-dim); }
+.wf-exp-steps { margin: 6px 0 0; padding-left: 20px; font-size: 12px; line-height: 1.7; }
+
+/* 一次提炼落两条：智能式那一枚徽标换个色，让列表里一眼分得出「全固化」与「运行时生成参数」。
+   .wf-ttag 的基类样式在 style.css/04，这里只覆盖配色，不动尺寸与字号。 */
+.wf-ttag.wf-ttag-smart { background: var(--accent-soft, rgba(64, 120, 220, .14));
+  border-color: var(--accent, #4a7cdc); color: var(--accent, #4a7cdc); }
+
+/* workloop 回放节点的完整属性那一格：属性比普通节点多得多，正文要能滚，JSON 用等宽。
+   本仓没有全局 [hidden] 兜底，这枚提示条自写 display，必须配一条 [hidden]。 */
+.wf-node-pop #wfReplayJson { width: 100%; box-sizing: border-box; font-family: var(--mono);
+  font-size: 11.5px; line-height: 1.5; resize: vertical; }
+.wf-node-pop #wfReplayHint[hidden] { display: none; }
+
+/* 执行包边界 / 模型漂移提示：跟保存校验同一带，只在选中回放工作流时出现。
+   本仓没有全局 [hidden] 兜底，自写一条 [hidden] 免得空提示条占着工具栏下方一行。 */
+.wf-exec-note { font-size: 11px; line-height: 1.6; color: var(--warning); margin: 6px 2px 0; }
+.wf-exec-note[hidden] { display: none; }
+.wf-exec-note b { color: var(--text-strong); font-weight: 600; }
+
+/* 提炼弹窗「切换画布」那枚模板下拉：与 .wjx-entry 里的按钮同一行，
+   沿用全局 select 深色样式，只约束宽度，免得十几套模板名把整行撑散。 */
+#wfExpCanvasType { min-width: 190px; max-width: 250px; flex: 0 1 250px; }

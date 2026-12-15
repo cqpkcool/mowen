@@ -1,0 +1,99 @@
+/* 技能编辑器（可视化编辑技能）：面板 #modalSkillEditor（index.html/01j）。
+   两栏布局整族复用工作流 .wf-list-pane / .wf-resizer / .wf-edit-pane / .wf-toolbar /
+   .wf-tabs / .wf-tab / .wf-pane / .wf-empty / .session-header（23-workflow.css），
+   本片只补 sk- 前缀的布局与表单密度。页签互斥靠 [hidden]/.active，尺寸与配色沿用全局 token。 */
+
+/* 顶栏工具条那排动作之外的整屏两栏容器：铺满 .modal.region > .modal-box。 */
+.sk-wrap { display: flex; flex-direction: row; width: 100%; height: 100%; min-height: 0; overflow: hidden; --sk-rail-w: 264px; }
+.sk-left { flex: 0 0 var(--sk-rail-w, 264px); }
+.sk-right { flex: 1 1 auto; }
+.sk-resizer { flex: 0 0 6px; }
+
+/* 左栏技能树：复用 .wf-tree 的 overflow/padding，按根分组的标题行与节点缩进在此定义。 */
+.sk-tree { flex: 1; overflow: auto; padding: 4px 0 10px; }
+.sk-root-h {
+  display: flex; align-items: center; gap: 6px; padding: 7px 10px 5px;
+  font-size: 11px; letter-spacing: .04em; color: var(--text-dim);
+  text-transform: uppercase; border-bottom: 1px solid var(--stroke); margin-top: 4px;
+}
+.sk-root-h:first-child { margin-top: 0; }
+.sk-root-tag { margin-left: auto; font-size: 10px; padding: 0 6px; line-height: 15px; border-radius: 8px; background: var(--panel-2); color: var(--text-dim); }
+.sk-trow { cursor: default; user-select: none; }
+.sk-tleaf { cursor: pointer; }
+/* 选中底色由基类 .wf-trow.wf-tsel（23-workflow.css）统一给，这里不重复读 --list-active-bg
+   （static_list_selection_fence_test.go 钉这档只有一个读者）。 */
+.sk-tleaf .wf-tname { color: var(--text); }
+.sk-trow.wf-tsel .wf-tname { color: var(--accent, var(--text)); font-weight: 600; }
+.sk-tbadge { flex: 0 0 auto; margin-left: auto; padding: 0 5px; font-size: 10px; line-height: 15px; border-radius: 8px; background: var(--panel-2); color: var(--text-dim); }
+.sk-tempty { padding: 14px 12px; font-size: 12px; color: var(--text-dim); line-height: 1.7; }
+
+/* 右栏：空态 / 编辑器二选一。 */
+.sk-empty { margin: auto; text-align: center; }
+.sk-empty-inner { padding: 30px 24px; }
+.sk-empty-title { font-size: 15px; color: var(--text); margin-bottom: 8px; }
+.sk-empty-hint { font-size: 12.5px; color: var(--text-dim); line-height: 1.7; }
+.sk-edit { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.sk-edit[hidden] { display: none; }
+.sk-toolbar { justify-content: flex-start; }
+.sk-title { font-size: 13px; color: var(--text); font-weight: 600; }
+.sk-hint { flex: 0 0 auto; padding: 6px 12px; font-size: 12px; line-height: 1.6; background: var(--panel-2); border-bottom: 1px solid var(--stroke); color: var(--text-dim); }
+.sk-hint[hidden] { display: none; }
+.sk-hint.sk-hint-err { color: var(--error); }
+.sk-hint.sk-hint-ok { color: var(--success); }
+
+/* 页签条与三格：复用 .wf-tabs/.wf-tab 皮肤；.sk-pane 互斥显形，hidden 必须显式收 0。 */
+.sk-tabs { flex: 0 0 auto; }
+.sk-pane { display: none; flex: 1 1 auto; min-height: 0; }
+.sk-pane.active { display: flex; flex-direction: column; }
+.sk-pane[hidden] { display: none; }
+
+/* 表单页签：两列栅格，按内容长度让宽字段整行。 */
+.sk-form {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px; align-content: start; padding: 14px 16px 24px;
+  overflow: auto; flex: 1 1 auto; min-height: 0;
+}
+.sk-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sk-field-wide { grid-column: 1 / -1; }
+.sk-field-body { grid-column: 1 / -1; margin-top: 4px; }
+.sk-label { font-size: 11.5px; color: var(--text-dim); }
+.sk-input { width: 100%; box-sizing: border-box; }
+.sk-textarea-sm { resize: vertical; min-height: 44px; line-height: 1.6; }
+.sk-textarea-body { resize: vertical; min-height: 220px; line-height: 1.7; font-family: var(--mono, ui-monospace, Consolas, monospace); font-size: 12.5px; }
+.sk-checks { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px 22px; padding: 2px 0; }
+.sk-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); }
+
+/* 源码页签：整格等宽文本域。 */
+.sk-source-wrap { flex: 1 1 auto; min-height: 0; display: flex; padding: 12px 16px 18px; }
+.sk-source {
+  flex: 1 1 auto; width: 100%; box-sizing: border-box; resize: none;
+  font-family: var(--mono, ui-monospace, Consolas, monospace); font-size: 12.5px; line-height: 1.65;
+  tab-size: 2;
+}
+
+/* 预览页签：参数条 + 只读结果。 */
+.sk-preview-wrap { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 12px 16px 18px; }
+.sk-preview-bar { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-bottom: 10px; }
+.sk-preview-bar .sk-input { width: auto; flex: 1 1 auto; min-width: 0; }
+.sk-preview-out {
+  flex: 1 1 auto; min-height: 0; overflow: auto; margin: 0; padding: 12px 14px;
+  white-space: pre-wrap; word-break: break-word; font-family: var(--mono, ui-monospace, Consolas, monospace);
+  font-size: 12.5px; line-height: 1.65; color: var(--text); background: var(--panel);
+  border: 1px solid var(--stroke); border-radius: 4px;
+}
+
+/* 「查网上技能」检索窗（动态建在 document.body 上，复用 .modal.dialog-overlay 那层壳）。
+   与确认/输入窗同一套 --dlg-* 内距；这里只补结果列表的排布，不写控件尺寸与配色。 */
+.sk-online-bar { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.sk-online-bar .input { flex: 1 1 auto; min-width: 0; }
+.sk-online-busy { flex: 0 0 auto; font-size: 11.5px; color: var(--text-dim); line-height: 1.6; }
+.sk-online-busy[hidden] { display: none; }
+.sk-online-list { flex: 1 1 auto; min-height: 120px; max-height: 340px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.sk-online-item {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+  border: 1px solid var(--stroke); border-radius: 4px; background: var(--panel);
+}
+.sk-online-meta { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sk-online-name { font-size: 12.5px; color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-online-sub { font-size: 11px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-online-acts { flex: 0 0 auto; display: flex; gap: 6px; }

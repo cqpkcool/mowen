@@ -248,6 +248,50 @@ func (h *WorkflowHandler) saveCandidate(c *services.Ctx) error {
 			cand.ResumePath = prev.ResumePath
 		}
 	}
+	// 这次请求带没带结构化简历，决定的是「姓名这几格归谁表态」：
+	//   - 带了、且里面真有 basic 那一栏 ⇒ 表单是写手，basic 留空就是清空（deriveCandidateFlatFields 照实推）；
+	//   - 其余情况 ⇒ 这一页压根没有那一格（例如只存「投递设置」，或带了一份只有经历的半成品），
+	//     空着不等于「这个人没名字了」，于是逐格沿用盘上那一份。少这一支，一次只改阈值的保存就会
+	//     把整份简历与姓名一起抹成空，而界面上什么都看不出，下一轮预览才说「简历是空的」。
+	cameResume := !blankResumeData(cand.ResumeData)
+	if prev != nil {
+		if !cameResume && len(cand.ResumeData) == 0 {
+			cand.ResumeData = prev.ResumeData
+		}
+		if strings.TrimSpace(cand.ResumeTheme) == "" {
+			cand.ResumeTheme = prev.ResumeTheme
+		}
+		for _, p := range []struct{ to, from *string }{
+			{&cand.Name, &prev.Name}, {&cand.Email, &prev.Email}, {&cand.Phone, &prev.Phone},
+			{&cand.Location, &prev.Location}, {&cand.Title, &prev.Title},
+		} {
+			if strings.TrimSpace(*p.to) == "" {
+				*p.to = *p.from
+			}
+		}
+		// 技能标签按 nil 判「这一页没发」：[]（发了、但清空了）与 nil（压根没这一格）必须分得开，
+		// 否则一清空技能就永远存不下去。
+		if cand.Skills == nil {
+			cand.Skills = prev.Skills
+		}
+		// 投递偏好是值类型，没有 nil 可判，「这一页有没有发它」只能看请求体里那枚键在不在。
+		// 拆成两格以后这一条是承重的：「简历」那一格的 PUT 压根不带 preferences，按零值落盘就等于
+		// 每次保存简历都把「找什么样的工作」与那三道闸门抹掉（MinScore 归 0 退回装配默认，
+		// TargetRoles 归空则下一轮的检索条件没了）。口径与上面 Skills 那格一致：没发 ≠ 清空。
+		// 第二次解同一个 raw 不会再坏（上面已经解成 Candidate 成功过一次）；真坏了就当没发，
+		// 宁可沿用盘上那一份，也不凭一次读不懂的请求体清空用户的东西。
+		var sentKeys map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &sentKeys)
+		if _, sent := sentKeys["preferences"]; !sent {
+			cand.Preferences = prev.Preferences
+		}
+		if cand.YearsExp == 0 {
+			cand.YearsExp = prev.YearsExp
+		}
+	}
+	if cameResume {
+		deriveCandidateFlatFields(&cand)
+	}
 	if cand.CreatedAt == 0 && prev != nil && prev.CreatedAt != 0 {
 		cand.CreatedAt = prev.CreatedAt
 	}
@@ -287,6 +331,10 @@ func (h *WorkflowHandler) registerCandidateRoutes(r *services.Router) {
 	r.Get("/api/ai/workflows/candidate", h.getCandidate)
 	r.Put("/api/ai/workflows/candidate", h.saveCandidate)
 	r.Post("/api/ai/workflows/candidate/extract", h.extractCandidate)
+	// 简历那三条（版式清单 / 按数据渲染的预览 / 导出下载）见 workflow_candidate_resume.go。
+	r.Get("/api/ai/workflows/candidate/themes", h.listResumeThemes)
+	r.Post("/api/ai/workflows/candidate/preview", h.previewCandidateResume)
+	r.Post("/api/ai/workflows/candidate/export", h.exportCandidateResume)
 }
 
 // plainResumeText 把文本类简历的字节换成正文。

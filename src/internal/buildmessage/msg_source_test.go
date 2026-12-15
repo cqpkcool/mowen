@@ -24,6 +24,7 @@ var expectedBlockSources = map[string]string{
 	BlockTodo:        SrcTodo,
 	BlockConstraints: SrcConstraints,
 	BlockCompacted:   SrcCompacted,
+	BlockExperienceGuidance: SrcExperience,
 	BlockUserMemory:  SrcUserMemory,
 	BlockAnchor:      SrcAnchor,
 	BlockRecall:      SrcRecall,

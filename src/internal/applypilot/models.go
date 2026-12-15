@@ -15,7 +15,10 @@
 // 测试用桩注入）；真实运行由 workflow 模块在后端进程内装配（见 src/internal/workflow）。
 package applypilot
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Candidate 一名「AI 求职员工」的档案（AI 求职员工数据库的主表）。
 //
@@ -33,9 +36,26 @@ type Candidate struct {
 	ResumeText  string   `json:"resume_text"` // 简历纯文本（用于 keyword similarity）
 	ResumePath  string   `json:"resume_path"` // 简历本地文件路径（投递时上传）
 	Preferences Prefs    `json:"preferences"` // 投递偏好（目标职位 / 地点 / 薪资 / 排除词）
-	Status      string   `json:"status"`      // active / paused / archived
-	CreatedAt   int64    `json:"created_at"`
-	UpdatedAt   int64    `json:"updated_at"`
+	// ResumeData 简历的**结构化正文**（配套数据 JSON），形状＝模板引擎那份契约：
+	// basic / experience / projects / customData / skillContent / selfEvaluationContent
+	// （键名逐字取自 internal/template/render.ResumeRenderData 的 json tag，教育经历落在
+	// customData 的某一栏——契约里没有专门的学历字段，也不许在这里手抄一份，见 contract.go
+	// 「白名单不许手抄」那条）。
+	//
+	// 存原始字节而不是结构体，两件事是承重的：
+	//  1. 渲染侧 render.RenderBytes 吃的正是 JSON 字节，转成结构体再解回来只是多一道会丢字段的来回；
+	//  2. 「这份数据有哪些栏目」由**模板引用到什么**决定，这里钉一份结构体就是第二把尺。
+	//
+	// 与上面那几格平铺字段（name/email/…）的关系：录入表单是唯一的写手，保存那一刻
+	// 由 basic 那一栏把平铺字段推出来（见 handler 的 deriveCandidateFlatFields）——
+	// 姓名以录入为准，评分与投递读的平铺那几格因此永远不会和简历正文各说一套。
+	ResumeData json.RawMessage `json:"resume_data,omitempty"`
+	// ResumeTheme 预览与导出这份简历时用哪一套版式：模板库里的 id
+	// （出厂那 9 枚交裸名 classic，用户上传的是库内相对路径）。留空按出厂缺省 classic 走。
+	ResumeTheme string `json:"resume_theme,omitempty"`
+	Status      string `json:"status"` // active / paused / archived
+	CreatedAt   int64  `json:"created_at"`
+	UpdatedAt   int64  `json:"updated_at"`
 	// ColumnErrs 只在读侧存在（`json:"-"`，绝不落库）：档案里某一列的 JSON 坏掉时，这里点名
 	// 「哪一列、为什么、因此本轮按什么算」。旧实现把解码错误直接丢掉，坏列读成零值，
 	// 分数与闸门都跟着变，而界面上一句病因都没有（口径②）。

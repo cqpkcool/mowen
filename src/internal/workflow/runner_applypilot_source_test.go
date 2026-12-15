@@ -53,8 +53,8 @@ func TestApplyPilotRunner_ReadsCandidateEveryRound(t *testing.T) {
 	}
 	// 指路那句也在判据里：用户报这个缺陷的原话就是照抄了「请在 <数据根>/applypilot/candidate.json 配置」，
 	// 手抄 JSON 正是这一轮要结束的形状，所以文案退回只给路径不说面板，就算坏了。
-	if !strings.Contains(summary, "求职档案") {
-		t.Fatalf("「没配」要指路到面板上的「求职档案」：%q", summary)
+	if !strings.Contains(summary, "「简历」") {
+		t.Fatalf("「没配」要指路到面板上的「简历」节点窗：%q", summary)
 	}
 
 	// 用户在面板上保存了档案（这里只改盘上那份的来源，不重新装配 runner）。
@@ -106,7 +106,7 @@ func TestApplyPilotRunner_UnreadableCandidateNamesCause(t *testing.T) {
 		t.Errorf("读不出来不许说成「没配」（那会把人指向覆盖那份原文）：%q", summary)
 	}
 	// 指路那句仍然要说：这一格确实也能直接写文件，两条并存才完整。
-	if !strings.Contains(summary, "求职档案") {
+	if !strings.Contains(summary, "「简历」") {
 		t.Errorf("要说上去哪儿改档案：%q", summary)
 	}
 }

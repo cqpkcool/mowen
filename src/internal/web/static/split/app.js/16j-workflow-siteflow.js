@@ -2,8 +2,10 @@
   //
   // 这一片管三件事：
   //   1. 新建工作流已改为内联（16k 的右键菜单「新建工作流」直接在右栏铺简历 + 招聘源两节点画布，
-  //      不弹窗）；这一片只负责这两枚节点的卡片元数据与双击属性格（上传简历、录站点信息）+ 右击生成工作流。
-  //   2. 简历 / 招聘源这两枚节点的卡片元数据与双击属性格（上传简历、录站点信息）。
+  //      不弹窗）；这一片负责这两枚节点的卡片元数据、双击属性窗的拼接与右击生成工作流。
+  //   2. 简历 / 招聘源这两枚节点的**双击属性窗就是录入的地方**（用户 2026-11-05 裁定：
+  //      录入走双击节点、不住页签；批次 12 回来的那三枚页签只管画布/人工审核/运行记录三格读数）。窗里的表单本体不在这片：
+  //      简历那一整张表在 16h、看板那张表在 16i，这里只按节点类型把它们拼进窗体并叫各自的现读。
   //   3. 右击招聘源节点 →「生成工作流」：后台让 agentloop 在那个站上真跑一遍，跑通的步骤序列
   //      按 (workflow_id, node_id) 存进 ap_site_flows；界面上用角标显示 未生成 / 生成中 / 已验证 N 步 / 失败，
   //      并把病因原样挂在 title 上（口径②：降级必须点名，这里连「还没生成」与「读不出来」都不许混）。
@@ -35,18 +37,24 @@
   // 那既不是「还没生成」也不是「生成失败」，是一句没人认领的谎话（口径②：坏读必须当场收回来）。
   var wfFlowTimers = {};
 
-  /** 一条覆盖在工作台之上的窗。用 .modal.dialog-overlay 那一档（z 10002）不是装饰：
+  /** 一条窗：不给 host 就盖在整个工作台之上，给 host 就只盖 host 那一块（.wf-dialog-scoped）。
+   *  第四枚参数 host 是 2026-11-06 那条裁定「预览那扇窗只盖录入区」的落点：窗的尺寸跟着 host 走，
+   *  不吃视口。批次 10（同日）之后录入区就是整块编辑面板，所以这扇窗外面只剩左侧工作流列表那一栏
+   *  ——画布、右栏节点面板与页签条在录入区展开时本就整族退场，不是被这扇窗盖住的。
+   *  用 .modal.dialog-overlay 那一档（z 10002）不是装饰：
    *  工作台本身是 .modal（z 50），少那一档就把这张窗画在它底下，点了没反应。
    *  Escape 必须 stopPropagation：bindModals 在 document 上挂了「Esc 关掉所有 .modal」，
    *  不拦的话一次 Esc 把这张窗和它背后的工作台整层一起关掉（confirmDialog 同因）。
    *  返回 { body, foot, close }；close 只收这一张。 */
-  function wfDialog(title, width, bodyHtml) {
+  function wfDialog(title, width, bodyHtml, host) {
     var overlay = document.createElement('div');
-    overlay.className = 'modal dialog-overlay';
+    overlay.className = 'modal dialog-overlay' + (host ? ' wf-dialog-scoped' : '');
     overlay.hidden = false;
     var box = document.createElement('div');
     box.className = 'modal-box';
-    box.style.width = width + 'px';
+    // 有定位父级时宽度交给样式（见 23-workflow.css 那三条 scoped 规则）：这一扇窗吃的是它盖住的
+    // 那一块，写死像素会在窄窗口里从父级两侧撑出去。
+    if (!host) box.style.width = width + 'px';
 
     var head = el('div', 'modal-head');
     head.appendChild(document.createTextNode(title));
@@ -68,148 +76,61 @@
     overlay.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); overlay.remove(); }
     });
-    document.body.appendChild(overlay);
+    (host || document.body).appendChild(overlay);
     return { body: body, foot: foot, close: function () { overlay.remove(); } };
-  }
-
-  /** 上传简历 → 草稿（multipart，与档案页同一条路由；api() 只发 JSON，所以这里走 fetch）。 */
-  function wfBootExtract(file) {
-    var fd = new FormData();
-    fd.append('file', file);
-    return fetch('/api/ai/workflows/candidate/extract', { method: 'POST', body: fd })
-      .then(function (res) {
-        return res.text().then(function (txt) {
-          var j = null;
-          try { j = txt ? JSON.parse(txt) : null; } catch (e) { j = null; }
-          if (!j) throw new Error('HTTP ' + res.status + ' 响应不是合法 JSON');
-          if (j.ok !== true) throw new Error(j.message || ('HTTP ' + res.status));
-          return j.data;
-        });
-      });
-  }
-
-  // 窗体读到的草稿 + 盘上那份的来历，拼成 PUT 的 body 用。
-  var wfBootDraft = null;
-
-  /** 把窗体这几格并进盘上那份档案再落盘。键名按 Candidate 的 json tag，别自创形状。 */
-  function wfBootPutCandidate(ex, limit) {
-    var base = (wfBootDraft && wfBootDraft.candidate) || {};
-    var p = base.preferences || {};
-    var body = {
-      id: base.id || '',
-      created_at: base.created_at || 0,
-      status: base.status || 'active',
-      updated_at: base.updated_at || 0,
-      resume_path: (ex && ex.resumePath) || base.resume_path || '',
-      resume_text: base.resume_text || '',
-      name: wfBootVal('#wfBtReal') || base.name || '',
-      email: wfBootVal('#wfBtMail') || base.email || '',
-      phone: wfBootVal('#wfBtPhone') || base.phone || '',
-      location: wfBootVal('#wfBtCity') || base.location || '',
-      title: wfBootVal('#wfBtRole') || base.title || '',
-      years_exp: base.years_exp || 0,
-      skills: base.skills || [],
-      preferences: {
-        target_roles: p.target_roles || [],
-        locations: p.locations || [],
-        exclude_words: p.exclude_words || [],
-        remote_ok: !!p.remote_ok,
-        min_salary: p.min_salary || 0,
-        min_score: p.min_score || 0,
-        max_per_company: p.max_per_company || 0,
-        max_per_round: p.max_per_round || 0
-      }
-    };
-    if (ex && ex.candidate) wfBootMergeDraft(body, ex.candidate);
-    var role = wfBootVal('#wfBtRole');
-    if (role && body.preferences.target_roles.indexOf(role) < 0) body.preferences.target_roles.push(role);
-    var city = wfBootVal('#wfBtCity');
-    if (city && body.preferences.locations.indexOf(city) < 0) body.preferences.locations.push(city);
-    // max_per_round 就是「每轮最多投几家」这一格的答案：投递闸门只读档案，不读画布上的 limit，
-    // 两边不同值会让用户以为设了 5 结果投了 20（裁定③：旋钮加了就要真生效）。
-    if (limit > 0) body.preferences.max_per_round = limit;
-    return api('PUT', '/api/ai/workflows/candidate', body);
-  }
-
-  /** 模型读出的那一份填进没被用户点名的格：姓名列都填了才以用户为准，其余沿用草稿。 */
-  function wfBootMergeDraft(body, c) {
-    var keys = ['email', 'phone', 'location', 'title', 'name'];
-    keys.forEach(function (k) { if (!body[k] && c[k]) body[k] = c[k]; });
-    if (!body.resume_text && c.resume_text) body.resume_text = c.resume_text;
-    if (!body.resume_path && c.resume_path) body.resume_path = c.resume_path;
-    if ((!body.skills || !body.skills.length) && c.skills) body.skills = c.skills;
-    if (c.years_exp && !body.years_exp) body.years_exp = c.years_exp;
-    var cp = c.preferences || {};
-    var pr = body.preferences;
-    if ((!pr.target_roles || !pr.target_roles.length) && cp.target_roles) pr.target_roles = cp.target_roles;
-    if ((!pr.locations || !pr.locations.length) && cp.locations) pr.locations = cp.locations;
-    if ((!pr.exclude_words || !pr.exclude_words.length) && cp.exclude_words) pr.exclude_words = cp.exclude_words;
-  }
-
-  function wfBootVal(sel) {
-    var e = document.querySelector(sel);
-    return e ? (e.value || '').trim() : '';
   }
 
   // ------------------------------------------------ 双击属性弹窗里的那两格（16f 各调一行）
 
-  /** 简历 / 招聘源两枚节点的属性正文；其它类型返回空串，16f 那句拼接就不改变旧画布。 */
+  /** 简历 / 招聘源两枚节点的属性正文；其它类型返回空串，16f 那句拼接就不改变旧画布。
+   *
+   *  这两扇窗是各自那份数据的唯一录入入口：旧形状里窗上另挂一枚「上传简历并生成档案」、
+   *  页签格里再挂一枚「从文档导入」，同一件事两把入口、两种落盘写法（一把带来历、一把靠继承），
+   *  上一批已经收敛成一把——就是窗里那一张表。 */
+  /** 这一枚节点的窗里有没有自己的录入本体（简历那张表 / 招聘源那四格加看板表）。
+   *  三处都问它，判据只留一份：画不画那行重复标题、工具栏给不给那一排钮、正文分不分派。
+   *  分成三处各写一遍的话，改一处就长成「标题省下了、钮还是没跟着换」那种半截形状。 */
+  function wfNodePopOwnsForm(node) {
+    return !!node && (node.type === 'wf_resume' || node.type === 'wf_source');
+  }
+
+  // 2026-11-07 裁定「框起来的部分不要放工具栏调整到下面来」：简历窗那一排工具钮回到录入本体里，
+  // 由 16h 的 wfResumeFormHtml 拼在表最上面那条 .wf-rs-tools；这里不另挂一条拼接，免得屏上出现两排。
+  // 招聘源那两枚仍在顶栏，由 16f 的 wfRenderToolbarActions 现填。
   function wfNodePopExtraHtml(node) {
     if (node.type === 'wf_resume') {
-      var cid = (node.config && node.config.candidateId) || '';
-      var here = wfCandRowHtml();
-      return '<div class="form-group"><label>简历档案</label>' + (cid ? ('<div class="wf-nc-body">' + esc(cid) + '</div>') :
-        '<div class="wf-nc-note">还没选档案：上传一份简历就地生成，或到「求职档案」页签逐项填好再回来保存。</div>') + here + '</div>' +
-        '<div class="form-group"><label>上传简历并生成档案</label>' +
-        '<input id="wfNodeResumeFile" type="file" accept=".pdf,.docx,.doc,.pptx,.xlsx,.html,.htm,.txt,.md" />' +
-        '<button class="btn ghost" id="wfNodeResumeGo" type="button" style="margin-top:6px">读取并生成</button>' +
-        '<div class="wf-nc-note">读正文要调一次模型（十几秒）。成功后这份节点就指向那条档案，投递时发的是刚存下的那份原件。</div></div>' +
-        '<button class="btn ghost" id="wfNodeResumeTab" type="button">去「求职档案」页签修改</button>';
+      return wfResumeFormHtml();
     }
     if (node.type === 'wf_source') {
       var cfg = node.config || {};
       var f = wfSiteFlows[node.id];
       var line = wfFlowLineText(node, f);
-      return '<div class="wf-boot-grid">' +
+      return '<div class="form-group"><label>常用招聘网站</label>' +
+        '<select id="wfNodeSitePreset" class="wf-boot-sel"><option value="">正在读后端那份站点清单…</option></select></div>' +
+        '<div class="wf-nc-note" id="wfNodeSitePresetNote">选一家会把它的站点域名与首页网址写进下面两格，' +
+        '两格照旧可以自己改；具体职位页请自己粘到「入口网址」那一格。</div>' +
+        '<div class="wf-boot-grid">' +
         '<div class="form-group"><label>站点域名</label><input id="wfNodeSite" type="text" value="' + esc(cfg.site || '') + '" placeholder="zhipin.com" /></div>' +
         '<div class="form-group"><label>入口网址</label><input id="wfNodeUrl" type="text" value="' + esc(cfg.url || '') + '" placeholder="https://…"' + ' /></div>' +
         '<div class="form-group"><label>搜索关键词</label><input id="wfNodeKey" type="text" value="' + esc(cfg.keywords || '') + '" /></div>' +
         '<div class="form-group"><label>城市</label><input id="wfNodeCity" type="text" value="' + esc(cfg.city || '') + '" /></div>' +
         '</div>' +
         '<div class="wf-nc-note" id="wfNodeRoundCap">正在读盘上那份档案的「单轮上限」…</div>' +
-        '<button class="btn ghost" id="wfNodeProfileTab" type="button" style="margin-bottom:6px">去「求职档案」页签改「单轮上限」</button>' +
         '<div class="wf-flow-line ' + wfFlowKind(f) + '">' + esc(line) + '</div>' +
         '<div class="wf-nc-note">这一格存的是「投哪个站」；那份在该站上真跑通过的操作序列存在后台的站点工作流表里，一个招聘源一份。' +
-        '右击卡片上的输出接口选「生成工作流」去让它跑一遍。</div>';
+        '右击卡片上的输出接口选「生成工作流」去让它跑一遍。</div>' +
+        // 公开职位看板那张表（boards.json）与上面这四格管的不是一件事：四格说的是「去哪个站跑序列」，
+        // 这张表说的是「哪几块看板提供职位列表」。两处都住在这一枚节点的窗里，各存各的文件。
+        wfBoardsFormHtml();
     }
     return '';
   }
 
-  /** 简历那格附带的盘上档案摘要（只读，来自「求职档案」那条 GET）。 */
-  function wfCandRowHtml() {
-    return '<div class="wf-nc-note" id="wfNodeCandRow">正在读盘上的档案…</div>';
-  }
-
-  /** 属性正文里的控件接监听；必须在 16f 那句 box.innerHTML 之后调，否则元素还不存在。 */
+  /** 属性正文里的控件接监听；必须在 16f 那句 box.innerHTML 之后调，否则元素还不存在。
+   *  两扇窗各自的「接监听 + 现读盘上那一份」都交给宿主那一片（16h / 16i）：
+   *  窗体每次重建，监听必须跟着重绑一次，现读也必须每开一次敲一次。 */
   function wfNodePopExtraBind(node) {
-    if (node.type === 'wf_resume') {
-      var tab = document.querySelector('#wfNodeResumeTab');
-      if (tab) tab.addEventListener('click', function () { wfCloseNodePop(); wfSwitchTab('profile'); wfLoadCandidate(); });
-      var go = document.querySelector('#wfNodeResumeGo');
-      if (go) go.addEventListener('click', function () { wfNodeResumeUpload(node, go); });
-      api('GET', '/api/ai/workflows/candidate').then(function (d) {
-        var row = document.querySelector('#wfNodeCandRow');
-        if (!row) return;
-        var c = (d && d.candidate) || {};
-        row.textContent = d && d.configured === true
-          ? ('盘上那份：' + (c.name || '（没名字）') + ' · ' + (c.title || '（没岗位）') + ' · ' + (c.resume_path ? '有原件' : '没有原件') + ' · id ' + (c.id || ''))
-          : '盘上还没有档案：先上传或到「求职档案」页签建一份。';
-      }).catch(function (e) {
-        var row = document.querySelector('#wfNodeCandRow');
-        if (row) row.textContent = '档案读不出来：' + ((e && e.message) || '服务未响应');
-      });
-      return;
-    }
+    if (node.type === 'wf_resume') { wfResumeFormOpen(); return; }
     if (node.type !== 'wf_source') return;
     var fields = [['wfNodeSite', 'site'], ['wfNodeUrl', 'url'], ['wfNodeKey', 'keywords'], ['wfNodeCity', 'city']];
     fields.forEach(function (pair) {
@@ -220,47 +141,97 @@
         node.config[pair[1]] = (e.value || '').trim();
       });
     });
-    var tab2 = document.querySelector('#wfNodeProfileTab');
-    if (tab2) tab2.addEventListener('click', function () { wfCloseNodePop(); wfSwitchTab('profile'); wfLoadCandidate(); });
+    // 看板那张表（boards.json）也住在这扇窗里：监听与现读交给 16i，窗体每次重建都要重来一遍。
+    wfBoardsFormOpen();
+    // 常用招聘网站那枚下拉：清单每开一次窗现读一次，窗体重建后监听要跟着重绑。
+    wfSitePresetOpen(node);
     // 这一格限的是「整条工作流一轮投几家」，闸门只读档案那一份（runner_siteflow 里那条裁定）：
-    // 画布上再挂一个没人读的输入框就是骗人，所以这里现读档案里的数，并把改它的落点给出来。
+    // 画布上再挂一个没人读的输入框就是骗人，所以这里现读档案里的数，并把改它的那扇窗点名。
     api('GET', '/api/ai/workflows/candidate').then(function (d) {
       var row = document.querySelector('#wfNodeRoundCap');
       if (!row) return;
       var c = (d && d.candidate) || {};
       var n = (c.preferences && c.preferences.max_per_round) || 0;
       row.textContent = d && d.configured === true
-        ? ('本轮上限：' + (n > 0 ? (n + ' 条') : '档案里没填，闸门按缺省 20 条') + '（限的是这一整条工作流一轮投几家，不是这一枚节点）')
-        : '本轮上限：盘上还没有档案，闸门按缺省 20 条走（右击「招聘源」生成前先在「求职档案」建一份）。';
+        ? ('本轮上限：' + (n > 0 ? (n + ' 条') : '档案里没填，闸门按缺省 20 条') +
+          '（限的是这一整条工作流一轮投几家，不是这一枚节点；改它在「简历」节点那扇窗的「投到哪为止」那一节）')
+        : '本轮上限：盘上还没有档案，闸门按缺省 20 条走（双击那枚「简历」节点建一份，右击生成就用得上）。';
     }).catch(function (e) {
       var row = document.querySelector('#wfNodeRoundCap');
       if (row) row.textContent = '档案读不出来：' + ((e && e.message) || '服务未响应') + '（这一格因此没有数，别按缺省 20 条理解）';
     });
   }
 
-  /** 节点上直接上传简历：读草稿 → 与盘上那份合并落盘 → 把 candidateId 写进这一枚节点，并重画属性窗。
-   *  必须合并而不是直发草稿：extract 那条路由抹掉了草稿的 id（后端不许模型编身份），
-   *  直接 PUT 就等于另建一个人，库里那些投递记录还挂在旧 id 上（去重与每家上限会从头再来）。 */
-  function wfNodeResumeUpload(node, btn) {
-    var input = document.querySelector('#wfNodeResumeFile');
-    var f = input && input.files && input.files[0];
-    if (!f) { toast('先选一份简历文件', 'err'); return; }
-    btn.disabled = true;
-    api('GET', '/api/ai/workflows/candidate')
-      .then(function (d) { wfBootDraft = d || {}; return wfBootExtract(f); })
-      .then(function (got) { return wfBootPutCandidate(got, 0); })
-      .then(function (saved) {
-        var sc = (saved && saved.candidate) || saved || {};
+  // ------------------------------------------------ 常用招聘网站的下拉（清单在后端，这里只现读）
+
+  /** 那枚「常用招聘网站」下拉：选项整份来自 GET /api/ai/workflows/site-presets。
+   *  前端绝不抄第二份站点清单——加一家只改后端 applypilot.SitePresets 一处，手抄的第二份
+   *  会静默漂（16h 那条版式清单同一条理由）。
+   *  选中一家把「站点域名」「入口网址」两格写成它的域名与首页，并同步进 node.config
+   *  （那两格的 input 监听不会因为程序改值而触发，所以这里必须自己写一遍）。
+   *  下拉只是个动作，不是那两格的镜像：随后手改域名就把下拉退回「（自己填）」——
+   *  挂着某一家名字、格子里填的却是别家，那是一次谎（口径②）。 */
+  function wfSitePresetOpen(node) {
+    if (!document.querySelector('#wfNodeSitePreset')) return;
+    var want = ((node.config || {}).site || '').trim();
+    api('GET', '/api/ai/workflows/site-presets').then(function (d) {
+      var row = document.querySelector('#wfNodeSitePreset');
+      var note = document.querySelector('#wfNodeSitePresetNote');
+      if (!row) return;
+      var list = (d && d.sites) || [];
+      row.innerHTML = '';
+      var custom = document.createElement('option');
+      custom.value = '';
+      custom.textContent = '（自己填）';
+      row.appendChild(custom);
+      list.forEach(function (s) {
+        var o = document.createElement('option');
+        o.value = s.domain;
+        o.textContent = s.name + ' · ' + s.domain;
+        row.appendChild(o);
+      });
+      var hit = null;
+      list.forEach(function (s) { if (s.domain === want) hit = s; });
+      row.value = hit ? want : '';
+      if (note) {
+        if (!list.length) {
+          note.textContent = '后端那份站点清单是空的（一家都没交回来），只能用「自己填」。';
+        } else if (want && !hit) {
+          note.textContent = '这一枚存的站点域名「' + want + '」不在常用清单里，所以显示「（自己填）」，下面两格照旧原样。';
+        } else {
+          note.textContent = '选一家会把它的站点域名与首页网址写进下面两格，两格照旧可以自己改；' +
+            '具体职位页请自己粘到「入口网址」那一格。';
+        }
+      }
+      row.addEventListener('change', function () {
+        var picked = null;
+        var v = (row.value || '').trim();
+        list.forEach(function (s) { if (s.domain === v) picked = s; });
+        if (!picked) return;
         if (!node.config) node.config = {};
-        node.config.candidateId = sc.id || '';
-        wfOpenNodePop(node.id);
-        toast('档案已生成，节点已指向它', 'ok');
-      })
-      .catch(function (e) {
-        // 后端点名了坏在哪一环（格式不支持 / 正文是空的 / 模型没配）。这里只转述，不猜。
-        toast('生成失败：' + ((e && e.message) || '服务未响应'), 'err');
-      })
-      .then(function () { btn.disabled = false; });
+        node.config.site = picked.domain;
+        node.config.url = picked.homeUrl;
+        var site = document.querySelector('#wfNodeSite');
+        var url = document.querySelector('#wfNodeUrl');
+        if (site) site.value = picked.domain;
+        if (url) url.value = picked.homeUrl;
+      });
+      var siteInput = document.querySelector('#wfNodeSite');
+      if (siteInput) {
+        siteInput.addEventListener('input', function () {
+          var cur = document.querySelector('#wfNodeSitePreset');
+          if (cur) cur.value = '';
+        });
+      }
+    }).catch(function (e) {
+      // 清单读不出来不等于「没有常用网站」：那一句必须说得出病因（口径②），
+      // 同时留下「自己填」这条路——下面两格本来就不依赖这份清单。
+      var row = document.querySelector('#wfNodeSitePreset');
+      if (row) row.innerHTML = '<option value="">（自己填）</option>';
+      var note = document.querySelector('#wfNodeSitePresetNote');
+      if (note) note.textContent = '站点清单读不出来：' + ((e && e.message) || '服务未响应') +
+        '（这不是「没有常用网站」，是那一份没读到；下面两格照旧可以自己填）';
+    });
   }
 
   // ------------------------------------------------ 右击输出接口：生成 / 轮询 / 角标
@@ -274,14 +245,15 @@
       if (!n) return;
       var items = [];
       if (n.type === 'wf_source') items = [{ act: 'gen', label: wfGenLabel(n) }, { act: 'detail', label: '查看这一份站点工作流' }];
-      if (n.type === 'wf_resume') items = [{ act: 'profile', label: '去「求职档案」页签修改' }];
+      if (n.type === 'wf_resume') items = [{ act: 'profile', label: '修改简历与投递设置（双击这枚节点也是它）' }];
       if (!items.length) return;
       e.preventDefault();
       e.stopPropagation();
       mowenCtxOpen(e.clientX, e.clientY, items, function (act) {
         if (act === 'gen') wfGenerateFlow(n.id);
         if (act === 'detail') wfShowFlowDetail(n.id);
-        if (act === 'profile') { wfSwitchTab('profile'); wfLoadCandidate(); }
+        // 录入不住页签：这枚节点的双击属性窗就是录入的地方，菜单只做「把那扇窗打开」这一件事。
+        if (act === 'profile') wfOpenNodePop(n.id);
       });
     };
   }

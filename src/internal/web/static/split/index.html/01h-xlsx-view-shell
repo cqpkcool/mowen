@@ -1,0 +1,165 @@
+<!-- ========================= 首页标签式 Excel 预览：一枚可复用的外壳模板 =========================
+     每打开一份 Excel，16n 就从这里 clone 一份，挂进顶栏标签栏（12f）对应的一张整窗面板。
+     外观按 Microsoft Excel「开始」页：白色功能区八枚页签 + 七组控件 + 编辑栏 + 白底网格
+     + 底部工作表标签栏 + 状态栏（就绪 / 计数 / 缩放 100%），主色是 Excel 的 #217346 绿。
+     除「切页签 / 选表 / 选格回显编辑栏 / 缩放」以外，控件都是纯外观，不接写侧——
+     与 Word / PowerPoint 那两路同一裁定（2026-11-05「全按图1」）。
+     纸面网格由后端独立的 xlsxview 读者供 /files/xlsx-view，不复用 sheetproc 的 RenderHTML。 -->
+<template id="xvShell">
+  <div class="xv-root">
+    <div class="xv-tabbar" role="tablist" aria-label="功能区页签">
+      <button type="button" class="xv-rtab active" data-xv-tab="home" role="tab" aria-selected="true">开始</button>
+      <button type="button" class="xv-rtab" data-xv-tab="insert" role="tab" aria-selected="false">插入</button>
+      <button type="button" class="xv-rtab" data-xv-tab="layout" role="tab" aria-selected="false">页面布局</button>
+      <button type="button" class="xv-rtab" data-xv-tab="formulas" role="tab" aria-selected="false">公式</button>
+      <button type="button" class="xv-rtab" data-xv-tab="data" role="tab" aria-selected="false">数据</button>
+      <button type="button" class="xv-rtab" data-xv-tab="review" role="tab" aria-selected="false">审阅</button>
+      <button type="button" class="xv-rtab" data-xv-tab="view" role="tab" aria-selected="false">视图</button>
+      <button type="button" class="xv-rtab" data-xv-tab="help" role="tab" aria-selected="false">帮助</button>
+      <span class="xv-tabbar-tail"></span>
+    </div>
+
+    <div class="xv-ribbon">
+      <!-- 开始：剪贴板 / 字体 / 对齐方式 / 数字 / 样式 / 单元格 / 编辑，共七组 -->
+      <div class="xv-ribbon-page" data-xv-page="home">
+        <div class="xv-group xv-g-clipboard">
+          <div class="xv-group-body">
+            <button type="button" class="xv-big" data-xv-a="paste" title="粘贴">
+              <span class="xv-big-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="18" rx="2"/><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h6"/></svg></span>
+              <span class="xv-big-text">粘贴 <span class="xv-caret">▾</span></span>
+            </button>
+            <div class="xv-stack">
+              <button type="button" class="xv-mini" data-xv-a="cut"><span class="xv-glyph">✂</span>剪切</button>
+              <button type="button" class="xv-mini" data-xv-a="copy"><span class="xv-glyph">⧉</span>复制</button>
+              <button type="button" class="xv-mini" data-xv-a="brush"><span class="xv-glyph">⌁</span>格式刷</button>
+            </div>
+          </div>
+          <div class="xv-group-label">剪贴板</div>
+        </div>
+
+        <div class="xv-group xv-g-font">
+          <div class="xv-group-body xv-col">
+            <div class="xv-row">
+              <select class="xv-font-family" aria-label="字体"><option>等线 (中文正文)</option><option>宋体</option><option>微软雅黑</option><option>Calibri</option><option>Arial</option></select>
+              <select class="xv-font-size" aria-label="字号"><option>11</option><option>9</option><option>10</option><option>12</option><option>14</option><option>16</option><option>18</option><option>20</option><option>24</option></select>
+              <button type="button" class="xv-ico" data-xv-a="grow" title="增大字号">A<sup>▲</sup></button>
+              <button type="button" class="xv-ico" data-xv-a="shrink" title="减小字号">A<sup>▼</sup></button>
+            </div>
+            <div class="xv-row">
+              <button type="button" class="xv-ico xv-b" data-xv-a="bold" title="加粗 (Ctrl+B)">B</button>
+              <button type="button" class="xv-ico xv-i" data-xv-a="italic" title="倾斜 (Ctrl+I)">I</button>
+              <button type="button" class="xv-ico xv-u" data-xv-a="underline" title="下划线 (Ctrl+U)">U <span class="xv-caret">▾</span></button>
+              <button type="button" class="xv-ico" data-xv-a="borders" title="边框">▦<span class="xv-caret">▾</span></button>
+              <button type="button" class="xv-ico xv-hl-a" data-xv-a="fill" title="填充颜色"><span class="xv-hl-a">▨</span><span class="xv-caret">▾</span></button>
+              <button type="button" class="xv-ico xv-fcolor" data-xv-a="color" title="字体颜色">A<span class="xv-colorbar"></span><span class="xv-caret">▾</span></button>
+            </div>
+          </div>
+          <div class="xv-group-label">字体</div>
+        </div>
+
+        <div class="xv-group xv-g-align">
+          <div class="xv-group-body xv-col">
+            <div class="xv-row">
+              <button type="button" class="xv-ico" data-xv-a="align-top" title="顶端对齐">⇧</button>
+              <button type="button" class="xv-ico" data-xv-a="align-middle" title="垂直居中">↕</button>
+              <button type="button" class="xv-ico" data-xv-a="align-bottom" title="底端对齐">⇩</button>
+              <button type="button" class="xv-ico" data-xv-a="wrap" title="自动换行">↵</button>
+              <button type="button" class="xv-ico active" data-xv-a="align-left" title="左对齐">≡</button>
+              <button type="button" class="xv-ico" data-xv-a="align-center" title="居中">≡</button>
+              <button type="button" class="xv-ico" data-xv-a="align-right" title="右对齐">≡</button>
+            </div>
+            <div class="xv-row">
+              <button type="button" class="xv-ico" data-xv-a="indent" title="增加缩进">⇥</button>
+              <button type="button" class="xv-ico" data-xv-a="merge" title="合并后居中">⤢<span class="xv-caret">▾</span></button>
+              <button type="button" class="xv-ico" data-xv-a="direction" title="文字方向">↵<span class="xv-caret">▾</span></button>
+            </div>
+          </div>
+          <div class="xv-group-label">对齐方式</div>
+        </div>
+
+        <div class="xv-group xv-g-number">
+          <div class="xv-group-body xv-col">
+            <div class="xv-row">
+              <select class="xv-numfmt" aria-label="数字格式"><option>常规</option><option>数字</option><option>货币</option><option>会计专用</option><option>短日期</option><option>长日期</option><option>时间</option><option>百分比</option><option>分数</option><option>科学记数</option><option>文本</option></select>
+            </div>
+            <div class="xv-row">
+              <button type="button" class="xv-ico" data-xv-a="accounting" title="会计数字格式">¥</button>
+              <button type="button" class="xv-ico" data-xv-a="percent" title="百分比样式">%</button>
+              <button type="button" class="xv-ico" data-xv-a="comma" title="千位分隔样式">,</button>
+              <button type="button" class="xv-ico" data-xv-a="decimal-up" title="增加小数位数">.0<sup>←</sup></button>
+              <button type="button" class="xv-ico" data-xv-a="decimal-down" title="减少小数位数">.0<sup>→</sup></button>
+            </div>
+          </div>
+          <div class="xv-group-label">数字</div>
+        </div>
+
+        <div class="xv-group xv-g-styles">
+          <div class="xv-group-body">
+            <button type="button" class="xv-big" data-xv-a="conditional" title="条件格式"><span class="xv-big-ico">◨</span><span class="xv-big-text">条件格式 <span class="xv-caret">▾</span></span></button>
+            <button type="button" class="xv-big" data-xv-a="table-style" title="套用表格格式"><span class="xv-big-ico">▦</span><span class="xv-big-text">套用表格<br>格式 <span class="xv-caret">▾</span></span></button>
+            <button type="button" class="xv-big" data-xv-a="cell-style" title="单元格样式"><span class="xv-big-ico">▤</span><span class="xv-big-text">单元格<br>样式 <span class="xv-caret">▾</span></span></button>
+          </div>
+          <div class="xv-group-label">样式</div>
+        </div>
+
+        <div class="xv-group xv-g-cells">
+          <div class="xv-group-body">
+            <div class="xv-stack">
+              <button type="button" class="xv-mini" data-xv-a="insert-cell"><span class="xv-glyph">⊞</span>插入 <span class="xv-caret">▾</span></button>
+              <button type="button" class="xv-mini" data-xv-a="delete-cell"><span class="xv-glyph">⊟</span>删除 <span class="xv-caret">▾</span></button>
+              <button type="button" class="xv-mini" data-xv-a="format-cell"><span class="xv-glyph">▤</span>格式 <span class="xv-caret">▾</span></button>
+            </div>
+          </div>
+          <div class="xv-group-label">单元格</div>
+        </div>
+
+        <div class="xv-group xv-g-edit">
+          <div class="xv-group-body">
+            <div class="xv-stack">
+              <button type="button" class="xv-mini" data-xv-a="sum"><span class="xv-glyph">Σ</span>自动求和 <span class="xv-caret">▾</span></button>
+              <button type="button" class="xv-mini" data-xv-a="sort"><span class="xv-glyph">↕</span>排序和筛选 <span class="xv-caret">▾</span></button>
+              <button type="button" class="xv-mini" data-xv-a="find"><span class="xv-glyph">⌕</span>查找和选择 <span class="xv-caret">▾</span></button>
+            </div>
+          </div>
+          <div class="xv-group-label">编辑</div>
+        </div>
+      </div>
+
+      <!-- 其余七枚页签：按 Excel 只画页签，切过去给一行同皮的示意控件（纯外观，不接写侧） -->
+      <div class="xv-ribbon-page xv-other-page" data-xv-page="other" hidden>
+        <div class="xv-other-groups"></div>
+      </div>
+    </div>
+
+    <div class="xv-formula">
+      <span class="xv-namebox" title="名称框">A1</span>
+      <span class="xv-fx" title="插入函数">fx</span>
+      <input class="xv-formula-input" type="text" readonly aria-label="编辑栏" placeholder="" />
+    </div>
+
+    <div class="xv-workspace">
+      <div class="xv-scroll" tabindex="0"><div class="xv-stage"></div></div>
+    </div>
+
+    <div class="xv-sheetbar">
+      <span class="xv-sheet-nav" title="工作表导航">◀ ▶</span>
+      <button type="button" class="xv-sheet-add" title="新建工作表">＋</button>
+      <span class="xv-sheet-tabs"></span>
+      <span class="xv-sheetbar-tail"></span>
+    </div>
+
+    <div class="xv-status">
+      <span class="xv-status-ready">就绪</span>
+      <span class="xv-status-file"></span>
+      <span class="xv-status-counts"></span>
+      <span class="xv-status-warn" hidden></span>
+      <span class="xv-status-spacer"></span>
+      <div class="xv-zoom">
+        <button type="button" data-xv-zoom="out" title="缩小">−</button>
+        <span class="xv-zoom-track"><span class="xv-zoom-thumb"></span></span>
+        <button type="button" data-xv-zoom="in" title="放大">+</button>
+        <span class="xv-zoom-value">100%</span>
+      </div>
+    </div>
+  </div>
+</template>

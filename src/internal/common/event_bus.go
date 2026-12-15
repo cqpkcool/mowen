@@ -28,6 +28,10 @@ const (
 	EventSessionMessages WebEventType = "session_messages"
 	// EventRolePresets 角色预设（/api/ai/role-presets）有变化（创建/更新/删除）。
 	EventRolePresets WebEventType = "role_presets"
+	// EventGroupChat 群聊账本有新行 / 轮次状态有变化（payload 带 groupId）。
+	// 与 EventSessionMessages 同一用途：群发言是服务端发起的异步运行，没有客户端内容流，
+	// 靠这一事件让打开着群聊面板的浏览器即时重拉账本。
+	EventGroupChat WebEventType = "group_chat"
 )
 
 // WebEvent 服务端主动推送给前端的事件。

@@ -178,7 +178,7 @@ func (h *FileHandler) filesDocLayout(c *services.Ctx) error {
 				exts = append(exts, "."+e)
 			}
 		}
-		panic(common.ErrBadRequest("."+strings.TrimPrefix(filepath.Ext(abs), ".")+
+		panic(common.ErrBadRequest("." + strings.TrimPrefix(filepath.Ext(abs), ".") +
 			" 没有版式读数（这一格只画 " + strings.Join(exts, " / ") + "）: " + rel))
 	}
 
@@ -187,7 +187,7 @@ func (h *FileHandler) filesDocLayout(c *services.Ctx) error {
 	// 都由实现记在 Warnings 里，下面原样递出去——这里再抄一个数就成了第二把尺子。
 	got, rerr := wordproc.Default().RenderHTML(abs, wspi.RenderOptions{})
 	if rerr != nil {
-		panic(common.ErrBadRequest("版式预览不可用: "+rerr.Error()+" : "+rel))
+		panic(common.ErrBadRequest("版式预览不可用: " + rerr.Error() + " : " + rel))
 	}
 	data := h.layoutEnvelope("docx", abs, rel, got.HTML, got.Warnings)
 	data.Put("blocks", got.Blocks)
@@ -214,7 +214,7 @@ func (h *FileHandler) layoutGrid(c *services.Ctx, abs, rel string) {
 	if rerr != nil {
 		// 读不出是文件自己的事实（不是有效的 .xlsx，或它是旧 .xls 二进制），
 		// 回 400 带引擎原话：500 只会让用户以为预览坏了，而这里没有任何东西可修。
-		panic(common.ErrBadRequest("表格版式预览不可用: "+rerr.Error()+" : "+rel))
+		panic(common.ErrBadRequest("表格版式预览不可用: " + rerr.Error() + " : " + rel))
 	}
 	data := h.layoutEnvelope("xlsx", abs, rel, got.HTML, got.Warnings)
 	data.Put("cells", got.Cells)
@@ -229,7 +229,7 @@ func (h *FileHandler) layoutGrid(c *services.Ctx, abs, rel string) {
 func (h *FileHandler) layoutDeck(c *services.Ctx, abs, rel string) {
 	got, rerr := slideproc.Render(abs, slideproc.Options{})
 	if rerr != nil {
-		panic(common.ErrBadRequest("幻灯片版式预览不可用: "+rerr.Error()+" : "+rel))
+		panic(common.ErrBadRequest("幻灯片版式预览不可用: " + rerr.Error() + " : " + rel))
 	}
 	data := h.layoutEnvelope("pptx", abs, rel, got.HTML, got.Warnings)
 	data.Put("shapes", got.Shapes)
@@ -292,15 +292,17 @@ func (h *FileHandler) docTarget(c *services.Ctx) (string, string, os.FileInfo) {
 // 分三次发就是把同一份文件装载三遍，中途任一次失败会让前两次的改动留在半路上。
 //
 // 体：{path, chars:[{anchor,char:{…}}], paras:[{anchor,through,para:{…}}],
-//      page:{…}, default_char:{…}, default_para:{…}, section:-1, undo:bool, redo:bool}
-//      edit:{texts:[{anchor,old_text,new_text}],inserts:[{anchor,before,text,break}],deletes:[{anchor,old_text}]}
-//      patch:[{anchor,old_text,new_text}]  ← 只有 xlsx/pptx 吃这一族（改字），docx 走上面那三族
-//      cell:[{anchor,style:{bold,italic,underline,family,size_pt,color,fill,h_align,v_align,wrap}}]
-//        ← 只有 Excel 的 OOXML 那一族吃（改单元格样式，见 docFormatCellStyles）
-//      deck:[{anchor,style:{bold,italic,underline,strike,size_pt,family,color,align,
-//             line_pct,space_before,space_after,bullet}}]
-//        ← 只有 .pptx 吃（改段落样式，锚点是预览里那段 p 的 data-anchor，见 docFormatDeckStyles）
-//      merge:[{anchor,unmerge}]  ← 只有 Excel 的 OOXML 那一族吃（合并／拆合，见 docFormatMerges）
+//
+//	page:{…}, default_char:{…}, default_para:{…}, section:-1, undo:bool, redo:bool}
+//	edit:{texts:[{anchor,old_text,new_text}],inserts:[{anchor,before,text,break}],deletes:[{anchor,old_text}]}
+//	patch:[{anchor,old_text,new_text}]  ← 只有 xlsx/pptx 吃这一族（改字），docx 走上面那三族
+//	cell:[{anchor,style:{bold,italic,underline,family,size_pt,color,fill,h_align,v_align,wrap}}]
+//	  ← 只有 Excel 的 OOXML 那一族吃（改单元格样式，见 docFormatCellStyles）
+//	deck:[{anchor,style:{bold,italic,underline,strike,size_pt,family,color,align,
+//	       line_pct,space_before,space_after,bullet}}]
+//	  ← 只有 .pptx 吃（改段落样式，锚点是预览里那段 p 的 data-anchor，见 docFormatDeckStyles）
+//	merge:[{anchor,unmerge}]  ← 只有 Excel 的 OOXML 那一族吃（合并／拆合，见 docFormatMerges）
+//
 // 只有 chars/paras 走 Format，page/default_* 走 Type，edit 走 Edit；三族各判各的「一条都没给」。
 // patch／cell／deck／merge 给到非 docx 时各走自己的通道；同批给两族以上会被拒（排不出先后）。
 // undo:true / redo:true 是**另一件事**：在两条字节快照之间倒一步（各只留一步，见下面那一段）。

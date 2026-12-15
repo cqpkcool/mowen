@@ -44,6 +44,8 @@ var listSelRules = []string{
 	".session-item.active",
 	".wm-cat-item.active",
 	".ct-list-item.active",
+	// 员工群聊左栏的当前群（2026-11-19）：与 worker 列表同一档选中底色。
+	".gc-group-item.active",
 	// 能力自检「工具调用」页签里被勾选的工具行（底色单独一条理由：整行是勾选态，不是当前项）。
 	".ct-list-item.ct-li-picked",
 	".kbmp-doc.active",

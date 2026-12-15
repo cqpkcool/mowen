@@ -20,10 +20,15 @@ type SiteFlowGeneratorService interface {
 	Generate(in workflow.GenerateInput) (*applypilot.SiteFlow, error)
 }
 
-// SiteFlowStoreService 站点序列的读侧（写侧在生成链内部）。
+// SiteFlowStoreService 站点序列的读侧 + 删工作流时的连带清理。
+//
+// 2026-11-07：DeleteSiteFlowsByWorkflow 在 applypilot.SQLiteRepo 里早就实现且有单测，
+// 但这一侧的接口被窄成只读，生产调用点为零——删工作流后 ap_site_flows 留孤儿行，
+// 表上 UNIQUE(workflow_id,node_id) 会让下次同名新建读到上一份序列。接口必须带这一枚。
 type SiteFlowStoreService interface {
 	SiteFlowForNode(workflowID, nodeID string) (*applypilot.SiteFlow, bool, error)
 	ListSiteFlows(workflowID string) ([]*applypilot.SiteFlow, error)
+	DeleteSiteFlowsByWorkflow(workflowID string) error
 }
 
 // withSiteFlow 注入生成链与读侧（链式返回，不动既有 NewWorkflowHandler 与 SetWorkflow 的签名）。
@@ -36,11 +41,32 @@ func (h *WorkflowHandler) withSiteFlow(gen SiteFlowGeneratorService, flows SiteF
 	return h
 }
 
-// registerSiteFlowRoutes 挂两条路由（由 register 调用，与档案/招聘源同一分组形状）。
+// registerSiteFlowRoutes 挂那三条按 (工作流, 节点) 走的路由（由 register 调用，与档案/招聘源同一分组形状）。
+//
+// 站点预设那一条不在这里挂：它与 /api/ai/workflows/:id 同段数，必须排在通配之前，
+// 见 workflow_handler.go 的 register。
 func (h *WorkflowHandler) registerSiteFlowRoutes(r *services.Router) {
 	r.Post("/api/ai/workflows/:id/nodes/:nid/generate", h.generateSiteFlow)
 	r.Get("/api/ai/workflows/:id/site-flows", h.listSiteFlows)
 	r.Get("/api/ai/workflows/:id/nodes/:nid/site-flow", h.siteFlowDetail)
+}
+
+// listSitePresets GET /api/ai/workflows/site-presets
+//
+// 交出后端那一份「国内常用招聘网站」清单（applypilot.SitePresets），界面上那枚下拉现读它。
+// 这条是静态清单、不读盘也不读库，所以它没有「读不出来」这一态——清单里缺一家是代码没写，
+// 不是运行时坏了，那种事由包内判据钉，不该由一句 503 骗用户在界面上等。
+//
+// 每行三格都带回：名字给下拉念，域名与首页网址分别落进「站点域名」「入口网址」那两格。
+// 只交这两样值、不交一份「选中项」：当前节点填的是哪一家由前端拿自己的 config.site 比，
+// 后端并不知道用户开的是哪一枚节点。
+func (h *WorkflowHandler) listSitePresets(c *services.Ctx) error {
+	arr := jsonx.NewArray()
+	for _, p := range applypilot.SitePresets {
+		arr.Add(jsonx.NewObject().Put("name", p.Name).Put("domain", p.Domain).Put("homeUrl", p.HomeURL))
+	}
+	c.Ok(jsonx.NewObject().Put("sites", arr))
+	return nil
 }
 
 // siteFlowReady 两条出口的共用水闸：没装配存储、或装配时表就没建出来，一律不可用。
@@ -241,7 +267,7 @@ func (h *WorkflowHandler) resumePathForCanvas(wf *workflow.Workflow) (string, st
 	cand, why := h.cand.Load()
 	if cand == nil {
 		if cause := strings.TrimSpace(why); cause != "" {
-			return "", "求职档案这一轮读不出来（" + cause + "）：这一轮不去生成，免得把「读不出来」当成「没有简历」，生成出一份不带附件的序列还判成已验证"
+			return "", "简历这一轮读不出来（" + cause + "）：这一轮不去生成，免得把「读不出来」当成「没有简历」，生成出一份不带附件的序列还判成已验证"
 		}
 		return "", ""
 	}

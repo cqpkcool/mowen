@@ -88,7 +88,13 @@
     perceive: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/>',
     ops: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9l3 3-3 3"/><path d="M13 15h4"/>',
     wechat: '<path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.4A8.5 8.5 0 1 1 21 11.5z"/>',
-    other: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>'
+    other: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+    // Function Graph 左栏独有的四个顶层（配置/能力/工具/模板）不是工具大类，
+    // 但行的形状必须和 8 大类同款 —— 形状也只在这里登记一次，别在 17 分片里另画一套。
+    fg_cfg: '<path d="M4 7h16"/><path d="M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>',
+    fg_cap: '<path d="M12 3l2.4 5.6L20 11l-5.6 2.4L12 19l-2.4-5.6L4 11l5.6-2.4z"/>',
+    fg_tool: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.7-3.7a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z"/>',
+    fg_preset: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/>'
   };
 
   // 分类着色只出类名，色值仍住在 style.css/03 那四条 .ic-tint-* 规则里。四支色是原来那三支采样色
@@ -96,7 +102,8 @@
   var MOWEN_TOOL_CAT_TINTS = {
     doc: 'ic-tint-blue', design: 'ic-tint-yellow', av: 'ic-tint-yellow',
     browser: 'ic-tint-green', desktop: 'ic-tint-blue', perceive: 'ic-tint-yellow',
-    ops: 'ic-tint-green', wechat: 'ic-tint-green', other: 'ic-tint-plain'
+    ops: 'ic-tint-green', wechat: 'ic-tint-green', other: 'ic-tint-plain',
+    fg_cfg: 'ic-tint-blue', fg_cap: 'ic-tint-yellow', fg_tool: 'ic-tint-plain', fg_preset: 'ic-tint-green'
   };
 
   /**

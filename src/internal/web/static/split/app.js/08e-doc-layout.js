@@ -76,6 +76,16 @@
   /** 这一格有没有读者：三族走后端版式响应，PDF 走原样字节（判据仍只有这一处）。
    *  名字里不再带 docx——那三个字承诺的是'只有 Word 有版式'，而现在四种都有。 */
   function layoutReaderByName(name) {
+    // .docx 自 2026-11-05 起改走首页标签式 Word 预览（16l + /files/docx-view）：这一格旧版式
+    // 读者不再认它，否则文件弹窗那条「版式」页签会绕过 openFile 又画出旧纸面。
+    // .pptx 同样改走首页标签式 PowerPoint 预览（16m + /files/pptx-view）：这一句同时掐断
+    // 旧办公窗（officeKindByName 反查本函数）与文件弹窗版式页签那两条老预览路。
+    if (/\.docx$/i.test(name || '')) return null;
+    if (/\.pptx$/i.test(name || '')) return null;
+    // Excel 六形（OOXML 五形 + 旧 .xls）自 2026-11-06 起改走首页标签式 Excel 预览
+    // （16n + /files/xlsx-view）：这一句同时掐断旧办公窗（officeKindByName 反查本函数）
+    // 与文件弹窗版式页签那两条老预览路。正则与 08 的入口分派、LAYOUT_EXT_KIND 同源。
+    if (/\.(xlsx|xlsm|xlt|xltm|xlam|xls)$/i.test(name || '')) return null;
     var m = /\.(docx|xlsx|xlsm|xlt|xltm|xlam|xls|pptx|pdf)$/i.exec(name || '');
     if (!m) return null;
     var ext = m[1].toLowerCase();

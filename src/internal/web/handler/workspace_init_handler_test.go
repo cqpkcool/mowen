@@ -246,12 +246,12 @@ func TestWorkspaceInitApplyReentrantAfterHalfSuccess(t *testing.T) {
 // 旧写法（HasPrefix ```）会让「好的：」、裸 ```、「以上就是清单。」整行漏进落盘的规则。
 func TestCleanGitignoreTakesFencedBlockAnywhere(t *testing.T) {
 	cases := []struct{ in, want string }{
-		{"```gitignore\nnode_modules\n*.log\n```", "node_modules\n*.log"},          // 规矩形态不许退化
-		{"好的：\n```gitignore\nnode_modules\n```\n以上就是清单。", "node_modules"}, // 前言 + 尾注
-		{"好的：```go\ndist\n```\n祝顺利", "dist"},                                    // 前言与开栏挤同一行
-		{"说明如下\n```\ndist\n", "dist"},                                          // 忘闭合：内容照收
+		{"```gitignore\nnode_modules\n*.log\n```", "node_modules\n*.log"},         // 规矩形态不许退化
+		{"好的：\n```gitignore\nnode_modules\n```\n以上就是清单。", "node_modules"},         // 前言 + 尾注
+		{"好的：```go\ndist\n```\n祝顺利", "dist"},                                      // 前言与开栏挤同一行
+		{"说明如下\n```\ndist\n", "dist"},                                             // 忘闭合：内容照收
 		{"dist\n", "dist"},                                                        // 没围栏
-		{"\r\n```\r\nvendor\r\n```\r\n尾巴\r\n", "vendor"},                         // CRLF + 尾注
+		{"\r\n```\r\nvendor\r\n```\r\n尾巴\r\n", "vendor"},                          // CRLF + 尾注
 		{"node_modules\n.gitignore\n/.gitignore\n*.log\n", "node_modules\n*.log"}, // 自废规则：清单无视自己必被摘掉
 	}
 	for i, tc := range cases {

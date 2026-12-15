@@ -126,7 +126,10 @@
     var groups = {};
     filtered.forEach(function (f) { (groups[f.group] = groups[f.group] || []).push(f); });
     Object.keys(groups).forEach(function (g) {
-      container.appendChild(el('div', 'cfg-group-title', g));
+      // 传了 filterGroup = 外部 HTML 已有 .maint-form-subtitle 写了更完整的标题，
+      // 这里再渲染一行分组名就和它（以及 tab 名）重复成三层（2026-11-21 用户红框所指）。
+      // 只有整表渲染（无 filterGroup、多分组）时才需要分组标题来分隔不同组。
+      if (!filterGroup) container.appendChild(el('div', 'cfg-group-title', g));
       groups[g].forEach(function (f) {
         var val = (values[f.name] != null) ? values[f.name] : f.def;
         var fg = el('div', 'form-group');
@@ -197,18 +200,11 @@
           input.value = val;
         }
         if (f.type !== 'bool') fg.appendChild(input);
-        // 存储键小字标识（schema 驱动版：worker 弹窗 + 全局配置的运行参数面板共用）
-        // 注意：不加 data-cfg-key 标记，避免 openWorkerModal/openGlobalConfigModal 末尾的
-        // applyCfgKeyHints(formRoot, ...) 把这些节点误清（它只清 [data-cfg-key]）。
-        var keyHint = el('div', 'cfg-key');
-        keyHint.textContent = (mode === 'worker')
-          ? ('key: workers.config["' + f.name + '"]')
-          : ('key: ' + f.name + ' (config.properties)');
-        keyHint.title = '双击复制完整 key';
-        keyHint.addEventListener('dblclick', function () {
-          try { navigator.clipboard.writeText(keyHint.textContent || ''); } catch (_) {}
-        });
-        fg.appendChild(keyHint);
+        // 存储键信息（schema 驱动版）：不再渲染 .cfg-key 小字行（2026-11-11 改版），
+        // 改为挂在字段容器上作鼠标悬停提示。
+        fg.setAttribute('title', (mode === 'worker')
+          ? ('存储键: workers.config["' + f.name + '"]')
+          : ('存储键: ' + f.name + ' (config.properties)'));
         container.appendChild(fg);
       });
     });
@@ -639,7 +635,7 @@
   }
 
   // 分组标签中文映射（按 group 字段值映射成截图里的可读名称）
-  var GROUP_LABELS = { core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划', context: '上下文', worker: '管理', browser: 'browser', studio: 'studio', skill: '技能', mcp: 'MCP', media_video: '视频', media_image: '图片', media_doc: '文档', doc_proc: '文档读写', word_proc: 'Word 排版', ps: 'PS 设计', nuphus_browser: '浏览器', nuphus_desktop: '桌面', yolo: '目标检测与训练' };
+  var GROUP_LABELS = { core: '核心', file: '文件', search: '搜索', shell: '命令行', plan: '计划', context: '上下文', worker: '管理', browser: 'browser', studio: 'studio', skill: '技能', mcp: 'MCP', experience: '经验提炼', media_video: '视频', media_image: '图片', media_doc: '文档', doc_proc: '文档读写', word_proc: 'Word 排版', ps: 'PS 设计', nuphus_browser: '浏览器', nuphus_desktop: '桌面', yolo: '目标检测与训练' };
 
   /** 构造一条 cap-item 行（label + checkbox + 名称 + group badge + 只读 + 描述）。
    *  opts.noGroupBadge：树形面板里工具行不再挂分组徽章 —— 组名已经在父级组头上，

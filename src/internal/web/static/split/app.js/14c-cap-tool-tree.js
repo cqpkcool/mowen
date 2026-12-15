@@ -56,7 +56,10 @@
     { key: 'browser', label: '浏览器', groups: ['nuphus_browser'] },
     { key: 'desktop', label: '桌面与 UI 自动化', groups: ['nuphus_desktop', 'uia', 'agent_desktop'] },
     { key: 'perceive', label: '检索与感知', groups: ['search', 'context', 'perceive_nuphus', 'yolo'] },
-    { key: 'ops', label: '运行与计划', groups: ['shell', 'plan', 'worker', 'core', 'studio', 'skill', 'mcp'] },
+    { key: 'ops', label: '运行与计划', groups: ['shell', 'plan', 'worker', 'core', 'studio', 'skill', 'mcp', 'experience'] },
+    // 小红书自动化（2026-11-21）：18 枚 xhs_* 原生工具从「其它」兜底类浮出到独立大类，
+    // 否则用户在 Function Graph / 能力自检里翻不到它们。group 直接叫 xhs，无需 toolFineGroup 拆族。
+    { key: 'xhs', label: '小红书自动化', groups: ['xhs'] },
     { key: 'wechat', label: '微信', groups: ['wechat'] },
     // 表尾固定是兜底类：toolTreeParentOf() 找不到就返回它，渲染顺序也靠它收尾。
     { key: 'other', label: '其它', groups: [] }
@@ -85,7 +88,9 @@
     uia: 'UI 自动化',
     agent_desktop: '桌面自动化',
     search: '搜索',
-    context: '上下文'
+    context: '上下文',
+    experience: '经验提炼',
+    xhs: '小红书自动化'
   };
 
   /** 细分组 → 所属大类（找不到就落兜底类）。 */

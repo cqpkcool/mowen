@@ -1,0 +1,40 @@
+/* 39-debug-modal.css — 「调试 · 下游 LLM 请求详情」满屏弹窗的两处布局修复（2026-11-12）
+ * ==================================================================================
+ * 用户截图里框出的两处异常，都不是配色问题，是几何被压：
+ *
+ * ① 右上「测试 / 复杂 / 复制」三枚两字按钮变成逐字竖排。
+ *    37-control-skin.css 的③工具栏清单曾把 .n8n-debug-toolbar 当成整条工具条，
+ *    钉了 height:38px / flex:0 0 38px / padding:0 8px / gap:7px；可它其实是
+ *    .n8n-debug-head 里 margin-left:auto 的按钮组，被 flex-basis 38px 锁死后三个按钮
+ *    各只剩 34px 宽，扣掉 5px 10px 内距内容盒只剩 14px，一个汉字一行。
+ *    37 已把该类名摘出清单；本片补三枚保险（auto 几何 / 不收缩 / 不换行）。
+ *    按钮仍是 37 定的 12px / 26px / 5px 10px / 4px 圆角，尺寸出处没变。
+ *
+ * ② 展开「提交数据 · 消息」后，「提交配置」成一大片空白、「提交工具」只剩一条细圆角线。
+ *    .n8n-debug-body 是 display:flex + flex-direction:column + overflow-y:auto，
+ *    而它的直接子项（meta / 三个 .n8n-debug-sec）沿用默认 flex-shrink:1。
+ *    消息区展开后内容高达两千多 px，浏览器优先压缩**所有**子项而不是让容器滚动；
+ *    .n8n-debug-sec 又带 overflow:hidden，被压时内容全裁掉。真机量数（1024×616，
+ *    53 条消息，tmp/probe_debug_flexshrink.js）：配置区 201→29px、工具区 60→10px、
+ *    消息区 2640→355px，body.scrollHeight 反而不涨，滚动条根本不出现。
+ *    正解只有一条：正文直接子项 flex-shrink:0，超高交给 body 自己滚。
+ *
+ * 本片不写任何颜色 / 字号 / 控件尺寸，不碰 37（控件尺寸唯一出处）与 38（录入密度）。
+ * ================================================================================== */
+
+/* 头部按钮组：宽度由三枚按钮自己撑开，不参与 38px 工具条那一档。 */
+.n8n-debug-toolbar {
+  flex: 0 0 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+}
+
+/* 两字按钮：不许被父级 flex 压缩、不许折成竖排。 */
+.n8n-debug-toolbar .n8n-debug-btn {
+  flex: 0 0 auto !important;
+  white-space: nowrap !important;
+}
+
+/* 正文是「纵向滚动的 flex 列」：子项不许收缩，否则消息区一展开就把上面两个区块压没。 */
+.n8n-debug-body > * { flex-shrink: 0 !important; }
+.n8n-debug-sec { flex-shrink: 0 !important; }

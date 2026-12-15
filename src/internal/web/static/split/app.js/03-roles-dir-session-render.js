@@ -307,6 +307,14 @@
       li.appendChild(main);
 
       var ops = el('div', 'row-ops');
+      // 会话级提炼：聚合这个会话里所有成功完成（done）的任务，一次归纳成一份执行经验。
+      ops.appendChild(mkBtn('提炼', 'btn tiny ghost', function (ev) {
+        ev.stopPropagation();
+        openExperienceDialog({
+          workerId: S.worker && S.worker.id, sessionId: s.id,
+          sessionTitle: s.title || '未命名会话'
+        });
+      }));
       ops.appendChild(mkBtn('重命名', 'btn tiny ghost', function (ev) {
         ev.stopPropagation();
         promptDialog('新的会话名称', s.title || '').then(function (name) {
@@ -557,7 +565,7 @@
       });
       // 事件驱动：服务端仅在相关数据变化时经 SSE 推送同名事件，前端据此刷新对应面板，
       // 替代原先对 session-tasks / background-tasks 的前端定时轮询。
-      ['session_tasks', 'background_tasks', 'agent_loops', 'role_presets', 'session_messages']
+      ['session_tasks', 'background_tasks', 'agent_loops', 'role_presets', 'session_messages', 'group_chat']
         .forEach(function (name) {
         es.addEventListener(name, onStatusDataEvent);
       });
@@ -607,6 +615,10 @@
             loadBackgroundTasks().catch(function () {});
           }
         }
+      } else if (type === 'group_chat') {
+        // 群聊账本行 / 轮次槽位由服务端异步产生（成员各跑自己的画布，没有客户端内容流），
+        // 这里只把 payload 转给群聊面板；面板没开时 gcOnStream 自己按 groupId 忽略。
+        if (typeof gcOnStream === 'function') gcOnStream(payload || {});
       } else if (type === 'role_presets') {
         // 角色预设被创建/更新/删除（含 LLM function calling 写入）后，刷新内存列表，
         // 若角色预设选择弹窗或维护面板正开着则立即重渲染。

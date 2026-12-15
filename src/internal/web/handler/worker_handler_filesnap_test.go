@@ -303,4 +303,3 @@ func TestLiveSnapCacheSurvivesSyncMap(t *testing.T) {
 		t.Fatal("已摘登记的会话仍算在飞")
 	}
 }
-

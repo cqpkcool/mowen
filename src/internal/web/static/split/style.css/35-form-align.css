@@ -1,0 +1,85 @@
+/* 35-form-align.css — 配置录入项统一「标签列 / 控件列」两列对齐（2026-11-09 用户裁定）
+ *
+ * 参照用户给的表单：每一行 = 右侧对齐的标签 + 左边界统一的一条输入控件；左列宽度按
+ * 这一屏里最宽那条标签的内容定，不写死像素。样式（字色 / 字号 / 边框 / 圆角 / 控件高度 /
+ * 焦点态）一律沿用原基线，这一片只动几何，不新造第二套皮。
+ *
+ * 宽度由 16z-form-align.js 现量宿主内可见标签后写到宿主上的 --fa-label-w；JS 没跑到之前
+ * 回落 max-content（至少不会把标签裁掉）。宿主只挂一枚变量，宿主的每一格录入行都继承它，
+ * 所以同一屏里所有输入框的左边界严格对齐，而不同弹窗各按自己的最宽标签给宽度。
+ *
+ * ⚠ 两处必须用 !important 抢回来：04 的 .modal.dialog-overlay > .modal-box > .modal-body
+ *   .form-group 是 0,4,1 的 flex column，05 的 .cfg-fields / 01 的 .mf-cell 也各有一套
+ *   横排基线；通用对齐层的特指度压不过它们。hidden / cfg-hidden 用更特指且后写的
+ *   !important 反压回去（showIf 依赖显隐不能因为对齐而失效）。
+ */
+.fa-scope {
+  --fa-label-w: max-content;
+  --fa-gap: 12px;
+}
+
+/* 一行 = 两列。第二列 minmax(0,1fr) 保住原控件 width:100% 的语义，长 URL 不撑破窗。 */
+.fa-scope .form-group.fa-row,
+.fa-scope .mf-cell.fa-row {
+  display: grid !important;
+  grid-template-columns: var(--fa-label-w) minmax(0, 1fr);
+  column-gap: var(--fa-gap);
+  row-gap: 3px;
+  align-items: center;
+  min-width: 0;
+  margin-bottom: 10px;
+}
+.fa-scope .form-group.fa-row > label:not(.switch):not(.worker-check),
+.fa-scope .form-group.fa-row > .form-group-label,
+.fa-scope .mf-cell.fa-row > label {
+  grid-column: 1;
+  grid-row: 1;
+  /* 04 的 .modal-body label 是 display:flex：flex 容器里 text-align 管不到匿名 item，
+     短标签会左挂在列里、只有最长那条看着像对齐。抢回 block 才真的右对齐。 */
+  display: block !important;
+  text-align: right;
+  white-space: nowrap;
+  margin-bottom: 0;
+  align-self: center;
+  min-width: 0;
+}
+/* 控件与后面那行 key 小字都落在第二列：小字自动排到下一行，仍与输入框左缘对齐。 */
+.fa-scope .form-group.fa-row > :not(label):not(.form-group-label),
+.fa-scope .mf-cell.fa-row > :not(label) {
+  grid-column: 2;
+  min-width: 0;
+}
+/* 没有独立标签的布尔行（.cfg-check-row 自带 label）：第一列留白，控件仍对齐第二列。 */
+.fa-scope .form-group.fa-no-label > * { grid-column: 2; }
+
+/* 按钮不是输入框：第二列默认 stretch 会把「从模型配置值表中选择」「测试连接」拉成一整条，
+   那已经是改皮了。保持内容宽、左缘仍对齐第二列。 */
+.fa-scope .form-group.fa-row > button,
+.fa-scope .form-group.fa-row > .btn { justify-self: start; width: auto; }
+
+/* 同一屏里没有独立标签的复选组 / 行内动作块：整体挪到第二列起点，内部横排原样不动。
+   只认这几种形状，不碰页头、说明、能力树那些同样住在 pane 里的块。
+   缩进挂在**父块**上（不是给按钮与结果各加一份），否则一块里两枚子元素会各缩进一次。 */
+.fa-scope .global-check-stack,
+.fa-scope .wm-pane > .form-group:has(> label.worker-check),
+.fa-scope .wm-pane > div:has(> .btn.ghost) {
+  margin-left: calc(var(--fa-label-w) + var(--fa-gap));
+}
+
+/* 原来把好几格录入项挤成 2~3 列的容器，统一改成一行一格；间距由容器 gap 管，
+   所以这些容器里的行不再叠加 margin-bottom。 */
+.fa-scope :is(.cfg-fields, .worker-form-grid2, .grid2, .al-compact-grid, .wf-boot-grid, .mf-row) {
+  grid-template-columns: minmax(0, 1fr) !important;
+  row-gap: 10px;
+  column-gap: 0;
+  margin-bottom: 10px;
+}
+.fa-scope .mf-row { display: grid !important; }
+.fa-scope :is(.cfg-fields, .worker-form-grid2, .grid2, .al-compact-grid, .wf-boot-grid, .mf-row) > .form-group.fa-row,
+.fa-scope .mf-row > .mf-cell.fa-row { margin-bottom: 0; }
+.fa-scope .mf-cell.fa-row { flex: none; }
+
+/* 显隐属于功能，不参与对齐：JS 会照样给隐藏格挂 fa-row，这里必须反压回 display:none。 */
+.fa-scope .form-group.fa-row[hidden],
+.fa-scope .form-group.fa-row.cfg-hidden,
+.fa-scope .mf-cell.fa-row[hidden] { display: none !important; }

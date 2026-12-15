@@ -1,0 +1,423 @@
+/* ===================== 三形预览「命令总线」的可见面（33-view-actions.css） =====================
+   16o~16t 那些命令落的都是屏上看得见的效果，这一片只管这些效果的皮：状态栏回执、
+   内联查找条、命中描痕、选区即时格式、视图模式、标尺/导航窗格、放映层。
+   只读预览：不画任何「已保存到文件」的暗示，所有临时改动都带标签或回执。 */
+
+/* ── 录入光标：根层的 user-select:none 不许传导到输入框 / 可编辑块 ── */
+.dv-root .ov-bar-input, .dv-root .ov-bar-replace,
+.xv-root .ov-bar-input, .xv-root .ov-bar-replace,
+.pv-root .ov-bar-input, .pv-root .ov-bar-replace,
+.xv-root .xv-formula-input,
+.dv-root .ov-edit-active, .xv-root .ov-edit-active, .pv-root .ov-edit-active {
+  user-select: text; -webkit-user-select: text;
+  caret-color: #111; cursor: text;
+}
+.dv-root .ov-bar-input:focus, .dv-root .ov-bar-replace:focus,
+.xv-root .ov-bar-input:focus, .xv-root .ov-bar-replace:focus,
+.pv-root .ov-bar-input:focus, .pv-root .ov-bar-replace:focus,
+.xv-root .xv-formula-input:focus {
+  outline: 2px solid #2b579a; outline-offset: -1px; border-color: #2b579a;
+}
+.xv-root .ov-bar-input:focus, .xv-root .ov-bar-replace:focus,
+.xv-root .xv-formula-input:focus {
+  outline-color: #217346; border-color: #217346;
+}
+.pv-root .ov-bar-input:focus, .pv-root .ov-bar-replace:focus { outline-color: #c43e1c; border-color: #c43e1c; }
+/* 三形纸面录入都不画外框（2026-11-06 先点名 Word、随后扩到整类）：真 Office 点进格子或文本框
+   只有闪烁插入点，纸面自己的表格线与形状边框就是边界。可见性只由下面那条 ::after 伪光标承担。
+   上面那几族是原生输入框（查找 / 替换 / Excel 编辑栏），聚焦框留着——那是输入框自己的形状，不是纸面。 */
+.dv-root .ov-edit-active:focus { outline: none; }
+.xv-root .ov-edit-active:focus { outline: none; }
+.pv-root .ov-edit-active:focus { outline: none; }
+.ov-edit-active:focus::after {
+  content: ''; display: inline-block;
+  width: 2px; height: 1em; margin-left: 1px; vertical-align: -.15em;
+  background: #111; pointer-events: none;
+  animation: ov-caret-blink 1s step-end infinite;
+}
+@keyframes ov-caret-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+/* ── 状态栏回执位 ── */
+.ov-note {
+  flex: 0 1 auto; min-width: 0; max-width: 46%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: #2b579a; font-size: 11px;
+}
+.xv-root .ov-note { color: #217346; }
+.pv-root .ov-note { color: #c43e1c; }
+.ov-note-err { color: #a33; }
+.ov-note:empty { display: none; }
+
+/* 字体 / 字号下拉：三形各自的变量由 16s 的 ovSelectChanged 写在面板上，这一片负责消费。
+   dv 那两枚变量已在 30 片里被 .dv-paper 吃下，这里只补 Excel 与 PowerPoint 两形。 */
+.xv-root .xv-sheet, .xv-root .xv-legacy .ws-sheet {
+  font-family: var(--xv-ff, "等线", "Microsoft YaHei", Calibri, sans-serif);
+}
+.xv-root .xv-cell, .xv-root .xv-legacy .ws-cell { font-size: var(--xv-fs, 11pt); }
+.pv-root .pv-slide { font-family: var(--pv-ff, "等线", "Microsoft YaHei", Calibri, sans-serif); }
+.pv-root .pv-text, .pv-root .pv-para { font-size: var(--pv-fs, 15px); }
+
+/* ── 查找条：内联挂在功能区与内容之间，不弹窗 ── */
+.ov-bar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 5px;
+  height: 30px; padding: 0 10px; box-sizing: border-box;
+  background: #fffaf0; border-bottom: 1px solid #e1d6bd;
+}
+.ov-bar-input, .ov-bar-replace {
+  height: 22px; width: 160px; box-sizing: border-box;
+  border: 1px solid #c5c5c5; border-radius: 2px; background: #fff;
+  font-size: 11px; padding: 0 6px; color: #222;
+}
+.ov-bar-replace, .ov-bar-replace-on .ov-bar-go { display: none; }
+.ov-bar-replace-on .ov-bar-replace { display: inline-block; }
+.ov-bar-btn {
+  min-width: 20px; height: 22px; padding: 0 5px; box-sizing: border-box;
+  border: 1px solid #d6d6d6; border-radius: 2px; background: #fff;
+  font-size: 12px; color: #444; cursor: pointer;
+}
+.ov-bar-btn:hover { background: #eaf1fb; border-color: #b9d3f2; }
+.ov-bar-go { font-size: 11px; }
+.ov-bar-close { border-color: transparent; background: transparent; }
+.ov-bar-count { min-width: 52px; font-size: 11px; color: #666; text-align: center; }
+
+/* ── 命中描痕 ── */
+.ov-hit { background: #ffe680; color: inherit; border-radius: 1px; }
+.ov-hit-on { background: #ff9d33; outline: 1px solid #d2691e; }
+.ov-replaced { background: #cdeecd; }
+
+/* ── 选区即时格式（预览内，不写文件） ── */
+.ov-fmt { border-radius: 1px; }
+.ov-list-bullet::before { content: '• '; color: #2b579a; font-weight: 700; }
+.ov-list-number::before { content: '1. '; color: #2b579a; font-weight: 700; }
+.ov-list-multi::before { content: '§ '; color: #2b579a; font-weight: 700; }
+.ov-style-normal { font-size: 1em; font-weight: 400; color: inherit; }
+.ov-style-h1 { font-size: 1.9em; font-weight: 600; color: #2b579a; line-height: 1.25; }
+.ov-style-h2 { font-size: 1.5em; font-weight: 600; color: #2e75b6; line-height: 1.3; }
+.ov-table-style { outline: 2px solid #8fb4e3; background: #f2f7fd; }
+.ov-cell-style { font-weight: 600; background: #eaf3ee; }
+.ov-merged { text-align: center; background: #f2f7fd; }
+.ov-cleared { background: #fff; color: #999; }
+.ov-slide-hidden { opacity: .45; outline: 2px dashed #c43e1c; }
+.ov-slide-number::after {
+  content: attr(data-pv-n); position: absolute; right: 8px; bottom: 6px;
+  font-size: 12px; color: #666;
+}
+.ov-slide-wide .pv-slide { width: calc(var(--pv-w, 1280px) * 1.2); }
+/* 「［XX占位］」那一族 2026-11-06 整族删除：用户点名「插入菜单下所有功能都不正常。只有标识符号」。
+   现在每一枚插入钮都改屏上那份 DOM（16u/16v），样式在下面那一段插入族可见面里。 */
+
+/* ── 一次性按钮的按下反馈（不常驻） ── */
+.ov-pressed { background: #dce9f9 !important; border-color: #b9d3f2 !important; }
+.xv-root .ov-pressed { background: #dcefe4 !important; border-color: #9ec9b1 !important; }
+.pv-root .ov-pressed { background: #fbe4d5 !important; border-color: #e8b89c !important; }
+.ov-clip { position: fixed; left: -9999px; top: -9999px; opacity: 0; }
+
+/* ── 视图模式：互斥的一枚 root 类，各有真排版 ── */
+.ov-view-reading .dv-ribbon, .ov-view-reading .xv-ribbon, .ov-view-reading .pv-ribbon { display: none; }
+.ov-view-reading .dv-paper-stack, .ov-view-reading .pv-stage { align-items: center; }
+.ov-view-outline .dv-p { display: none; }
+.ov-view-outline .dv-h { display: block; font-size: 1.15em; }
+.ov-view-outline .dv-h::before { content: '▪ '; color: #2b579a; }
+/* 幻灯片浏览：缩略图那一栏从「左侧一列」摊成整幅网格，右边那张大画布让位
+   （PowerPoint 的浏览页就是满屏网格；旧形状这条落在 .pv-thumb-pane 上，
+   只把两块并排摊开，屏上看不出任何「浏览」的样子——按了等于没按）。 */
+.ov-view-outline .pv-thumb-pane { flex: 1 1 auto; border-right: 0; }
+.ov-view-outline .pv-thumbs { flex-wrap: wrap; gap: 12px; }
+.ov-view-outline .pv-workspace { display: none; }
+.ov-view-normal .dv-p, .ov-view-normal .dv-h { display: block; }
+
+/* ── 显示族：显隐 / 刻度 / 导航窗格 ── */
+.ov-ruler {
+  flex: 0 0 auto; display: flex; align-items: flex-end; height: 18px;
+  padding-left: 46px; box-sizing: border-box; overflow: hidden;
+  background: #fff; border-bottom: 1px solid #e1e1e1;
+}
+.ov-ruler-tick {
+  flex: 0 0 40px; height: 7px; border-left: 1px solid #bbb;
+  font-size: 8px; color: #888; line-height: 8px; padding-left: 2px;
+}
+.ov-navpane {
+  flex: 0 0 180px; overflow: auto; box-sizing: border-box;
+  background: #fafafa; border-right: 1px solid #e1e1e1; padding: 6px 0;
+}
+.dv-root .ov-navpane, .xv-root .ov-navpane { flex-basis: 180px; }
+.ov-navpane-title { font-size: 11px; font-weight: 600; color: #555; padding: 2px 10px 6px; }
+.ov-nav-item {
+  font-size: 11px; color: #333; padding: 4px 10px; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ov-nav-item:hover { background: #eaf1fb; }
+.ov-formula-off .xv-formula { display: none; }
+.ov-gridlines-on .xv-cell, .ov-gridlines-on .ws-cell { border-right-color: #b7c3d0; border-bottom-color: #b7c3d0; }
+.ov-guides-on .pv-stage { outline: 1px dashed #c43e1c; outline-offset: -8px; }
+.ov-freeze-on .xv-head { box-shadow: 0 2px 3px rgba(0,0,0,.18); }
+.ov-single-page .dv-paper-stack { flex-direction: column; }
+.ov-multipage .dv-paper-stack { flex-direction: row; flex-wrap: wrap; align-items: flex-start; justify-content: center; }
+.ov-marks-on .dv-p::after { content: '¶'; color: #b0b0b0; font-size: .85em; margin-left: 2px; }
+.ov-gallery-more .dv-g-styles { min-width: 320px; }
+.ov-gallery-more .dv-style-gallery { flex-wrap: wrap; }
+
+/* ── 主题 / 纸张 / 页面配色：预览内互斥切换，各有真排版 ── */
+.ov-theme-warm .dv-paper, .ov-theme-warm .pv-slide { background: #fdf6e8; }
+.ov-theme-warm .dv-body, .ov-theme-warm .pv-slide { color: #4a3b28; }
+.ov-theme-cool .dv-paper, .ov-theme-cool .pv-slide { background: #eef4fa; }
+.ov-theme-cool .dv-body, .ov-theme-cool .pv-slide { color: #23384c; }
+.ov-theme-watermark .dv-paper { background-image: repeating-linear-gradient(-35deg, transparent, transparent 60px, rgba(120,120,120,.07) 60px, rgba(120,120,120,.07) 120px); }
+.ov-theme-frame .dv-paper { outline: 2px solid #2b579a; outline-offset: -12px; }
+.ov-theme-landscape .dv-paper { width: calc(var(--dv-ph, 1123px)); min-height: calc(var(--dv-pw, 794px)); }
+.ov-theme-compact .dv-paper { zoom: .85; }
+.ov-theme-columns .dv-body { column-count: 2; column-gap: 2em; }
+.ov-theme-narrow .dv-paper { padding-left: 40px; padding-right: 40px; }
+.ov-theme-serif .dv-body, .ov-theme-serif .pv-slide { font-family: Georgia, "SimSun", serif; }
+.ov-theme-wide .pv-slide { width: calc(var(--pv-w, 1280px) * 1.2); }
+/* 工作表那一形也吃这十条里的一部分：落点选在只有 CSS 拥有的层上——
+   格子的底色与字体是读侧按文件写的内联样式，类规则盖不过去，画在那里等于没画。 */
+.ov-theme-warm .xv-workspace { background: #fdf6e8; }
+.ov-theme-cool .xv-workspace { background: #eef4fa; }
+.ov-theme-serif .xv-tbl { font-family: Georgia, "SimSun", serif; }
+.ov-theme-narrow .xv-stage { padding-left: 20px; padding-right: 20px; }
+/* 「筛选」那枚挂到表头上的记号：16s 的 ovFilterMark 真写这个类，样式必须在这儿。 */
+.ov-filter-caret { margin-left: 4px; color: #217346; font-size: 10px; }
+
+/* ── 放映层：只盖自己那张面板，Esc / × 只收这一层 ── */
+.ov-show {
+  position: absolute; inset: 0; z-index: 10;
+  background: #111; display: flex; align-items: center; justify-content: center;
+}
+.pv-panel .ov-show, .dv-panel .ov-show, .xv-panel .ov-show { position: absolute; }
+.ov-show-box {
+  width: 90%; height: 82%; display: flex; align-items: center; justify-content: center;
+  overflow: hidden; background: #fff;
+}
+.ov-show-page { zoom: .7; box-shadow: none; }
+.ov-show-bar {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 34px;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 14px; box-sizing: border-box; color: #ddd; font-size: 12px;
+}
+.ov-show-no { letter-spacing: 1px; }
+.ov-show-close {
+  border: 1px solid #555; border-radius: 2px; background: #222;
+  color: #ddd; font-size: 11px; padding: 4px 10px; cursor: pointer;
+}
+.ov-show-close:hover { background: #3a3a3a; }
+
+/* ═══ 插入族的可见面（16u/16v）════════════════════════════════════
+   判据口径：每一枚钮都改屏上那份 DOM，所以这一段的每一条规则都对应一个
+   e2e 现量的 DOM 形状（.ov-img 的枚数、.dv-head 的有无、[data-ov-anim] 的条数）。
+   ── 内联录入条：与查找条同一条纪律（内联、不弹窗，用户 2026-11-06 复核） ── */
+.ov-bar-ins {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  min-height: 32px; padding: 4px 10px; box-sizing: border-box;
+  background: #f4f8fd; border-bottom: 1px solid #cfdef5;
+  font-size: 11px; color: #333;
+}
+.ov-bar-ins-title { font-weight: 600; color: #2b579a; }
+.ov-bar-ins-lab { color: #666; }
+.ov-bar-ins-input {
+  height: 22px; width: 190px; box-sizing: border-box; padding: 0 6px;
+  border: 1px solid #c5c5c5; border-radius: 2px; background: #fff;
+  font-size: 11px; color: #222;
+  user-select: text; -webkit-user-select: text; caret-color: #111; cursor: text;
+}
+.ov-bar-ins-file { width: 150px; font-size: 11px; color: #444; }
+.ov-bar-ins-btn {
+  height: 22px; padding: 0 10px; box-sizing: border-box;
+  border: 1px solid #b9d3f2; border-radius: 2px; background: #fff;
+  font-size: 11px; color: #2b579a; cursor: pointer;
+}
+.ov-bar-ins-btn:hover { background: #eaf1fb; }
+.ov-bar-ins-close { border-color: transparent; background: transparent; color: #777; }
+/* 表格那枚尺寸盘：方格是真按钮，划过点亮一片（不靠 hover 才出现，e2e 直接点 data-ov-rc）。 */
+.ov-bar-grid { align-items: flex-start; }
+.ov-grid-pick { display: grid; grid-template-columns: repeat(8, 13px); gap: 2px; padding: 3px 0; }
+.ov-pick-cell {
+  width: 13px; height: 13px; box-sizing: border-box;
+  border: 1px solid #b9c4d2; background: #fff; cursor: pointer;
+}
+.ov-pick-cell:hover { border-color: #2b579a; }
+.ov-pick-on { background: #cfe2fb; border-color: #7fa8dd; }
+.ov-grid-read { align-self: center; font-size: 11px; color: #2b579a; min-width: 42px; }
+/* 形状一盘：五枚真按钮，点哪枚画哪枚，而不是默认压成矩形。 */
+.ov-bar-shape-btn {
+  height: 22px; padding: 0 8px; border: 1px solid #b9d3f2; border-radius: 2px;
+  background: #fff; color: #333; font-size: 11px; cursor: pointer;
+}
+.ov-bar-shape-btn:hover { background: #eaf1fb; }
+
+/* ── 插进来的对象：三形共用一套外壳，挑中才有那圈把手 ── */
+.ov-obj { box-sizing: border-box; }
+.ov-img { max-width: 100%; height: auto; vertical-align: bottom; border: 0; }
+.ov-img-bad {
+  display: inline-block; min-width: 120px; padding: 6px 10px;
+  border: 1px dashed #c0504d; background: #fdf3f2; color: #a33; font-size: 12px;
+}
+.ov-float { display: block; margin: .4em 0; }
+.ov-shape-box { position: relative; }
+.ov-shape { display: block; }
+.ov-shape-node { fill: #cfe2fb; stroke: #2b579a; stroke-width: 2; }
+.ov-shape-text { min-height: 1.4em; padding: 4px 6px; color: #222; }
+.ov-textbox {
+  display: block; min-height: 2.2em; padding: 6px 8px; margin: .4em 0;
+  border: 1px solid #8aa4c6; background: #fbfdff;
+}
+.ov-textbox-doc { margin: 0; min-height: 1.4em; }
+.ov-ins-tbl { border-collapse: collapse; width: auto; min-width: 40%; margin: .5em 0; }
+.ov-ins-tbl td { border: 1px solid #9a9a9a; padding: 3px 6px; min-width: 42px; min-height: 1.2em; }
+.ov-link { color: #0563c1; text-decoration: underline; cursor: pointer; }
+.ov-chart { display: block; margin: .5em 0; }
+.ov-chart-svg { display: block; background: #fff; border: 1px solid #e3e3e3; }
+.ov-chart-axis { stroke: #999; stroke-width: 1; }
+.ov-chart-line { stroke: #ed7d31; stroke-width: 2; }
+.ov-chart-lab { font-size: 9px; fill: #555; text-anchor: middle; }
+.ov-chart-cap { font-size: 11px; color: #555; margin-top: 2px; }
+.ov-diagram { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: .5em 0; }
+.ov-diagram-cell {
+  padding: 8px 12px; border: 1px solid #2b579a; border-radius: 3px;
+  background: #e9f1fb; color: #1f3864; font-size: 12px;
+}
+.ov-diagram-arrow { color: #7f7f7f; font-size: 14px; }
+.ov-wordart {
+  display: inline-block; margin: .4em 0; padding: 6px 14px;
+  font-size: 1.9em; font-weight: 800; font-style: italic; letter-spacing: 1px;
+  color: #2b579a; background: linear-gradient(180deg, #dbeaff, #9dc0ee);
+  -webkit-text-stroke: 1px #1f3864; text-shadow: 2px 2px 0 rgba(31,56,100,.25);
+  transform: skewX(-6deg);
+}
+.ov-group { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; border: 1px dashed #7f9db6; }
+/* 挑中态：一圈把手。这是「排布族有没有主语」唯一可见的证据，e2e 按它点名。 */
+.ov-sel { outline: 2px solid #2b579a; outline-offset: 2px; }
+.ov-center { display: block; margin-left: auto; margin-right: auto; text-align: center; }
+.ov-wrap-on { float: left; margin: 0 12px 8px 0; }
+
+/* ── 批注：描底 + 纸右侧那枚气泡（位置由 dvAnnotate 现量锚点矩形） ── */
+.ov-cmt-anchor { background: #fff2cc; box-shadow: 0 1px 0 #e0c465; }
+.ov-cmt-bubble {
+  position: absolute; width: 150px; padding: 6px 8px; box-sizing: border-box;
+  border: 1px solid #e0c465; border-radius: 3px; background: #fffbea;
+  font-size: 11px; color: #5b4a12; z-index: 5;
+}
+.ov-cmt-text { line-height: 1.35; }
+
+/* ── PPT 动画族：字真的动（data-ov-anim 是动画名，类才让它跑起来） ── */
+.ov-anim-on { --ov-anim-dur: 1s; }
+.ov-anim-on.ov-anim-run, .pv-current [data-ov-anim].ov-anim-on {
+  animation: ov-anim-in var(--ov-anim-dur, 1s) ease-out both;
+}
+@keyframes ov-anim-in {
+  0% { opacity: 0; transform: translateY(18px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+.ov-anim-pane {
+  flex: 0 0 210px; overflow: auto; box-sizing: border-box; padding: 6px 0;
+  background: #fafafa; border-left: 1px solid #e1e1e1;
+}
+.ov-anim-pane-title { font-size: 11px; font-weight: 600; color: #555; padding: 2px 10px 6px; }
+.ov-anim-row {
+  display: flex; gap: 6px; align-items: baseline; padding: 3px 10px;
+  font-size: 11px; color: #333; cursor: pointer;
+}
+.ov-anim-row:hover { background: #fbe4d5; }
+.ov-anim-row-no { flex: 0 0 14px; color: #c43e1c; font-weight: 600; }
+.ov-anim-row-name { flex: 0 0 auto; }
+.ov-anim-row-what { flex: 1 1 auto; color: #777; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-anim-row-sound { flex: 0 0 auto; color: #217346; }
+
+/* ── PPT 切换族：翻到这张时真有一段过渡 ── */
+.ov-trans-fade .pv-slide.pv-current { animation: ov-trans-fade-in .45s ease both; }
+.ov-trans-wipe .pv-slide.pv-current { animation: ov-trans-wipe-in .45s linear both; }
+@keyframes ov-trans-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ov-trans-wipe-in { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+.ov-trans-none .pv-slide.pv-current { animation: none; }
+.pv-slide.pv-current.ov-trans-run { animation: ov-trans-fade-in .45s ease both; }
+
+/* ── Excel：套成真表格的样式、透视表、以及那两条打印带 ── */
+.ov-xv-table thead th { background: #217346; color: #fff; font-weight: 600; }
+.ov-xv-table tbody tr:nth-child(even) { background: #eef7f1; }
+.ov-xv-table td { border-right: 1px solid #b7c3d0; }
+.ov-xv-table-band {
+  display: block; padding: 3px 8px; background: #217346; color: #fff;
+  font-size: 11px; width: max-content;
+}
+.ov-pivot { display: block; margin: 10px 0; }
+.ov-pivot-title { font-size: 12px; font-weight: 600; color: #217346; margin-bottom: 4px; }
+.ov-pivot-tbl { border-collapse: collapse; font-size: 12px; }
+.ov-pivot-tbl th, .ov-pivot-tbl td { border: 1px solid #b7c3d0; padding: 3px 10px; text-align: right; }
+.ov-pivot-tbl th:first-child, .ov-pivot-tbl td:first-child { text-align: left; }
+.ov-pivot-total td { font-weight: 700; background: #eef7f1; }
+.ov-sheet-hf {
+  display: flex; align-items: center; gap: 8px; padding: 3px 10px;
+  border: 1px dashed #9ec9b1; background: #f6fbf8; color: #24583a; font-size: 11px;
+}
+.ov-sheet-hf-tag { font-weight: 600; }
+.ov-sheet-hf-doc { margin: 0; flex: 1 1 auto; border: 0; background: transparent; }
+.ov-slide-hf {
+  position: absolute; left: 24px; right: 24px; bottom: 10px;
+  display: flex; justify-content: space-between; gap: 10px;
+  font-size: 11px; color: #555;
+}
+.ov-slide-hf-no { font-weight: 600; }
+/* 上面那几条的落点补齐：录入条的确认钮、形状盘的外壳、窗格与页脚带的分组。
+   每一条都对应 16u/16v 里真写出去的一枚 class（TestNoUnstyledClassTokens 现量）。 */
+.ov-bar-ins-ok { font-weight: 600; }
+.ov-bar-shapes { flex-wrap: nowrap; }
+.ov-anim-rows { display: block; }
+.ov-anim-sound .ov-anim-row::before { content: '♪ '; color: #c43e1c; }
+.ov-slide-hf-left { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-slide-hf-date { flex: 0 0 auto; color: #777; }
+
+/* ── 一键可达层（16r 尾部）：裸点也要有屏上看得见的东西 ──────────────────
+   阅读视图收起整条功能区后，这一条是用户唯一的回程票；其余几族是插入/校对/合并
+   落在纸上的真对象，不是状态栏一句话。每一枚 class 都对应 16r 里真写出去的 DOM。 */
+.ov-exit-reading {
+  display: flex; justify-content: flex-end; padding: 4px 14px;
+  background: #eef4fc; border-bottom: 1px solid #c9dcf3; flex: 0 0 auto;
+}
+.ov-exit-reading-btn {
+  border: 1px solid #9dbbe3; background: #fff; color: #2b579a;
+  border-radius: 3px; padding: 3px 12px; font-size: 11px; cursor: pointer;
+}
+.ov-exit-reading-btn:hover { background: #dbe9fb; }
+.ov-fix-hint {
+  display: block; margin: 0; padding: 5px 14px; flex: 0 0 auto;
+  background: #fff8e6; border-bottom: 1px solid #f0d79c; color: #7a5b17; font-size: 11px;
+}
+.ov-default-img { display: block; max-width: 240px; height: auto; border: 1px solid #c9dcf3; }
+.ov-envelope, .ov-label {
+  display: block; margin: 10px 0; padding: 12px 16px;
+  border: 1px solid #9dbbe3; background: #fff; color: #333;
+}
+.ov-envelope { min-height: 90px; }
+.ov-label { min-height: 44px; }
+.ov-mail-title { font-size: 11px; color: #2b579a; font-weight: 600; margin-bottom: 6px; }
+.ov-mail-line { margin: 0; min-height: 20px; outline: none; }
+.ov-mail-src { border-collapse: collapse; margin: 8px 0; font-size: 12px; }
+.ov-mail-cell { border: 1px solid #b7c3d0; padding: 3px 10px; min-width: 70px; }
+.ov-mail-src.ov-mail-picked { outline: 2px solid #2b579a; }
+.ov-mail-letter {
+  display: block; margin: 10px 0; padding: 10px 14px;
+  border-left: 3px solid #2b579a; background: #fafcff;
+}
+.ov-mail-letter-to { font-size: 11px; color: #2b579a; font-weight: 600; }
+.ov-mail-letter-body { margin: 4px 0 0; }
+.ov-spell-bad { background: #ffe6e6; border-bottom: 2px wavy #d33; cursor: help; }
+.ov-spell-ok { display: block; margin: 8px 0; padding: 5px 10px; font-size: 11px;
+  color: #24583a; background: #eef7f1; border: 1px solid #b7d9c4; }
+.ov-syn-box { display: block; margin: 8px 0; padding: 6px 10px; background: #f4f7fc; border: 1px solid #c9dcf3; }
+.ov-syn-title { font-size: 11px; color: #2b579a; margin-bottom: 4px; }
+.ov-syn-pick { margin-right: 6px; padding: 2px 10px; font-size: 11px; cursor: pointer;
+  border: 1px solid #9dbbe3; background: #fff; border-radius: 3px; color: #2b579a; }
+.ov-syn-pick:hover { background: #dbe9fb; }
+.ov-revise-band { display: block; margin: 6px 0; padding: 4px 10px; font-size: 11px;
+  color: #a33; background: #fff3f3; border: 1px dashed #d99; }
+.ov-revise-on .dv-p, .ov-revise-on .pv-para {
+  border-left: 2px solid #d33; padding-left: 6px; text-decoration: underline;
+  text-decoration-color: #e8a; text-underline-offset: 3px;
+}
+.ov-diff-report { display: block; margin: 8px 0; padding: 8px 12px;
+  border: 1px solid #c9dcf3; background: #fafcff; }
+.ov-diff-title { font-size: 11px; color: #2b579a; font-weight: 600; margin-bottom: 4px; }
+.ov-diff-row { font-size: 11px; color: #555; padding: 2px 0; border-top: 1px dotted #dde6f2; }

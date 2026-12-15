@@ -3,6 +3,7 @@ package nuphus
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -302,6 +303,14 @@ func browserNavigate(args jsonx.Object, ctx *services.ToolContext) (string, erro
 	// 校验解析后的本地文件是否存在，给出友好报错（避免 chromedp 静默失败）
 	if err := validateFileURL(url); err != nil {
 		return "", err
+	}
+	if err := bm.ensure(); err != nil {
+		return "", err
+	}
+	// 复用守卫（用户 2026-11-08）：已开同 URL 标签且浏览器健康 → 激活复用，不新开、
+	// 不重复导航；失联/报错时 activateTabByURL 返回 reused=false，落到下面导航当前标签。
+	if _, reused, err := bm.activateTabByURL(url); err == nil && reused {
+		return jsonx.NewObject().Put("navigated", url).Put("reused", true).Put("ok", true).JSON(), nil
 	}
 	tab, err := bm.currentTab()
 	if err != nil {
@@ -682,6 +691,14 @@ func browserNewTab(args jsonx.Object, ctx *services.ToolContext) (string, error)
 	if err := validateFileURL(url); err != nil {
 		return "", err
 	}
+	// 复用守卫（用户 2026-11-08）：已开同 URL 标签且浏览器健康 → 激活复用，不开新标签；
+	// 否则才真正新建标签。与 terminal_browser_open.go 对 agent-browser CLI 的规则一致。
+	if err := bm.ensure(); err != nil {
+		return "", err
+	}
+	if _, reused, err := bm.activateTabByURL(url); err == nil && reused {
+		return jsonx.NewObject().Put("url", orDefault(url, "about:blank")).Put("reused", true).Put("ok", true).JSON(), nil
+	}
 	if _, err := bm.newTab(url); err != nil {
 		return "", err
 	}
@@ -717,4 +734,59 @@ func downloadsDir() string {
 		return filepath.Join(home, "Downloads")
 	}
 	return "."
+}
+
+// sameTabURL 比较两 URL 是否同一页：scheme/host/path 相同即算；
+// 若任一方不带 query，则忽略落地页附带的跟踪参数（如 51job 的 ?from=xxx）；
+// 双方都带 query 时要求 query 也一致。空串 / 解析不出 host 直接判否。
+// 用于 browser_navigate / browser_new_tab 的「已打开就复用、不新开标签」判定。
+func sameTabURL(a, b string) bool {
+	ka, kb := tabURLKey(a), tabURLKey(b)
+	if ka == "" || kb == "" {
+		return false
+	}
+	if ka == kb {
+		return true
+	}
+	if !strings.Contains(a, "?") || !strings.Contains(b, "?") {
+		ka = stripQuery(ka)
+		kb = stripQuery(kb)
+	}
+	return ka == kb
+}
+
+// tabURLKey 把 URL 归一成「scheme://host/path(?query)」用于比较：
+// host 转小写、去 :80、path 去尾斜杠；带 query 时编码后带上。
+func tabURLKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	host := strings.ToLower(u.Host)
+	if strings.HasSuffix(host, ":80") {
+		host = strings.TrimSuffix(host, ":80")
+	}
+	p := strings.TrimSuffix(u.Path, "/")
+	if p == "" {
+		p = "/"
+	}
+	base := u.Scheme + "://" + host + p
+	if q := u.Query().Encode(); q != "" {
+		return base + "?" + q
+	}
+	return base
+}
+
+func stripQuery(s string) string {
+	if i := strings.Index(s, "?"); i >= 0 {
+		return s[:i]
+	}
+	return s
 }

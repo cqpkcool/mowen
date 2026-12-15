@@ -24,6 +24,8 @@ worker.db-wal
 *.db-wal
 
 # ---------- Local data & unrelated subprojects ----------
+# 本地登录凭据，绝不入库
+cookies.json
 racing-game/
 *.rar
 server.exe

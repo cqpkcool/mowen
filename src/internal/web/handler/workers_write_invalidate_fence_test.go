@@ -51,9 +51,8 @@ var cacheOwnerDir = filepath.Join("internal", "web", "handler")
 // cachelessWriteOutlets 规则 C 的豁免表：本包之外改 workers 行、且确实没有缓存可失效的站点。
 // 键 = 相对模块根的文件路径 + "#" + 顶层函数名；值 = 为什么这里不需要失效（必须非空）。
 var cachelessWriteOutlets = map[string]string{
-	filepath.Join("cmd", "agent-smoke", "main.go") + "#main":
-		"冒烟 CLI 在自己的进程里直接操作 DAO，WorkerHandler 的读穿缓存是 handler 包的私有字段，" +
-			"这个进程既没有它也不会读到它——跨进程的分叉防护不在本围栏射程（见单实例锁那条设计）",
+	filepath.Join("cmd", "agent-smoke", "main.go") + "#main": "冒烟 CLI 在自己的进程里直接操作 DAO，WorkerHandler 的读穿缓存是 handler 包的私有字段，" +
+		"这个进程既没有它也不会读到它——跨进程的分叉防护不在本围栏射程（见单实例锁那条设计）",
 }
 
 // exprBase 取一个表达式所依托的**基名**：w.ID→w、created.ID→created、wid→wid、字面量原样。

@@ -80,6 +80,9 @@
         // 文件树式叶子：名字为主，触发方式只在「自动」时给一枚小标签（手动/自动这一档必须看得见——
         // 「自动投递简历」每小时真去投，界面得有一格写着）。cron / 上次状态不挤在列表行里，进编辑器看。
         var tag = w.trigger === 'auto' ? '<span class="wf-ttag">自动</span>' : '';
+        // 由成功执行经验生成的行加一枚「经验」徽标：普通行与它同处根层，
+        // 不给标记的话用户没法一眼认出哪些是提炼出来的。
+        tag += wfExperienceBadge(w);
         // 叶子比同层目录再缩一档，让文件名与目录名错开一列。
         var pad = 8 + depth * 14 + 14;
         html += '<div class="wf-trow wf-tleaf' + active + '" data-ftype="leaf" data-id="' + esc(w.id) +
@@ -280,13 +283,10 @@
       var name = input.value.trim();
       if (!name) { wfRenderTreeInto(box); return; }
       done = true;
-      // 正编辑着这条：先改内存，省一次往返，保存时一并落库。
-      if (wfEdit && wfEdit.id === wf.id) {
-        wfEdit.name = name;
-        var nm = $('#wfName'); if (nm) nm.value = name;
-        wfRenderTreeInto(box);
-        return;
-      }
+      // 改名当场就落库：编辑器里那一行名称输入框已经删掉（批次 11），「先改内存、等按保存一并落库」
+      // 那句旧话从此没有落点——名字改了却没人存，重启就回到旧名，而屏上已经写着新名。
+      // 正编辑着这条时把内存那份也跟上，否则下一次「保存」会用旧名字把它盖回去。
+      if (wfEdit && wfEdit.id === wf.id) wfEdit.name = name;
       api('PUT', '/api/ai/workflows/' + wf.id, { name: name }).then(function () {
         return wfLoadWfs();
       }).catch(function (e) { fail(e); });
@@ -326,25 +326,139 @@
     }
   }
 
-  /** 新建工作流（内联，不弹窗）：右栏直接铺「简历 + 招聘源」两节点画布，folderId 取调用方给的目录。
-   *  这跟「在此新建工作流」右键、以及头部「＋」走同一条路；两节点结构复用 16j 那一套
-   *  （wf_resume 存 candidateId、wf_source 存站点信息，右击输出接口去适配那个站）。 */
-  function wfNewWfInline(folderId) {
-    var nodes = [
-      wfNormNode({ id: 'n_resume', type: 'wf_resume', x: 120, y: 160, config: { candidateId: '' } }),
-      wfNormNode({ id: 'n_source', type: 'wf_source', x: 380, y: 160, config: { site: '', url: '', keywords: '', city: '', limit: 0, flowStatus: '', flowCause: '' } })
+  /** 新建那一张出厂画布：简历 + 招聘源两枚节点、一条连线（结构复用 16j 那一套：
+   *  wf_resume 存 candidateId、wf_source 存站点信息，右击输出接口去适配那个站）。
+   *  节点形状与 wfBuildGraph 那一份逐键一致（含 name），否则窗里 POST 出去的那张画布与
+   *  之后 PUT 回来的那张长得不一样，读回来的 label 会凭空换一次。 */
+  function wfSeedCanvasGraph() {
+    var raw = [
+      { id: 'n_resume', type: 'wf_resume', x: 120, y: 160, config: { candidateId: '' } },
+      { id: 'n_source', type: 'wf_source', x: 380, y: 160, config: { site: '', url: '', keywords: '', city: '', limit: 0, flowStatus: '', flowCause: '' } }
     ];
-    var edges = [{ id: 'e1', from: 'n_resume', to: 'n_source' }];
-    wfSeq = 1;
-    wfEdit = {
-      id: '', name: '', enabled: true, trigger: 'manual', cron: '', intervalSec: 0,
-      workerId: '', folderId: folderId || '',
-      nodes: nodes, edges: edges,
-      nextRunAt: '', nextRunCause: '', lastStatus: '', lastSummary: '', lastRunAt: ''
+    return {
+      nodes: raw.map(function (n) {
+        return { id: n.id, type: n.type, name: (WF_NODE_META[n.type] || {}).label || n.type, x: n.x, y: n.y, config: n.config };
+      }),
+      edges: [{ id: 'e1', from: 'n_resume', to: 'n_source' }]
     };
-    wfSelectedNode = null;
-    wfRenderEditor();
-    wfSwitchTab('canvas');
-    wfRenderList();
-    toast('已新建：简历 + 招聘源两节点画布已铺好，填信息后点「保存」', 'ok');
+  }
+
+  /** 基础数据那一扇窗（2026-11-06 批次 11 的裁定：点「新建工作流」弹一扇窗录图2那种基础数据）。
+   *
+   *  mode='new'：名称 + 执行员工，确定即 POST 出一条已落库的行再打开它。旧形状是把空画布先铺在右栏、
+   *    名字与员工写在顶行、等用户自己想到要按「保存」——于是「新建」之后屏上那一条其实还不存在，
+   *    关掉面板就什么都没留下。现在确定之前它必须存在，两格都必填（用户裁定）。
+   *  mode='edit'：执行员工 + 启用，给已经存在的那一条改绑定。名称不在这一档里——改名字只有左栏右键
+   *    「重命名」一把，两处都能改姓名就是串台的起点。
+   *  两档共用同一扇窗、同一枚读数格：另写一扇就会长成「窗里改了、保存用的还是另一份」。
+   *  落库只有一把写者：edit 档把两个字段写进 wfEdit 再交给 wfSave()，因为另起一条 PUT 就会少掉
+   *  wfSave 前面那五道画布闸（批次 13 之后画布落库在屏上只剩顶栏那枚「保存」，同一裁定）。 */
+  function wfInfoDialog(mode, folderId) {
+    var isNew = mode !== 'edit';
+    if (!isNew && !wfEdit) return;
+    var cur = isNew ? { workerId: '', enabled: true } : wfEdit;
+
+    var html = '';
+    if (isNew) {
+      html += '<div class="form-group"><label for="wfDlgName">工作流名称</label>' +
+        '<input id="wfDlgName" type="text" maxlength="60" spellcheck="false"' +
+        ' placeholder="请输入工作流名称（例：每日早报推送）" /></div>';
+    }
+    html += '<div class="form-group"><label for="wfDlgWorker">执行员工</label>' +
+      '<select id="wfDlgWorker">' + wfWorkerOptsHtml(cur.workerId || '') + '</select>' +
+      '<div class="wf-nc-note">这一轮派发给谁、文件参数按谁的工作目录解析。必填。</div></div>';
+    if (!isNew) {
+      html += '<div class="form-group"><label class="worker-check wf-enabled-chk">' +
+        '<input type="checkbox" id="wfDlgEnabled"' + (cur.enabled !== false ? ' checked' : '') + ' />' +
+        ' <span>启用</span></label>' +
+        '<div class="wf-nc-note">停用后调度器不再自动跑这张画布，「立即运行」仍可手动走一次。</div></div>';
+    }
+    html += '<div class="wf-save-hint wf-dlg-hint" id="wfDlgHint" hidden></div>';
+
+    var dlg = wfDialog(isNew ? '新建工作流' : '基本信息', 420, html);
+    var nameEl = document.getElementById('wfDlgName');
+    var workerEl = document.getElementById('wfDlgWorker');
+    var enabledEl = document.getElementById('wfDlgEnabled');
+    var hintEl = document.getElementById('wfDlgHint');
+
+    // 候选还没备好的那一眼（面板刚开、openWorkflowModal 那次预取还在路上）：现拉一次再重画这一枚下拉。
+    // 不重画的话窗上只挂着「（请选择员工）」，而盘上明明有员工——那是「读不出来」的另一种长相。
+    if (!wfWorkersCause && !wfWorkers.length && !(Array.isArray(S.workers) && S.workers.length)) {
+      wfLoadWorkers().then(function () {
+        var sel = document.getElementById('wfDlgWorker');
+        if (sel) sel.innerHTML = wfWorkerOptsHtml(cur.workerId || '');
+      });
+    }
+
+    /** 这一扇窗自己的读数格：窗盖在面板之上，#wfSaveHint 写在它背后就是「点了没反应」。 */
+    function say(msg) {
+      if (!hintEl) return;
+      hintEl.textContent = msg || '';
+      hintEl.hidden = !msg;
+    }
+
+    var cancelBtn = document.createElement('button');
+    cancelBtn.className = 'btn ghost';
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = '取消';
+    cancelBtn.addEventListener('click', dlg.close);
+    var okBtn = document.createElement('button');
+    okBtn.className = 'btn primary';
+    okBtn.id = isNew ? 'wfDlgCreate' : 'wfDlgSave';
+    okBtn.type = 'button';
+    okBtn.textContent = isNew ? '新建' : '保存';
+    dlg.foot.appendChild(cancelBtn);
+    dlg.foot.appendChild(okBtn);
+    if (nameEl) {
+      nameEl.addEventListener('input', function () {
+        say('');
+        nameEl.classList.remove('err');
+      });
+      nameEl.focus();
+    }
+
+    okBtn.addEventListener('click', function () {
+      var name = nameEl ? String(nameEl.value || '').trim() : (wfEdit.name || '');
+      if (isNew && !name) {
+        say('工作流名称不能为空');
+        nameEl.classList.add('err');
+        nameEl.focus();
+        return;
+      }
+      var wid = workerEl ? (workerEl.value || '') : '';
+      if (!wid) {
+        // 必填这一条要分两种念法：候选没读到是服务的锅，读到却没人选才是让用户补一格（口径②）。
+        say(wfWorkersCause
+          ? '员工列表读不出来：' + wfWorkersCause + '（这一栏没有候选，这不是「没有员工」）'
+          : '执行员工要选一位（不选就没有人来跑这张画布）');
+        return;
+      }
+      if (isNew) {
+        var g = wfSeedCanvasGraph();
+        api('POST', '/api/ai/workflows', {
+          name: name, enabled: true, trigger: 'manual', cron: '', intervalSec: 0,
+          workerId: wid, folderId: folderId || '', graph: g
+        }).then(function (t) {
+          dlg.close();
+          toast('已新建「' + name + '」：简历 + 招聘源两节点画布已落库', 'ok');
+          return wfLoadWfs().then(function () { wfSelectWf(t.id); });
+        }).catch(function (e) { say((e && e.message) || '新建失败：服务没有回应'); });
+        return;
+      }
+      wfEdit.workerId = wid;
+      wfEdit.enabled = enabledEl ? !!enabledEl.checked : (wfEdit.enabled !== false);
+      dlg.close();
+      wfSave();
+    });
+  }
+
+  /** 「＋ 新建工作流」与右键「在此新建工作流」共同的那一扇窗。folderId 空 = 根层。 */
+  function wfNewWfDialog(folderId) {
+    wfInfoDialog('new', folderId || '');
+  }
+
+  /** 顶栏那枚「基本信息」：给已经存在的那一条换执行员工、启用或停用。 */
+  function wfBasicInfoDialog() {
+    if (!wfEdit) return;
+    wfInfoDialog('edit', wfEdit.folderId || '');
   }

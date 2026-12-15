@@ -58,6 +58,9 @@ var RouteTable = []RouteDef{
 	{"GET", "/api/ai/workers/:id/files/pdf", "worker"},
 	{"GET", "/api/ai/workers/:id/files/doc", "worker"},
 	{"GET", "/api/ai/workers/:id/files/doc-layout", "worker"},
+	{"GET", "/api/ai/workers/:id/files/docx-view", "worker"},
+	{"GET", "/api/ai/workers/:id/files/pptx-view", "worker"},
+	{"GET", "/api/ai/workers/:id/files/xlsx-view", "worker"},
 	{"POST", "/api/ai/workers/:id/files/doc-format", "worker"},
 	{"POST", "/api/ai/workers/:id/files/write", "worker"},
 	{"POST", "/api/ai/workers/:id/files/delete", "worker"},
@@ -91,14 +94,27 @@ var RouteTable = []RouteDef{
 
 	// 工作流模块（模仿定时任务）：无任值守的一张带触发策略的画布（默认工作流 / 自动投简历 / 用户自建）。
 	// 仅管工作流的 CRUD、启停、立即运行与执行记录；真正的「到点触发画布」由后端 workflow.Scheduler 周期执行。
+	// 从任务 / 会话提炼成功执行经验：预览（不落库）/ 生成工作流 / 手动应用到当前会话。
+	// 经验提炼的字面段与 /:id 同段数，注册时必须排在通配之前（见 WorkerHandler.Register）。
+	{"POST", "/api/ai/workflows/experience/preview", "workflow"},
+	{"POST", "/api/ai/workflows/experience", "workflow"},
+	{"POST", "/api/ai/workflows/experience/apply", "workflow"},
+	// 只读：当前提炼依据的 agentloop 画布档案 + 可切换的模板清单。
+	{"POST", "/api/ai/workflows/experience/canvas", "workflow"},
 	// AI 求职员工档案：读现状 / 上传简历让模型抽草稿 / 保存落盘。
 	{"GET", "/api/ai/workflows/candidate", "workflow"},
 	{"PUT", "/api/ai/workflows/candidate", "workflow"},
 	{"POST", "/api/ai/workflows/candidate/extract", "workflow"},
+	// 简历的三条出口：版式清单 / 按数据渲染的预览 / 导出 docx+pdf（文件由既有的 GET /uploads/:file 取）。
+	{"GET", "/api/ai/workflows/candidate/themes", "workflow"},
+	{"POST", "/api/ai/workflows/candidate/preview", "workflow"},
+	{"POST", "/api/ai/workflows/candidate/export", "workflow"},
 	// 招聘源清单（boards.json）：读现状 / 整批保存 / 逐行试抓一次。盘上那份每轮现读，存完不必重启。
 	{"GET", "/api/ai/workflows/boards", "workflow"},
 	{"PUT", "/api/ai/workflows/boards", "workflow"},
 	{"POST", "/api/ai/workflows/boards/probe", "workflow"},
+	// 国内常用招聘网站的预设清单（后端单一出处，界面那枚下拉现读它）。
+	{"GET", "/api/ai/workflows/site-presets", "workflow"},
 	// 人工审核闭环：投递记录队列（读）+ 审核通过真投递 / 跳过（写）。
 	{"GET", "/api/ai/workflows/applications", "workflow"},
 	{"POST", "/api/ai/workflows/applications/:appId/approve", "workflow"},
@@ -111,6 +127,8 @@ var RouteTable = []RouteDef{
 	{"POST", "/api/ai/workflows/:id/toggle", "workflow"},
 	{"POST", "/api/ai/workflows/:id/run", "workflow"},
 	{"GET", "/api/ai/workflows/:id/runs", "workflow"},
+	{"DELETE", "/api/ai/workflows/:id/runs", "workflow"},
+	{"DELETE", "/api/ai/workflows/:id/runs/:rid", "workflow"},
 	// 站点工作流（第 18 轮）：一个招聘源适配一份在该站上真跑通过的浏览器操作序列。生成挂在节点上，读侧给画布角标。
 	{"POST", "/api/ai/workflows/:id/nodes/:nid/generate", "workflow"},
 	{"GET", "/api/ai/workflows/:id/site-flows", "workflow"},
@@ -288,6 +306,20 @@ var RouteTable = []RouteDef{
 	{"GET", "/api/skills", "skill"},
 	{"GET", "/api/skills/status", "skill"},
 	{"GET", "/api/skills/dirs", "skill"},
+	{"GET", "/api/skills/tree", "skill"},
+	{"GET", "/api/skills/source", "skill"},
+	{"POST", "/api/skills/preview", "skill"},
+	{"POST", "/api/skills/create", "skill"},
+	{"POST", "/api/skills/save", "skill"},
+	{"POST", "/api/skills/delete", "skill"},
+	{"POST", "/api/skills/reveal", "skill"},
+	{"POST", "/api/skills/mkdir", "skill"},
+	{"POST", "/api/skills/rename", "skill"},
+	{"POST", "/api/skills/copy", "skill"},
+	{"POST", "/api/skills/delete-dir", "skill"},
+	{"POST", "/api/skills/install-url", "skill"},
+	{"POST", "/api/skills/install-online", "skill"},
+	{"GET", "/api/skills/search-online", "skill"},
 	{"POST", "/api/skills/reload", "skill"},
 	{"POST", "/api/skills/:name/render", "skill"},
 	{"GET", "/api/skills/:name", "skill"},
@@ -296,6 +328,30 @@ var RouteTable = []RouteDef{
 	{"GET", "/api/debug/probes", "debug"},
 	{"POST", "/api/debug/reload", "debug"},
 	{"GET", "/api/debug/:name", "debug"},
+
+	// ───────────────────────── fgraph：Function Graph 模块（工具清单/执行复用 /api/tools）
+	{"POST", "/api/ai/fgraph/generate", "fgraph"},
+	{"POST", "/api/ai/fgraph/llm", "fgraph"},
+	// fgraph 服务端存档（2026-11-11）：目录/画布树、新建目录、保存画布、改名、加载画布、删除
+	{"GET", "/api/ai/fgraph/tree", "fgraph"},
+	{"POST", "/api/ai/fgraph/folder", "fgraph"},
+	{"POST", "/api/ai/fgraph/save", "fgraph"},
+	{"POST", "/api/ai/fgraph/rename", "fgraph"},
+	{"GET", "/api/ai/fgraph/load", "fgraph"},
+	{"DELETE", "/api/ai/fgraph/delete", "fgraph"},
+
+	// ───────────────────────── groupchat：员工群聊（群 = 现有 worker 的组合，独立会话，账本广播）
+	// 群成员按 worker id 引用；发言由 groupchat.Engine 编排成轮次，每成员用自己的会话跑画布。
+	// 字面段 groups 与 /api/ai/workers 不冲突，注册在 WorkerHandler.Register 内。
+	{"GET", "/api/ai/groups", "groupchat"},
+	{"POST", "/api/ai/groups", "groupchat"},
+	{"GET", "/api/ai/groups/:id", "groupchat"},
+	{"PUT", "/api/ai/groups/:id", "groupchat"},
+	{"DELETE", "/api/ai/groups/:id", "groupchat"},
+	{"POST", "/api/ai/groups/:id/post", "groupchat"},
+	{"GET", "/api/ai/groups/:id/lines", "groupchat"},
+	{"POST", "/api/ai/groups/:id/stop", "groupchat"},
+	{"GET", "/api/ai/groups/:id/status", "groupchat"},
 
 	// ───────────────────────── system：健康检查 + 全局工具清单/执行（factory 内联注册）
 	{"GET", "/api/health", "system"},

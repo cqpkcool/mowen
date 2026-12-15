@@ -1,0 +1,52 @@
+/* 38-form-density.css — 一行放几格录入项，按「内容长度」现量决定（2026-11-12 用户裁定）
+ * ==================================================================================
+ * 用户口径：「一行录入布局个数需要根据内容长度进行调整，不要都一行布局一个录入框」。
+ * 35-form-align.css 为做「右对齐标签 + 统一左缘」把原 2~3 列容器压成一行一格，散装
+ * .form-group 又是块级，于是 1100px 宽的面板里一个 26px 高的短输入框独占整行。
+ *
+ * 本片只管**排布**，不改一行内的两列几何（那是 35），更不碰控件皮（尺寸唯一出处是 37，
+ * 配色一律沿用原基线，本片同样一条颜色 / 字号 / 描边声明都没有）。
+ *
+ * 数据来源全部由 16z-form-align.js 现量后挂在 DOM 上：
+ *   --fa-cols  容器按「可见宽 ÷ (宿主标签列宽 + 控件最小可用宽)」算出的列数（1~3）
+ *   --fa-span  每格按「标签宽 + 控件预期内容宽」需要的列跨度
+ *   .fa-wide   文本域 / 组合块 / 内容超长的录入格，直接 1 / -1 独占整行
+ * 短数字框、短下拉、短文本框并排；URL / Key / 路径 / 提示词按内容长度自动放宽或独占；
+ * 窗口变窄时列数回落，不会把输入框挤成一条缝。
+ *
+ * 为什么仍需 !important：35 的 .fa-scope :is(.cfg-fields,...) 带 !important 把那 6 类容器
+ * 钉成单列，特指度与本片同为 0,2,0；本片按文件名升序后加载，靠顺序收口。静态围栏
+ * static_form_align_fence_test.go 钉着 35 那段字面串（2026-11-09 旧裁定的接线牙齿），
+ * 所以照 36/37 的先例不去改它，只在这里覆盖。
+ * ================================================================================== */
+
+.fa-scope .fa-dense {
+  display: grid !important;
+  grid-template-columns: repeat(var(--fa-cols, 1), minmax(0, 1fr)) !important;
+  column-gap: var(--fa-grid-gap, 14px) !important;
+  row-gap: 10px !important;
+  align-items: start !important;
+  min-width: 0;
+}
+
+/* 标题、分组名、说明、复选组、按钮区这些非录入块整行通栏，顺带把一串录入格分段。 */
+.fa-scope .fa-dense > :not(.fa-row) {
+  grid-column: 1 / -1 !important;
+  min-width: 0;
+}
+
+/* 每格仍是 35 的「标签列 | 控件列」两列 grid；这里只给它在容器网格里占几列。
+   margin-bottom 归零，行距统一交给容器 row-gap，避免 35 的 10px 叠加成双份。 */
+.fa-scope .fa-dense > .fa-row {
+  grid-column: span var(--fa-span, 1) !important;
+  margin-bottom: 0 !important;
+  min-width: 0 !important;
+}
+.fa-scope .fa-dense > .fa-row.fa-wide { grid-column: 1 / -1 !important; }
+
+/* 显隐是功能：面板切换后 JS 下一轮才摘掉标记，这 60ms 里不能让带 fa-dense 的
+   隐藏面板被 display:grid !important 反压出来。35 里对 .fa-row 已有同款反压。 */
+.fa-scope .fa-dense[hidden],
+.fa-scope .fa-dense.cfg-hidden,
+.fa-scope .fa-dense[aria-hidden="true"],
+.fa-scope .fa-dense:not(.active)[data-panel] { display: none !important; }

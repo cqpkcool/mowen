@@ -28,14 +28,15 @@ func countNeedle(t *testing.T, src, needle string, want int) {
 	}
 }
 
-// TestSiteFlow_BootFormCreatesExactlyTwoNodes 右键「新建工作流」内联铺出的画布必须只有两枚实体节点
+// TestSiteFlow_BootFormCreatesExactlyTwoNodes 「新建工作流」落库的那张出厂画布必须只有两枚实体节点
 // （简历 → 招聘源）且恰好一条连线。退化成「铺一堆投递步骤」就是回到用户已经否掉的那张画布。
-// （两节点画布已从 16j 的弹窗表单迁到 16k 的 wfNewWfInline，见用户 2026-11-04 裁定：新建不弹窗。）
+// （画布结构在 16k 的 wfSeedCanvasGraph：批次 11 之前它由内联新建直接铺在右栏，现在由窗里那枚「新建」
+//  随 POST 一起落库——见用户 2026-11-04 裁定「新建不弹窗」已于 2026-11-06 翻案为「弹一扇窗录基础数据」。）
 func TestSiteFlow_BootFormCreatesExactlyTwoNodes(t *testing.T) {
 	src := readSplitShard(t, wfTreeShard)
 	countNeedle(t, src, "type: 'wf_resume'", 1)
 	countNeedle(t, src, "type: 'wf_source'", 1)
-	countNeedle(t, src, "var edges = [{ id: 'e1', from: 'n_resume', to: 'n_source' }]", 1)
+	countNeedle(t, src, "edges: [{ id: 'e1', from: 'n_resume', to: 'n_source' }]", 1)
 	// 节点 id 与后端出厂画布同一套语义名：FlowInputFromNode 按类型取，界面按 id 存角标读数。
 	countNeedle(t, src, "id: 'n_resume'", 1)
 	countNeedle(t, src, "id: 'n_source'", 1)
@@ -156,7 +157,7 @@ func TestSiteFlow_NodeMetaUsesExistingCardClasses(t *testing.T) {
 
 // TestSiteFlow_ResumeNodeStoresReferenceOnly 简历那一格只许存 candidateId 引用。
 // 存第二份正文 / 路径就等于再造一次 P-5：档案页改了，画布上那份还留着旧的。
-// （内联建画布那枚节点在 16k 的 wfNewWfInline；上传简历后只回写 candidateId，见 16j 的 wfNodeResumeUpload。）
+// （新建画布那枚节点在 16k 的 wfSeedCanvasGraph；窗里保存之后只回写 candidateId，见 16h 的 wfResumeNodePoint。）
 func TestSiteFlow_ResumeNodeStoresReferenceOnly(t *testing.T) {
 	src := readSplitShard(t, wfTreeShard)
 	countNeedle(t, src, "config: { candidateId: '' }", 1)
@@ -212,33 +213,31 @@ func TestSiteFlow_PollStopsItself(t *testing.T) {
 	countNeedle(t, src, "\n    wfSiteFlows = {};", 1)
 }
 
-// TestSiteFlow_BootFormDoesNotWipeCandidateLineage 上传简历落档案时必须带着盘上那份的
-// id / created_at / resume_path / resume_text 四个来历：少一个就是一次「新建」把已有档案抹薄。
-// （落盘入口已迁到 16j 的 wfBootPutCandidate；上传那一路在 wfNodeResumeUpload 里先 GET 盘上那份、
-// 再交给 wfBootPutCandidate 去 PUT，顺序不能反。）
+// TestSiteFlow_BootFormDoesNotWipeCandidateLineage 落档案时必须带着盘上那份的
+// id / created_at / status / resume_path / resume_text 五个来历：少一个就是一次「新建」把已有档案抹薄。
+// （第 18 轮那两处入口——基本信息窗一枚上传钮 + 简历节点窗里再一枚——已整族拆除，来历现在只由 16h 的
+//  wfCandIdentity 一处交出，所以判据的宿主也从 16j 搬回 16h。）
 func TestSiteFlow_BootFormDoesNotWipeCandidateLineage(t *testing.T) {
-	src := readSplitShard(t, wfSiteFlowShard)
-	for _, k := range []string{"id: base.id || ''", "created_at: base.created_at || 0", "resume_path:", "resume_text:"} {
-		if !strings.Contains(src, k) {
-			t.Fatalf("PUT 的那份 body 里没带 %s：这是把盘上档案的来历抹掉的一种写法", k)
+	src := jsStripLineComments(readSplitShard(t, wfResumeJS))
+	ident := wfShardWindow(t, src, "function wfCandIdentity", "wfCandIdentity")
+	for _, k := range []string{
+		"id: wfCandMeta.id,",
+		"created_at: wfCandMeta.createdAt,",
+		"status: wfCandMeta.status || 'active',",
+		"resume_path: wfCandMeta.resumePath,",
+		"resume_text: wfCandMeta.resumeText",
+	} {
+		if !strings.Contains(ident, k) {
+			t.Fatalf("来历那几格里没带 %s：这是把盘上档案的来历抹掉的一种写法", k)
 		}
 	}
-	// 现读现改：wfNodeResumeUpload 必须先 GET 盘上那份填进 wfBootDraft，再把 draft 交给
-	// wfBootPutCandidate 去 PUT（反了就是把旧值当新值写回去）。这里只看上传这一条路，不看属性窗里
-	// 那两处只用于展示的 GET。
-	upFn := strings.Index(src, "function wfNodeResumeUpload(node, btn) {")
-	if upFn < 0 {
-		t.Fatal("找不到 wfNodeResumeUpload：上传简历这条落盘入口改名了，这一族的判据要跟着重定")
-	}
-	getUp := strings.Index(src[upFn:], "api('GET', '/api/ai/workflows/candidate')")
-	callUp := strings.Index(src[upFn:], "return wfBootPutCandidate(got, 0);")
-	if getUp < 0 || callUp < 0 || getUp > callUp {
-		t.Fatalf("上传这条路没按「先 GET 盘上档案、再交给 wfBootPutCandidate 写回」的顺序：反了就是把旧值当新值写回去")
-	}
-	// 真正下笔 PUT 的只有 wfBootPutCandidate 这一处。
-	countNeedle(t, src, "api('PUT', '/api/ai/workflows/candidate', body)", 1)
-	// 每轮上限这一格要真生效：写进偏好里的 max_per_round，不是只留在画布节点的 config 上。
-	countNeedle(t, src, "body.preferences.max_per_round = limit", 1)
+	// 唯一的写出口必须过这一处；少这一次转接，PUT 交出去的就没有来历。
+	outlet := wfShardWindow(t, src, "function wfResumeBody", "wfResumeBody")
+	countNeedle(t, outlet, "var body = wfCandIdentity();", 1)
+	// 16j 那扇窗里不许再长出第二条 PUT：两把入口、两种落盘写法（一把带来历、一把靠继承）正是这一轮拆掉的东西。
+	site := jsStripLineComments(readSplitShard(t, wfSiteFlowShard))
+	countNeedle(t, site, "api('PUT', '/api/ai/workflows/candidate'", 0)
+	countNeedle(t, site, "wfBootPutCandidate", 0)
 }
 
 // TestSiteFlow_TriggerPolicyReachableFromSourceNode 「自动投递简历」那张画布没有开始节点
@@ -275,23 +274,30 @@ func TestSiteFlow_TriggerPolicyReachableFromSourceNode(t *testing.T) {
 //   - 只画占位行、没接那次现读（窗口永远停在「正在读…」）；
 //   - 档案里没填时把缺省 20 说成是档案配的（读数说谎）；
 //   - 档案读不出来时不说病因，或反过来说成「按缺省 20 条」（口径②：降级要点名）；
-//   - 落点按钮没接监听（点了没反应，用户只能自己翻页签）。
+//   - 那句落点指向「投递设置」页签（那一枚 2026-11-05 起就没了，批次 12 回来的三枚只有画布／人工审核／
+//     运行记录，指过去就是把人领到一个不存在的地方）。
 func TestSiteFlow_RoundCapShowsArchiveNotCanvas(t *testing.T) {
 	src := readSplitShard(t, wfSiteFlowShard)
 	countNeedle(t, src, "wfNodeLimit", 0)
 	countNeedle(t, src, "node.config.limit", 0)
 	countNeedle(t, src, `id="wfNodeRoundCap"`, 1)
 	countNeedle(t, src, "querySelector('#wfNodeRoundCap')", 2)
-	countNeedle(t, src, `id="wfNodeProfileTab"`, 1)
-	// 那个数只有从档案来才算数：preferences.max_per_round 一格，且只在属性窗那段读一次。
+	// 那枚「去投递设置页签」的钮不许回来：它指的地方已经不存在了。
+	countNeedle(t, src, `id="wfNodeProfileTab"`, 0)
+	countNeedle(t, src, "wfSwitchTab", 0)
+	// 这个数只有从档案来才算数：preferences.max_per_round 一格，且只在属性窗那段读一次。
 	countNeedle(t, src, "c.preferences.max_per_round", 1)
 	// 三态读数各一句：有值 / 没配（缺省 20 得说清是谁的缺省）/ 盘上还没档案。
 	countNeedle(t, src, "档案里没填，闸门按缺省 20 条", 1)
 	countNeedle(t, src, "盘上还没有档案，闸门按缺省 20 条走", 1)
 	countNeedle(t, src, "别按缺省 20 条理解", 1)
-	countNeedle(t, src, "if (tab2) tab2.addEventListener('click', function () { wfCloseNodePop(); wfSwitchTab('profile'); wfLoadCandidate(); });", 1)
-	// 真正生效的那一枚还在基本信息窗，且它写的是档案。
-	countNeedle(t, src, "if (limit > 0) body.preferences.max_per_round = limit;", 1)
+	// 改它的那一格现在在简历窗的「投到哪为止」那一节：落点要说清是哪扇窗、哪一节。
+	countNeedle(t, src, "改它在「简历」节点那扇窗的「投到哪为止」那一节", 1)
+	// 真正生效的那一枚在唯一的写出口里，且发的是档案那一族键（不是画布节点的 config）。
+	res := jsStripLineComments(readSplitShard(t, wfResumeJS))
+	outlet := wfShardWindow(t, res, "function wfResumeBody", "wfResumeBody")
+	countNeedle(t, outlet, "max_per_round: candNum('#wfCandMaxRound', report)", 1)
+	countNeedle(t, src, "body.preferences.max_per_round = limit", 0)
 	bind := strings.Index(src, "function wfNodePopExtraBind")
 	capAt := strings.Index(src, "querySelector('#wfNodeRoundCap')")
 	if bind < 0 || capAt < 0 || capAt < bind {

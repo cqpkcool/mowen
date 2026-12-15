@@ -295,6 +295,49 @@ func (m *browserMgr) switchTab(index int) error {
 	return nil
 }
 
+// activateTabByURL 实现「已打开就复用、不新开标签」的开页规则（用户 2026-11-08）：
+// 浏览器健康且已存在同 URL 的页面标签 → 激活它并返回其 chromedp context（reused=true），
+// 不新建标签；否则返回 (nil,false,nil)，由调用方决定导航当前标签还是新建标签。
+//
+// 不走 switchTab：listTabs 返回的 index 是原始 infos 下标，而 switchTab 把它当
+// 过滤后的 pages 下标，两者不一致会切错标签；这里直接按 TargetID 激活，绕开该坑。
+func (m *browserMgr) activateTabByURL(rawURL string) (context.Context, bool, error) {
+	m.mu.Lock()
+	browserCtx := m.browserCtx
+	m.mu.Unlock()
+	if browserCtx == nil || browserCtx.Err() != nil {
+		return nil, false, nil
+	}
+	var infos []*target.Info
+	if err := chromedp.Run(browserCtx, chromedp.ActionFunc(func(ctx context.Context) error {
+		var e error
+		infos, e = target.GetTargets().Do(ctx)
+		return e
+	})); err != nil {
+		// 探测失败不致命：交给调用方新建（等同于「失联则关闭重新打开」的兜底）
+		return nil, false, nil
+	}
+	for _, t := range infos {
+		if t.Type != "page" {
+			continue
+		}
+		if sameTabURL(t.URL, rawURL) {
+			if err := chromedp.Run(browserCtx, chromedp.ActionFunc(func(ctx context.Context) error {
+				return target.ActivateTarget(t.TargetID).Do(ctx)
+			})); err != nil {
+				continue
+			}
+			tabCtx, cancel := chromedp.NewContext(browserCtx, chromedp.WithTargetID(t.TargetID))
+			m.mu.Lock()
+			m.tabs = append(m.tabs, tabEntry{ctx: tabCtx, cancel: cancel})
+			m.current = len(m.tabs) - 1
+			m.mu.Unlock()
+			return tabCtx, true, nil
+		}
+	}
+	return nil, false, nil
+}
+
 // close 交还一次启动留下的全部外部句柄，并保证调用方一定回得来。
 //
 // 两件事都是这一族的规矩，不是风格：

@@ -91,24 +91,24 @@ type kbFaceStub struct {
 	// 块级写侧四条（EnsureManualDoc/AppendChunk/UpdateChunk/DeleteChunks）各自的账：
 	// 一枚计数器 + 一组入参 + 一份可安排的返回值。和读侧同理，「参数校验之后才走到核心层」
 	// 只有 calls 数能说明——状态码本身分不出「报 400 是因为没填 idx」还是「因为向量库炸了」。
-	manualCalls      int
-	gotManualTitle   string
-	ensuredDoc       *kb.Doc
-	ensureErr        error
-	appendCalls      int
-	gotAppendText    string
-	gotAppendTags    []string
-	appendedChunk    *kb.ChunkReceipt
-	appendErr        error
-	updateCalls      int
-	gotUpdateIdx     int
-	updatedChunk     *kb.ChunkReceipt
-	reembedRet       bool
-	updateErr        error
-	delChunkCalls    int
-	gotIdxs          []int
-	delChunkN        int
-	delChunkErr      error
+	manualCalls    int
+	gotManualTitle string
+	ensuredDoc     *kb.Doc
+	ensureErr      error
+	appendCalls    int
+	gotAppendText  string
+	gotAppendTags  []string
+	appendedChunk  *kb.ChunkReceipt
+	appendErr      error
+	updateCalls    int
+	gotUpdateIdx   int
+	updatedChunk   *kb.ChunkReceipt
+	reembedRet     bool
+	updateErr      error
+	delChunkCalls  int
+	gotIdxs        []int
+	delChunkN      int
+	delChunkErr    error
 
 	refinedText  string // GetRefinedKnowledgePoints 的返回值（知识点全文）
 	refinedErr   error

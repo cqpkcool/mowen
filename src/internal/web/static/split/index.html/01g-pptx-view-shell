@@ -1,0 +1,163 @@
+<!-- ========================= 首页标签式 PowerPoint 预览：一枚可复用的外壳模板 =========================
+     每打开一份 .pptx，16m 就从这里 clone 一份，挂进顶栏标签栏（12f）对应的一张整窗面板。
+     外观按图 1 的 PowerPoint「开始」页：白色功能区八枚页签 + 七组控件 + 左栏「幻灯片」缩略图
+     + 白底画布（虚线占位框由后端 pptxview 发）+ 底部「第 1 页, 共 1 页」与 103% 缩放。
+     除「切页签 / 选张 / 缩放 / 报页数」以外，控件都是纯外观，不接写侧——与 Word 那一路同一裁定。
+     纸面正文由后端独立的 pptxview 读者供 /files/pptx-view，不复用 slideproc 的 Render。 -->
+<template id="pvShell">
+  <div class="pv-root">
+    <div class="pv-tabbar" role="tablist" aria-label="功能区页签">
+      <button type="button" class="pv-rtab active" data-pv-tab="home" role="tab" aria-selected="true">开始</button>
+      <button type="button" class="pv-rtab" data-pv-tab="insert" role="tab" aria-selected="false">插入</button>
+      <button type="button" class="pv-rtab" data-pv-tab="animation" role="tab" aria-selected="false">动画</button>
+      <button type="button" class="pv-rtab" data-pv-tab="transition" role="tab" aria-selected="false">切换</button>
+      <button type="button" class="pv-rtab" data-pv-tab="slideshow" role="tab" aria-selected="false">幻灯片放映</button>
+      <button type="button" class="pv-rtab" data-pv-tab="review" role="tab" aria-selected="false">审阅</button>
+      <button type="button" class="pv-rtab" data-pv-tab="view" role="tab" aria-selected="false">视图</button>
+      <button type="button" class="pv-rtab" data-pv-tab="design" role="tab" aria-selected="false">设计</button>
+      <span class="pv-tabbar-tail"></span>
+    </div>
+
+    <div class="pv-ribbon">
+      <!-- 开始：剪贴板 / 新建 / 字体 / 段落 / 插入 / 幻灯片 / 视图，共七组（图 1 逐组抄下） -->
+      <div class="pv-ribbon-page" data-pv-page="home">
+        <div class="pv-group pv-g-clipboard">
+          <div class="pv-group-body">
+            <button type="button" class="pv-big" data-pv-a="paste" title="粘贴">
+              <span class="pv-big-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="18" rx="2"/><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h6"/></svg></span>
+              <span class="pv-big-text">粘贴 <span class="pv-caret">▾</span></span>
+            </button>
+            <div class="pv-stack">
+              <button type="button" class="pv-mini" data-pv-a="cut"><span class="pv-glyph">✂</span>剪切</button>
+              <button type="button" class="pv-mini" data-pv-a="copy"><span class="pv-glyph">⧉</span>复制</button>
+              <button type="button" class="pv-mini" data-pv-a="brush"><span class="pv-glyph">⌁</span>格式刷</button>
+            </div>
+          </div>
+          <div class="pv-group-label">剪贴板</div>
+        </div>
+
+        <div class="pv-group pv-g-new">
+          <div class="pv-group-body">
+            <button type="button" class="pv-big" data-pv-a="new-slide" title="新建幻灯片">
+              <span class="pv-big-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="1"/><path d="M12 8v6M9 11h6"/></svg></span>
+              <span class="pv-big-text">新建幻灯<br>片</span>
+            </button>
+            <div class="pv-stack">
+              <button type="button" class="pv-mini" data-pv-a="layout"><span class="pv-glyph">▤</span>版式</button>
+              <button type="button" class="pv-mini" data-pv-a="reset"><span class="pv-glyph">↻</span>重置</button>
+              <button type="button" class="pv-mini" data-pv-a="section"><span class="pv-glyph">≡</span>节</button>
+            </div>
+          </div>
+          <div class="pv-group-label">新建</div>
+        </div>
+
+        <div class="pv-group pv-g-font">
+          <div class="pv-group-body pv-col">
+            <div class="pv-row">
+              <select class="pv-font-family" aria-label="字体"><option>等线 (中文正文)</option><option>宋体</option><option>黑体</option><option>微软雅黑</option><option>Calibri</option><option>Arial</option></select>
+              <select class="pv-font-size" aria-label="字号"><option>18</option><option>12</option><option>14</option><option>20</option><option>24</option><option>28</option><option>36</option><option>48</option><option>60</option></select>
+              <button type="button" class="pv-ico" data-pv-a="grow" title="增大字号">A<sup>▲</sup></button>
+              <button type="button" class="pv-ico" data-pv-a="shrink" title="减小字号">A<sup>▼</sup></button>
+              <button type="button" class="pv-ico" data-pv-a="case" title="更改大小写">Aa <span class="pv-caret">▾</span></button>
+              <button type="button" class="pv-ico" data-pv-a="clear" title="清除所有格式">⌫</button>
+            </div>
+            <div class="pv-row">
+              <button type="button" class="pv-ico pv-b" data-pv-a="bold" title="加粗 (Ctrl+B)">B</button>
+              <button type="button" class="pv-ico pv-i" data-pv-a="italic" title="倾斜 (Ctrl+I)">I</button>
+              <button type="button" class="pv-ico pv-u" data-pv-a="underline" title="下划线 (Ctrl+U)">U <span class="pv-caret">▾</span></button>
+              <button type="button" class="pv-ico" data-pv-a="strike" title="删除线"><s>ab</s></button>
+              <button type="button" class="pv-ico" data-pv-a="sub" title="下标">X<sub>2</sub></button>
+              <button type="button" class="pv-ico" data-pv-a="sup" title="上标">X<sup>2</sup></button>
+              <button type="button" class="pv-ico" data-pv-a="highlight" title="文本高亮颜色"><span class="pv-hl-a">ab</span><span class="pv-caret">▾</span></button>
+              <button type="button" class="pv-ico pv-fcolor" data-pv-a="color" title="字体颜色">A<span class="pv-colorbar"></span><span class="pv-caret">▾</span></button>
+            </div>
+          </div>
+          <div class="pv-group-label">字体</div>
+        </div>
+
+        <div class="pv-group pv-g-para">
+          <div class="pv-group-body pv-col">
+            <div class="pv-row">
+              <button type="button" class="pv-ico" data-pv-a="bullets" title="项目符号">≡<span class="pv-caret">▾</span></button>
+              <button type="button" class="pv-ico" data-pv-a="numbering" title="编号">1.<span class="pv-caret">▾</span></button>
+              <button type="button" class="pv-ico" data-pv-a="outdent" title="减少缩进">⇤</button>
+              <button type="button" class="pv-ico" data-pv-a="indent" title="增加缩进">⇥</button>
+              <button type="button" class="pv-ico" data-pv-a="linespace" title="行距与段间距">↕<span class="pv-caret">▾</span></button>
+              <button type="button" class="pv-ico" data-pv-a="columns" title="分栏">▥</button>
+            </div>
+            <div class="pv-row">
+              <button type="button" class="pv-ico active" data-pv-a="align-left" title="左对齐">≡</button>
+              <button type="button" class="pv-ico" data-pv-a="align-center" title="居中">≡</button>
+              <button type="button" class="pv-ico" data-pv-a="align-right" title="右对齐">≡</button>
+              <button type="button" class="pv-ico" data-pv-a="align-justify" title="两端对齐">≡</button>
+              <button type="button" class="pv-ico" data-pv-a="direction" title="文字方向">↵</button>
+              <button type="button" class="pv-ico" data-pv-a="align-top" title="顶端对齐">⇧</button>
+            </div>
+          </div>
+          <div class="pv-group-label">段落</div>
+        </div>
+
+        <div class="pv-group pv-g-insert">
+          <div class="pv-group-body">
+            <div class="pv-stack">
+              <button type="button" class="pv-mini" data-pv-a="image"><span class="pv-glyph">▣</span>图片</button>
+              <button type="button" class="pv-mini" data-pv-a="shape"><span class="pv-glyph">◇</span>形状</button>
+              <button type="button" class="pv-mini" data-pv-a="textbox"><span class="pv-glyph">A</span>文本框</button>
+            </div>
+          </div>
+          <div class="pv-group-label">插入</div>
+        </div>
+
+        <div class="pv-group pv-g-slide">
+          <div class="pv-group-body">
+            <div class="pv-stack">
+              <button type="button" class="pv-mini" data-pv-a="size"><span class="pv-glyph">▤</span>大小</button>
+              <button type="button" class="pv-mini" data-pv-a="number"><span class="pv-glyph">#</span>幻灯片编号</button>
+              <button type="button" class="pv-mini" data-pv-a="hide"><span class="pv-glyph">◌</span>隐藏幻灯片</button>
+            </div>
+          </div>
+          <div class="pv-group-label">幻灯片</div>
+        </div>
+
+        <div class="pv-group pv-g-view">
+          <div class="pv-group-body">
+            <button type="button" class="pv-big" data-pv-a="master" title="幻灯片母版">
+              <span class="pv-big-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="1"/><path d="M7 8h10M7 11h7M7 14h4"/></svg></span>
+              <span class="pv-big-text">幻灯片母<br>版</span>
+            </button>
+          </div>
+          <div class="pv-group-label">视图</div>
+        </div>
+      </div>
+
+      <!-- 其余七枚页签：按图 1 只画页签，切过去给一行同皮的示意控件（纯外观，不接写侧） -->
+      <div class="pv-ribbon-page pv-other-page" data-pv-page="other" hidden>
+        <div class="pv-other-groups"></div>
+      </div>
+    </div>
+
+    <div class="pv-body">
+      <div class="pv-thumb-pane">
+        <div class="pv-thumb-title">幻灯片</div>
+        <div class="pv-thumbs"></div>
+      </div>
+      <div class="pv-workspace">
+        <div class="pv-stage" tabindex="0"></div>
+      </div>
+    </div>
+
+    <div class="pv-status">
+      <span class="pv-status-file"></span>
+      <span class="pv-status-pages">第 1 页, 共 1 页</span>
+      <span class="pv-status-words">字数: 0</span>
+      <span class="pv-status-warn" hidden></span>
+      <span class="pv-status-spacer"></span>
+      <div class="pv-zoom">
+        <button type="button" data-pv-zoom="out" title="缩小">−</button>
+        <span class="pv-zoom-track"><span class="pv-zoom-thumb"></span></span>
+        <button type="button" data-pv-zoom="in" title="放大">+</button>
+        <span class="pv-zoom-value">103%</span>
+      </div>
+    </div>
+  </div>
+</template>

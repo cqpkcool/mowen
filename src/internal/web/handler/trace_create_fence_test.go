@@ -232,7 +232,7 @@ func TestTraceRecorderPanicPathClosesQueue(t *testing.T) {
 		t.Fatal("夹具没有 panic，这条判据现在是空转")
 	}
 	stop()
-	tap.pause()                    // 此刻起不会再有人放行任何写入
+	tap.pause() // 此刻起不会再有人放行任何写入
 	t.Cleanup(func() { tap.resume() })
 
 	probe := conv.AppendChatLogRow(&daosvc.MessageRow{

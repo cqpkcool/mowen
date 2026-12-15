@@ -15,6 +15,19 @@ import (
 // HTTP 层只会说「已触发」，界面上按钮转一圈什么也没发生，用户读成「这轮跑完了」。
 var ErrWorkflowNotFound = errors.New("工作流不存在")
 
+// ErrWorkflowInFlight 手动运行时上一轮还没跑完。过去 inflight 只护住派发那几毫秒，
+// 异步执行一开始位子就还了；现在它一直占到 OnComplete 收尾，撞上必须如实回 409，
+// 不能像旧版那样静默写一条 skipped 还回 200「已触发」。
+var ErrWorkflowInFlight = errors.New("这条工作流上一轮还在执行，本次未触发；等它跑完再试")
+
+// workflowAsyncWaitTimeout 在飞台账等完成回调的上限。超过就收成 interrupted，
+// 免得引擎 goroutine 意外挂掉时 inflight 位永远不释放、运行记录永远停在「派发中」。
+// 与 Executor 的 workflowRunTimeout 同量级；做成包级变量是为了单测能压到毫秒级。
+var workflowAsyncWaitTimeout = 30 * time.Minute
+
+// workflowRunsRetention 每条工作流保留的执行台账行数上限。
+const workflowRunsRetention = 200
+
 // Scheduler 工作流进程级调度器（无任值守）：随服务启动、随服务停止。
 //
 // 工作方式：周期性（默认 15s）扫描所有「enabled 且 trigger=auto」的工作流，到点（next_run_at<=now）
@@ -31,7 +44,10 @@ type Scheduler struct {
 	stop     chan struct{}
 	mu       sync.Mutex
 	inflight map[string]bool
-	started  bool
+	// active 在飞的台账句柄，键是 workflow_id。Stop 时逐个收成 interrupted：
+	// 过去关停只停 ticker，正在跑的那一轮连 AddRun 都来不及写就没了。
+	active  map[string]*RunProgress
+	started bool
 	// readBroken 记「工作流表这一圈读/写是坏的」这句话已经说过没有（见 noteBrokenRead）。
 	// 只在 s.mu 里读写。
 	readBroken bool
@@ -48,6 +64,7 @@ func NewScheduler(store *Store, exec *Executor) *Scheduler {
 		log:        common.LogOf("WorkflowScheduler"),
 		stop:       make(chan struct{}),
 		inflight:   map[string]bool{},
+		active:     map[string]*RunProgress{},
 		notedCause: map[string]string{},
 	}
 }
@@ -133,11 +150,20 @@ func (s *Scheduler) Stop() {
 	}
 	s.started = false
 	tk, ch := s.ticker, s.stop
+	pending := make([]*RunProgress, 0, len(s.active))
+	for _, p := range s.active {
+		pending = append(pending, p)
+	}
 	s.mu.Unlock()
 	if tk != nil {
 		tk.Stop()
 	}
 	close(ch)
+	// drain：把还在等的台账收成「中断」，而不是让运行记录永远停在「派发中」。
+	// 只改记录不杀 agentloop run——进程都要退出了，杀它没有意义，留一句可查的结论才重要。
+	for _, p := range pending {
+		p.markInterrupted("服务关停，这一轮没等到执行结果")
+	}
 }
 
 func (s *Scheduler) loop() {
@@ -289,65 +315,160 @@ func (s *Scheduler) refreshAllNext() {
 	}
 }
 
+// releaseFlight 释放某条工作流的在飞位（同步收尾或 OnComplete 收尾时调）。
+func (s *Scheduler) releaseFlight(workflowID string) {
+	s.mu.Lock()
+	delete(s.inflight, workflowID)
+	delete(s.active, workflowID)
+	s.mu.Unlock()
+}
+
 // fire 触发一次（在飞则跳过并记录）。
 //
-// next_run_at 从**本次执行结束的时刻**往后推，而不是从计划触发点（fireMs）推：上一轮跑得比间隔还久时，
-// 旧算法会让下一轮立刻又开跑（追赶风暴），实际变成「跑完立刻再跑」。
-func (s *Scheduler) fire(w *Workflow, fireMs int64, reason string) {
+// 2026-11-07 语义收敛：执行体返回 RunDispatched 时只写一条「派发中」台账，
+// next_run_at / last_* / inflight 一概留到 completeRun（agentloop 的 OnComplete）再动。
+// 过去这三件事在**派发返回的那几毫秒**就做了，于是：
+//
+//	· 运行记录永远是绿色 ok（真失败只写在 agentloop_runs）；
+//	· 短间隔 auto + 长 loop run 会一轮叠一轮派发（inflight 只护住派发窗口）；
+//	· DurationMs 记的是派发耗时而不是执行耗时。
+//
+// 同步执行体（applypilot / 站点序列回放）不走这一支，行为不变。
+func (s *Scheduler) fire(w *Workflow, fireMs int64, reason string, input ...string) error {
 	s.mu.Lock()
 	if s.inflight[w.ID] {
 		s.mu.Unlock()
 		// 「跳过」这条记录也要点名落库失败：它一旦没写进去，这一轮在界面上就是彻底的空白，
 		// 而真实情况是「上一轮还在跑，本次按并发策略跳过」——两者读起来完全不同。
-		if err := s.store.AddRun(&Run{WorkflowID: w.ID, TriggerReason: reason, Status: RunSkipped, Summary: "上一轮仍在运行，本次跳过（并发策略：跳过并记录）", TriggerAt: fireMs}); err != nil {
+		if err := s.store.AddRun(&Run{
+			WorkflowID: w.ID, TriggerReason: reason, Status: RunSkipped,
+			Summary: "上一轮仍在运行，本次跳过（并发策略：跳过并记录）", TriggerAt: fireMs,
+			Phase: PhaseFinal, FinishedAt: time.Now().UnixMilli(),
+		}); err != nil {
 			s.log.Warnf("[workflow] 工作流 %s 的跳过记录落库失败（本轮没执行，界面上无痕）：%v", w.Name, err)
 		}
-		return
+		return ErrWorkflowInFlight
 	}
 	s.inflight[w.ID] = true
 	s.mu.Unlock()
 
 	go func() {
-		defer func() {
-			s.mu.Lock()
-			delete(s.inflight, w.ID)
-			s.mu.Unlock()
-		}()
 		live, err := s.store.Get(w.ID)
 		// 读定义失败要点名：这一轮既没执行也没留下记录，「执行历史」一片空白，值班的人只能读成
 		// 「调度器坏了」。此刻是库本身在坏（连补记录的那条 INSERT 也进不去），所以只写日志。
 		// live == nil 那一支（刚被删掉）依旧静默：那是用户自己的动作，不该给他留一条孤儿记录。
 		if err != nil {
 			s.log.Warnf("[workflow] 工作流 %s 到点但读取定义失败，本轮没执行：%v", w.Name, err)
+			s.releaseFlight(w.ID)
 			return
 		}
 		if live == nil {
+			s.releaseFlight(w.ID)
 			return
 		}
-		res := s.exec.Execute(live, reason)
-		// 下一跳从「本轮结束」往后算：interval 漂移成「跑完 + 间隔」而不是追赶风暴；
-		// cron 则交给日历，跑过点就自然跳到下一个命中时刻。
-		// 走带病因的那一份：本轮可能已经花了 token，跑完之后「下一轮排不出来」是最贵的一种静默，
-		// 必须在结果日志旁边就说清（同一句病因只说一遍，见 noteTriggerCause）。
-		nextMs, cause := NextTriggerWithCause(live, time.Now())
-		if cause != "" {
-			s.noteTriggerCause(live.ID, live.Name, cause)
+		res := s.exec.Execute(live, reason, input...)
+		p := res.Progress
+		runID := ""
+		if p != nil {
+			runID = p.ID
 		}
-		// 两条落库失败都要点名，不许静默吞掉：这一轮可能已经花了 token（画布上有 wf_tailor），
-		// 写失败却在「运行记录」里什么都不留，用户读成「这一轮没跑」，会去手动再点一次——
-		// 于是同一批职位投了两遍。日志是这条链路唯一还看得见故障的地方。
-		if uerr := s.store.UpdateAfterRun(live.ID, nextMs, res.Status, res.Summary); uerr != nil {
-			s.log.Warnf("[workflow] 工作流 %s 回写下次触发失败：%v", live.Name, uerr)
+		rec := &Run{
+			ID: runID, WorkflowID: live.ID, TriggerReason: reason, TriggerAt: fireMs,
+			Status: res.Status, Summary: res.Summary, DurationMs: res.DurationMs,
 		}
-		if aerr := s.store.AddRun(&Run{WorkflowID: live.ID, TriggerReason: reason, Status: res.Status, Summary: res.Summary, TriggerAt: fireMs, DurationMs: res.DurationMs}); aerr != nil {
-			s.log.Warnf("[workflow] 工作流 %s 执行记录落库失败（本轮结果：%s）：%v", live.Name, res.Status, aerr)
+
+		// ⚠ 判据是「执行体确实异步派发过」，不是 IsAsync()（已派发 && 未完成）。
+		// 真机上 agentloop 的 OnComplete 可能比 Execute 返回还快：finished 先置 true，
+		// IsAsync() 就变 false，这一轮会被当成同步结果写进 phase=final/status=dispatched
+		// 的僵尸行，FinishRun 又只收 phase=dispatched 的行，界面永远停在「派发中」。
+		// 这里照旧落在飞台账 + SetCompletion：已经完成的句柄会在注册回调时立刻补跑收尾。
+		if res.Status == RunDispatched && p.WasDispatched() {
+			// 在飞：台账先落地，把 loopRunID 一并记上（终止按钮据此精确寻址）。
+			rec.Status = RunDispatched
+			rec.Phase = PhaseDispatched
+			rec.LoopRunID = p.LoopRunID()
+			if err := s.store.AddRun(rec); err != nil {
+				s.log.Warnf("[workflow] 工作流 %s 的在飞台账落库失败（本轮已派发，界面上无痕）：%v", live.Name, err)
+				s.releaseFlight(live.ID)
+				return
+			}
+			s.mu.Lock()
+			s.active[live.ID] = p
+			s.mu.Unlock()
+			var once sync.Once
+			p.SetCompletion(func(pp *RunProgress) {
+				once.Do(func() { s.completeRun(live, rec.ID, pp) })
+			})
+			// 完成回调没来（引擎 goroutine 意外退出）也不能让台账永远挂在「派发中」。
+			go func() {
+				timer := time.NewTimer(workflowAsyncWaitTimeout)
+				defer timer.Stop()
+				select {
+				case <-p.Done():
+				case <-timer.C:
+					p.markInterrupted("超过 " + workflowAsyncWaitTimeout.String() + " 没收到执行结果")
+				}
+			}()
+			s.log.Infof("[workflow] 工作流 %s 已派发（台账 %s / agentloop %s），等执行结果", live.Name, rec.ID, rec.LoopRunID)
+			return // inflight 由 completeRun 释放
 		}
-		s.log.Infof("[workflow] 工作流 %s 执行完毕：%s（%dms）", live.Name, res.Summary, res.DurationMs)
+
+		// 同步执行体：结果当场就定，走原来的收尾。
+		rec.Phase = PhaseFinal
+		rec.FinishedAt = time.Now().UnixMilli()
+		s.finishSync(live, rec, res.Status, res.Summary, res.DurationMs)
+		s.releaseFlight(live.ID)
 	}()
+	return nil
+}
+
+// finishSync 同步结果：推进 next_run_at、回填 last_*、写台账、淘汰旧行。
+func (s *Scheduler) finishSync(live *Workflow, rec *Run, status, summary string, durationMs int64) {
+	nextMs, cause := NextTriggerWithCause(live, time.Now())
+	if cause != "" {
+		s.noteTriggerCause(live.ID, live.Name, cause)
+	}
+	if uerr := s.store.UpdateAfterRun(live.ID, nextMs, status, summary); uerr != nil {
+		s.log.Warnf("[workflow] 工作流 %s 回写下次触发失败：%v", live.Name, uerr)
+	}
+	if aerr := s.store.AddRun(rec); aerr != nil {
+		s.log.Warnf("[workflow] 工作流 %s 执行记录落库失败（本轮结果：%s）：%v", live.Name, status, aerr)
+	}
+	if _, err := s.store.PruneRuns(live.ID, workflowRunsRetention); err != nil {
+		s.log.Warnf("[workflow] 工作流 %s 淘汰旧执行记录失败：%v", live.Name, err)
+	}
+	s.log.Infof("[workflow] 工作流 %s 执行完毕：%s（%dms）", live.Name, summary, durationMs)
+}
+
+// completeRun 异步轮次的真正收尾：由引擎 OnComplete（或超时 / 关停的中断）触发。
+// next_run_at 从「本轮真跑完」往后推，而不是从派发那几毫秒推——这正是旧版追赶风暴的根因。
+func (s *Scheduler) completeRun(live *Workflow, runID string, p *RunProgress) {
+	defer s.releaseFlight(live.ID)
+	status, summary, durationMs, finishedAt := p.Snapshot()
+	if status == "" {
+		status = RunInterrupted
+	}
+	if ok, err := s.store.FinishRun(live.ID, runID, status, summary, durationMs, finishedAt); err != nil {
+		s.log.Warnf("[workflow] 工作流 %s 的台账 %s 收尾失败（本轮结果 %s）：%v", live.Name, runID, status, err)
+	} else if !ok {
+		// 记录被用户手删了 / 已被超时清扫收过：不要再写第二遍，但仍要推进调度读数。
+		s.log.Infof("[workflow] 工作流 %s 的台账 %s 已不在在飞态，跳过重复收尾", live.Name, runID)
+	}
+	nextMs, cause := NextTriggerWithCause(live, time.Now())
+	if cause != "" {
+		s.noteTriggerCause(live.ID, live.Name, cause)
+	}
+	if uerr := s.store.UpdateAfterRun(live.ID, nextMs, status, summary); uerr != nil {
+		s.log.Warnf("[workflow] 工作流 %s 回写下次触发失败：%v", live.Name, uerr)
+	}
+	if _, err := s.store.PruneRuns(live.ID, workflowRunsRetention); err != nil {
+		s.log.Warnf("[workflow] 工作流 %s 淘汰旧执行记录失败：%v", live.Name, err)
+	}
+	s.log.Infof("[workflow] 工作流 %s 执行收尾：%s / %s（%dms）", live.Name, status, summary, durationMs)
 }
 
 // RunNow 手动立即运行（与自动触发共用同一条在飞拦截：同一工作流同一时刻只跑一轮）。
-func (s *Scheduler) RunNow(workflowID string) error {
+func (s *Scheduler) RunNow(workflowID string, input ...string) error {
 	w, err := s.store.Get(workflowID)
 	if err != nil {
 		return err
@@ -355,6 +476,14 @@ func (s *Scheduler) RunNow(workflowID string) error {
 	if w == nil {
 		return ErrWorkflowNotFound
 	}
-	s.fire(w, time.Now().UnixMilli(), "manual")
-	return nil
+	return s.fire(w, time.Now().UnixMilli(), "manual", input...)
+}
+
+// VerifyWorkflow 给「提炼生成」用的那一次试跑：接内存里还没落库的那张流水线，
+// 不查 store、不写台账、不占 inflight。跑通与否由调用方决定要不要真的落库。
+func (s *Scheduler) VerifyWorkflow(w *Workflow, input string) (status, summary string) {
+	if s == nil || s.exec == nil {
+		return RunFailed, "工作流执行器未装配，这条流水线一次都没跑"
+	}
+	return s.exec.Verify(w, input)
 }

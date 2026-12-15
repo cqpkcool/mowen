@@ -1,0 +1,91 @@
+<!-- ========================= 覆盖区：员工群聊（多 worker 协作） =========================
+     2026-11-18：DS-Bot 群聊语义搬进 mowen-go-v 的落地面。走同一套 WORK_TABS 标签栏开合
+     （12f 的 { key:'chat', sel:'#modalGroupChat', onShow: gcOnShow }），形状照 #modalWorkflow：
+     .modal.region.tabbed 铺满工作区，不自带标题条与 ✕ —— 标题与出口都在顶栏标签上。
+     三栏：左＝群列表 + 新建；中＝账本消息流 + @输入区 + 轮次状态条；右＝群设置（模式/管理员/公告/成员）。
+     后端：/api/ai/groups*；每个成员发言用 gc-<群>-<worker> 独立会话跑自己的画布，worker 不改一行。
+     本片排序落在 01j 与 02 之间，保证仍住在 .layout 内（.layout 在 02 收口），又不挤 01-head-layout。 -->
+<div class="modal region tabbed" id="modalGroupChat" hidden>
+  <div class="gc-wrap">
+    <!-- 左栏：群列表 -->
+    <div class="wf-list-pane gc-left">
+      <div class="session-header">
+        <span class="session-header-title">群聊</span>
+        <div class="session-header-btns">
+          <button class="session-hbtn hbtn-new" id="gcNew" type="button" title="新建群聊" aria-label="新建群聊">+</button>
+          <button class="session-hbtn" id="gcReload" type="button" title="刷新群列表" aria-label="刷新群列表">⟳</button>
+        </div>
+      </div>
+      <div class="gc-group-list" id="gcGroupList"></div>
+    </div>
+
+    <!-- 中栏：账本消息流 + 输入区 -->
+    <div class="gc-mid">
+      <div class="session-header gc-chat-head">
+        <span class="session-header-title" id="gcTitle">选择一个群聊</span>
+        <div class="gc-chat-head-right">
+          <span class="gc-round-state" id="gcRoundState"></span>
+          <button class="btn tiny" id="gcStop" type="button" title="停止当前轮次" hidden>停止</button>
+        </div>
+      </div>
+      <div class="gc-stream" id="gcStream">
+        <div class="gc-empty">左栏选择群聊，或点「+」建一个。</div>
+      </div>
+      <div class="gc-composer" id="gcComposer" hidden>
+        <div class="gc-at-menu" id="gcAtMenu" hidden></div>
+        <textarea id="gcInput" class="gc-input" rows="3" placeholder="发消息给群。@名字 点名成员，@所有人 叫全员（仅管理员）…"></textarea>
+        <div class="gc-composer-bar">
+          <span class="gc-hint">@ 点名 · Enter 发送 · Shift+Enter 换行</span>
+          <button class="btn primary" id="gcSend" type="button">发送</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右栏：群设置 -->
+    <div class="gc-right" id="gcRight" hidden>
+      <div class="session-header"><span class="session-header-title">群设置</span></div>
+      <div class="gc-settings">
+        <label class="gc-field"><span>群名</span><input id="gcSetName" class="input" type="text" /></label>
+        <label class="gc-field"><span>回答模式</span>
+          <select id="gcSetMode" class="input">
+            <option value="admin">管理员模式（普通消息只发管理员，由它叫人）</option>
+            <option value="everyone">全员轮流（管理员第一个）</option>
+          </select>
+        </label>
+        <label class="gc-field"><span>管理员</span><select id="gcSetAdmin" class="input"></select></label>
+        <label class="gc-field"><span>群公告</span><textarea id="gcSetNotice" class="input" rows="4" placeholder="所有成员都会看到"></textarea></label>
+        <div class="gc-field"><span>成员（2–12 人，从现有员工中选）</span>
+          <div class="gc-member-list" id="gcSetMembers"></div>
+        </div>
+        <div class="gc-settings-bar">
+          <button class="btn primary" id="gcSaveSettings" type="button">保存设置</button>
+          <button class="btn danger" id="gcDelete" type="button">解散群</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 新建群聊弹窗（居中卡片族，复用 --dlg-* 圆角/内距） -->
+<div class="modal dialog-overlay" id="gcNewDlg" hidden>
+  <div class="modal-box" style="width:min(560px,92vw)">
+    <div class="modal-head"><span>新建群聊</span><button class="x" id="gcNewClose" type="button" aria-label="关闭">✕</button></div>
+    <div class="modal-body">
+      <label class="gc-field"><span>群名</span><input id="gcNewName" class="input" type="text" placeholder="例如：研发协作群" /></label>
+      <label class="gc-field"><span>回答模式</span>
+        <select id="gcNewMode" class="input">
+          <option value="admin">管理员模式（默认，省钱）</option>
+          <option value="everyone">全员轮流</option>
+        </select>
+      </label>
+      <div class="gc-field"><span>选择成员（至少 2 人）</span>
+        <div class="gc-new-members" id="gcNewMembers"></div>
+      </div>
+      <div class="gc-field"><span>管理员（可选）</span><select id="gcNewAdmin" class="input"></select></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="gcNewCancel" type="button">取消</button>
+      <button class="btn primary" id="gcNewCreate" type="button">建群</button>
+    </div>
+  </div>
+</div>

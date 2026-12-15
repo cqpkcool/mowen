@@ -77,7 +77,7 @@ func TestEmitDone_LeavesBusFrameUntouched(t *testing.T) {
 	h.emit(sse, agentsvc.NewAgentEvent(agentsvc.DONE, shared))
 
 	if got := frameKeys(shared); got != before {
-		t.Fatalf("总线里那份 DONE 载荷被改写：进 emit 前 [%s]，出来 [%s]。" + 
+		t.Fatalf("总线里那份 DONE 载荷被改写：进 emit 前 [%s]，出来 [%s]。"+
 			"同一份对象还留在重放缓冲里、也已被别的订阅者排进各自的泵队列，泵协程正在读这张 map。", before, got)
 	}
 	if frame := rec.Body.String(); !strings.Contains(frame, `"history"`) {

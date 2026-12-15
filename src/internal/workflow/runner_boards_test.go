@@ -55,7 +55,7 @@ func writeBoardsAt(t *testing.T, dir, body string) string {
 func TestRunApply_BoardsThreeSentencesAreDistinct(t *testing.T) {
 	dir := t.TempDir()
 
-	// ① 文件不在 = 真的没配：指路去「招聘源」页签配一条，而不是让人去修一份不存在的文件。
+	// ① 文件不在 = 真的没配：指路去「招聘源」节点窗配一条，而不是让人去修一份不存在的文件。
 	status, summary := boardsRoundRunner(t, filepath.Join(dir, "boards.json"), http.DefaultClient).
 		RunWorkflow(context.Background(), applyWf(), "auto")
 	if status != RunSkipped {
@@ -68,7 +68,7 @@ func TestRunApply_BoardsThreeSentencesAreDistinct(t *testing.T) {
 		t.Errorf("没配不许说成「不能用」（那会把人指去修一份不存在的文件）：%q", summary)
 	}
 
-	// ② 文件在、读不出来 = 必须说得出是哪一份坏了，并指回页签。
+	// ② 文件在、读不出来 = 必须说得出是哪一份坏了，并指回那扇窗。
 	p := writeBoardsAt(t, dir, `[{"type":`)
 	_, summary = boardsRoundRunner(t, p, http.DefaultClient).RunWorkflow(context.Background(), applyWf(), "auto")
 	if !strings.Contains(summary, "招聘源不能用") || !strings.Contains(summary, "读不出来") {

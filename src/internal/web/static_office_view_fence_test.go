@@ -26,11 +26,9 @@ package web
 //  ⑦~⑫ 那六格（写侧格式闸、docx 页面键名、说明表与控件表成对、说明句 vs 注册表、字符/段落两族入口、
 //     放映页）住在同族的那一份文件 static_office_view_tab_fence_test.go 里，
 //     ⑬~⑮（'视图'那一页那一族）住在 static_office_view_skin_fence_test.go 里，
-//     ⑯⑰（15g 那片：'设计'那一页发的是文档默认值、'审阅'那一页一枚补丁都不发）住在
-//     static_office_docx_default_fence_test.go 里——切在段落边界而不是往体量围栏
-//     （repo_size_fence_test.go 的 maxFileLines）登记 allowlist：这些格问的确实是各件事，
-//     与上面这六格问的'两枚宿主与回显怎么接上'不是一句。
-//     共用的读者（jsCode / officeJs / jsBlock / jsFnBody）住在这一份，编号连续不重排。
+//     ⑯⑰ 那两格随 15g 那片 docx 专用控件一起退场（2026-11-05：docx 改走首页标签式预览，
+//     那两页不再发 default_char / default_para 补丁）；共用的读者（jsCode / officeJs /
+//     jsBlock / jsFnBody）仍住在这一份，编号不重排。
 //
 // 一条自我约束：这里不抄任何"期望值清单"（页签有几枚、组名叫什么、属性有哪几条都不抄），
 // 比的都是两侧现读的集合。抄一份就有了第三张表，而第三张表落后时没人会去改前两张。
@@ -42,11 +40,9 @@ import (
 	"testing"
 )
 
-// officeShards 办公窗这一族住的九片 JS（15 是骨架与开合，15b 功能区，15c/15d 两形各自读什么，
+// officeShards 办公窗这一族住的八片 JS（15 是骨架与开合，15b 功能区，15c/15d 两形各自读什么，
 // 15e 是 docx 的'插入／布局'两页控件——那一片的键名正是 ⑧ 要比对的东西；
 // 15f 是 pptx 的'幻灯片放映'那一页与放映本身，它一枚补丁都不发，改的是视图而不是文件；
-// 15g 是 docx 的'设计／审阅'两页与'插入'那一页补的符号组——那一片发的字段名由 ⑯ 比对
-// char／para 那两张表，与 ⑧ 比对 page 那张表同一件事；
 // 15h 是 xlsx 的'开始'那一页真控件——那一片发的样式字段名由 ⑱ 现问 handler 那份清单比对；
 // 15i 是 pptx 的'开始'那一页真控件——那一片发的样式字段名由 ⑲ 现问 handler 那份 deck 清单比对
 // （两套字段表只重合五枚，合成一份清单会让围栏读不出'某一形少一枚控件'，所以两张表各问各的）。
@@ -57,7 +53,6 @@ var officeShards = []string{
 	"split/app.js/15d-office-deck.js",
 	"split/app.js/15e-office-docx-tabs.js",
 	"split/app.js/15f-office-show.js",
-	"split/app.js/15g-office-docx-design-review.js",
 	"split/app.js/15h-office-xlsx-style.js",
 	"split/app.js/15i-office-pptx-style.js",
 }

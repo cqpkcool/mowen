@@ -17,16 +17,36 @@ if errorlevel 1 (
   exit /b 1
 )
 
+rem 知识库的本地嵌入走 cgo（ONNX Runtime 的 Go 绑定）：
+rem 没 C 编译器就别往下走了 —— 那份 exe 建得出来，可知识库、OCR、图像理解全退成桩，
+rem 而这种坏法构建成功、启动日志一切正常，只在用户点「扫描目录并入库」时才炸。
+rem 更别退回 CGO_ENABLED=0 的纯 Go 构建：那不是省事，是把交付面的能力整族摘掉。
+where gcc >nul 2>&1
+if errorlevel 1 (
+  echo [失败] 没找到 gcc：知识库的嵌入要用 cgo，需要一套 C 编译器。
+  echo        装 MinGW-w64，把它下面的 bin 目录加进 PATH，然后重跑本脚本。
+  echo        本机现有的那份在 F:\Program\mingw64\bin，可以直接拿来用。
+  pause
+  exit /b 1
+)
+
 for /f "delims=" %%v in ('go version') do echo [1/3] %%v
 
 set "OUT=%~dp0server.exe"
 set "TAGS=desktop,production"
 
-echo [2/3] 构建带桌面外壳的 exe（tags=%TAGS%）...
+echo [2/3] 构建带桌面外壳的 exe（tags=%TAGS%，CGO_ENABLED=1，知识库嵌在里面）...
+if not exist "%~dp0.mowen\onnxruntime\lib\onnxruntime.dll" (
+  echo        [提醒] 这份 exe 照样能构建出来，但本机找不到 .mowen\onnxruntime\lib\onnxruntime.dll，知识库用不了。
+  echo               真要跑知识库就换打包那一份，或把这枚 onnxruntime.dll 放进上面那个目录里。
+)
 set "GOOS=windows"
 set "GOARCH=amd64"
-set "CGO_ENABLED=0"
-go build -trimpath -tags "%TAGS%" -o "%OUT%" ./src/cmd/server
+rem CGO_ENABLED=1 是知识库嵌入的硬要求。纯 Go（=0）那份没有它，别当省事。
+rem 这里只建「本机跑的那份」；交付面那份在 pack_desktop.bat 里，两边现在都是 CGO=1。
+rem 两边的分工写在 docs/knowledge-base-embeddinggemma-qdrant.md 的 R1。
+set "CGO_ENABLED=1"
+go build -trimpath -ldflags "-H=windowsgui" -tags "%TAGS%" -o "%OUT%" ./src/cmd/server
 if errorlevel 1 (
   echo.
   echo [失败] 构建没成功。最常见的两条：
@@ -43,6 +63,11 @@ if not exist "%OUT%" (
 )
 for %%F in ("%OUT%") do echo        产出 %%~fF（%%~zF 字节，%%~tF）
 
+rem agent-desktop FFI DLL（内嵌固定版本）：拷到 exe 旁边，供本机运行时加载。
+rem 缺这枚 DLL 只会让 agent_desktop 那一族工具不可用，服务本身照常起。
+if exist "%~dp0.mowen\agent-desktop\agent_desktop_ffi.dll" (
+  copy /y "%~dp0.mowen\agent-desktop\agent_desktop_ffi.dll" "%~dp0" >nul
+)
 echo [3/3] 把桌面快捷方式指向这个 exe...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
  "$ErrorActionPreference='Stop';" ^

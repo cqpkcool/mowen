@@ -26,38 +26,49 @@ func wfBetweenN67(t *testing.T, src, from, to string) string {
 	return src[i:j]
 }
 
-// TestStatic_WorkerListFailureReachesTheDropdown 挡「catch 引用兄弟作用域的局部量」：
-// sel 原本只声明在内层 fill 里，catch 那份写着同一个名字却取不到 ⇒ 运行期 ReferenceError，
-// 而 wfSyncBindRow 的 p.catch(function () {}) 把这条 rejection 静静吞掉——
-// 「员工列表加载失败：<病因>」那句从来没画上页，读失败与「一个员工也没有」又长回一模一样。
+// TestStatic_WorkerListFailureReachesTheDropdown 挡「员工清单读不出来」被说成「没有员工」（第 20 轮 N-6 第三刀 → 批次 11 换形）。
+//
+// 旧形状里这一族钉的是「catch 引用兄弟作用域的局部量 sel」：那一枚常驻下拉没了以后，
+// 同一个病换了长相——候选缓存留着上一轮那份、或者病因没记下，窗里那枚下拉就只剩
+// 「（请选择员工）」，与「盘上真的一位员工都没有」一模一样。于是这一条改钉四问：
+//  ① 失败那支既清缓存又记病因（留着旧候选就是拿一轮坏读冒充这一轮的名单）；
+//  ② 成功那支把病因收回空串（否则一次坏读之后永远念着那句谎）；
+//  ③ 拼候选时先看病因、后拼清单（顺序反了就是拿空清单冒充「读不出来」）；
+//  ④ 窗里那句必填点名分两档（服务的锅 vs 让用户补一格）。
 func TestStatic_WorkerListFailureReachesTheDropdown(t *testing.T) {
 	src := readSplitShard(t, wfCanvasShard2)
-	body := wfBetweenN67(t, src, "  function wfLoadWorkers() {", "  function wfOnWorkerChange() {")
-	countNeedle(t, body, "var sel = $('#wfWorker');", 1)
-	// fill 一条、catch 一条：元素不在时两支都得早退，而不是有一支炸在赋值上。
-	countNeedle(t, body, "if (!sel) return null;", 2)
-	// 失败态置过 disabled = true，成功那支必须收回 false：
-	// 不收就是「一次坏读永久接管这个旋钮」（第 20 轮 e2e 抓到的第三刀）。
-	countNeedle(t, body, "sel.disabled = false;", 1)
-	if strings.Index(body, "sel.disabled = false;") > strings.Index(body, "var keep = wfEdit") {
-		t.Fatalf("收回 disabled 那句不在 fill 里（落在取旧值之后）：异步回来的候选会先被禁用掉的控件托住")
+	load := wfBetweenN67(t, src, "  function wfLoadWorkers() {", "  function wfWorkerOptsHtml(")
+	ca := strings.Index(load, ".catch(function (e) {")
+	if ca < 0 {
+		t.Fatal("wfLoadWorkers 里没有 catch 支：那句病因给谁写？")
 	}
-	decl := strings.Index(body, "var sel = $('#wfWorker');")
-	fill := strings.Index(body, "function fill(list) {")
-	if decl < 0 || fill < 0 || decl > fill {
-		t.Fatalf("sel 的声明(%d)没提到 fill(%d) 外面：catch 拿不到它，整段错误处理会炸", decl, fill)
+	tail := load[ca:]
+	if strings.Index(tail, "wfWorkers = [];") < 0 {
+		t.Fatal("失败那支不作废缓存：坏读之后窗里念的还是上一轮那份名单，看着像「这一轮读到了」")
 	}
-	cat := strings.Index(body, ".catch(function (e) {")
-	if cat < 0 {
-		t.Fatalf("wfLoadWorkers 里没有 catch 支：那句病因给谁写？")
+	if strings.Index(tail, "wfWorkersCause = ") < 0 {
+		t.Fatal("失败那支不记病因：窗里只能把「读不出来」说成「没有员工」")
 	}
-	guard := strings.Index(body[cat:], "if (!sel) return null;")
-	dis := strings.Index(body[cat:], "sel.disabled = true;")
-	if guard < 0 || dis < 0 || guard > dis {
-		t.Fatalf("catch 里那条闸(%d)必须排在 sel.disabled(%d) 之前", guard, dis)
+	if c := strings.Count(load[:ca], "wfWorkersCause = '';"); c != 1 {
+		t.Errorf("成功那支收回病因那句出现 %d 次，应为 1：不收回就是一次坏读永久接管这句话", c)
 	}
-	// 整片文件只该有两枚现取（本函数 + 换员工那枚）；多一处就是有人把声明又抄回了 fill 里面。
-	countNeedle(t, src, "var sel = $('#wfWorker');", 2)
+
+	opts := wfBetweenN67(t, src, "  function wfWorkerOptsHtml(", "  function wfShowHint(msg, kind) {")
+	cause := strings.Index(opts, "if (wfWorkersCause) {")
+	empty := strings.Index(opts, "（请选择员工）")
+	if cause < 0 || empty < 0 || cause > empty {
+		t.Fatalf("候选那格先看病因(%d)没排在空清单(%d)之前：读不出来会被画成「没有可选员工」", cause, empty)
+	}
+	// 编辑器里那枚常驻下拉整族删除：任何一片再现取它，就是第二把写者。
+	for _, rel := range []string{wfCanvasShard2, "static/split/app.js/12-bind.js", "static/split/app.js/16k-workflow-tree.js"} {
+		if c := strings.Count(readSplitShard(t, rel), "$('#wfWorker')"); c != 0 {
+			t.Errorf("%s 里又现取 #wfWorker（%d 处）：那一枚控件已经不在这页上，取了就是绑空", rel, c)
+		}
+	}
+	tree := readSplitShard(t, "static/split/app.js/16k-workflow-tree.js")
+	if c := strings.Count(tree, "wfWorkersCause"); c < 2 {
+		t.Errorf("窗里点名病因 %d 处，应至少 2（下拉里那一条 + 「确定」按下去那一档）：只念一处就是用户在窗里看着「确定」没反应", c)
+	}
 }
 
 // TestStatic_WorkflowListReadFailureClearsStaleTree 挡「读失败只弹一条 toast」：

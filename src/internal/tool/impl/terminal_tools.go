@@ -72,7 +72,9 @@ func (t *windowsRunTerminalCmdTool) Execute(args jsonx.Object, ctx *services.Too
 	if msg, handled := t.normalizeMkdir(cmd, ctx); handled {
 		return msg, nil
 	}
-	return runViaBackground(normalizeMkdirSwitches(cmd), args, ctx)
+	return withBrowserOpenReuse(cmd, ctx, func(eff string) (string, error) {
+		return runViaBackground(normalizeMkdirSwitches(eff), args, ctx)
+	})
 }
 
 func (t *linuxRunTerminalCmdTool) Execute(args jsonx.Object, ctx *services.ToolContext) (string, error) {
@@ -86,7 +88,9 @@ func (t *linuxRunTerminalCmdTool) Execute(args jsonx.Object, ctx *services.ToolC
 			return "", errors.New("命令被安全策略拒绝: " + bad)
 		}
 	}
-	return runViaBackground(cmd, args, ctx)
+	return withBrowserOpenReuse(cmd, ctx, func(eff string) (string, error) {
+		return runViaBackground(eff, args, ctx)
+	})
 }
 
 // normalizeMkdir 简单 mkdir [-p] 走 os.MkdirAll 本地创建，否则返回 ( "", false )。
@@ -151,7 +155,7 @@ func (t *windowsRunTerminalCmdTool) normalizeMkdir(cmd string, ctx *services.Too
 }
 
 var (
-	mkdirPRe = regexp.MustCompile(`(?i)\b(mkdir|md)(\s+)(-p|--parents|/p)\b`)
+	mkdirPRe  = regexp.MustCompile(`(?i)\b(mkdir|md)(\s+)(-p|--parents|/p)\b`)
 	mkdirSpRe = regexp.MustCompile(`(?i)(mkdir|md)\s{2,}`)
 )
 

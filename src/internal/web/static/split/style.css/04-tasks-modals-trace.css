@@ -230,16 +230,19 @@
 
 /* 头部统一成主框架 .chat-head 那一条形状（2026-10-11 用户裁定「modal-head / qp-head 等头部统一成 chat-head」）：
    6px 内距 + --titlebar 那档底 + 方角 + flex 不收缩；标题/副标题靠内容自己吃宽，关闭钮 .x 仍 margin-left:auto。 */
-.modal-head { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; padding: 6px; border-bottom: 1px solid var(--border); background: var(--titlebar); border-radius: 0; font-weight: 600; color: var(--text-strong); }
+.modal-head { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; padding: var(--dlg-head-pad, 6px); border-bottom: 1px solid var(--border); background: var(--titlebar); border-radius: 0; font-weight: 600; color: var(--text-strong); }
 .modal-head .x { margin-left: auto; border: none; background: none; font-size: 20px; cursor: pointer; color: var(--text-dim); line-height: 1; }
 .modal-head .x:hover { color: var(--text-strong); }
-.modal-body { padding: 3px; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
+/* 三段内距统一读 --dlg-*：括号里的默认值是覆盖区 / 画布 / 铺满型面板一直在用的旧几何，
+   居中卡片族只在 .modal-box 上把这四个变量换成统一那一档（见本片末尾「统一皮肤」）。
+   变量挂在外壳而不是各段再写一套 padding 规则，是为了让「同一族只有一处内距出处」仍然成立。 */
+.modal-body { padding: var(--dlg-body-pad, 3px); overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: var(--dlg-body-gap, 10px); flex: 1; min-height: 0; }
 /* 弹窗正文内的图片始终受限于正文区域：宽度不超过正文、高度自适应，
    超出时由 body 滚动；禁止图片溢出覆盖底部 modal-foot */
 .modal-body > img,
 .modal-body img { max-width: 100%; height: auto; }
 .modal-foot {
-  display: flex; gap: 8px; padding: 12px 14px;
+  display: flex; gap: 8px; padding: var(--dlg-foot-pad, 12px 14px);
   border-top: 1px solid var(--border); justify-content: flex-end;
   /* 防覆盖双保险：禁止被 body 内容挤压，并建立层叠上下文使其浮于正文内容之上 */
   flex-shrink: 0;
@@ -758,3 +761,115 @@
 /* 悬停即展开：这一格是仪表盘，读一次不该改任何状态，所以它没有 .open 类
    （#runPillPop 自 2026-10-08 起也是悬停展开，两处同一套机制，都不挂 .open）。 */
 .ctx-gauge-wrap:hover .ctx-gauge-pop { display: block; }
+
+/* ==================================================================================
+   居中浮层对话框的统一皮肤（2026-11-08）
+   ----------------------------------------------------------------------------------
+   项目里其实是两种壳，别混着改：
+     ① .modal.region / .rf-canvas-modal —— 整屏覆盖区（配置表、画布、工作台）。正文自己排版，
+        基线那 3px 就是给它们的，画布类还显式写了 padding:0；本段一个选择器都不命中它们。
+     ② .modal.dialog-overlay（运行时造的确认 / 输入 / 工作流各窗）＋下面四张静态表单小窗
+        与一枚列表选择窗（#modalRolePicker，正文里搜索框和列表行各自带内距，
+        .role-picker-box .modal-body{padding:0} 那条是刻意的，不属于这次要修的贴边）—— 居中卡片。这一族以前有四套内距：基线 3px、confirmDialog 用 inline 写 20px 14px、
+        style.css/05 给静态窗补 12px 14px、wfDialog / promptDialog 什么都不补。
+        「提炼为工作流」正是最后一种：正文贴住边框、标签被裁、表单之间没有呼吸。
+   这里只统一第 ② 族：遮罩、圆角投影、头/正文/底三段内距、表单标签与控件间距、弱化说明条。
+   内距仍走上面那四个 --dlg-* 变量，不在本段重写 padding 声明（e2e 量四边留白那把尺照旧）。
+   ⚠ 静态小窗那五枚 ID 必须写全：style.css/05 里 #modalModelForm / #modalRpCreate 那一条
+     已在同批改成读 --dlg-body-pad，少列一张就会退回它自己那档 12px 14px，又长成两套皮。
+   ================================================================================== */
+.modal.dialog-overlay,
+#modalRpCreate, #modalRpEdit, #modalModelForm, #modalModel, #modalRolePicker {
+  background: rgba(0, 0, 0, .42);
+  backdrop-filter: blur(2px);
+}
+.modal.dialog-overlay > .modal-box,
+#modalRpCreate > .modal-box, #modalRpEdit > .modal-box,
+#modalModelForm > .modal-box, #modalModel > .modal-box, #modalRolePicker > .modal-box {
+  --dlg-head-pad: 13px 18px;
+  --dlg-body-pad: 18px;
+  --dlg-body-gap: 14px;
+  --dlg-foot-pad: 12px 18px;
+  border-radius: 12px;
+  border-color: var(--border-strong);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .55), 0 2px 10px rgba(0, 0, 0, .35);
+}
+/* 2026-11-12：运行时弹窗（.modal.dialog-overlay）整族改吃 36 分片末尾的「节点化皮肤」
+   —— 蓝绿 32px 标题条 / 方角 / 同高底栏 / 可拖动。下面三条只管静态表单小窗，故把
+   .modal.dialog-overlay 从 :is() 里摘掉：留着的话 ID 选择子会把 :is() 提到 (1,2,0)，
+   运行时窗的标题字号与 × 尺寸就再也压不回去。静态小窗外观一字不变。 */
+:is(#modalRpCreate, #modalRpEdit, #modalModelForm, #modalModel, #modalRolePicker) > .modal-box > .modal-head {
+  font-size: 13.5px;
+  letter-spacing: .01em;
+}
+:is(#modalRpCreate, #modalRpEdit, #modalModelForm, #modalModel, #modalRolePicker) > .modal-box > .modal-head .x {
+  flex: 0 0 26px;
+  width: 26px; height: 26px;
+  border-radius: 6px;
+  font-size: 18px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+:is(#modalRpCreate, #modalRpEdit, #modalModelForm, #modalModel, #modalRolePicker) > .modal-box > .modal-head .x:hover {
+  background: var(--hover-bg);
+}
+.modal.dialog-overlay > .modal-box > .modal-foot,
+#modalRpCreate > .modal-box > .modal-foot, #modalRpEdit > .modal-box > .modal-foot,
+#modalModelForm > .modal-box > .modal-foot, #modalModel > .modal-box > .modal-foot,
+#modalRolePicker > .modal-box > .modal-foot {
+  background: var(--panel-2);
+  /* style.css/23 的 .wf-boot-foot{padding-left:0} 是同权重后加载的 longhand，会把上面
+     --dlg-foot-pad 那档的左边单独吃掉（真机量到 12px 18px 12px 0px）。这里把左右显式钉回来。 */
+  padding-left: 18px; padding-right: 18px;
+}
+
+/* 铺满录入区那一扇（简历预览）不是居中卡片：遮罩、卡片皮与卡片内距一并收回，
+   维持 style.css/23 那三条 .wf-dialog-scoped 规则定下的几何。 */
+.modal.dialog-overlay.wf-dialog-scoped { background: none; backdrop-filter: none; }
+.modal.dialog-overlay.wf-dialog-scoped > .modal-box {
+  --dlg-head-pad: 6px 10px;
+  --dlg-body-pad: 3px;
+  --dlg-body-gap: 10px;
+  --dlg-foot-pad: 12px 14px;
+  border-radius: 0;
+  border-color: var(--border);
+  box-shadow: none;
+}
+
+/* 卡片内部排版只管运行时造的对话框：静态小窗里 .cfg-fields / .wm-config 各有一套
+   横排与两栏，通用规则压上去会把那些表单压平。 */
+.modal.dialog-overlay > .modal-box > .modal-body .form-group {
+  display: flex; flex-direction: column; gap: 7px; min-width: 0;
+}
+.modal.dialog-overlay > .modal-box > .modal-body .form-group > label:not(.switch) {
+  display: block; margin: 0;
+  font-size: 12px; font-weight: 600; letter-spacing: .01em;
+  color: var(--text-secondary, #b0b0b0);
+}
+/* promptDialog 的 label 直接住在 body 下（不在 .form-group 里），里面还包着输入框。 */
+.modal.dialog-overlay > .modal-box > .modal-body > label {
+  display: flex; flex-direction: column; gap: 8px;
+  font-size: 12px; color: var(--text-secondary, #b0b0b0);
+}
+.modal.dialog-overlay > .modal-box > .modal-body input:not([type=checkbox]):not([type=radio]),
+.modal.dialog-overlay > .modal-box > .modal-body textarea,
+.modal.dialog-overlay > .modal-box > .modal-body select { box-sizing: border-box; }
+.modal.dialog-overlay > .modal-box > .modal-body textarea { line-height: 1.6; }
+.modal.dialog-overlay > .modal-box > .modal-body input:focus,
+.modal.dialog-overlay > .modal-box > .modal-body textarea:focus,
+.modal.dialog-overlay > .modal-box > .modal-body select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(74, 134, 232, .22);
+}
+/* 弱化说明：以前是 11px 灰字直接贴在正文壳上，长段与表单挤成一片、左侧贴边看着像被裁。
+   现在收成一条浅底提示块，与下面的录入格拉开层级。 */
+.modal.dialog-overlay > .modal-box > .modal-body .wf-nc-note {
+  margin: 0; padding: 9px 12px;
+  font-size: 12px; line-height: 1.65;
+  color: var(--text-secondary, #b0b0b0);
+  background: rgba(255, 255, 255, .035);
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent);
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+

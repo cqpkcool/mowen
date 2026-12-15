@@ -63,7 +63,7 @@ func TestStaticOfficeXlsxDecimalStepperChannel(t *testing.T) {
 		}
 	}
 
-	xlsxStyle := officeJs(t, officeShards[7]) // 15h
+	xlsxStyle := officeJs(t, officeShards[6]) // 15h
 	group := jsFnBody(t, xlsxStyle, "officeXlsxNumfmtGroup", "15h-office-xlsx-style.js")
 
 	// ① 名字集合两侧逐字相等。
